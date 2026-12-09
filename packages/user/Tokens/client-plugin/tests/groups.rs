@@ -36,7 +36,7 @@ fn the_layout_its_owner_approved_a_new_accounts_three_groups() {
     assert_eq!(g.balance.figure, "0.0000");
     // HELD FOR YOU: the welcome under genesis, then fuel under vserver.
     let h = &g.held_for_you;
-    assert_eq!((h.heading.as_str(), h.role.as_str(), h.party_heading.as_str(), h.name_heading.as_str(), h.amount_heading.as_str()), ("HELD FOR YOU", "(you are the beneficiary)", "Trustee", "Name", "Amount"));
+    assert_eq!((h.heading.as_str(), h.role.as_str(), h.party_heading.as_str(), h.name_heading.as_str(), h.amount_heading.as_str()), ("HELD FOR YOU", "(yours, kept by someone else)", "Kept by", "Name", "Amount"));
     assert_eq!(h.rows.iter().map(|r| (r.party.as_str(), r.name.as_str(), r.figure.as_str())).collect::<Vec<_>>(), [("genesis", "Welcome · waiting", "100.0000"), ("vserver", "Fuel", "122.4500")]);
     assert_eq!(h.total, "222.4500");
     let welcome = &h.rows[0];
@@ -57,7 +57,7 @@ fn the_layout_its_owner_approved_a_new_accounts_three_groups() {
     assert!(fuel.actions.is_empty() && fuel.names == ["vserver"]);
     // HELD BY YOU FOR OTHERS: what was sent to bob and waits.
     let b = &g.held_by_you;
-    assert_eq!((b.heading.as_str(), b.role.as_str(), b.party_heading.as_str(), b.total.as_str()), ("HELD BY YOU FOR OTHERS", "(you are the trustee)", "Beneficiary", "25.0000"));
+    assert_eq!((b.heading.as_str(), b.role.as_str(), b.party_heading.as_str(), b.total.as_str()), ("HELD BY YOU FOR OTHERS", "(theirs, kept by you)", "Belongs to", "25.0000"));
     let sent = row_of(b, "bob");
     assert_eq!((sent.name.as_str(), sent.figure.as_str()), ("Payment · waiting", "25.0000"));
     assert_eq!(labels(&sent.actions), ["Take back"]);

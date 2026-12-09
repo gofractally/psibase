@@ -632,3 +632,21 @@ describe("an app asks to read the user's balances and accepted tokens", () => {
         );
     });
 });
+
+describe("what the approval page calls a token", () => {
+    it("is what the wallet's plugin worked out: an unnamed token of another issuer is <issuer>.#<number>, never the number alone", () => {
+        // (The owner's case: the Exchange's page showed `maker.#3`, and
+        // the wallet's approval page must say the same.)
+        expect(labelOf({ label: "maker.#3", symbol: "" }, 3)).toBe("maker.#3");
+        expect(labelOf({ label: "bridge.open.PSI", symbol: "" }, 4)).toBe("bridge.open.PSI");
+        // A symbol registered on this network is the label.
+        expect(labelOf({ label: "PSI", symbol: "psi" }, 1)).toBe("PSI");
+        // Only a token the plugin could not read is called by its number.
+        expect(labelOf(null, 9)).toBe("#9");
+        expect(labelOf(undefined, 9)).toBe("#9");
+    });
+    it("is in the question itself", () => {
+        const words = `${"1.5000"} ${labelOf({ label: "maker.#3", symbol: "" }, 3)}`;
+        expect(words).toBe("1.5000 maker.#3");
+    });
+});

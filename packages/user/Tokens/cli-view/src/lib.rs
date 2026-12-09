@@ -759,6 +759,12 @@ allow <app> <token> <each> <total> <days> · revoke <app> <token> · open <addre
 
 /// Whether doing this begins with a question to the plugin whose answer
 /// decides what the next keys mean.
+/// Whether a send form's receiver is an account of another network
+/// (`name@network`): the plugin says so in the field's own words.
+fn to_another_network(form: &api::Form) -> bool {
+    form.fields.iter().any(|f| f.name == "account" && f.value.contains('@') && f.problem.contains("is on another network"))
+}
+
 fn opens(act: &Act) -> bool {
     matches!(act, Act::Form(_) | Act::Submit | Act::Line(_))
 }
@@ -1066,6 +1072,23 @@ async fn run_act(act: Act) {
                     redraw();
                     opened().await;
                     send(form).await;
+                }
+                // A SEND TO AN ACCOUNT OF ANOTHER NETWORK ("bob@closed.net")
+                // is the bridge's to make: Enter on such a form brings
+                // the Bridge app's view to the front, and the wallet's
+                // line says what to send there. (A view opens another
+                // app's view; it hands it nothing: the bridge's own form
+                // is filled in by the person, or by `clpsi send`.)
+                Some(form) if form.kind == api::draft::SEND && to_another_network(&form) => {
+                    let to = form.fields.iter().find(|f| f.name == "account").map(|f| f.value.trim().to_string()).unwrap_or_default();
+                    with(|w| {
+                        w.busy = false;
+                        w.mode = Mode::Normal;
+                        w.message = format!("{to} is on another network: the Bridge app is open for it.");
+                    });
+                    redraw();
+                    term::client().open("bridge".to_string());
+                    return;
                 }
                 // Not ready: the form stays, with what the plugin says is
                 // wrong, and the keys go to the first field that needs them.

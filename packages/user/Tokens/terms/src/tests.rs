@@ -261,7 +261,7 @@ fn another_issuers_token_is_answered_with_the_right_issuers_address() {
     }
     // And the other way round.
     let page = text(&get(&chain, "genesis.net.test", "/token/7/terms").unwrap());
-    assert!(page.contains("Token #7 (token #7) is issued by <b>fee-issuer</b>, not by <b>genesis</b>."));
+    assert!(page.contains("fee-issuer.#7 (token #7) is issued by <b>fee-issuer</b>, not by <b>genesis</b>."));
     assert!(page.contains("href=\"//fee-issuer.net.test/token/7/terms\""));
 }
 
@@ -287,7 +287,7 @@ fn a_token_with_powers_says_so_and_has_its_own_text_or_says_there_is_none() {
     let reply = get(&chain, "fee-issuer.net.test", "/token/7/terms").unwrap();
     assert_eq!(reply.status, 200);
     let page = text(&reply);
-    assert!(page.contains("<h1 data-testid=\"terms-title\">Token #7</h1>"));
+    assert!(page.contains("<h1 data-testid=\"terms-title\">fee-issuer.#7</h1>"));
     for key in ["proxies", "take", "freeze", "cancel", "holders", "sees"] {
         assert!(page.contains(&format!("<li data-right=\"{key}\" data-held=\"true\">")), "{key}");
     }

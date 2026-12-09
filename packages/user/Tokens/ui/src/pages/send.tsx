@@ -6,6 +6,7 @@ import {
     useSearchParams,
 } from "react-router-dom";
 
+import { Info } from "@/components/info";
 import { MemoField, memoTooLong } from "@/components/memo-field";
 import { FormScreen } from "@/components/screen";
 import { TokenSelect } from "@/components/token-select";
@@ -22,6 +23,7 @@ import {
     notAnAmount,
     toUnits,
 } from "@/lib/decimal";
+import { bridgeSendLink, elsewhere, isHere } from "@/lib/host";
 import { balancesKeptByIssuer } from "@/lib/issuer";
 import { parseRequest } from "@/lib/request-link";
 import {
@@ -105,9 +107,14 @@ export const Send = () => {
             : (tokenOf(wallet, tokenId)?.precision ?? kept?.token.precision);
     const holds = balance !== undefined && precision !== undefined;
 
-    const recipient = to.trim();
+    // `bob@closed.localhost`: an account on another network, which the
+    // bridge sends to (`bob@<this network>` is just bob).
+    const typed = to.trim();
+    const abroad = elsewhere(typed);
+    const away = abroad && !isHere(abroad.network) ? abroad : null;
+    const recipient = abroad && !away ? abroad.name : typed;
     let toError: string | null = null;
-    if (recipient !== "") {
+    if (recipient !== "" && !away) {
         if (!ACCOUNT_PATTERN.test(recipient)) {
             toError = "That is not an account name.";
         } else if (recipient === user) {
@@ -148,6 +155,11 @@ export const Send = () => {
         recipient !== "" &&
         toError === null &&
         !memoTooLong(memo);
+    // To another network: the bridge's form, filled with what was typed.
+    const bridgeLink =
+        away && tokenId !== undefined && normalized !== null && !amountError
+            ? bridgeSendLink(away, tokenId, normalized)
+            : null;
 
     return (
         <FormScreen
@@ -187,7 +199,7 @@ export const Send = () => {
                             className="space-y-4"
                             onSubmit={(e) => {
                                 e.preventDefault();
-                                if (!ready || send.isPending) return;
+                                if (away || !ready || send.isPending) return;
                                 if (
                                     tokenId === undefined ||
                                     normalized === null
@@ -235,7 +247,7 @@ export const Send = () => {
                                     id="send-to"
                                     value={to}
                                     onChange={(e) => setTo(e.target.value)}
-                                    placeholder="Account name"
+                                    placeholder="Account name, or name@network"
                                     autoComplete="off"
                                     autoCapitalize="none"
                                     spellCheck={false}
@@ -243,6 +255,28 @@ export const Send = () => {
                                 {toError && (
                                     <p className="text-destructive text-sm">
                                         {toError}
+                                    </p>
+                                )}
+                                {away && (
+                                    <p
+                                        className="text-muted-foreground flex items-center gap-1 text-sm"
+                                        data-testid="send-other-network"
+                                    >
+                                        <span>
+                                            <b>{away.name}</b> is on another
+                                            network, <b>{away.network}</b>.
+                                            The bridge takes it there.
+                                        </span>
+                                        <Info about="About sending to another network">
+                                            Tokens sent to another network
+                                            are held here by the bridge, and
+                                            the same amount is made
+                                            available to {away.name} there.
+                                            You confirm on the bridge&apos;s
+                                            own screen, where you also see
+                                            what it costs and how long it
+                                            takes.
+                                        </Info>
                                     </p>
                                 )}
                             </div>
@@ -283,11 +317,14 @@ export const Send = () => {
                                     </p>
                                 )}
                             </div>
+                            {!away && (
                             <MemoField
                                 id="send-memo"
                                 value={memo}
                                 onChange={setMemo}
                             />
+                            )}
+                            {!away && (
                             <div className="flex items-start justify-between gap-4">
                                 <div className="space-y-1">
                                     <Label htmlFor="send-require-ack">
@@ -306,13 +343,37 @@ export const Send = () => {
                                     onCheckedChange={setRequireAck}
                                 />
                             </div>
-                            <Button
-                                type="submit"
-                                className="w-full rounded-xl bg-indigo-500 text-white hover:bg-indigo-500/90"
-                                disabled={!ready || send.isPending}
-                            >
-                                Send
-                            </Button>
+                            )}
+                            {away ? (
+                                // (A plain link: followed by the browser
+                                // on the wallet's own host, handed to the
+                                // dock under it. `lib/host.ts`.)
+                                <Button
+                                    asChild={bridgeLink !== null}
+                                    type="button"
+                                    disabled={bridgeLink === null}
+                                    className="w-full rounded-xl bg-indigo-500 text-white hover:bg-indigo-500/90"
+                                >
+                                    {bridgeLink !== null ? (
+                                        <a
+                                            href={bridgeLink}
+                                            data-testid="send-continue-bridge"
+                                        >
+                                            Continue
+                                        </a>
+                                    ) : (
+                                        "Continue"
+                                    )}
+                                </Button>
+                            ) : (
+                                <Button
+                                    type="submit"
+                                    className="w-full rounded-xl bg-indigo-500 text-white hover:bg-indigo-500/90"
+                                    disabled={!ready || send.isPending}
+                                >
+                                    Send
+                                </Button>
+                            )}
                         </form>
             )}
         </FormScreen>

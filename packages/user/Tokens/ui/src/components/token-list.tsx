@@ -4,6 +4,7 @@ import type { Wallet } from "@/lib/schemas";
 import { Link } from "react-router-dom";
 
 import { Said } from "@/components/balance-groups";
+import { TokenName } from "@/components/info";
 import { TokenIcon } from "@/components/token-icon";
 
 import { formatAmount } from "@/lib/decimal";
@@ -196,10 +197,11 @@ export const TokenList = ({
                             className="size-10 text-[15px]"
                         />
                         <div className="min-w-0 flex-1">
-                            <div className="font-semibold">
-                                <span data-testid="token-name">
-                                    {row.token_name}
-                                </span>
+                            <div className="break-all font-semibold leading-tight">
+                                <TokenName
+                                    tokenId={row.token.id}
+                                    name={row.token_name}
+                                />
                                 {row.waiting && (
                                     <span
                                         aria-hidden
@@ -207,11 +209,6 @@ export const TokenList = ({
                                     />
                                 )}
                             </div>
-                            {row.token.symbol && (
-                                <div className="text-muted-foreground text-xs">
-                                    Token #{row.token.id}
-                                </div>
-                            )}
                             {row.status !== "" && (
                                 <div
                                     className="text-destructive text-xs"

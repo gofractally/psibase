@@ -141,7 +141,7 @@ pub fn elsewhere(text: &str) -> Option<(String, String)> {
 /// What the wallet says of a receiver on another network, until its
 /// send hands over to the bridge's own form there.
 pub fn on_another_network(name: &str, network: &str) -> String {
-    format!("{name} is on another network, {network}: the Bridge app sends it there.")
+    format!("{name} is on another network, {network}. Send it with the Bridge app (Enter opens it).")
 }
 
 /// A decimal with its whole part in groups of three: "1,234,567.8900".
@@ -510,7 +510,7 @@ pub fn activity_title(kind: &str, from: (&str, &str), to: (&str, &str), amount: 
                         format!("{amount} you held for {} came back to your balance", n(fo))
                     }
                 } else if fo == me {
-                    format!("From what {} held for you", n(fh))
+                    format!("Taken into your balance from {}", n(fh))
                 } else {
                     format!("Received from what {} held for {}", n(fh), n(fo))
                 }
@@ -527,6 +527,12 @@ pub fn activity_title(kind: &str, from: (&str, &str), to: (&str, &str), amount: 
             }
         }
         // Between two escrows, of one holder or of two.
+        // An app moving what it holds FOR ITSELF into what it holds for
+        // the user is, to the user, the app now holding that much for
+        // them: where it lay before is the app's business.
+        "moved" if fh == fo && th == fh && to_ == me && fh != me => {
+            format!("{} now holds {amount} for you", n(th))
+        }
         "moved" => {
             let what = if fh == me {
                 format!("{amount} you held for {}", if fo == me { "yourself".to_string() } else { n(fo) })
@@ -2015,8 +2021,8 @@ pub fn groups(f: GroupFacts) -> api::Groups {
         refused: f.refused,
         balance,
         yours,
-        held_for_you: group(api::group::HELD_FOR_YOU, HELD_FOR_YOU, "(you are the beneficiary)", "Trustee", NOTHING_FOR_YOU, f.more_mine, for_you),
-        held_by_you: group(api::group::HELD_BY_YOU, HELD_BY_YOU, "(you are the trustee)", "Beneficiary", NOTHING_BY_YOU, f.more_held, by_you),
+        held_for_you: group(api::group::HELD_FOR_YOU, HELD_FOR_YOU, "(yours, kept by someone else)", "Kept by", NOTHING_FOR_YOU, f.more_mine, for_you),
+        held_by_you: group(api::group::HELD_BY_YOU, HELD_BY_YOU, "(theirs, kept by you)", "Belongs to", NOTHING_BY_YOU, f.more_held, by_you),
         to_claim,
         notes,
         more: if f.more_mine || f.more_held { MORE_THAN_READ.to_string() } else { String::new() },

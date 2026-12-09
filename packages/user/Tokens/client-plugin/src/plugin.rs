@@ -542,7 +542,9 @@ async fn to_the_user(mut request: Asked, about: &str) -> Error {
 async fn shown_to_the_user(id: &str, app: &str, about: &str) -> Error {
     let _ = host::present("request", id.to_string()).await;
     let service = host::service();
-    Error::needs_user(&service, id, format!("{app} asks {about}: that is yours to decide, in {service}"))
+    // (Read by a person ON THE ASKING APP'S PAGE, above one button that
+    // takes them to the wallet: who needs their word, who wants what.)
+    Error::needs_user(&service, id, format!("Wallet needs your OK: @{app} wants {about}."))
 }
 
 fn asking(row: Asked, tokens: &BTreeMap<u32, api::TokenInfo>) -> api::Asking {
@@ -677,7 +679,20 @@ async fn decided(mut row: Asked, allow: bool) -> Result<api::Back> {
     batch.commit().await?;
     state::decisions_changed();
     let _ = host::dismiss(row.id.clone()).await;
-    Ok(api::Back { back: row.payment.map(|payment| payment.back).or(row.back).unwrap_or_default() })
+    // WHERE THE PERSON GOES BACK TO is said to the host, from this record:
+    // the app whose view started the request (as the broker stamped it)
+    // and the path that app gave. On a page of its own the host sends the
+    // page there; in the dock and in a terminal nobody navigates. The view
+    // is then given no address: it does nothing after a decision. (A host
+    // that does not take it: the view is given the path, as before.)
+    let back = row.payment.map(|payment| payment.back).or(row.back).unwrap_or_default();
+    if !back.is_empty() {
+        let asker = if row.origin.is_empty() { row.app.clone() } else { row.origin.clone() };
+        if host::dismiss_to(row.id.clone(), asker, back.clone()).await.is_ok() {
+            return Ok(api::Back::default());
+        }
+    }
+    Ok(api::Back { back })
 }
 
 /// Where to return is a path on the asker's own origin, whatever origin
@@ -1052,6 +1067,12 @@ type Places = BTreeMap<String, ((u8, u8), (String, String))>;
 /// mentions and each row's places (by cursor). `fuel_use`: with what the
 /// user's own fuel was used for.
 async fn history_page(token: u32, page: Page, fuel_use: bool, of: Option<&api::Address>) -> Result<(Connection<api::Activity>, BTreeMap<u32, api::TokenInfo>, Places)> {
+    history_page_of(token, page, fuel_use, of, false).await
+}
+
+/// `whole_token`: the token's WHOLE history, for its issuer where the
+/// token lets its issuer see all (the service refuses anybody else).
+async fn history_page_of(token: u32, page: Page, fuel_use: bool, of: Option<&api::Address>, whole_token: bool) -> Result<(Connection<api::Activity>, BTreeMap<u32, api::TokenInfo>, Places)> {
     {
         let (size, forward) = page.size()?;
         if !forward {
@@ -1065,7 +1086,10 @@ async fn history_page(token: u32, page: Page, fuel_use: bool, of: Option<&api::A
         let after = page.after.clone().unwrap_or_default();
         // (One address's movements are all of that address's: nothing of
         // them is left out, the fuel's own included.)
-        let mut query = logic::history_query(&user, token, size as u32, &after, fuel_use || of.is_some())?;
+        let mut query = match whole_token {
+            true => logic::token_history_query(&user, token, size as u32, &after)?,
+            false => logic::history_query(&user, token, size as u32, &after, fuel_use || of.is_some())?,
+        };
         if let Some(address) = of {
             // Each part is what it should be before it is written into a query.
             let (trustee, beneficiary) = (logic::account(&address.trustee)?, logic::account(&address.beneficiary)?);
@@ -1094,7 +1118,8 @@ async fn history_page(token: u32, page: Page, fuel_use: bool, of: Option<&api::A
         // Each row's types and tags, by its cursor (`logic` reads the rest).
         let mut places = Places::new();
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&answer) {
-            for edge in json["data"]["history"]["edges"].as_array().into_iter().flatten() {
+            let root = if whole_token { "tokenHistory" } else { "history" };
+            for edge in json["data"][root]["edges"].as_array().into_iter().flatten() {
                 let cursor = match &edge["cursor"] {
                     serde_json::Value::String(text) => text.clone(),
                     other => other.to_string(),
@@ -1391,6 +1416,30 @@ impl Tokens {
     }
 }
 
+/// A page of the tokens the user issues (those it created), as the
+/// wallet's tables and then the node have them.
+async fn issued_list(page: Page) -> Result<Connection<api::TokenInfo>> {
+    {
+        state::ready().await?;
+        state::issued_ready().await?;
+        let token = |issued: Issued| issued.info;
+        // Past the table (the first page): from the node, after a token's
+        // number, which is this connection's cursor.
+        if let Some((at, size)) = at_node(&page)? {
+            let (rows, more) = state::issued_page(size, &at.cursor).await?;
+            let end = At { list: 0, cursor: rows.last().map(|o| o.token_id.to_string()).unwrap_or(at.cursor) }.text();
+            return Ok(node_page(rows.into_iter().map(token), more, end, state::block()));
+        }
+        let rows = Table::<Issued>::new().range(page.clone()).await?;
+        let last = rows.nodes().last().map(|o| o.token_id.to_string());
+        let rows = rows.map(token).at_block(state::block());
+        Ok(match last {
+            Some(last) => goes_on(rows, &page, state::issued_more(), At { list: 0, cursor: last }.text()),
+            None => rows,
+        })
+    }
+}
+
 impl ApiHandler for Tokens {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
         // Who, as what and where are the runtime's to remember
@@ -1530,27 +1579,17 @@ impl ApiHandler for Tokens {
 
     async fn issued_tokens(&self, page: Page) -> Result<Connection<api::TokenInfo>> {
         // What an account issues is that account's to list: for the
-        // wallet's own views, never for another app's plugin.
+        // wallet's own views; another app's plugin asks under the read
+        // grant (`issued_by_user`).
         own_view_only()?;
-        state::ready().await?;
-        state::issued_ready().await?;
-        let token = |issued: Issued| issued.info;
-        // Past the table (the first page): from the node, after a token's
-        // number, which is this connection's cursor.
-        if let Some((at, size)) = at_node(&page)? {
-            let (rows, more) = state::issued_page(size, &at.cursor).await?;
-            let end = At { list: 0, cursor: rows.last().map(|o| o.token_id.to_string()).unwrap_or(at.cursor) }.text();
-            return Ok(node_page(rows.into_iter().map(token), more, end, state::block()));
-        }
-        let rows = Table::<Issued>::new().range(page.clone()).await?;
-        let last = rows.nodes().last().map(|o| o.token_id.to_string());
-        let rows = rows.map(token).at_block(state::block());
-        Ok(match last {
-            Some(last) => goes_on(rows, &page, state::issued_more(), At { list: 0, cursor: last }.text()),
-            None => rows,
-        })
+        issued_list(page).await
     }
 
+    async fn issued_by_user(&self, page: Page) -> Result<Connection<api::TokenInfo>> {
+        page.size()?;
+        readers_app().await?;
+        issued_list(page).await
+    }
     async fn acceptance_state(&self, token: u32) -> Result<api::Acceptance> {
         own_view_only()?;
         signed_in()?;
@@ -1567,6 +1606,43 @@ impl ApiHandler for Tokens {
 
     async fn history(&self, token: u32, page: Page) -> Result<Connection<api::Activity>> {
         Ok(history_page(token, page, false, None).await?.0)
+    }
+
+    async fn token_history(&self, token: u32, page: Page) -> Result<Connection<api::Activity>> {
+        own_view_only()?;
+        Ok(history_page_of(token, page, false, None, true).await?.0)
+    }
+
+    async fn address_history(&self, token: u32, address: api::Address, page: Page) -> Result<Connection<api::Activity>> {
+        own_view_only()?;
+        if token == 0 {
+            return Err(Error::new("an address's history is of one token"));
+        }
+        Ok(history_page(token, page, true, Some(&address)).await?.0)
+    }
+
+    async fn address_at(&self, token: u32, address: api::Address) -> Result<api::AddressState> {
+        own_view_only()?;
+        let addr = logic::address(&address.trustee, &address.beneficiary, address.kind, &address.tag)?;
+        let found = logic::address_from_json(&host::query(logic::address_query(token, &addr)).await?)?;
+        Ok(api::AddressState { amount: found.amount, exists: found.exists, frozen: found.frozen })
+    }
+
+    async fn holders(&self, token: u32, first: u32, after: String) -> Result<api::HolderPage> {
+        own_view_only()?;
+        let me = signed_in()?;
+        let query = logic::holders_query(&me.to_string(), token, first, &after)?;
+        let page = logic::holders_from_json(&host::query(query).await?)?;
+        Ok(api::HolderPage {
+            holders: page.holders.into_iter().map(|line| api::HolderRow { account: line.account, amount: line.amount, frozen: line.frozen }).collect(),
+            next: page.next,
+        })
+    }
+
+    async fn holder(&self, token: u32, account: String) -> Result<String> {
+        own_view_only()?;
+        let json = host::query(logic::holder_query(token, &account)?).await?;
+        Ok(standing_name(logic::holder_from_json(&json)?).to_string())
     }
 
     async fn activity(&self, token: u32, address: Option<api::Address>, fuel_use: bool, page: Page) -> Result<Connection<api::ActivityRow>> {
@@ -3379,43 +3455,6 @@ impl ApiHandler for Tokens {
         let action = Service::pack().transfer(token, Address::own(me), to, Quantity::new(units), memo(&memo_text)?, vec![], 0, 0);
         add(&host::join_transaction(tx), action).await?;
         Ok(units.to_string())
-    }
-
-    async fn deposit_into(&self, tx: u64, token: u32, kind: u8, amount_units: String, memo_text: String) -> Result<()> {
-        // An app asks for a deposit into what IT holds for the user and
-        // nowhere else: the custodian is the caller, by the broker's word.
-        let app = calling_app()?;
-        let me = signed_in()?;
-        let units: u64 = amount_units.trim().parse().map_err(|_| Error::new("an amount in the smallest unit is digits"))?;
-        if units == 0 {
-            return Err(crate::errors::ErrorType::AmountIsZero.into());
-        }
-        if kind < tokens_core::kind::FIRST_FREE {
-            return Err(Error::new("an app's escrow has a type of its own (16 or more)"));
-        }
-        known_token(token).await?;
-        let to = Address { trustee: logic::account(&app)?, beneficiary: me, kind, tag: String::new() };
-        let action = Service::pack().transfer(token, Address::own(me), to, Quantity::new(units), memo(&memo_text)?, vec![], 0, 0);
-        add(&host::join_transaction(tx), action).await
-    }
-
-    async fn withdraw_from(&self, tx: u64, token: u32, kind: u8, amount_units: String, memo_text: String) -> Result<()> {
-        // The mirror of `deposit_into`: out of what the CALLER holds for
-        // the user and nobody else's, to the user's own balance. Nothing
-        // of the caller's choosing says where from or where to.
-        let app = calling_app()?;
-        let me = signed_in()?;
-        let units: u64 = amount_units.trim().parse().map_err(|_| Error::new("an amount in the smallest unit is digits"))?;
-        if units == 0 {
-            return Err(crate::errors::ErrorType::AmountIsZero.into());
-        }
-        if kind < tokens_core::kind::FIRST_FREE {
-            return Err(Error::new("an app's escrow has a type of its own (16 or more)"));
-        }
-        known_token(token).await?;
-        let from = Address { trustee: logic::account(&app)?, beneficiary: me, kind, tag: String::new() };
-        let action = Service::pack().transfer(token, from, Address::own(me), Quantity::new(units), memo(&memo_text)?, vec![], 0, 0);
-        add(&host::join_transaction(tx), action).await
     }
 
     async fn accept_into(&self, tx: u64, token: u32, back: String) -> Result<String> {

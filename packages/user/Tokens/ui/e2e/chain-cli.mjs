@@ -155,7 +155,10 @@ export function findCli(port) {
      * person's wallet reads and this client does not.)
      */
     cli.account = (name) => {
-        run(["create", "-i", name]);
+        // (On a chain whose producer signs, an account is made with the
+        // chain's block key, which is in its directory.)
+        const key = `${dir}/block.key`;
+        run(fs.existsSync(key) ? ["create", "--sign", key, "-i", name] : ["create", "-i", name]);
         const token = cli.networkToken();
         if (!token) return;
         cli.fuel(name);

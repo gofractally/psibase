@@ -615,8 +615,11 @@ def m4_terminal(alice, bob):
     screen = alice.headless('until:PSI dump Enter until:HELD_FOR_YOU dump i until:decimals dump Esc Esc')
     parts = screen.split('----\n')
     check('Yours' in parts[0] and 'Held for you' in parts[0] and 'Held by you' in parts[0], 'the list of tokens: the three figures of each')
-    check('PSI · Token #1' in parts[1] and 'YOURS' in parts[1] and 'HELD FOR YOU  (you are the beneficiary)' in parts[1]
-          and 'HELD BY YOU FOR OTHERS  (you are the trustee)' in parts[1], 'a token\'s screen: its balances in three groups')
+    # (Beside a symbol, the issuer's name of the token: who issues PSI,
+    # and under what name, is the chain's own business.)
+    psi_name = alice.call('tokens', 'token', {'id': 1})['issuer_name']
+    check('PSI · ' + psi_name in parts[1] and 'YOURS' in parts[1] and 'HELD FOR YOU  (yours, kept by someone else)' in parts[1]
+          and 'HELD BY YOU FOR OTHERS  (theirs, kept by you)' in parts[1], 'a token\'s screen: its balances in three groups')
     fuel = [l for l in parts[1].splitlines() if '@vserver' in l and 'Fuel' in l]
     check(len(fuel) == 1 and 'only @vserver moves it' in fuel[0], 'fuel is a row under HELD FOR YOU: its trustee, its name, who moves it')
     check('Token PSI' in parts[2] and 'decimals      4' in parts[2], 'a token\'s facts, under i')
@@ -791,8 +794,13 @@ def c4_issuer(alice, bob):
     psi = balance_of(a)
     check(a.call('issued_tokens', PAGE)['edges'] == [], 'alice issues no token')
     a.drain()
-    receipt = a.call('create', {'precision': 2, 'max_issued': '1000000'})
-    check(len(receipt['transaction']) == 64, 'create: one transaction')
+    # A token is created with the name its issuer gives it (put in
+    # capitals; 1 to 6 letters and digits): it is called alice.GOLD from
+    # the start, wherever no symbol of this chain is on it.
+    check(a.fails('create_named', {'name': 'toolong', 'precision': 2, 'max_issued': '1000000', 'issuer_sees_all': False, 'may_proxy': 0}) is not None,
+          'create_named: a name of more than 6 characters is refused before anything is sent')
+    receipt = a.call('create_named', {'name': 'gold', 'precision': 2, 'max_issued': '1000000', 'issuer_sees_all': False, 'may_proxy': 0})
+    check(len(receipt['transaction']) == 64, 'create_named: one transaction')
     # The list follows the service's event (TokenCreated, which names the
     # account that created the token: its issuer, for good), which comes
     # with the block the transaction is in: waited for, not read again on
@@ -803,6 +811,15 @@ def c4_issuer(alice, bob):
           and owned[0]['node']['issuer_sees_all'] is False,
           'the new token is in the table of the tokens alice issues, kept current')
     token = owned[0]['node']['id']
+    named = owned[0]['node']
+    check((named['name'], named['group'], named['issuer_name'], named['label']) == ('GOLD', '', 'alice.GOLD', 'alice.GOLD'),
+          'the token is called by its issuer\'s name of it: alice.GOLD')
+    check(a.call('find_token', {'name': 'alice.GOLD'})['id'] == token and a.call('find_token', {'name': 'alice.gold'})['id'] == token,
+          'find_token by the issuer\'s name of it')
+    refusal = a.fails('create_named', {'name': 'GOLD', 'precision': 0, 'max_issued': '1', 'issuer_sees_all': False, 'may_proxy': 0})
+    check(refusal is not None and 'has a token of this name' in str(refusal), 'an issuer has no two tokens of one name: %s' % refusal)
+    refusal = a.fails('set_issuer_name', {'token': token, 'name': 'SILVER'})
+    check(refusal is not None and 'named already' in str(refusal), 'a name is given once and never changed: %s' % refusal)
     a.call('mint', {'token': token, 'amount': '500', 'memo': 'first'})
     until_token(a, token, '500.00', 'mint: 500.00 of it in alice\'s balance')
 
@@ -813,7 +830,9 @@ def c4_issuer(alice, bob):
     check(a.fails('buy_symbol', {'token': token, 'name': 'cat', 'max_price': '1'}) is not None, 'a price above what was allowed is refused before anything is sent')
     a.call('buy_symbol', {'token': token, 'name': 'cat', 'max_price': '5'})
     check('tokens.transfer + symbol.buyfor' in log_of(alice), 'buy_symbol: one transaction, tokens.transfer + symbol.buyFor')
-    check(a.call('token', {'id': token})['symbol'] == 'cat', 'the token is CAT')
+    cat = a.call('token', {'id': token})
+    check(cat['symbol'] == 'cat', 'the token is CAT')
+    check((cat['label'], cat['issuer_name']) == ('CAT', 'alice.GOLD'), 'called by its symbol now, with its issuer\'s name of it beside (the (i))')
     paid = '%.4f' % (float(psi) - 5)
     until(a, paid, 'and alice paid 5.0000 PSI for it: %s' % paid)
     check(a.call('find_token', {'name': 'cat'})['id'] == token, 'find_token by the new symbol')
@@ -931,10 +950,16 @@ def c4_issuer(alice, bob):
     # It is in bob's list and not in alice's; nothing hands it over.
     b.call('issued_tokens', PAGE)
     b.drain()
-    b.call('create_with', {'precision': 0, 'max_issued': '100', 'issuer_sees_all': True})
+    # ITS ISSUER KEEPS ITS SAY OVER WHO HOLDS IT (gofractally/psibase#2464):
+    # that right too is given when the token is created or never
+    # (`may_proxy` 2), so the token is made with it; a token made without
+    # it is open to all and takes no record of a holder. Such a token
+    # always lets its issuer see all.
+    b.call('create_named', {'name': 'club', 'precision': 0, 'max_issued': '100', 'issuer_sees_all': True, 'may_proxy': 2})
     b.wait('issued_changed', 20)
     theirs = b.call('issued_tokens', PAGE)['edges'][0]['node']
-    check(theirs['issuer'] == 'bob' and theirs['issuer_sees_all'] is True, 'create_with: bob issues a token that lets its issuer see all')
+    check(theirs['issuer'] == 'bob' and theirs['issuer_sees_all'] is True and theirs['open_to_all'] is False and theirs['label'] == 'bob.CLUB',
+          'create_named: bob issues bob.CLUB, which lets its issuer see all and choose its holders')
     check([e['node']['id'] for e in a.call('issued_tokens', PAGE)['edges']] == [token], 'alice issues her own token and not bob\'s')
     check(a.fails('set_flag', {'token': theirs['id'], 'flag': 'unrecallable', 'enabled': True}) is not None,
           'a token\'s settings are its issuer\'s alone')
@@ -963,6 +988,20 @@ def c4_issuer(alice, bob):
     b.call('set_flag', {'token': theirs['id'], 'flag': 'open-to-all', 'enabled': True})
     check(b.fails('set_flag', {'token': theirs['id'], 'flag': 'open-to-all', 'enabled': False}) is not None,
           'set_flag: open to all cannot be turned off')
+
+    # A token made without a name (a script's, another app's) is called
+    # by its issuer and its number until its issuer names it: once.
+    b.drain()
+    b.call('create', {'precision': 0, 'max_issued': '5'})
+    b.wait('issued_changed', 20)
+    plain = [e['node'] for e in b.call('issued_tokens', PAGE)['edges'] if e['node']['name'] == ''][0]
+    check(plain['label'] == 'bob.#%d' % plain['id'], 'create: a token with no name is %s' % plain['label'])
+    b.call('set_issuer_name', {'token': plain['id'], 'name': 'tin'})
+    end = time.time() + 20
+    while b.call('token', {'id': plain['id']})['label'] != 'bob.TIN' and time.time() < end:
+        time.sleep(0.5)
+    check(b.call('token', {'id': plain['id']})['label'] == 'bob.TIN', 'set_issuer_name: it is bob.TIN from now on')
+    check(a.fails('set_issuer_name', {'token': plain['id'], 'name': 'mine'}) is not None, 'only its issuer names a token')
     a.close()
     b.close()
     return token
@@ -982,7 +1021,7 @@ def c4_permissions(alice):
     # the request is on the wallet's record (a persistent table).
     asked = {'token': 1, 'each': '2', 'total': '5', 'days': 30}
     error = shop.fails('shop_ask', asked)
-    check(error and re.match(r'needs-user: tokens [0-9a-f]{32}: ', error) and 'shop-' not in error and 'yours to decide, in tokens' in error,
+    check(error and re.match(r'needs-user: tokens [0-9a-f]{32}: ', error) and 'shop-' not in error and 'Wallet needs your OK: @shop wants ' in error,
           'request_permission with no view to present: needs-user, the app and the request: ' + error[:60])
     error = shop.fails('shop_balances')
     check(error and re.match(r'needs-user: tokens [0-9a-f]{32}: ', error), 'balances_of_user the same: nothing is read before the user decided')
@@ -1262,14 +1301,15 @@ def c5_terminal(alice, bob, token):
     # The Issuer screen; a second token; a symbol with its price first,
     # and clpsi's question with the arguments decoded.
     screen = alice.headless('until:PSI 5 until:CAT dump')
-    check('CAT' in screen and 'RECALLABLE' in screen and 'yours' in screen, 'Issuer: the tokens alice owns')
+    check('CAT' in screen and 'RECALLABLE' in screen and 'HOLDERS' in screen, 'Issuer: the tokens alice issues')
     # (A name nobody has: a run with --from comes here more than once.)
     import random
     dog = 'd' + ''.join(random.choice('abcdefghijklmnopqrstuvwxyz') for _ in range(4))
     DOG = dog.upper()
-    keys = ('until:PSI 5 until:CAT n text:0 Tab text:1000 Enter until:Token_created PageDown '
-            'y text:%s Enter Enter until:%s_costs dump Enter until:Sign_this_transaction dump colours Enter until:%s_is_on_Token'
-            % (dog, DOG, DOG))
+    # (The form of a new token asks its name first: what its issuer calls it.)
+    keys = ('until:PSI 5 until:CAT n text:n%s Tab text:0 Tab text:1000 Enter until:alice.N%s_created wait:1500 PageDown '
+            'y text:%s Enter Enter until:%s_costs dump Enter until:Sign_this_transaction dump colours Enter until:%s_is_on_alice'
+            % (dog, DOG, dog, DOG, DOG))
     screen = alice.headless(keys, size='110x40')
     parts = screen.split('----\n')
     check('%s costs 5.0000 PSI now' % DOG in parts[0] and 'Enter: Buy' in parts[0], 'buying a symbol shows its price first')
@@ -1281,7 +1321,7 @@ def c5_terminal(alice, bob, token):
           'and its arguments DECODED by the service\'s schema, not "method and size"')
     colours = parts[2].splitlines()
     check(colours[-1].startswith('####') and any('#' in line for line in colours[5:-1]), 'in clpsi\'s reserved colour')
-    check(DOG + ' is on Token #' in parts[3], 'Enter signs: bought')
+    check(DOG + ' is on alice.N' + DOG in parts[3], 'Enter signs: bought (the token by its issuer\'s name of it)')
 
     # An icon from a file the user names: the client reads it for the view.
     icon = '/tmp/clpsitesticon.png'
@@ -1315,7 +1355,8 @@ def c6_shell(alice):
     screen = alice.headless(keys, app=None)
     parts = screen.split('----\n')
     check('Your apps' in parts[0] and 'tokens' in parts[0] and 'signed in as alice' in parts[0], 'no app named: the home screen, with the apps that have a view')
-    check('home' in parts[0].splitlines()[0], 'clpsi\'s bar says home')
+    # (The home screen is an app of its own now, `www`: C9.)
+    check('www' in parts[0].splitlines()[0], 'clpsi\'s bar names the landing app: %r' % parts[0].splitlines()[0])
     check('open, live in the background' in parts[1], 'F1: back at home, the wallet stays live behind it')
     bar = parts[2].splitlines()[0]
     check('✉ tokens: You received 3.0000 PSI from prod' in bar, 'what its plugin says in the background is a notice on clpsi\'s frame: ' + bar.strip()[-60:])
@@ -1801,7 +1842,7 @@ def payment_requests(alice, bob):
     # With no view to present the asker is told needs-user and the id, at
     # once; nothing is added to its transaction and nothing is sent.
     error = shopper.fails('shop_buy', buy)
-    found = re.match(r'needs-user: tokens ([0-9a-f]{32}): nft asks to move 1\.5000 PSI: that is yours to decide, in tokens$', error or '')
+    found = re.match(r'needs-user: tokens ([0-9a-f]{32}): Wallet needs your OK: @nft wants to move 1\.5000 PSI\.$', error or '')
     check(found, 'request_payment with no permission: needs-user and an id of 128 random bits: ' + (error or '')[:50])
     rid = found.group(1)
     check('nft' not in rid and sent() == sent_before, 'the id says nothing of who asked, and no transaction was made')

@@ -1,3 +1,4 @@
+import { thisApp } from "@/lib/host";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { readersOf } from "@/lib/readers";
 
@@ -10,7 +11,7 @@ import { account } from "@psibase/common-lib";
  * and after this page changes it.
  */
 /** The wallet's own app: this page's host names it. */
-const wallet = () => window.location.hostname.split(".")[0];
+const wallet = () => thisApp();
 
 const FIRST = { first: 100, after: null, last: null, before: null };
 

@@ -1,3 +1,4 @@
+import { thisApp } from "@/lib/host";
 import type { Fuel, Wallet } from "@/lib/schemas";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -16,7 +17,7 @@ import QueryKey from "@/lib/query-keys";
 // account is never answered with another's.
 
 /** The wallet's own app: this page's host names it. */
-const wallet = () => window.location.hostname.split(".")[0];
+const wallet = () => thisApp();
 
 const FIRST = { first: 100, after: null, last: null, before: null };
 

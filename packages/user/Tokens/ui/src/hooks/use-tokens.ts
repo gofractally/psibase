@@ -1,16 +1,21 @@
 import { useQuery } from "@tanstack/react-query";
 
 import QueryKey from "@/lib/query-keys";
-import { zIssuedTokens, zTokenInfo } from "@/lib/schemas";
+import { z } from "zod";
+
+import { zPluginToken } from "@/lib/groups";
+import { FIRST_PAGE, callWallet, callWalletAs } from "@/lib/plugin";
 import { TOKEN_NAME_PATTERN, followsToken, noteTokens } from "@/lib/wallet";
 
-import { callPluginFunction, tokens } from "@shared/lib/plugins";
+/** A page of tokens, as the plugin answers a list. */
+const zTokenPage = z.object({
+    edges: z.array(z.object({ node: zPluginToken })),
+    pageInfo: z.object({ hasNextPage: z.boolean() }).passthrough(),
+});
 
 const fetchToken = async (tokenId: number) => {
     const token =
-        zTokenInfo
-            .nullish()
-            .parse(await callPluginFunction(tokens.queries.token, [tokenId])) ??
+        zPluginToken.nullish().parse(await callWallet("token", { id: tokenId })) ??
         null;
     if (token) noteTokens([token]);
     return token;
@@ -30,19 +35,17 @@ export const useToken = (tokenId: number | undefined, enabled = true) =>
  * form of one or the other.
  */
 export const useFoundToken = (name: string) => {
-    const text = name.trim().toLowerCase();
+    // (As typed: an issuer's name of a token has capitals in it.)
+    const text = name.trim();
     return useQuery({
         queryKey: QueryKey.tokenNamed(text),
         enabled: TOKEN_NAME_PATTERN.test(text),
         queryFn: async () => {
             const token =
-                zTokenInfo
+                zPluginToken
                     .nullish()
-                    .parse(
-                        await callPluginFunction(tokens.queries.findToken, [
-                            text,
-                        ]),
-                    ) ?? null;
+                    .parse(await callWallet("find_token", { name: text })) ??
+                null;
             if (token) noteTokens([token]);
             return token;
         },
@@ -76,9 +79,13 @@ export const useIssuedTokens = (user: string, enabled = true) =>
         queryKey: QueryKey.issuedTokens(user),
         enabled,
         queryFn: async () => {
-            const issued = zIssuedTokens.parse(
-                await callPluginFunction(tokens.queries.issuedTokens, []),
+            const page = zTokenPage.parse(
+                await callWalletAs(user, "issued_tokens", { page: FIRST_PAGE }),
             );
+            const issued = {
+                tokens: page.edges.map((edge) => edge.node),
+                more: page.pageInfo.hasNextPage,
+            };
             noteTokens(issued.tokens);
             return issued;
         },

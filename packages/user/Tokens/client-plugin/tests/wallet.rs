@@ -689,48 +689,6 @@ fn own() -> tokens::Address {
     tokens::Address::own(psibase::AccountNumber::new(account("alice")))
 }
 
-#[test]
-fn an_app_withdraws_into_its_transaction_only_from_what_it_holds_for_the_user_itself() {
-    let subscription = start();
-    answer(subscription, 40);
-    // The deposit, and its mirror: the custodian is the CALLER both times.
-    broker::request(plugin, "shop", 31, "deposit_into", psio::to_pssz(&(77u64, 1u32, 16u8, "250".to_string(), String::new())));
-    assert_eq!(added_transfer(sent(), 77), transfer(own(), held_by("shop", 16), 250, ""));
-
-    broker::request(plugin, "shop", 32, "withdraw_from", psio::to_pssz(&(78u64, 1u32, 16u8, "250".to_string(), "back".to_string())));
-    let out = sent();
-    assert!(out.iter().all(|e| e.method != "submit" && e.method != "tx_submit" && e.method != "present"), "nothing is sent and nobody is asked: {out:?}");
-    assert_eq!(
-        added_transfer(out, 78),
-        transfer(held_by("shop", 16), own(), 250, "back"),
-        "out of what the caller holds for the user, to the user's own balance"
-    );
-    let out = sent();
-    let reply = out.iter().find(|e| e.in_reply_to == Some(32)).unwrap();
-    assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
-    assert!(out.iter().all(|e| e.method != "submit" && e.method != "tx_submit" && e.method != "present"), "{out:?}");
-
-    // Another caller: another custodian. There is no argument that names one.
-    broker::request(plugin, "bank", 33, "withdraw_from", psio::to_pssz(&(79u64, 1u32, 17u8, "1".to_string(), String::new())));
-    assert_eq!(added_transfer(sent(), 79), transfer(held_by("bank", 17), own(), 1, ""));
-
-    // Refused before anything is added: nothing, a kind that is not an
-    // app's own, an amount that is not units, and the wallet's own view
-    // (which is no app).
-    for (sender, request, kind, amount) in [("shop", 34u64, 16u8, "0"), ("shop", 35, 2, "5"), ("shop", 36, 16, "1.5"), (VIEW, 37, 16, "5")] {
-        broker::request(plugin, sender, request, "withdraw_from", psio::to_pssz(&(80u64, 1u32, kind, amount.to_string(), String::new())));
-        let out = sent();
-        assert!(out.iter().all(|e| e.method != "tx_add"), "{sender} {kind} {amount}: {out:?}");
-        assert_eq!(out.iter().find(|e| e.in_reply_to == Some(request)).unwrap().method, ERROR);
-    }
-}
-
-// ---------------------------------------------------------------------
-// Other apps' requests that the user decides: the request table's rules.
-
-/// The host's storage for persistent tables, as one device keeps it. (It
-/// is NOT kept apart by account here, as a host need not: the plugin's
-/// own check is what the tests of "another account" show.)
 type Store = std::collections::BTreeMap<(String, Vec<u8>), Vec<u8>>;
 
 /// Answers what the plugin asks of the host's storage and of its
@@ -770,7 +728,7 @@ fn host_serves(store: &mut Store) -> Vec<Envelope> {
                     broker::reply(plugin, e.request, OK, psio::to_pssz(&true));
                 }
                 // (`vouch` / `unvouch`: every host answers them; tests/vouch.rs is about them.)
-                "present" | "dismiss" | "vouch" | "unvouch" => {
+                "present" | "dismiss" | "dismiss_to" | "vouch" | "unvouch" => {
                     broker::reply(plugin, e.request, OK, Vec::new());
                     rest.push(e);
                 }
@@ -911,7 +869,7 @@ fn asks_to_read(store: &mut Store, app: &str) -> Result<String, String> {
         Err(said) => {
             assert!(said.starts_with("needs-user: tokens "), "{said}");
             // The question names the app and what would be shared, in words.
-            assert!(said.contains(&format!("{app} asks to read, on this device: your balances; which tokens you have accepted or rejected")), "{said}");
+            assert!(said.contains(&format!("Wallet needs your OK: @{app} wants to read, on this device: your balances; which tokens you have accepted or rejected.")), "{said}");
             assert!(out.iter().any(|e| e.method == "present"), "the wallet's own view is brought forward");
             Err(said.split(':').nth(1).unwrap().trim().strip_prefix("tokens ").unwrap().to_string())
         }
@@ -979,7 +937,7 @@ fn an_app_asks_for_the_users_acceptance_of_a_token_and_the_user_decides_once() {
     // NOT HELD: recorded, the wallet's own view is asked for, nothing is added.
     let (reply, out) = asks_to_accept(&mut store, "shop", NOT_HELD);
     let said = reply.unwrap_err();
-    assert!(said.starts_with("needs-user: tokens ") && said.contains("shop asks to have you hold"), "{said}");
+    assert!(said.starts_with("needs-user: tokens ") && said.contains("Wallet needs your OK: @shop wants to have you hold"), "{said}");
     let id = said.split(':').nth(1).unwrap().trim().strip_prefix("tokens ").unwrap().to_string();
     assert!(out.iter().any(|e| e.method == "present"));
     nothing_added(&out);
@@ -989,10 +947,13 @@ fn an_app_asks_for_the_users_acceptance_of_a_token_and_the_user_decides_once() {
     let (again, out) = asks_to_accept(&mut store, "shop", NOT_HELD);
     assert!(again.unwrap_err().contains(&id));
     nothing_added(&out);
-    // Only the wallet's own view decides; it is told where the app wants the user back.
+    // Only the wallet's own view decides; THE HOST is told where the app wants the user back, and the view is given no address.
     assert!(asks(&mut store, "shop", "decide", psio::to_pssz(&(id.clone(), true))).0.is_err());
-    let back: api::Back = psio::from_pssz(&asks(&mut store, VIEW, "decide", psio::to_pssz(&(id.clone(), true))).0.unwrap()).unwrap();
-    assert_eq!(back.back, "/?back=take");
+    let (reply, out) = asks(&mut store, VIEW, "decide", psio::to_pssz(&(id.clone(), true)));
+    let back: api::Back = psio::from_pssz(&reply.unwrap()).unwrap();
+    assert_eq!(back.back, "");
+    let told: Vec<(String, String, String)> = out.iter().filter(|e| e.method == "dismiss_to").map(|e| psio::from_pssz(&e.body).unwrap()).collect();
+    assert_eq!(told, vec![(id.clone(), "shop".to_string(), "/?back=take".to_string())]);
     // ANOTHER APP is not covered by it.
     let (other, out) = asks_to_accept(&mut store, "bazaar", NOT_HELD);
     assert!(other.unwrap_err().starts_with("needs-user: tokens "));

@@ -175,13 +175,24 @@ export const ActivityList = ({
                                             {effect.sign}
                                             {formatAmount(item.amount)}
                                         </div>
-                                        {tokenId === 0 && (
+                                        {/* The amount's token, always: a
+                                            link to the token where the
+                                            list is of several. */}
+                                        {tokenId === 0 ? (
                                             <Link
                                                 to={`/token/${item.tokenId}`}
                                                 className="text-muted-foreground text-xs hover:underline"
+                                                data-testid="activity-token"
                                             >
                                                 {tokenName(item.tokenId)}
                                             </Link>
+                                        ) : (
+                                            <span
+                                                className="text-muted-foreground text-xs"
+                                                data-testid="activity-token"
+                                            >
+                                                {tokenName(item.tokenId)}
+                                            </span>
                                         )}
                                     </div>
                                 </li>

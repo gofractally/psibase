@@ -94,15 +94,12 @@ forward and the broker delivers the call again when `decide` was given; the
 view's `decisions`, `request`, `decide`, `readers`, `forget_reader`), `request_payment`
 (below), `pay`,
 `my_permission`, `give_up`,
-`to_units`, `to_decimal`, `deposit_into`, `withdraw_from`, `accept_into`, `balance_of_user`,
+`to_units`, `to_decimal`, `accept_into`, `balance_of_user`, `issued_by_user`,
 `acceptance` (whether the signed-in user has accepted the one token the app
 names: "none", "accepted" or "rejected"; the user is not asked; `../TERMS-PAGE.md`).
 
-`withdraw_from`, `accept_into` and `balance_of_user` have NATIVE TESTS ONLY (`tests/wallet.rs`): no
-second app calls them end to end yet, and they are not reachable from a browser page
-until the host's consent work lands. `withdraw_from` leaves the whole-only rule to the
-service (a part leaves an escrow only under an offer with the partial bit); the plugin
-checks only the caller, the kind (16 or more) and the amount.
+`balance_of_user` and `issued_by_user` have NATIVE TESTS ONLY so far (`tests/wallet.rs`,
+and the compile of `issued_by_user`: no second app calls it end to end yet).
 
 ### A payment another app asks for (`request_payment`)
 
@@ -346,7 +343,7 @@ them; most are `transfer` between two addresses.
 | `transfer` out of a waiting transfer, to oneself (receiver) | `accept` | Waiting `a` | M3, C5 |
 | `transfer` of a waiting transfer back to its sender (receiver) | `decline` | Waiting `d` | M3, C5 |
 | `transfer` of a waiting transfer back to oneself (sender): CANCEL | `cancel` | Waiting `c` | M3, C5 |
-| `transfer` into what a custodian holds for one | `deposit`, `deposit_for`; for apps `deposit_into`; for fuel `refuel` | token details `d`, `:deposit` | C4, C11 |
+| `transfer` into what a custodian holds for one | `deposit`, `deposit_for`; for apps `request_payment` into their holding; for fuel `refuel` | token details `d`, `:deposit` | C4, C11 |
 | `transfer` out of what a custodian holds for one | `withdraw` | token details `w` | C4 |
 | `transfer` under a standing permission | `pay` (another app's plugin) | (the app's) | C4 permissions |
 | `transfer` to / from / between one's own sub-accounts | `create_sub_account`, `sub_deposit`, `sub_withdraw`, `sub_move` | Sub-accounts `n` `d` `w` `m` | C13 |
