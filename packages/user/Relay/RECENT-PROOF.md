@@ -97,6 +97,13 @@ out to A.
 | `export_proof(to_chain, seq, changes_known) -> bytes` | A | The pssz of `relay_core::MessageProof`: the record, the claim of its leaf with its proof, the claim of the root with its proof (by block while recent, by checkpoint after). `changes_known`: what B's channel has followed (`chains { changes }` on B); the proof starts there |
 | `prove_from(tx, proof, channel) -> Proven` | B | As `prove_into`, from the bytes. Asks nobody outside. At most 32 KiB (`MAX_MESSAGE_PROOF`). Reads the claims first: about the message's chain, of that message's leaf, the root the events are under, the message for the calling app's service and for this chain. Leaves the root's claim out when B holds the root. `not-ready` when the proof starts from another consensus than B's channel holds, with the count to ask again with |
 
+Two more calls for the same pages:
+
+| Call | |
+|---|---|
+| `own_claim() -> bytes` | This chain's claim of descent with its proof (the pssz of `relay_core::ClaimProof`): what registering this chain on another carries. Read only; asked of the provider entered for this chain itself, as `export_proof`. Type-checked; NOT RUN |
+| `channel_with(chain, consensus) -> channel?` | The channel here for `chain` whose producers now held are `consensus` (the consensus a descent claim names). This chain's own word; nobody outside is asked. Tested in the played host |
+
 - Nothing in the bytes is trusted: B's `verify-rly` checks every proof and
   `relay` every claim against what it holds.
 - **`export_proof` asks chain A's own `merkle+1` through a provider entered

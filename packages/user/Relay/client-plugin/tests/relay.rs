@@ -178,8 +178,8 @@ impl Host {
                     false => format!(r#""name":"{name}","nameTime":"{time}","nameSerial":{serial},"sameName":[{}]"#, same.join(",")),
                 }
             };
-            let mut rows: Vec<String> = self.listens.iter().map(|((_, chain), (channel, changes))| format!(r#"{{"channel":"{channel}","chain":"{chain}","changes":{changes},{}}}"#, named(channel))).collect();
-            rows.extend(self.channels.iter().map(|(channel, changes, _)| format!(r#"{{"channel":"{channel}","chain":"{}","changes":{changes},{}}}"#, there(), named(channel))));
+            let mut rows: Vec<String> = self.listens.iter().map(|((_, chain), (channel, changes))| format!(r#"{{"channel":"{channel}","chain":"{chain}","consensus":"{}","changes":{changes},{}}}"#, hex(&id(0x55)), named(channel))).collect();
+            rows.extend(self.channels.iter().map(|(channel, changes, _)| format!(r#"{{"channel":"{channel}","chain":"{}","consensus":"{}","changes":{changes},{}}}"#, there(), hex(&id(0x56)), named(channel))));
             fields.push(format!(r#""chains":[{}]"#, rows.join(",")));
         }
         if query.contains("endorsed(chain: \"") {
@@ -403,6 +403,9 @@ impl Host {
     }
     fn prove_from(&mut self, app: &str, proof: &[u8]) -> Result<Proven, String> {
         self.call(app, "prove_from", psio::to_pssz(&(Self::TX, proof.to_vec(), None::<String>))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    }
+    fn channel_with(&mut self, app: &str, chain: &str, consensus: &str) -> Result<Option<String>, String> {
+        self.call(app, "channel_with", psio::to_pssz(&(chain.to_string(), consensus.to_string()))).map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
     fn void(&mut self, app: &str, from: &str, seq: u64) -> Result<(), String> {
         self.call(app, "void", psio::to_pssz(&(from.to_string(), seq))).map(|_| ())
@@ -747,6 +750,25 @@ fn prove_into_uses_the_messages_own_block_until_its_checkpoint_is_final() {
     let checkpoint: CheckpointClaim = psio::from_pssz(&proven.checkpoint.unwrap()).unwrap();
     assert_eq!(checkpoint.checkpoint, 128);
     assert!(!host.asked.iter().any(|(_, _, path)| path.contains("blockProofs(")));
+}
+
+/// THE CHANNEL HERE FOR A CHAIN WHOSE PRODUCERS NOW HELD ARE THESE: this
+/// chain's own word, by the consensus a descent claim names. Nobody
+/// outside is asked.
+#[test]
+fn the_channel_of_a_chain_is_found_by_the_producers_it_now_holds() {
+    let mut host = Host::start("alice");
+    assert_eq!(host.channel_with("bridge", &there(), &hex(&id(0x55))), Ok(Some(channel())));
+    // Upper case is the same hash.
+    assert_eq!(host.channel_with("bridge", &there().to_uppercase(), &hex(&id(0x55)).to_uppercase()), Ok(Some(channel())));
+    // Other producers; another chain.
+    assert_eq!(host.channel_with("bridge", &there(), &hex(&id(0x57))), Ok(None));
+    assert_eq!(host.channel_with("bridge", &third(), &hex(&id(0x55))), Ok(None));
+    // A channel no service has declared is found as well.
+    host.channels.push((chain(0x12), 0, false));
+    assert_eq!(host.channel_with("bridge", &there(), &hex(&id(0x56))), Ok(Some(chain(0x12))));
+    assert!(host.channel_with("bridge", &there(), "55").unwrap_err().contains("64 hex digits"));
+    assert_eq!((host.asked.len(), host.attached.len(), host.submitted.len()), (0, 0, 0));
 }
 
 /// A message with its whole proof as the sending chain's page hands it

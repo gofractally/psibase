@@ -204,6 +204,19 @@ interface! {
         /// caller's one transaction. The chain refuses an accept on any
         /// channel but the service's declared one.
         fn prove_into(tx: u64, from_chain: String, seq: u64, channel: Option<String>) -> Proven;
+        /// THIS CHAIN'S OWN CLAIM OF DESCENT WITH ITS PROOF, as bytes a
+        /// page may pass to a page of another chain (the pssz of
+        /// `relay_core::ClaimProof`, its claim a `RelayClaim::Descent`):
+        /// that the producers now in office descend from this chain's
+        /// id, which is what registering this chain elsewhere carries.
+        /// Read only. Asked of the provider the user entered for this
+        /// chain itself, as `export_proof`.
+        fn own_claim() -> Vec<u8>;
+        /// THE CHANNEL HERE FOR `chain` WHOSE PRODUCERS NOW HELD ARE
+        /// `consensus` (hex: the consensus a descent claim names, or a
+        /// channel's `consensus`): its id in hex, or none. This chain's
+        /// word; nobody outside is asked.
+        fn channel_with(chain: String, consensus: String) -> Option<String>;
         /// ON THE SENDING CHAIN: message `seq` to `to_chain` WITH ITS
         /// WHOLE PROOF, as bytes a page may pass to a page of the
         /// receiving chain (the pssz of `relay_core::MessageProof`): by

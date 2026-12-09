@@ -313,6 +313,21 @@ impl ApiHandler for Relay {
         })
     }
 
+    async fn own_claim(&self) -> Result<Vec<u8>> {
+        let here = query::chain_id().await?;
+        let root = provider_of(&here).await?.ok_or_else(|| no_provider(&here))?;
+        Ok(other::descent(&root, &here).await?.1)
+    }
+
+    async fn channel_with(&self, chain: String, consensus: String) -> Result<Option<String>> {
+        let chain = chain_of(&chain)?;
+        let consensus = consensus.to_lowercase();
+        if relay_core::unhex32(&consensus).is_none() {
+            return Err(Error::new("a consensus is 64 hex digits"));
+        }
+        query::channel_with(&chain, &consensus).await
+    }
+
     async fn export_proof(&self, to_chain: String, seq: u64, changes_known: u32) -> Result<Vec<u8>> {
         use relay_core::{ClaimProof, MessageProof};
         let to = chain_of(&to_chain)?;

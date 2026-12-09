@@ -102,6 +102,16 @@ pub async fn has_checkpoint(chain: &str, channel: &str, number: u32) -> Result<b
     data(format!(r#"query {{ hasCheckpoint(chain: "{chain}", number: {number}, channel: "{channel}") }}"#)).await?["hasCheckpoint"].as_bool().ok_or_else(|| left_out("whether the checkpoint is held"))
 }
 
+/// The channel of `chain` whose consensus now held is `consensus` (hex).
+pub async fn channel_with(chain: &str, consensus: &str) -> Result<Option<String>> {
+    let data = data("query { chains { channel chain consensus } }".to_string()).await?;
+    let rows = data["chains"].as_array().ok_or_else(|| left_out("the channels"))?;
+    Ok(rows
+        .iter()
+        .find(|row| row["chain"].as_str().map(str::to_lowercase).as_deref() == Some(chain) && row["consensus"].as_str().map(str::to_lowercase).as_deref() == Some(consensus))
+        .and_then(|row| row["channel"].as_str().map(str::to_lowercase)))
+}
+
 /// The consensus held on a channel (hex), and the changes followed.
 pub async fn known_set(chain: &str, channel: &str) -> Result<(String, u32)> {
     let data = data(format!(r#"query {{ knownSet(chain: "{chain}", channel: "{channel}") {{ consensus changes }} }}"#)).await?;
