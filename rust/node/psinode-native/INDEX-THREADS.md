@@ -630,6 +630,62 @@ The tests hold `threads` and `inline` to the same block ids, the same
 record and the same rows in every `events` database, on the producer and on
 a node that follows (PB-E15).
 
+## The tester (`psitest-rs`) (BUILT)
+
+Service tests run on the tester (`rust/node/psitest`). A test chain now
+indexes.
+
+- **The node's own code, not a copy.** A test chain gets
+  `IndexThreads::new(Spawn::Inline(..))`, the same object a node gets with
+  `PSINODE_INDEX_THREADS=inline`, and its blocks are marked as blocks of
+  the chain. That is all the tester adds (`psitest/src/chain.rs`, about 30
+  lines). Everything else is `psinode-native`.
+- **When.** At `finishBlock`, before the header is closed. Not while the
+  block is built.
+- **What a test chain therefore does, as a node does:**
+  - an event goes to the `events` database of the thread its request
+    named, through the standard-open mapping;
+  - threads 2 and 3 count gas; thread 1 does not;
+  - a failed event is in the block's record and in the table of failed
+    events under account 0;
+  - the limits and the root service come from `IndexConfigRow`, read at
+    the start of each block;
+  - the root service's `endBlock` runs in every block and the header has
+    its root;
+  - the flag and the code of a service are the parent block's;
+  - a service in a transaction reads an `events` database as the block
+    before left it.
+- **A test reads the databases by number.** The tester's `kvGet`,
+  `kvGreaterEqual`, `kvLessThan` and `kvMax` take 17, 18 and 19
+  (`16 + thread`). The tester's `kvPut` and `kvRemove` refuse them: only
+  an index service writes there.
+- **A test names the root service or sets the limits** by writing the row
+  `IndexConfigRow` to `native` with the tester's `kvPut` and
+  `commitState`, between blocks. (The tester's own writes are not checked
+  as a service's are.) It holds from the next block.
+- **The history index** is as before in the tester (`x-index`, after the
+  block).
+- **Not in the tester:** trial runs, the producer's budget and
+  postponement (it has no queue), and threads. The blocks and the
+  databases do not depend on them.
+
+Tests, in `psitest/tests/index.rs`, each a test module that uses only the
+tester's host functions:
+
+- `a_block_of_a_test_chain_is_indexed`: rows under each service's account
+  in the thread's database and none in `service`; a read by number
+  between blocks; a transaction's read is the block before; failed rows
+  and records.
+- `a_test_chain_has_a_root_service_and_the_limits`: the header's root in
+  the block after the row is written, in a block without a transaction
+  and in a block whose only transaction was refused; a limit of 0 refuses
+  a transaction.
+- `a_service_built_with_the_library_is_indexed_on_a_test_chain`
+  (ignored by default; needs the built `rust/test_indexer`).
+
+The test services are shared with the node's tests
+(`psinode-native/tests/common/index_services.rs`).
+
 ## The native surface
 
 | | |
@@ -1827,8 +1883,11 @@ the tests, not a leak in the node.
     out by hand (not committed), every other type in the file passes.
     `IndexConfigRow` is not in the C++ fixture, so the test does not see
     it until C++ declares it.
-31. **The tester (`psitest`) does not index.** A service test that makes
-    an index request sees it numbered and nothing more. Next step.
+31. **The tester (`psitest-rs`) indexes** (built 2026-12-09; see
+    [The tester](#the-tester-psitest-rs-built)). It works at the join, on
+    one thread, as a node with `PSINODE_INDEX_THREADS=inline`. A test
+    cannot see index work happen during a block, only after
+    `finishBlock`.
 
 ### Settled for now: two events that count gas differently (PB-E13)
 

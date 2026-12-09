@@ -232,3 +232,4 @@ pub fn check_everything(db: &Database, id: DbId, model: &Map, what: &str) -> u64
     }
     reads
 }
+pub mod index_services;

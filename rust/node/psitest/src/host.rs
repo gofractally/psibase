@@ -70,7 +70,13 @@ fn db_read(db: u32) -> HostResult<Access> {
             | DbId::WriteOnly
             | DbId::BlockLog
             | DbId::BlockProof
-            | DbId::PrevAuthServices),
+            | DbId::PrevAuthServices
+            // The `events` databases of index threads 1 to 3, by their
+            // numbers (16 and the thread). A test reads them; only an
+            // index service writes them.
+            | DbId::Events1
+            | DbId::Events2
+            | DbId::Events3),
         ) => Ok(Access::Plain(id)),
         Some(
             id @ (DbId::Subjective | DbId::NativeSubjective | DbId::Session | DbId::NativeSession),
