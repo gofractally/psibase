@@ -52,23 +52,26 @@ import { DOCK_APP } from "./origin";
 /** The account of the network's terminal page. One name, said here only. */
 export const SHELL_APP = "cli";
 
-// A SPIKE (gofractally/psibase#2444): THE DOCK AS A SECOND HOST OF VIEWS.
-// The dock (`home.<network>`, packages/user/Home) can hold ONE frame of
-// this host for every app it shows, and carry each app's page's requests
-// on a channel it opens as that app's view: it names the app, by the
-// window it made for the app's own origin (Home ui/src/one.ts). That is
-// the terminal page's allowance, for the same reason (the network's own
-// client, at an account no app can take), and WITH THE SAME LIMITS, which
-// are everything written above: the session is the dock's own (who `home`
-// is entered as, which in the dock is the one account for every app);
-// signed unasked are the named app's own actions and the pinned fuel
-// prefix and nothing else; no standing permission, no evidence, never an
-// account-control service's action. What differs from the terminal page:
-// the code that asks is THE APP'S OWN PAGE in a frame, not a wasm view
-// with three imports, so everything the app's page could ask of its own
-// frame today it can ask through the dock, and nothing more, because the
-// dock carries only `open`, `call`, `close` and `network-name`.
-// Off unless the dock is switched to it; the dock is admitted here by name.
+// THE DOCK AS A SECOND HOST OF VIEWS (gofractally/psibase#2444). The dock
+// (`home.<network>`, packages/user/Home) holds ONE frame of this host for
+// every app it shows, and carries each app's page's requests on a channel
+// it opens as that app's view: it names the app, by the window it made for
+// the app's own origin (Home ui/src/carry.ts). It is admitted for the
+// terminal page's reason (the network's own client, at an account no app
+// can take). WHAT DIFFERS from the terminal page:
+//   - the code that asks is THE APP'S OWN PAGE in a frame, so what the
+//     app's own page may have signed, its page in the dock may: its own
+//     actions, a transaction several apps' plugins built (JOINED), a
+//     standing permission, evidence (consent.ts, "THE DOCK"). Never an
+//     account-control service's action;
+//   - the session is the dock's own: who `home` is entered as is the ONE
+//     account for every app there, and every "entered as" the check asks
+//     is asked of it;
+//   - a request made on a dock's channel is one for which ANOTHER app's
+//     view can be shown: the dock puts that app's approval page on top
+//     and nobody navigates (host.ts `dock-present`).
+// The dock carries only `open`, `call`, `close`, `network-name` and its
+// own `undecided`; it is admitted here by name.
 
 /** The pages of the network's own that may name the app a channel is the view of. */
 const SHELLS: ReadonlySet<string> = new Set([SHELL_APP, DOCK_APP]);

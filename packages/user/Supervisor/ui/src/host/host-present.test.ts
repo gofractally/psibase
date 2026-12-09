@@ -174,3 +174,65 @@ describe("present, for a request the app's own page started", () => {
         expect(JSON.parse(answer[0].json)).toBe("host: no page of tokens is open to decide this");
     });
 });
+
+describe("present, for a request made through THE DOCK (gofractally/psibase#2444)", () => {
+    /** A page of `app` in the dock: its channel is the dock's (the frame said so from the page's origin). */
+    const docked = (h: ReturnType<typeof made>, app: string) => {
+        const got: Payload[] = [];
+        const channel: Channel = { app, shell: "home", send: (payload) => void got.push(payload) };
+        h.inner.channels.add(channel);
+        return { channel, got };
+    };
+    it("the dock is told, on the channel of the page that asked, whose approval page to put on top; the plugin is answered that it is shown; no hint is sent", () => {
+        const h = made();
+        const shop = docked(h, "shop");
+        const wallet = docked(h, "tokens");
+        h.inner.open.set(5, { channel: shop.channel, id: 1 });
+        const id = h.call("present", ACROSS, presentation(ID));
+        expect(h.answerTo(id)).toEqual([{ id, method: "ok", json: "null" }]);
+        expect(shop.got).toEqual([{ kind: "dock-present", session: 7, app: "tokens", request: ID }]);
+        expect(wallet.got).toEqual([]);
+        // Decided: the plugin's `dismiss` takes the page down, on the same channel, once.
+        h.call("dismiss", OWN, { app: "tokens", request: ID }, { notification: true });
+        expect(shop.got[1]).toEqual({ kind: "dock-dismiss", session: 7, app: "tokens", request: ID });
+        h.call("dismiss", OWN, { app: "tokens", request: ID }, { notification: true });
+        expect(shop.got).toHaveLength(2);
+    });
+    it("only for a page in the dock, a request still open, a call handed out to be answered, and an id in the form of one", () => {
+        const h = made();
+        // A page of its own (no dock): as ever, not presented.
+        const own = h.page("shop");
+        h.inner.open.set(5, { channel: own.channel, id: 1 });
+        expect(h.answerTo(h.call("present", ACROSS, presentation(ID)))[0].method).toBe("error");
+        expect(own.got).toEqual([]);
+        // In the dock, but the broker only told (a notification: the request was not carried as one to be shown).
+        const g = made();
+        const shop = docked(g, "shop");
+        g.inner.open.set(5, { channel: shop.channel, id: 1 });
+        g.call("present", ACROSS, presentation(ID), { notification: true });
+        expect(shop.got).toEqual([]);
+        // An id that is not one: refused, nothing told.
+        const bad = g.answerTo(g.call("present", ACROSS, presentation("../approve.html?x=")));
+        expect(bad[0].method).toBe("error");
+        expect(shop.got).toEqual([]);
+        // The page that asked is gone.
+        g.inner.channels.delete(shop.channel);
+        expect(g.answerTo(g.call("present", ACROSS, presentation(ID)))[0].method).toBe("error");
+    });
+    it("closed without deciding: taken only from the channel the request was shown on", () => {
+        const h = made();
+        const shop = docked(h, "shop");
+        const other = docked(h, "symbol");
+        h.inner.open.set(5, { channel: shop.channel, id: 1 });
+        h.call("present", ACROSS, presentation(ID));
+        const told: string[] = [];
+        (h.inner as unknown as { broker: unknown }).broker = { presentationUndecided: (app: string, request: string) => (told.push(`${app} ${request}`), undefined) };
+        h.host.undecided(other.channel, "tokens", ID);
+        expect(told).toEqual([]);
+        h.host.undecided(shop.channel, "tokens", ID);
+        expect(told).toEqual([`tokens ${ID}`]);
+        // Once: it is no longer shown.
+        h.host.undecided(shop.channel, "tokens", ID);
+        expect(told).toHaveLength(1);
+    });
+});
