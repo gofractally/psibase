@@ -1307,7 +1307,7 @@ def c5_terminal(alice, bob, token):
     dog = 'd' + ''.join(random.choice('abcdefghijklmnopqrstuvwxyz') for _ in range(4))
     DOG = dog.upper()
     # (The form of a new token asks its name first: what its issuer calls it.)
-    keys = ('until:PSI 5 until:CAT n text:n%s Tab text:0 Tab text:1000 Enter until:alice.N%s_created PageDown '
+    keys = ('until:PSI 5 until:CAT n text:n%s Tab text:0 Tab text:1000 Enter until:alice.N%s_created wait:1500 PageDown '
             'y text:%s Enter Enter until:%s_costs dump Enter until:Sign_this_transaction dump colours Enter until:%s_is_on_alice'
             % (dog, DOG, dog, DOG, DOG))
     screen = alice.headless(keys, size='110x40')
