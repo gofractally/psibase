@@ -126,6 +126,8 @@ the node maps them to the thread's database (blocker A).
   seconds of its 30 days (at most the range length in seconds) an event's
   proof may no longer be built. Stated, not fixed: keeping them longer
   costs a removal of unbounded size at a checkpoint leaf's drop.
+  Accepted as it is: relay keeps a message's proof its days plus 8 inside
+  the 30, so the last seconds of a 30-day life are never relied on.
 - A tombstone (`value` absent) is refused by doing nothing: there is nothing
   to prove of it.
 - **A new instance in the middle of a block** (after a trap, point 6): the
@@ -330,12 +332,41 @@ transaction built in a loop.
 | Bridge (`Bridge/client-plugin`, `send_actions`) | At most three actions: open, the transfer into the deposit, the bridge's send (one relay message). The transfer is proven too if the user's row has a standing order | No: 2 at most |
 | Tokens client plugin (`commands`) | One command of a fixed few actions in one transaction; no list of transfers | No |
 | Tokens legacy plugin, Escrow, Invite, Symbol | One transfer a call | No |
-| **Exchange (`Exchange/client-plugin/src/act.rs`, `settle_all`)** | UP TO 16 settle or claim actions in one transaction (`CLAIM_ROWS`), each paying out of the exchange's own address | **YES, if the row the exchange pays from has a standing order**: each payout is then a proven transfer and the 8th fails the whole transaction. With no standing order there, none is emitted |
+| Exchange (`Exchange/client-plugin/src/act.rs:326`, `settle_all`) | Up to 16 settle or claim actions in one transaction (`CLAIM_ROWS`, line 22), each paying out of a book's address `{exchange, exchange, 17, <market>}` into the user's trading balance | **No, as the Exchange is on head.** See below |
 
-So one place: Exchange's collect-all, and only when the paying row has a
-standing order. Its remedy is a batch of 7, or the exchange's rows never
-taking a standing order. Not mine; for the Exchange's builder. A service
-that an app calls in a loop of its own is not covered by this survey.
+**Can the row an exchange pays from carry a standing order?** By Tokens'
+rules (`Tokens/core/src/actions.rs`, `set_order`, line 929): a standing
+order is set by a party of the address on ITS OWN bit and by nobody else,
+the issuer included (`require(addr.has(sender))`, line 946). A book's
+address has the exchange as trustee and as beneficiary
+(`Exchange/service/src/custody.rs`, `book_of`), so only the exchange
+service itself could set one there, and no code of the Exchange calls
+`setOrder`. So `settle_all`'s payouts emit nothing and the batch of 16
+stands.
+
+**To-do, kept in case that changes** (not built; the Exchange is not
+changed now): if the Exchange ever sets an order on a book's row, or
+batches actions that spend from a user's trading balance, then in
+`Exchange/client-plugin/src/act.rs` at `settle_all` (line 326) the plugin
+reads the paying row's orders before it builds the batch and splits at the
+merkle cap, read from the chain's configuration when a query for it
+exists and 7 until then.
+
+**The row that CAN carry one** is the user's trading balance
+`{exchange, user, 16}`: the user is its beneficiary and may set
+`BENEFICIARY_PROVES` on it. Then every exchange action that spends from
+it (placing an order, a deposit to a book) emits one event. Each of the
+Exchange plugin's commands is one such action a transaction today, so
+none reaches 8. A service that an app calls in a loop of its own is not
+covered by this survey.
+
+**Tokens' tests that count `merkle.emit` actions in a trace**
+(`Tokens/service/src/tests.rs`, `merkle_events`; also
+`issuer_tests.rs:744`): after the switch an emit is a call of the node,
+not an action, so a trace shows nothing. The replacement is to count
+through `merkle+1` (`events(emitter: "tokens", key)` or
+`blockEvents(block)`) once the tester indexes, or to read the index's
+rows on the tester directly.
 
 The failure names the limit ("transaction exceeds
 maxCannotFailEventsPerTransaction (7)"). A plugin should say it in the
