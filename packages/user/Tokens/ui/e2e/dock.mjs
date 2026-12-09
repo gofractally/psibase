@@ -74,7 +74,7 @@ await step(p, "the wallet, from the dock: its own page in a frame, the account's
     return `${asked}; frames of the wallet's page: ${own.join(", ") || "none"}`;
 });
 
-await step(p, "in the frame, the Issue page asks a new token's name, and Send hands an account of another network to the bridge by a plain link with who, which token and how much", async () => {
+await step(p, "in the frame, the Issue page asks a new token's name and says how the token will be shown", async () => {
     const f = frameOf(page, "tokens");
     await f.getByRole("link", { name: "Issue" }).first().click();
     await f.locator("#create-name").fill("gold");
@@ -82,6 +82,39 @@ await step(p, "in the frame, the Issue page asks a new token's name, and Send ha
     await shot("dock-wallet-issue");
     return "the create form says the token will be shown as <account>.GOLD";
 });
+
+await step(p, "in the frame, the person accepts PSI and claims the welcome (one press and its form), and a send to bob@other-net.example is handed to the bridge: the wallet says who and where, and its button is a plain link that the dock follows to the Bridge app with who, which token and how much", async () => {
+    const f = frameOf(page, "tokens");
+    await f.getByRole("link", { name: "Wallet" }).first().click();
+    await f.locator('[data-testid="token-name"]', { hasText: "PSI" }).first().click();
+    await f.getByRole("button", { name: "Accept PSI's terms to claim" }).first().click();
+    await f.getByRole("button", { name: "Accept token and claim" }).click();
+    await f.locator('[data-testid="token-balance"]').getByText("100.0000", { exact: true }).waitFor({ timeout: T });
+    await f.getByRole("link", { name: "Send" }).first().click();
+    await f.locator("#send-to").fill("bob@other-net.example");
+    await f.locator("#send-amount").fill("10");
+    const said = (await f.locator('[data-testid="send-other-network"]').innerText()).replace(/\s+/g, " ").trim();
+    check(/bob is on another network, other-net\.example\. The bridge takes it there\./.test(said), `the wallet says: ${said}`);
+    const link = f.locator('[data-testid="send-continue-bridge"]');
+    const href = await link.getAttribute("href");
+    const to = new URL(href);
+    check(to.host === `bridge.${root}` && to.pathname === "/" && to.searchParams.get("to") === "bob@other-net.example" && to.searchParams.get("token") === "1" && to.searchParams.get("amount") === "10.0000", `the link is ${href}`);
+    check(!(await f.locator("#send-memo").count()), "the memo is still offered for a send the bridge makes");
+    await shot("dock-wallet-send-elsewhere");
+    await link.click();
+    // No page navigated: the dock shows the Bridge app, at that address.
+    const end = Date.now() + T;
+    for (;;) {
+        const state = await dockState(page);
+        const b = frameOf(page, "bridge");
+        if (state.active === "bridge" && b && new URL(b.url()).searchParams.get("to") === "bob@other-net.example") break;
+        if (Date.now() > end) throw new Error(`the dock did not open the bridge with the address: active ${state.active}, bridge frame ${b?.url()}`);
+        await page.waitForTimeout(200);
+    }
+    check(new URL(page.url()).host === `home.${root}`, "the top page navigated");
+    await shot("dock-bridge-from-wallet");
+    return `the wallet said: "${said}"; the dock opened ${frameOf(page, "bridge").url()}`;
+}, false);
 
 await step(p, "the Terminal, from the dock: the wallet's text screen shows PSI, and its token facts say the issuer's name of it", async () => {
     const asked = await open("cli", () => window.__cli?.ready === true);
