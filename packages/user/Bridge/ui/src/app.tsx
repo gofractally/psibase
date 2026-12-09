@@ -63,16 +63,19 @@ import {
     why,
     youHave,
     NO_PROVIDER_KEPT,
+    NEXT,
     NO_WINDOW,
     NOT_READABLE,
     POST_RECEIPT,
     SEND_TO_IT,
     TO_FORM,
+    VALIDATE,
     WHERE_TITLE,
-    checkWith,
     firstTime,
     handedOver,
     namedChain,
+    needAccount,
+    noAccount,
     notItsHome,
     otherChainNow,
     postedSaid,
@@ -714,7 +717,7 @@ export const App = ({
                             {SEND_HINTS.map((hint) => (
                                 <Quiet key={hint}>{hint}</Quiet>
                             ))}
-                            <Button type="submit" disabled={busy.send || going?.stage === "asking"} data-testid="send-button">Send</Button>
+                            <Button type="submit" disabled={busy.send || going?.stage === "asking"} data-testid="send-button">{NEXT}</Button>
                         </form>
                         {/* WHERE THIS GOES: shown before anything is opened or sent. */}
                         {going && (
@@ -732,8 +735,10 @@ export const App = ({
                                 )}
                                 {going.stage === "confirm" && (
                                     <>
+                                        <p className="text-sm" data-testid="need-account">{needAccount(going.provider)}</p>
                                         <Quiet>{whatOpens(going.provider, going.receiver)}</Quiet>
-                                        <Button type="button" data-testid="check-button" onClick={() => void check()}>{checkWith(going.provider)}</Button>
+                                        <Button type="button" data-testid="check-button" onClick={() => void check()}>{VALIDATE}</Button>
+                                        <p className="text-muted-foreground text-sm" data-testid="no-account">{noAccount(going.provider)}</p>
                                     </>
                                 )}
                                 {going.stage === "named" && (

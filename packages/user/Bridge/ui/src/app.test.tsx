@@ -495,8 +495,13 @@ describe("where a transfer goes: the other chain's window", () => {
         expect(one("where-provider", where)!.className).toContain("text-2xl");
         expect(words(one("where-first", where))).toBe("You have not sent to chain-b.example from this device before. Read the name again: anyone can run a site with a name close to one you know.");
         expect(one("where-chain", where)).toBeNull();
-        expect(words(where)).toContain("A window of chain-b.example opens and checks that bob can receive this there. Nothing is sent until it answers.");
-        expect(words(one("check-button"))).toBe("Check with chain-b.example");
+        // THE SECOND STEP: an account there is needed to post the receipt; without one the tokens can still be sent, and what then.
+        expect(words(one("need-account", where))).toBe("You must have an account on chain-b.example to post the receipt there.");
+        expect(words(where)).toContain("A window of chain-b.example opens, where you sign in, and it checks that bob can receive this there. Nothing is sent until it answers.");
+        expect(words(one("check-button"))).toBe("Validate address");
+        expect(words(one("no-account", where))).toBe(
+            "Don't have an account on chain-b.example? You can still send the tokens: its window answers without one. The transfer then stays listed below as sent, and is not received until someone with an account there posts the receipt.",
+        );
     });
     it("THE PRESS opens the provider's bridge's check window and asks it what would be sent, at that site and no other", async () => {
         const plugin = new FakePlugin("alice");
@@ -1180,7 +1185,7 @@ describe("a narrow screen", () => {
         await press(one("receive"));
         const buttons = Array.from(document.querySelectorAll("main button"));
         // Take, Receive, Forget x2, Void, Open, Send, Copy link, Take back, Keep, Send back, and "details" for each chain shown.
-        for (const label of ["Take into balance", "Receive", "Void", "Forget", "Open", "Send", "Copy link", "Take back", "Keep", "Send back", "details"])
+        for (const label of ["Take into balance", "Receive", "Void", "Forget", "Open", "Next", "Copy link", "Take back", "Keep", "Send back", "details"])
             expect(buttons.some((button) => words(button) === label), label).toBe(true);
         for (const button of buttons) {
             // (A button's own label is one line: that is the kit's.)
@@ -1235,10 +1240,10 @@ describe("a send the wallet has to ask the person about", () => {
         return plugin;
     };
 
-    it("is ONE button, Send, and one call of the plugin", async () => {
+    it("is ONE button on the form, and one call of the plugin for the send itself", async () => {
         const plugin = new FakePlugin("alice");
         await show(plugin);
-        expect(Array.from(section("send")!.querySelectorAll('button[type="submit"]'), (button) => words(button))).toEqual(["Send"]);
+        expect(Array.from(section("send")!.querySelectorAll('button[type="submit"]'), (button) => words(button))).toEqual(["Next"]);
         await fillSend();
         await sendThrough();
         expect(plugin.acts()).toEqual([...FIRST, SEND]);
@@ -1332,7 +1337,7 @@ describe("a send the wallet has to ask the person about", () => {
         await show(second, "/?back=send");
         expect(second.made("send")).toHaveLength(0);
         expect(form()).toEqual(["cfe", "10", `bob@${PROVIDER}`, "3"]);
-        expect(notes(section("send"))).toEqual([["Your wallet still asks. After you have decided there, press Send.", false]]);
+        expect(notes(section("send"))).toEqual([["Your wallet still asks. After you have decided there, press Next.", false]]);
         // (Pressed, it is checked with the other chain again before it is sent.)
         await sendThrough();
         expect(second.acts()).toEqual([...FIRST, SEND]);

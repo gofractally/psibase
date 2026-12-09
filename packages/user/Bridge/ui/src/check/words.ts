@@ -31,10 +31,31 @@ export const fromWords = (from: ChainSeen): string => {
 };
 
 /** What the window says after answering. The reason stays in this window. */
-export const answerWords = (asked: Asked, site: string): string =>
+export const answerWords = (asked: Asked, site: string, signedIn = true): string =>
     asked.ok
-        ? `Yes: ${asked.receiver} can receive it here. Go back to ${site} to send.`
+        ? `Yes: ${asked.receiver} can receive it here. Go back to ${site} to send.${signedIn ? "" : ` ${WAITS_FOR_AN_ACCOUNT}`}`
         : `No: ${asked.why}. ${site} was told no, and not why.`;
+
+export const NO_ACCOUNT = "No account here? It can still be answered, and the tokens can still be sent.";
+export const WAITS_FOR_AN_ACCOUNT = "Once sent, it is not received until someone with an account here posts the receipt.";
+export const POST_SIGN_IN = "Sign in to post the receipt: it is posted as you, on this chain. Anyone with an account here can post it. Until someone does, it is not received.";
+
+/**
+ * WHAT THE QUESTION'S PART OF THE WINDOW SHOWS, from what is known.
+ * Signed in: a site answered before is answered at once (nothing to
+ * press); a site not answered before, on "Answer it". Not signed in:
+ * "Sign in", or "Answer without an account" (a press each time: nothing
+ * is remembered for nobody). Answered: the answer, and no button.
+ */
+export type AskView = { signIn: boolean; without: boolean; yes: boolean; first: string; note: string; kind: "good" | "bad" | "note" };
+export const askView = (now: { starting: boolean; signedIn: boolean; known: boolean; answered: boolean | null; seen: Asked | null; site: string }): AskView => {
+    const nothing: AskView = { signIn: false, without: false, yes: false, first: "", note: "", kind: "note" };
+    if (now.starting || !now.seen) return nothing;
+    if (now.answered !== null) return { ...nothing, note: answerWords(now.seen, now.site, now.signedIn), kind: now.seen.ok ? "good" : "bad" };
+    if (!now.signedIn) return { ...nothing, signIn: true, without: true, first: NO_ACCOUNT, note: SIGN_IN_FIRST };
+    if (now.known) return nothing;
+    return { ...nothing, yes: true, first: FIRST_TIME };
+};
 
 /** "10.00 CFE for bob" */
 export const postWhat = (asked: Asked): string => `${asked.amount} ${asked.token_name} for ${asked.receiver}`;

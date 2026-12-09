@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { type Asked, answerWords, askWhat, fromWords, hostsToAllow, isNotAllowed, plainWords, postFrom, postWhat, posted } from "./words";
+import { type Asked, answerWords, askView, askWhat, fromWords, hostsToAllow, isNotAllowed, plainWords, postFrom, postWhat, posted } from "./words";
 
 const from = { chain: "aa".repeat(32), name: "alphanet", name_time: 1796688000, same_name: false, provider: "chaina.example", problem: "" };
 const asked: Asked = { ok: true, why: "", token_name: "wrapped CFE", amount: "10.00", receiver: "bob", sender: "alice", from, here: "bb".repeat(32) };
@@ -33,5 +33,34 @@ describe("the check window's words", () => {
         expect(plainWords(new Error("its receiver is not an account here"))).toBe("its receiver is not an account here");
         expect(isNotAllowed(new Error("not-allowed: x"))).toBe(true);
         expect(isNotAllowed(new Error("no-provider: x"))).toBe(false);
+    });
+
+    it("shows, for the question: nothing to press for a site answered before, a press for a new one, and without an account a press each time", () => {
+        const now = { starting: false, signedIn: true, known: false, answered: null, seen: asked, site: "bridge.chaina.example" };
+        const nothing = { signIn: false, without: false, yes: false, first: "", note: "", kind: "note" };
+        // Still connecting, or what is asked not read yet: nothing to press.
+        expect(askView({ ...now, starting: true })).toEqual(nothing);
+        expect(askView({ ...now, seen: null })).toEqual(nothing);
+        // Signed in, a site not answered before: said, and "Answer it".
+        expect(askView(now)).toEqual({ ...nothing, yes: true, first: "You have not answered this site before. It learns from the answer whether that account can receive this here." });
+        // Signed in, answered before: it is answered at once.
+        expect(askView({ ...now, known: true })).toEqual(nothing);
+        // NOT SIGNED IN: sign in, or answer without an account; never by itself, whatever was known.
+        expect(askView({ ...now, signedIn: false, known: true })).toEqual({
+            ...nothing,
+            signIn: true,
+            without: true,
+            first: "No account here? It can still be answered, and the tokens can still be sent.",
+            note: "Sign in here to answer: the answer is given as you, on this chain.",
+        });
+        // Answered: the answer and no button. Without an account, yes says what then has to happen.
+        expect(askView({ ...now, answered: true })).toEqual({ ...nothing, note: "Yes: bob can receive it here. Go back to bridge.chaina.example to send.", kind: "good" });
+        expect(askView({ ...now, signedIn: false, answered: true })).toEqual({
+            ...nothing,
+            note: "Yes: bob can receive it here. Go back to bridge.chaina.example to send. Once sent, it is not received until someone with an account here posts the receipt.",
+            kind: "good",
+        });
+        const no = { ...asked, ok: false, why: "bob is not an account here" };
+        expect(askView({ ...now, signedIn: false, answered: false, seen: no })).toEqual({ ...nothing, note: "No: bob is not an account here. bridge.chaina.example was told no, and not why.", kind: "bad" });
     });
 });

@@ -179,7 +179,6 @@ export const HOW_IT_COMES_BACK =
 export const SEND_HINTS = [
     "Token: its number or its symbol.",
     "The amount is locked here. The receiver gets the same amount wrapped on the other chain, which can be sent back at any time. A wrapped token is sent only to its home chain.",
-    "Check the account on the other chain: this chain cannot see whether it exists there.",
     "You get a link: the transfer is received with it. Keep it.",
 ];
 export const PROVE_ITS_NAME = "Prove its name";
@@ -196,7 +195,7 @@ export const HOST_WAS_ASKED = "This page asked the home page to show your wallet
 /** Back from the wallet, while the send is tried again. */
 export const TRYING_AGAIN = "Back from your wallet: sending now.";
 /** Back from the wallet a second time for the same send: the person presses. */
-export const PRESS_SEND_AGAIN = "Your wallet still asks. After you have decided there, press Send.";
+export const PRESS_SEND_AGAIN = "Your wallet still asks. After you have decided there, press Next.";
 
 /**
  * THE BROWSER HOST'S REFUSAL of a transaction that two apps add to
@@ -308,9 +307,13 @@ export const TO_FORM = "Write who receives it as account@provider, as in bob@exa
 export const WHERE_TITLE = "This goes to";
 export const firstTime = (provider: string) =>
     `You have not sent to ${provider} from this device before. Read the name again: anyone can run a site with a name close to one you know.`;
+export const NEXT = "Next";
+export const needAccount = (provider: string) => `You must have an account on ${provider} to post the receipt there.`;
 export const whatOpens = (provider: string, receiver: string) =>
-    `A window of ${provider} opens and checks that ${receiver} can receive this there. Nothing is sent until it answers.`;
-export const checkWith = (provider: string) => `Check with ${provider}`;
+    `A window of ${provider} opens, where you sign in, and it checks that ${receiver} can receive this there. Nothing is sent until it answers.`;
+export const VALIDATE = "Validate address";
+export const noAccount = (provider: string) =>
+    `Don't have an account on ${provider}? You can still send the tokens: its window answers without one. The transfer then stays listed below as sent, and is not received until someone with an account there posts the receipt.`;
 export const waitingAnswer = (provider: string) => `Waiting for ${provider}'s answer in its window.`;
 export const saysNo = (provider: string) => `${provider} says no. Its window says why. Nothing was sent.`;
 export const NO_WINDOW = "Your browser did not open the window. Allow this page to open windows, then press again.";

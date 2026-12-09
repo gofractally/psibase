@@ -12,12 +12,11 @@ import { type Answer, type Ask, type Heard, type Post, type Posted, providerOfSi
 import {
     ALREADY,
     type Asked,
-    FIRST_TIME,
     NOTHING_ASKED,
     NO_OPENER,
     POSTING,
-    SIGN_IN_FIRST,
-    answerWords,
+    POST_SIGN_IN,
+    askView,
     askWhat,
     fromWords,
     hostsToAllow,
@@ -91,23 +90,29 @@ const draw = () => {
         $("ask-site").textContent = siteName();
         $("ask-what").textContent = seen ? askWhat(seen) : failed || "…";
         $("ask-from").textContent = seen ? fromWords(seen.from) : "";
-        const signedIn = !!state.user;
-        const answered = held.answered !== null;
-        show("ask-signin", !signedIn && state.status !== "starting");
-        show("ask-first", signedIn && !answered && !known && !!seen);
-        $("ask-first").textContent = signedIn ? FIRST_TIME : "";
-        show("ask-yes", signedIn && !answered && !known && !!seen);
+        const view = askView({ starting: state.status === "starting", signedIn: !!state.user, known, answered: held.answered, seen, site: siteName() });
+        show("ask-signin", view.signIn);
+        show("ask-without", view.without);
+        show("ask-yes", view.yes);
+        show("ask-first", !!view.first);
+        $("ask-first").textContent = view.first;
         ($("ask-yes") as HTMLButtonElement).disabled = busy;
+        ($("ask-without") as HTMLButtonElement).disabled = busy;
         const said = $("ask-answer");
-        said.hidden = !(answered && seen) && signedIn;
-        said.className = answered && seen && !seen.ok ? "bad" : answered ? "good" : "note";
-        said.textContent = !signedIn ? SIGN_IN_FIRST : answered && seen ? answerWords(seen, siteName()) : "";
+        said.hidden = !view.note;
+        said.className = view.kind;
+        said.textContent = view.note;
     }
     if (held.post) {
         $("post-what").textContent = seen ? postWhat(seen) : failed || "…";
         $("post-from").textContent = seen ? postFrom(seen, held.post.seq) : "";
+        const signedOut = !state.user && state.status !== "starting";
         ($("post-go") as HTMLButtonElement).disabled = busy || !state.user;
-        if (!state.user && state.status !== "starting") $("post-said").textContent = SIGN_IN_FIRST;
+        show("post-signin", signedOut);
+        if (signedOut) {
+            $("post-said").className = "note";
+            $("post-said").textContent = POST_SIGN_IN;
+        } else if ($("post-said").textContent === POST_SIGN_IN) $("post-said").textContent = "";
     }
 };
 
@@ -131,12 +136,15 @@ const read = async () => {
 };
 
 const answer = async () => {
-    if (!held.ask || !seen || !held.site || !state.user || busy) return;
+    if (!held.ask || !seen || !held.site || busy) return;
     busy = true;
     draw();
     try {
-        await plugin.call("know_site", { site: held.site });
-        known = true;
+        // (Remembered for an account: without one, each answer is a press.)
+        if (state.user) {
+            await plugin.call("know_site", { site: held.site });
+            known = true;
+        }
         held.answered = seen.ok;
         keep();
         // Yes or no, and this chain's id. The reason is said here, not there.
@@ -234,6 +242,8 @@ window.addEventListener("message", (event: MessageEvent) => {
 
 $("ask-yes").addEventListener("click", () => void answer());
 $("ask-signin").addEventListener("click", () => void account.signIn());
+$("ask-without").addEventListener("click", () => void answer());
+$("post-signin").addEventListener("click", () => void account.signIn());
 $("post-go").addEventListener("click", () => void postReceipt());
 
 plugin.onState((next) => {
