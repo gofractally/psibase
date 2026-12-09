@@ -73,8 +73,8 @@ describe("a transfer's link", () => {
 
 describe("a chain", () => {
     it("is said by the name it has proven, or that it has proven none", () => {
-        expect(chainNameWords()).toBe("name not proven yet");
-        expect(chainNameWords("", 0)).toBe("name not proven yet");
+        expect(chainNameWords()).toBe("name not confirmed yet");
+        expect(chainNameWords("", 0)).toBe("name not confirmed yet");
         // The day is the other chain's clock's, in seconds since 1970.
         expect(chainNameWords("ChainB", 1_797_000_000)).toBe("calls itself ChainB, as of 2026-12-11");
         expect(chainNameWords("ChainB", "1797000000")).toBe("calls itself ChainB, as of 2026-12-11");
@@ -82,7 +82,7 @@ describe("a chain", () => {
         expect(dayOf(86_400)).toBe("1970-01-02");
     });
     it("is said by the host the person entered for it, or that none is entered", () => {
-        expect(providerWords("")).toBe("no provider entered");
+        expect(providerWords("")).toBe("address not known");
         expect(providerWords("chain-b.example")).toBe("chain-b.example");
     });
     it("has two hosts to allow, and a command for each", () => {
@@ -90,22 +90,22 @@ describe("a chain", () => {
         expect(allowCommand("relay.chain-b.example")).toBe("clpsi outside allow bridge relay.chain-b.example --via relay");
     });
     it("says what became of a provider entered", () => {
-        expect(providerKept(" chain-b.example ")).toBe("Kept: that chain is reached through chain-b.example.");
-        expect(providerKept("  ")).toBe("No provider is kept for that chain now.");
+        expect(providerKept(" chain-b.example ")).toBe("Kept: that network is at chain-b.example.");
+        expect(providerKept("  ")).toBe("No address is kept for that network now.");
     });
 });
 
 describe("the sentences of a waiting transfer", () => {
     it("say each state", () => {
         const said = (state: string, problem = "") => waitingState(waiting(1, state, { problem }));
-        expect(said(STATE.received)).toBe("Received.");
-        expect(said(STATE.ready)).toBe("Ready.");
-        expect(said(STATE.waiting)).toBe("Sent only a moment ago: it can be received shortly.");
-        expect(said(STATE.expired)).toBe("Expired, not received. Void it; its sender then takes it back.");
-        expect(said(STATE.voided)).toBe("Voided: it was not received in time. Its sender takes it back.");
-        expect(said(STATE.lost)).toBe("Expired, and the time to void it has passed.");
-        expect(said(STATE.notSent)).toBe("That chain knows no such transfer.");
-        expect(said(STATE.notReceived)).toBe("Not received here yet. Enter where that chain is reached under “Other chains”, to see more and to receive it.");
+        expect(said(STATE.received)).toBe("Arrived.");
+        expect(said(STATE.ready)).toBe("Ready to receive.");
+        expect(said(STATE.waiting)).toBe("Sent a moment ago: it can be received shortly.");
+        expect(said(STATE.expired)).toBe("Too late: it was not received in time. Cancel it here, and its sender can take it back.");
+        expect(said(STATE.voided)).toBe("Cancelled: it was not received in time. Its sender takes it back.");
+        expect(said(STATE.lost)).toBe("Too late, and it can no longer be cancelled here.");
+        expect(said(STATE.notSent)).toBe("That network knows no such transfer.");
+        expect(said(STATE.notReceived)).toBe("Not received here yet.");
         expect(said(STATE.unknown, "no provider of that chain is entered")).toBe("Not known: no provider of that chain is entered");
     });
     it("say what the link says, or why it says nothing", () => {
@@ -116,35 +116,35 @@ describe("the sentences of a waiting transfer", () => {
         expect(waitingAbout(bare)).toBe("This link is incomplete: it does not say what the transfer is, so it cannot be received from here.");
         const notice = waiting(1, STATE.ready, { receiver: "" });
         expect(waitingWhat(notice)).toBeNull();
-        expect(waitingAbout(notice)).toBe("Not a transfer: that chain's word that a transfer sent from here was not received in time.");
+        expect(waitingAbout(notice)).toBe("Not a transfer: that network's word that a transfer sent from here did not arrive in time.");
     });
     it("say what the bridge would refuse in place of the state", () => {
         expect(waitingNote(waiting(1, STATE.ready, { refused: "its receiver is not an account here" }))).toBe("The bridge would refuse it: its receiver is not an account here.");
-        expect(waitingNote(waiting(1, STATE.ready))).toBe("Ready.");
+        expect(waitingNote(waiting(1, STATE.ready))).toBe("Ready to receive.");
     });
 });
 
 describe("the sentences of a transfer sent", () => {
     it("say each state", () => {
         const said = (state: string, more = {}) => sentState(progress(0, state, more));
-        expect(said(STATE.sent)).toBe("Sent. It arrives when somebody receives it there with the link below. This chain is not told when it has: ask the receiver.");
-        expect(said(STATE.canTakeBack)).toBe("It was not received in time and was voided there.");
-        expect(said(STATE.canTakeBack, { has_body: false })).toBe("It was not received in time and was voided there. To take it back this device needs the transfer's link, which it does not have: the device it was sent from has it.");
-        expect(said(STATE.takenBack)).toBe("It was not received in time, and you took it back.");
-        expect(said(STATE.notSent)).toBe("This chain does not show this transfer as sent yet.");
-        expect(said(STATE.unknown, { problem: "no such app: relay" })).toBe("Whether it was sent could not be read: no such app: relay");
+        expect(said(STATE.sent)).toBe("On its way. It arrives when it is opened on the other network.");
+        expect(said(STATE.canTakeBack)).toBe("It did not arrive in time and was cancelled there. You can take it back.");
+        expect(said(STATE.canTakeBack, { has_body: false })).toBe("It did not arrive in time and was cancelled there. To take it back you need the device it was sent from.");
+        expect(said(STATE.takenBack)).toBe("It did not arrive in time, and you took it back.");
+        expect(said(STATE.notSent)).toBe("Not shown as sent yet.");
+        expect(said(STATE.unknown, { problem: "no such app: relay" })).toBe("Could not be read: no such app: relay");
     });
     it("say the two steps", () => {
-        expect(steps(progress(0, STATE.sent))).toEqual([["Locked here", "done"], ["Received on that chain", "this chain is not told"]]);
-        expect(steps(progress(0, STATE.canTakeBack))).toEqual([["Locked here", "done"], ["Received on that chain", "not received in time"]]);
-        expect(steps(progress(0, STATE.notSent, { locked: false }))).toEqual([["Wrapped token on its way home from here", "not known"], ["Received on that chain", "this chain is not told"]]);
+        expect(steps(progress(0, STATE.sent))).toEqual([["Held here", "done"], ["Arrived on the other network", "not known here"]]);
+        expect(steps(progress(0, STATE.canTakeBack))).toEqual([["Held here", "done"], ["Arrived on the other network", "not in time"]]);
+        expect(steps(progress(0, STATE.notSent, { locked: false }))).toEqual([["On its way home from here", "not known"], ["Arrived on the other network", "not known here"]]);
     });
     it("say until when it can be received, while it is shown as sent", () => {
         // 2026-12-11 14:40 UTC.
         expect(momentOf(1_797_000_000)).toBe("2026-12-11 14:40 UTC");
         expect(untilWhen(progress(0, STATE.sent, { expires: 1_797_000_000 }))).toBe("It can be received until 2026-12-11 14:40 UTC.");
         expect(untilWhen(progress(0, STATE.sent, { expires: "1797000000", expired: true }))).toBe(
-            "It could be received until 2026-12-11. If it was not, it is first voided on the other chain; this chain is then told, and you take it back here.",
+            "It could be received until 2026-12-11. If it was not, it is cancelled on the other network first; then you can take it back here.",
         );
         // Not known; and once this chain was told, the other sentences say it.
         expect(untilWhen(progress(0, STATE.sent))).toBeNull();
@@ -155,9 +155,9 @@ describe("the sentences of a transfer sent", () => {
         expect(youHave("CFE", "120.00")).toBe("CFE   you have 120.00");
     });
     it("say when it can be taken back", () => {
-        expect(takeBackAfter("7")).toBe("If it is not received in 7 days you can take it back.");
-        expect(takeBackAfter("1")).toBe("If it is not received in 1 day you can take it back.");
-        expect(takeBackAfter(" ")).toBe("If it is not received in 7 days you can take it back.");
+        expect(takeBackAfter("7")).toBe("If it does not arrive in 7 days you can take it back.");
+        expect(takeBackAfter("1")).toBe("If it does not arrive in 1 day you can take it back.");
+        expect(takeBackAfter(" ")).toBe("If it does not arrive in 7 days you can take it back.");
     });
 });
 

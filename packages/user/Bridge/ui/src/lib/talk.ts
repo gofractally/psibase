@@ -34,9 +34,16 @@ export type Post = { bridge: 1; type: "post"; id: string; fromChain: string; seq
  * has followed, so that the proof the sender exports starts there.
  */
 export type Want = { bridge: 1; type: "want"; id: string; changes: number };
+/**
+ * Window to the page that opened it, every second while it is open: "I
+ * am here". A sending page that came back from the wallet (a new
+ * document, which may not open a window without a press) gets the window
+ * back from this message's source. It says nothing else.
+ */
+export type Here = { bridge: 1; type: "here"; id: string };
 /** Window to sending page: it was posted, or not. Advice. */
 export type Posted = { bridge: 1; type: "posted"; id: string; ok: boolean };
-export type Message = Ask | Heard | Answer | Post | Want | Posted;
+export type Message = Ask | Heard | Answer | Post | Want | Posted | Here;
 
 const keys = (value: object, ...names: string[]) => Object.keys(value).length === names.length && names.every((name) => name in value);
 
@@ -52,6 +59,8 @@ export const readMessage = (data: unknown): Message | null => {
             return keys(m, "bridge", "type", "id", "fromChain", "body") && chain(m.fromChain) && body(m.body) ? { bridge: 1, type: "ask", id: m.id, fromChain: m.fromChain, body: m.body } : null;
         case "heard":
             return keys(m, "bridge", "type", "id") ? { bridge: 1, type: "heard", id: m.id } : null;
+        case "here":
+            return keys(m, "bridge", "type", "id") ? { bridge: 1, type: "here", id: m.id } : null;
         case "answer":
             return keys(m, "bridge", "type", "id", "ok", "chain") && typeof m.ok === "boolean" && chain(m.chain) ? { bridge: 1, type: "answer", id: m.id, ok: m.ok, chain: m.chain } : null;
         case "post":

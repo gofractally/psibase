@@ -82,6 +82,28 @@ describe("the other chain's window", () => {
         expect(done[2]).toEqual({ bridge: 1, type: "posted", id, ok: true });
     });
 
+    it("takes back a window it did not open itself, from that window's own “here” at the expected origin, and from nothing else", () => {
+        const p = played();
+        let found = 0;
+        p.other.expect("chainb.example", () => found++);
+        expect(p.other.isOpen("chainb.example")).toBe(false);
+        const here = { bridge: 1, type: "here", id };
+        // Another origin's window, a message that is no "here", something that is no window: not taken.
+        p.say(p.peer, "https://bridge.evil.example", here);
+        p.say(p.peer, "https://bridge.chainb.example", { bridge: 1, type: "heard", id });
+        p.say("not a window", "https://bridge.chainb.example", here);
+        expect(found).toBe(0);
+        p.say(p.peer, "https://bridge.chainb.example", here);
+        expect(found).toBe(1);
+        expect(p.other.isOpen("chainb.example")).toBe(true);
+        expect(p.opened).toEqual([]);
+        // It is this page's window now: a transfer is handed to it, at that origin. Its later "here" is nothing.
+        p.other.post({ bridge: 1, type: "post", id, fromChain: chain, seq: "7", body: "AD4", proof: null }, () => {});
+        expect(p.sent.map((s) => s.origin)).toEqual(["https://bridge.chainb.example"]);
+        p.say(p.peer, "https://bridge.chainb.example", here);
+        expect(found).toBe(1);
+    });
+
     it("says so when the browser opened no window", () => {
         const other = otherWindow({ open: () => null, onMessage: () => () => {} }, () => () => {});
         expect(other.open("chainb.example")).toBe(false);

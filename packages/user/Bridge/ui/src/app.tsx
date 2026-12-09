@@ -18,6 +18,9 @@ import {
     CANNOT_SEE_BALANCES,
     DECIDE_IN_WALLET,
     DEFAULT_DAYS,
+    CANCEL_TRANSFER,
+    DETAILS,
+    FORGOTTEN,
     FROM,
     HOST_WAS_ASKED,
     HOW_IT_COMES_BACK,
@@ -45,7 +48,6 @@ import {
     TRYING_AGAIN,
     VOIDED,
     allowCommand,
-    forgotten,
     hostCannotConfirm,
     hostsToAllow,
     linkParts,
@@ -62,16 +64,20 @@ import {
     why,
     youHave,
     NO_PROVIDER_KEPT,
-    NEXT,
+    SEND,
     NO_WINDOW,
+    OTHER_NETWORK,
     NOT_READABLE,
-    POST_RECEIPT,
     SEND_TO_IT,
+    WINDOW_GONE_SECONDS,
     SHOWING,
+    TITLES,
     TO_FORM,
+    VALID_DAYS,
     VALIDATE,
     WHERE_TITLE,
     cannotShowYet,
+    finishOn,
     firstTime,
     handedOver,
     namedChain,
@@ -81,9 +87,11 @@ import {
     otherChainNow,
     postedSaid,
     saysNo,
+    sentTo,
     sourceWords,
     waitingAnswer,
     whatOpens,
+    windowClosed,
     youComeBack,
 } from "@/lib/words";
 
@@ -307,7 +315,7 @@ export const App = ({
     // ---- the send form ----
 
     const [form, setForm] = useState({ token: "", amount: "", to: "", days: String(DEFAULT_DAYS), from: OWN_BALANCE });
-    const [receipt, setReceipt] = useState<{ link: string; chain: string } | null>(null);
+    const [receipt, setReceipt] = useState<{ link: string; chain: string; said: string } | null>(null);
     const amountField = useRef<HTMLInputElement>(null);
     // THE TOKEN IS A CHOICE where the plugin lists the person's tokens; a
     // wrapped one goes only home.
@@ -344,13 +352,19 @@ export const App = ({
      */
     type Going = { receiver: string; provider: string; token: string; amount: string; days: string; from: PaidFrom; body: string; stage: "confirm" | "asking" | "named"; chain: string; home: string };
     const [going, setGoing] = useState<Going | null>(null);
+    // "More" opens by itself when there is a transfer to open there (the page was opened by a transfer's link).
+    const more = useRef<HTMLDetailsElement>(null);
+    const toOpen = waiting.length + (shown ? 1 : 0);
+    useEffect(() => {
+        if (toOpen > 0 && more.current) more.current.open = true;
+    }, [toOpen]);
 
     /** Hands a sent transfer to the other chain's window, which then offers "Post receipt?". */
     const handOver = async (key: string, provider: string, chain: string, link: string) => {
         const parts = linkParts(link);
         const window_ = other.current;
         if (!parts || !window_) return;
-        if (!window_.open(provider)) return say(key, { text: NO_WINDOW, bad: true });
+        if (!window_.isOpen(provider) && !window_.open(provider)) return say(key, { text: NO_WINDOW, bad: true });
         let here: string;
         try {
             here = await plugin.call("this_chain", {});
@@ -380,7 +394,7 @@ export const App = ({
                 } catch (error) {
                     // (Not provable yet: a few seconds after the send.)
                     if (!String((error as Error)?.message ?? error).startsWith("not-ready:")) return say(key, { text: why(error), bad: true, allow: notAllowed(error) ? here : undefined });
-                    if (waited >= MAX_WAIT_SECONDS) return say(key, { text: cannotShowYet(waited), bad: true });
+                    if (waited >= MAX_WAIT_SECONDS) return say(key, { text: cannotShowYet(provider), bad: true });
                     await pause(RETRY_SECONDS * 1000);
                 }
             }
@@ -398,14 +412,29 @@ export const App = ({
         }
         await press("send", draft.chain, async () => {
             const sentNow = await plugin.call("send", { token: draft.token, amount: draft.amount, to_chain: draft.chain, receiver: draft.receiver, days: Number(days), from: draft.from });
-            if (sentNow.link) setReceipt({ link: sentNow.link, chain: draft.chain.toLowerCase() });
+            if (sentNow.link) setReceipt({ link: sentNow.link, chain: draft.chain.toLowerCase(), said: sentNow.text });
             bridge.name(draft.chain.toLowerCase());
             sentLink = sentNow.link;
-            return sentNow.text;
+            // (The plugin's own account of it is under "Details".)
+            return sentTo(`${draft.amount} ${tokens?.find((token) => String(token.token) === draft.token.trim())?.token_name ?? draft.token.trim().toUpperCase()}`, draft.receiver, draft.provider);
         });
-        // THE CHECK WINDOW IS STILL OPEN: it is handed the transfer, and offers "Post receipt?".
+        // THE OTHER NETWORK'S WINDOW takes it from here: handed the transfer, it receives it there. Still open:
+        // at once. This page came back from the wallet (a new document): the window is taken back when it
+        // says "here", with no press; if it was closed, the transfer's row has the button.
         const provider = draft.provider;
-        if (sentLink && provider && other.current?.isOpen(provider)) await handOver("send-post", provider, draft.chain.toLowerCase(), sentLink);
+        const chain = draft.chain.toLowerCase();
+        if (sentLink && provider) {
+            const link = sentLink;
+            if (other.current?.isOpen(provider)) await handOver("send-post", provider, chain, link);
+            else {
+                let found = false;
+                other.current?.expect(provider, () => {
+                    found = true;
+                    void handOver("send-post", provider, chain, link);
+                });
+                void pause(WINDOW_GONE_SECONDS * 1000).then(() => !found && say("send-post", { text: windowClosed(provider), bad: false }));
+            }
+        }
         // THE WALLET NEEDS THE PERSON: what was entered is kept for when they are back.
         if (asked.current.send && user) keepDraft(user, { ...draft, again });
     };
@@ -458,7 +487,10 @@ export const App = ({
             const body = await plugin.call("preview", { token: form.token, amount: form.amount, receiver: to.receiver });
             const kept = used.find((row) => row.provider === to.provider)?.chain ?? "";
             if (kept) bridge.name(kept);
-            setGoing({ ...to, token: form.token, amount: form.amount, days, from: form.from, body, stage: "confirm", chain: kept, home: chosen?.home_chain ?? "" });
+            const next: Going = { ...to, token: form.token, amount: form.amount, days, from: form.from, body, stage: "confirm", chain: kept, home: chosen?.home_chain ?? "" };
+            setGoing(next);
+            // A NETWORK SENT TO BEFORE: its window is opened by this very press, and asked.
+            if (kept) await check(next);
         } catch (error) {
             say("send", { text: why(error), bad: true });
         } finally {
@@ -466,8 +498,8 @@ export const App = ({
         }
     };
 
-    /** "Check with <provider>", pressed: the window opens, and is asked. */
-    const check = async () => {
+    /** The other network's window opens (on a press: Send for a network sent to before, else Continue), and is asked. */
+    const check = async (going: Going | null) => {
         const window_ = other.current;
         if (!going || !window_) return;
         if (!window_.open(going.provider)) return say("send", { text: NO_WINDOW, bad: true });
@@ -566,117 +598,9 @@ export const App = ({
                 )}
                 {bridge.failure && <p role="alert" className="text-destructive text-sm" data-testid="failure">{bridge.failure}</p>}
 
-                {/* 1. What arrived: it is here, and one press takes it. */}
-                {user && (
-                    <Section id="received" title="Received, not yet in your balance">
-                        {deposits.length === 0 ? (
-                            <Quiet>{bridge.loaded ? "Nothing." : "…"}</Quiet>
-                        ) : (
-                            <ul className="space-y-3">
-                                {deposits.map((deposit) => {
-                                    return (
-                                        <Row
-                                            key={deposit.token}
-                                            testid="deposit"
-                                            data={{ "data-token": String(deposit.token) }}
-                                            buttons={
-                                                <Button size="sm" disabled={busy.received} data-testid="take" onClick={() => void press("received", null, async () => (await plugin.call("take", { token: deposit.token })).text)}>
-                                                    Take into balance
-                                                </Button>
-                                            }
-                                        >
-                                            <p className="font-medium">{deposit.amount} {deposit.token_name}</p>
-                                        </Row>
-                                    );
-                                })}
-                            </ul>
-                        )}
-                        <Note said={said.received} decide={decide("received")} />
-                    </Section>
-                )}
-
-                {/* 2. The transfers the person holds a link for. */}
-                <Section id="waiting" title="Waiting for you">
-                    {waitingRows.length === 0 ? (
-                        <Quiet>{NOTHING_WAITING}</Quiet>
-                    ) : (
-                        <ul className="space-y-3">
-                            {waitingRows.map((row) => {
-                                const key = keyOf(row);
-                                const seq = Number(row.seq);
-                                const what = waitingWhat(row);
-                                const about = waitingAbout(row);
-                                return (
-                                    <Row
-                                        key={key}
-                                        testid="waiting-row"
-                                        data={{ "data-chain": row.from_chain, "data-seq": String(row.seq), "data-state": row.state }}
-                                        buttons={
-                                            <>
-                                                {canReceive(row) && (
-                                                    <Button size="sm" disabled={busy[key]} data-testid="receive" onClick={() =>
-                                                        void press(key, row.from_chain, async () => (await plugin.call("receive", { from_chain: row.from_chain, seq, body: "" })).text, "link")
-                                                    }>
-                                                        Receive
-                                                    </Button>
-                                                )}
-                                                {row.state === STATE.expired && (
-                                                    <Button size="sm" disabled={busy[key]} data-testid="void" onClick={() => void press(key, row.from_chain, async () => ((await plugin.call("void", { from_chain: row.from_chain, seq })), VOIDED))}>
-                                                        Void
-                                                    </Button>
-                                                )}
-                                                <Button
-                                                    size="sm"
-                                                    variant="outline"
-                                                    disabled={busy[key]}
-                                                    data-testid="forget"
-                                                    onClick={() => {
-                                                        // One only shown (nobody signed in) was never kept: nothing to ask.
-                                                        if (row === shown) {
-                                                            bridge.setShown(null);
-                                                            say("link", null);
-                                                            return;
-                                                        }
-                                                        void press("link", null, async () => ((await plugin.call("forget_link", { from_chain: row.from_chain, seq })), forgotten(row.seq)));
-                                                    }}
-                                                >
-                                                    Forget
-                                                </Button>
-                                            </>
-                                        }
-                                    >
-                                        {what && <p className="font-medium">{what}</p>}
-                                        <p className="flex flex-wrap items-baseline gap-x-2">
-                                            <span>number {String(row.seq)}, from</span>
-                                            {chainName(row.from_chain)}
-                                        </p>
-                                        {about && <p>{about}</p>}
-                                        <p className="text-muted-foreground" data-testid="waiting-note">{waitingNote(row)}</p>
-                                        <Note said={said[key]} provider={providers[row.from_chain]} />
-                                    </Row>
-                                );
-                            })}
-                        </ul>
-                    )}
-                    <form
-                        className="flex flex-wrap items-end gap-2 border-t pt-3"
-                        onSubmit={(event) => {
-                            event.preventDefault();
-                            void open(linkParts(pasted)).then((ok) => ok && setPasted(""));
-                        }}
-                    >
-                        <div className="min-w-0 flex-1 basis-64 space-y-1">
-                            <Label htmlFor="open-link">Open a link</Label>
-                            <Input id="open-link" data-testid="link-field" value={pasted} onChange={(event) => setPasted(event.target.value)} placeholder="Paste the link the sender gave you" autoComplete="off" />
-                        </div>
-                        <Button type="submit" variant="outline" disabled={busy.link} data-testid="open-link">Open</Button>
-                    </form>
-                    <Note said={said.link} provider={providers[linkChain]} />
-                </Section>
-
                 {/* 3. Send. */}
                 {user && (
-                    <Section id="send" title="Send to another chain">
+                    <Section id="send" title={TITLES.send}>
                         <form className="space-y-3" onSubmit={send}>
                             {bridge.tokensNotGranted && (
                                 <div className="flex flex-wrap items-center gap-3 text-sm" data-testid="balances-not-seen">
@@ -759,7 +683,7 @@ export const App = ({
                                     )}
                                 </div>
                                 <div className="space-y-1">
-                                    <Label htmlFor="send-days">Can be received for (days)</Label>
+                                    <Label htmlFor="send-days">{VALID_DAYS}</Label>
                                     <Input id="send-days" data-testid="send-days" value={form.days} onChange={(event) => setForm({ ...form, days: event.target.value })} inputMode="numeric" autoComplete="off" />
                                 </div>
                             </div>
@@ -767,7 +691,7 @@ export const App = ({
                             {SEND_HINTS.map((hint) => (
                                 <Quiet key={hint}>{hint}</Quiet>
                             ))}
-                            <Button type="submit" disabled={busy.send || going?.stage === "asking"} data-testid="send-button">{NEXT}</Button>
+                            <Button type="submit" disabled={busy.send || going?.stage === "asking"} data-testid="send-button">{SEND}</Button>
                         </form>
                         {/* WHERE THIS GOES: shown before anything is opened or sent. */}
                         {going && (
@@ -787,7 +711,7 @@ export const App = ({
                                     <>
                                         <p className="text-sm" data-testid="need-account">{needAccount(going.provider)}</p>
                                         <Quiet>{whatOpens(going.provider, going.receiver)}</Quiet>
-                                        <Button type="button" data-testid="check-button" onClick={() => void check()}>{VALIDATE}</Button>
+                                        <Button type="button" data-testid="check-button" onClick={() => void check(going)}>{VALIDATE}</Button>
                                         <p className="text-muted-foreground text-sm" data-testid="no-account">{noAccount(going.provider)}</p>
                                     </>
                                 )}
@@ -799,17 +723,50 @@ export const App = ({
                         <Note said={said.send} provider={going?.provider} decide={decide("send")} typed />
                         <Note said={said["send-post"]} />
                         {receipt && (
-                            <div className="space-y-2" data-testid="send-receipt">
-                                <Link link={receipt.link} onCopy={() => copy("send-copy", receipt.link)} />
-                                <Note said={said["send-copy"]} />
-                            </div>
+                            <details className="text-sm" data-testid="send-receipt">
+                                <summary className="text-muted-foreground cursor-pointer">{DETAILS}</summary>
+                                <div className="space-y-2 pt-2">
+                                    <Quiet>{receipt.said}</Quiet>
+                                    <Link link={receipt.link} onCopy={() => copy("send-copy", receipt.link)} />
+                                    <Note said={said["send-copy"]} />
+                                </div>
+                            </details>
                         )}
+                    </Section>
+                )}
+
+                {/* 1. What arrived: it is here, and one press takes it. */}
+                {user && (
+                    <Section id="received" title={TITLES.received}>
+                        {deposits.length === 0 ? (
+                            <Quiet>{bridge.loaded ? "Nothing." : "…"}</Quiet>
+                        ) : (
+                            <ul className="space-y-3">
+                                {deposits.map((deposit) => {
+                                    return (
+                                        <Row
+                                            key={deposit.token}
+                                            testid="deposit"
+                                            data={{ "data-token": String(deposit.token) }}
+                                            buttons={
+                                                <Button size="sm" disabled={busy.received} data-testid="take" onClick={() => void press("received", null, async () => (await plugin.call("take", { token: deposit.token })).text)}>
+                                                    Take into balance
+                                                </Button>
+                                            }
+                                        >
+                                            <p className="font-medium">{deposit.amount} {deposit.token_name}</p>
+                                        </Row>
+                                    );
+                                })}
+                            </ul>
+                        )}
+                        <Note said={said.received} decide={decide("received")} />
                     </Section>
                 )}
 
                 {/* 4. What the person sent from this device. */}
                 {user && (
-                    <Section id="sent" title="On its way">
+                    <Section id="sent" title={TITLES.sent}>
                         <Quiet>{HOW_IT_COMES_BACK}</Quiet>
                         {sent.length === 0 ? (
                             <Quiet>{bridge.loaded ? NOTHING_SENT : "…"}</Quiet>
@@ -825,7 +782,7 @@ export const App = ({
                                             buttons={
                                                 row.state === STATE.sent && !row.expired && row.has_body ? (
                                                     <Button size="sm" variant="outline" disabled={busy[key]} data-testid="post-receipt" onClick={() => (providerOfChain(row.to_chain) ? void handOver(key, providerOfChain(row.to_chain), row.to_chain, row.link) : say(key, { text: NO_PROVIDER_KEPT, bad: true }))}>
-                                                        {POST_RECEIPT}
+                                                        {finishOn(providerOfChain(row.to_chain) || OTHER_NETWORK)}
                                                     </Button>
                                                 ) : row.state === STATE.canTakeBack && row.has_body ? (
                                                     <Button size="sm" disabled={busy[key]} data-testid="take-back" onClick={() => void press(key, row.to_chain, async () => (await plugin.call("take_back", { to_chain: row.to_chain, seq: Number(row.seq) })).text)}>
@@ -834,27 +791,35 @@ export const App = ({
                                                 ) : undefined
                                             }
                                         >
-                                            <p className="font-medium">{row.amount} {row.token_name} to {row.receiver}</p>
-                                            <p className="flex flex-wrap items-baseline gap-x-2">
-                                                <span>number {String(row.seq)}, to</span>
-                                                {chainName(row.to_chain)}
+                                            <p className="font-medium" data-testid="sent-what">
+                                                {row.amount} {row.token_name} to {row.receiver}
+                                                {providerOfChain(row.to_chain) ? `@${providerOfChain(row.to_chain)}` : ""}
                                             </p>
-                                            <ol className="text-muted-foreground space-y-0.5">
-                                                {steps(row).map(([what, how], at) => (
-                                                    <li key={what} className="flex flex-wrap justify-between gap-x-4" data-testid="step">
-                                                        <span>({at + 1}) {what}</span>
-                                                        <span>{how}</span>
-                                                    </li>
-                                                ))}
-                                            </ol>
                                             <p data-testid="sent-note">{sentState(row)}</p>
-                                            {untilWhen(row) && <p data-testid="until-when">{untilWhen(row)}</p>}
-                                            {row.state === STATE.sent && (
-                                                <>
-                                                    <Quiet>{KEEP_THE_LINK}</Quiet>
-                                                    <Link link={row.link} onCopy={() => copy(key, row.link)} />
-                                                </>
-                                            )}
+                                            <details className="text-muted-foreground" data-testid="sent-details">
+                                                <summary className="cursor-pointer">{DETAILS}</summary>
+                                                <div className="space-y-1 pt-1">
+                                                    <p className="flex flex-wrap items-baseline gap-x-2">
+                                                        <span>number {String(row.seq)}, to</span>
+                                                        {chainName(row.to_chain)}
+                                                    </p>
+                                                    <ol className="space-y-0.5">
+                                                        {steps(row).map(([what, how], at) => (
+                                                            <li key={what} className="flex flex-wrap justify-between gap-x-4" data-testid="step">
+                                                                <span>({at + 1}) {what}</span>
+                                                                <span>{how}</span>
+                                                            </li>
+                                                        ))}
+                                                    </ol>
+                                                    {untilWhen(row) && <p data-testid="until-when">{untilWhen(row)}</p>}
+                                                    {row.state === STATE.sent && (
+                                                        <>
+                                                            <p>{KEEP_THE_LINK}</p>
+                                                            <Link link={row.link} onCopy={() => copy(key, row.link)} />
+                                                        </>
+                                                    )}
+                                                </div>
+                                            </details>
                                             <Note said={said[key]} provider={providers[row.to_chain]} />
                                         </Row>
                                     );
@@ -864,8 +829,91 @@ export const App = ({
                     </Section>
                 )}
 
+                {/* LESS OFTEN NEEDED, and with more detail: a transfer opened by its link, the other networks, what is held. */}
+                <details className="space-y-4" data-testid="more" ref={more}>
+                    <summary className="text-muted-foreground cursor-pointer text-sm">{TITLES.more}</summary>
+                    <div className="space-y-4 pt-4">
+                {/* 2. The transfers the person holds a link for. */}
+                <Section id="waiting" title={TITLES.waiting}>
+                    {waitingRows.length === 0 ? (
+                        <Quiet>{NOTHING_WAITING}</Quiet>
+                    ) : (
+                        <ul className="space-y-3">
+                            {waitingRows.map((row) => {
+                                const key = keyOf(row);
+                                const seq = Number(row.seq);
+                                const what = waitingWhat(row);
+                                const about = waitingAbout(row);
+                                return (
+                                    <Row
+                                        key={key}
+                                        testid="waiting-row"
+                                        data={{ "data-chain": row.from_chain, "data-seq": String(row.seq), "data-state": row.state }}
+                                        buttons={
+                                            <>
+                                                {canReceive(row) && (
+                                                    <Button size="sm" disabled={busy[key]} data-testid="receive" onClick={() =>
+                                                        void press(key, row.from_chain, async () => (await plugin.call("receive", { from_chain: row.from_chain, seq, body: "" })).text, "link")
+                                                    }>
+                                                        Receive
+                                                    </Button>
+                                                )}
+                                                {row.state === STATE.expired && (
+                                                    <Button size="sm" disabled={busy[key]} data-testid="void" onClick={() => void press(key, row.from_chain, async () => ((await plugin.call("void", { from_chain: row.from_chain, seq })), VOIDED))}>
+                                                        {CANCEL_TRANSFER}
+                                                    </Button>
+                                                )}
+                                                <Button
+                                                    size="sm"
+                                                    variant="outline"
+                                                    disabled={busy[key]}
+                                                    data-testid="forget"
+                                                    onClick={() => {
+                                                        // One only shown (nobody signed in) was never kept: nothing to ask.
+                                                        if (row === shown) {
+                                                            bridge.setShown(null);
+                                                            say("link", null);
+                                                            return;
+                                                        }
+                                                        void press("link", null, async () => ((await plugin.call("forget_link", { from_chain: row.from_chain, seq })), FORGOTTEN));
+                                                    }}
+                                                >
+                                                    Forget
+                                                </Button>
+                                            </>
+                                        }
+                                    >
+                                        {what && <p className="font-medium">{what}</p>}
+                                        <p className="flex flex-wrap items-baseline gap-x-2">
+                                            <span>number {String(row.seq)}, from</span>
+                                            {chainName(row.from_chain)}
+                                        </p>
+                                        {about && <p>{about}</p>}
+                                        <p className="text-muted-foreground" data-testid="waiting-note">{waitingNote(row)}</p>
+                                        <Note said={said[key]} provider={providers[row.from_chain]} />
+                                    </Row>
+                                );
+                            })}
+                        </ul>
+                    )}
+                    <form
+                        className="flex flex-wrap items-end gap-2 border-t pt-3"
+                        onSubmit={(event) => {
+                            event.preventDefault();
+                            void open(linkParts(pasted)).then((ok) => ok && setPasted(""));
+                        }}
+                    >
+                        <div className="min-w-0 flex-1 basis-64 space-y-1">
+                            <Label htmlFor="open-link">Open a link</Label>
+                            <Input id="open-link" data-testid="link-field" value={pasted} onChange={(event) => setPasted(event.target.value)} placeholder="Paste the link the sender gave you" autoComplete="off" />
+                        </div>
+                        <Button type="submit" variant="outline" disabled={busy.link} data-testid="open-link">Open</Button>
+                    </form>
+                    <Note said={said.link} provider={providers[linkChain]} />
+                </Section>
+
                 {/* 5. Where each other chain is reached. */}
-                <Section id="chains" title="Other chains">
+                <Section id="chains" title={TITLES.chains}>
                     <Quiet>{PROVIDER_WHY}</Quiet>
                     {chains.length === 0 ? (
                         <Quiet>{NO_OTHER_CHAINS}</Quiet>
@@ -921,7 +969,7 @@ export const App = ({
                 </Section>
 
                 {/* Everywhere: the tokens of other chains here, and what is locked here. */}
-                <Section id="wrapped" title="Your tokens from other chains">
+                <Section id="wrapped" title={TITLES.wrapped}>
                     {holdings.wrapped.length === 0 ? (
                         <Quiet>{bridge.loaded ? NO_WRAPPED : "…"}</Quiet>
                     ) : (
@@ -961,7 +1009,7 @@ export const App = ({
                     )}
                 </Section>
 
-                <Section id="locked" title="Locked here for other chains">
+                <Section id="locked" title={TITLES.locked}>
                     {holdings.locked.length === 0 ? (
                         <Quiet>{NOTHING_LOCKED}</Quiet>
                     ) : (
@@ -978,6 +1026,8 @@ export const App = ({
                         </ul>
                     )}
                 </Section>
+                    </div>
+                </details>
             </main>
         </div>
     );

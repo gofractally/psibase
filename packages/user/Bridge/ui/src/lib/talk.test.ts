@@ -6,7 +6,7 @@ const chain = "ab".repeat(32);
 const id = "0123456789abcdef01234567";
 
 describe("the messages between the two pages", () => {
-    it("reads each of the six shapes and gives back only what the shape has", () => {
+    it("reads each of the seven shapes and gives back only what the shape has", () => {
         expect(readMessage({ bridge: 1, type: "ask", id, fromChain: chain, body: "AD4_-x" })).toEqual({ bridge: 1, type: "ask", id, fromChain: chain, body: "AD4_-x" });
         expect(readMessage({ bridge: 1, type: "heard", id })).toEqual({ bridge: 1, type: "heard", id });
         expect(readMessage({ bridge: 1, type: "answer", id, ok: true, chain })).toEqual({ bridge: 1, type: "answer", id, ok: true, chain });
@@ -14,6 +14,8 @@ describe("the messages between the two pages", () => {
         expect(readMessage({ bridge: 1, type: "post", id, fromChain: chain, seq: "7", body: "AD4", proof: "AAEC" })?.type).toBe("post");
         expect(readMessage({ bridge: 1, type: "posted", id, ok: false })).toEqual({ bridge: 1, type: "posted", id, ok: false });
         expect(readMessage({ bridge: 1, type: "want", id, changes: 3 })).toEqual({ bridge: 1, type: "want", id, changes: 3 });
+        expect(readMessage({ bridge: 1, type: "here", id })).toEqual({ bridge: 1, type: "here", id });
+        expect(readMessage({ bridge: 1, type: "here", id, more: 1 })).toBeNull();
         for (const changes of [-1, 1.5, "3", 2 ** 32, null]) expect(readMessage({ bridge: 1, type: "want", id, changes })).toBeNull();
     });
 

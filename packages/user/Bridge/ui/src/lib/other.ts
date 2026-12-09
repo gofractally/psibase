@@ -26,6 +26,12 @@ export const browserWindows: Windows = {
 export type Other = {
     /** Opens (or brings forward) the provider's check window. False: the browser opened none. */
     open(provider: string): boolean;
+    /**
+     * A window of that provider that THIS DOCUMENT did not open (the page
+     * came back from the wallet; the window is still there): when it says
+     * "here", it is this page's window again, and `found` is called, once.
+     */
+    expect(provider: string, found: () => void): void;
     /** Whether a window of that provider is open now. */
     isOpen(provider: string): boolean;
     /** Asks until heard; the answer comes to `answered`, once. */
@@ -47,12 +53,22 @@ export const otherWindow = (windows: Windows, every: (run: () => void, ms: numbe
     let provider = "";
     let repeating: (() => void) | null = null;
     let waiting: { id: string; heard: boolean; on: (message: Message) => void } | null = null;
+    let expected: (() => void) | null = null;
     const origin = () => bridgeOrigin(provider);
     const quiet = () => {
         repeating?.();
         repeating = null;
     };
     const unhear = windows.onMessage((from, at, data) => {
+        // A WINDOW THIS PAGE EXPECTS (it was opened before the page left for the wallet): taken back from its
+        // own "here", which the browser says came from that origin.
+        if (expected && (!peer || peer.closed) && provider && at === origin() && readMessage(data)?.type === "here" && from && typeof (from as Peer).postMessage === "function") {
+            peer = from as Peer;
+            const found = expected;
+            expected = null;
+            found();
+            return;
+        }
         // Only the window this page opened, and only at the origin it was opened at.
         if (!peer || from !== peer || at !== origin()) return;
         const message = readMessage(data);
@@ -92,9 +108,18 @@ export const otherWindow = (windows: Windows, every: (run: () => void, ms: numbe
             }
             quiet();
             waiting = null;
+            expected = null;
             provider = to;
             peer = windows.open(checkAddress(to));
             return !!peer;
+        },
+        expect(to, found) {
+            if (peer && !peer.closed && provider === to) return found();
+            quiet();
+            waiting = null;
+            peer = null;
+            provider = to;
+            expected = found;
         },
         isOpen: (to) => !!peer && !peer.closed && provider === to,
         ask: (ask, answered) => say(ask, (message) => message.type === "answer" && answered(message)),
@@ -106,6 +131,7 @@ export const otherWindow = (windows: Windows, every: (run: () => void, ms: numbe
         stop() {
             quiet();
             waiting = null;
+            expected = null;
             unhear();
         },
     };

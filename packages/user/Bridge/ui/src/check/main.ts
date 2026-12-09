@@ -7,7 +7,7 @@
 // (pure, tested); this file draws and calls this chain's own plugin.
 import { type ClientPluginState, account, clientPlugin } from "@psibase/common-lib";
 
-import { type Answer, type Ask, type Heard, type Post, type Posted, type Want, providerOfSite, readMessage } from "@/lib/talk";
+import { type Answer, type Ask, type Heard, type Here, type Post, type Posted, type Want, newId, providerOfSite, readMessage } from "@/lib/talk";
 
 import {
     ALREADY,
@@ -15,6 +15,7 @@ import {
     NOTHING_ASKED,
     NO_OPENER,
     POSTING,
+    byItself,
     askView,
     askWhat,
     fromWords,
@@ -25,6 +26,7 @@ import {
     postWhat,
     postView,
     posted,
+    tooManyByItself,
 } from "./words";
 
 type Methods = {
@@ -71,12 +73,14 @@ let busy = false;
 let failed = "";
 /** The receipt's line holds what is waited for, not what a press said. */
 let waitNote = false;
+/** The transfer this window tried to receive by itself (its message's id): once each. */
+let tried = "";
 /** Why this chain could not say where it is, for the proof to start from. */
 let wantFailed = "";
 const opener = (): Window | null => (window.opener && window.opener !== window ? (window.opener as Window) : null);
 
 /** A message to the page that opened this window: to the origin that asked, and no other. */
-const tell = (message: Heard | Answer | Want | Posted) => {
+const tell = (message: Heard | Answer | Want | Posted | Here) => {
     if (held.site) opener()?.postMessage(message, held.site);
 };
 
@@ -138,6 +142,7 @@ const read = async () => {
     }
     draw();
     if (held.post && !held.post.proof) void wantProof(held.post);
+    maybeByItself();
     // A site answered before is answered without a press; a new one waits for the press.
     if (held.ask && !held.post && held.answered === null && known && state.user) void answer();
 };
@@ -184,6 +189,32 @@ const wantProof = async (post: Post) => {
         wantFailed = plainWords(error);
         draw();
     }
+};
+
+/** How many transfers this window received today for a site without being pressed: kept on this device. */
+const dayKey = (site: string) => `bridge:by-itself:${site}:${new Date().toISOString().slice(0, 10)}`;
+const countToday = (site: string) => Number(localStorage.getItem(dayKey(site)) ?? "0") || 0;
+
+/**
+ * WITH ITS PROOF IN HAND: the transfer is received without a further
+ * press where the rule allows (`byItself`), once for a transfer. Where it
+ * does not, or that fails, the button is there.
+ */
+const maybeByItself = () => {
+    const post = held.post;
+    if (!post?.proof || !held.site || !seen || busy || tried === post.id) return;
+    const answeredThis = held.answered === true && held.ask?.body === post.body;
+    const may = byItself({ signedIn: state.user ?? "", known, asked: seen, answeredThis, today: countToday(held.site) });
+    if (may === "no") return;
+    tried = post.id;
+    if (may === "limit") {
+        waitNote = false;
+        $("post-said").className = "note";
+        $("post-said").textContent = tooManyByItself(siteName());
+        return;
+    }
+    localStorage.setItem(dayKey(held.site), String(countToday(held.site) + 1));
+    void postReceipt();
 };
 
 const postReceipt = async () => {
@@ -248,6 +279,7 @@ window.addEventListener("message", (event: MessageEvent) => {
             // (The same transfer again, now with its proof.)
             held.post = { ...held.post, proof: message.proof };
         }
+        maybeByItself();
         keep();
         tell({ bridge: 1, type: "heard", id: message.id });
         if (fresh) void read();
@@ -263,6 +295,11 @@ $("ask-signin").addEventListener("click", () => void account.signIn());
 $("ask-without").addEventListener("click", () => void answer());
 $("post-signin").addEventListener("click", () => void account.signIn());
 $("post-go").addEventListener("click", () => void postReceipt());
+
+// "HERE", to the page that opened this window, while it is open: a sending page that came back from the
+// wallet is a new document and gets this window back from the message's source.
+const window_id = newId();
+window.setInterval(() => tell({ bridge: 1, type: "here", id: window_id }), 1000);
 
 plugin.onState((next) => {
     const user = state.user;
