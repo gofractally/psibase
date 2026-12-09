@@ -1921,10 +1921,17 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                         );
                         const gone = await walletRequest(id);
                         expect(!gone.ok && gone.source === "plugin" && gone.message.startsWith("no-request: "), `a used id answers ${JSON.stringify(gone).slice(0, 200)}`);
+                        // THE BALANCE MOVED BY EXACTLY WHAT THIS ONE TRANSACTION TRANSFERS out of the user's own balance: the payment,
+                        // and a fuel refill if one led it. (Nothing else was pushed since `before` was read: the steps between hold that.)
+                        const units = (text) => Math.round(Number(text) * 10000);
+                        const moved = sent[0].actions.filter((a) => SERVICES[a.service] === "tokens" && told(a, A).startsWith("tokens.transfer(")).reduce((sum, a) => sum + Number(transferArgs(a.data).amount), 0);
+                        const paid = Number(transferArgs(own[0].data).amount);
                         const after = await psi();
-                        expect(after !== before, `the balance did not move: ${before}`);
+                        expect(paid === 2500, `the payment is of ${paid} units, and 0.2500 PSI was approved`);
+                        expect(units(before) - units(after) === moved, `the balance went from ${before} to ${after} (${units(before) - units(after)} units), and the transaction transfers ${moved}`);
+                        const was = before;
                         before = after;
-                        return `${result.value}: ${named.join(" + ")}; balance ${after}`;
+                        return `${result.value}: ${named.join(" + ")}; the balance went from ${was} to ${after}: ${moved} units, of which the payment is ${paid}`;
                     });
 
                     await step("APPROVE: the same payment asked again is a NEW request (an approval is for one), and the page now says when this app was first approved here", async () => {

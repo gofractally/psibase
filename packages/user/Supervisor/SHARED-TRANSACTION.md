@@ -91,6 +91,15 @@ question stays for `confirm = true`, which is where every joiner that does not
 say the word still lands. The terminal has one user for every app and keeps no
 vouch record, so it checks nothing more.
 
+**Not done: the transaction's id in a browser.** A plugin's `submit` is answered
+`Applied { id, block }`. The terminal answers the id it computed from the
+signed transaction it pushed (`rust/clpsi/src/driver.rs`). The browser host
+answers an EMPTY id: the key store's side, which signs and pushes, hands back
+the block and the floor and not the id. So a plugin that reports
+"paid <transaction>" shows "paid " and nothing after it in a browser. The
+transaction is applied all the same; a page that needs to name it has only the
+block today.
+
 ### Evidence beside a joined action: allowed
 
 A piece of evidence adds no action, is stamped with the app whose plugin
