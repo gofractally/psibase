@@ -176,7 +176,8 @@ asks for a frame; it does not say which.
 **With the Referer stripped** (a browser setting such as Firefox's
 `network.http.sendRefererHeader = 0`, some privacy extensions, some company
 proxies) the node cannot tell the dock from any other app's page and answers
-403. WHAT THE PERSON SEES TODAY: the app's place on the stage shows a line of
+403. WHAT THE PERSON SEES TODAY (read from the code; not run in such a
+browser): the app's place on the stage shows a line of
 text from the node (`{"error":"a page may not ask another app's host; …"}`);
 after a moment the dock adds "<App> has not been opened as <you> on this
 device yet", and pressing its button goes through the sign-in page and comes
