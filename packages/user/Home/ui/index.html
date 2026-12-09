@@ -19,8 +19,10 @@
         <div id="shade"></div>
         <header id="top">
             <span id="brand"></span>
-            <button class="info" type="button" aria-label="About this page" data-tip="Your apps open here, side by side. You are signed in once, for all of them."></button>
+            <button class="info" type="button" aria-label="About this page" data-tip="Your apps open here, side by side. You sign in once, for all of them. Each app runs on its own and cannot see the others."></button>
             <span class="grow"></span>
+            <!-- While a window of another network is open for an app: said here, never over an app's page. -->
+            <span id="win" hidden></span>
             <button id="me" type="button" data-do="account"></button>
         </header>
         <main id="stage">
@@ -31,6 +33,7 @@
             </section>
             <section id="desktop" hidden>
                 <h1 id="hello"></h1>
+                <p id="lead"></p>
                 <div id="tiles"></div>
             </section>
             <div id="note" hidden></div>

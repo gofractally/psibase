@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown } from "./desk";
+import { MAX_ICON, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -87,5 +87,21 @@ describe("why an app's page is not showing in its frame (`whyNotShown`)", () => 
     it("the person already went through the round for this app and it still does not show: the same", () => {
         expect(whyNotShown({ saidWhoAsked: true, entered: true })).toBe("no-referer");
         expect(whyNotShown({ saidWhoAsked: undefined, entered: true })).toBe("no-referer");
+    });
+});
+
+describe("an app's own icon, as its page told the dock", () => {
+    const svg = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E";
+    it("is an image carried in the address itself: an SVG or a PNG, of modest size", () => {
+        expect(isIcon(svg)).toBe(true);
+        expect(isIcon("data:image/png;base64,iVBORw0KGgo=")).toBe(true);
+        for (const icon of ["https://tokens.example/icon.svg", "/favicon.ico", "data:text/html,<script>1</script>", "data:image/gif;base64,R0lG", "javascript:alert(1)", "data:,", "", 7, null, `data:image/svg+xml,${"a".repeat(MAX_ICON)}`])
+            expect(isIcon(icon), String(icon).slice(0, 40)).toBe(false);
+    });
+    it("what is kept is read back the same way: only apps' names and images of that form", () => {
+        const kept = JSON.stringify({ tokens: svg, "Not-an-app": svg, bridge: "https://x.example/i.png", symbol: 3 });
+        expect(readIcons(kept)).toEqual({ tokens: svg });
+        expect(readIcons("not json")).toEqual({});
+        expect(readIcons(null)).toEqual({});
     });
 });

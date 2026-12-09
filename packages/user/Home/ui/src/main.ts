@@ -28,7 +28,7 @@
 import { account, withDockReturn } from "@psibase/common-lib/account";
 
 import { type Asked, type Carrier, type PageId, startCarrier } from "./carry";
-import { type Desk, MAX_ROUTE, STORE_KEY, address, deskOf, whyNotShown, isApp, isRoute, opened, originOf, parse, read, said, widthClass } from "./desk";
+import { type Desk, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, deskOf, isIcon, readIcons, whyNotShown, isApp, isRoute, opened, originOf, parse, read, said, widthClass } from "./desk";
 import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { type Outside, outsideAddress } from "./outside";
@@ -72,6 +72,8 @@ let who: string | null = null;
 let desk: Desk = { open: [], routes: {}, side: "left" };
 /** The apps installed on this network, of the candidates. */
 let apps: App[] = [];
+/** Whether the network has answered which apps it has (an empty list is then "none", not "not known yet"). */
+let appsRead = false;
 /** The app in front; undefined: the desktop. */
 let active: string | undefined;
 /** app → its frame, for the account signed in. */
@@ -150,13 +152,10 @@ const readApps = async (): Promise<App[]> => {
     const fields = CANDIDATES.map((c, i) => ` a${i}: installed(account: "${c.app}")`).join("");
     const reply = await fetch("/proxy/www/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `query {${fields} }` });
     const answer = (await reply.json()) as { data?: Record<string, unknown> };
-    // `installed` asks `sites` whether the account has a front page. An app whose site is kept in Files (the
-    // wallet, the exchange) has none there, and the landing page's list leaves it out: such an app is asked for
-    // its front page itself, through this host.
-    const has = await Promise.all(
-        CANDIDATES.map(async (c, i) => answer.data?.[`a${i}`] === true || (await fetch(`/proxy/${c.app}/index.html`, { method: "HEAD" }).then((r) => r.ok, () => false))),
-    );
-    return CANDIDATES.filter((_, i) => has[i]);
+    // ONE QUESTION, and nothing is asked for that may not be there: `installed` says whether the account's site has
+    // a front page, in `sites` or kept in Files (packages/user/Www/service). The dock does not probe an app's host
+    // for its page: an app without one would answer 404, which a browser writes to its console as an error.
+    return CANDIDATES.filter((_, i) => answer.data?.[`a${i}`] === true);
 };
 
 // ---------------------------------------------------------------------
@@ -249,7 +248,17 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string,
     return made;
 };
 
+/** The icons the apps' own pages told the dock (desk.ts `isIcon`), kept for the next visit. */
+const icons = readIcons(localStorage.getItem(ICONS_KEY));
+
+/** An app's own icon where its page told one; otherwise the first letter of its name on a colour made from its account. */
 const mark = (name: string, label: string, cls = "mark") => {
+    const icon = cls === "mark" ? icons[name] : undefined;
+    if (icon) {
+        const image = el("img", { class: "mark icon", alt: "", "aria-hidden": "true" });
+        image.src = icon;
+        return image;
+    }
     let hue = 0;
     for (const c of name) hue = (hue * 31 + c.charCodeAt(0)) % 360;
     const made = el("span", { class: cls, "aria-hidden": "true" }, label.charAt(0).toUpperCase());
@@ -295,7 +304,7 @@ const draw = () => {
     // What is on top of an app belongs to that app's place on the stage: shown only while it is in front.
     $("ask").hidden = !asking || asking.askerApp !== active;
     drawBar();
-    $("bar").hidden = !(wanted ?? outside) || (wanted ?? outside)!.app !== active;
+    $("bar").hidden = !wanted || wanted.app !== active;
 
     // An app whose own host is entered as somebody else (or nobody): said by the dock, over the app.
     const note = $("note");
@@ -320,6 +329,7 @@ const draw = () => {
 
 const drawDesktop = () => {
     $("hello").textContent = who ? "Your apps" : "";
+    $("lead").textContent = !who ? "" : apps.length ? "Choose an app to open it. Apps you open stay in the list on the left, so you can go back and forth." : appsRead ? "This network has no apps yet." : "";
     $("tiles").replaceChildren(
         ...apps.map((app) =>
             el(
@@ -456,6 +466,18 @@ window.addEventListener("message", (event: MessageEvent) => {
             if (!isRoute(m.path)) return;
             desk.routes[app] = m.path;
             titles.set(app, said(m.title));
+            // (Its own icon, where its page carries one: shown from now on, and kept.)
+            const icon = (m as { icon?: unknown }).icon;
+            if (isIcon(icon) && icons[app] !== icon) {
+                icons[app] = icon;
+                try {
+                    localStorage.setItem(ICONS_KEY, JSON.stringify(icons));
+                } catch {
+                    // Not kept.
+                }
+                drawDesktop();
+                draw();
+            }
             save();
             if (app === active) {
                 // The frame's own moves are the tab's history already (a frame's entries are the tab's): this
@@ -651,12 +673,17 @@ const drawBar = () => {
             el("button", { class: "press", "data-do": "outside-open" }, "Open"),
             el("button", { class: "press quiet", "data-do": "outside-no" }, "Not now"),
         );
-    } else if (outside) {
-        bar.replaceChildren(
-            el("span", { class: "grow" }, el("b", {}, outside.host), ` is open in another window, for `, el("b", {}, appOf(outside.app)?.name ?? outside.app), `.`),
-            el("button", { class: "press quiet", "data-do": "outside-close" }, "Close it"),
-        );
     } else bar.replaceChildren();
+    // WHILE THAT WINDOW IS OPEN, the dock says so IN ITS OWN HEADER, for as long as the window lives, whichever app
+    // is in front: never over an app's page (for the bridge the window stays open the whole visit).
+    const open = $("win");
+    open.hidden = !outside;
+    if (outside)
+        open.replaceChildren(
+            el("span", { class: "win-text", title: `${outside.host} is open in another window, for ${appOf(outside.app)?.name ?? outside.app}` }, el("b", {}, outside.host), ` is open in another window`),
+            el("button", { class: "win-close", type: "button", "data-do": "outside-close", "aria-label": `Close the window of ${outside.host}`, title: "Close that window" }, "×"),
+        );
+    else open.replaceChildren();
 };
 
 const wantOutside = (app: string, m: { id?: unknown; href?: unknown }) => {
@@ -762,6 +789,7 @@ const start = (account_: string | null) => {
     void readApps()
         .then((found) => {
             apps = found;
+            appsRead = true;
             drawDesktop();
             draw();
         })
