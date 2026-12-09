@@ -27,7 +27,7 @@ node that follows).
 |---|---|
 | A block that makes no index request | Has the same bytes, the same header and the same id as before. Nothing an existing service does is changed |
 | Order of closing a block | Changed in the node, with no effect on bytes: the index threads are joined first, then the header is computed |
-| New, in the Rust node only | The three host functions (`indexEvent`, `indexSetRoot`, `indexGasStated`), the three databases, the record of failed events inside a block, one code row flag, one native row (`IndexConfigRow`, table 24). `ConfigRow` is exactly as on head. A block that uses any of them is not understood by the C++ node. Listed under [The native surface](#the-native-surface) |
+| New, in the Rust node only | The three host functions (`indexEvent`, `indexSetRoot`, `indexGasStated`), the three databases, the record of failed events inside a block, one code row flag, one native row (`IndexConfigRow`, table 24), one member of the signed state checksum (`eventsRoots`, absent on a chain without index requests). `ConfigRow` is exactly as on head. A block that uses any of them is not understood by the C++ node. Listed under [The native surface](#the-native-surface) |
 | On a chain whose `IndexConfigRow` names a root service (`eventRootService`) | The header's `eventMerkleRoot` is that service's root, and the service's `endBlock` runs in every block. A chain that names none is as before: the root is what `transact` wrote to the status row |
 
 ## The databases
@@ -535,7 +535,7 @@ Every `events` database has a table the node writes (PB-I8, in part).
 | Erased after an hour | `psibase::FAILED_INDEX_EVENT_LIFETIME`: 3,600,000,000 us of block time, a consensus constant. A row is erased for a block whose time is more than that after the row's block. From then on no read by a service returns it: `kvGet` finds nothing, `kvGreaterEqual` goes past it, `kvLessThan` and `kvMax` go below the table (the table is in block order, so every row under an erased row is erased). The read is filtered by block time, so it is the same on every node whatever the node still stores |
 | Dropped later | Each index thread, at the end of a block, removes erased rows from its store, oldest first: at most 64 and two for each event the block failed (`DROP_ERASED`). This is local. No service can tell |
 | Tested | `a_failed_event_is_read_for_an_hour`: read by all four calls at 59 minutes; not read at 61 minutes while the node still stores the row; not read at 62 minutes after it dropped the row; a follower on threads and a node working on the chain thread reach the same blocks |
-| Open | The `events` databases are in no state delta or snapshot yet. When they are, an erased row a node has not dropped must not count |
+| In a snapshot and the state checksum | Only rows that are not erased at the block's time, whatever the node still stores ([Snapshots](#snapshots-and-the-signed-state-checksum-built)). State deltas (another branch) must do the same |
 
 This is **in addition** to the record in the block. The record is what
 makes nodes agree; the table is how a system service learns of it.
@@ -686,62 +686,98 @@ tester's host functions:
 The test services are shared with the node's tests
 (`psinode-native/tests/common/index_services.rs`).
 
-## Snapshots (NOT BUILT: waits for a decision)
+## Snapshots and the signed state checksum (BUILT)
 
-A snapshot must carry `events1` to `events3`. The root service's rows are
-there (merkle's tree), and they feed every later root: a node joined by
-snapshot without them computes another root and refuses the next block.
-Today no snapshot carries them. What I found, and why I did not just add
-them:
+The owner, 2026-12-09: "Add the events databases to the signed state
+checksum, yes".
 
-- **Two paths carry state.** The file (`psinode/src/create_snapshot.rs`,
-  `load_snapshot.rs`) and the transfer between nodes
-  (`psinode-native/src/fork_db_snapshot.rs`, `SnapshotSender`,
-  `SnapshotLoader`). Both name exactly two databases, `service` and
-  `native`, and refuse any other number ("Unexpected database id",
-  "Wrong database in snapshot").
-- **What makes a snapshot trusted is a signed checksum.**
-  `StateChecksum { serviceRoot, nativeRoot }`: the `KvMerkle` root of every
-  row of each database (`build_state_checksum` in `fork_db.rs`). Producers
-  sign it at a checkpoint. A node that loads a snapshot computes the two
-  roots from the rows it was given and refuses the snapshot if they
-  differ.
-- **So the `events` rows have nothing that covers them.** Three ways:
-  1. **The checksum gains the `events` databases.** One more member at the
-     end of `StateChecksum` (it is an extensible record), absent when all
-     three databases are empty, so a chain without index requests signs
-     the bytes it signs today. This changes what producers sign: a C++
-     twin, and the same care as `ConfigRow` needed (a reader with the old
-     form must refuse, not drop). `psio_twins` fails on `StateChecksum`
-     until C++ has it.
-  2. **Carry them unchecked.** A node given wrong `events` rows does not
-     accept a wrong chain: with a root service it computes another root
-     and stops; an index event that fails differently makes it refuse a
-     valid block. But it can serve wrong query answers from rows nobody
-     checked, and it can be made to stop. Not safe to ship.
-  3. **Wait for state deltas.** The header-v2 branch gives databases 0 to
-     5 roots of their own. Snapshots would then check the `events`
-     databases against those.
-  I recommend 1 now if snapshots are needed before the branches meet,
-  else 3. I built none: 1 is a change to what producers sign.
-- **Whatever is chosen, two rules:**
-  - A row of the table of failed events older than an hour is erased by
-    rule but dropped from a node's store only later, and when is local.
-    A snapshot and its checksum must leave such rows out, or two honest
-    nodes sign different roots.
-  - A service's instance (its memory, its handles) is not state: it is
-    made again at the start of each block. Nothing of it goes in a
-    snapshot.
-- **Order in the file.** Databases are in rising number: `service` 0,
-  `native` 2, block log 3, block proofs 4, then 17, 18, 19 would come,
-  then the node's own rows (65) and the footer.
-- **Loading** also has to empty the three databases first, as it empties
-  `service`, `native` and `writeOnly`.
-- **The test asked for** (join by snapshot, then follow a chain with a
-  root service) needs a chain whose producers sign a checkpoint. The
-  existing snapshot tests take that from a recorded C++ run
-  (`PSINODE_DIFFTEST_CORPUS`), which has no index requests. A live run
-  with two Rust nodes is the way; not written.
+A node joined by snapshot must have the root service's rows (merkle's
+tree): they feed every later root. So a snapshot carries `events1` to
+`events3`, and the checksum producers sign covers them.
+
+**The checksum** (`psibase::StateChecksum`, `rust/psibase/src/native_tables.rs`).
+
+| | |
+|---|---|
+| Form | `{ serviceRoot, nativeRoot, eventsRoots: optional { events1, events2, events3 } }`. One more member at the end. `EventsRoots` is three roots of 32 bytes, in the order of index threads 1 to 3, a fixed 96 bytes |
+| A root | The `KvMerkle` root of every row of the database in key order: the same computation as `serviceRoot` and `nativeRoot` (`hash_events`, beside `hash_database` in `src/fork_db.rs`) |
+| Absent | When all three databases have no row. Then the checksum is the 65 bytes it was (one byte `40` hex = 64, the size of the fixed part; then the two roots). A chain that makes no index request signs what it signed before |
+| Present | When any of the three has a row. All three roots are then there; an empty database's root is 32 zero bytes. 162 bytes: one byte `41` hex = 65 (the fixed part: two roots and a one-byte offset), the two roots, the offset `41` hex = 65, the three roots |
+| One form only | Three empty roots written out is refused wherever a checksum is taken from outside ("State checksum is not in its one form", "Snapshot checksum is not in its one form"). `StateChecksum::is_canonical` |
+| `events0` (`writeOnly`) | **Not covered, and not in a snapshot.** It is not the same on every node (the history index is node-local) |
+| Rows of the table of failed events | A row that is erased at the time of the checksum's block (more than an hour after its own block) is **not a row**: not in the root, not in a snapshot, whether or not the node still stores it. A joining node starts without it. Rows that are not erased are in |
+| What is signed | As before: `sha256` of the packed checksum, after 4 fixed bytes (`StateSignatureInfo`) |
+
+**The two paths.** Both carry the rows and check them against the signed
+root. Any other database number is still refused.
+
+- **File** (`psinode/src/create_snapshot.rs`, `load_snapshot.rs`). The
+  rows of 17, 18, 19 come after the block proofs (4) and before the node's
+  own rows (65): rising numbers, as the file requires. A database without
+  a row writes nothing, so a chain without index requests has the file it
+  had. Loading empties the three databases first, computes the three
+  roots from the rows it reads and refuses the file if the checksum in
+  the footer differs ("Snapshot checksum failed").
+- **Between nodes** (`src/fork_db_snapshot.rs`). `SnapshotSender` goes on
+  from `native` to each `events` database that has a row.
+  `SnapshotLoader` takes parts of 17, 18 and 19. A database no part came
+  for is taken as empty; what is missing shows in the checksum. After the
+  signatures are checked the node computes the checksum of what it was
+  given and refuses the snapshot if it differs ("State checksum does not
+  match"), or if it was given an erased row ("The snapshot holds an erased
+  row of the table of failed events": nothing vouches for such a row).
+- A node that does not know index requests cannot take a snapshot of a
+  chain that has them (a database number it refuses, a checksum form it
+  does not know). On a chain without them nothing changed.
+
+**Not in a snapshot:** a service's instance (memory, handles). It is made
+again at the start of each block.
+
+**State deltas (header v2, another branch).** There, databases 0 to 5
+(`native`, `service`, `events0` to `events3`) get roots of their own in
+every block. When the branches meet:
+
+- The snapshot's rows of an `events` database can be checked against that
+  block's root for it, and `eventsRoots` here may then be redundant. Until
+  the two are reconciled, both must say the same thing about the same
+  rows. In particular the delta's root must also leave out the erased
+  rows of the table of failed events, or the two roots differ.
+- The numbers differ: a delta names `events1` to `events3` 3 to 5; a
+  snapshot and a reader name them 17 to 19.
+- `events0` is in the delta numbering (2) and not in a snapshot. That has
+  to be settled there: it is not the same on every node today.
+
+**Tests.**
+
+- `the_events_roots_are_there_only_when_there_is_a_row`
+  (`rust/psibase/src/snapshot.rs`): absent when empty and then the old
+  bytes; the 162 bytes when present; the form that is not canonical.
+- `the_state_checksum_and_a_snapshot_cover_the_events_databases`
+  (`tests/index_threads.rs`): no member before anything is indexed; then
+  the three roots, the same on threads and on the chain thread; an erased
+  row the node still stores changes neither the checksum nor what is
+  sent; a chain without index requests sends `service` and `native` only.
+- **Live** (`../psinode/live/index_requests_live.py`, step 8; 2026-12-09,
+  load average 15.9 at the start and 20.5 at the end, so no timings). A
+  producer with a root service and index events; `setSnapTime(1)`; a
+  follower is stopped and `psinode-rs-create-snapshot` makes a file of
+  its directory (block 75, 1 signature; 2, 42 and 122 rows of databases
+  17, 18, 19 in it); `psinode-rs-load-snapshot` loads it into an empty
+  directory and a node starts there; an empty node whose only peer is
+  that node is sent the snapshot over p2p (44 parts, 4,932 rows, which
+  is `service`, `native` and the three). Ten more transactions follow.
+  Both nodes end at the producer's head (block 91, the same id), with the
+  producer's rows in all three databases and the root service's root in
+  the header. They could not have followed otherwise: the header's root
+  after the snapshot depends on the root service's rows in it. The file
+  with one bit of a row of `events1` changed is refused: "Snapshot
+  checksum failed".
+- **Not tested:** a file round trip without a live chain (a file needs a
+  checkpoint producers signed; the live run is the round trip). "A query
+  reads the index rows" is done by the node's `--dump-state` of the three
+  databases on each node, not by an HTTP query: no packaged service
+  serves one yet. A changed part in the transfer between nodes is not
+  tried live; the check is the same comparison as for `service` rows.
 
 ## The service library: the native layer (BUILT)
 
@@ -1918,7 +1954,7 @@ the tests, not a leak in the node.
 17. **Not built:** charging and the block bill (PB-E2, PB-I4 to PB-I8,
     PB-I11, PB-I12), the capacity of a thread and "block full" (PB-I6),
     expiry of indexed rows (PB-I13, PB-E16), the merkle service itself (PB-E8, PB-E18, PB-E20), the UI
-    event thread, state deltas and snapshots of the `events` databases.
+    event thread, state deltas of the `events` databases.
 18. **Who may read an `events` database from outside** is, in the node,
     a privileged service only. The owner wants the read rule of `service`
     for ordinary services; that is a change to `Db::open` in `packages/`,
@@ -1969,23 +2005,25 @@ the tests, not a leak in the node.
 28. **A sha256 host call is not built**
     ([what it would take](#a-sha256-host-call-for-index-threads-not-built)).
     A merkle service hashes in wasm today.
-29. **`events` databases are in no state delta and no snapshot.** A node
-    joined by snapshot does not have the root service's rows and cannot
-    compute the same root. Snapshots wait for a decision on the signed
-    checksum ([Snapshots](#snapshots-not-built-waits-for-a-decision)).
-    State deltas are on another branch: when the two meet, `events1` to
-    `events3` enter a delta as numbers 3 to 5 (`2 + thread`).
+29. **`events` databases are in snapshots and in the signed state
+    checksum** (owner, 2026-12-09;
+    [Snapshots](#snapshots-and-the-signed-state-checksum-built)). Mine in
+    it: the member's form, "absent when all three are empty", that a
+    database without a row sends no part, and that a snapshot holding an
+    erased failed row is refused. They are in no state delta: that is the
+    other branch.
 30. **No package can name a root service.** The live run uses a test-only
     privileged service to write `eventRootService`.
 32. **`rust/psibase/tests/psio_twins.rs` fails on this branch, at `DbId`
-    only.** Rust declares `events1` to `events3` (17, 18, 19); the C++
-    `DbId` in `libraries/psibase` does not, so the two schemas differ. The
-    test has no list of expected differences, and I did not weaken it. It
-    passes when the C++ `DbId` gains the three values (the C++ twin) and
-    `rust-twins.json` is written again. With the `DbId` schema line left
-    out by hand (not committed), every other type in the file passes.
-    `IndexConfigRow` is not in the C++ fixture, so the test does not see
-    it until C++ declares it.
+    and at `StateChecksum`.** Rust declares `events1` to `events3` (17,
+    18, 19) in `DbId` and the member `eventsRoots` in `StateChecksum`; the
+    C++ declarations have neither, so the schemas differ. The test has no
+    list of expected differences, and I did not weaken it. It stops at the
+    first difference (`StateChecksum`, since 2026-12-09; before that
+    `DbId`, which is the next). It passes when
+    the C++ twin has both and `rust-twins.json` is written again.
+    `IndexConfigRow` and `EventsRoots` are not in the C++ fixture, so the
+    test does not see them until C++ declares them.
 31. **The tester (`psitest-rs`) indexes** (built 2026-12-09; see
     [The tester](#the-tester-psitest-rs-built)). It works at the join, on
     one thread, as a node with `PSINODE_INDEX_THREADS=inline`. A test

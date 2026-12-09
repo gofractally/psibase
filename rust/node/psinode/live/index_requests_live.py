@@ -49,9 +49,19 @@ What it does and checks:
   6. the follower logs no error, and after both are stopped they are at
      the same head and their three `events` databases hold the same rows,
      among them a row of the table of failed events for each failed event;
-  7. the root: the header of the head block, on both, has the root idxtree
-     last reported (its count of events, which is --count, and its count of
-     blocks ended), and the node counted an end-of-block call.
+  7. the root: the header of the head block, on every node, has the root
+     idxtree last reported (its count of events and its count of blocks
+     ended), and the node counted an end-of-block call;
+  8. snapshots: the producer signs state checkpoints (`setSnapTime`); a
+     third node that followed is stopped and `psinode-rs-create-snapshot`
+     makes a file of its directory; `psinode-rs-load-snapshot` loads the
+     file into an empty directory and a node (`joined`) starts there; an
+     empty node (`sent`) whose only peer is `joined` is sent the snapshot
+     over p2p. More transactions follow. Both nodes then have the
+     producer's head (so they computed the same header roots, which
+     depend on idxtree's rows in the snapshot) and the same rows in the
+     three `events` databases. The file with one byte of an `events` row
+     changed is refused by `psinode-rs-load-snapshot`.
 
 It prints one JSON object and exits 0 if every check held. Only the Python
 standard library; the node and the chain are tps_bench.py's.
@@ -100,6 +110,7 @@ def main():
     parser.add_argument('--cache')
     parser.add_argument('--count', type=int, default=40)
     parser.add_argument('--slow', type=int, default=6)
+    parser.add_argument('--more', type=int, default=10, help='transactions after the snapshot')
     parser.add_argument('--service-threads', type=int, default=4)
     args = parser.parse_args()
     args.load, args.replay = '/usr/bin/false', None
@@ -117,6 +128,8 @@ def main():
         producer.block_key = block_key
         bench.boot(producer)
         follower = tps_bench.Node(bench, 'rust', 'follower', producer=False, peers=[producer.socketpath])
+        # (the node a snapshot file is made of)
+        donor = tps_bench.Node(bench, 'rust', 'donor', producer=False, peers=[producer.socketpath])
 
         # ---- the services ---------------------------------------------------
         def given(name):
@@ -220,6 +233,78 @@ def main():
         if report['postponed']:
             ok['what was put off is in a later block'] = len(blocks.get('idxslow', [])) > 1
 
+        # ---- 8: snapshots ---------------------------------------------------
+        tools = os.path.dirname(bench.psinode_rs)
+        tool_env = dict(os.environ, PSINODE_RS_PREFIX=bench.build)
+
+        def tool(name, argv, seconds=300):
+            r = subprocess.run(tps_bench.limited([os.path.join(tools, name)] + argv, seconds),
+                               capture_output=True, text=True, env=tool_env)
+            return r.returncode, (r.stdout + r.stderr)[-600:]
+
+        # The producers sign a state checkpoint every second from now on.
+        # (as transact, through `runAs`, like the flags above)
+        producer.push([{'sender': 'prod', 'service': 'transact', 'method': 'runAs',
+                        'data': {'action': {'sender': 'transact', 'service': 'transact', 'method': 'setSnapTime',
+                                            'rawData': given('setSnapTime')}, 'allowedActions': []}}], name='snap')
+        time.sleep(6)
+        donor.stop()
+        snapshot = os.path.join(bench.work, 'chain.snapshot')
+        code, text = tool('psinode-rs-create-snapshot', [donor.dir, snapshot])
+        report['create_snapshot'] = {'exit': code, 'said': text[-300:]}
+        ok['a snapshot file was made'] = code == 0 and os.path.exists(snapshot)
+        with open(snapshot, 'rb') as f:
+            file_bytes = f.read()
+        # (the rows of the file: database, key, value, and where the value is)
+        at, file_rows = 8, []
+        while at < len(file_bytes):
+            db, key_len = struct.unpack_from('<II', file_bytes, at)
+            (value_len,) = struct.unpack_from('<I', file_bytes, at + 8 + key_len)
+            file_rows.append((db, at + 12 + key_len, value_len))
+            at += 12 + key_len + value_len
+        report['snapshot_rows'] = {db: sum(1 for row in file_rows if row[0] == db) for db in sorted({row[0] for row in file_rows})}
+        ok['the file has the rows of the three events databases'] = all(
+            report['snapshot_rows'].get(db) for db in EVENTS_DBS)
+
+        # A byte of the value of a row of `events1` changed: refused.
+        changed = bytearray(file_bytes)
+        _, value_at, value_len = next(row for row in file_rows if row[0] == 17 and row[2] > 0)
+        changed[value_at + value_len - 1] ^= 1
+        tampered = os.path.join(bench.work, 'tampered.snapshot')
+        with open(tampered, 'wb') as f:
+            f.write(changed)
+        artifacts = ['--artifacts', os.path.join(bench.cache, 'rs-artifacts')]
+        code, text = tool('psinode-rs-load-snapshot', artifacts + [os.path.join(bench.work, 'tampered'), tampered])
+        report['tampered'] = {'exit': code, 'said': text[-200:]}
+        ok['a file with a changed events row is refused'] = code != 0 and 'Snapshot checksum failed' in text
+
+        # The file loaded into an empty directory; a node starts there.
+        joined_dir = os.path.join(bench.work, 'joined')
+        code, text = tool('psinode-rs-load-snapshot', artifacts + [joined_dir, snapshot])
+        report['load_snapshot'] = {'exit': code, 'said': text[-300:]}
+        ok['the file was loaded'] = code == 0
+        make = os.makedirs
+        try:
+            # (tps_bench.Node makes its directory: this one is there)
+            tps_bench.os.makedirs = lambda path, *a, **k: make(path, exist_ok=True)
+            joined = tps_bench.Node(bench, 'rust', 'joined', producer=False, peers=[producer.socketpath])
+        finally:
+            tps_bench.os.makedirs = make
+        # An empty node whose only peer is the node loaded from the file,
+        # which has no block before the snapshot: it is sent the snapshot.
+        sent = tps_bench.Node(bench, 'rust', 'sent', producer=False, peers=[joined.socketpath])
+        applied, said = push_many('idxemit', args.more, 'more')
+        report['after_the_snapshot'] = {'pushed': args.more, 'applied': applied, 'refusals': said[:2]}
+        ok['every transaction after the snapshot was applied'] = applied == args.more
+        time.sleep(8)
+        log = producer.log()
+        report['sent_log'] = [line[-160:] for line in sent.log().splitlines() if 'napshot' in line][-4:]
+        ok['the empty node was sent a snapshot'] = 'Verifying snapshot' in sent.log()
+        for node in (joined, sent):
+            errors = [line[-200:] for line in node.log().splitlines() if '[error]' in line]
+            report[node.name + '_errors'] = errors[-3:]
+            ok['%s logged no error' % node.name] = not errors
+
         # ---- 6: the follower ------------------------------------------------
         # The producer is stopped first and the follower a little later:
         # the follower then has every block, and the two are compared at
@@ -231,8 +316,10 @@ def main():
         producer.stop()
         time.sleep(4)
         follower.stop()
+        joined.stop()
+        sent.stop()
         dumps, native = {}, int(given('native.db'))
-        for node in (producer, follower):
+        for node in (producer, follower, joined, sent):
             path = os.path.join(bench.work, node.name + '.dump')
             argv = [bench.psinode_rs, node.dir, '--dump-state', path, '--dump-dbs',
                     ','.join(map(str, EVENTS_DBS + [native]))]
@@ -249,13 +336,17 @@ def main():
         ok['both stopped at the same head'] = same_head
         if same_head:
             ok['the events databases are the same on both'] = p == f
+        for name in ('joined', 'sent'):
+            ok['%s stopped at the producer\'s head' % name] = (
+                dumps[name][0].split(' file=')[0] == dumps['producer'][0].split(' file=')[0])
+            ok['the events databases of %s are the producer\'s' % name] = dumps[name][1] == p
         failed_prefix = bytes.fromhex(given('failed.prefix'))
         failed_rows = {db: [(key, value) for key, value in rows.items() if key.startswith(failed_prefix)]
                        for db, rows in p.items()}
         report['rows'] = {db: len(rows) for db, rows in p.items()}
         report['failed_rows'] = {db: len(rows) for db, rows in failed_rows.items()}
         ok['a row of the table of failed events for every failed event'] = (
-            sum(len(rows) for rows in failed_rows.values()) == failed_logged and failed_logged > 0)
+            sum(len(rows) for rows in failed_rows.values()) == failed_logged + args.more and failed_logged > 0)
         # A failed row begins with its block's number and time (after 4
         # bytes of its form). The time is the block's: the same for every
         # row of a block, and a whole second on this chain, which the
@@ -279,7 +370,7 @@ def main():
         root = events + ended + bytes(24)
         report['root'] = {'events': int.from_bytes(events, 'little'), 'blocks_ended': int.from_bytes(ended, 'little'),
                           'root': root.hex(), 'endBlocks': (index or {}).get('endBlocks')}
-        ok['the root service was given every event that cannot fail'] = report['root']['events'] == args.count
+        ok['the root service was given every event that cannot fail'] = report['root']['events'] == args.count + args.more
         ok['the root service ended blocks'] = report['root']['blocks_ended'] > 0 and bool(report['root']['endBlocks'])
         for name in status:
             ok['the head of the %s has the root in its header' % name] = len(root) == 32 and root in status[name]
@@ -288,7 +379,7 @@ def main():
             rows = [key for key in p.get(19, {}) if key.startswith(prefix)]
             report['library_rows'] = len(rows)
             # (a row of its count, and a row for each event)
-            ok['the service built with the library stored a row for every event'] = len(rows) == args.count + 1
+            ok['the service built with the library stored a row for every event'] = len(rows) == args.count + args.more + 1
         report['index_lines'] = [line[-230:] for line in log.splitlines() if 'index service idx' in line][-6:]
     finally:
         bench.cleanup()

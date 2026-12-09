@@ -49,6 +49,7 @@ fn state_checksum(database: &Database) -> StateChecksum {
     StateChecksum {
         serviceRoot: hash(database, DbId::Service),
         nativeRoot: hash(database, DbId::Native),
+        eventsRoots: None,
     }
 }
 

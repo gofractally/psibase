@@ -526,6 +526,10 @@ fn write_live_services() {
         let action = psibase::services::setcode::Wrapper::pack().setFlags(account(name), flags);
         std::fs::write(directory.join(format!("{name}.setFlags")), psio::hex::to_hex(&action.rawData)).unwrap();
     }
+    // The data of `transact::setSnapTime(1)`: the producers sign a state
+    // checkpoint every second.
+    let action = psibase::services::transact::Wrapper::pack().setSnapTime(1);
+    std::fs::write(directory.join("setSnapTime"), psio::hex::to_hex(&action.rawData)).unwrap();
     // (the keys of the rows the run looks for)
     std::fs::write(directory.join("idxtree.ends"), psio::hex::to_hex(key_of("idxtree", b"b"))).unwrap();
     std::fs::write(directory.join("idxtree.count"), psio::hex::to_hex(key_of("idxtree", b"n"))).unwrap();
@@ -1423,6 +1427,99 @@ fn a_service_without_a_flag_reads_its_index_from_outside() {
     let (_, result) = bc.push_transaction(transaction(1), true, true);
     let error = result.unwrap_err().to_string();
     assert!(error.contains("an events database is written by its index thread only"), "{error}");
+}
+
+/// The state checksum producers sign, and a snapshot sent to another
+/// node, cover the `events` databases of index threads 1 to 3 (the owner,
+/// 2026-12-09: "Add the events databases to the signed state checksum,
+/// yes"): no member for them while they are empty; then the root of each;
+/// the same on a node that worked on threads and one that worked on the
+/// chain thread. A row of the table of failed events that is erased at
+/// the state's time is in neither, though this node still stores it.
+#[test]
+fn the_state_checksum_and_a_snapshot_cover_the_events_databases() {
+    use psinode_native::fork_db::{build_state_checksum, hash_database, SnapshotSender};
+    let mut node = Node::new("checksum", Mode::Threads);
+    let mut inline = Node::new("checksum-inline", Mode::Inline);
+    node.produce_genesis(Load::Standard);
+    inline.produce_genesis(Load::Standard);
+    let checksum = |node: &Node| build_state_checksum(&node.system_context, &node.revision).unwrap();
+    // Nothing was indexed: the checksum is the two roots, as before
+    let before = checksum(&node);
+    assert_eq!(before.eventsRoots, None);
+    assert_eq!(psio::to_pssz(&before).len(), 65);
+
+    node.produce(3);
+    inline.produce(3);
+    let with = checksum(&node);
+    assert_eq!(with, checksum(&inline));
+    let root = |node: &Node, db: DbId| {
+        let database = Database::new(node.shared.clone(), node.revision.clone());
+        let _session = database.start_read().unwrap();
+        hash_database(&database, db).unwrap()
+    };
+    let roots = with.eventsRoots.clone().expect("the roots");
+    assert_eq!(
+        [roots.events1, roots.events2, roots.events3],
+        [DbId::Events1, DbId::Events2, DbId::Events3].map(|db| root(&node, db))
+    );
+    assert!(with.is_canonical());
+
+    // A row of the table of failed events from two hours before, put in
+    // the store as a node that has not dropped it yet has it
+    let time = node.rows(DbId::Events3)
+        .iter()
+        .find_map(|(key, value)| {
+            key.starts_with(&psio::to_key(&psibase::failed_index_event_prefix()))
+                .then(|| psio::from_pssz::<psibase::FailedIndexEventRow>(value).unwrap().blockTime)
+        })
+        .expect("a failed event");
+    let old = psibase::FailedIndexEventRow {
+        blockNum: 1,
+        blockTime: time - psibase::MicroSeconds::from_ticks(2 * 3_600_000_000),
+        eventNum: 0,
+        service: account("idxfail"),
+        emitter: psibase::TRANSACTION_SERVICE,
+        key: b"f".to_vec(),
+        value: None,
+        gas: 5,
+    };
+    let old_key = psio::to_key(&old.key());
+    {
+        let database = Database::new(node.shared.clone(), node.revision.clone());
+        let session = database.start_write(node.writer.clone()).unwrap();
+        database.kv_put_raw(DbId::Events3, &old_key, &psio::to_pssz(&old)).unwrap();
+        node.revision = database.get_modified_revision().unwrap();
+        drop(session);
+    }
+    assert!(node.rows(DbId::Events3).contains_key(&old_key), "stored");
+    assert_ne!(root(&node, DbId::Events3), roots.events3);
+    // The checksum is what it was
+    assert_eq!(checksum(&node), with);
+
+    // What is sent to a node that joins: `service`, `native`, then the
+    // three, every row but the erased one
+    let mut sender = SnapshotSender::new(&node.system_context, node.revision.clone());
+    let mut sent: std::collections::BTreeMap<u32, Map> = Default::default();
+    while let Some(part) = sender.next().unwrap() {
+        sent.entry(part.db as u32).or_default().extend(part.rows);
+    }
+    assert_eq!(sent.keys().copied().collect::<Vec<_>>(), [0, 2, 17, 18, 19]);
+    for db in [DbId::Events1, DbId::Events2] {
+        assert_eq!(sent[&(db as u32)], node.rows(db));
+    }
+    let mut live = node.rows(DbId::Events3);
+    live.remove(&old_key);
+    assert_eq!(sent[&19], live);
+    // A node without index requests sends what it sent before
+    let mut empty = Node::new("checksum-empty", Mode::Threads);
+    empty.produce_genesis(Load::Standard);
+    let mut sender = SnapshotSender::new(&empty.system_context, empty.revision.clone());
+    let mut dbs = std::collections::BTreeSet::new();
+    while let Some(part) = sender.next().unwrap() {
+        dbs.insert(part.db as u32);
+    }
+    assert_eq!(dbs.into_iter().collect::<Vec<_>>(), [0, 2]);
 }
 
 #[test]
