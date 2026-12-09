@@ -2366,6 +2366,13 @@ impl Host {
 }
 
 #[test]
+fn this_chain_is_the_chain_the_plugin_runs_on() {
+    let mut host = Host::start();
+    let said: String = psio::from_pssz(&host.view("this_chain", psio::to_pssz(&())).unwrap()).unwrap();
+    assert_eq!(said, here());
+}
+
+#[test]
 fn a_preview_is_the_body_send_would_give_and_signs_nothing() {
     let mut host = Host::start();
     // A token of this chain leaves as a Lock naming this chain as its

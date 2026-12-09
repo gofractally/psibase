@@ -15,6 +15,7 @@ import {
     type Progress,
     STATE,
     type Sendable,
+    type UsedProvider,
     type Waiting,
 } from "@/lib/plugin";
 
@@ -85,6 +86,8 @@ export class FakePlugin implements BridgePlugin {
     sentRows: Progress[] = [];
     held: Holdings = { wrapped: [], locked: [] };
     providers: Record<string, string> = {};
+    /** The providers this device has sent to, each with its chain. */
+    used: UsedProvider[] = [];
     /** What each chain has proven of its name, and what the relay app could not say of one. */
     names: Record<string, { name: string; name_time: number; same_name?: boolean }> = {};
     problems: Record<string, string> = {};
@@ -111,7 +114,7 @@ export class FakePlugin implements BridgePlugin {
     }
     /** The calls that are not the reads of a load. */
     acts() {
-        const reads = ["holdings", "sent", "waiting", "deposits", "provider", "chain", "chains", "sendable"];
+        const reads = ["holdings", "sent", "waiting", "deposits", "provider", "chain", "chains", "sendable", "used_providers", "this_chain"];
         return this.calls.filter((call) => !reads.includes(call.method));
     }
 
@@ -253,6 +256,21 @@ export class FakePlugin implements BridgePlugin {
                 if (!this.user) return done([]);
                 const ids = [...new Set([...this.sentRows.map((row) => row.to_chain), ...this.waitingRows.map((row) => row.from_chain)])];
                 return done(ids.map((id) => this.seen(id)));
+            }
+            case "this_chain":
+                return done(HERE);
+            case "preview":
+                this.own();
+                return done(SAID);
+            case "used_providers":
+                return done(this.user ? this.used : []);
+            case "use_provider": {
+                this.own();
+                const kept = this.used.find((row) => row.provider === a.provider);
+                if (kept && kept.chain !== a.chain) throw new Error("that provider is kept for another chain");
+                if (!kept) this.used.push({ provider: String(a.provider), chain: String(a.chain) });
+                this.providers[String(a.chain)] = String(a.provider);
+                return done(null);
             }
             case "set_provider":
                 this.own();

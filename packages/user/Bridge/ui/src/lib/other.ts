@@ -1,0 +1,100 @@
+// THE OTHER CHAIN'S WINDOW, as the sending page holds it (LANDING-FLOW.md;
+// the design book's flow D). One window at a time: the check window of the
+// provider the person is sending to. It is opened only on a press; it is
+// posted to only at that provider's bridge's origin; only messages from
+// that window AND that origin are read. What it answers is advice.
+import { type Answer, type Ask, type Message, type Post, type Posted, bridgeOrigin, checkAddress, readMessage } from "./talk";
+
+/** A window that was opened, as far as this page uses one. */
+export type Peer = { postMessage(message: unknown, origin: string): void; readonly closed: boolean; focus?(): void };
+/** How windows are opened and heard: the browser's, or a test's. */
+export type Windows = {
+    open(address: string): Peer | null;
+    onMessage(heard: (from: unknown, origin: string, data: unknown) => void): () => void;
+};
+
+export const browserWindows: Windows = {
+    // (One named window: a second press brings the same one forward.)
+    open: (address) => window.open(address, "bridge-check") as Peer | null,
+    onMessage: (heard) => {
+        const listener = (event: MessageEvent) => heard(event.source, event.origin, event.data);
+        window.addEventListener("message", listener);
+        return () => window.removeEventListener("message", listener);
+    },
+};
+
+export type Other = {
+    /** Opens (or brings forward) the provider's check window. False: the browser opened none. */
+    open(provider: string): boolean;
+    /** Whether a window of that provider is open now. */
+    isOpen(provider: string): boolean;
+    /** Asks until heard; the answer comes to `answered`, once. */
+    ask(ask: Ask, answered: (answer: Answer) => void): void;
+    /** Hands the transfer over until heard; `posted` comes once. */
+    post(post: Post, posted: (posted: Posted) => void): void;
+    /** Stops everything; the window is left as it is. */
+    stop(): void;
+};
+
+/** How often a message is repeated until the window says it heard: the window may still be loading, or signing in. */
+export const REPEAT_MS = 700;
+
+export const otherWindow = (windows: Windows, every: (run: () => void, ms: number) => () => void = (run, ms) => {
+    const timer = window.setInterval(run, ms);
+    return () => window.clearInterval(timer);
+}): Other => {
+    let peer: Peer | null = null;
+    let provider = "";
+    let repeating: (() => void) | null = null;
+    let waiting: { id: string; heard: boolean; on: (message: Message) => void } | null = null;
+    const origin = () => bridgeOrigin(provider);
+    const quiet = () => {
+        repeating?.();
+        repeating = null;
+    };
+    const unhear = windows.onMessage((from, at, data) => {
+        // Only the window this page opened, and only at the origin it was opened at.
+        if (!peer || from !== peer || at !== origin()) return;
+        const message = readMessage(data);
+        if (!message || !waiting || message.id !== waiting.id) return;
+        if (message.type === "heard") {
+            waiting.heard = true;
+            quiet();
+        } else if (message.type === "answer" || message.type === "posted") {
+            quiet();
+            const on = waiting.on;
+            waiting = null;
+            on(message);
+        }
+    });
+    const say = (message: Ask | Post, on: (message: Message) => void) => {
+        quiet();
+        waiting = { id: message.id, heard: false, on };
+        const once = () => {
+            if (peer && !peer.closed) peer.postMessage(message, origin());
+        };
+        once();
+        repeating = every(once, REPEAT_MS);
+    };
+    return {
+        open(to) {
+            if (peer && !peer.closed && provider === to) {
+                peer.focus?.();
+                return true;
+            }
+            quiet();
+            waiting = null;
+            provider = to;
+            peer = windows.open(checkAddress(to));
+            return !!peer;
+        },
+        isOpen: (to) => !!peer && !peer.closed && provider === to,
+        ask: (ask, answered) => say(ask, (message) => message.type === "answer" && answered(message)),
+        post: (post, posted) => say(post, (message) => message.type === "posted" && posted(message)),
+        stop() {
+            quiet();
+            waiting = null;
+            unhear();
+        },
+    };
+};

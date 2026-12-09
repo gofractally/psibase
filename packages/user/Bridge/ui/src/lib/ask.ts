@@ -80,8 +80,8 @@ export const askHost = (need: Need, user: string, where: Where, post: (message: 
 
 // ---- the draft: what the person had entered, kept across the visit ----
 
-/** What the send form holds. `again`: it was already tried by itself once after a return. */
-export type Draft = { token: string; amount: string; chain: string; receiver: string; days: string; again?: boolean };
+/** What was being sent (`provider`: where its chain was checked). `again`: it was already tried by itself once after a return. */
+export type Draft = { token: string; amount: string; chain: string; provider: string; receiver: string; days: string; again?: boolean };
 
 const draftKey = (user: string) => `bridge:send-draft:${user}`;
 type Kept = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -103,7 +103,7 @@ export const takeDraft = (user: string, kept: Kept = window.sessionStorage): Dra
         if (!text) return null;
         const read = JSON.parse(text) as Record<string, unknown>;
         const of = (name: string) => (typeof read[name] === "string" ? (read[name] as string) : "");
-        return { token: of("token"), amount: of("amount"), chain: of("chain"), receiver: of("receiver"), days: of("days"), again: read.again === true };
+        return { token: of("token"), amount: of("amount"), chain: of("chain"), provider: of("provider"), receiver: of("receiver"), days: of("days"), again: read.again === true };
     } catch {
         return null;
     }

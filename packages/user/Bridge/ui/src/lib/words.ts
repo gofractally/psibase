@@ -301,3 +301,26 @@ export const notGranted = (error: unknown) => messageOf(error).startsWith("not-g
 
 /** A call failed because a host of the provider is not on the person's list. */
 export const notAllowed = (error: unknown) => kindOf(error) === "not-allowed";
+
+// ---- where a transfer goes: the other chain's window (LANDING-FLOW.md) ----
+
+export const TO_FORM = "Write who receives it as account@provider, as in bob@example.org.";
+export const WHERE_TITLE = "This goes to";
+export const firstTime = (provider: string) =>
+    `You have not sent to ${provider} from this device before. Read the name again: anyone can run a site with a name close to one you know.`;
+export const whatOpens = (provider: string, receiver: string) =>
+    `A window of ${provider} opens and checks that ${receiver} can receive this there. Nothing is sent until it answers.`;
+export const checkWith = (provider: string) => `Check with ${provider}`;
+export const waitingAnswer = (provider: string) => `Waiting for ${provider}'s answer in its window.`;
+export const saysNo = (provider: string) => `${provider} says no. Its window says why. Nothing was sent.`;
+export const NO_WINDOW = "Your browser did not open the window. Allow this page to open windows, then press again.";
+export const namedChain = (provider: string) => `${provider} says yes, and that it is this chain. Read it before you send:`;
+export const SEND_TO_IT = "Send to it";
+export const otherChainNow = (provider: string) =>
+    `${provider} now names another chain than the one this device has used it for. Nothing was sent.`;
+export const handedOver = (provider: string) => `Go to the window of ${provider} and press “Post receipt?”.`;
+export const POST_RECEIPT = "Post receipt";
+export const postedSaid = (ok: boolean, provider: string) =>
+    ok ? `${provider}'s page says it was received there.` : `${provider}'s page says it was not received. Its window says why.`;
+export const NO_PROVIDER_KEPT = "This device does not know where that chain is reached. Enter it under “Other chains”.";
+export const notItsHome = (provider: string) => `This token came from another chain and can only be sent back there. ${provider} is not that chain. Nothing was sent.`;

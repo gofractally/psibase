@@ -7,6 +7,7 @@ import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { Windows } from "@/lib/other";
 import { STATE } from "@/lib/plugin";
 import { FakePlugin, HERE, SAID, THERE, THIRD, deposit, linkOf, progress, waiting } from "@/test/fake-plugin";
 
@@ -30,13 +31,62 @@ let left: string[] = [];
 const ORIGIN = "https://bridge.chain-a.example";
 /** What a framed page told its host, in the order it did. */
 let told: unknown[][] = [];
+/** The provider of the other chain in these tests, and its bridge's site. */
+const PROVIDER = "chain-b.example";
+const SITE = `https://bridge.${PROVIDER}`;
+type Said = { type: string; id: string; [more: string]: unknown };
+/** The windows the page opens, played: what it opened, what it posted there, and a way to speak as that window. */
+const played = () => {
+    let hear: ((from: unknown, origin: string, data: unknown) => void) | null = null;
+    const peer = { closed: false, postMessage: (message: unknown, origin: string) => void made.posted.push([message as Said, origin]) };
+    const made = {
+        opened: [] as string[],
+        posted: [] as [Said, string][],
+        /** The browser opens no window. */
+        blocked: false,
+        peer,
+        windows: {
+            open: (address: string) => {
+                if (made.blocked) return null;
+                made.opened.push(address);
+                peer.closed = false;
+                return peer;
+            },
+            onMessage: (heard) => {
+                hear = heard;
+                return () => { hear = null; };
+            },
+        } as Windows,
+        last: (type: string) => [...made.posted].reverse().find(([message]) => message.type === type),
+        say: async (data: unknown, origin = SITE) => {
+            await act(async () => hear?.(peer, origin, data));
+            await settle();
+        },
+    };
+    return made;
+};
+let win = played();
+/** The other chain's window answers what it was last asked. */
+const answer = async (ok = true, chain = THERE, origin = SITE) => {
+    const asked = win.last("ask");
+    expect(asked).toBeTruthy();
+    await win.say({ bridge: 1, type: "heard", id: asked![0].id }, origin);
+    await win.say({ bridge: 1, type: "answer", id: asked![0].id, ok, chain }, origin);
+};
+/** Send pressed; the other chain's window checked, and it says yes; for a provider not used before, "Send to it". */
+const sendThrough = async (chain = THERE) => {
+    await submit(section("send"));
+    await press(one("check-button"));
+    await answer(true, chain);
+    if (one("send-to-it")) await press(one("send-to-it"));
+};
 /** Draws the page: as the top window, or (`framed`) as a frame of the home page. */
 const show = async (plugin: FakePlugin, address = "/", framed = false) => {
     (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(`${ORIGIN}${address}`);
     const host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
-    await act(async () => root!.render(<App plugin={plugin} framed={framed} leave={(to) => left.push(to)} tellHost={(message, origin) => told.push([message, origin])} />));
+    await act(async () => root!.render(<App plugin={plugin} framed={framed} windows={win.windows} leave={(to) => left.push(to)} tellHost={(message, origin) => told.push([message, origin])} />));
     await settle();
 };
 const again = async () => {
@@ -101,6 +151,7 @@ beforeEach(() => {
     copied = [];
     left = [];
     told = [];
+    win = played();
     window.sessionStorage.clear();
     Object.defineProperty(globalThis.navigator, "clipboard", {
         configurable: true,
@@ -336,50 +387,55 @@ describe("a link", () => {
 });
 
 describe("send to another chain", () => {
-    const fill = async (chain: string | null) => {
+    const fill = async (to = `bob@${PROVIDER}`) => {
         await type(one("send-token"), "cfe");
         await type(one("send-amount"), "10");
-        if (chain !== null) await type(one("send-chain"), chain);
-        await type(one("send-receiver"), "bob");
+        await type(one("send-to"), to);
     };
-    it("sends with one call, then shows the plugin's words and the link to copy", async () => {
+    it("sends with one call once the other chain's window said yes, then shows the plugin's words and the link to copy", async () => {
         const plugin = new FakePlugin("alice");
         await show(plugin);
         expect(words(one("take-back-after"))).toBe("If it is not received in 7 days you can take it back.");
-        await fill(THERE);
+        await fill();
         await type(one("send-days"), "3");
         expect(words(one("take-back-after"))).toBe("If it is not received in 3 days you can take it back.");
-        await submit(section("send"));
-        expect(plugin.acts()).toEqual([{ method: "send", args: { token: "cfe", amount: "10", to_chain: THERE, receiver: "bob", days: 3 } }]);
+        await sendThrough();
+        expect(plugin.acts()).toEqual([
+            { method: "preview", args: { token: "cfe", amount: "10", receiver: "bob" } },
+            { method: "use_provider", args: { provider: PROVIDER, chain: THERE } },
+            { method: "send", args: { token: "cfe", amount: "10", to_chain: THERE, receiver: "bob", days: 3 } },
+        ]);
         const said = notes(section("send"));
-        expect(said).toHaveLength(1);
+        expect(said).toHaveLength(2);
         expect(said[0][1]).toBe(false);
         expect(said[0][0]).toContain("10 CFE is locked here. bob receives 10 wrapped CFE");
+        // The window that checked is still open: it was handed the transfer.
+        expect(said[1]).toEqual(["Go to the window of chain-b.example and press “Post receipt?”.", false]);
         // THE LINK, whole, and "Copy link".
         const receipt = one("send-receipt");
         expect(words(one("link", receipt))).toBe(linkOf(HERE, 0));
         await press(one("copy-link", receipt));
         expect(copied).toEqual([linkOf(HERE, 0)]);
         expect(notes(receipt)).toEqual([["Copied.", false]]);
-        expect(words(one("open-it-there", receipt))).toBe("Open this on the other chain's bridge page.");
         // It is on its way, below.
         expect(all("sent-row").map((row) => row.dataset.seq)).toEqual(["0"]);
     });
     it("gives seven days where the field is left empty, and does not send what is no number", async () => {
         const plugin = new FakePlugin("alice");
         await show(plugin);
-        await fill(THERE);
+        await fill();
         await type(one("send-days"), "");
-        await submit(section("send"));
+        await sendThrough();
         expect(plugin.made("send")).toEqual([{ token: "cfe", amount: "10", to_chain: THERE, receiver: "bob", days: 7 }]);
         await type(one("send-days"), "a week");
         await submit(section("send"));
+        expect(one("where")).toBeNull();
         expect(plugin.made("send")).toHaveLength(1);
         expect(notes(section("send"))).toEqual([["a transfer is given 1 to 22 days to be received", true]]);
         // A number the plugin refuses is the plugin's to refuse.
         plugin.refuse.send = "a transfer is given 1 to 22 days to be received";
         await type(one("send-days"), "23");
-        await submit(section("send"));
+        await sendThrough();
         expect(plugin.made("send")[1]).toMatchObject({ days: 23 });
         expect(notes(section("send"))).toEqual([["a transfer is given 1 to 22 days to be received", true]]);
     });
@@ -387,39 +443,201 @@ describe("send to another chain", () => {
         const plugin = new FakePlugin("alice");
         plugin.refuse.send = "chain: insufficient balance";
         await show(plugin);
-        await fill(THERE);
-        await submit(section("send"));
+        await fill();
+        await sendThrough();
         expect(notes(section("send"))).toEqual([["insufficient balance", true]]);
         expect(one("send-receipt")).toBeNull();
         expect((one("send-amount") as HTMLInputElement).value).toBe("10");
     });
-    it("offers the chains the person already has to do with, each by its name and its provider, and another chain", async () => {
-        const plugin = full("alice");
-        plugin.sentRows.push(progress(2, STATE.sent, { to_chain: THIRD }));
+    it("is not sent to what is not an account at a provider", async () => {
+        const plugin = new FakePlugin("alice");
         await show(plugin);
-        const choices = all("chain-choice", section("send"));
-        expect(choices.map((choice) => choice.dataset.chain)).toEqual([THERE, THIRD, "other"]);
-        expect(words(choices[0])).toBe("name not proven yet · chain-b.example details");
-        expect(words(choices[1])).toBe("name not proven yet · no provider entered details");
-        expect(words(choices[2])).toBe("another chain");
-        // One of them chosen: its id is what is sent, and no id is typed.
-        await press(choices[0].querySelector("input"));
-        expect(one("send-chain")).toBeNull();
-        await fill(null);
-        await submit(section("send"));
-        expect(plugin.made("send")).toEqual([{ token: "cfe", amount: "10", to_chain: THERE, receiver: "bob", days: 7 }]);
+        for (const to of ["bob", "bob@", "@chain-b.example", "bob@https://chain-b.example/x"]) {
+            await fill(to);
+            await submit(section("send"));
+            expect(notes(section("send"))).toEqual([["Write who receives it as account@provider, as in bob@example.org.", true]]);
+            expect(one("where")).toBeNull();
+        }
+        expect(plugin.acts()).toEqual([]);
+        expect(win.opened).toEqual([]);
     });
-    it("is filled in by “Send back” with the wrapped token and its home chain", async () => {
+    it("is filled in by “Send back” with the wrapped token and the provider of its home chain", async () => {
         const plugin = full("alice");
         await show(plugin);
         await press(one("send-back"));
         expect((one("send-token") as HTMLInputElement).value).toBe("12");
-        expect((all("chain-choice", section("send"))[0].querySelector("input") as HTMLInputElement).checked).toBe(true);
+        expect((one("send-to") as HTMLInputElement).value).toBe(`@${PROVIDER}`);
         expect(plugin.acts()).toEqual([]);
         await type(one("send-amount"), "1");
-        await type(one("send-receiver"), "carol");
-        await submit(section("send"));
+        await type(one("send-to"), `carol@${PROVIDER}`);
+        await sendThrough();
         expect(plugin.made("send")).toEqual([{ token: "12", amount: "1", to_chain: THERE, receiver: "carol", days: 7 }]);
+    });
+});
+
+describe("where a transfer goes: the other chain's window", () => {
+    const fill = async (to = `bob@${PROVIDER}`) => {
+        await type(one("send-token"), "cfe");
+        await type(one("send-amount"), "10");
+        await type(one("send-to"), to);
+    };
+    const ASK = { bridge: 1, type: "ask", fromChain: HERE, body: SAID };
+    it("SEND opens nothing and sends nothing: it shows the provider large, and that this device has not sent there before", async () => {
+        const plugin = new FakePlugin("alice");
+        await show(plugin);
+        await fill();
+        await submit(section("send"));
+        expect(win.opened).toEqual([]);
+        expect(plugin.acts()).toEqual([{ method: "preview", args: { token: "cfe", amount: "10", receiver: "bob" } }]);
+        const where = one("where")!;
+        expect(where.dataset.stage).toBe("confirm");
+        expect(words(one("where-provider", where))).toBe("chain-b.example");
+        expect(one("where-provider", where)!.className).toContain("text-2xl");
+        expect(words(one("where-first", where))).toBe("You have not sent to chain-b.example from this device before. Read the name again: anyone can run a site with a name close to one you know.");
+        expect(one("where-chain", where)).toBeNull();
+        expect(words(where)).toContain("A window of chain-b.example opens and checks that bob can receive this there. Nothing is sent until it answers.");
+        expect(words(one("check-button"))).toBe("Check with chain-b.example");
+    });
+    it("THE PRESS opens the provider's bridge's check window and asks it what would be sent, at that site and no other", async () => {
+        const plugin = new FakePlugin("alice");
+        await show(plugin);
+        await fill();
+        await submit(section("send"));
+        await press(one("check-button"));
+        expect(win.opened).toEqual([`${SITE}/check.html`]);
+        expect(win.posted).toHaveLength(1);
+        expect(win.posted[0][0]).toMatchObject(ASK);
+        expect(win.posted[0][1]).toBe(SITE);
+        expect(notes(section("send"))).toEqual([["Waiting for chain-b.example's answer in its window.", false]]);
+        expect(one("where")!.dataset.stage).toBe("asking");
+        expect(one("check-button")).toBeNull();
+        expect((section("send")!.querySelector('button[type="submit"]') as HTMLButtonElement).disabled).toBe(true);
+        // An answer from another site is nobody's.
+        await answer(true, THERE, "https://bridge.chain-b.example.evil.example");
+        expect(one("where")!.dataset.stage).toBe("asking");
+        expect(plugin.made("send")).toEqual([]);
+    });
+    it("YES FROM A PROVIDER NOT USED BEFORE sends nothing yet: the chain it names is shown, and sending is one more press", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.names[THERE] = { name: "ChainB", name_time: 1_797_000_000 };
+        await show(plugin);
+        await fill();
+        await submit(section("send"));
+        await press(one("check-button"));
+        await answer();
+        expect(plugin.made("send")).toEqual([]);
+        expect(plugin.made("use_provider")).toEqual([]);
+        const where = one("where")!;
+        expect(where.dataset.stage).toBe("named");
+        expect(words(one("where-provider", where))).toBe("chain-b.example");
+        expect(words(one("where-chain", where))).toContain("chain-b.example says yes, and that it is this chain. Read it before you send:");
+        expect(words(one("chain-attested", where))).toBe("calls itself ChainB, as of 2026-12-11");
+        expect(words(where)).not.toContain(THERE.slice(0, 8));
+        expect(notes(section("send"))).toEqual([]);
+        await press(one("send-to-it"));
+        expect(plugin.acts()).toEqual([{ method: "preview", args: { token: "cfe", amount: "10", receiver: "bob" } }, { method: "use_provider", args: { provider: PROVIDER, chain: THERE } }, { method: "send", args: { token: "cfe", amount: "10", to_chain: THERE, receiver: "bob", days: 7 } }]);
+        expect(one("where")).toBeNull();
+    });
+    it("YES FROM A PROVIDER USED BEFORE, naming the chain it was used for, sends with no further press", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.used = [{ provider: PROVIDER, chain: THERE }];
+        plugin.providers[THERE] = PROVIDER;
+        await show(plugin);
+        await type(one("send-token"), "cfe");
+        await type(one("send-amount"), "10");
+        // Offered in place of typing it.
+        await type(one("send-to"), "bob");
+        expect(all("used-provider").map((button) => words(button))).toEqual(["chain-b.example"]);
+        await press(one("used-provider"));
+        expect((one("send-to") as HTMLInputElement).value).toBe("bob@chain-b.example");
+        await submit(section("send"));
+        const where = one("where")!;
+        expect(one("where-first", where)).toBeNull();
+        expect(words(one("chain-attested", where))).toBe("name not proven yet");
+        expect(words(one("chain-provider", where))).toBe("chain-b.example");
+        await press(one("check-button"));
+        await answer();
+        expect(one("send-to-it")).toBeNull();
+        expect(plugin.made("send")).toEqual([{ token: "cfe", amount: "10", to_chain: THERE, receiver: "bob", days: 7 }]);
+    });
+    it("a provider used before that now names ANOTHER chain is refused, and nothing is sent", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.used = [{ provider: PROVIDER, chain: THERE }];
+        await show(plugin);
+        await fill();
+        await submit(section("send"));
+        await press(one("check-button"));
+        await answer(true, THIRD);
+        expect(notes(section("send"))).toEqual([["chain-b.example now names another chain than the one this device has used it for. Nothing was sent.", true]]);
+        expect(one("where")).toBeNull();
+        expect(plugin.acts()).toEqual([{ method: "preview", args: { token: "cfe", amount: "10", receiver: "bob" } }]);
+    });
+    it("NO: said, with where the reason is, and nothing is sent", async () => {
+        const plugin = new FakePlugin("alice");
+        await show(plugin);
+        await fill();
+        await submit(section("send"));
+        await press(one("check-button"));
+        await answer(false);
+        expect(notes(section("send"))).toEqual([["chain-b.example says no. Its window says why. Nothing was sent.", true]]);
+        expect(one("where")).toBeNull();
+        expect(plugin.acts()).toEqual([{ method: "preview", args: { token: "cfe", amount: "10", receiver: "bob" } }]);
+        expect((one("send-amount") as HTMLInputElement).value).toBe("10");
+    });
+    it("says so where the browser opens no window", async () => {
+        const plugin = new FakePlugin("alice");
+        await show(plugin);
+        await fill();
+        await submit(section("send"));
+        win.blocked = true;
+        await press(one("check-button"));
+        expect(notes(section("send"))).toEqual([["Your browser did not open the window. Allow this page to open windows, then press again.", true]]);
+        expect(one("check-button")).toBeTruthy();
+        expect(win.posted).toEqual([]);
+    });
+    it("SENT, the window still open is handed the transfer, and what it says of the receipt is shown", async () => {
+        const plugin = new FakePlugin("alice");
+        await show(plugin);
+        await fill();
+        await sendThrough();
+        const post = win.last("post")!;
+        expect(post[1]).toBe(SITE);
+        expect(post[0]).toMatchObject({ bridge: 1, type: "post", fromChain: HERE, seq: "0", body: SAID, proof: null });
+        await win.say({ bridge: 1, type: "heard", id: post[0].id });
+        await win.say({ bridge: 1, type: "posted", id: post[0].id, ok: true });
+        expect(notes(section("send"))[1]).toEqual(["chain-b.example's page says it was received there.", false]);
+    });
+    it("SENT AND THE WINDOW CLOSED: nothing is opened without a press; “Post receipt” on the row opens it again and hands it over", async () => {
+        const plugin = new FakePlugin("alice");
+        await show(plugin);
+        await fill();
+        await submit(section("send"));
+        await press(one("check-button"));
+        await answer();
+        win.peer.closed = true;
+        await press(one("send-to-it"));
+        expect(plugin.made("send")).toHaveLength(1);
+        expect(win.opened).toHaveLength(1);
+        expect(win.last("post")).toBeUndefined();
+        expect(notes(section("send"))).toHaveLength(1);
+        const row = all("sent-row")[0];
+        expect(words(one("post-receipt", row))).toBe("Post receipt");
+        await press(one("post-receipt", row));
+        expect(win.opened).toEqual([`${SITE}/check.html`, `${SITE}/check.html`]);
+        expect(win.last("post")![0]).toMatchObject({ fromChain: HERE, seq: "0", body: SAID, proof: null });
+        expect(notes(row)).toEqual([["Go to the window of chain-b.example and press “Post receipt?”.", false]]);
+        const post = win.last("post")!;
+        await win.say({ bridge: 1, type: "posted", id: post[0].id, ok: false });
+        expect(notes(all("sent-row")[0])).toEqual([["chain-b.example's page says it was not received. Its window says why.", true]]);
+    });
+    it("“Post receipt” is offered for what was sent and can still be received, and says so where the chain's provider is not known", async () => {
+        const plugin = full("alice");
+        plugin.sentRows = [progress(0, STATE.sent), progress(1, STATE.canTakeBack), progress(2, STATE.sent, { expired: true }), progress(3, STATE.sent, { to_chain: THIRD })];
+        await show(plugin);
+        expect(all("sent-row").map((row) => !!one("post-receipt", row))).toEqual([true, false, false, true]);
+        await press(one("post-receipt", all("sent-row")[3]));
+        expect(win.opened).toEqual([]);
+        expect(notes(all("sent-row")[3])).toEqual([["This device does not know where that chain is reached. Enter it under “Other chains”.", true]]);
     });
 });
 
@@ -445,9 +663,8 @@ describe("the token to send", () => {
         // Chosen, its NUMBER is what the plugin is given.
         await press(choices[0].querySelector("input"));
         await type(one("send-amount"), "10");
-        await type(one("send-chain"), THERE);
-        await type(one("send-receiver"), "bob");
-        await submit(section("send"));
+        await type(one("send-to"), `bob@${PROVIDER}`);
+        await sendThrough();
         expect(plugin.made("send")).toEqual([{ token: "7", amount: "10", to_chain: THERE, receiver: "bob", days: 7 }]);
     });
     it("lists one that cannot be sent greyed, not to be chosen, with why under it", async () => {
@@ -460,25 +677,19 @@ describe("the token to send", () => {
         // The others say no why.
         expect(all("token-why", section("send"))).toHaveLength(1);
     });
-    it("of another chain goes only home: choosing it chooses the chain, and no other is offered", async () => {
+    it("of another chain goes only home: a provider that names another chain is refused, its home's is sent to", async () => {
         const plugin = withTokens();
-        plugin.providers[THIRD] = "chain-c.example";
         await show(plugin);
-        // Before: the chains the person has to do with, and another.
-        expect(all("chain-choice", section("send")).map((choice) => choice.dataset.chain)).toContain("other");
         await press(all("token-choice", section("send"))[2].querySelector("input"));
-        const chains = all("chain-choice", section("send"));
-        expect(chains.map((choice) => choice.dataset.chain)).toEqual([THIRD]);
-        expect((chains[0].querySelector("input") as HTMLInputElement).checked).toBe(true);
-        expect(words(chains[0])).toBe("name not proven yet · chain-c.example details");
-        expect(one("send-chain")).toBeNull();
         await type(one("send-amount"), "1");
-        await type(one("send-receiver"), "carol");
+        await type(one("send-to"), `carol@${PROVIDER}`);
         await submit(section("send"));
+        await press(one("check-button"));
+        await answer(true, THERE);
+        expect(notes(section("send"))).toEqual([["This token came from another chain and can only be sent back there. chain-b.example is not that chain. Nothing was sent.", true]]);
+        expect(plugin.made("send")).toEqual([]);
+        await sendThrough(THIRD);
         expect(plugin.made("send")).toEqual([{ token: "12", amount: "1", to_chain: THIRD, receiver: "carol", days: 7 }]);
-        // A token of this chain chosen again: the chains are offered again.
-        await press(all("token-choice", section("send"))[0].querySelector("input"));
-        expect(all("chain-choice", section("send")).map((choice) => choice.dataset.chain)).toContain("other");
     });
     it("is chosen by “Send back”, with its home chain", async () => {
         const plugin = withTokens();
@@ -487,7 +698,8 @@ describe("the token to send", () => {
         await press(one("send-back"));
         const choices = all("token-choice", section("send"));
         expect(choices.map((choice) => (choice.querySelector("input") as HTMLInputElement).checked)).toEqual([false, false, true]);
-        expect(all("chain-choice", section("send")).map((choice) => choice.dataset.chain)).toEqual([THIRD]);
+        // (No provider of its home chain is known here: who receives it is left to type.)
+        expect((one("send-to") as HTMLInputElement).value).toBe("");
     });
     it("cannot be listed until the wallet lets the bridge see the balances: said, with the button that asks", async () => {
         const plugin = full("alice");
@@ -752,7 +964,6 @@ describe("a chain, wherever it is shown", () => {
     const places = () => [
         one("chain-name", all("waiting-row")[0]),
         one("chain-name", all("sent-row")[0]),
-        one("chain-name", all("chain-choice", section("send"))[0]),
         one("chain-name", one("chain-row")),
         one("chain-name", one("wrapped-row")),
         one("chain-name", one("locked-row")),
@@ -912,8 +1123,8 @@ describe("the words on the page", () => {
         await press(one("take-back"));
         await submit(one("chain-row"));
         await press(one("token-choice")!.querySelector("input"));
-        await press(all("chain-choice", section("send"))[0].querySelector("input"));
-        await submit(section("send"));
+        await type(one("send-to"), `bob@${PROVIDER}`);
+        await sendThrough();
         await press(one("copy-link", one("send-receipt")));
         await press(one("forget"));
         expect(read()).not.toMatch(NEVER);
@@ -995,18 +1206,19 @@ describe("a send the wallet has to ask the person about", () => {
     const fillSend = async () => {
         await type(one("send-token"), "cfe");
         await type(one("send-amount"), "10");
-        await type(one("send-chain"), THERE);
-        await type(one("send-receiver"), "bob");
+        await type(one("send-to"), `bob@${PROVIDER}`);
         await type(one("send-days"), "3");
     };
-    const form = () => ["send-token", "send-amount", "send-chain", "send-receiver", "send-days"].map((id) => (one(id) as HTMLInputElement | null)?.value);
+    /** What the page asks of its plugin before the send itself. */
+    const FIRST = [{ method: "preview", args: { token: "cfe", amount: "10", receiver: "bob" } }, { method: "use_provider", args: { provider: PROVIDER, chain: THERE } }];
+    const form = () => ["send-token", "send-amount", "send-to", "send-days"].map((id) => (one(id) as HTMLInputElement | null)?.value);
     /** The person pressed Send and the wallet asks: the page as it then stands. */
     const asked = async (framed = false) => {
         const plugin = new FakePlugin("alice");
         plugin.refuse.send = NEEDS;
         await show(plugin, "/", framed);
         await fillSend();
-        await submit(section("send"));
+        await sendThrough();
         return plugin;
     };
 
@@ -1015,23 +1227,23 @@ describe("a send the wallet has to ask the person about", () => {
         await show(plugin);
         expect(Array.from(section("send")!.querySelectorAll('button[type="submit"]'), (button) => words(button))).toEqual(["Send"]);
         await fillSend();
-        await submit(section("send"));
-        expect(plugin.acts()).toEqual([SEND]);
+        await sendThrough();
+        expect(plugin.acts()).toEqual([...FIRST, SEND]);
         expect(left).toEqual([]);
         expect(window.sessionStorage.getItem(DRAFT)).toBeNull();
     });
 
     it("shows the wallet's own sentence, says what happens next, and keeps what was entered", async () => {
         const plugin = await asked();
-        expect(plugin.acts()).toEqual([SEND]);
+        expect(plugin.acts()).toEqual([...FIRST, SEND]);
         // The wallet's sentence, without the kind and the id; it is not a refusal.
         expect(notes(section("send"))).toEqual([[WALLETS, false]]);
         expect(words(one("needs-you"))).toBe("You are taken to your wallet to decide, and brought back here. What you entered is kept. Decide in your wallet");
         expect(one("needs-you")!.dataset).toMatchObject({ app: "tokens", request: "Zq3_k-81AbCdEfGh" });
         // Nothing left by itself, the form is as typed, and it is kept for this account.
         expect(left).toEqual([]);
-        expect(form()).toEqual(["cfe", "10", THERE, "bob", "3"]);
-        expect(JSON.parse(window.sessionStorage.getItem(DRAFT)!)).toEqual({ token: "cfe", amount: "10", chain: THERE, receiver: "bob", days: "3", again: false });
+        expect(form()).toEqual(["cfe", "10", `bob@${PROVIDER}`, "3"]);
+        expect(JSON.parse(window.sessionStorage.getItem(DRAFT)!)).toEqual({ token: "cfe", amount: "10", chain: THERE, provider: PROVIDER, receiver: "bob", days: "3", again: false });
         expect(one("send-receipt")).toBeNull();
     });
 
@@ -1060,9 +1272,7 @@ describe("a send the wallet has to ask the person about", () => {
         const plugin = new FakePlugin("alice");
         await show(plugin, "/?back=send&status=approved");
         expect(`${window.location.pathname}${window.location.search}`).toBe("/");
-        // (Sent, the chain is one the person now has to do with: it is the chosen one of the list, no longer typed.)
-        expect(form()).toEqual(["cfe", "10", undefined, "bob", "3"]);
-        expect(document.querySelector<HTMLInputElement>(`[data-testid="chain-choice"][data-chain="${THERE}"] input`)?.checked).toBe(true);
+        expect(form()).toEqual(["cfe", "10", `bob@${PROVIDER}`, "3"]);
         // ASKED AGAIN, THE SAME, with no press; and it went through.
         expect(plugin.acts()).toEqual([SEND]);
         const said = notes(section("send"));
@@ -1088,7 +1298,7 @@ describe("a send the wallet has to ask the person about", () => {
         expect(notes(section("send"))).toEqual([["You declined it in your wallet. Nothing was sent.", true]]);
         expect(one("decide-in-wallet")).toBeNull();
         expect(left).toEqual([]);
-        expect(form()).toEqual(["cfe", "10", THERE, "bob", "3"]);
+        expect(form()).toEqual(["cfe", "10", `bob@${PROVIDER}`, "3"]);
         expect(window.sessionStorage.getItem(DRAFT)).toBeNull();
     });
 
@@ -1108,10 +1318,11 @@ describe("a send the wallet has to ask the person about", () => {
         const second = new FakePlugin("alice");
         await show(second, "/?back=send");
         expect(second.made("send")).toHaveLength(0);
-        expect(form()).toEqual(["cfe", "10", THERE, "bob", "3"]);
+        expect(form()).toEqual(["cfe", "10", `bob@${PROVIDER}`, "3"]);
         expect(notes(section("send"))).toEqual([["Your wallet still asks. After you have decided there, press Send.", false]]);
-        await submit(section("send"));
-        expect(second.acts()).toEqual([SEND]);
+        // (Pressed, it is checked with the other chain again before it is sent.)
+        await sendThrough();
+        expect(second.acts()).toEqual([...FIRST, SEND]);
     });
 
     it("back, the wallet APPROVED, and the browser host cannot sign for two apps yet: said plainly", async () => {
@@ -1123,7 +1334,7 @@ describe("a send the wallet has to ask the person about", () => {
         expect(plugin.made("send")).toHaveLength(1);
         expect(notes(section("send"))).toEqual([["Your wallet approved it, but this browser cannot sign it yet: a transaction that two apps add to. It works in the terminal client today.", true]]);
         expect(one("decide-in-wallet")).toBeNull();
-        expect(form()).toEqual(["cfe", "10", THERE, "bob", "3"]);
+        expect(form()).toEqual(["cfe", "10", `bob@${PROVIDER}`, "3"]);
     });
 
     it("the return address with nothing kept (another tab, another account) sends nothing", async () => {
@@ -1142,7 +1353,7 @@ describe("a send the wallet has to ask the person about", () => {
         plugin.refuse.send = "chain: the token's issuer has frozen it";
         await show(plugin);
         await fillSend();
-        await submit(section("send"));
+        await sendThrough();
         expect(notes(section("send"))).toEqual([["the token's issuer has frozen it", true]]);
         expect(one("decide-in-wallet")).toBeNull();
         expect(window.sessionStorage.getItem(DRAFT)).toBeNull();

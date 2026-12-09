@@ -1,0 +1,81 @@
+import { describe, expect, it } from "vitest";
+
+import { type Peer, type Windows, otherWindow } from "./other";
+import type { Answer, Posted } from "./talk";
+
+const chain = "ab".repeat(32);
+const id = "0123456789abcdef01234567";
+
+const played = () => {
+    const opened: string[] = [];
+    const sent: { message: unknown; origin: string }[] = [];
+    const peer: Peer & { closed: boolean } = { closed: false, postMessage: (message, origin) => void sent.push({ message, origin }) };
+    let heard: (from: unknown, origin: string, data: unknown) => void = () => {};
+    let tick: () => void = () => {};
+    let stopped = 0;
+    const windows: Windows = {
+        open: (address) => (opened.push(address), peer),
+        onMessage: (fn) => ((heard = fn), () => {}),
+    };
+    const other = otherWindow(windows, (run) => ((tick = run), () => void stopped++));
+    return { other, opened, sent, peer, say: (from: unknown, origin: string, data: unknown) => heard(from, origin, data), tick: () => tick(), stopped: () => stopped };
+};
+
+describe("the other chain's window", () => {
+    it("is opened at the provider's check page and asked at that origin only, until it says it heard", () => {
+        const p = played();
+        expect(p.other.open("chainb.example:8443")).toBe(true);
+        expect(p.opened).toEqual(["https://bridge.chainb.example:8443/check.html"]);
+        const answers: Answer[] = [];
+        p.other.ask({ bridge: 1, type: "ask", id, fromChain: chain, body: "AD4" }, (answer) => answers.push(answer));
+        p.tick();
+        expect(p.sent.map((s) => s.origin)).toEqual(["https://bridge.chainb.example:8443", "https://bridge.chainb.example:8443"]);
+        p.say(p.peer, "https://bridge.chainb.example:8443", { bridge: 1, type: "heard", id });
+        expect(p.stopped()).toBe(1);
+        p.say(p.peer, "https://bridge.chainb.example:8443", { bridge: 1, type: "answer", id, ok: true, chain });
+        expect(answers).toEqual([{ bridge: 1, type: "answer", id, ok: true, chain }]);
+        // Once: a second answer is nobody's.
+        p.say(p.peer, "https://bridge.chainb.example:8443", { bridge: 1, type: "answer", id, ok: false, chain });
+        expect(answers.length).toBe(1);
+    });
+
+    it("reads nothing from another window, another origin, another exchange, or a shape it does not know", () => {
+        const p = played();
+        p.other.open("chainb.example");
+        const answers: Answer[] = [];
+        p.other.ask({ bridge: 1, type: "ask", id, fromChain: chain, body: "AD4" }, (answer) => answers.push(answer));
+        const yes = { bridge: 1, type: "answer", id, ok: true, chain };
+        p.say({}, "https://bridge.chainb.example", yes);
+        p.say(p.peer, "https://bridge.chainb.example.evil.example", yes);
+        p.say(p.peer, "https://tokens.chainb.example", yes);
+        p.say(p.peer, "https://bridge.chainb.example", { ...yes, id: "ffffffffffffffffffffffff" });
+        p.say(p.peer, "https://bridge.chainb.example", { ...yes, why: "because" });
+        p.say(p.peer, "https://bridge.chainb.example", "yes");
+        expect(answers).toEqual([]);
+        p.say(p.peer, "https://bridge.chainb.example", yes);
+        expect(answers.length).toBe(1);
+    });
+
+    it("hands a transfer over the same way, and posts nothing into a closed window", () => {
+        const p = played();
+        p.other.open("chainb.example");
+        const done: Posted[] = [];
+        p.other.post({ bridge: 1, type: "post", id, fromChain: chain, seq: "7", body: "AD4", proof: null }, (posted) => done.push(posted));
+        expect(p.sent.length).toBe(1);
+        p.peer.closed = true;
+        p.tick();
+        expect(p.sent.length).toBe(1);
+        expect(p.other.isOpen("chainb.example")).toBe(false);
+        // Opened again by another press: a new window at the same address.
+        p.peer.closed = false;
+        expect(p.other.isOpen("chainb.example")).toBe(true);
+        p.say(p.peer, "https://bridge.chainb.example", { bridge: 1, type: "posted", id, ok: true });
+        expect(done).toEqual([{ bridge: 1, type: "posted", id, ok: true }]);
+    });
+
+    it("says so when the browser opened no window", () => {
+        const other = otherWindow({ open: () => null, onMessage: () => () => {} }, () => () => {});
+        expect(other.open("chainb.example")).toBe(false);
+        expect(other.isOpen("chainb.example")).toBe(false);
+    });
+});

@@ -104,6 +104,8 @@ export type Waiting = {
 export type Received = { text: string; taken: boolean };
 export type Receipt = { id: string; block: number; text: string };
 export type Deposit = { token: number; token_name: string; amount: string; units: Count };
+/** A provider this device has sent to, and the chain it was for. */
+export type UsedProvider = { provider: string; chain: string };
 export type WrappedToken = { token: number; token_name: string; home_chain: string; home_token: number };
 export type Locked = { token: number; token_name: string; chain: string; amount: string; units: Count };
 export type Holdings = { wrapped: WrappedToken[]; locked: Locked[] };
@@ -156,6 +158,13 @@ export type Methods = {
     /** Asks the person, in the wallet, to let the bridge read their balances: "granted" or "refused". */
     ask_balances: { args: Record<string, never>; result: string };
     /** One other chain, as it is shown. */
+    /** This chain's id, hex. */
+    this_chain: { args: Record<string, never>; result: string };
+    /** The transfer as it would be sent: its body, as a link carries one. Nothing is signed. */
+    preview: { args: { token: string; amount: string; receiver: string }; result: string };
+    /** The providers this device has sent to, each with its chain; and keeping one. */
+    used_providers: { args: Record<string, never>; result: UsedProvider[] };
+    use_provider: { args: { provider: string; chain: string }; result: null };
     chain: { args: { chain: string }; result: ChainSeen };
     /** The chains this device sent to or holds a link from; signed out: none. */
     chains: { args: Record<string, never>; result: ChainSeen[] };

@@ -404,6 +404,9 @@ interface! {
         /// outside-host rule as a receive.
         fn prove_name(chain: String);
         // ---- a page of this chain and a window of the other ----
+        /// This chain's id, hex: what the sending page names itself by to
+        /// the other chain's window.
+        fn this_chain() -> String;
         /// THE TRANSFER AS IT WOULD BE SENT, read-only: the body `send`
         /// would give relay the hash of, as a link carries one. Nothing
         /// is signed. What the sending page hands the other chain's

@@ -9,7 +9,9 @@ import { ChainName } from "@/components/chain-name";
 
 import { type Bridge, useBridge } from "@/hooks/use-bridge";
 import { type Need, type NeedsPerson, approvalPage, askHost, backToSend, keepDraft, needOf, takeDraft } from "@/lib/ask";
-import { type BridgePlugin, type Progress, STATE, type Waiting } from "@/lib/plugin";
+import { type Other, type Windows, browserWindows, otherWindow } from "@/lib/other";
+import { type BridgePlugin, type Progress, STATE, type UsedProvider, type Waiting } from "@/lib/plugin";
+import { newId, receiverAt } from "@/lib/talk";
 import {
     CANNOT_ASK_YET,
     APPROVED_NOT_SIGNED,
@@ -60,6 +62,22 @@ import {
     waitingWhat,
     why,
     youHave,
+    NO_PROVIDER_KEPT,
+    NO_WINDOW,
+    POST_RECEIPT,
+    SEND_TO_IT,
+    TO_FORM,
+    WHERE_TITLE,
+    checkWith,
+    firstTime,
+    handedOver,
+    namedChain,
+    notItsHome,
+    otherChainNow,
+    postedSaid,
+    saysNo,
+    waitingAnswer,
+    whatOpens,
 } from "@/lib/words";
 
 import { AccountMenu } from "@shared/components/account-menu";
@@ -78,7 +96,6 @@ type Said = {
     need?: Need;
 };
 
-const OTHER = "other";
 const DAYS_REFUSED = "a transfer is given 1 to 22 days to be received";
 
 /** A sentence after a press: green, or the refusal in red; and what to do where a host is not allowed. */
@@ -157,7 +174,10 @@ export const App = ({
     leave = (address: string) => window.location.assign(address),
     framed = window.top !== window,
     tellHost = (message: NeedsPerson, origin: string) => window.parent.postMessage(message, origin),
+    windows = browserWindows,
 }: {
+    /** How the other chain's window is opened and heard (`lib/other.ts`): the browser's, or a test's. */
+    windows?: Windows;
     plugin: BridgePlugin;
     /** Leaves this page for another address (the wallet's approval page). Never called when the page is framed. */
     leave?: (address: string) => void;
@@ -272,19 +292,67 @@ export const App = ({
 
     // ---- the send form ----
 
-    const [form, setForm] = useState({ token: "", amount: "", chain: "", other: "", receiver: "", days: String(DEFAULT_DAYS) });
+    const [form, setForm] = useState({ token: "", amount: "", to: "", days: String(DEFAULT_DAYS) });
     const [receipt, setReceipt] = useState<{ link: string; chain: string } | null>(null);
     const amountField = useRef<HTMLInputElement>(null);
     // THE TOKEN IS A CHOICE where the plugin lists the person's tokens; a
-    // wrapped one goes only home, so choosing it chooses the chain.
+    // wrapped one goes only home.
     const chosen = tokens?.find((token) => String(token.token) === form.token.trim() && token.can_send);
-    const home = chosen?.home_chain ?? "";
-    const offered = home ? [home] : chains;
-    const picked = home || (chains.includes(form.chain) ? form.chain : OTHER);
-    const toChain = picked === OTHER ? form.other.trim() : picked;
+
+    // ---- where it goes: the other chain's window ----
+
+    /** The providers this device has sent to, each with its chain. */
+    const [used, setUsed] = useState<UsedProvider[]>([]);
+    const readUsed = useCallback(async () => {
+        if (!user) return setUsed([]);
+        try {
+            setUsed(await plugin.call("used_providers", {}));
+        } catch {
+            setUsed([]);
+        }
+    }, [plugin, user]);
+    useEffect(() => void readUsed(), [readUsed]);
+    /** The provider this device reaches a chain through: one it sent to, or one entered under "Other chains". */
+    const providerOfChain = (chain: string) => used.find((row) => row.chain === chain)?.provider ?? providers[chain] ?? "";
+
+    const other = useRef<Other | null>(null);
+    useEffect(() => {
+        const made = otherWindow(windows);
+        other.current = made;
+        return () => made.stop();
+    }, [windows]);
+
+    /**
+     * A SEND ON ITS WAY THROUGH THE STEPS: shown where it goes (`confirm`);
+     * the other chain's window asked (`asking`); it said yes and named a
+     * chain this device has not sent to before, which the person reads
+     * (`named`).
+     */
+    type Going = { receiver: string; provider: string; token: string; amount: string; days: string; body: string; stage: "confirm" | "asking" | "named"; chain: string; home: string };
+    const [going, setGoing] = useState<Going | null>(null);
+
+    /** Hands a sent transfer to the other chain's window, which then offers "Post receipt?". */
+    const handOver = async (key: string, provider: string, link: string) => {
+        const parts = linkParts(link);
+        const window_ = other.current;
+        if (!parts || !window_) return;
+        if (!window_.open(provider)) return say(key, { text: NO_WINDOW, bad: true });
+        let here: string;
+        try {
+            here = await plugin.call("this_chain", {});
+        } catch (error) {
+            return say(key, { text: why(error), bad: true });
+        }
+        say(key, { text: handedOver(provider), bad: false });
+        window_.post({ bridge: 1, type: "post", id: newId(), fromChain: here, seq: String(parts.seq), body: parts.body, proof: null }, (posted) => {
+            say(key, { text: postedSaid(posted.ok, provider), bad: !posted.ok });
+            void bridge.read();
+        });
+    };
 
     /** One send: the plugin's `send`, with what the form holds (or what was kept of it). */
-    const sendNow = async (draft: { token: string; amount: string; chain: string; receiver: string; days: string }, again: boolean) => {
+    const sendNow = async (draft: { token: string; amount: string; chain: string; provider: string; receiver: string; days: string }, again: boolean) => {
+        let sentLink = "";
         const days = draft.days.trim() === "" ? String(DEFAULT_DAYS) : draft.days.trim();
         // (What is not a number is not sent as one: the plugin's own sentence for it.)
         if (!/^[0-9]{1,5}$/.test(days)) {
@@ -295,8 +363,12 @@ export const App = ({
             const sentNow = await plugin.call("send", { token: draft.token, amount: draft.amount, to_chain: draft.chain, receiver: draft.receiver, days: Number(days) });
             if (sentNow.link) setReceipt({ link: sentNow.link, chain: draft.chain.toLowerCase() });
             bridge.name(draft.chain.toLowerCase());
+            sentLink = sentNow.link;
             return sentNow.text;
         });
+        // THE CHECK WINDOW IS STILL OPEN: it is handed the transfer, and offers "Post receipt?".
+        const provider = draft.provider;
+        if (sentLink && provider && other.current?.isOpen(provider)) await handOver("send-post", provider, sentLink);
         // THE WALLET NEEDS THE PERSON: what was entered is kept for when they are back.
         if (asked.current.send && user) keepDraft(user, { ...draft, again });
     };
@@ -315,7 +387,7 @@ export const App = ({
         window.history.replaceState(null, "", "/");
         const draft = takeDraft(user);
         if (!draft) return;
-        setForm({ token: draft.token, amount: draft.amount, chain: draft.chain, other: draft.chain, receiver: draft.receiver, days: draft.days || String(DEFAULT_DAYS) });
+        setForm({ token: draft.token, amount: draft.amount, to: `${draft.receiver}@${draft.provider}`, days: draft.days || String(DEFAULT_DAYS) });
         if (draft.again) {
             say("send", { text: PRESS_SEND_AGAIN, bad: false });
             return;
@@ -325,10 +397,78 @@ export const App = ({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [user]);
 
-    const send = (event: FormEvent) => {
+    /** Send, pressed: nothing is sent yet. What would be sent is read, and where it goes is shown. */
+    const send = async (event: FormEvent) => {
         event.preventDefault();
         setReceipt(null);
-        void sendNow({ token: form.token, amount: form.amount, chain: toChain, receiver: form.receiver, days: form.days }, false);
+        setGoing(null);
+        say("send-post", null);
+        const to = receiverAt(form.to);
+        if (!to) return say("send", { text: TO_FORM, bad: true });
+        const days = form.days.trim() === "" ? String(DEFAULT_DAYS) : form.days.trim();
+        if (!/^[0-9]{1,5}$/.test(days)) return say("send", { text: DAYS_REFUSED, bad: true });
+        say("send", null);
+        setBusy((was) => ({ ...was, send: true }));
+        try {
+            const body = await plugin.call("preview", { token: form.token, amount: form.amount, receiver: to.receiver });
+            const kept = used.find((row) => row.provider === to.provider)?.chain ?? "";
+            if (kept) bridge.name(kept);
+            setGoing({ ...to, token: form.token, amount: form.amount, days, body, stage: "confirm", chain: kept, home: chosen?.home_chain ?? "" });
+        } catch (error) {
+            say("send", { text: why(error), bad: true });
+        } finally {
+            setBusy((was) => ({ ...was, send: false }));
+        }
+    };
+
+    /** "Check with <provider>", pressed: the window opens, and is asked. */
+    const check = async () => {
+        const window_ = other.current;
+        if (!going || !window_) return;
+        if (!window_.open(going.provider)) return say("send", { text: NO_WINDOW, bad: true });
+        let here: string;
+        try {
+            here = await plugin.call("this_chain", {});
+        } catch (error) {
+            return say("send", { text: why(error), bad: true });
+        }
+        const asking = { ...going, stage: "asking" as const };
+        setGoing(asking);
+        say("send", { text: waitingAnswer(going.provider), bad: false });
+        window_.ask({ bridge: 1, type: "ask", id: newId(), fromChain: here, body: going.body }, (answer) => {
+            // ADVICE, from the origin this page opened and no other.
+            if (!answer.ok) {
+                setGoing(null);
+                return say("send", { text: saysNo(asking.provider), bad: true });
+            }
+            // A provider used before names the chain it was used for, or nothing is sent.
+            if (asking.chain && asking.chain !== answer.chain) {
+                setGoing(null);
+                return say("send", { text: otherChainNow(asking.provider), bad: true });
+            }
+            // A token of another chain goes only home.
+            if (asking.home && asking.home !== answer.chain) {
+                setGoing(null);
+                return say("send", { text: notItsHome(asking.provider), bad: true });
+            }
+            if (asking.chain) return void goOn({ ...asking, chain: answer.chain });
+            // NOT USED BEFORE: the chain it names is shown, and sending takes one more press.
+            bridge.name(answer.chain);
+            say("send", null);
+            setGoing({ ...asking, stage: "named", chain: answer.chain });
+        });
+    };
+
+    /** The send itself: the provider is kept for its chain, then the one transaction. */
+    const goOn = async (ready: Going) => {
+        setGoing(null);
+        try {
+            await plugin.call("use_provider", { provider: ready.provider, chain: ready.chain });
+            await readUsed();
+        } catch (error) {
+            return say("send", { text: why(error), bad: true });
+        }
+        await sendNow({ token: ready.token, amount: ready.amount, chain: ready.chain, provider: ready.provider, receiver: ready.receiver, days: ready.days }, false);
     };
 
     const copy = (key: string, link: string) => {
@@ -544,29 +684,20 @@ export const App = ({
                                     <Input id="send-amount" ref={amountField} data-testid="send-amount" value={form.amount} onChange={(event) => setForm({ ...form, amount: event.target.value })} inputMode="decimal" autoComplete="off" />
                                 </div>
                             </div>
-                            <fieldset className="space-y-2">
-                                <legend className="text-sm font-medium">To chain</legend>
-                                {offered.map((chain) => (
-                                    <label key={chain} className="flex flex-wrap items-baseline gap-2 text-sm" data-testid="chain-choice" data-chain={chain}>
-                                        <input type="radio" name="to-chain" checked={picked === chain} onChange={() => setForm({ ...form, chain })} />
-                                        {chainName(chain)}
-                                    </label>
-                                ))}
-                                {/* A wrapped token goes only home: no other chain is offered for it. */}
-                                {!home && (
-                                    <label className="flex flex-wrap items-baseline gap-2 text-sm" data-testid="chain-choice" data-chain={OTHER}>
-                                        {chains.length > 0 && <input type="radio" name="to-chain" checked={picked === OTHER} onChange={() => setForm({ ...form, chain: OTHER })} />}
-                                        <span>{chains.length > 0 ? "another chain" : "that chain's id"}</span>
-                                    </label>
-                                )}
-                                {picked === OTHER && (
-                                    <Input data-testid="send-chain" aria-label="That chain's id" value={form.other} onChange={(event) => setForm({ ...form, other: event.target.value })} placeholder="that chain's id: 64 hex digits" autoComplete="off" className="font-mono text-xs" />
-                                )}
-                            </fieldset>
                             <div className="grid gap-3 sm:grid-cols-2">
                                 <div className="space-y-1">
-                                    <Label htmlFor="send-receiver">To account</Label>
-                                    <Input id="send-receiver" data-testid="send-receiver" value={form.receiver} onChange={(event) => setForm({ ...form, receiver: event.target.value })} placeholder="the account on that chain" autoComplete="off" />
+                                    <Label htmlFor="send-to">To</Label>
+                                    <Input id="send-to" data-testid="send-to" value={form.to} onChange={(event) => setForm({ ...form, to: event.target.value })} placeholder="account@provider" autoComplete="off" />
+                                    {/* Providers used before: chosen in place of typing one. */}
+                                    {used.length > 0 && (
+                                        <div className="flex flex-wrap gap-2">
+                                            {used.map((row) => (
+                                                <Button key={row.provider} type="button" size="sm" variant="outline" data-testid="used-provider" data-provider={row.provider} onClick={() => setForm({ ...form, to: `${form.to.split("@")[0].trim()}@${row.provider}` })}>
+                                                    {row.provider}
+                                                </Button>
+                                            ))}
+                                        </div>
+                                    )}
                                 </div>
                                 <div className="space-y-1">
                                     <Label htmlFor="send-days">Can be received for (days)</Label>
@@ -577,9 +708,34 @@ export const App = ({
                             {SEND_HINTS.map((hint) => (
                                 <Quiet key={hint}>{hint}</Quiet>
                             ))}
-                            <Button type="submit" disabled={busy.send} data-testid="send-button">Send</Button>
+                            <Button type="submit" disabled={busy.send || going?.stage === "asking"} data-testid="send-button">Send</Button>
                         </form>
-                        <Note said={said.send} provider={providers[toChain]} decide={decide("send")} />
+                        {/* WHERE THIS GOES: shown before anything is opened or sent. */}
+                        {going && (
+                            <div className="space-y-2 rounded-md border p-3" data-testid="where" data-stage={going.stage}>
+                                <p className="text-muted-foreground text-sm">{WHERE_TITLE}</p>
+                                <p className="break-all text-2xl font-semibold" data-testid="where-provider">{going.provider}</p>
+                                {going.chain ? (
+                                    <p className="flex flex-wrap items-baseline gap-x-2 text-sm" data-testid="where-chain">
+                                        {going.stage === "named" && <span className="basis-full">{namedChain(going.provider)}</span>}
+                                        {chainName(going.chain)}
+                                    </p>
+                                ) : (
+                                    <p className="text-sm font-medium" data-testid="where-first">{firstTime(going.provider)}</p>
+                                )}
+                                {going.stage === "confirm" && (
+                                    <>
+                                        <Quiet>{whatOpens(going.provider, going.receiver)}</Quiet>
+                                        <Button type="button" data-testid="check-button" onClick={() => void check()}>{checkWith(going.provider)}</Button>
+                                    </>
+                                )}
+                                {going.stage === "named" && (
+                                    <Button type="button" data-testid="send-to-it" onClick={() => void goOn(going)}>{SEND_TO_IT}</Button>
+                                )}
+                            </div>
+                        )}
+                        <Note said={said.send} provider={going?.provider} decide={decide("send")} />
+                        <Note said={said["send-post"]} />
                         {receipt && (
                             <div className="space-y-2" data-testid="send-receipt">
                                 <Link link={receipt.link} onCopy={() => copy("send-copy", receipt.link)} />
@@ -605,7 +761,11 @@ export const App = ({
                                             testid="sent-row"
                                             data={{ "data-chain": row.to_chain, "data-seq": String(row.seq), "data-state": row.state }}
                                             buttons={
-                                                row.state === STATE.canTakeBack && row.has_body ? (
+                                                row.state === STATE.sent && !row.expired && row.has_body ? (
+                                                    <Button size="sm" variant="outline" disabled={busy[key]} data-testid="post-receipt" onClick={() => (providerOfChain(row.to_chain) ? void handOver(key, providerOfChain(row.to_chain), row.link) : say(key, { text: NO_PROVIDER_KEPT, bad: true }))}>
+                                                        {POST_RECEIPT}
+                                                    </Button>
+                                                ) : row.state === STATE.canTakeBack && row.has_body ? (
                                                     <Button size="sm" disabled={busy[key]} data-testid="take-back" onClick={() => void press(key, row.to_chain, async () => (await plugin.call("take_back", { to_chain: row.to_chain, seq: Number(row.seq) })).text)}>
                                                         Take back
                                                     </Button>
@@ -717,7 +877,7 @@ export const App = ({
                                                 data-testid="send-back"
                                                 onClick={() => {
                                                     // A wrapped token goes only home: the form says where.
-                                                    setForm({ ...form, token: String(wrapped.token), chain: wrapped.home_chain, amount: "" });
+                                                    setForm({ ...form, token: String(wrapped.token), to: providerOfChain(wrapped.home_chain) ? `@${providerOfChain(wrapped.home_chain)}` : form.to, amount: "" });
                                                     setReceipt(null);
                                                     say("send", null);
                                                     amountField.current?.focus();

@@ -886,6 +886,11 @@ impl ApiHandler for Bridge {
         the_wallet().request_read().await
     }
 
+    async fn this_chain(&self) -> Result<String> {
+        own()?;
+        Ok(host::chain())
+    }
+
     async fn preview(&self, token: String, amount: String, receiver: String) -> Result<String> {
         let user = mine()?;
         if token.trim().is_empty() {
