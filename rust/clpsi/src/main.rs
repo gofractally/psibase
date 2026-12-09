@@ -14,6 +14,7 @@
 //! clpsi call tokens send '{"token":1,"to":"bob","amount":"5","memo":"","require_ack":false}' --yes
 //! ```
 
+mod across;
 mod apps;
 mod brokerd;
 
@@ -24,6 +25,7 @@ mod files;
 mod floor_record;
 mod handoff;
 mod keep;
+mod networks;
 mod node;
 mod outside;
 mod reflect;
@@ -109,6 +111,32 @@ enum Command {
         /// The key's name in the vault (default: the account's name)
         #[arg(long, allow_hyphen_values = true)]
         key: Option<String>,
+        /// Sign in on ANOTHER network, beside the one this terminal is
+        /// signed in on: its address (closed.localhost:8843). What you
+        /// send to somebody there then arrives by itself.
+        #[arg(long, value_name = "ADDRESS")]
+        network: Option<String>,
+    },
+    /// Send tokens to somebody on another network: clpsi send 10 PSI to bob@closed.localhost
+    Send {
+        amount: String,
+        /// The token: its symbol
+        token: String,
+        /// Who receives it: `to name@network`
+        #[arg(num_args = 1..=2, value_name = "to NAME@NETWORK")]
+        to: Vec<String>,
+        /// How many days it can be received there (1 to 22; 7 where nothing is said)
+        #[arg(long)]
+        days: Option<u16>,
+        /// The account it leaves from, where it is not this terminal's own: account@network
+        #[arg(long, value_name = "ACCOUNT@NETWORK")]
+        from: Option<String>,
+        /// Send without the question
+        #[arg(long)]
+        yes: bool,
+        /// Say more: the transaction, the transfer's number, a refusal as it was given
+        #[arg(long)]
+        details: bool,
     },
     /// FOR TESTS of the sign-in page (refused unless CLPSI_TEST_SIGN_IN=1):
     /// the real listener and unsealing of the browser sign-in, with a
@@ -140,7 +168,11 @@ enum Command {
         command: Option<OutsideCommand>,
     },
     /// Forget who is signed in
-    Logout,
+    Logout {
+        /// On another network this terminal is signed in on: its address
+        #[arg(long, value_name = "ADDRESS")]
+        network: Option<String>,
+    },
     /// Who is signed in, and where
     Whoami,
     /// The vault's keys
@@ -524,7 +556,34 @@ async fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::SignIn { test_key, port, nonce, chain, root, json: _ } => test_sign_in(&test_key, port, nonce, &chain, &root),
-        Command::Login { account, key } => {
+        Command::Login { account, key, network: Some(network) } => {
+            let home = Home::locate()?;
+            let key = key.unwrap_or_else(|| account.clone());
+            let own = Session::load(&home);
+            // The home's own network, named: the ordinary sign-in, as without `--network`.
+            if own.api.as_deref().map(networks::address_of).as_deref() != Some(network.as_str()) {
+                println!("{}", sign_in_beside(&cli.node, &home, &own, &account, &key, &network).await?);
+                return Ok(());
+            }
+            let mut context = context(&cli.node)?;
+            sign_in(&mut context, &account, &key).await?;
+            println!("signed in as {account} on {network}");
+            Ok(())
+        }
+        Command::Send { amount, token, to, days, from, yes, details } => {
+            let home = Home::locate()?;
+            let mut dev = HashMap::new();
+            for entry in &cli.node.dev {
+                let (service, dir) = entry.split_once('=').ok_or_else(|| anyhow!("--dev takes SERVICE=DIR, not {entry}"))?;
+                dev.insert(service.to_string(), PathBuf::from(dir));
+            }
+            let setup = across::Setup { home, dev, local: cli.node.local };
+            if !across::send(&setup, across::SendArgs { amount, token, to, days, from, yes, details }).await? {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+        Command::Login { account, key, network: None } => {
             let mut context = context(&cli.node)?;
             let key = key.unwrap_or_else(|| account.clone());
             let chain = sign_in(&mut context, &account, &key).await?;
@@ -560,7 +619,17 @@ async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Command::Logout => {
+        Command::Logout { network: Some(network) } if Session::load(&Home::locate()?).api.as_deref().map(networks::address_of).as_deref() != Some(network.as_str()) => {
+            let home = Home::locate()?;
+            match networks::remove_side(&home, &network) {
+                // (The key stays in the vault: the person imported it, and
+                // another network's session may name it.)
+                Some(session) => println!("signed out of {network} (was {})", session.user.unwrap_or_default()),
+                None => println!("nobody was signed in on {network}"),
+            }
+            Ok(())
+        }
+        Command::Logout { .. } => {
             let home = Home::locate()?;
             let mut session = Session::load(&home);
             forget_key_of(&home, session.key.as_deref());
@@ -571,11 +640,8 @@ async fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::Whoami => {
-            let session = Session::load(&Home::locate()?);
-            match (&session.user, &session.api) {
-                (Some(user), Some(api)) => println!("{user} on {api}"),
-                (None, Some(api)) => println!("nobody on {api}"),
-                _ => println!("not signed in anywhere"),
+            for line in networks::whoami(&Home::locate()?) {
+                println!("{line}");
             }
             Ok(())
         }
@@ -701,6 +767,14 @@ async fn run(cli: Cli) -> Result<()> {
 /// Signs in: the node gives a token for a signed `loginSys`; remembered.
 /// Returns the network's id.
 async fn sign_in(context: &mut Context_, account: &str, key: &str) -> Result<String> {
+    let session = sign_in_to(context, account, key).await?;
+    session.save(&context.home)?;
+    Ok(session.chain.unwrap_or_default())
+}
+
+/// The sign-in itself: the context's session is the signed-in one
+/// afterwards, and is returned; it is saved nowhere.
+async fn sign_in_to(context: &mut Context_, account: &str, key: &str) -> Result<Session> {
     let vault = VaultClient::new(&context.home);
     vault.public_key(key).with_context(|| format!("`clpsi key import <file> {}` first", option("name", key)))?;
     // The vault process keeps a key unlocked for the clpsi that come
@@ -736,9 +810,41 @@ async fn sign_in(context: &mut Context_, account: &str, key: &str) -> Result<Str
     context.session.user = Some(account.to_string());
     context.session.token = Some(token.clone());
     context.session.key = Some(key.to_string());
-    context.session.save(&context.home)?;
     context.args.token = Some(token);
-    Ok(chain)
+    Ok(context.session.clone())
+}
+
+/// `clpsi login <account> --network <address>`: signs in on another
+/// network than the home's own, and keeps that session beside it
+/// ([`networks`]). The home's own session is not touched. The node there
+/// is `https://<address>`, reached as the home's own is (its certificate
+/// authority, unless `--cacert` names one). What was done, in a line.
+async fn sign_in_beside(options: &NodeOptions, home: &Home, own: &Session, account: &str, key: &str, network: &str) -> Result<String> {
+    if let Some(why) = networks::fault(network) {
+        bail!("`{network}`: {why}");
+    }
+    let session = Session {
+        api: Some(networks::api_of(network)),
+        proxy: None,
+        cacert: options.cacert.clone().or_else(|| own.cacert.clone()),
+        ..Session::default()
+    };
+    let args = apps::NodeArgs { api: networks::api_of(network), proxy: None, cacert: session.cacert.clone(), local: options.local, token: None };
+    // (A context of its own: `sign_in` saves the HOME's session, so what
+    // it did is taken from it and saved beside, and the home's own put back.)
+    let mut context = Context_ { home: home.clone(), session, args, dev: HashMap::new(), at_least: 0, floor_file: None };
+    // An account made in the browser signs in with a passkey, which no
+    // terminal holds: said plainly, with the two commands.
+    if VaultClient::new(home).public_key(key).is_err() {
+        bail!("{}", networks::no_key_here(account, key, network));
+    }
+    let signed = match sign_in_to(&mut context, account, key).await {
+        Ok(signed) => signed,
+        Err(error) if format!("{error:#}").contains("does not take the key") => bail!("{}", networks::key_not_the_accounts(account, key, network)),
+        Err(error) => return Err(error.context(format!("signing in on {network}"))),
+    };
+    networks::save_side(home, network, &signed)?;
+    Ok(format!("signed in as {account} on {network}. What you send to somebody there now arrives by itself."))
 }
 
 /// What a process that sits at the terminal knows of the passphrases
@@ -1086,7 +1192,7 @@ mod tests {
         }
         // A key's name: letters, digits, - and _ (`vaultd::key_name`).
         for words in [["clpsi", "login", "alice", "--key", "-k_1"].as_slice(), ["clpsi", "login", "alice", "--key=-k_1"].as_slice()] {
-            let Command::Login { account, key } = parsed(words) else { panic!("{words:?}") };
+            let Command::Login { account, key, .. } = parsed(words) else { panic!("{words:?}") };
             assert_eq!((account.as_str(), key.as_deref()), ("alice", Some("-k_1")), "{words:?}");
         }
         for words in [
