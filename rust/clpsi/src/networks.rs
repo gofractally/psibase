@@ -159,6 +159,22 @@ pub fn how_to_sign_in(home: &Home, address: &str) -> String {
     )
 }
 
+/// `login --network` with a key's name the vault does not have.
+pub fn no_key_here(account: &str, key: &str, network: &str) -> String {
+    format!(
+        "this terminal holds no key named `{key}`. An account made in the browser signs in with a passkey, which a terminal cannot use: \
+         the terminal needs a key of the account's.\n  clpsi key import <your key file> --name {key}\n  clpsi login {account} --network {network} --key {key}"
+    )
+}
+
+/// `login --network` with a key the network does not take for the account.
+pub fn key_not_the_accounts(account: &str, key: &str, network: &str) -> String {
+    format!(
+        "{network} does not take the key `{key}` for {account}. An account made in the browser signs in with a passkey, which a terminal cannot use: \
+         the terminal needs a key of the account's.\n  clpsi key import <the account's key file> --name <key name>\n  clpsi login {account} --network {network} --key <key name>"
+    )
+}
+
 /// The networks the person said yes to sending to, for each network sent
 /// from: clpsi's own record of its own question, asked once for each.
 pub struct SentTo(PathBuf);

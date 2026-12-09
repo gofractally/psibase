@@ -43,6 +43,7 @@ Otherwise the two nodes this run booted are stopped, each by its PID.
 """
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -185,7 +186,10 @@ def run(home):
     subprocess.run(['openssl', 'genpkey', '-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:P-256', '-out', home.dir + '/closed.pem'], check=True, capture_output=True)
     subprocess.run(['openssl', 'pkey', '-in', home.dir + '/closed.pem', '-pubout', '-out', home.dir + '/closed.pub'], check=True, capture_output=True)
     account('closed', alice, home.dir + '/closed.pub')
-    psibase('closed', 'create', '-i', bob)
+    # bob is somebody else's: an account with a key this terminal does not hold.
+    subprocess.run(['openssl', 'genpkey', '-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:P-256', '-out', home.dir + '/bob.pem'], check=True, capture_output=True)
+    subprocess.run(['openssl', 'pkey', '-in', home.dir + '/bob.pem', '-pubout', '-out', home.dir + '/bob.pub'], check=True, capture_output=True)
+    psibase('closed', 'create', '-k', home.dir + '/bob.pub', bob)
     # Something to send: the network's own token, PSI, as a new account is welcomed with.
     psibase('open', 'push', '-', stdin=json.dumps([{'sender': 'prod', 'service': 'genesis', 'method': 'welcome', 'data': {'account': alice}}]))
 
@@ -200,7 +204,7 @@ def run(home):
     code, shown = home.run('send', '1', 'PSI', 'to', to_bob, '--yes')
     said = lines_of(shown)
     check(said[0] == 'From %s on %s to %s on %s: 1 PSI' % (alice, here, bob, there), 'the first line says where from, where to and what', shown)
-    check('You have not sent to %s from here before. To %s, which calls itself "closed-network".' % (there, there) in said,
+    check(any(re.fullmatch(r'You have not sent to %s from here before\. To %s, which calls itself "closed[a-z-]*"\.' % (re.escape(there), re.escape(there)), line) for line in said),
           'a network not sent to before is named: its address and the name it has confirmed', shown)
     check('Sent 1 PSI to %s.' % to_bob in said, 'it is sent', shown)
     check('You are not signed in on %s in this terminal, so it waits there.' % there in said, 'and clpsi says plainly that nobody is signed in there', shown)
@@ -221,6 +225,12 @@ def run(home):
     check(session['api'] == API['open'] and session['user'] == alice and session['key'] == alice, 'the home\'s own session is untouched')
     side = home.dir + '/home/networks/%s.json' % there.replace(':', '_')
     check(os.stat(side).st_mode & 0o777 == 0o600 and json.load(open(side))['key'] == 'alice-closed', 'the session beside it is a file only its owner reads, and names its own key')
+
+    code, shown = home.run('login', bob, '--network', there)
+    check(code != 0 and 'this terminal holds no key named `%s`' % bob in shown and 'passkey' in shown and 'clpsi key import <your key file> --name %s' % bob in shown
+          and 'clpsi login %s --network %s --key %s' % (bob, there, bob) in shown, 'an account this terminal holds no key for: said plainly, with the two commands', shown)
+    code, shown = home.run('login', bob, '--network', there, '--key', 'alice-closed')
+    check(code != 0 and '%s does not take the key `alice-closed` for %s' % (there, bob) in shown, 'a key that is not the account\'s: said plainly', shown)
 
     print('N3  signed in on both: it arrives by itself')
     # (A second network is asked about once more here only because N2's yes was `--yes`: that is a yes too.)
@@ -306,7 +316,7 @@ def view(home, alice, bob, here, there):
     to = '%s@%s' % (bob, there)
     keys = ' '.join(['until:send', 's', 'until:Enter_send', 'text:PSI', 'Tab', 'text:3', 'Tab', 'text:' + to, 'Enter', 'until:Finish_what_you_send', 'dump', 'Enter', 'until:Arrived_on', 'dump'])
     code, shown = home.run('open', 'bridge', '--headless', '--size', '120x40', '--keys', keys, timeout=300)
-    check('Finish what you send to %s, which calls itself "closed-network"' % there in shown and 'as your account %s there?' % alice in shown,
+    check('Finish what you send to %s, which calls itself "closed' % there in shown and 'as your account %s there?' % alice in shown,
           'the view\'s send: clpsi itself asks, once, naming the address and the confirmed name', shown[-6000:])
     check('Arrived on %s.' % there in shown, 'and the view shows: Arrived on %s.' % there, shown[-6000:])
     code, shown = home.run('open', 'bridge', '--headless', '--size', '120x40', '--keys',

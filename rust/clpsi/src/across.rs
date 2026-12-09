@@ -185,6 +185,41 @@ impl Unlock {
     }
 }
 
+/// A session beside the home's own, signed in again with its key (which
+/// is unlocked): the token the node gave days ago may have ended, and
+/// nobody is to be told to sign in again for what the vault can do. The
+/// new token is kept with the session. The home's own session is left as
+/// it is (its terminals watch it). Where it cannot be done, the session
+/// as it was.
+async fn renewed(setup: &Setup, place: &Place) -> Place {
+    let (false, Some(key), Some(chain), Ok(user)) = (place.home, place.session.key.clone(), place.session.chain.clone(), psibase::AccountNumber::from_exact(place.user())) else {
+        return place.clone();
+    };
+    let args = NodeArgs { api: place.session.api.clone().unwrap_or_default(), proxy: place.session.proxy.clone(), cacert: place.session.cacert.clone(), local: setup.local, token: None };
+    let Ok(node) = args.node() else { return place.clone() };
+    let vault = crate::vaultd::VaultClient::new(&setup.home);
+    let mut broker = psibase_broker::broker::Broker::new(place.user(), &chain);
+    let token = node
+        .login(user, |transaction| {
+            let (packed, digest) = vault.prepare(&key, transaction)?;
+            let call = broker.sign_in(digest.to_vec()).map_err(|why| anyhow!("{why}"))?;
+            Ok(crate::vaultd::VaultClient::assemble(packed, vault.sign_digest(&key, &call.digest)?))
+        })
+        .await;
+    match token {
+        Ok(token) => {
+            let mut place = place.clone();
+            place.session.token = Some(token);
+            let _ = networks::save_side(&setup.home, &place.address, &place.session);
+            place
+        }
+        Err(error) => {
+            crate::dev_log(&format!("{}: not signed in again: {error:#}", place.address));
+            place.clone()
+        }
+    }
+}
+
 /// What became of finishing a transfer on the network it is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finished {
@@ -258,6 +293,7 @@ pub async fn finish(
         return finished;
     }
     said(&format!("Delivering on {network}…"));
+    let there = renewed(setup, &there).await;
     // (There: nothing that crosses apps is approved.)
     let mut there = match Side::open(setup, &there, false).await {
         Ok(side) => side,
@@ -400,11 +436,24 @@ pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
         None => println!("You are not signed in on {network} in this terminal: it will wait there until somebody with an account there opens its link."),
     }
     if !ask("Send?", args.yes) {
+        // (What was allowed in order to ask the network its name goes with the no.)
+        if !listed {
+            let _ = list.set(BRIDGE, RELAY, &asks, false, crate::driver::now_ms());
+        }
         println!("Nothing was sent.");
         return Ok(false);
     }
     if first {
         yes.add(&from.address, &network)?;
+    }
+    // The key that signs the send: opened here, on the terminal, where it is locked.
+    let key = from.session.key.clone().unwrap_or_default();
+    if !Unlock::own(&setup.home, &key).open(&setup.home, &key) {
+        bail!("the key `{key}` stayed locked. Nothing was sent.");
+    }
+    if !from.home {
+        // (A session beside the home's own: its token is renewed, and the plugins there start with it.)
+        here = Side::open(setup, &renewed(setup, &from).await, true).await?;
     }
     let to = format!("{name}@{network}");
     let request = json!({ "token": token, "amount": amount, "to": to, "days": args.days.unwrap_or(7), "from": { "trustee": "", "kind": 0, "tag": "" } });

@@ -833,7 +833,16 @@ async fn sign_in_beside(options: &NodeOptions, home: &Home, own: &Session, accou
     // (A context of its own: `sign_in` saves the HOME's session, so what
     // it did is taken from it and saved beside, and the home's own put back.)
     let mut context = Context_ { home: home.clone(), session, args, dev: HashMap::new(), at_least: 0, floor_file: None };
-    let signed = sign_in_to(&mut context, account, key).await.with_context(|| format!("signing in on {network}"))?;
+    // An account made in the browser signs in with a passkey, which no
+    // terminal holds: said plainly, with the two commands.
+    if VaultClient::new(home).public_key(key).is_err() {
+        bail!("{}", networks::no_key_here(account, key, network));
+    }
+    let signed = match sign_in_to(&mut context, account, key).await {
+        Ok(signed) => signed,
+        Err(error) if format!("{error:#}").contains("does not take the key") => bail!("{}", networks::key_not_the_accounts(account, key, network)),
+        Err(error) => return Err(error.context(format!("signing in on {network}"))),
+    };
     networks::save_side(home, network, &signed)?;
     Ok(format!("signed in as {account} on {network}. What you send to somebody there now arrives by itself."))
 }
