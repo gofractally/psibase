@@ -21,3 +21,6 @@ export const needsUser = error => lib.needsUser(error);
 
 /** On the person's press: the library is told where to go, and goes. */
 export const proceed = need => plugin.proceed(need);
+
+/** The wallet's page of one token (where a token is named): a plain link's address, opened beside this page. */
+export const walletToken = id => `${globalThis.location.protocol}//tokens.${globalThis.location.host.split('.').slice(1).join('.')}/token/${encodeURIComponent(id)}`;

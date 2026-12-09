@@ -226,6 +226,58 @@ await step("A TOKEN of the person's own, made in the wallet (the wallet's plugin
     return `token ${token}`;
 });
 
+/** A token given by its number: typed, behind "another token" where the person's own tokens are listed. */
+const typeToken = async (number) => {
+    if (await page.locator("#pick").count()) await page.selectOption("#pick", "another");
+    await page.fill("#token", String(number));
+};
+
+await step("THE PICKER: the page offers to show the person's own tokens; the wallet asks whether Symbols may see them (its own page, one button here first); allowed, the token is chosen BY WHAT THE WALLET CALLS IT, with no number typed; a token without a name of its own gets one plain line and a link to the wallet's page where it is named", async () => {
+    await check(FIRST);
+    await page.check('input[name="where"][value="token"]');
+    // Nothing was asked of the person by just opening the page: a button offers it, with an (i).
+    await page.waitForSelector('[data-act="see-tokens"]', { timeout: 30000 });
+    expect(!(await page.locator("#pick").count()), "the person's tokens are listed before they allowed it");
+    await page.click('[data-act="see-tokens"]');
+    await page.waitForSelector('#purchase .need [data-act="proceed"]', { timeout: 60000 });
+    const need = await page.evaluate(() => ({ sentence: document.querySelector("#purchase .need p").textContent.trim(), buttons: [...document.querySelectorAll("#purchase button")].map((b) => b.textContent.trim()) }));
+    expect(need.sentence.length > 10 && need.buttons.length === 1 && need.buttons[0] === "Continue in your wallet", `the page shows "${need.sentence}" and ${JSON.stringify(need.buttons)}`);
+    await page.click('#purchase .need [data-act="proceed"]');
+    await page.waitForFunction((h) => location.host === h && location.pathname === "/approve.html", `tokens.${root}`, { timeout: 45000 });
+    const allow = page.locator("#approve");
+    const end = Date.now() + 120000;
+    for (;;) {
+        if ((await allow.isVisible().catch(() => false)) && !(await allow.isDisabled().catch(() => true))) break;
+        if (await page.locator("#other-act").isVisible().catch(() => false)) {
+            await page.click("#other-act");
+            await answerSignIn(A, `tokens.${root}`);
+        }
+        if (Date.now() > end) throw new Error(`the wallet's page never offered to decide: ${(await page.locator("body").innerText()).replace(/\s+/g, " ").slice(0, 300)}`);
+        await page.waitForTimeout(300);
+    }
+    const asks = (await page.locator("#decide").innerText()).replace(/\s+/g, " ").trim();
+    expect(asks.includes("@symbol"), `the wallet's page asks: ${asks}`);
+    await allow.click();
+    await page.waitForFunction(() => !document.querySelector("#other")?.hidden || location.pathname !== "/approve.html", null, { timeout: 60000 });
+    // (A read names no way back: the person returns to the symbol app themselves.)
+    if (!page.url().startsWith(home)) await page.goto(home);
+    await ready();
+    await check(FIRST);
+    await page.check('input[name="where"][value="token"]');
+    await page.waitForSelector("#pick", { timeout: 60000 });
+    tokenBefore = (await plugin("token", { token })).token.label;
+    const options = await page.evaluate(() => [...document.querySelectorAll("#pick option")].map((o) => [o.value, o.textContent.trim()]));
+    expect(options.some(([value, label]) => value === String(token) && label === tokenBefore), `the picker lists ${JSON.stringify(options)}; the wallet calls token ${token} "${tokenBefore}"`);
+    expect(await page.locator("#token").isHidden(), "the number field shows beside the list");
+    await page.selectOption("#pick", String(token));
+    await page.waitForFunction(() => document.querySelector("#token-said .token-name"), null, { timeout: 30000 });
+    expect((await text("#token-said .token-name")) === tokenBefore && !(await page.locator('[data-act="buy"]').isDisabled()), `chosen, the token reads "${await text("#token-said")}"`);
+    // Its issuer has not named it: one plain line, and the wallet's page of that token.
+    const line = await page.evaluate(() => { const p = document.querySelector("#purchase .unnamed"); return p ? { text: p.textContent.replace(/\s+/g, " ").trim(), href: p.querySelector("a").href } : null; });
+    expect(line && line.text.startsWith("This token has no name of its own yet. Name it in your wallet") && line.href === `https://tokens.${root}/token/${token}`, `the line for a token without a name: ${JSON.stringify(line)}`);
+    return `the page: "${need.sentence}" [Continue in your wallet]; the wallet: "${asks.slice(0, 120)}"; the picker: ${options.map(([, l]) => l).join(" | ")}; chosen: "${tokenBefore}"; "${line.text.slice(0, 70)}" -> ${line.href}`;
+});
+
 await step("BUY, kept for later: one press; the page shows the WALLET'S sentence and one button; approved on the wallet's page, the purchase goes through back here BY ITSELF, and the symbol is under Your symbols", async () => {
     await check(FIRST);
     await page.check('input[name="where"][value="later"]');
@@ -239,13 +291,13 @@ await step("BUY, kept for later: one press; the page shows the WALLET'S sentence
     return `[${went.label}] -> the page: "${went.need}" [Continue in your wallet] -> the wallet: "${went.asks}" -> back, by itself: "${went.result}"`;
 });
 
-await step("THE TOKEN: typed by its number, it is called as the WALLET calls it (its plugin's label); somebody else's token cannot take a symbol, and the page says so before anything is paid", async () => {
+await step("THE TOKEN, by its number (behind \"another token\"): typed, it is called as the WALLET calls it (its plugin's label); somebody else's token cannot take a symbol, and the page says so before anything is paid", async () => {
     await check(SECOND);
     await page.check('input[name="where"][value="token"]');
-    await page.fill("#token", "1");
+    await typeToken(1);
     await until("#token-said", "Only the account that created a token gives it a symbol.");
     expect(await page.locator('[data-act="buy"]').isDisabled(), "the button is live for somebody else's token");
-    await page.fill("#token", String(token));
+    await typeToken(token);
     await page.waitForFunction(() => document.querySelector("#token-said .token-name"), null, { timeout: 30000 });
     const called = await text("#token-said .token-name");
     // As the WALLET calls it (its plugin's label, whatever its rule is on this chain): the page shows that and nothing of its own.
@@ -268,7 +320,9 @@ await step("PUT ON A TOKEN: a symbol kept for later goes on the person's token f
     expect(seen.token.label === FIRST.toUpperCase() && seen.symbol === FIRST.toUpperCase(), `the token reads ${JSON.stringify(seen)}`);
     await check(SECOND);
     await page.check('input[name="where"][value="token"]');
-    await page.fill("#token", String(token));
+    // (In the list it is now marked as having a symbol and cannot be chosen; by its number the page says why.)
+    expect(await page.evaluate((t) => document.querySelector(`#pick option[value="${t}"]`)?.disabled === true, String(token)), "the token that has a symbol can still be chosen in the list");
+    await typeToken(token);
     await until("#token-said", `It is called ${FIRST.toUpperCase()} already`);
     return `"${said}"; then, asked for another symbol: "${await text("#token-said")}"`;
 });

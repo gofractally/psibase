@@ -113,6 +113,30 @@ pub struct TokenChoice {
     pub symbol: String,
     /// Why a symbol cannot be put on it, as a sentence; empty when it can.
     pub problem: String,
+    /// Its issuer has not named it yet (the wallet's record of it has no
+    /// name): a view says so, with where it is named.
+    pub unnamed: bool,
+}
+
+/// The states of [`MyTokens`].
+pub mod mine {
+    /// The wallet answered: `tokens` are the ones the person created.
+    pub const SHOWN: &str = "shown";
+    /// The person has not let this app see them: a view offers to ask.
+    pub const ASK: &str = "ask";
+    /// The person said no in the wallet: a view offers the number only.
+    pub const REFUSED: &str = "refused";
+}
+
+/// The tokens the person created, to choose one from: the WALLET's list
+/// (its `issued_by_user`, under the person's read grant to this app).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct MyTokens {
+    /// One of [`mine`].
+    pub state: String,
+    pub tokens: Vec<TokenChoice>,
+    /// There are more than these (the first hundred): the rest by number.
+    pub more: bool,
 }
 
 /// What a command answered: a sentence to show.
@@ -177,6 +201,15 @@ interface! {
         /// The token `token`, as a place for a symbol: how it is called,
         /// whether the signed-in user issued it, and what is on it.
         fn token(token: u32) -> TokenChoice;
+        /// The tokens the signed-in person created, each as the wallet
+        /// calls it: for a view that offers a choice instead of a number
+        /// to type. The wallet's list, under the person's read grant to
+        /// this app. `ask` false: nothing is asked of the person; without
+        /// the grant the answer's state is `ask`. `ask` true (the person
+        /// pressed for it): the wallet is asked for the grant, and asks
+        /// the person in its own view where it must: until they decided
+        /// this fails `needs-user`, as the wallet said it.
+        fn my_tokens(ask: bool) -> MyTokens;
         /// The whole purchase as ONE transaction this plugin opens: the
         /// wallet is asked for the payment (its `request_payment`: the
         /// wallet decides, asks the person where it must, and adds its

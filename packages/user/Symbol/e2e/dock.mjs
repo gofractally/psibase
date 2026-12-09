@@ -134,6 +134,31 @@ await step(p, "SYMBOLS, opened from the dock: its page runs in a frame, makes no
     return `${said}; "${yours}"`;
 });
 
+await step(p, "THE PICKER in the dock: \"Choose from my tokens\" brings the WALLET'S page up on top, asking whether Symbols may see them; allowed, it comes down and the symbol page's same call is answered: the person's own tokens (none yet, said in words), and nobody navigated", async () => {
+    await symbols.fill("#name", NAME);
+    await symbols.click("#check");
+    await symbols.waitForFunction(() => document.querySelector('#offer [data-offer="for-sale"]'), null, { timeout: T });
+    await symbols.check('input[name="where"][value="token"]');
+    await symbols.waitForSelector('[data-act="see-tokens"]', { timeout: T });
+    const before = tops().length;
+    await symbols.click('[data-act="see-tokens"]');
+    await page.waitForSelector("#ask:not([hidden])", { timeout: T });
+    const f = approval();
+    check(f, "the page on top is not the wallet's approval page");
+    await f.locator("#approve").waitFor({ timeout: T });
+    const asks = (await f.locator("#decide").innerText()).replace(/\s+/g, " ").trim();
+    check(asks.includes("@symbol"), `the wallet's page asks: ${asks}`);
+    check((await symbols.locator("#purchase .need").count()) === 0, "the symbol page shows its own \"Continue in your wallet\" in the dock");
+    await page.waitForTimeout(1500);
+    await f.locator("#approve").click();
+    await page.waitForSelector("#ask", { state: "hidden", timeout: T });
+    await symbols.waitForSelector("#pick, [data-no-tokens]", { timeout: T });
+    const shown = (await symbols.locator(".token-line").innerText()).replace(/\s+/g, " ").trim();
+    check(shown.includes("You have not created a token yet"), `allowed, the symbol page shows: ${shown}`);
+    check(tops().length === before && new URL(page.url()).host === `home.${root}`, `the tab navigated: ${tops().slice(before).join(", ")}`);
+    return `the wallet's page: "${asks.slice(0, 120)}"; then the symbol page: "${shown.slice(0, 80)}"`;
+}, false);
+
 await step(p, "BUY A SYMBOL in the dock: one press on the symbol page; the WALLET'S approval page comes up on top, named as the wallet's; the tab went nowhere and the symbol page shows no button of its own for it", async () => {
     await symbols.fill("#name", NAME);
     await symbols.click("#check");
