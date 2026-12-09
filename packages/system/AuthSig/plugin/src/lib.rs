@@ -185,11 +185,14 @@ impl Api for AuthSig {
             panic!("Auth failure: {}", e.message);
         }
 
-        let Ok(specified_pubkey) = Self::pub_from_priv(private_key) else {
+        let Ok(specified_pubkey) =
+            Self::pub_from_priv(private_key).and_then(|key| HostCrypto::to_der(&key))
+        else {
             println!("Failed to convert specified private key to public key.");
             return false;
         };
-        let Ok(actual_pubkey) = get_pubkey(&account_name) else {
+        let Ok(actual_pubkey) = get_pubkey(&account_name).and_then(|key| HostCrypto::to_der(&key))
+        else {
             println!("Failed to retrieve public key for specified account");
             return false;
         };

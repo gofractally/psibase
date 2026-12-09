@@ -73,11 +73,7 @@ impl Session for AuthRecoverPlugin {
             return Err(ErrorType::Unauthorized("session::add_account").into());
         }
 
-        // Account pubkey PEM is CRLF; pub_from_priv emits LF.
-        let derived_pem = HostCrypto::pub_from_priv(&private_key)?;
-        let derived = HostCrypto::to_der(&derived_pem)?;
-        let on_chain = HostCrypto::to_der(&get_pubkey(&account_name)?)?;
-        if derived != on_chain {
+        if !can_authorize(&private_key, &account_name)? {
             return Err(ErrorType::AuthorizationFailed(&account_name).into());
         }
         HostCrypto::import_key(&private_key)?;

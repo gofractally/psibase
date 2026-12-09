@@ -1,4 +1,5 @@
 use crate::bindings::exports::transact_hook_user_auth::Claim;
+use crate::bindings::host::crypto::keyvault as HostCrypto;
 use crate::errors::ErrorType::*;
 use psibase_plugin::host::{client, server};
 use psibase_plugin::types as CommonTypes;
@@ -30,6 +31,12 @@ pub fn get_pubkey(account_name: &str) -> Result<Pem, CommonTypes::Error> {
         .map_err(|e| JsonDecodeError(e.to_string()))?;
 
     Ok(summary_val.data.account.pubkey)
+}
+
+pub fn can_authorize(private_key: &Pem, account_name: &str) -> Result<bool, CommonTypes::Error> {
+    let specified_pubkey = HostCrypto::to_der(&HostCrypto::pub_from_priv(private_key)?)?;
+    let actual_pubkey = HostCrypto::to_der(&get_pubkey(account_name)?)?;
+    Ok(specified_pubkey == actual_pubkey)
 }
 
 pub fn to_claim(pubkey: Vec<u8>) -> Claim {
