@@ -191,7 +191,10 @@ def run(home):
     subprocess.run(['openssl', 'pkey', '-in', home.dir + '/bob.pem', '-pubout', '-out', home.dir + '/bob.pub'], check=True, capture_output=True)
     psibase('closed', 'create', '-k', home.dir + '/bob.pub', bob)
     # Something to send: the network's own token, PSI, as a new account is welcomed with.
-    psibase('open', 'push', '-', stdin=json.dumps([{'sender': 'prod', 'service': 'genesis', 'method': 'welcome', 'data': {'account': alice}}]))
+    token = int(open(DIR['open'] + '/psi-token').read().strip())
+    psibase('open', 'push', '-', sign=False, stdin=json.dumps([{'sender': 'prod', 'service': 'tokens', 'method': 'transfer', 'data': {
+        'token_id': token, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''}, 'to': {'trustee': alice, 'beneficiary': alice, 'kind': 0, 'tag': ''},
+        'amount': {'value': 1000000}, 'memo': 'for the test', 'data': '', 'flags': 0, 'terms': 0}}]))
 
     print('N1  one home, two networks')
     shown = home.ok('-a', API['open'], *cacert, 'login', alice)
@@ -234,11 +237,12 @@ def run(home):
 
     print('N3  signed in on both: it arrives by itself')
     # (A second network is asked about once more here only because N2's yes was `--yes`: that is a yes too.)
-    code, shown = home.run('send', '10', 'PSI', 'to', to_bob, stdin='y\n')
+    code, shown = home.run('send', '10', 'PSI', 'to', to_bob, stdin='y\ny\n')
     said = lines_of(shown)
     check(said[0] == 'From %s on %s to %s on %s: 10 PSI' % (alice, here, bob, there), 'the first line says where from, where to and what', shown)
     check('Your account %s on %s completes the delivery.' % (alice, there) in said, 'it says whose account finishes it there', shown)
-    check(any(line.startswith('Send? [y/N]') for line in said), 'it asks once', shown)
+    check(shown.count('Send? [y/N]') == 1, 'it asks once', shown)
+    check('Your wallet asks: ' in shown and shown.count('Approve? [y/N]') == 1, 'the wallet\'s own question is shown in the wallet\'s words, and answered at the terminal', shown)
     check('Sent 10 PSI to %s.' % to_bob in said, 'it is sent', shown)
     check(said[-1] == 'Arrived on %s.' % there and code == 0, 'and it ends: Arrived on %s.' % there, shown)
     check('You have not sent to' not in shown, 'a network sent to before is not introduced again', shown)
@@ -289,17 +293,17 @@ def plain(shown):
 
 
 def claim_welcome(home, name):
-    """The account accepts PSI and claims its welcome payment, through its wallet (as wallet_test.py does)."""
+    """The account accepts PSI and claims what the treasury sent it, through its wallet (as wallet_test.py claims a welcome)."""
     page = {'page': {'first': 20}}
     mine = []
     for _ in range(60):
         waiting = json.loads(home.ok('call', 'tokens', 'waiting', json.dumps(page)).strip().splitlines()[-1])
-        mine = [e['node'] for e in waiting['edges'] if e['node']['incoming'] and e['node']['creditor'] == 'genesis']
+        mine = [e['node'] for e in waiting['edges'] if e['node']['incoming'] and e['node']['creditor'] == 'prod']
         if mine:
             break
         time.sleep(0.5)
-    check(len(mine) == 1, '%s: the welcome payment waits' % name)
-    home.ok('call', 'tokens', 'accept', json.dumps({'token': mine[0]['token_id'], 'creditor': 'genesis', 'tag': mine[0]['tag'], 'memo': ''}), '--yes')
+    check(len(mine) == 1, '%s: 100 PSI from the treasury wait for her' % name)
+    home.ok('call', 'tokens', 'accept', json.dumps({'token': mine[0]['token_id'], 'creditor': 'prod', 'tag': mine[0]['tag'], 'memo': ''}), '--yes')
     home.ok('call', 'tokens', 'set_token_state', json.dumps({'token': mine[0]['token_id'], 'state': 'accept'}), '--yes')
 
 
@@ -314,13 +318,13 @@ def view(home, alice, bob, here, there):
     # A network not said yes to from the VIEW's side: forget the yes of the sends above, so that clpsi's own question is seen.
     os.remove(home.dir + '/home/networks/sent-to.json')
     to = '%s@%s' % (bob, there)
-    keys = ' '.join(['until:send', 's', 'until:Enter_send', 'text:PSI', 'Tab', 'text:3', 'Tab', 'text:' + to, 'Enter', 'until:Finish_what_you_send', 'dump', 'Enter', 'until:Arrived_on', 'dump'])
+    keys = ' '.join(['until:send', 's', 'until:Enter_send', 'text:PSI', 'Tab', 'text:3', 'Tab', 'text:' + to, 'Enter', 'until:a_approve_once', 'a', 'until:Finish_what_you_send', 'dump', 'Enter', 'until:Arrived_on', 'dump'])
     code, shown = home.run('open', 'bridge', '--headless', '--size', '120x40', '--keys', keys, timeout=300)
     check('Finish what you send to %s, which calls itself "closed' % there in shown and 'as your account %s there?' % alice in shown,
           'the view\'s send: clpsi itself asks, once, naming the address and the confirmed name', shown[-6000:])
     check('Arrived on %s.' % there in shown, 'and the view shows: Arrived on %s.' % there, shown[-6000:])
     code, shown = home.run('open', 'bridge', '--headless', '--size', '120x40', '--keys',
-                           ' '.join(['until:send', 's', 'until:Enter_send', 'text:PSI', 'Tab', 'text:1', 'Tab', 'text:' + to, 'Enter', 'until:Arrived_on', 'dump']), timeout=300)
+                           ' '.join(['until:send', 's', 'until:Enter_send', 'text:PSI', 'Tab', 'text:1', 'Tab', 'text:' + to, 'Enter', 'until:a_approve_once', 'a', 'until:Arrived_on', 'dump']), timeout=300)
     check('Arrived on %s.' % there in shown and 'Finish what you send' not in shown, 'a second send from the view arrives with no question', shown[-6000:])
 
 

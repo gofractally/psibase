@@ -680,6 +680,10 @@ pub struct Terminal {
     /// terminal's request answers, once. `given_save`: likewise `-o
     /// <file>` for the next `host.save_file`.
     pub given_files: Option<Vec<PathBuf>>,
+    /// What an unattended run says of its own workings on the error
+    /// stream goes to the developer's log only ([`crate::across`]: the
+    /// person reads clpsi's own lines there).
+    pub quiet: bool,
     pub given_save: Option<PathBuf>,
     /// Where this terminal's chooser of files opens: the directory the
     /// terminal's process was started in (none: this process's), and
@@ -2191,7 +2195,8 @@ impl Driver {
                     .join(", ")
             );
             crate::dev_log(&said);
-            if self.unattended_of(self.whose(call.root)).is_some() {
+            let seat = self.whose(call.root);
+            if self.unattended_of(seat).is_some() && !seat.is_some_and(|seat| self.term(seat).quiet) {
                 eprintln!("clpsi: {said}");
             }
         }

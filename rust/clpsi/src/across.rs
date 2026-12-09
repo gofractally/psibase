@@ -44,7 +44,7 @@ use std::time::Duration;
 
 /// The app whose plugin sends and receives between networks, on every network.
 pub const BRIDGE: &str = "bridge";
-/// The app whose plugin the bridge's asks a network its id through.
+/// The host of a network that says which network it is: `relay.<address>`, asked by the bridge's plugin.
 const RELAY: &str = "relay";
 const WALLET: &str = "tokens";
 
@@ -77,6 +77,11 @@ impl Side {
     /// `approve`: what the plugins there submit that crosses apps is
     /// signed without the question (the person said yes to this send).
     pub async fn open(setup: &Setup, place: &Place, approve: bool) -> Result<Side> {
+        Side::open_saying(setup, place, approve, false).await
+    }
+
+    /// `details`: the driver's own lines about a transaction are printed too.
+    pub async fn open_saying(setup: &Setup, place: &Place, approve: bool, details: bool) -> Result<Side> {
         let session = &place.session;
         let args = NodeArgs {
             api: session.api.clone().ok_or_else(|| anyhow!("no node"))?,
@@ -93,6 +98,7 @@ impl Side {
         let apps = Apps { engine: crate::wasm::engine()?, dev: setup.dev.clone(), node: args, home: setup.home.clone(), running: Default::default() };
         let mut driver = Driver::new(apps, node, setup.home.clone(), place.user(), &chain, session.key.clone());
         driver.terminal(0).unattended = Some(Unattended { approve });
+        driver.terminal(0).quiet = !details;
         let bridge = reflect::Plugin::start(&mut driver, BRIDGE)?;
         Ok(Side { place: place.clone(), driver, bridge })
     }
@@ -390,7 +396,12 @@ fn ask(question: &str, yes: bool) -> bool {
     print!("{question} [y/N] ");
     let _ = std::io::stdout().flush();
     let mut line = String::new();
-    std::io::stdin().read_line(&mut line).is_ok() && matches!(line.trim(), "y" | "Y" | "yes")
+    let read = std::io::stdin().read_line(&mut line).is_ok();
+    // (An answer that was not typed at a terminal left no line end on the screen.)
+    if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        println!();
+    }
+    read && matches!(line.trim(), "y" | "Y" | "yes")
 }
 
 /// `clpsi send`: sends on the source network, then finishes on the other.
@@ -405,19 +416,19 @@ pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
         bail!("{name}@{network} is on the network you send from: that is an ordinary transfer, and your wallet makes it. Open it with `clpsi {WALLET}`.");
     }
     println!("{}", from_to_line(&from, &name, &network, &amount, &token.to_uppercase()));
-    let mut here = Side::open(setup, &from, true).await?;
+    let mut here = Side::open_saying(setup, &from, true, args.details).await?;
     // The person typed this network's address to clpsi itself: asking it
     // which network it is needs no second question.
     let asks = format!("{RELAY}.{network}");
     let list = crate::outside::List::of(&setup.home, &here.driver.chain, &here.driver.user);
-    let listed = list.has(BRIDGE, RELAY, &asks);
-    list.set(BRIDGE, RELAY, &asks, true, crate::driver::now_ms())?;
+    let listed = list.has(BRIDGE, BRIDGE, &asks);
+    list.set(BRIDGE, BRIDGE, &asks, true, crate::driver::now_ms())?;
     let seen = match here.call("meet", json!({ "network": network })).await {
         Ok(seen) => seen,
         Err(refusal) => {
             // Not a network this one can send to: nothing of it is kept.
             if !listed {
-                let _ = list.set(BRIDGE, RELAY, &asks, false, crate::driver::now_ms());
+                let _ = list.set(BRIDGE, BRIDGE, &asks, false, crate::driver::now_ms());
             }
             if args.details {
                 eprintln!("details: {refusal}");
@@ -438,7 +449,7 @@ pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
     if !ask("Send?", args.yes) {
         // (What was allowed in order to ask the network its name goes with the no.)
         if !listed {
-            let _ = list.set(BRIDGE, RELAY, &asks, false, crate::driver::now_ms());
+            let _ = list.set(BRIDGE, BRIDGE, &asks, false, crate::driver::now_ms());
         }
         println!("Nothing was sent.");
         return Ok(false);
@@ -453,7 +464,7 @@ pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
     }
     if !from.home {
         // (A session beside the home's own: its token is renewed, and the plugins there start with it.)
-        here = Side::open(setup, &renewed(setup, &from).await, true).await?;
+        here = Side::open_saying(setup, &renewed(setup, &from).await, true, args.details).await?;
     }
     let to = format!("{name}@{network}");
     let request = json!({ "token": token, "amount": amount, "to": to, "days": args.days.unwrap_or(7), "from": { "trustee": "", "kind": 0, "tag": "" } });
