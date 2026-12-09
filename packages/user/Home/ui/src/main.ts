@@ -353,7 +353,7 @@ document.addEventListener("click", (event) => {
             return endAsking(true);
         case "ask-connect":
             // The approval page's app has no session on this device yet: entered at the top, as any app is.
-            if (asking && who) location.assign(`${originOf("supervisor", here)}/sign-in.html?${new URLSearchParams({ step: "account", switch: who, app: asking.app, path: withDockReturn("/") })}`);
+            if (asking && who) location.assign(`${originOf("supervisor", here)}/sign-in.html?${new URLSearchParams({ asked: "1", step: "account", switch: who, app: asking.app, path: withDockReturn("/") })}`);
             return;
         case "outside-open":
             return openOutside();
@@ -376,7 +376,7 @@ document.addEventListener("click", (event) => {
             // the person once for each app. That page brings them back to the app's own address; the mark on it
             // has the app's page send them on to here (common-lib dock.ts `returnToDock`).
             if (active && who)
-                location.assign(`${originOf("supervisor", here)}/sign-in.html?${new URLSearchParams({ step: "account", switch: who, app: active, path: withDockReturn(desk.routes[active] ?? "/") })}`);
+                location.assign(`${originOf("supervisor", here)}/sign-in.html?${new URLSearchParams({ asked: "1", step: "account", switch: who, app: active, path: withDockReturn(desk.routes[active] ?? "/") })}`);
             return;
     }
 });
@@ -552,6 +552,13 @@ const ask = (asked: Asked) => {
         );
     }, HELLO_WAIT_MS + 1500);
     $("ask-body").replaceChildren(frame);
+    // The page is where the person's next press goes: it is given the keyboard and the window's focus as it comes
+    // up, so that its own "wait a moment before Approve can be pressed" starts now and not at the first press.
+    frame.addEventListener("load", () => {
+        if (asking !== mine) return;
+        frame.focus();
+        frame.contentWindow?.focus();
+    });
     // The app that asked comes to the front: what is on top of it is for the person to see now.
     if (active !== asked.askerApp) show(asked.askerApp, undefined, true);
     drawAsking();

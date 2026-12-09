@@ -239,11 +239,11 @@ const back = encodeURIComponent("/issuer?a=1#top");
 
 test("the addresses of the rounds, for this page's own app", async () => {
     const { account } = await page();
-    assert.equal(account.links.signIn(), `${SIGN_IN}?app=tokens&path=${back}`);
-    assert.equal(account.links.switchTo(), `${SIGN_IN}?step=account&app=tokens&path=${back}`);
-    assert.equal(account.links.switchTo("bob"), `${SIGN_IN}?step=account&switch=bob&app=tokens&path=${back}`);
-    assert.equal(account.links.signOut(), `${SIGN_IN}?step=account&intent=guest&app=tokens&path=%2F`);
-    assert.equal(account.links.manage(), `${SIGN_IN}?step=manage&app=tokens&path=${back}`);
+    assert.equal(account.links.signIn(), `${SIGN_IN}?app=tokens&path=${back}&asked=1`);
+    assert.equal(account.links.switchTo(), `${SIGN_IN}?step=account&app=tokens&path=${back}&asked=1`);
+    assert.equal(account.links.switchTo("bob"), `${SIGN_IN}?step=account&switch=bob&app=tokens&path=${back}&asked=1`);
+    assert.equal(account.links.signOut(), `${SIGN_IN}?step=account&intent=guest&app=tokens&path=%2F&asked=1`);
+    assert.equal(account.links.manage(), `${SIGN_IN}?step=manage&app=tokens&path=${back}&asked=1`);
     assert.equal(account.links.profile(), "https://profiles.psibase.example:8443/");
     assert.equal(new URL(account.links.signIn("/a?b=c")).searchParams.get("path"), "/a?b=c");
     assert.equal(account.links.signOut.length, 0, "signing out takes no path");
@@ -277,7 +277,7 @@ test("a round leaves with the request the vault's frame gives", async () => {
 
     p.answer(frame, VAULT, { v: 1, id: asked.id, type: "enter/begun", request: "abc.DEF_123~-" });
     await left;
-    assert.deepEqual(p.went, [["assign", `${SIGN_IN}?step=account&app=tokens&path=${back}&enter=abc.DEF_123%7E-`]]);
+    assert.deepEqual(p.went, [["assign", `${SIGN_IN}?step=account&app=tokens&path=${back}&asked=1&enter=abc.DEF_123%7E-`]]);
 });
 
 test("when the vault's frame does not answer, the round leaves without a request", async () => {
@@ -308,7 +308,7 @@ test("an answer that is not a request, a policy that refuses the frame, a framed
         p.frames[0].fire("load");
         p.answer(p.frames[0], VAULT, { v: 1, id: p.frames[0].posted[0][0].id, ...data });
         await left;
-        assert.deepEqual(p.went, [["assign", `${SIGN_IN}?step=account&app=tokens&path=${back}`]]);
+        assert.deepEqual(p.went, [["assign", `${SIGN_IN}?step=account&app=tokens&path=${back}&asked=1`]]);
     }
 
     const refused = await page();
@@ -320,12 +320,12 @@ test("an answer that is not a request, a policy that refuses the frame, a framed
     assert.deepEqual(refused.went, []);
     refused.doc.fire("securitypolicyviolation", { effectiveDirective: "frame-src", blockedURI: `${VAULT}/enter.html` });
     await left;
-    assert.deepEqual(refused.went, [["assign", `${SIGN_IN}?step=account&app=tokens&path=${back}`]]);
+    assert.deepEqual(refused.went, [["assign", `${SIGN_IN}?step=account&app=tokens&path=${back}&asked=1`]]);
 
     const framed = await page({ framed: true });
     await framed.account.switchTo();
     assert.equal(framed.frames.length, 0, "the vault's frame answers a top-level page only");
-    assert.deepEqual(framed.went, [["assign", `${SIGN_IN}?step=account&app=tokens&path=${back}`]]);
+    assert.deepEqual(framed.went, [["assign", `${SIGN_IN}?step=account&app=tokens&path=${back}&asked=1`]]);
 });
 
 test("signing out asks the supervisor's frame, and visits no address for it; where the frame cannot, the sign-in page, which asks", async () => {
@@ -346,7 +346,7 @@ test("signing out asks the supervisor's frame, and visits no address for it; whe
         const out = await page();
         await out.account.signOut();
         assert.equal(out.frames.length, 0);
-        assert.deepEqual(out.went, [["assign", `${SIGN_IN}?step=account&intent=guest&app=tokens&path=%2F`]]);
+        assert.deepEqual(out.went, [["assign", `${SIGN_IN}?step=account&intent=guest&app=tokens&path=%2F&asked=1`]]);
     }
     globalThis.__plugin = undefined;
 });
@@ -356,7 +356,7 @@ test("the accounts' page leaves at once", async () => {
     const keys = await page();
     await keys.account.manage();
     assert.equal(keys.frames.length, 0);
-    assert.deepEqual(keys.went, [["assign", `${SIGN_IN}?step=manage&app=tokens&path=${back}`]]);
+    assert.deepEqual(keys.went, [["assign", `${SIGN_IN}?step=manage&app=tokens&path=${back}&asked=1`]]);
 
     const twice = await page();
     const first = twice.account.signIn();
@@ -387,7 +387,7 @@ test("a named account is switched to only on the visitor's press", async () => {
         p.frames[0].fire("load");
         p.answer(p.frames[0], VAULT, { v: 1, id: p.frames[0].posted[0][0].id, type: "enter/begun", request: "r" });
         await left;
-        assert.deepEqual(p.went, [["assign", `${SIGN_IN}?step=account&switch=bob&app=tokens&path=%2F&enter=r`]]);
+        assert.deepEqual(p.went, [["assign", `${SIGN_IN}?step=account&switch=bob&app=tokens&path=%2F&asked=1&enter=r`]]);
     } finally {
         if (real) Object.defineProperty(globalThis, "navigator", real);
         else delete globalThis.navigator;

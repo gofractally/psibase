@@ -259,8 +259,15 @@ const originOf = (app: string) => {
 const here = () =>
     `${window.location.pathname}${window.location.search}${window.location.hash}`;
 
+/**
+ * THE ONE PLACE an address of the sign-in page is made for something THE PERSON PRESSED: sign in, sign up,
+ * switch account, sign out, keys and security (`links`, and every round that leaves by one of them). Each says
+ * so, `asked=1`: the sign-in page never takes a press for a round a page started by itself, which it would send
+ * straight back unasked for a minute after such a try (Supervisor sign-in/quiet.ts). The one round that is NOT a
+ * press, the quiet entry, makes its own address (`enterIfSignedIn`) and says `quiet=1` instead.
+ */
 const signInPage = (params: Record<string, string>, path = here()) =>
-    `${originOf("supervisor")}/sign-in.html?${new URLSearchParams({ ...params, app: thisApp(), path })}`;
+    `${originOf("supervisor")}/sign-in.html?${new URLSearchParams({ ...params, app: thisApp(), path, asked: "1" })}`;
 
 /**
  * The supervisor's switching page, for a switch among the accounts this app
@@ -563,7 +570,7 @@ const requestInTurn = () => (requests = requests.then(enterRequest));
  * somebody did. A page the browser brings back as it was (Back) may leave
  * again.
  */
-const leave = (address: string, how: { request: boolean; quiet?: boolean; asked?: boolean }): Promise<void> => {
+const leave = (address: string, how: { request: boolean; quiet?: boolean }): Promise<void> => {
     if (!restored) {
         restored = true;
         window.addEventListener("pageshow", (event) => {
@@ -573,10 +580,7 @@ const leave = (address: string, how: { request: boolean; quiet?: boolean; asked?
     const go = async () => {
         const request = how.request ? await requestInTurn() : undefined;
         if (how.quiet && pressed) return;
-        // A PRESS SAYS SO (`asked=1`): the sign-in page never takes it for a round the page started by itself, so it
-        // is never sent back unasked (Supervisor sign-in/quiet.ts).
-        const said = how.asked && !how.quiet ? `${address}${address.includes("?") ? "&" : "?"}asked=1` : address;
-        const to = request ? `${said}&${new URLSearchParams({ enter: request })}` : said;
+        const to = request ? `${address}&${new URLSearchParams({ enter: request })}` : address;
         // (A quiet round takes this page's place: nothing of it is left in the tab's history.)
         if (how.quiet) window.location.replace(to);
         else window.location.assign(to);
@@ -846,8 +850,8 @@ export const account: Account = {
     off(event, fn) {
         if (event === "change") listeners.delete(fn);
     },
-    signIn: (to) => round("sign-in", () => leave(links.signIn(to?.path), { request: true, asked: true })),
-    signUp: (to) => round("sign-in", () => leave(links.signIn(to?.path), { request: true, asked: true })),
+    signIn: (to) => round("sign-in", () => leave(links.signIn(to?.path), { request: true })),
+    signUp: (to) => round("sign-in", () => leave(links.signIn(to?.path), { request: true })),
     switchTo: (name, to) => round("switch", () => switchHere(name, to)),
     signOut: () => round("sign-out", signOutHere),
     manage: (to) => round("manage", () => leave(links.manage(to?.path), { request: false })),
