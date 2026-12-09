@@ -23,5 +23,4 @@ world = "impl"
 "host:prompt" = { path = "../prompt/wit/world.wit" }
 "host:accounts" = { path = "../accounts/wit/world.wit" }
 "host:types" = { path = "../types/wit/world.wit" }
-"accounts:query" = { path = "../../../../system/Accounts/plugin/query/wit/world.wit" }
 "transact:query-auth" = { path = "../../../../system/Transact/plugin/query-auth/wit/world.wit" }

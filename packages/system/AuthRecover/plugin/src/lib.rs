@@ -7,7 +7,6 @@ use bindings::exports::auth_recover::plugin::{
     actions::Guest as Actions, keyvault::Guest as KeyVault, session::Guest as Session,
 };
 use bindings::exports::transact_hook_user_auth::{Guest as HookUserAuth, *};
-use bindings::host::login::auth_svc as HostLogin;
 use psibase_plugin::host::client;
 
 use bindings::host::crypto::keyvault as HostCrypto;
@@ -65,19 +64,19 @@ impl HookUserAuth for AuthRecoverPlugin {
 }
 
 impl Session for AuthRecoverPlugin {
-    fn add_account(
+    fn import_credential(
         account_name: String,
         private_key: HostTypes::Pem,
     ) -> Result<(), HostTypes::Error> {
         if client::get_sender() != "host" {
-            return Err(ErrorType::Unauthorized("session::add_account").into());
+            return Err(ErrorType::Unauthorized("session::import_credential").into());
         }
 
         if !can_authorize(&private_key, &account_name)? {
             return Err(ErrorType::AuthorizationFailed(&account_name).into());
         }
         HostCrypto::import_key(&private_key)?;
-        HostLogin::add_account(&account_name)
+        Ok(())
     }
 }
 

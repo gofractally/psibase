@@ -4,6 +4,5 @@ plugin_error! {
     pub ErrorType<'a>
     Unauthorized(msg: &'a str) => "Unauthorized access: {msg}",
     NotConnected(user: String) => "User {user} is not connected to this app",
-    AccountNotFound(account: String) => "Account not found: {account}",
     SessionExpired(user: &'a str) => "No valid cached session for {user}; reconnect with connect-account",
 }

@@ -24,7 +24,7 @@ interface session {
     use host:types/types.{error, pem};
 
     /// Not yet implemented.
-    add-account: func(account-name: string, private-key: pem) -> result<_, error>;
+    import-credential: func(account-name: string, private-key: pem) -> result<_, error>;
 }
 
 world imports {

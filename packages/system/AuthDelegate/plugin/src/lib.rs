@@ -57,8 +57,8 @@ impl HookUserAuth for AuthDelegate {
 }
 
 impl Session for AuthDelegate {
-    fn add_account(_account_name: String, _private_key: Pem) -> Result<(), Error> {
-        Err(NotYetImplemented("session::add_account"))?
+    fn import_credential(_account_name: String, _private_key: Pem) -> Result<(), Error> {
+        Err(NotYetImplemented("session::import_credential"))?
     }
 }
 

@@ -29,7 +29,7 @@ impl HookUserAuth for AuthNone {
 }
 
 impl Session for AuthNone {
-    fn add_account(_: String, _: Pem) -> Result<(), CommonTypes::Error> {
+    fn import_credential(_: String, _: Pem) -> Result<(), CommonTypes::Error> {
         Err(denied())
     }
 }

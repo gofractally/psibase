@@ -33,14 +33,6 @@ interface api {
     connect-account: func() -> result<_, error>;
 }
 
-/// Only callable by the account's auth service plugin.
-interface auth-svc {
-    use host:types/types.{error};
-
-    /// Adds `account` to the accounts known on this device.
-    add-account: func(account: string) -> result<_, error>;
-}
-
 /// Callable by host (and accounts for selected inventory cleanup).
 interface admin {
     use host:types/types.{error};

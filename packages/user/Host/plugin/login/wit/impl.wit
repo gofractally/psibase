@@ -5,11 +5,9 @@ world impl {
     include host:auth/imports;
     include host:prompt/imports;
     import host:accounts/admin;
-    include accounts:query/imports;
 
     import transact:query-auth/api;
 
     export admin;
     export api;
-    export auth-svc;
 }

@@ -4,8 +4,10 @@ use crate::bindings::auth_none::plugin::session as AuthNone;
 use crate::bindings::auth_recover::plugin::session as AuthRecover;
 use crate::bindings::auth_sig::plugin::session as AuthSig;
 use crate::bindings::exports::host::login_prompt::api::Credential;
+use crate::bindings::host::login::admin as HostLoginAdmin;
 use crate::bindings::host::types::types::Error;
 use crate::errors::ErrorType::{AccountNotFound, UnsupportedAuthService};
+use crate::HOST_APP;
 
 fn import_credential(credential: &Credential) -> Result<(), Error> {
     let (account, key) = (&credential.account, &credential.key);
@@ -14,12 +16,14 @@ fn import_credential(credential: &Credential) -> Result<(), Error> {
     };
 
     match details.auth_service.as_str() {
-        "auth-sig" => AuthSig::add_account(account, key),
-        "auth-any" => AuthAny::add_account(account, key),
-        "auth-none" => AuthNone::add_account(account, key),
-        "auth-rcovr" => AuthRecover::add_account(account, key),
+        "auth-sig" => AuthSig::import_credential(account, key),
+        "auth-any" => AuthAny::import_credential(account, key),
+        "auth-none" => AuthNone::import_credential(account, key),
+        "auth-rcovr" => AuthRecover::import_credential(account, key),
         service => Err(UnsupportedAuthService(service.to_string()).into()),
-    }
+    }?;
+    HostLoginAdmin::connect(account, HOST_APP);
+    Ok(())
 }
 
 /// Adds each credential's account to this device through the account's auth service.

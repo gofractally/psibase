@@ -10,7 +10,6 @@ use helpers::*;
 
 use bindings::exports::host::login::admin::Guest as Admin;
 use bindings::exports::host::login::api::Guest as Api;
-use bindings::exports::host::login::auth_svc::Guest as AuthSvc;
 use bindings::host::accounts::admin as HostAccounts;
 use bindings::host::client::api as Client;
 use bindings::host::prompt::api as Prompt;
@@ -49,14 +48,6 @@ impl Api for HostLogin {
         let app = get_assert_top_level_app("connect_account", &[])?;
         session::clear_expired(&app);
         Prompt::prompt("connect", None);
-        Ok(())
-    }
-}
-
-impl AuthSvc for HostLogin {
-    fn add_account(account: String) -> Result<(), Error> {
-        check_auth_service(&account, "add-account@host:login/auth-svc")?;
-        HostAccounts::connect(&account, HOST_APP);
         Ok(())
     }
 }
