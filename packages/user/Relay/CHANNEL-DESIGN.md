@@ -55,7 +55,7 @@ right.
 | 6 | An objective `onBlock` callback holds every chain's liveness; the alternative of the service that makes the change | ACCEPTED that the callback is wrong. The alternative as put does NOT work, from the code; a third is proposed | Below |
 | 7 | `setName` has fault D | ACCEPTED | Branding's `NameEvent` gains the chain id; `setName` requires the channel's |
 | 8 | The same message can be posted and taken on a SIBLING receiving chain | ACCEPTED | The envelope carries the receiving chain's id (`toChain`), and `post` requires this chain's |
-| 9 | Several true channels holding the same set: which does a page choose | ACCEPTED as a gap | A rule, PROPOSED, below. Choosing differently is another wrapped token, not a loss |
+| 9 | Several true channels holding the same set: which does a page choose | THE OWNER'S RULE: an index of every set any channel has held; creating from a set on record answers the existing channel | Below: the index, the one case it cannot close, and a channel marked as having rested |
 | 10 | A `toChannel` that does not exist on the receiving chain | PARTLY DISPUTED from the code: it can be created and advanced later, within the same time any message has | Below |
 | 11 | Within W, leaked retired keys can post a false leaf under a sequence before the true one | ACCEPTED | Named in the stated bound: on that channel a true message in flight can be made unreceivable AND unrefundable |
 
@@ -130,16 +130,46 @@ code.**
 - The other way is the node keeping the table natively (both nodes, the
   twin). Not needed if `transact` does it.
 
-**Point 9: which channel a page chooses.** PROPOSED, in this order: (a)
-for a return, the lane the asset is on: there is no choice; (b) for a
-first send, the channel the receiving service on the other chain names
-as its own for this chain, if it names one (a service may publish its
-lanes); (c) else, among this chain's channels of that chain id that hold
-its current set, the one with the EARLIEST starting set by this chain's
-own record of when it was created, and its descent proven before one
-that is not. The page shows which it chose and how old it is. Two pages
-that choose differently produce two wrapped tokens of one asset: a
-nuisance to state plainly, not a loss.
+**Point 9: several true channels. THE OWNER'S RULE [R3]:** "if we keep
+the hash of every producer set change; then any attempt to create a new
+channel with a producer set will see that it already exists".
+
+| | |
+|---|---|
+| The index | relay keeps, FOR GOOD, `(chain id, hash of a producer set) -> channel` for every set any channel has held: one row at `createChannel` (the starting set) and one for each change `updateAuth` follows. So the `Auth` claim names every set it passes through, not only the first and the last (32 bytes a change; `verify-rly` has them from the proof) |
+| `createChannel` from a set on record | Answers the EXISTING channel and creates nothing |
+| The lookup | The same index is `channel_with(chain id, set)`: what a page asks before it creates or sends |
+| The page's rule | Ask the other chain for the set it holds now; look it up; use the channel found. If none is found, look up the other chain's earlier sets, newest first (its own table of its consensus), and ADVANCE the channel found with `updateAuth` in the same transaction as the send. Create only if no set of its line is on record |
+
+**The case the index cannot close.** The old channel X holds set k.
+Somebody creates Y from set k+1 before X is updated: k+1 is not on
+record, so Y is made. When X's `updateAuth` reaches k+1 the collision
+shows.
+
+- **The update MUST be accepted.** Refusing it would let anybody strand a
+  channel, and everything keyed by it, by creating one step ahead of it.
+- So two channels then hold one set. **The index row points at the OLDER
+  channel** (X: created first on this chain), PROPOSED with one
+  exception stated below (a channel marked as having rested).
+- **What keeps funds safe then is the pair-keying of value (point 2)**,
+  not the index: a transfer made through Y in the gap is a wrapped token
+  of Y's lane, returns through Y's lane, and never meets X's pool. Y
+  stays a working channel for as long as anybody advances it.
+
+**Attacking the rule.**
+
+| Attempt | What happens |
+|---|---|
+| A creator one step ahead, with TRUE sets, to capture the index or a page | In the gap the row for k+1 points at Y, and a page that looks up only the current set finds Y. Y's sets are the true chain's, so its maker can forge nothing on it and gains nothing of value; the harm is a second wrapped token for whoever sends in the gap. THE PAGE'S RULE CLOSES IT: it looks up the other chain's earlier sets too and advances X in its own transaction, so it never needs Y while X exists; and once X is advanced the row points at X again. Repeating the trick at every change buys nothing more |
+| A creator with a FALSE set under the true chain id | Gets a channel and a row keyed by a false hash. No page asks for that hash: a page takes the hash from the chain it means to reach. Rows of this kind are bounded by what their maker pays to make them |
+| A forger with a RETIRED set's keys, on a channel that has moved on | Nothing: `updateAuth` starts from the set held, and the rows of true sets already point at that channel |
+| The same forger, creating a channel W at an old true set j that NO channel has on record, and leaving it there | W holds j, whose keys he has. W takes posts under its held set, so he can mint on W's lanes from nothing. If a page later picked W because it is "old" and advanced it, honest locks on W's lanes would sit beside his forged supply, AND HE COULD RETURN THE FORGED TOKENS AND TAKE THE HONEST LOCKS. This is the one way the index can lead to a loss, and "the older channel" alone does not stop it |
+| What stops it. PROPOSED | A channel is MARKED, for good, when it has RESTED: when an `updateAuth` shows that the set it held had been replaced on the other chain longer ago than the window (the end of the change is in the proof; the time here is the block's). A channel created at an old set gets the mark at its first update. A page never picks a marked channel, the index prefers an unmarked channel over a marked one whatever their ages, and the mark is in every answer that names the channel, beside the one-signature mark. A channel that was always advanced inside the window was never open to retired keys beyond the stated bound |
+| The same forger moving W from j to a false line | W is then a false line under the true chain's id whose start row is a true hash. Nobody can make another channel that starts at j (it would be the same channel). That was so before the index: whoever first carries a resting channel forward decides its line. Honest users start from a later set. If a true channel had ever passed through j, the index would have answered it and W would never have been made |
+
+What the index costs: one row of about 72 bytes for each change of
+producers of each chain id any channel follows, for good, and 32 bytes a
+change in the `Auth` claim.
 
 **Point 10: a `toChannel` that does not exist there.** From the code and
 the node's notes:
@@ -442,7 +472,7 @@ counter (F).
 | 9 | How long a channel may rest before it is shown as resting | None (new) |
 | 10 | Who may void (proposed: anyone) | Anyone |
 | 11 | **[R3]** Who writes this chain's table of its own consensus: `transact`'s start-of-block step (proposed), or the node | The merkle-only block-start hook |
-| 14 | **[R3]** The rule a page uses to choose among several true channels (proposed above) | Head: the declared channel, else the endorsed one |
+| 14 | **[R3]** DECIDED: the index of every set held, and `createChannel` answering the existing channel. Still the owner's: on a collision the row points at the older channel (proposed); a channel that rested past the window is marked for good and never picked (proposed) | Head: the declared channel, else the endorsed one |
 | 15 | **[R3]** Whether `send` may require a proof that the receiving channel exists (proposed: not in the first build) | - |
 | 16 | **[R3]** Whether a model is built before the services (last section) | - |
 | 12 | **[R2]** In a browser: the receiving service calls `post` inside its own action (no host change), or the host gains a third `Allowed` | Evidence only |
