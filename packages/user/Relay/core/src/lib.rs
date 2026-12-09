@@ -162,6 +162,37 @@ pub fn message_leaf(toChain: &ChainId, seq: u64, message: &[u8]) -> Checksum256 
     leaf_hash(&Leaf { emitter: RELAY, key: message_key(toChain, seq), value: message.to_vec() })
 }
 
+/// THE ACCOUNT THAT SAYS WHAT A CHAIN CALLS ITSELF: the Branding service,
+/// a system service under this name on a chain that wants a name on
+/// other chains (as `relay` is `relay`). A chain without it proves no
+/// name.
+pub const BRANDING: AccountNumber = AccountNumber::new(psibase::account_raw!("branding"));
+
+/// The key of branding's name event: the four bytes `name`.
+pub const NAME_KEY: &[u8] = b"name";
+
+/// The most bytes a network's name has: it is an account name.
+pub const MAX_NAME: usize = psibase::MAX_ACCOUNT_NAME_LENGTH as usize;
+
+/// THE VALUE OF BRANDING'S NAME EVENT (the Branding service's
+/// `NameEvent`, member for member): what a chain calls itself.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct NameEvent {
+    /// A count of these events on the emitting chain, from 1: a higher
+    /// one is later. What orders two of them.
+    pub serial: u32,
+    /// The emitting block's time, seconds since 1970, by the emitting
+    /// chain's own clock. SHOWN ("as of"), never used to decide anything.
+    pub time: i64,
+    pub name: String,
+}
+
+/// The leaf hash a name event has under its block's event root: emitter
+/// `branding`, the key `name`, the pssz of the event.
+pub fn name_leaf(event: &NameEvent) -> Checksum256 {
+    leaf_hash(&Leaf { emitter: BRANDING, key: NAME_KEY.to_vec(), value: psio::to_pssz(event) })
+}
+
 /// WHICH CHANNEL A PROOF IS MADE FOR, by whoever fetches one (a carrier,
 /// the relay app's plugin): the one named; else the one the message's
 /// service has declared (`relay.listen`); else the one this chain

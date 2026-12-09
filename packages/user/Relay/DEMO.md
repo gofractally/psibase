@@ -43,7 +43,7 @@ which it answers to anyone (`relayBody`). The script:
 
 | Step | |
 |---|---|
-| Registers each chain on the other | The carrier's `--register`, with the proof that the chain's producers descend from its chain id |
+| Registers each chain on the other | The carrier's `--register`, with the proof that the chain's producers descend from its chain id; and in the same transaction proves what the chain calls itself (its Branding service's name event), if that can be proven yet. Otherwise the channel is registered unnamed, and the carrier says so |
 | Has `rly-echo` declare its channel | `rly-echo.listen(fromChain, channel)`: a message counts only on the channel its service declared |
 | Sends a message each way | `rly-echo.send(toChain, toService, body, days)`; relay emits a record of 129 bytes with the body's hash |
 | Has each received | The carrier posts `rly-echo.receive(channel, checkpoint, events, record, body)`, with the body from `relayBody` and the proof beside the transaction. rly-echo checks the body against the record's hash |
@@ -66,7 +66,7 @@ $BUILD/carrier-target/aarch64-apple-darwin/release/carry \
 | `<sending chain> <receiving chain>` | One direction a process. Run a second, the other way round, for both |
 | `--as <account>` | The account that posts and pays on the receiving chain (and, with `--void`, on the sending chain for the notices) |
 | `--sign <key>` | A private key the account signs with. Without it nothing is signed, which an account that accepts any sender allows |
-| `--register <name>` | Registers the sending chain first if the receiving chain has no channel for it. This is a decision to trust that chain's producers |
+| `--register` | Registers the sending chain first if the receiving chain has no channel for it, and proves its name with it. This is a decision to trust that chain's producers. A channel is not named by whoever registers it |
 | `--channel <hex>` | The channel on the receiving chain to prove messages for. Without it: the one each message's service has declared, else the one that chain endorsed |
 | `--void` | Voids each message that has expired unaccepted by the receiving chain's clock, and carries the notice home |
 | `--from-seq <n>` | The first message number to look at; 0 unless given |

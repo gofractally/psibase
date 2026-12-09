@@ -12,8 +12,8 @@ use psibase_client_plugin::host::{Action, Applied, Evidence, OutsideResponse};
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::store::Store;
 use relay_client_plugin::__dispatcher as plugin;
-use relay_client_plugin::api::{state, Carried, Proven};
-use relay_core::{hex, message_key, CheckpointClaim, CheckpointProof, ClaimProof, EventsClaim, EventsProof, Record, RelayClaim, RelayProof};
+use relay_client_plugin::api::{state, Carried, Described, Proven};
+use relay_core::{hex, message_key, CheckpointClaim, CheckpointProof, ClaimProof, EventsClaim, EventsProof, NameEvent, Record, RelayClaim, RelayProof};
 use std::collections::BTreeMap;
 
 fn id(byte: u8) -> [u8; 32] {
@@ -53,6 +53,9 @@ struct Other {
     irreversible: u32,
     /// What it gives as a claim's chain: its own, unless it lies.
     claims_about: [u8; 32],
+    /// What its Branding service last emitted, and the checkpoint it is
+    /// proven under; nothing: it has emitted no name.
+    name: Option<(NameEvent, u32)>,
 }
 
 struct Host {
@@ -62,6 +65,9 @@ struct Host {
     /// Channels of the other chain here that no service has declared:
     /// (channel, changes followed, endorsed).
     channels: Vec<(String, u32, bool)>,
+    /// channel -> (name, its time, its serial): what this chain holds of
+    /// what a channel's chain calls itself.
+    names: BTreeMap<String, (String, i64, u32)>,
     /// (channel, seq) -> voided: what is processed here.
     processed: BTreeMap<(String, u64), bool>,
     checkpoints: Vec<(String, u32)>,
@@ -111,12 +117,13 @@ impl Host {
         let mut host = Host {
             listens: BTreeMap::from([(("bridge".to_string(), there()), (channel(), 3))]),
             channels: Vec::new(),
+            names: BTreeMap::new(),
             processed: BTreeMap::new(),
             checkpoints: Vec::new(),
             sent: Vec::new(),
             now: NOW,
             allowed: Vec::new(),
-            other: Other { id: there(), messages: BTreeMap::new(), irreversible: 100, claims_about: id(0xbb) },
+            other: Other { id: there(), messages: BTreeMap::new(), irreversible: 100, claims_about: id(0xbb), name: None },
             tables: Store::default(),
             queries: Vec::new(),
             asked: Vec::new(),
@@ -156,8 +163,16 @@ impl Host {
             });
         }
         if query.contains("chains {") {
-            let mut rows: Vec<String> = self.listens.iter().map(|((_, chain), (channel, changes))| format!(r#"{{"channel":"{channel}","chain":"{chain}","changes":{changes}}}"#)).collect();
-            rows.extend(self.channels.iter().map(|(channel, changes, _)| format!(r#"{{"channel":"{channel}","chain":"{}","changes":{changes}}}"#, there())));
+            let named = |channel: &String| {
+                let (name, time, serial) = self.names.get(channel).cloned().unwrap_or_default();
+                let same: Vec<String> = self.names.iter().filter(|(other, held)| *other != channel && !name.is_empty() && held.0 == name).map(|(other, _)| format!("\"{other}\"")).collect();
+                match name.is_empty() {
+                    true => r#""name":null,"nameTime":null,"nameSerial":0,"sameName":[]"#.to_string(),
+                    false => format!(r#""name":"{name}","nameTime":"{time}","nameSerial":{serial},"sameName":[{}]"#, same.join(",")),
+                }
+            };
+            let mut rows: Vec<String> = self.listens.iter().map(|((_, chain), (channel, changes))| format!(r#"{{"channel":"{channel}","chain":"{chain}","changes":{changes},{}}}"#, named(channel))).collect();
+            rows.extend(self.channels.iter().map(|(channel, changes, _)| format!(r#"{{"channel":"{channel}","chain":"{}","changes":{changes},{}}}"#, there(), named(channel))));
             fields.push(format!(r#""chains":[{}]"#, rows.join(",")));
         }
         if query.contains("endorsed(chain: \"") {
@@ -202,7 +217,23 @@ impl Host {
             if query.contains("identity {") {
                 fields.push(format!(r#""identity":{{"chain":"{}","irreversible":{}}}"#, other.id, other.irreversible));
             }
-            if query.contains("proofs(") {
+            if query.contains(r#"proofs(relay: "branding""#) {
+                // The name event of its Branding service, under the key `name`.
+                assert_eq!(quoted(query, "keys: [\""), hex(relay_core::NAME_KEY));
+                fields.push(match &other.name {
+                    None => r#""proofs":{"found":[],"proven":[]}"#.to_string(),
+                    Some((event, checkpoint)) => {
+                        let key = hex(relay_core::NAME_KEY);
+                        let claim = RelayClaim::Events(EventsClaim { chain: other.claims_about, checkpoint: *checkpoint, rangeRoot: id(0x33), leaves: vec![relay_core::name_leaf(event)] });
+                        format!(
+                            r#""proofs":{{"found":[{{"key":"{key}","value":"{}"}}],"proven":[{{"checkpoint":{checkpoint},"keys":["{key}"],"claim":"{}","proof":"{}"}}]}}"#,
+                            hex(&psio::to_pssz(event)),
+                            hex(&psio::to_pssz(&claim)),
+                            hex(&psio::to_pssz(&RelayProof::Events(EventsProof::default())))
+                        )
+                    }
+                });
+            } else if query.contains("proofs(") {
                 assert!(query.contains(r#"relay: "relay""#) && query.contains("checkpointsHeld: []"));
                 let key = quoted(query, "keys: [\"");
                 let found = other.messages.iter().find(|(seq, _)| hex(&message_key(&id(0xaa), **seq)) == key);
@@ -343,6 +374,12 @@ impl Host {
     }
     fn set_provider(&mut self, app: &str, chain: &str, root: &str) -> Result<(), String> {
         self.call(app, "set_provider", psio::to_pssz(&(chain.to_string(), root.to_string()))).map(|_| ())
+    }
+    fn described(&mut self, app: &str, from: &str) -> Result<Described, String> {
+        self.call(app, "described", psio::to_pssz(&(from.to_string(), None::<String>))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    }
+    fn set_name(&mut self, app: &str, from: &str) -> Result<(), String> {
+        self.call(app, "set_name", psio::to_pssz(&(from.to_string(), None::<String>))).map(|_| ())
     }
     fn provider(&mut self, app: &str, chain: &str) -> Result<String, String> {
         self.call(app, "provider", psio::to_pssz(&(chain.to_string(),))).map(|bytes| psio::from_pssz(&bytes).unwrap())
@@ -700,4 +737,71 @@ fn a_first_receive_needs_no_declaration() {
     host.listens.insert(("bridge".into(), there()), (channel(), 3));
     assert_eq!(hex(&host.prove_into("bridge", &there(), 0).unwrap().channel), channel());
     assert_eq!((host.submitted.len(), host.unplayed.clone()), (0, vec![]));
+}
+
+/// A CHANNEL AS A PAGE SHOWS IT: the two things known of it. What its
+/// chain calls itself, as this chain holds it proven (with the time it
+/// was said and the other channels that hold the same name), and the DNS
+/// name the user entered for that chain. Nobody outside is asked.
+#[test]
+fn a_channel_is_described_by_its_proven_name_and_the_users_provider() {
+    let mut host = Host::start("alice");
+    let unnamed = Described { channel: channel(), chain: there(), name: String::new(), name_time: 0, same_name: vec![], provider: String::new() };
+    assert_eq!(host.described("bridge", &there()), Ok(unnamed.clone()));
+
+    host.names.insert(channel(), ("alpha".into(), 1_700_000_000, 2));
+    host.set_provider("bridge", &there(), ROOT).unwrap();
+    let named = Described { name: "alpha".into(), name_time: 1_700_000_000, provider: ROOT.into(), ..unnamed };
+    assert_eq!(host.described("bridge", &there()), Ok(named.clone()));
+
+    // ANOTHER CHANNEL HERE HOLDS THE SAME NAME: the page is told, so that
+    // it does not show the name alone.
+    host.channels.push((chain(0x21), 0, false));
+    host.names.insert(chain(0x21), ("alpha".into(), 1_600_000_000, 1));
+    assert_eq!(host.described("bridge", &there()), Ok(Described { same_name: vec![chain(0x21)], ..named }));
+    // The provider is the asking app's own entry: another app has none.
+    assert!(host.described("wallet", &there()).unwrap_err().starts_with("no-channel: "));
+    assert_eq!((host.asked.len(), host.submitted.len(), host.unplayed.clone()), (0, 0, vec![]));
+}
+
+/// `set_name` PROVES WHAT THE OTHER CHAIN CALLS ITSELF: it fetches the
+/// name event of that chain's Branding service and its proof from the
+/// provider, and submits relay's own `setName` with the event's serial,
+/// time and name. Nothing is sent when the channel holds that event or a
+/// later one, or when no name can be proven yet.
+#[test]
+fn set_name_submits_relays_own_proof_of_the_name() {
+    let mut host = Host::start("alice").with_provider();
+    assert!(host.set_name("bridge", &there()).unwrap_err().starts_with("not-ready: no name of that chain can be proven"));
+    let said = NameEvent { serial: 3, time: 1_700_000_000, name: "alpha".into() };
+    host.other.name = Some((said.clone(), 128));
+    // Proven, and its checkpoint not final yet.
+    host.other.irreversible = 127;
+    assert!(host.set_name("bridge", &there()).unwrap_err().starts_with("not-ready: "));
+    assert_eq!(host.submitted.len(), 0);
+
+    host.other.irreversible = 128;
+    assert_eq!(host.set_name("bridge", &there()), Ok(()));
+    let (actions, evidence) = host.submitted[0].clone();
+    assert_eq!((actions.len(), actions[0].method.as_str(), evidence.len()), (1, "setName", 2));
+    let (of, checkpoint, events, serial, time, name): ([u8; 32], Option<CheckpointClaim>, EventsClaim, u32, i64, String) = psio::from_pssz(&actions[0].data).unwrap();
+    assert_eq!((of, serial, time, name.as_str()), (id(0x11), 3, 1_700_000_000, "alpha"));
+    assert!(events.leaves.contains(&relay_core::name_leaf(&said)), "the leaf relay will compute is one the claim proves");
+    assert_eq!(evidence[0].claim, RelayClaim::Checkpoint(checkpoint.unwrap()).digest().to_vec());
+    assert_eq!(evidence[1].claim, RelayClaim::Events(events).digest().to_vec());
+    assert!(evidence.iter().all(|piece| piece.verify_service == "verify-rly"));
+
+    // The channel holds that event, or a later one: nothing is sent.
+    for held in [3, 4] {
+        host.names.insert(channel(), ("alpha".into(), 1_700_000_000, held));
+        assert_eq!(host.set_name("bridge", &there()), Ok(()));
+        assert_eq!(host.submitted.len(), 1);
+    }
+    // A PROVIDER THAT GIVES A NAME ITS PROOF DOES NOT COVER, or a claim
+    // about another chain, gets nothing submitted.
+    host.names.clear();
+    host.other.claims_about = id(0xcc);
+    assert!(host.set_name("bridge", &there()).unwrap_err().contains("gave a claim about another chain"));
+    assert_eq!(host.submitted.len(), 1);
+    assert_eq!(host.unplayed, Vec::<String>::new());
 }

@@ -1089,7 +1089,7 @@ fn a_registration_is_proven(_chain: psibase::Chain) -> Result<(), psibase::Error
     let (claim, proof) = a.descent();
     assert!(claim.changes >= 1, "the chain moved from its first producers to BFT");
     assert!(!claim.anyOneProducer);
-    let action = |chain: ChainId, claim: &relay_core::DescentClaim| relay::Wrapper::pack_from(ALICE).register(chain, "a".into(), claim.clone());
+    let action = |chain: ChainId, claim: &relay_core::DescentClaim| relay::Wrapper::pack_from(ALICE).register(chain, claim.clone());
 
     refused(b.post(&[], vec![action(a.id, &claim)]), "carries no claim that these producers descend");
     // A's proof under B's own id, and under another chain's id.
@@ -1289,5 +1289,194 @@ fn a_proof_counts_as_checked_by_the_code_that_checked_it(_chain: psibase::Chain)
     let (proofs, actions) = (two.proofs.clone(), vec![receiving(&a, channel, &two)]);
     let under_another = |claim: &RelayClaim| Claim { service: verify_k1, rawData: claim.to_claim().rawData };
     refused(b.post_raw(vec![under_another(&proofs[0].0), under_another(&proofs[1].0)], vec![vec![1], vec![2]], actions), "carries no checkpoint claim that is the one given");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// What a channel is called: the other chain's own name, proven
+// ---------------------------------------------------------------------------
+
+const BRANDING: AccountNumber = account!("branding");
+
+/// A chain with the Branding service (not in the tester's own set: a
+/// chain that wants a name on other chains installs it), and alice.
+fn named_chain(seed: u8) -> TestChain {
+    let chain = TestChain::boot(seed, &["RelayTest", "Branding"]);
+    chain.new_account(ALICE).unwrap();
+    chain
+}
+
+/// The chain's owner names the network: branding's own action, which
+/// emits the name as a merkle event.
+fn call_it(chain: &TestChain, name: &str) {
+    chain.as_producers(vec![Action { sender: BRANDING, service: BRANDING, method: MethodNumber::from("setNetworkName"), rawData: psio::to_pssz(&(name.to_string(),)).into() }]).ok().unwrap();
+}
+
+/// (name, its time, the channels with the same name), as relay+1 says.
+fn named(on: &TestChain, channel: ChannelId) -> (Option<String>, Option<String>, Vec<String>) {
+    let reply = on.query(relay::SERVICE, "chains { channel name nameTime sameName }");
+    let row = reply["chains"].as_array().unwrap().iter().find(|row| row["channel"] == relay_core::hex(&channel)).expect("the channel").clone();
+    (
+        row["name"].as_str().map(str::to_string),
+        row["nameTime"].as_str().map(str::to_string),
+        row["sameName"].as_array().unwrap().iter().map(|other| other.as_str().unwrap().to_string()).collect(),
+    )
+}
+
+fn naming(channel: ChannelId, proof: &relay_testing::NameProof) -> Action {
+    relay::Wrapper::pack_from(ALICE).setName(channel, proof.checkpoint.clone(), proof.events.clone(), proof.event.serial, proof.event.time, proof.event.name.clone())
+}
+
+/// A CHANNEL IS NAMED BY WHAT ITS CHAIN CALLS ITSELF, ON A PROOF. A
+/// channel begins unnamed. The other chain's Branding service emits its
+/// name; anyone proves that event on the channel, and relay stores the
+/// name with the event's serial and time. A later name replaces it; the
+/// same proof again, and AN OLDER PROOF, change nothing and are not
+/// failures. Nothing but the proven event names a channel: other bytes,
+/// a name too long, no proof.
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest", "Branding"))]
+fn a_channel_is_named_by_the_other_chains_proven_name(_chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (a, b) = (named_chain(1), named_chain(2));
+    let channel = register(&b, &a, ALICE)?;
+    assert_eq!(named(&b, channel), (None, None, vec![]), "a channel begins unnamed");
+
+    let said_at = a.now();
+    call_it(&a, "alphanet");
+    assert!(relay_testing::name_proof(&a, &b, channel).is_none(), "not provable before its checkpoint");
+    a.produce_to(a.checkpoint_after(a.head()));
+    let first = relay_testing::name_proof(&a, &b, channel).expect("the name event, proven");
+    // The value is the Branding service's own: a serial from 1, the
+    // emitting block's time, the name.
+    assert_eq!((first.event.serial, first.event.name.as_str()), (1, "alphanet"));
+    assert!(first.event.time >= said_at && first.event.time <= a.now());
+
+    // NOTHING BUT THE PROVEN EVENT. No proof; another name, serial or
+    // time beside the true proof; a name longer than an account name.
+    refused(b.post(&[], vec![naming(channel, &first)]), "carries no checkpoint claim");
+    let with = |serial: u32, time: i64, name: &str| relay::Wrapper::pack_from(ALICE).setName(channel, first.checkpoint.clone(), first.events.clone(), serial, time, name.to_string());
+    refused(b.post(&first.proofs, vec![with(1, first.event.time, "omega")]), "that name is not among the leaves proven");
+    refused(b.post(&first.proofs, vec![with(9, first.event.time, "alphanet")]), "that name is not among the leaves proven");
+    refused(b.post(&first.proofs, vec![with(1, first.event.time + 1, "alphanet")]), "that name is not among the leaves proven");
+    refused(b.post(&first.proofs, vec![with(1, first.event.time, "elevenchars")]), "that is not a name event");
+    assert_eq!(named(&b, channel).0, None);
+
+    // PROVEN: named, with the time the other chain said it.
+    b.post(&first.proofs, vec![naming(channel, &first)]).ok()?;
+    assert_eq!(named(&b, channel), (Some("alphanet".to_string()), Some(first.event.time.to_string()), vec![]));
+    // The same proof again: nothing, and not a failure.
+    let again = relay_testing::name_proof(&a, &b, channel).unwrap();
+    assert!(again.checkpoint.is_none(), "its checkpoint is held now");
+    b.post(&again.proofs, vec![naming(channel, &again)]).ok()?;
+
+    // THE CHAIN RENAMES ITSELF: a higher serial replaces the name.
+    call_it(&a, "betanetw");
+    a.produce_to(a.checkpoint_after(a.head()));
+    let second = relay_testing::name_proof(&a, &b, channel).unwrap();
+    assert_eq!((second.event.serial, second.event.name.as_str()), (2, "betanetw"));
+    b.post(&second.proofs, vec![naming(channel, &second)]).ok()?;
+    assert_eq!(named(&b, channel).0, Some("betanetw".to_string()));
+
+    // AN OLDER PROOF, true as it is, takes nothing back.
+    b.post(&again.proofs, vec![naming(channel, &again)]).ok()?;
+    assert_eq!(named(&b, channel), (Some("betanetw".to_string()), Some(second.event.time.to_string()), vec![]));
+    let row = relay::Wrapper::push_from(&b.chain, ALICE).channel(channel).get()?.unwrap();
+    assert_eq!((row.name.as_str(), row.nameSerial, row.nameTime), ("betanetw", 2, second.event.time));
+    Ok(())
+}
+
+/// ONLY THE BRANDING SERVICE NAMES ITS CHAIN. Another service emits the
+/// very key and bytes a name event has, and it is proven like any event;
+/// relay computes the leaf branding's event would have and does not find
+/// it. And a chain that has no Branding service proves no name.
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest", "Branding"))]
+fn a_name_from_another_emitter_is_refused(_chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (a, b) = two_chains();
+    let channel = register(&b, &a, ALICE)?;
+    let forged = relay_core::NameEvent { serial: 1, time: a.now(), name: "alphanet".to_string() };
+    crate::Wrapper::push_from(&a.chain, ALICE).emitRaw(relay_core::NAME_KEY.to_vec(), psio::to_pssz(&forged)).get().unwrap();
+    a.produce_to(a.checkpoint_after(a.head()));
+
+    // The forger's event is true, and proven as what it is: rly-echo's.
+    let proof = relay_testing::name_proof_of(&a, &b, channel, ECHO).expect("rly-echo's event, proven");
+    assert_eq!(proof.event, forged);
+    refused(b.post(&proof.proofs, vec![naming(channel, &proof)]), "that name is not among the leaves proven");
+    assert_eq!(named(&b, channel).0, None);
+    // This chain has no Branding service: nothing of its own to prove.
+    assert!(relay_testing::name_proof(&a, &b, channel).is_none());
+    Ok(())
+}
+
+/// TWO CHANNELS OF ONE CHAIN EACH KEEP THEIR OWN NAME: a name proven on
+/// one is not the other's. A chain registered before and after it
+/// renamed itself: the first channel holds the old name until the new
+/// one is proven on it too.
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest", "Branding"))]
+fn two_channels_of_one_chain_each_keep_their_name(_chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (a, b) = (named_chain(1), named_chain(2));
+    let x = register(&b, &a, ALICE)?;
+    call_it(&a, "alphanet");
+    // Anyone may ask the chain to say its name again, but not at will:
+    // it said it a moment ago, under these producers.
+    let publish = || a.post(&[], vec![Action { sender: ALICE, service: BRANDING, method: MethodNumber::from("publishName"), rawData: psio::to_pssz(&()).into() }]);
+    refused(publish(), "the name was emitted less than seven days ago, and the producers have not changed since");
+    a.produce_to(a.checkpoint_after(a.head()));
+    let on_x = relay_testing::name_proof(&a, &b, x).unwrap();
+    b.post(&on_x.proofs, vec![naming(x, &on_x)]).ok()?;
+
+    a.change_producers(11);
+    let y = register(&b, &a, ALICE)?;
+    assert_ne!(x, y);
+    assert_eq!((named(&b, x).0, named(&b, y).0), (Some("alphanet".to_string()), None), "the new channel begins unnamed");
+    // What was emitted under the old producers is not provable on Y: its
+    // checkpoint is before the consensus Y starts from. THE PRODUCERS
+    // HAVE CHANGED, so anyone may have the chain say its name once more.
+    publish().ok()?;
+    refused(publish(), "the name was emitted less than seven days ago, and the producers have not changed since");
+    a.produce_to(a.checkpoint_after(a.head()));
+    let on_y = relay_testing::name_proof(&a, &b, y).unwrap();
+    assert_eq!((on_y.event.serial, on_y.event.name.as_str()), (2, "alphanet"));
+    b.post(&on_y.proofs, vec![naming(y, &on_y)]).ok()?;
+    // Both channels of the one chain hold the one name now, and each is
+    // told of the other.
+    assert_eq!((named(&b, x).2, named(&b, y).2), (vec![relay_core::hex(&y)], vec![relay_core::hex(&x)]));
+
+    // THE CHAIN RENAMES ITSELF, and the new name is proven on Y alone:
+    // X keeps what was proven on X.
+    call_it(&a, "betanetw");
+    a.produce_to(a.checkpoint_after(a.head()));
+    let on_y = relay_testing::name_proof(&a, &b, y).unwrap();
+    b.post(&on_y.proofs, vec![naming(y, &on_y)]).ok()?;
+    assert_eq!((named(&b, x).0, named(&b, y).0), (Some("alphanet".to_string()), Some("betanetw".to_string())));
+    assert_eq!((named(&b, x).2, named(&b, y).2), (Vec::<String>::new(), Vec::<String>::new()));
+    // Proven on X as well (X follows the change of producers with it).
+    let on_x = relay_testing::name_proof(&a, &b, x).unwrap();
+    b.post(&on_x.proofs, vec![naming(x, &on_x)]).ok()?;
+    assert_eq!(named(&b, x).0, Some("betanetw".to_string()));
+    Ok(())
+}
+
+/// TWO CHANNELS WITH THE SAME NAME ARE BOTH REPORTED. A name is a chain's
+/// own word and nothing stops two chains from saying the same: here two
+/// different chains both call themselves "samename". Each channel names
+/// the other in `sameName`, so that a page never shows that name alone.
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest", "Branding"))]
+fn two_channels_with_one_name_are_both_reported(_chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (a, b, c) = (named_chain(1), named_chain(2), named_chain(3));
+    let a_on_b = register(&b, &a, ALICE)?;
+    let c_on_b = register(&b, &c, ALICE)?;
+    for chain in [&a, &c] {
+        call_it(chain, "samename");
+        chain.produce_to(chain.checkpoint_after(chain.head()));
+    }
+    let of_a = relay_testing::name_proof(&a, &b, a_on_b).unwrap();
+    b.post(&of_a.proofs, vec![naming(a_on_b, &of_a)]).ok()?;
+    assert_eq!(named(&b, a_on_b), (Some("samename".to_string()), Some(of_a.event.time.to_string()), vec![]), "alone so far");
+    let of_c = relay_testing::name_proof(&c, &b, c_on_b).unwrap();
+    b.post(&of_c.proofs, vec![naming(c_on_b, &of_c)]).ok()?;
+    assert_eq!(named(&b, a_on_b).2, vec![relay_core::hex(&c_on_b)]);
+    assert_eq!(named(&b, c_on_b).2, vec![relay_core::hex(&a_on_b)]);
+    // A's name proven on C's channel: it is not C's chain's. The proof
+    // brings its checkpoint, and that is what is refused first.
+    refused(b.post(&of_a.proofs, vec![naming(c_on_b, &of_a)]), "the checkpoint claim is of another chain than the channel's");
     Ok(())
 }

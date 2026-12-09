@@ -426,10 +426,13 @@ impl TestChain {
 
     /// The same, leaving the block open.
     pub fn as_producers_in_block(&self, actions: Vec<Action>) -> TransactionTrace {
-        let mut trx = Transaction { tapos: Default::default(), actions, claims: vec![self.key.claim()] };
+        // The key the producer holds now: after `change_producers` it is
+        // no longer the one the chain was booted with.
+        let auth = self.status().consensus.current.data.producers()[0].auth.clone();
+        let mut trx = Transaction { tapos: Default::default(), actions, claims: vec![auth.clone()] };
         self.chain.fill_tapos(&mut trx, 2);
         let packed = psio::to_pssz(&trx);
-        let signature = self.key.sign(&psibase::sha256(&packed));
+        let signature = self.sign_as(&auth, &psibase::sha256(&packed));
         self.chain.push(&SignedTransaction { transaction: psio::pssz::Nested::unchecked(packed), proofs: vec![signature.into()], subjectiveData: None })
     }
 
@@ -517,7 +520,7 @@ impl TestChain {
 /// its chain id.
 pub fn register(on: &TestChain, of: &TestChain, by: AccountNumber) -> Result<ChannelId, anyhow::Error> {
     let (claim, proof) = of.descent();
-    let action = relay::Wrapper::pack_from(by).register(of.id, "test".into(), claim.clone());
+    let action = relay::Wrapper::pack_from(by).register(of.id, claim.clone());
     let channel = channel_id(&of.id, &claim.consensus);
     on.post(&[(RelayClaim::Descent(claim), RelayProof::Descent(proof))], vec![action]).ok()?;
     Ok(channel)
@@ -555,4 +558,56 @@ pub fn receivable(from: &TestChain, to: &TestChain, channel: ChannelId, seq: u64
     }
     proofs.push((RelayClaim::Events(proven.claim.clone()), RelayProof::Events(proven.proof)));
     Some(Receivable { proofs, checkpoint, events: proven.claim, record })
+}
+
+/// WHAT A CHAIN CALLS ITSELF, PROVEN for another chain's channel: the
+/// latest name event of its Branding service, with what a transaction
+/// that calls `relay.setName` carries.
+#[derive(Debug, Clone)]
+pub struct NameProof {
+    /// The claims with their proofs, for `TestChain::post`: the
+    /// checkpoint's, if the receiving chain does not hold it, and the
+    /// events'.
+    pub proofs: Vec<(RelayClaim, RelayProof)>,
+    pub checkpoint: Option<CheckpointClaim>,
+    pub events: EventsClaim,
+    pub event: relay_core::NameEvent,
+}
+
+/// The latest name event `from`'s `emitter` put under the key `name`
+/// (its Branding service's, for `emitter` = `branding`), proven for
+/// `to`'s `channel`. `None`: there is none, or the checkpoint block after
+/// it is not produced yet.
+pub fn name_proof_of(from: &TestChain, to: &TestChain, channel: ChannelId, emitter: AccountNumber) -> Option<NameProof> {
+    let key = relay_core::hex(relay_core::NAME_KEY);
+    let names = from.query(merkle::SERVICE, &format!("events(emitter: \"{emitter}\", key: \"{key}\") {{ block }}"));
+    let block = names["events"].as_array().and_then(|names| names.last()).and_then(|name| name["block"].as_u64())? as u32;
+    let checkpoint = from.checkpoint_after(block);
+    if from.head() < checkpoint {
+        return None;
+    }
+    let reply = from.query(
+        merkle::SERVICE,
+        &format!("proofs(relay: \"{emitter}\", keys: [\"{key}\"], changesKnown: 0, checkpointsHeld: [{checkpoint}]) {{ found {{ key value }} proven {{ checkpoint claim proof }} }}"),
+    );
+    let found = reply["proofs"]["found"].as_array()?.first()?.clone();
+    let proven = reply["proofs"]["proven"].as_array()?.first()?.clone();
+    let event: relay_core::NameEvent = psio::from_pssz(&unhex(&found["value"])).ok()?;
+    let RelayClaim::Events(events) = psio::from_pssz::<RelayClaim>(&unhex(&proven["claim"])).unwrap() else { panic!("not an events claim") };
+    let RelayProof::Events(proof) = psio::from_pssz::<RelayProof>(&unhex(&proven["proof"])).unwrap() else { panic!("not an events proof") };
+    let has = to.query(relay::SERVICE, &format!("hasCheckpoint(chain: \"{}\", number: {}, channel: \"{}\")", relay_core::hex(&from.id), events.checkpoint, relay_core::hex(&channel)))["hasCheckpoint"].as_bool().unwrap();
+    let mut proofs = Vec::new();
+    let mut claim_of_checkpoint = None;
+    if !has {
+        let (claim, proof) = from.checkpoint(events.checkpoint, &to.consensus_held(&channel));
+        claim_of_checkpoint = Some(claim.clone());
+        proofs.push((RelayClaim::Checkpoint(claim), RelayProof::Checkpoint(proof)));
+    }
+    proofs.push((RelayClaim::Events(events.clone()), RelayProof::Events(proof)));
+    Some(NameProof { proofs, checkpoint: claim_of_checkpoint, events, event })
+}
+
+/// The same for the chain's Branding service: what it calls itself.
+pub fn name_proof(from: &TestChain, to: &TestChain, channel: ChannelId) -> Option<NameProof> {
+    name_proof_of(from, to, channel, relay_core::BRANDING)
 }

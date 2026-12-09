@@ -207,6 +207,45 @@ async fn carried_here(from: &str, here: &str, seq: u64) -> Result<Carried> {
 }
 
 impl ApiHandler for Relay {
+    async fn described(&self, from_chain: String, channel: Option<String>) -> Result<api::Described> {
+        let from = chain_of(&from_chain)?;
+        let (channel, _) = query::channel_for(&caller()?, &from, channel.as_deref()).await.map_err(|why| Error::of(failure::NO_CHANNEL, why))?;
+        let (name, name_time, _, same_name) = query::name_of(&channel).await?;
+        Ok(api::Described { channel, chain: from.clone(), name, name_time, same_name, provider: provider_of(&from).await?.unwrap_or_default() })
+    }
+
+    async fn set_name(&self, from_chain: String, channel: Option<String>) -> Result<()> {
+        let from = chain_of(&from_chain)?;
+        let here = query::chain_id().await?;
+        if from == here {
+            return Err(Error::new("a channel is of another chain"));
+        }
+        let (channel, changes) = query::channel_for(&caller()?, &from, channel.as_deref()).await.map_err(|why| Error::of(failure::NO_CHANNEL, why))?;
+        let root = provider_of(&from).await?.ok_or_else(|| no_provider(&from))?;
+        let not_ready = || Error::of(failure::NOT_READY, "no name of that chain can be proven on this channel yet: its branding service's publishName emits one");
+        let Some((event, events, piece, irreversible)) = other::name(&root, &from, changes).await? else {
+            return Err(not_ready());
+        };
+        if irreversible < events.checkpoint {
+            return Err(not_ready());
+        }
+        // Held already, or a later one: nothing to prove.
+        if query::name_of(&channel).await?.2 >= event.serial {
+            return Ok(());
+        }
+        let channel_id = relay_core::unhex32(&channel).ok_or_else(|| Error::new("the relay service's answer leaves out a channel's id"))?;
+        let mut tx = host::transaction();
+        let mut checkpoint = None;
+        if !query::has_checkpoint(&from, &channel, events.checkpoint).await? {
+            let (claim, piece) = other::checkpoint(&root, &from, events.checkpoint, changes).await?;
+            checkpoint = Some(claim);
+            tx.evidence(piece.verify_service, piece.claim, piece.proof);
+        }
+        tx.evidence(piece.verify_service, piece.claim, piece.proof);
+        tx.add("setName", psio::to_pssz(&(channel_id, checkpoint, events, event.serial, event.time, event.name)));
+        tx.submit().await.map(|_| ())
+    }
+
     async fn carried(&self, from_chain: String, to_chain: String, seq: u64) -> Result<Carried> {
         let (from, to) = (chain_of(&from_chain)?, chain_of(&to_chain)?);
         let here = query::chain_id().await?;

@@ -1,7 +1,8 @@
 # A channel named by the chain it follows
 
 gofractally/psibase#2448; relay.md "What a channel is called", RL-O44.
-A DESIGN NOTE: nothing here is built. The owner's words: "a channel can be
+THE DESIGN, AS ACCEPTED AND BUILT on `claude/relay-brand`; the reference
+is `INTERFACE.md`, "What a channel is called". The owner's words: "a channel can be
 named according to the branding of the chain it is connected to, which is
 something that can be attested via merkle proof relay", and "We know two
 things about the channel, its attested name, and the DNS name we reach out
@@ -11,7 +12,7 @@ to. Both can be displayed".
 
 | | |
 |---|---|
-| The network's name | One row of the service `branding` (`packages/user/Branding/service`): `NetworkName { name }`; "psibase" until set. It must be a valid account name, so it is at most 10 characters (`MAX_ACCOUNT_NAME_LENGTH`) |
+| The network's name | One row of the service `branding` (`packages/user/Branding/service`): `NetworkName { name }`; "psibase" until set. It must be a valid account name, so it is at most 10 characters (`MAX_ACCOUNT_NAME_LENGTH`). Setting it creates the account of that name where there is none, and the accounts service refuses a new account of fewer than 8 characters: a new name is 8 to 10 characters. Relay checks only the upper bound |
 | Who sets it | `setNetworkName(name)`, and only the account `branding` itself may send it. That account answers to its owner (`root` on a booted chain). The `Www` package's postinstall sets it once |
 | What it emits | A history event, `networkNameChanged`. No merkle event: nothing of it can be proven to another chain today |
 | Is `branding` on every chain | NO. It is in DevDefault, ProdDefault and PrivDefault. It is not in Minimal or TestDefault (the tester's set). So this is a REQUIREMENT TO STATE, as it is for `relay`: a chain that wants a name on other chains runs the Branding service under the account `branding`. A chain without it proves no name and its channels stay unnamed |
@@ -22,7 +23,7 @@ to. Both can be displayed".
 | | |
 |---|---|
 | Emitter, key | `branding`, the four bytes `name` |
-| Value | pssz of `{ serial: u32, time: i64, name: String }`: a count of emissions on that chain, from 1; the emitting block's time in seconds; the name |
+| Value | pssz of `{ serial: u32, time: i64, name: String }`: a count of emissions on that chain, from 1; the emitting block's time in seconds; the name. `time` is the EMITTING CHAIN'S OWN block time: it is shown, and never used to decide anything |
 | WHY the serial and the time are in the value | An `EventsClaim` names a checkpoint, not the event's block (the block is in the proof, which relay never sees). Two emissions inside one range of 128 blocks could not be told apart by the claim. With the serial in the value the order is exact and is the sending chain's own word; the time is what a page shows as "as of" |
 | Nothing depends on what `emit` answers | The serial is branding's own row |
 
@@ -65,9 +66,10 @@ by gas, so "anyone, any time" would let anyone spend a block's budget.
 | The plugin | It does not register (a receiving app's page does not). It gains `set_name(from_chain)`: relay's own transaction with the name's proof, as `void` is |
 | Also in the branch | The carrier prints which channel it chose and why: named, declared by the service, or endorsed |
 
-## To decide
+## Decided
 
-1. Seven days for (a), and whether (b) is wanted.
-2. The value's shape (`serial`, `time`, `name`) in place of "the block it was proven at".
-3. Whether the Branding service is to be in every boot set, the tester's included, or only stated as a requirement.
-4. Whether `setName` on a channel that already holds the same serial is an error or a no-op (proposed: a no-op, so two carriers do not fail each other).
+1. Seven days between emissions on request, and one emission allowed after a change of producers.
+2. The value is `{ serial, time, name }`; relay orders by serial; `time` is shown as "as of".
+3. The Branding service is a STATED REQUIREMENT, a system service under the account `branding`. It is in DevDefault, ProdDefault and PrivDefault today; it was added to no boot set here. A chain without it proves no name.
+4. A `setName` with the same or a lower serial is a no-op, not a failure.
+5. The Branding package depends on the Merkle package. Merkle is in every boot set today (Tokens depends on it), so this adds it nowhere.

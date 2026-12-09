@@ -27,6 +27,8 @@ psibase-user-workspace-hack.workspace = true
 
 [dev-dependencies]
 relay-pkg = { path = "../..", version = "0.29.0" }
+# A chain that says what it is called has the Branding service.
+branding-pkg = { path = "../../../Branding", version = "0.29.0" }
 merkle-pkg = { path = "../../../Merkle", version = "0.29.0" }
 relay-test-pkg = { path = "..", version = "0.29.0" }
 relay-testing = { path = "../../testing", version = "0.29.0" }

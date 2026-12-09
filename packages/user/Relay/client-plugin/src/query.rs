@@ -69,6 +69,22 @@ pub async fn channel_for(service: &str, chain: &str, given: Option<&str>) -> std
     }
 }
 
+/// What this chain holds of a channel's name: (name or empty, its
+/// time, its serial, the other channels with the same name).
+pub async fn name_of(channel: &str) -> Result<(String, i64, u32, Vec<String>)> {
+    let data = data("query { chains { channel name nameTime nameSerial sameName } }".to_string()).await?;
+    let row = data["chains"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["channel"].as_str().map(str::to_lowercase).as_deref() == Some(channel)))
+        .ok_or_else(|| left_out("the channel"))?;
+    Ok((
+        row["name"].as_str().unwrap_or("").to_string(),
+        row["nameTime"].as_str().and_then(|n| n.parse().ok()).unwrap_or(0),
+        row["nameSerial"].as_u64().unwrap_or(0) as u32,
+        row["sameName"].as_array().map(|all| all.iter().filter_map(|c| c.as_str().map(str::to_lowercase)).collect()).unwrap_or_default(),
+    ))
+}
+
 /// (processed, voided): what this chain holds of message `seq` under a
 /// channel. `expires`: the message's expiry, where its record is known:
 /// the record is then read directly, instead of looked for.

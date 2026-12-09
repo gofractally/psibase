@@ -63,8 +63,8 @@ echo "times on B: $(query $B relay 'times { now voidWindow maxDays clockMargin }
 
 echo "== each chain is registered on the other, and rly-echo declares its channel"
 ON_B=$(channel_of $B "$ID_A"); ON_A=$(channel_of $A "$ID_B")
-[ -n "$ON_B" ] || { "$CARRY" $A $B --as carrier --register chaina --once || true; ON_B=$(channel_of $B "$ID_A"); }
-[ -n "$ON_A" ] || { "$CARRY" $B $A --as carrier --register chainb --once || true; ON_A=$(channel_of $A "$ID_B"); }
+[ -n "$ON_B" ] || { "$CARRY" $A $B --as carrier --register --once || true; ON_B=$(channel_of $B "$ID_A"); }
+[ -n "$ON_A" ] || { "$CARRY" $B $A --as carrier --register --once || true; ON_A=$(channel_of $A "$ID_B"); }
 push b $HOST_B "[{\"sender\":\"carrier\",\"service\":\"rly-echo\",\"method\":\"listen\",\"data\":{\"fromChain\":\"$ID_A\",\"channel\":\"$ON_B\"}}]"
 push a $HOST_A "[{\"sender\":\"carrier\",\"service\":\"rly-echo\",\"method\":\"listen\",\"data\":{\"fromChain\":\"$ID_B\",\"channel\":\"$ON_A\"}}]"
 echo "rly-echo on B listens to A on: $(query $B relay "listening(service: \"rly-echo\", chain: \"$ID_A\")" | field listening)"

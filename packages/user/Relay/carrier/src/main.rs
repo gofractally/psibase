@@ -72,10 +72,10 @@ struct Args {
     #[arg(long)]
     demonstrate: Option<String>,
     /// Register the sending chain on the receiving chain first, if it has no channel there,
-    /// with the proof that its producers descend from its chain id. This is a decision to
-    /// trust that chain's producers
+    /// with the proof that its producers descend from its chain id, and prove what it calls
+    /// itself in the same transaction. This is a decision to trust that chain's producers
     #[arg(long)]
-    register: Option<String>,
+    register: bool,
     /// Carry what can be carried now and stop, instead of waiting for more
     #[arg(long)]
     once: bool,
@@ -173,6 +173,8 @@ struct Carrier<'a> {
     to: &'a Node,
     account: AccountNumber,
     key: Option<std::sync::Arc<dyn psibase::Signer>>,
+    /// The (service, channel) it has already said its choice of.
+    said: std::cell::RefCell<Vec<(AccountNumber, [u8; 32])>>,
 }
 
 /// What a round did.
@@ -205,18 +207,74 @@ impl Carrier<'_> {
         self.to.push(&signed).await
     }
 
-    /// Registers the sending chain on the receiving chain, with the proof
-    /// of descent its node gives.
-    async fn register(&self, name: &str) -> anyhow::Result<()> {
+    /// REGISTERS THE SENDING CHAIN on the receiving chain, with the proof
+    /// of descent its node gives, AND PROVES WHAT IT CALLS ITSELF in the
+    /// same transaction: the name event of its Branding service, if one
+    /// can be proven on the new channel. A channel is never named by
+    /// whoever registers it.
+    async fn register(&self) -> anyhow::Result<()> {
         let descent = self.from.query("merkle", "descent { claim proof }").await.context("the sending chain's node does not give the proof that its producers descend from its chain id")?;
         let (claim, proof) = claim_and_proof(&descent["descent"])?;
         let RelayClaim::Descent(descent) = claim.clone() else {
             bail!("the sending chain's node gave something that is not a descent claim");
         };
-        let action = relay::Wrapper::pack_from(self.account).register(descent.chain, name.into(), descent.clone());
-        self.post(vec![(claim, proof)], vec![action]).await?;
-        println!("registered chain {} as channel {}", hex(&descent.chain), hex(&relay_core::channel_id(&descent.chain, &descent.consensus)));
+        let channel = relay_core::channel_id(&descent.chain, &descent.consensus);
+        let mut carried = vec![(claim, proof)];
+        let mut actions = vec![relay::Wrapper::pack_from(self.account).register(descent.chain, descent.clone())];
+        let named = match self.name(channel, descent.changes).await {
+            Ok(Some((name, pieces, action))) => {
+                carried.extend(pieces);
+                actions.push(action);
+                Some(name)
+            }
+            Ok(None) => None,
+            Err(why) => {
+                println!("the name of chain {}: {why:#}", hex(&descent.chain));
+                None
+            }
+        };
+        self.post(carried, actions).await?;
+        match named {
+            Some(name) => println!("registered chain {} as channel {}; it calls itself {name}", hex(&descent.chain), hex(&channel)),
+            None => println!(
+                "registered chain {} as channel {}, UNNAMED: no name of that chain can be proven on the channel yet (its branding service emits one when its name is set, and on `publishName`)",
+                hex(&descent.chain),
+                hex(&channel)
+            ),
+        }
         Ok(())
+    }
+
+    /// What the sending chain calls itself, as `relay.setName` takes it on
+    /// `channel`: the name, the claims with their proofs, the action.
+    /// Nothing: its Branding service has emitted no name that is proven
+    /// and final yet. `changes`: the changes of producers the channel has
+    /// followed.
+    async fn name(&self, channel: [u8; 32], changes: u32) -> anyhow::Result<Option<(String, Vec<(RelayClaim, RelayProof)>, Action)>> {
+        let key = hex(relay_core::NAME_KEY);
+        let reply = self
+            .from
+            .query("merkle", &format!("identity {{ irreversible }} proofs(relay: \"branding\", keys: [\"{key}\"], changesKnown: {changes}, checkpointsHeld: []) {{ found {{ key value }} proven {{ checkpoint keys claim proof }} }}"))
+            .await?;
+        let irreversible = reply["identity"]["irreversible"].as_u64().unwrap_or(0) as u32;
+        let (Some(found), Some(proven)) = (reply["proofs"]["found"].get(0), reply["proofs"]["proven"].get(0)) else {
+            return Ok(None);
+        };
+        let event = psio::from_pssz::<relay_core::NameEvent>(&bytes(&found["value"], "value")?).map_err(|_| anyhow!("the sending chain's node gave bytes that are not a name event"))?;
+        let (claim, proof) = claim_and_proof(proven)?;
+        let RelayClaim::Events(events) = claim.clone() else {
+            bail!("the sending chain's node gave something that is not an events claim");
+        };
+        if irreversible < events.checkpoint || !events.leaves.contains(&relay_core::name_leaf(&event)) {
+            return Ok(None);
+        }
+        let fetched = self.from.query("merkle", &format!("checkpoint(number: {}, changesKnown: {changes}) {{ claim proof }}", events.checkpoint)).await?;
+        let (checkpoint_claim, checkpoint_proof) = claim_and_proof(&fetched["checkpoint"])?;
+        let RelayClaim::Checkpoint(of) = checkpoint_claim.clone() else {
+            bail!("the sending chain's node gave something that is not a checkpoint claim");
+        };
+        let action = relay::Wrapper::pack_from(self.account).setName(channel, Some(of), events, event.serial, event.time, event.name.clone());
+        Ok(Some((event.name, vec![(checkpoint_claim, checkpoint_proof), (claim, proof)], action)))
     }
 
     /// THE BODY OF A MESSAGE. From the service that sent it, by the
@@ -264,10 +322,10 @@ impl Carrier<'_> {
         let mut channels = self.to.query("relay", "chains { channel chain changes }").await?;
         let of_chain = |channels: &Value| channels["chains"].as_array().map(|rows| rows.iter().filter(|row| row["chain"] == hex(&from_chain)).cloned().collect::<Vec<_>>()).unwrap_or_default();
         if of_chain(&channels).is_empty() {
-            let Some(name) = &args.register else {
-                bail!("the receiving chain has no channel for chain {}: register it (--register <name> does, with the proof of its producers' descent)", hex(&from_chain));
-            };
-            self.register(name).await?;
+            if !args.register {
+                bail!("the receiving chain has no channel for chain {}: register it (--register does, with the proof of its producers' descent)", hex(&from_chain));
+            }
+            self.register().await?;
             channels = self.to.query("relay", "chains { channel chain changes }").await?;
         }
 
@@ -307,13 +365,26 @@ impl Carrier<'_> {
                 Some(named) => Some(unhex32(named).ok_or_else(|| anyhow!("--channel is 64 hex digits"))?),
                 None => None,
             };
-            let Some(channel) = relay_core::channel_to_prove_for(named, asked["listening"].as_str().and_then(unhex32), asked["endorsed"].as_str().and_then(unhex32)) else {
+            let (declared, endorsed) = (asked["listening"].as_str().and_then(unhex32), asked["endorsed"].as_str().and_then(unhex32));
+            let Some(channel) = relay_core::channel_to_prove_for(named, declared, endorsed) else {
                 println!("message {seq} for {service}: {service} has declared no channel for that chain on the receiving chain, that chain has endorsed none, and none was named (--channel)");
                 round.more = true;
                 continue;
             };
             if !of_chain(&channels).iter().any(|row| row["channel"] == hex(&channel)) {
                 bail!("{} is not a channel of the sending chain on the receiving chain", hex(&channel));
+            }
+            // WHICH CHANNEL, AND WHY: said once for each service.
+            if !self.said.borrow().contains(&(service, channel)) {
+                let why = if named.is_some() {
+                    "named with --channel"
+                } else if declared == Some(channel) {
+                    "the one that service declared"
+                } else {
+                    "the one the receiving chain endorsed (that service has declared none)"
+                };
+                println!("messages for {service} are proven for channel {}: {why}", hex(&channel));
+                self.said.borrow_mut().push((service, channel));
             }
             let held = self.to.query("relay", &format!("processed(channel: \"{}\", seq: \"{seq}\", expires: \"{}\") {{ processed voided }}", hex(&channel), record.expires)).await?;
             if held["processed"]["processed"] == true || held["processed"]["voided"] == true {
@@ -430,9 +501,9 @@ async fn main() -> anyhow::Result<()> {
     let (from, to) = (Node { root: args.from.clone(), client: client.clone() }, Node { root: args.to.clone(), client });
     let account = AccountNumber::from_exact(&args.account).map_err(|_| anyhow!("{} is not an account name", args.account))?;
     let key: Option<std::sync::Arc<dyn psibase::Signer>> = args.sign.as_deref().map(|key| psibase::load_private_key(key)).transpose().map_err(|why| anyhow!("the key cannot be read: {why}"))?;
-    let forward = Carrier { from: &from, to: &to, account, key: key.clone() };
+    let forward = Carrier { from: &from, to: &to, account, key: key.clone(), said: Default::default() };
     // The way home, for the notices of what this run voids.
-    let home = Carrier { from: &to, to: &from, account, key };
+    let home = Carrier { from: &to, to: &from, account, key, said: Default::default() };
     let (mut finished, mut finished_home): (Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new());
     if args.void {
         println!("(voiding and receiving are posted by the account {account} on the receiving chain, and the notices by {account} on the sending chain: an account that has none there cannot do this itself; anyone who has may, since a void is not the receiver's to refuse.)");

@@ -13,7 +13,20 @@ pub struct ChannelSeen {
     pub chain: String,
     /// The consensusState the channel was registered with.
     pub start: String,
-    pub name: String,
+    /// WHAT THE CHAIN CALLS ITSELF, as last proven on this channel, or
+    /// nothing. Its own producers' word: attested, not unique. A page
+    /// says "calls itself …", with `nameTime`.
+    pub name: Option<String>,
+    /// When the other chain emitted that name: seconds since 1970 by ITS
+    /// clock, as decimal text. For "as of"; with no name, nothing.
+    pub name_time: Option<String>,
+    /// The serial of the name event it is from; 0 with no name. A proof
+    /// of a higher one replaces the name.
+    pub name_serial: u32,
+    /// THE OTHER CHANNELS HERE THAT HOLD THE SAME NAME (hex), of any
+    /// chain. Not empty: the name alone tells nothing apart, and a page
+    /// shows the provider's address and the chain id with it.
+    pub same_name: Vec<String>,
     /// The consensusState now held.
     pub consensus: String,
     pub changes: u32,
@@ -81,11 +94,16 @@ pub struct Times {
 }
 
 fn seen(channel: Channel) -> ChannelSeen {
+    let named = !channel.name.is_empty();
+    let same_name = if named { channels().into_iter().filter(|other| other.channel != channel.channel && other.name == channel.name).map(|other| hex(&other.channel)).collect() } else { Vec::new() };
     ChannelSeen {
         channel: hex(&channel.channel),
         chain: hex(&channel.chain),
         start: hex(&channel.start),
-        name: channel.name,
+        name: named.then(|| channel.name.clone()),
+        name_time: named.then(|| channel.nameTime.to_string()),
+        name_serial: channel.nameSerial,
+        same_name,
         consensus: hex(&channel.consensus),
         changes: channel.changes,
         endorsed: channel.endorsed,
