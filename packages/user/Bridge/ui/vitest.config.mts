@@ -9,6 +9,8 @@ export default defineConfig({
     resolve: {
         alias: [
             { find: /^@\//, replacement: `${path.resolve(__dirname, "src")}/` },
+            // (The page takes `needsUser` and `dock` from the library, which the node serves at run time: here, its source.)
+            { find: /^@psibase\/common-lib$/, replacement: path.resolve(__dirname, "../../CommonApi/common/packages/common-lib/src/index.ts") },
             {
                 find: /^@shared\//,
                 replacement: `${path.resolve(__dirname, "../../../shared-ui")}/`,

@@ -119,6 +119,11 @@ export class FakePlugin implements BridgePlugin {
     found: Waiting | null = null;
     /** A method that is refused with this text, until a test takes it away. */
     refuse: Partial<Record<keyof Methods, string>> = {};
+    /** The hops the page handed back on the person's press (`proceed`), in order. */
+    proceeded: string[] = [];
+    proceed(need: { hop: string }) {
+        this.proceeded.push(need.hop);
+    }
     private handlers: { [K in keyof Events]?: ((args: Events[K]) => void)[] } = {};
 
     constructor(public user = "alice") {}
@@ -173,7 +178,14 @@ export class FakePlugin implements BridgePlugin {
     async call<K extends keyof Methods>(method: K, args: Methods[K]["args"]): Promise<Methods[K]["result"]> {
         this.calls.push({ method, args: args as Record<string, unknown> });
         const refusal = this.refuse[method];
-        if (refusal) throw new Error(refusal);
+        if (refusal) {
+            // ANOTHER APP NEEDS THE PERSON: as the library reports it on a page of its own host (`needsUser`). The hop
+            // is the supervisor's and opaque to the page; here it reads as where it leads, so that a test can say so.
+            const needs = /^needs-user: ([a-z][a-z0-9-]*) ([A-Za-z0-9_-]+): /.exec(refusal);
+            const error = new Error(refusal);
+            if (needs) Object.assign(error, { name: "ClientPluginError", needs: { app: needs[1], hop: `https://${needs[1]}.chain-a.example/approve.html?request=${needs[2]}&user=${this.user}` } });
+            throw error;
+        }
         const done = <R>(result: R) => result as Methods[K]["result"];
         const a = args as Record<string, unknown>;
         const same = (row: Waiting) => row.from_chain === a.from_chain && Number(row.seq) === a.seq;

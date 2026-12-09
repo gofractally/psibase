@@ -30,7 +30,7 @@ import {
     why,
 } from "./words";
 
-import { approvalPage, askHost, backToSend, keepDraft, needOf, takeDraft } from "./ask";
+import { backToSend, keepDraft, takeDraft } from "./ask";
 
 import { HERE, SAID, progress, waiting } from "@/test/fake-plugin";
 
@@ -188,32 +188,6 @@ describe("a refusal", () => {
 });
 
 describe("when the wallet needs the person", () => {
-    const at = { protocol: "https:", host: "bridge.chain-a.example:8443" };
-    const failure = new Error("needs-user: tokens Zq3_k-81AbCdEfGh: bridge asks to move 10.00 CFE: that is yours to decide, in tokens");
-    it("the failure names the app, the request and the wallet's own sentence", () => {
-        expect(needOf(failure)).toEqual({ app: "tokens", id: "Zq3_k-81AbCdEfGh", words: "bridge asks to move 10.00 CFE: that is yours to decide, in tokens" });
-        expect(needOf("needs-user: tokens r41: bridge asks to read your balances")).toEqual({ app: "tokens", id: "r41", words: "bridge asks to read your balances" });
-    });
-    it("no other failure is one", () => {
-        for (const text of [
-            "needs-user: relay r41: something",
-            "needs-user: tokens r/41: x",
-            "needs-user: alice's vault is locked. Use your passkey to unlock it, then try again.",
-            "needs-user: this needs a question the supervisor cannot ask from here",
-            "not-granted: no",
-            "declined: You declined it in your wallet. Nothing was sent.",
-            "chain: needs-user: tokens r41: x",
-        ])
-            expect(needOf(new Error(text)), text).toBeNull();
-    });
-    it("the way there is the wallet's own approval page of this network, with the request and the account and nothing else", () => {
-        expect(approvalPage(needOf(failure)!, "alice", at)).toBe("https://tokens.chain-a.example:8443/approve.html?request=Zq3_k-81AbCdEfGh&user=alice");
-    });
-    it("framed, the host is told instead: one message, to the home page's origin", () => {
-        const posted: unknown[][] = [];
-        askHost(needOf(failure)!, "alice", at, (message, origin) => posted.push([message, origin]));
-        expect(posted).toEqual([[{ dock: 1, type: "needs-user", app: "tokens", request: "Zq3_k-81AbCdEfGh", user: "alice" }, "https://home.chain-a.example:8443"]]);
-    });
     it("the page knows the address the wallet returns to", () => {
         expect(backToSend({ pathname: "/", search: "?back=send" })).toBe(true);
         expect(backToSend({ pathname: "/", search: "?back=send&status=approved" })).toBe(true);

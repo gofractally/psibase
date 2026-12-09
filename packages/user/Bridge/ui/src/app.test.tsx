@@ -25,12 +25,10 @@ let copied: string[] = [];
 const settle = async () => {
     for (let i = 0; i < 30; i++) await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
 };
-/** Where the page left for (the wallet's pages), in the order it did. */
+/** Where the library was sent (the hops the page handed to `proceed`: the wallet's pages), in the order it was. */
 let left: string[] = [];
 /** The page's own address in these tests: the bridge's host of a network. */
 const ORIGIN = "https://bridge.chain-a.example";
-/** What a framed page told its host, in the order it did. */
-let told: unknown[][] = [];
 /** The provider of the other chain in these tests, and its bridge's site. */
 const PROVIDER = "chain-b.example";
 const SITE = `https://bridge.${PROVIDER}`;
@@ -87,7 +85,9 @@ const show = async (plugin: FakePlugin, address = "/", framed = false) => {
     const host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
-    await act(async () => root!.render(<App plugin={plugin} framed={framed} windows={win.windows} pause={() => Promise.resolve()} leave={(to) => left.push(to)} tellHost={(message, origin) => told.push([message, origin])} />));
+    // (Where the page hands a need back to the library, the hop is where the library would go.)
+    plugin.proceeded = left;
+    await act(async () => root!.render(<App plugin={plugin} framed={framed} windows={win.windows} pause={() => Promise.resolve()} />));
     await settle();
 };
 const again = async () => {
@@ -151,7 +151,6 @@ beforeEach(() => {
     document.body.innerHTML = "";
     copied = [];
     left = [];
-    told = [];
     win = played();
     window.sessionStorage.clear();
     Object.defineProperty(globalThis.navigator, "clipboard", {
@@ -1405,7 +1404,7 @@ describe("a send the wallet has to ask the person about", () => {
         // The wallet's sentence, without the kind and the id; it is not a refusal.
         expect(notes(section("send"))).toEqual([[WALLETS, false]]);
         expect(words(one("needs-you"))).toBe("You are taken to your wallet to decide, and brought back here. What you entered is kept. Decide in your wallet");
-        expect(one("needs-you")!.dataset).toMatchObject({ app: "tokens", request: "Zq3_k-81AbCdEfGh" });
+        expect(one("needs-you")!.dataset).toMatchObject({ app: "tokens" });
         // Nothing left by itself, the form is as typed, and it is kept for this account.
         expect(left).toEqual([]);
         expect(form()).toEqual(["cfe", "10", `bob@${PROVIDER}`, "3"]);
@@ -1417,18 +1416,8 @@ describe("a send the wallet has to ask the person about", () => {
         await asked();
         await press(one("decide-in-wallet"));
         expect(left).toEqual([APPROVAL]);
-        expect(told).toEqual([]);
     });
 
-    it("FRAMED it never navigates: the host is told which app the person is needed in, and for which request", async () => {
-        await asked(true);
-        await press(one("decide-in-wallet"));
-        expect(left).toEqual([]);
-        expect(told).toEqual([[{ dock: 1, type: "needs-user", app: "tokens", request: "Zq3_k-81AbCdEfGh", user: "alice" }, "https://home.chain-a.example"]]);
-        // Said, with the button still there: nothing answers that message yet.
-        expect(notes(section("send"))).toEqual([["This page asked the home page to show your wallet. If nothing opens, open the bridge in a tab of its own.", false]]);
-        expect(one("decide-in-wallet")).toBeTruthy();
-    });
 
     it("BACK FROM THE WALLET the form is as it was left, the address is the page's own, and the send is asked again ONCE by itself", async () => {
         const first = await asked();
@@ -1540,7 +1529,6 @@ describe("out of what the bridge holds into the balance: the wallet is asked", (
         await press(one("receive"));
         expect(plugin.acts().map((call) => call.method)).toEqual(["take", "take_back", "receive"]);
         expect(left).toEqual([]);
-        expect(told).toEqual([]);
     });
     it("TAKE that the wallet has to ask about: the wallet's own sentence and one button to the wallet's approval page, nothing by itself", async () => {
         const plugin = full("alice");
@@ -1550,7 +1538,7 @@ describe("out of what the bridge holds into the balance: the wallet is asked", (
         expect(plugin.made("take")).toEqual([{ token: 12 }]);
         // Not a refusal: the wallet's sentence, without the kind and the id.
         expect(notes(section("received"))).toEqual([[WALLETS, false]]);
-        expect(one("needs-you", section("received"))!.dataset).toMatchObject({ app: "tokens", request: "Acc3pt_0123456789" });
+        expect(one("needs-you", section("received"))!.dataset).toMatchObject({ app: "tokens" });
         // (Nothing was typed for a take: nothing is said to be kept.)
         expect(words(one("needs-you", section("received")))).toBe("You are taken to your wallet to decide, and brought back here. Decide in your wallet");
         expect(left).toEqual([]);
@@ -1558,15 +1546,6 @@ describe("out of what the bridge holds into the balance: the wallet is asked", (
         expect(left).toEqual(["https://tokens.chain-a.example/approve.html?request=Acc3pt_0123456789&user=alice"]);
         // What is held stays listed.
         expect(words(one("deposit"))).toBe("2.00 wrapped CFE Take into balance");
-    });
-    it("FRAMED, the host is told which app the person is needed in, and nothing navigates", async () => {
-        const plugin = full("alice");
-        plugin.refuse.take = NEEDS;
-        await show(plugin, "/", true);
-        await press(one("take"));
-        await press(one("decide-in-wallet", section("received")));
-        expect(left).toEqual([]);
-        expect(told).toEqual([[{ dock: 1, type: "needs-user", app: "tokens", request: "Acc3pt_0123456789", user: "alice" }, "https://home.chain-a.example"]]);
     });
     it("BACK FROM THE WALLET the take is asked again ONCE by itself, the address is the page's own, and a reload takes nothing", async () => {
         const plugin = full("alice");
@@ -1590,7 +1569,7 @@ describe("out of what the bridge holds into the balance: the wallet is asked", (
         await show(plugin, "/?back=take-12");
         expect(plugin.made("take")).toHaveLength(1);
         expect(notes(section("received"))).toEqual([["bridge asks to move 2.00 #12: that is yours to decide, in tokens", false]]);
-        expect(one("needs-you", section("received"))!.dataset).toMatchObject({ request: "H0me_0123456789ab" });
+        expect(one("needs-you", section("received"))!.dataset).toMatchObject({ app: "tokens" });
     });
     it("declined in the wallet, or refused: red, in its own words, and it stays listed", async () => {
         const plugin = full("alice");

@@ -8,8 +8,10 @@ import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useStat
 import { ChainName } from "@/components/chain-name";
 
 import { type Bridge, useBridge } from "@/hooks/use-bridge";
-import { type Need, type NeedsPerson, approvalPage, askHost, backToSend, backToTake, handedOver as handedOverForm, keepDraft, needOf, takeDraft } from "@/lib/ask";
-import { type Other, type Windows, browserWindows, otherWindow } from "@/lib/other";
+import { type NeedsUser, dock, needsUser } from "@psibase/common-lib";
+
+import { backToSend, backToTake, handedOver as handedOverForm, keepDraft, takeDraft } from "@/lib/ask";
+import { type Other, type Windows, browserWindows, dockWindows, otherWindow } from "@/lib/other";
 import { type BridgePlugin, OWN_BALANCE, type PaidFrom, type Progress, STATE, type UsedProvider, type Waiting } from "@/lib/plugin";
 import { type Ask, type Post, type Posted, newId, readMessage, receiverAt } from "@/lib/talk";
 import {
@@ -22,7 +24,6 @@ import {
     DETAILS,
     FORGOTTEN,
     FROM,
-    HOST_WAS_ASKED,
     HOW_IT_COMES_BACK,
     INTRO,
     KEEP_THE_LINK,
@@ -112,7 +113,7 @@ type Said = {
     /** The call failed because a host is not on the person's list: of this chain's provider. */
     allow?: string;
     /** The call ended because another app (the wallet) needs the person to decide: its request. */
-    need?: Need;
+    need?: NeedsUser;
 };
 
 const samePlace = (a: PaidFrom, b: PaidFrom) => a.trustee === b.trustee && a.kind === b.kind && a.tag === b.tag;
@@ -122,7 +123,7 @@ const MAX_WAIT_SECONDS = 60;
 const DAYS_REFUSED = "a transfer is given 1 to 22 days to be received";
 
 /** A sentence after a press: green, or the refusal in red; and what to do where a host is not allowed. */
-const Note = ({ said, provider, decide, typed = false }: { said?: Said; provider?: string; decide?: (need: Need) => void; /** The person typed what is asked about (a send's form). */ typed?: boolean }) => {
+const Note = ({ said, provider, decide, typed = false }: { said?: Said; provider?: string; decide?: (need: NeedsUser) => void; /** The person typed what is asked about (a send's form). */ typed?: boolean }) => {
     if (!said || !said.text) return null;
     return (
         <div className="space-y-2 text-sm" data-testid="note" data-bad={said.bad ? "true" : "false"}>
@@ -132,9 +133,9 @@ const Note = ({ said, provider, decide, typed = false }: { said?: Said; provider
             </p>
             {/* ANOTHER APP NEEDS THE PERSON (lib/ask.ts): its own sentence above, and the one way there. */}
             {said.need && decide && (
-                <div className="bg-muted/50 space-y-2 rounded-md border p-3" data-testid="needs-you" data-app={said.need.app} data-request={said.need.id}>
+                <div className="bg-muted/50 space-y-2 rounded-md border p-3" data-testid="needs-you" data-app={said.need.app}>
                     <p>{youComeBack(typed)}</p>
-                    <Button type="button" size="sm" data-testid="decide-in-wallet" onClick={() => decide(said.need as Need)}>
+                    <Button type="button" size="sm" data-testid="decide-in-wallet" onClick={() => decide(said.need as NeedsUser)}>
                         {DECIDE_IN_WALLET}
                     </Button>
                 </div>
@@ -194,10 +195,9 @@ const Link = ({ link, onCopy }: { link: string; onCopy: () => void }) => (
 
 export const App = ({
     plugin,
-    leave = (address: string) => window.location.assign(address),
     framed = window.top !== window,
-    tellHost = (message: NeedsPerson, origin: string) => window.parent.postMessage(message, origin),
-    windows = browserWindows,
+    // UNDER THE DOCK a frame opens no window: the dock asks the person, opens it, and passes the messages.
+    windows = framed ? dockWindows((address) => dock.window(address)) : browserWindows,
     pause = (ms: number) => new Promise<void>((done) => window.setTimeout(done, ms)),
 }: {
     /** Waiting between two tries (a test does not wait). */
@@ -205,12 +205,8 @@ export const App = ({
     /** How the other chain's window is opened and heard (`lib/other.ts`): the browser's, or a test's. */
     windows?: Windows;
     plugin: BridgePlugin;
-    /** Leaves this page for another address (the wallet's approval page). Never called when the page is framed. */
-    leave?: (address: string) => void;
-    /** The page is not the top window: it runs as a frame of the home page (the dock), and does not navigate itself. */
+    /** The page is not the top window: it runs as a frame of the home page (the dock). */
     framed?: boolean;
-    /** What a framed page says to its host (`lib/ask.ts` `askHost`). */
-    tellHost?: (message: NeedsPerson, origin: string) => void;
 }) => {
     const bridge: Bridge = useBridge(plugin);
     const { user, deposits, waiting, shown, sent, holdings, chains, providers, seen, tokens } = bridge;
@@ -231,22 +227,12 @@ export const App = ({
     const asked = useRef<Record<string, boolean>>({});
 
     /**
-     * THE ONE WAY TO THE APP THAT NEEDS THE PERSON. As the top window: its
-     * own approval page, in this tab (it brings the person back). FRAMED:
-     * no navigation; the host is told, and shows that app on top.
+     * THE ONE WAY TO THE APP THAT NEEDS THE PERSON, on a page of its own
+     * host: the library is handed the need and goes (it brings the person
+     * back). In the dock no call ends this way: the dock shows that app's
+     * page on top and the call waits.
      */
-    const decide = useCallback(
-        (key: string) => (need: Need) => {
-            if (!user) return;
-            if (framed) {
-                askHost(need, user, window.location, tellHost);
-                say(key, { text: HOST_WAS_ASKED, bad: false, need });
-                return;
-            }
-            leave(approvalPage(need, user, window.location));
-        },
-        [framed, leave, tellHost, user, say],
-    );
+    const decide = useCallback((need: NeedsUser) => plugin.proceed(need), [plugin]);
 
     /**
      * A press: one call of the plugin. What it answers is said in green
@@ -265,9 +251,9 @@ export const App = ({
                 say(doneAt, { text: await run(), bad: false });
                 done = true;
             } catch (error) {
-                const need = needOf(error);
+                const need = needsUser(error);
                 // ANOTHER APP NEEDS THE PERSON: not a refusal. Its own sentence, and the button (`Note`).
-                if (need) say(key, { text: need.words, bad: false, need });
+                if (need) say(key, { text: need.sentence, bad: false, need });
                 // THE BROWSER HOST cannot sign a transaction two apps add to yet: said plainly.
                 else if (hostCannotConfirm(error)) say(key, { text: key === "send" ? APPROVED_NOT_SIGNED : NOT_SIGNED, bad: true });
                 else say(key, { text: why(error), bad: true, allow: notAllowed(error) && chain !== null ? chain : undefined });
@@ -646,7 +632,7 @@ export const App = ({
                                     </Button>
                                 </div>
                             )}
-                            <Note said={said.balances} decide={decide("balances")} />
+                            <Note said={said.balances} decide={decide} />
                             {tokens && tokens.length > 0 && (
                                 <fieldset className="space-y-2">
                                     <legend className="text-sm font-medium">Token</legend>
@@ -746,7 +732,7 @@ export const App = ({
                                 )}
                             </div>
                         )}
-                        <Note said={said.send} provider={going?.provider} decide={decide("send")} typed />
+                        <Note said={said.send} provider={going?.provider} decide={decide} typed />
                         <Note said={said["send-post"]} />
                         <Note said={said["send-window"]} />
                         {receipt && (
@@ -787,7 +773,7 @@ export const App = ({
                                 })}
                             </ul>
                         )}
-                        <Note said={said.received} decide={decide("received")} />
+                        <Note said={said.received} decide={decide} />
                     </Section>
                 )}
 

@@ -422,7 +422,6 @@ const decideInWallet = async (p, within, sentence, typed = true) => {
     if (next !== `You are taken to your wallet to decide, and brought back here.${typed ? " What you entered is kept." : ""}`) throw new Error(`what happens next is said as: ${next}`);
     const button = within.locator('[data-testid="decide-in-wallet"]');
     if ((await button.count()) !== 1 || (await flat(button)) !== "Decide in your wallet") throw new Error(`the way to the wallet is ${await button.count()} button(s): ${(await button.allInnerTexts()).join(" | ")}`);
-    const request = await box.getAttribute("data-request");
     const shotAsked = await snap(p, "wallet-needs-you");
     const tabs = p.context.pages().length;
     await button.click();
@@ -444,7 +443,7 @@ const decideInWallet = async (p, within, sentence, typed = true) => {
     const at = new URL(page.url());
     if (at.host !== `tokens.${p.root}` || at.pathname !== "/approve.html") throw new Error(`the button went to ${page.url()}`);
     const carried = Object.fromEntries(at.searchParams);
-    if (carried.request !== request || carried.user !== p.name || Object.keys(carried).length !== 2) throw new Error(`the address carries ${JSON.stringify(carried)}: it is the request's id (${request}) and the account, and nothing else`);
+    if (!carried.request || carried.user !== p.name || Object.keys(carried).length !== 2) throw new Error(`the address carries ${JSON.stringify(carried)}: it is the request's id and the account, and nothing else`);
     const question = await flat(page.locator("#decide"));
     const allow = await flat(approve);
     const shot = await snap(p, "wallet-asks");
