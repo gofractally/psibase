@@ -59,7 +59,7 @@ import { failure } from "./failure";
 import { accountsOf } from "./accounts-of";
 import { refusedAs } from "./call-as";
 import { freshFloor, recordFloor } from "./floor-record";
-import { serviceFromOrigin } from "./origin";
+import { DOCK_APP, serviceFromOrigin } from "./origin";
 import { viewOf } from "./shell";
 import { type SessionRead, readSession } from "./session-reader";
 import { browserEnv } from "./token-reader";
@@ -412,7 +412,16 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // A channel belongs to the window and origin that opened it.
         const key = `${event.origin} ${request.channel}`;
         const post = (payload: Payload) =>
-            from.postMessage({ type: CLIENT_PLUGIN_MESSAGE, channel: request.channel, payload }, event.origin);
+            from.postMessage(
+                {
+                    type: CLIENT_PLUGIN_MESSAGE,
+                    channel: request.channel,
+                    // WHERE A PAGE GOES NEXT (host.ts `go`): the address is made HERE, from the app's name the host
+                    // gave and this network's own scheme and host; the page is handed a whole address of this network.
+                    payload: payload.kind === "go" ? { kind: "go", to: `${new URL(siblingUrl(null, payload.app, "/")).origin}${payload.path}` } : payload,
+                },
+                event.origin,
+            );
         if (request.action === "open") {
             if (pages.has(key)) return;
             // WHICH APP'S VIEW THE CHANNEL IS: the origin's own app; or, for the network's terminal page ONLY,
@@ -505,6 +514,15 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 return post(request.action === "views" ? { kind: "views", id: request.id, apps: [] } : { kind: "view-module", id: request.id, ok: false, message: "only the network's terminal page runs an app's terminal view" });
             if (request.action === "views") page.host.views(page.channel, request.id, request.apps);
             else page.host.viewModule(page.channel, request.id);
+            return;
+        }
+        if (request.action === "proceed") {
+            page.host?.proceed(page.channel, request.hop);
+            return;
+        }
+        if (request.action === "undecided") {
+            // THE DOCK'S WORD, on a channel this frame made as the dock's (the origin was the dock's): no other page's.
+            if (page.channel.shell === DOCK_APP) page.host?.undecided(page.channel, request.app, request.request);
             return;
         }
         if (request.action === "network-name") {
