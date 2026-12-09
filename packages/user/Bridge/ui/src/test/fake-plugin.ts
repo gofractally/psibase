@@ -88,6 +88,8 @@ export class FakePlugin implements BridgePlugin {
     providers: Record<string, string> = {};
     /** The providers this device has sent to, each with its chain. */
     used: UsedProvider[] = [];
+    /** This chain's id, as the plugin answers it. */
+    chainId = HERE;
     /** What each chain has proven of its name, and what the relay app could not say of one. */
     names: Record<string, { name: string; name_time: number; same_name?: boolean }> = {};
     problems: Record<string, string> = {};
@@ -258,7 +260,7 @@ export class FakePlugin implements BridgePlugin {
                 return done(ids.map((id) => this.seen(id)));
             }
             case "this_chain":
-                return done(HERE);
+                return done(this.chainId);
             case "preview":
                 this.own();
                 return done(SAID);

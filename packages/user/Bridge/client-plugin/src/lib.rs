@@ -222,6 +222,13 @@ fn here() -> Result<[u8; 32]> {
     logic::chain_id(&host::chain()).ok_or_else(|| Error::new("this chain's id is not known"))
 }
 
+/// This chain's id as every id here is written: a host may give it in
+/// capitals, and a link, a message to another window and a comparison
+/// all take the one form.
+fn here_hex() -> Result<String> {
+    Ok(logic::hex(&here()?))
+}
+
 fn chain_of(text: &str) -> Result<[u8; 32]> {
     logic::chain_id(text).ok_or_else(|| Error::new("a chain is named by its id: 64 hex digits"))
 }
@@ -265,7 +272,7 @@ fn receipt_of(applied: &host::Applied) -> (String, u32) {
 /// One transfer the user sent: whether this chain was told it was voided
 /// (then it can be taken back, or was), else what the carrier says.
 async fn progress(row: &Sent) -> Result<Progress> {
-    let chain = host::chain();
+    let chain = here_hex()?;
     let (token_name, amount) = shown(row.token, !row.locked, row.units).await?;
     let mut progress = Progress {
         to_chain: row.to_chain.clone(),
@@ -337,7 +344,7 @@ async fn waiting_of(from_chain: &str, seq: u64, body: Vec<u8>) -> Result<Waiting
         _ => body,
     };
     let mut waiting = Waiting { from_chain: from_chain.clone(), seq, kept: kept.is_some(), has_body: !body.is_empty(), ..Waiting::default() };
-    match the_carrier().carried(from_chain.clone(), host::chain(), seq).await {
+    match the_carrier().carried(from_chain.clone(), here_hex()?, seq).await {
         Ok(carried) => waiting.state = carried.state,
         Err(error) => {
             waiting.state = state::UNKNOWN.to_string();
@@ -562,7 +569,7 @@ impl ApiHandler for Bridge {
         let mut receipt = SendReceipt { id, block, seq: found.as_ref().map(|(seq, _)| *seq), ..SendReceipt::default() };
         match found {
             Some((seq, body)) => {
-                receipt.link = logic::link(&host::chain(), seq, &body);
+                receipt.link = logic::link(&here_hex()?, seq, &body);
                 Table::<Sent>::new().put(&Sent { to_chain, seq, token: info.id, units, receiver: receiver_name, locked: !wrapped, sent_at: pcp::now_ms() / 1000, body, days }).await?;
                 text.push_str(&format!(" It is on its way, as number {seq}, and can be received there for {days} {}.", if days == 1 { "day" } else { "days" }));
                 if !receipt.link.ends_with('=') {
@@ -668,7 +675,7 @@ impl ApiHandler for Bridge {
         // WHAT THE RELAY APP SAYS OF IT, before anything is opened. On
         // this chain it knows whether it was received or voided; with a
         // provider of the sending chain, how far it is and who sent it.
-        let carried = the_carrier().carried(from_chain.clone(), host::chain(), seq).await?;
+        let carried = the_carrier().carried(from_chain.clone(), here_hex()?, seq).await?;
         match carried.state.as_str() {
             state::RECEIVED => {
                 Table::<Given>::new().erase(&given).await?;
@@ -888,7 +895,8 @@ impl ApiHandler for Bridge {
 
     async fn this_chain(&self) -> Result<String> {
         own()?;
-        Ok(host::chain())
+        // (As every id here is written: a host may give it in capitals.)
+        here_hex()
     }
 
     async fn preview(&self, token: String, amount: String, receiver: String) -> Result<String> {
@@ -962,7 +970,7 @@ impl ApiHandler for Bridge {
             receiver: judged.said.receiver.clone(),
             sender: sender.map(|s| AccountNumber::new(s).to_string()).unwrap_or_default(),
             from: chain_seen(&from_chain).await?,
-            here: host::chain(),
+            here: here_hex()?,
         })
     }
 

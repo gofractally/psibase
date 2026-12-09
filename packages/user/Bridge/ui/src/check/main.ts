@@ -69,6 +69,8 @@ let state: ClientPluginState = plugin.state();
 let seen: Asked | null = null;
 let known = false;
 let busy = false;
+/** Why this chain's bridge could not be asked about what is in hand. */
+let failed = "";
 const opener = (): Window | null => (window.opener && window.opener !== window ? (window.opener as Window) : null);
 
 /** A message to the page that opened this window: to the origin that asked, and no other. */
@@ -87,7 +89,7 @@ const draw = () => {
     show("post", !!held.post);
     if (held.ask && !held.post) {
         $("ask-site").textContent = siteName();
-        $("ask-what").textContent = seen ? askWhat(seen) : "…";
+        $("ask-what").textContent = seen ? askWhat(seen) : failed || "…";
         $("ask-from").textContent = seen ? fromWords(seen.from) : "";
         const signedIn = !!state.user;
         const answered = held.answered !== null;
@@ -102,7 +104,7 @@ const draw = () => {
         said.textContent = !signedIn ? SIGN_IN_FIRST : answered && seen ? answerWords(seen, siteName()) : "";
     }
     if (held.post) {
-        $("post-what").textContent = seen ? postWhat(seen) : "…";
+        $("post-what").textContent = seen ? postWhat(seen) : failed || "…";
         $("post-from").textContent = seen ? postFrom(seen, held.post.seq) : "";
         ($("post-go") as HTMLButtonElement).disabled = busy || !state.user;
         if (!state.user && state.status !== "starting") $("post-said").textContent = SIGN_IN_FIRST;
@@ -113,13 +115,15 @@ const draw = () => {
 const read = async () => {
     const about = held.post ?? held.ask;
     if (!about || state.status === "starting") return draw();
+    failed = "";
+    draw();
     try {
         seen = await plugin.call("asked", { from_chain: about.fromChain, body: about.body });
         known = held.site && state.user ? await plugin.call("known_site", { site: held.site }) : false;
     } catch (error) {
         seen = null;
-        $("ask-what").textContent = plainWords(error);
-        return;
+        failed = plainWords(error);
+        return draw();
     }
     draw();
     // A site answered before is answered without a press; a new one waits for the press.

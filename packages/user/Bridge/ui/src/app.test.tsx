@@ -532,6 +532,8 @@ describe("where a transfer goes: the other chain's window", () => {
         expect(words(one("where-provider", where))).toBe("chain-b.example");
         expect(words(one("where-chain", where))).toContain("chain-b.example says yes, and that it is this chain. Read it before you send:");
         expect(words(one("chain-attested", where))).toBe("calls itself ChainB, as of 2026-12-11");
+        // (Beside it, the provider it is being sent through: not "no provider entered".)
+        expect(words(one("chain-provider", where))).toBe("chain-b.example");
         expect(words(where)).not.toContain(THERE.slice(0, 8));
         expect(notes(section("send"))).toEqual([]);
         await press(one("send-to-it"));
@@ -583,6 +585,17 @@ describe("where a transfer goes: the other chain's window", () => {
         expect(one("where")).toBeNull();
         expect(plugin.acts()).toEqual([{ method: "preview", args: { token: "cfe", amount: "10", receiver: "bob" } }]);
         expect((one("send-amount") as HTMLInputElement).value).toBe("10");
+    });
+    it("does not ask the window what the window would not read, and says so", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.chainId = HERE.toUpperCase();
+        await show(plugin);
+        await fill();
+        await submit(section("send"));
+        await press(one("check-button"));
+        expect(win.posted).toEqual([]);
+        expect(notes(section("send"))).toEqual([["This page could not write what it has to tell the other chain's window. Nothing was sent.", true]]);
+        expect(one("where")!.dataset.stage).toBe("confirm");
     });
     it("says so where the browser opens no window", async () => {
         const plugin = new FakePlugin("alice");

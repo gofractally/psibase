@@ -62,6 +62,10 @@ describe("the other chain's window", () => {
         const done: Posted[] = [];
         p.other.post({ bridge: 1, type: "post", id, fromChain: chain, seq: "7", body: "AD4", proof: null }, (posted) => done.push(posted));
         expect(p.sent.length).toBe(1);
+        // How a press there went is heard each time: too early first, then received.
+        p.say(p.peer, "https://bridge.chainb.example", { bridge: 1, type: "posted", id, ok: false });
+        p.say(p.peer, "https://bridge.chainb.example", { bridge: 1, type: "posted", id, ok: true });
+        expect(done.map((posted) => posted.ok)).toEqual([false, true]);
         p.peer.closed = true;
         p.tick();
         expect(p.sent.length).toBe(1);
@@ -70,7 +74,7 @@ describe("the other chain's window", () => {
         p.peer.closed = false;
         expect(p.other.isOpen("chainb.example")).toBe(true);
         p.say(p.peer, "https://bridge.chainb.example", { bridge: 1, type: "posted", id, ok: true });
-        expect(done).toEqual([{ bridge: 1, type: "posted", id, ok: true }]);
+        expect(done[2]).toEqual({ bridge: 1, type: "posted", id, ok: true });
     });
 
     it("says so when the browser opened no window", () => {

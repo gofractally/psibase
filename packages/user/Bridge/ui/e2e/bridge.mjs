@@ -272,8 +272,8 @@ const drawnFor = async (p, timeout = 60000) => {
  * the person's permission (which account an app is to see, trusting an
  * app), wherever it is shown: on its own page, or in a frame.
  */
-const answerPrompts = async (p) => {
-    for (const frame of p.page.frames()) {
+const answerPrompts = async (p, page = p.page) => {
+    for (const frame of page.frames()) {
         for (const name of [/^Continue as /, /^Trust .* app$/, /^Allow$/]) {
             const button = frame.getByRole("button", { name }).first();
             if (await button.isVisible().catch(() => false)) {
@@ -448,6 +448,130 @@ const decideInWallet = async (p, within, sentence) => {
     return { note: note.text, question, allow, approve, shots: `${shotAsked}; ${shot}` };
 };
 
+/** The same person on the other chain: the same browser, that chain's pages. */
+const over = (p, label) => ({ ...p, root: ROOT[label], app: APP[label] });
+
+/**
+ * THE OTHER CHAIN'S WINDOW of a person's browser: opened by `press` (and
+ * only by a press), or the one already open, brought forward by it.
+ */
+const checkWindow = async (p, to, press) => {
+    if (p.check && !p.check.isClosed()) {
+        await press();
+    } else {
+        const [tab] = await Promise.all([p.context.waitForEvent("page", { timeout: 30000 }), press()]).catch(() => {
+            throw new Error("the press opened no window");
+        });
+        tab.on("console", (m) => {
+            p.log.push(`window console.${m.type()} ${m.text().slice(0, 300)}`);
+            if (m.type() === "error") noteProblem(p.label, `window console.error ${m.text().slice(0, 300)}`);
+        });
+        tab.on("pageerror", (e) => noteProblem(p.label, `window pageerror ${e.message.slice(0, 300)}`));
+        await equip(p, tab);
+        p.check = tab;
+    }
+    await p.check.waitForURL(`${APP[to]}/check.html`, { timeout: 30000 }).catch(() => {
+        throw new Error(`the window is at ${p.check.url()}, not at the check page of chain ${to}'s bridge`);
+    });
+    return p.check;
+};
+/** Waits for `done()` in the other chain's window, answering what the sign-in framework asks there. */
+const untilThere = async (p, what, done, timeout = 90000) => {
+    const end = Date.now() + timeout;
+    for (;;) {
+        if (await done().catch(() => false)) return;
+        if (Date.now() > end) throw new Error(`${what} (after ${Math.round(timeout / 1000)} s); the window shows: ${(await flat(p.check.locator("main, body").first()).catch(() => "nothing")).slice(0, 400)}`);
+        await answerPrompts(p, p.check);
+        await p.check.waitForTimeout(300);
+    }
+};
+const windowShot = async (p, name) => {
+    const file = `${shots}/${String(++shotNo).padStart(2, "0")}-${p.label}-window-${name}.png`;
+    await p.check.screenshot({ path: file, fullPage: true });
+    return file;
+};
+
+/**
+ * WHERE A TRANSFER GOES, as a person goes through it (LANDING-FLOW.md):
+ * the form is filled but for who receives it; `receiver` at chain `to`'s
+ * provider is entered and Send pressed. NOTHING OPENS: the page shows the
+ * provider large, and that this device has not sent there before (or the
+ * chain it was used for). The person presses "Check with <provider>": the
+ * other chain's bridge's check window opens, shows who asks and what, and
+ * answers (a site it has not answered before, only on a press). Back on
+ * the sending page: for a provider not used before the chain it named is
+ * shown and "Send to it" pressed. What each page showed.
+ */
+const checkAndSend = async (p, to, receiver) => {
+    const page = p.page;
+    const send = part(page, "send");
+    const provider = ROOT[to];
+    await send.locator('[data-testid="send-to"]').fill(`${receiver}@${provider}`);
+    const tabs = p.context.pages().length;
+    await send.locator('[data-testid="send-button"]').click();
+    const where = part(page, "where");
+    await where.waitFor({ timeout: 60000 }).catch(async () => {
+        throw new Error(`Send pressed, the page does not show where it goes; it says: ${(await said(send, 1000).catch(() => ({ text: "nothing" }))).text}`);
+    });
+    if (p.context.pages().length !== tabs) throw new Error("a window was opened before the person pressed for one");
+    const large = await flat(where.locator('[data-testid="where-provider"]'));
+    if (large !== provider) throw new Error(`where it goes is shown as ${large}, not ${provider}`);
+    const size = await where.locator('[data-testid="where-provider"]').evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+    if (!(size >= 22)) throw new Error(`the provider's name is ${size} px: it is to be read first`);
+    const first = (await where.locator('[data-testid="where-first"]').count()) ? await flat(where.locator('[data-testid="where-first"]')) : "";
+    if (first && first !== `You have not sent to ${provider} from this device before. Read the name again: anyone can run a site with a name close to one you know.`) throw new Error(`the first-time warning reads: ${first}`);
+    const kept = first ? "" : await flat(where.locator('[data-testid="where-chain"]'));
+    const shotWhere = await snap(p, "where-it-goes");
+    const button = part(page, "check-button");
+    if ((await flat(button)) !== `Check with ${provider}`) throw new Error(`the button reads: ${await flat(button)}`);
+    const tab = await checkWindow(p, to, () => button.click());
+    // IN THE OTHER CHAIN'S WINDOW: who asks, what, and from where.
+    const what = tab.locator('[data-testid="check-what"]');
+    await untilThere(p, "the other chain's window does not show what is asked", async () => (await what.isVisible()) && (await flat(what)).startsWith("Can "));
+    const site = await flat(tab.locator('[data-testid="check-site"]'));
+    if (site !== `bridge.${p.root}`) throw new Error(`the window says ${site} asks, not bridge.${p.root}`);
+    const asks = await flat(what);
+    if (!new RegExp(`^Can ${p.name} send [\\d.,]+ .+ to ${receiver} here\\?$`).test(asks)) throw new Error(`the window asks: ${asks}`);
+    const from = await flat(tab.locator('[data-testid="check-from"]'));
+    if (!from.startsWith("From: ") || from.includes(({ A: idA, B: idB })[p.label].slice(0, 8))) throw new Error(`where it would come from reads: ${from}`);
+    const said_ = tab.locator('[data-testid="check-answer"]');
+    const press = tab.locator('[data-testid="check-answer-it"]');
+    await untilThere(p, "the window neither answers nor offers to", async () => (await press.isVisible()) || ((await said_.isVisible()) && /^(Yes|No): /.test(await flat(said_))));
+    let pressed = "";
+    if (await press.isVisible()) {
+        // A SITE NOT ANSWERED BEFORE is answered only on a press: until then the sending page waits.
+        pressed = await flat(tab.locator('[data-testid="check-first"]'));
+        if (pressed !== "You have not answered this site before. It learns from the answer whether that account can receive this here.") throw new Error(`before the first answer the window says: ${pressed}`);
+        if ((await where.getAttribute("data-stage")) !== "asking") throw new Error("the sending page went on before the window answered");
+        await windowShot(p, "asked");
+        await press.click();
+        await untilThere(p, "pressed, the window did not answer", async () => (await said_.isVisible()) && /^(Yes|No): /.test(await flat(said_)));
+    }
+    const answer = await flat(said_);
+    const shotWindow = await windowShot(p, "answered");
+    await page.bringToFront();
+    const told = `window: “${site} asks: ${asks}” ${from}${pressed ? " (answered on a press)" : " (answered at once: a site answered before)"} → “${answer}”`;
+    if (answer.startsWith("No: ")) {
+        const note = await said(send, 30000);
+        return { ok: false, answer, note: note.text, told, shots: `${shotWhere}; ${shotWindow}` };
+    }
+    if (answer !== `Yes: ${receiver} can receive it here. Go back to bridge.${p.root} to send.`) throw new Error(`the window answered: ${answer}`);
+    let named = "";
+    if (first) {
+        // NOT USED BEFORE: the chain the window named is shown, and sending is one more press.
+        await page.locator('main [data-testid="where"][data-stage="named"]').waitFor({ timeout: 30000 }).catch(() => {
+            throw new Error("after yes from a provider not used before, the page does not show the chain it named");
+        });
+        named = await flat(where.locator('[data-testid="where-chain"]'));
+        if (!named.startsWith(`${provider} says yes, and that it is this chain. Read it before you send:`)) throw new Error(`the chain it named is shown as: ${named}`);
+        if (named.includes(({ A: idA, B: idB })[to].slice(0, 8))) throw new Error(`the chain is shown by its id: ${named}`);
+        const shot = await snap(p, "chain-named");
+        await part(page, "send-to-it").click();
+        return { ok: true, answer, told, named, shots: `${shotWhere}; ${shotWindow}; ${shot}` };
+    }
+    return { ok: true, answer, told, named: kept, shots: `${shotWhere}; ${shotWindow}` };
+};
+
 /** The link shown after a send: read from the page, and copied by its button. */
 const linkAfterSend = async (p) => {
     const receipt = part(p.page, "send-receipt");
@@ -570,6 +694,12 @@ if (results.some((r) => !r.ok)) {
     process.exit(1);
 }
 
+await step("1f", `A also has an account on chain B (${NAME.A}), and B on chain A (${NAME.B}): the other chain's window answers as the person, on that chain`, a, async () => {
+    await signUp(over(a, "B"));
+    await signUp(over(b, "A"));
+    return `${await snap(a, "signed-up-there")}`;
+});
+
 await step("1c", "the page loads (navigation start to the sections drawn) within 2 s, signed in", a, async () => {
     const times = [];
     for (let i = 0; i < 3; i++) times.push(await measureLoad(a));
@@ -660,7 +790,7 @@ await step("1e", "A lets the bridge see their balances: the wallet's own sentenc
     return `the wallet's button: “${allow}”; listed: ${listed.join("; ")}; ${shot}; ${await snap(a, "tokens-listed")}`;
 });
 
-await step("2", `A sends ${AMOUNT} of token ${TOKEN} to ${NAME.B} on chain B from the page: ONE button; the wallet asks (its approval page, in this tab), A approves, is returned, and the page asks again by itself`, a, async (page) => {
+await step("2", `A sends ${AMOUNT} of token ${TOKEN} to ${NAME.B}@${rootB} from the page: where it goes is shown before anything opens; chain B's window says who asks and what, and answers yes on a press; the chain it named is shown and “Send to it” pressed; the wallet asks (its approval page, in this tab), A approves, is returned, and the page asks again by itself`, a, async (page) => {
     await page.goto(`${a.app}/`);
     await drawnFor(a);
     const send = part(page, "send");
@@ -670,14 +800,14 @@ await step("2", `A sends ${AMOUNT} of token ${TOKEN} to ${NAME.B} on chain B fro
     if (await choice.count()) await choice.check();
     else await send.locator('[data-testid="send-token"]').fill(TOKEN);
     await send.locator('[data-testid="send-amount"]').fill(AMOUNT);
-    await send.locator('[data-testid="send-chain"]').fill(idB);
-    await send.locator('[data-testid="send-receiver"]').fill(NAME.B);
     const promise = await flat(send.locator('[data-testid="take-back-after"]'));
     if (promise !== "If it is not received in 7 days you can take it back.") throw new Error(`the form says: ${promise}`);
     // ONE BUTTON. No permission yet: the wallet has to ask the person.
     const buttons = await send.locator('button[type="submit"]').allInnerTexts();
     if (buttons.length !== 1 || buttons[0].trim() !== "Send") throw new Error(`the form's buttons are: ${buttons.join(" | ")}`);
-    await send.locator('[data-testid="send-button"]').click();
+    const checked = await checkAndSend(a, "B", NAME.B);
+    console.log(`     ${checked.told}; the sending page then showed: “${checked.named}”; ${checked.shots}`);
+    if (!checked.ok) throw new Error(`chain B's window said no: ${checked.answer}`);
     const asked = await decideInWallet(a, send, /^bridge asks to move [\d.,]+ \S+: that is yours to decide, in tokens$/);
     // THE WALLET'S QUESTION, from its own record: who asks, how much, from where to where.
     if (!/Move [\d.,]+ \S+ from your balance to your account at @bridge\./.test(asked.question)) throw new Error(`the wallet's question reads: ${asked.question.slice(0, 300)}`);
@@ -691,8 +821,8 @@ await step("2", `A sends ${AMOUNT} of token ${TOKEN} to ${NAME.B} on chain B fro
     let note;
     await until(a, "back from the wallet the send was not asked again", async () => ((note = await said(back, 2000).catch(() => null)), !!note && note.text !== "Back from your wallet: sending now."), 240000);
     if (new URL(page.url()).search !== "") throw new Error(`back on the bridge's page the address still carries ${new URL(page.url()).search}`);
-    const kept = [await back.locator('[data-testid="send-amount"]').inputValue(), await back.locator('[data-testid="send-receiver"]').inputValue()];
-    if (kept[0] !== AMOUNT || kept[1] !== NAME.B) throw new Error(`back from the wallet the form holds ${JSON.stringify(kept)}`);
+    const kept = [await back.locator('[data-testid="send-amount"]').inputValue(), await back.locator('[data-testid="send-to"]').inputValue()];
+    if (kept[0] !== AMOUNT || kept[1] !== `${NAME.B}@${rootB}`) throw new Error(`back from the wallet the form holds ${JSON.stringify(kept)}`);
     if (note.bad) {
         // THE STATED LIMIT, until the host's rule for a transaction two apps add to lands.
         if (note.text !== "Your wallet approved it, but this browser cannot sign it yet: a transaction that two apps add to. It works in the terminal client today.") throw new Error(`back from the wallet the send was refused: ${note.text}`);
@@ -748,6 +878,55 @@ else
         // The link, as the plugin writes it: the id, the number, and what the transfer says in the URL's own base64.
         linkAB = `/receive?from=${idA}&n=${seq}&body=${Buffer.from(body, "hex").toString("base64url")}`;
         return `transfer ${seq} of ${SEND_UNITS} units of token ${SEND_TOKEN}; its link ${linkAB.slice(0, 90)}…`;
+    });
+
+/** B's transfer was received on chain B from chain B's window (“Post receipt?”), not by the carrier. */
+let postedThere = false;
+if (sentFromPage)
+    await step("2p", "“Post receipt” on the transfer's row brings chain B's window back and hands it the transfer; there “Post receipt?” is pressed (again, until chain A can prove the transfer) and the transfer is received on chain B in one transaction; A's page says what the window said", a, async (page) => {
+        const row = part(page, "sent-row").first();
+        const button = row.locator('[data-testid="post-receipt"]');
+        if ((await flat(button)) !== "Post receipt") throw new Error(`the row's button reads: ${await flat(button).catch(() => "nothing")}`);
+        const tab = await checkWindow(a, "B", () => button.click());
+        const what = tab.locator('[data-testid="post-what"]');
+        await untilThere(a, "the window does not show the transfer it was handed", async () => (await what.isVisible()) && / for /.test(await flat(what)));
+        const shown = await flat(what);
+        if (!new RegExp(`^[\\d.,]+ .+ for ${NAME.B}$`).test(shown)) throw new Error(`the window shows: ${shown}`);
+        const from = await flat(tab.locator('[data-testid="post-from"]'));
+        if (!/^Sent as number \d+\. From: /.test(from) || from.includes(idA.slice(0, 8))) throw new Error(`under it the window says: ${from}`);
+        const handed = await said(row, 30000);
+        if (handed.text !== `Go to the window of ${rootB} and press “Post receipt?”.`) throw new Error(`A's page says: ${handed.text}`);
+        const go = tab.locator('[data-testid="post-receipt"]');
+        if ((await flat(go)) !== "Post receipt?") throw new Error(`the window's button reads: ${await flat(go)}`);
+        const result = tab.locator('[data-testid="post-said"]');
+        let last = "";
+        let presses = 0;
+        const refusals = new Set();
+        for (const end = Date.now() + WAIT; ; ) {
+            await untilThere(a, "the window's button stays disabled", () => go.isEnabled(), 60000);
+            await go.click();
+            presses++;
+            await untilThere(a, "pressed, the window says nothing", async () => ((last = await flat(result)), last !== "" && last !== "Posting…" && (await go.isEnabled())), 180000);
+            if ((await result.getAttribute("class")) === "good") break;
+            refusals.add(last);
+            // THE STATED LIMIT: the relay app on chain B may not reach chain A's host until the person allows it, and a page cannot ask.
+            if (await tab.locator('[data-testid="post-do"]').isVisible()) {
+                const todo = await flat(tab.locator('[data-testid="post-do"]'));
+                await page.bringToFront();
+                const told = await said(row, 30000);
+                if (told.text !== `${rootB}'s page says it was not received. Its window says why.` || !told.bad) throw new Error(`A's page says: ${told.text}`);
+                return `STATED LIMIT (a page cannot ask to allow another chain's hosts): the window says “${last}” and “${todo}”; A's page: “${told.text}”; ${await windowShot(a, "post-limit")}`;
+            }
+            if (Date.now() > end) throw new Error(`after ${presses} presses in ${WAIT / 1000} s the window still says: ${last}`);
+            await tab.waitForTimeout(3000);
+        }
+        if (last !== `Posted. ${NAME.B}'s wallet here shows it as held for them by the bridge.` && last !== "It was received here already.") throw new Error(`the window says: ${last}`);
+        postedThere = true;
+        const shot = await windowShot(a, "posted");
+        await page.bringToFront();
+        let told;
+        await until(a, "A's page does not say what the window said", async () => ((told = await said(row, 2000).catch(() => null)), !!told && told.text === `${rootB}'s page says it was received there.`), 30000);
+        return `window: “${shown}”, “${from}”; pressed ${presses} time(s)${refusals.size ? `, before it was provable it said: ${[...refusals].map((r) => `“${r}”`).join(", ")}` : ""}; then “${last}”; A's page: “${told.text}”; ${shot}; ${await snap(a, "posted")}`;
     });
 
 await step("3", "BEFORE IT IS CARRIED, B opens the page by the link: the transfer is under “Waiting for you”, with what the link says; Receive answers the relay app's sentence and what to do (the stated limit)", b, async (page) => {
@@ -820,8 +999,10 @@ await step("5", `B sends ${BACK} of it back from the page (“Send back” fills
     const filled = (await named.count()) ? (await named.inputValue()) !== "" : (await send.locator('[data-testid="token-choice"] input:checked').count()) === 1;
     if (!filled) throw new Error("“Send back” did not fill the token in");
     await send.locator('[data-testid="send-amount"]').fill(BACK);
-    await send.locator('[data-testid="send-receiver"]').fill(NAME.A);
-    await send.locator('[data-testid="send-button"]').click();
+    // Checked with chain A's window first, as A's send was with chain B's.
+    const checked = await checkAndSend(b, "A", NAME.A);
+    console.log(`     ${checked.told}; the sending page then showed: “${checked.named}”; ${checked.shots}`);
+    if (!checked.ok) throw new Error(`chain A's window said no: ${checked.answer}`);
     // B has given the bridge no permission either: the wallet asks, B approves, and the page asks again.
     const asked = await decideInWallet(b, send, /^bridge asks to move [\d.,]+ .+: that is yours to decide, in tokens$/);
     await asked.approve.click();

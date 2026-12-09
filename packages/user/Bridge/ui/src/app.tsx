@@ -11,7 +11,7 @@ import { type Bridge, useBridge } from "@/hooks/use-bridge";
 import { type Need, type NeedsPerson, approvalPage, askHost, backToSend, keepDraft, needOf, takeDraft } from "@/lib/ask";
 import { type Other, type Windows, browserWindows, otherWindow } from "@/lib/other";
 import { type BridgePlugin, type Progress, STATE, type UsedProvider, type Waiting } from "@/lib/plugin";
-import { newId, receiverAt } from "@/lib/talk";
+import { type Ask, type Post, newId, readMessage, receiverAt } from "@/lib/talk";
 import {
     CANNOT_ASK_YET,
     APPROVED_NOT_SIGNED,
@@ -64,6 +64,7 @@ import {
     youHave,
     NO_PROVIDER_KEPT,
     NO_WINDOW,
+    NOT_READABLE,
     POST_RECEIPT,
     SEND_TO_IT,
     TO_FORM,
@@ -343,8 +344,10 @@ export const App = ({
         } catch (error) {
             return say(key, { text: why(error), bad: true });
         }
+        const handed: Post = { bridge: 1, type: "post", id: newId(), fromChain: here, seq: String(parts.seq), body: parts.body, proof: null };
+        if (!readMessage(handed)) return say(key, { text: NOT_READABLE, bad: true });
         say(key, { text: handedOver(provider), bad: false });
-        window_.post({ bridge: 1, type: "post", id: newId(), fromChain: here, seq: String(parts.seq), body: parts.body, proof: null }, (posted) => {
+        window_.post(handed, (posted) => {
             say(key, { text: postedSaid(posted.ok, provider), bad: !posted.ok });
             void bridge.read();
         });
@@ -433,9 +436,12 @@ export const App = ({
             return say("send", { text: why(error), bad: true });
         }
         const asking = { ...going, stage: "asking" as const };
+        const question: Ask = { bridge: 1, type: "ask", id: newId(), fromChain: here, body: going.body };
+        // (What the window would not read is not sent: the person would wait for nothing.)
+        if (!readMessage(question)) return say("send", { text: NOT_READABLE, bad: true });
         setGoing(asking);
         say("send", { text: waitingAnswer(going.provider), bad: false });
-        window_.ask({ bridge: 1, type: "ask", id: newId(), fromChain: here, body: going.body }, (answer) => {
+        window_.ask(question, (answer) => {
             // ADVICE, from the origin this page opened and no other.
             if (!answer.ok) {
                 setGoing(null);
@@ -718,7 +724,8 @@ export const App = ({
                                 {going.chain ? (
                                     <p className="flex flex-wrap items-baseline gap-x-2 text-sm" data-testid="where-chain">
                                         {going.stage === "named" && <span className="basis-full">{namedChain(going.provider)}</span>}
-                                        {chainName(going.chain)}
+                                        {/* (Reached at the provider above: the one this is being sent through.) */}
+                                        <ChainName chain={going.chain} seen={{ ...(seen[going.chain] ?? { chain: going.chain, name: "", name_time: 0, same_name: false, problem: "" }), provider: going.provider }} />
                                     </p>
                                 ) : (
                                     <p className="text-sm font-medium" data-testid="where-first">{firstTime(going.provider)}</p>

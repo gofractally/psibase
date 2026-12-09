@@ -2370,6 +2370,14 @@ fn this_chain_is_the_chain_the_plugin_runs_on() {
     let mut host = Host::start();
     let said: String = psio::from_pssz(&host.view("this_chain", psio::to_pssz(&())).unwrap()).unwrap();
     assert_eq!(said, here());
+    // A HOST THAT GIVES THE ID IN CAPITALS (the browser's does): the
+    // plugin still writes it the one way, or the
+    // other chain's window would not read the message it is put in.
+    let user = host.user.clone();
+    broker::login(plugin, &user, "bridge", &here().to_uppercase());
+    host.serve(None);
+    let said: String = psio::from_pssz(&host.view("this_chain", psio::to_pssz(&())).unwrap()).unwrap();
+    assert_eq!(said, here());
 }
 
 #[test]

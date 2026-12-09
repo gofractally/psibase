@@ -30,7 +30,7 @@ export type Other = {
     isOpen(provider: string): boolean;
     /** Asks until heard; the answer comes to `answered`, once. */
     ask(ask: Ask, answered: (answer: Answer) => void): void;
-    /** Hands the transfer over until heard; `posted` comes once. */
+    /** Hands the transfer over until heard; `posted` comes each time the window says how a press there went. */
     post(post: Post, posted: (posted: Posted) => void): void;
     /** Stops everything; the window is left as it is. */
     stop(): void;
@@ -60,11 +60,15 @@ export const otherWindow = (windows: Windows, every: (run: () => void, ms: numbe
         if (message.type === "heard") {
             waiting.heard = true;
             quiet();
-        } else if (message.type === "answer" || message.type === "posted") {
+        } else if (message.type === "answer") {
             quiet();
             const on = waiting.on;
             waiting = null;
             on(message);
+        } else if (message.type === "posted") {
+            // (Each time: pressed too early there, it is pressed again later.)
+            quiet();
+            waiting.on(message);
         }
     });
     const say = (message: Ask | Post, on: (message: Message) => void) => {

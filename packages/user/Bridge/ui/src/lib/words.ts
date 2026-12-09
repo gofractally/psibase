@@ -324,3 +324,4 @@ export const postedSaid = (ok: boolean, provider: string) =>
     ok ? `${provider}'s page says it was received there.` : `${provider}'s page says it was not received. Its window says why.`;
 export const NO_PROVIDER_KEPT = "This device does not know where that chain is reached. Enter it under “Other chains”.";
 export const notItsHome = (provider: string) => `This token came from another chain and can only be sent back there. ${provider} is not that chain. Nothing was sent.`;
+export const NOT_READABLE = "This page could not write what it has to tell the other chain's window. Nothing was sent.";
