@@ -44,8 +44,8 @@ Currently psibase hosts multiple JavaScript modules in the `/common/` service ta
 | `packActions(baseUrl, actions)`                | async | Packs an array of actions.                                                                                                                                                                                                             |
 | `packTransaction(baseUrl, trx)`                | async | Packs a transaction. Also packs any actions within it, if needed. Returns ArrayBuffer if ok or throws `RPCError`.                                                                                                                      |
 | `packSignedTransaction(baseUrl, trx)`          | async | Packs a signed transaction. Returns ArrayBuffer if ok or throws `RPCError`.                                                                                                                                                            |
-| `pushPackedSignedTransaction(baseUrl, packed)` | async | Pushes a packed signed transaction. If the transaction succeeds, then returns the trace. If it fails, throws `RPCError`, including the trace if available. See [Push transaction](../../../default-apps/transact.md#push-transaction). |
-| `packAndPushSignedTransaction(baseUrl, trx)`   | async | Packs then pushes a signed transaction. If the transaction succeeds, then returns the trace. If it fails, throws `RPCError`, including the trace if available.                                                                         |
+| `pushPackedSignedTransactionToBlock(baseUrl, packed)` | async | Pushes a packed signed transaction and waits until a block containing it is published. Returns the reply: `block` is the block it is in, `trace` its trace. If it is not in a block, throws `RPCError`, including the trace if available. See [Push transaction](../../../default-apps/transact.md#push-transaction). |
+| `packAndPushSignedTransactionToBlock(baseUrl, trx)`   | async | Packs then pushes a signed transaction, as `pushPackedSignedTransactionToBlock`.                                                                         |
 
 ## Signing
 
@@ -53,8 +53,8 @@ Currently psibase hosts multiple JavaScript modules in the `/common/` service ta
 
 | Function                                                    |       | Description                                                                                                               |
 | ----------------------------------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------- |
-| `signTransaction(baseUrl, transaction, privateKeys)`        | async | Sign transaction. Returns a new object suitable for passing to `packSignedTransaction` or `packAndPushSignedTransaction`. |
-| `signAndPushTransaction(baseUrl, transaction, privateKeys)` | async | Sign, pack, and push transaction.                                                                                         |
+| `signTransaction(baseUrl, transaction, privateKeys)`        | async | Sign transaction. Returns a new object suitable for passing to `packSignedTransaction` or `packAndPushSignedTransactionToBlock`. |
+| `signAndPushTransactionToBlock(baseUrl, transaction, privateKeys)` | async | Sign, pack, and push transaction; waits for its block.                                                                                        |
 
 `signTransaction` signs a transaction; it also packs any actions if needed.
 `baseUrl` must point to within the root domain, one of the service domains, or be empty or null; see [rootdomain and siblingUrl (js)](#rootdomain-and-siblingurl-js).

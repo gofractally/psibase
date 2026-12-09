@@ -18,6 +18,27 @@ import path from "node:path";
  */
 export const FUEL_KIND = 31;
 
+/**
+ * The client for the node behind `port`, for a script that cannot do its
+ * work without it. Where the client or the node's socket is missing the
+ * script ENDS HERE, with one line that says which variable to set (exit
+ * 2): a script that walked on would skip its set-up and fail later steps
+ * for a reason that looks like the page's.
+ */
+export function requireCli(port) {
+    const cli = findCli(port);
+    if (cli) return cli;
+    const bin = process.env.PSIBASE ?? path.join(os.homedir(), "psibase-tokens-build/rust/release/psibase");
+    const dir = process.env.CHAIN_DIR;
+    const why = !fs.existsSync(bin)
+        ? `there is no psibase client at ${bin}: set PSIBASE to the client's path`
+        : !dir
+          ? `the node's directory is not known (no /tmp/tokens-chain* runs a node on port ${port}): set CHAIN_DIR to the directory that holds the node's socket`
+          : `there is no socket at ${dir}/socket: set CHAIN_DIR to the directory that holds the node's socket`;
+    console.error(`cannot run: ${why}`);
+    process.exit(2);
+}
+
 /** The client for the node behind `port`; `null` if it or the node's socket cannot be found. */
 export function findCli(port) {
     const bin = process.env.PSIBASE ?? path.join(os.homedir(), "psibase-tokens-build/rust/release/psibase");

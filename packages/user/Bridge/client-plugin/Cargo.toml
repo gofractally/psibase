@@ -1,0 +1,27 @@
+[package]
+name = "bridge-client-plugin"
+description = "The bridge app's client plugin (/client-plugin.wasm): sends a token to another chain in one transaction, follows it on its way, receives what waits, and shows what is wrapped and locked here"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
+bridge-client-api = { path = "api", version = "0.29.0" }
+bridge-core = { path = "../core", version = "0.29.0" }
+tokens-core = { path = "../../Tokens/core", version = "0.29.0" }
+# The wallet's plugin, which adds the user's own transfers: its types only.
+tokens-client-api = { path = "../../Tokens/client-plugin/api", version = "0.29.0" }
+serde.workspace = true
+serde_json.workspace = true
+# The relay app's plugin: the carrying interface and its words.
+relay-client-api = { path = "../../Relay/client-plugin/api", version = "0.29.0" }
+# The claims and the record `bridge.receive` takes: their types.
+relay-core = { path = "../../Relay/core", version = "0.29.0" }

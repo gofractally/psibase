@@ -1,0 +1,24 @@
+/**
+ * Reads the node's answer to a push that waits for its block
+ * (`wait_for=block`; packages/system/Transact/PUSH-LEVELS.md) and throws,
+ * in plain words, unless the transaction is in a published block.
+ */
+export const requireInBlock = async (res: Response): Promise<void> => {
+    const text = await res.text();
+    let reply: { level?: string; outcome?: string; error?: string | null } | undefined;
+    try {
+        reply = JSON.parse(text);
+    } catch {
+        reply = undefined;
+    }
+    // The node itself ended the wait (503): the transaction may still be applied.
+    if (reply?.outcome === "lost" || reply?.outcome === "wait_ended")
+        throw new Error(
+            reply.outcome === "lost"
+                ? "The block with this transaction was not kept by the node. It is not known whether the transaction was applied. Check, then try again."
+                : "The node stopped waiting before the transaction was in a block. It is not known whether it was applied. Check, then try again.",
+        );
+    if (!res.ok || !reply?.outcome) throw new Error(text || `The node answered ${res.status}.`);
+    if (reply.outcome !== "ok") throw new Error(reply.error || "The transaction was not applied.");
+    if (reply.level !== "block" && reply.level !== "final") throw new Error("The node did not say the transaction is in a block.");
+};

@@ -251,8 +251,15 @@ impl HttpConfig {
             let tasks = crate::perf::tasks(chain_thread);
             let events = node.system.ui_events.borrow().as_ref().map(|hub| crate::perf::EventStats::of(hub));
             let waits = node.threads_status().map(|status| crate::perf::QueryWaits::of(&status));
-            let mut json =
-                crate::perf::json(timestamp, memory.as_ref(), tasks.as_deref(), events.as_ref(), waits.as_ref());
+            let callback_failures = psinode_native::health::counters::callback_failures().totals();
+            let mut json = crate::perf::json(
+                timestamp,
+                memory.as_ref(),
+                tasks.as_deref(),
+                events.as_ref(),
+                waits.as_ref(),
+                &callback_failures,
+            );
             // Not in the C++: what the node's index threads did
             // (psinode-native/INDEX-THREADS.md). Absent on a node
             // without them.
@@ -337,10 +344,6 @@ pub fn parse_request_target(req: &Request) -> (String, Vec<u8>) {
 /// else: a service cannot set or alter them.
 pub const BLOCK_HEADER: &str = "Psibase-Block";
 pub const BLOCK_ID_HEADER: &str = "Psibase-Block-Id";
-/// Set beside the two above on the reply that says a transaction was
-/// applied: the number of the block it is in, which is being executed and
-/// has no id yet (`BlockStamp::in_block`).
-pub const IN_BLOCK_HEADER: &str = "Psibase-In-Block";
 /// On the answer of a request that was parked for a block
 /// (gofractally/psibase#2425; `parking.rs`): how long, in milliseconds.
 /// Set by the node and by nothing else: an answer that was not parked has
@@ -381,7 +384,6 @@ pub fn stamp_block(res: &mut Response, head: Option<&BlockStamp>) {
     // removed whether or not the node then sets them.
     res.headers.erase(BLOCK_HEADER);
     res.headers.erase(BLOCK_ID_HEADER);
-    res.headers.erase(IN_BLOCK_HEADER);
     let Some(head) = head else {
         return;
     };
@@ -427,10 +429,6 @@ pub fn stamp_block(res: &mut Response, head: Option<&BlockStamp>) {
             expose.extend_from_slice(b", ");
         }
         expose.extend_from_slice(format!("{BLOCK_HEADER}, {BLOCK_ID_HEADER}").as_bytes());
-    }
-    if head.in_block != 0 {
-        res.headers.set(IN_BLOCK_HEADER, head.in_block.to_string());
-        expose.extend_from_slice(format!(", {IN_BLOCK_HEADER}").as_bytes());
     }
     res.headers.set("Access-Control-Expose-Headers", expose);
 }
@@ -1397,10 +1395,30 @@ impl Socket for HttpSocket {
             }
         }));
     }
+    /// The node is stopping and this request was not answered: it is told
+    /// so (`packages/system/Transact/PUSH-LEVELS.md`, N5), not cut. What
+    /// it waited for may still happen.
     fn abandon(&self) {
         self.reply.borrow_mut().take();
     }
+    fn end_wait(&self) {
+        if self.reply_sent() {
+            return;
+        }
+        self.send_outcome(Outcome::Response(self.builder.service_reply(
+            HttpReply {
+                status: 503,
+                contentType: "application/json".into(),
+                body: WAIT_ENDED.as_bytes().to_vec(),
+                headers: Vec::new(),
+            },
+            None,
+        )));
+    }
 }
+
+/// What a request the node held is answered when the node stops.
+pub const WAIT_ENDED: &str = r#"{"outcome":"wait_ended","error":"the node is stopping and ends this request with its outcome unknown; what it waited for may still happen. Ask again, or push the same transaction again, to learn what became of it."}"#;
 
 /// `close.cpp`: a socket has closed. If the service asked to be told,
 /// `x-http::close(socket)` runs; then the socket leaves the set.

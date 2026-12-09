@@ -1,0 +1,241 @@
+//! The interface of the relay app's client plugin (`relay`'s
+//! `/client-plugin.wasm`; gofractally/psibase#2448): THE CARRYING
+//! INTERFACE, `relay.carrier`, which another app's plugin (the bridge's)
+//! asks through the broker.
+//!
+//! A RECEIVING APP RECEIVES ITS OWN MESSAGE: its service's `receive`
+//! action carries the claims, in a transaction of that app's own. What
+//! this plugin does for it is PROVE: a message's claims and proofs are
+//! on the SENDING chain, which the plugin asks through a provider the
+//! user entered for that chain ([`Api::set_provider`]), by the host's
+//! `outside` call (gofractally/psibase#2456), which reaches only hosts
+//! on the user's own list. [`Api::prove_into`] joins the caller's
+//! transaction, attaches the evidence (each claim's digest for
+//! `verify-rly`, relay's own verifier, with its proof), and answers the
+//! claims and the message for the caller to put in its own action: as
+//! the wallet adds a payment to another app's transaction.
+//!
+//! A VOID AND A NOTICE ARE RELAY'S OWN ACTIONS: the plugin submits them
+//! itself ([`Api::void`], [`Api::notify`]).
+//!
+//! WHOSE MESSAGE: THE CALLING APP'S. A message counts on one channel,
+//! the one the service it is for has declared (`relay.listen`); the
+//! plugin takes the service to be the app whose plugin calls, by the
+//! broker's word, and asks about that channel. There is no argument
+//! that names another service.
+//!
+//! WHAT THE OTHER CHAIN SAYS IS NOT TRUSTED. It is read, shown as that
+//! chain's word, and handed to this chain, which checks every proof.
+//! Nothing else is done with it.
+//!
+//! A chain is named by its id: 64 hex digits.
+
+use psibase_client_plugin::interface;
+use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+
+/// The app whose plugin answers.
+pub const SERVICE: &str = "relay";
+
+/// How far a message is ([`Carried::state`], [`Proofs::state`]).
+pub mod state {
+    /// The sending chain knows no such message.
+    pub const NOT_SENT: &str = "not-sent";
+    /// Asked on the sending chain: it was sent. What became of it is the
+    /// receiving chain's to say.
+    pub const SENT: &str = "sent";
+    /// Sent; its block is not final yet, or its checkpoint block is not
+    /// made yet. `ready_at_block` says from which block of the sending
+    /// chain it can be proven.
+    pub const WAITING: &str = "waiting";
+    /// It can be received now.
+    pub const READY: &str = "ready";
+    /// Asked on the receiving chain, with no provider of the sending
+    /// chain: it has not been received here. It may not have been sent,
+    /// may be waiting, may be ready, or may have expired.
+    pub const NOT_RECEIVED: &str = "not-received";
+    /// It was accepted on the receiving chain by the service it is for.
+    pub const RECEIVED: &str = "received";
+    /// It expired unaccepted and was voided on the receiving chain: its
+    /// sender is told by a notice.
+    pub const VOIDED: &str = "voided";
+    /// It expired unaccepted, by the receiving chain's clock, and can be
+    /// voided now (for seven days from its expiry).
+    pub const EXPIRED: &str = "expired";
+    /// It expired unaccepted and the time to void it has passed: it is
+    /// neither received nor voided, for good.
+    pub const LOST: &str = "lost";
+}
+
+/// Kinds of failure of this interface, beside the host's own
+/// (`psibase_client_plugin::kind`). THE TEXT OF A FAILURE BEGINS WITH THE
+/// KIND AND A COLON (`no-provider: …`), and that is what a caller
+/// matches: the plugin library knows only its own kinds, so
+/// `Error::kind()` answers `plugin` for these.
+pub mod failure {
+    /// A host of the other chain's provider is not on the user's list of
+    /// outside hosts for (the app whose page asks, relay, the host). The
+    /// text names the host to allow. The host's own kind.
+    pub use psibase_client_plugin::kind::NOT_ALLOWED;
+    /// No provider of the other chain is entered ([`super::Api::set_provider`]).
+    pub const NO_PROVIDER: &str = "no-provider";
+    /// Nothing says which channel: none was named, the service has
+    /// declared none for that chain (`relay.listen`), and this chain has
+    /// endorsed none; or the one named is not a channel of that chain.
+    pub const NO_CHANNEL: &str = "no-channel";
+    /// The message cannot be proven yet: `waiting`, or not sent.
+    pub const NOT_READY: &str = "not-ready";
+}
+
+/// The carrier's answer about one message.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Carried {
+    /// One of [`state`]'s.
+    pub state: String,
+    /// `waiting`: the block of the sending chain from which the message
+    /// can be proven; 0: not known.
+    pub ready_at_block: u32,
+    /// The service that sent it, on the sending chain; empty where it is
+    /// not known. The provider's word.
+    pub from_service: String,
+    /// The SHA-256 of the message's body, 32 bytes; empty where it is
+    /// not known. The provider's word. (The body itself is the sending
+    /// service's to give: relay never has it.)
+    pub body_hash: Vec<u8>,
+    /// When it expires, seconds since 1970, by the receiving chain's
+    /// clock; 0 where it is not known. The provider's word.
+    pub expires: i64,
+}
+
+/// WHAT THE CALLER PUTS IN ITS OWN RECEIVING ACTION ([`Api::prove_into`]):
+/// the first four arguments of the one shape every receiving service
+/// has,
+/// `receive(channel, checkpoint: Option<CheckpointClaim>, events: EventsClaim, record: Record, body: Vec<u8>)`.
+/// THE BODY IS NOT HERE: relay has only its hash. The calling app gets
+/// the body from its own side (the service that sent it keeps it), and
+/// its receiving service checks it against the record. The evidence for
+/// the claims is already attached to the caller's transaction.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Proven {
+    /// `ready` (it can be received), `expired` (it can only be voided:
+    /// see [`Api::void`]) or `lost`, by this chain's clock.
+    pub state: String,
+    /// The channel the calling app's service listens on for the chain:
+    /// its 32 bytes.
+    pub channel: Vec<u8>,
+    /// The pssz of the `CheckpointClaim`. None: this chain holds that
+    /// checkpoint's range root on the channel, and no claim is needed.
+    pub checkpoint: Option<Vec<u8>>,
+    /// The pssz of the `EventsClaim`.
+    pub events: Vec<u8>,
+    /// The pssz of the message's `Record`: who sent it, for whom, its
+    /// expiry and its body's hash. The provider's word until this chain
+    /// has checked the proof.
+    pub record: Vec<u8>,
+}
+
+/// A CHANNEL AS A PAGE SHOWS IT ([`Api::described`]): the two things
+/// known of it, what its chain calls itself and where the user reaches
+/// that chain.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Described {
+    /// The channel, hex.
+    pub channel: String,
+    /// The chain it follows: its id, hex.
+    pub chain: String,
+    /// WHAT THE CHAIN CALLS ITSELF, as last proven on this channel;
+    /// empty: nothing proven. Its own producers' word, attested and not
+    /// unique: a page says "calls itself …", never the name as a fact.
+    pub name: String,
+    /// When the other chain emitted that name: seconds since 1970 by its
+    /// own clock; 0 with no name. For "as of".
+    pub name_time: i64,
+    /// The other channels on this chain that hold the same name (hex).
+    /// NOT EMPTY: the name alone tells nothing apart, and a page shows
+    /// `provider` and a short `chain` with it, not the name alone.
+    pub same_name: Vec<String>,
+    /// The provider the user entered for that chain, for the app whose
+    /// page asks: its DNS name (`example.org`, `example.org:8443`).
+    /// Empty: none entered.
+    pub provider: String,
+}
+
+interface! {
+    pub trait Api = "relay.carrier" {
+        /// THE CHANNEL the calling app's messages from `from_chain` count
+        /// on (`channel` if given, else the one its service declared,
+        /// else the endorsed one), as a page shows it: what its chain
+        /// calls itself with the time of that, the channels that share
+        /// the name, and the provider's DNS name. This chain's word and
+        /// the user's own entry: nobody outside is asked.
+        fn described(from_chain: String, channel: Option<String>) -> Described;
+        /// PROVES WHAT `from_chain` CALLS ITSELF on that channel: fetches
+        /// the name event of its Branding service and its proof from the
+        /// provider, and submits relay's own `setName`. Nothing is sent
+        /// when the channel already holds that name event or a later
+        /// one. `not-ready`: no name of that chain can be proven on the
+        /// channel yet.
+        fn set_name(from_chain: String, channel: Option<String>);
+        /// Message number `seq` from `from_chain` to `to_chain` (chain ids
+        /// in hex; one of the two is the chain the caller is on), FOR THE
+        /// CALLING APP'S SERVICE. On the receiving chain: `received` or
+        /// `voided` (this chain's word), else with a provider of the
+        /// sending chain `not-sent`, `waiting`, `ready`, `expired` or
+        /// `lost`, else `not-received`. On the sending chain: `not-sent`
+        /// or `sent`. Fails with `not-allowed` where a provider is
+        /// entered and its host is not on the user's list.
+        fn carried(from_chain: String, to_chain: String, seq: u64) -> Carried;
+        /// PROVES message `seq` from `from_chain` INTO THE CALLER'S
+        /// TRANSACTION `tx` (the handle of a transaction the caller
+        /// opened: `host::open_transaction`). The claims and proofs are
+        /// fetched from the provider of `from_chain`; the evidence is
+        /// attached to `tx` by this plugin, in relay's name; and the
+        /// claims and the message are answered, for the caller to add
+        /// its own service's `receive` with them and the body, and
+        /// submit. The message
+        /// must be for the calling app's service. Nothing is submitted
+        /// here. Failures: [`failure`]'s and the host's.
+        ///
+        /// `channel` (hex): the channel to prove it for. None: the one
+        /// the calling app's service listens on (`relay.listen`); else
+        /// the one this chain endorsed for `from_chain`; else it fails
+        /// with `no-channel`, saying which is missing. A PROOF NEEDS NO
+        /// DECLARATION: a service may declare its channel in the very
+        /// action that accepts, so a first receive from a chain is the
+        /// caller's one transaction. The chain refuses an accept on any
+        /// channel but the service's declared one.
+        fn prove_into(tx: u64, from_chain: String, seq: u64, channel: Option<String>) -> Proven;
+        /// VOIDS message `seq` from `from_chain`, which expired
+        /// unaccepted on the chain the caller is on: relay's own action,
+        /// in relay's own transaction, with its proof. Anyone may ask,
+        /// for any service's message. The service that sent it is sent
+        /// a notice by the chain.
+        fn void(from_chain: String, seq: u64);
+        /// Has the chain send the notice of a void again (relay's own
+        /// action): for a notice that expired before it was carried
+        /// home.
+        fn notify(from_chain: String, seq: u64);
+        /// The provider the user entered for `chain`, for pages of the
+        /// app that asks: its root host. Empty: none.
+        fn provider(chain: String) -> String;
+        /// ENTERS A PROVIDER OF `chain`: the root host of a network that
+        /// runs that chain (`example.org`, `example.org:8443`), which the
+        /// user types. Empty: removes it. Kept on this device, for the
+        /// signed-in user AND THE APP WHOSE PAGE ASKS: an app's page
+        /// never changes what another app's page uses.
+        ///
+        /// THE PLUGIN ASKS TWO HOSTS of a provider: `relay.<root>` and
+        /// `merkle.<root>`. Each must be on the user's list of outside
+        /// hosts, as its own entry: the list matches a host exactly.
+        fn set_provider(chain: String, root: String);
+    }
+}
+
+/// The app's own interface: what every client plugin answers.
+pub mod app {
+    use super::*;
+    interface! {
+        pub trait Api = "relay" {
+            fn login(user: String, service: String, chain: String);
+        }
+    }
+}

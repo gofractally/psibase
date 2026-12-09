@@ -142,7 +142,8 @@ def without_times(value):
 def normalized(resp, volatile=False, own=None, trace=False):
     """What is compared of a response. volatile: not the body. own: a text
     that names the node itself (its socket path), replaced. trace: the body
-    is a transaction trace, compared without its times."""
+    is the reply of a push (a PushReply, which holds a transaction trace),
+    compared without the trace's times."""
     if 'status' not in resp:
         return {k: v for k, v in resp.items() if k in ('closed', 'timeout')}
     headers = sorted([n.lower(), v] for n, v in resp['headers'] if n.lower() not in EXCLUDED_HEADERS)
@@ -585,10 +586,10 @@ def run(capture, scenario, a, b, out, heads):
         if 'transactions' in sections:
             cases, _ = transactions(capture, b)
             for name, packed in cases:
-                # wait_for=final: a transaction that fails its trial run is
-                # not answered while the node waits for it to become final,
-                # which it never does; both nodes are given 6 s to say so.
-                for wait_for, timeout in (('applied', 40), ('final', 6)):
+                # A transaction that fails its trial run is answered at
+                # once, whichever level it was to wait for (outcome
+                # trial_failed: packages/system/Transact/PUSH-LEVELS.md).
+                for wait_for, timeout in (('block', 40), ('final', 40)):
                     raw = request('POST', '/push_transaction?wait_for=%s' % wait_for, 'transact.' + ROOT,
                                   [('Content-Type', 'application/octet-stream')], packed)
                     compare('push_transaction (%s): %s' % (wait_for, name), raw, {'trace': True},
@@ -597,7 +598,7 @@ def run(capture, scenario, a, b, out, heads):
         if 'watchdog' in sections:
             import psibase
             loop = psibase.Transaction(b.get_tapos(), [psibase.Action('loopercap', 'loopercap', 'run', rawData=b'')], [])
-            raw = request('POST', '/push_transaction?wait_for=applied', 'transact.' + ROOT,
+            raw = request('POST', '/push_transaction?wait_for=block', 'transact.' + ROOT,
                           [('Content-Type', 'application/octet-stream')], b.pack_signed_transaction(loop))
             for which, sock in (('cpp', cpp_sock), ('rust', rust_sock)):
                 t = time.time()

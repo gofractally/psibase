@@ -26,12 +26,12 @@ import {
 } from "./consent";
 import { NO_ARGUMENTS, type PackedClaim, type Transfer, accountNumber, claimsOf, packSignedTransaction, packTransaction, packTransfer, signedOf } from "./transaction";
 import * as psio from "../../../../../../external/psio/js/src/index";
-import { MAX_PACKAGE_ACCOUNTS, allowedVerifiers, packageAccounts, readVerifiers } from "./verifiers";
+import { MAX_PACKAGE_SERVICES, allowedVerifiers, packageServices, readVerifiers, tooManyServices } from "./verifiers";
 
 const n = (name: string) => accountNumber(name)!;
 type Act = { service: string; method: string; data: Uint8Array };
 const act = (service: string, method = "act", data: Uint8Array = Uint8Array.of(1, 2, 3)): Act => ({ service, method, data });
-const piece = (verifyService = "bridgev", claim: Uint8Array = Uint8Array.of(7, 7), proof: Uint8Array = Uint8Array.of(9, 9, 9)): Evidence => ({ verifyService, claim, proof });
+const piece = (verifyService = "bridgev", claim: Uint8Array = Uint8Array.of(7, 7), proof: Uint8Array = Uint8Array.of(9, 9, 9), by = "bridge"): Evidence => ({ verifyService, claim, proof, by });
 
 /** A browser where alice is entered at every app; the host's list for the bridge is itself and `bridgev`. */
 const stores = (list: Record<string, string[] | undefined> | "none" | "throws" = { bridge: ["bridge", "bridgev"] }, asked: string[] = []): ConsentStores => ({
@@ -105,7 +105,7 @@ describe("EVIDENCE: carried by the app's own transaction, with verify services t
         expect(((await check([act("bridge")], { evidence: second }, earlier)) as Checked).evidence[0]).toMatchObject({ verifyService: "bridgev", claim: { data: Uint8Array.of(1) } });
         // And a name that reads differently each time it is read is read once.
         let reads = 0;
-        const shifty = { claim: Uint8Array.of(1), proof: Uint8Array.of(2) } as Evidence;
+        const shifty = { claim: Uint8Array.of(1), proof: Uint8Array.of(2), by: "bridge" } as Evidence;
         Object.defineProperty(shifty, "verifyService", { get: () => (reads++ === 0 ? "bridgev" : "verify-sig"), enumerable: true });
         expect(((await check([act("bridge")], { evidence: [shifty] })) as Checked).evidence[0].verifyService).toBe("bridgev");
         expect(reads).toBe(1);
@@ -117,10 +117,54 @@ describe("EVIDENCE: carried by the app's own transaction, with verify services t
         expect((await check([act("bridge")], { evidence: [] }, stores({}, asked))) as Checked).toMatchObject({ evidence: [] });
         expect(asked).toEqual([]);
     });
-    it("the list is asked for the PAGE's app, whatever the plugin that submitted is called", async () => {
+    it("the list is asked for the app whose plugin ATTACHED the piece (`by`), whatever the plugin that submitted is called", async () => {
         const asked: string[] = [];
         await check([act("bridge")], { evidence: [piece()], opener: "other" }, stores(undefined, asked));
         expect(asked).toEqual(["bridge"]);
+    });
+    // A PIECE ANOTHER APP'S PLUGIN ATTACHED (`tx_prove`): bridge's page, bridge's own action, and relay's plugin,
+    // handed the transaction, attaching relay's own package's verifier. The actions are judged against the page
+    // as always; each piece against the list of the app that attached it.
+    const RELAY = { bridge: ["bridge", "bridgev"], relay: ["relay", "verify-rly"] };
+    const fromRelay = (verifyService = "verify-rly") => piece(verifyService, Uint8Array.of(3, 3), Uint8Array.of(5), "relay");
+    it("ATTACHED BY ANOTHER APP'S PLUGIN: relay's piece with relay's own verifier is signed for bridge's page, in the order attached, each list read once", async () => {
+        const asked: string[] = [];
+        const checked = (await check([act("bridge", "receive")], { evidence: [fromRelay(), piece("bridge"), fromRelay("relay")] }, stores(RELAY, asked))) as Checked;
+        expect(checked.branch).toBe("own");
+        expect(checked.evidence.map((e) => e.verifyService)).toEqual(["verify-rly", "bridge", "relay"]);
+        expect(checked.evidence[0]).toEqual({ verifyService: "verify-rly", claim: { service: n("verify-rly"), data: Uint8Array.of(3, 3) }, proof: Uint8Array.of(5) });
+        expect(asked).toEqual(["relay", "bridge"]);
+    });
+    it("ATTACHED: the page's own plugin naming relay's verifier ITSELF is refused, and so is relay naming bridge's or another package's", async () => {
+        // The same bytes, said to be bridge's own piece.
+        expect(await why([act("bridge")], { evidence: [piece("verify-rly", Uint8Array.of(3, 3), Uint8Array.of(5), "bridge")] }, stores(RELAY))).toBe("evidence: verify-rly is not a verify service of bridge's");
+        expect(await why([act("bridge")], { evidence: [fromRelay("bridgev")] }, stores(RELAY))).toBe("evidence: bridgev is not a verify service of relay's");
+        expect(await why([act("bridge")], { evidence: [fromRelay("verify-oth")] }, stores({ ...RELAY, other: ["other", "verify-oth"] }))).toBe("evidence: verify-oth is not a verify service of relay's");
+        // A good piece beside a bad one: nothing is signed.
+        expect(await why([act("bridge")], { evidence: [fromRelay(), fromRelay("tokens")] }, stores(RELAY))).toBe("evidence: tokens is not a verify service of relay's");
+    });
+    it("ATTACHED: a key verifier is refused whoever attached it and whatever a list says; an app whose list cannot be read brings nothing", async () => {
+        for (const key of KEY_VERIFIERS)
+            expect(await why([act("bridge")], { evidence: [fromRelay(key)] }, stores({ ...RELAY, relay: ["relay", ...KEY_VERIFIERS] })), key).toBe("evidence: a key verifier checks signatures, not evidence");
+        expect(await why([act("bridge")], { evidence: [fromRelay()] }, stores({ bridge: ["bridge", "bridgev"] }))).toBe("evidence: the network could not be asked which verify services are relay's");
+        expect(await why([act("bridge")], { evidence: [fromRelay()] }, stores("none"))).toMatch(/could not be asked which verify services are relay's/);
+    });
+    it("ATTACHED: who attached a piece must be said, and be an app's name: otherwise it is refused, not taken as the page's", async () => {
+        for (const by of [undefined, "", 7, "Not An App", "x-admin"]) {
+            const evidence = [{ ...piece("bridge"), by: by as unknown as string }];
+            expect(await why([act("bridge")], { evidence }), String(by)).toBe("evidence: who attached a piece is not said");
+        }
+    });
+    it("ATTACHED: the ACTIONS are judged as ever. With another app's action beside it, under a permission, to be confirmed, or from the terminal page: refused", async () => {
+        // The joiner also added its own action: not the page's own transaction.
+        expect(await why([act("bridge"), act("relay", "deliver")], { evidence: [fromRelay()] }, stores(RELAY))).toMatch(/an action of another service is not signed for a page of bridge/);
+        // Only relay's action, from bridge's page: not OWN either.
+        expect(await why([act("relay", "deliver")], { evidence: [fromRelay()], opener: "relay" }, stores(RELAY))).toMatch(/an action of another service is not signed for a page of bridge/);
+        expect(await why([act("bridge")], { confirm: true, evidence: [fromRelay()] }, stores(RELAY))).toMatch(/^evidence: .* it is not asked about$/);
+        expect(await why([act("relay")], { under: "relay", evidence: [fromRelay()] }, stores(RELAY))).toBe("evidence: a transaction with evidence is not signed under a standing permission");
+        expect(await why([act("bridge")], { shell: "cli", evidence: [fromRelay()] }, stores(RELAY))).toMatch(/evidence: .* not from the terminal page/);
+        // The bounds are the transaction's, whoever attached: a ninth piece.
+        expect(await why([act("bridge")], { evidence: [...Array.from({ length: 4 }, () => piece("bridge")), ...Array.from({ length: 5 }, () => fromRelay())] }, stores(RELAY))).toMatch(/at most 8 pieces/);
     });
     it("DEFAULT DENY: no list here, a list that could not be read, a reader that throws", async () => {
         const evidence = [piece("bridge")];
@@ -190,7 +234,7 @@ describe("EVIDENCE BOUNDS: the contract's, checked again before signing", () => 
         expect(evidenceOutOfBounds([piece("bridgev", bytes(1), bytes(MAX_PROOF / 2)), piece("bridgev", bytes(1), bytes(MAX_PROOF / 2 + 1))])).toBe(
             `the proofs of one transaction are at most ${MAX_PROOFS_TOTAL} bytes together`,
         );
-        expect(evidenceOutOfBounds([{ verifyService: "bridgev", claim: "07" as unknown as Uint8Array, proof: bytes(1) }])).toBe("a claim and a proof are bytes");
+        expect(evidenceOutOfBounds([{ verifyService: "bridgev", claim: "07" as unknown as Uint8Array, proof: bytes(1), by: "bridge" }])).toBe("a claim and a proof are bytes");
     });
     it("out of bounds is refused by the check, before the chain is asked for the list", async () => {
         const asked: string[] = [];
@@ -404,7 +448,10 @@ describe("what leaves is what was checked: the claims and the proofs too (`whyNo
 });
 
 describe("the host's list of an app's verify services (verifiers.ts; one rule with rust/clpsi/src/driver.rs)", () => {
-    const pkg = (owner: string, ...accounts: string[]) => ({ owner, accounts });
+    /** A package that installs every account it lists as a service. */
+    const pkg = (owner: string, ...accounts: string[]) => ({ owner, accounts, services: accounts });
+    /** A package that only NAMES accounts, as `ReservedNames` does: it installs no service. */
+    const reserving = (owner: string, ...accounts: string[]) => ({ owner, accounts, services: [] as string[] });
     const owners = (o: Record<string, string>) => new Map(Object.entries(o));
 
     it("the app itself, always; with no owner, nothing else", () => {
@@ -427,14 +474,38 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
         expect(allowedVerifiers("bridge", "root", packages, owners(Object.fromEntries(KEY_VERIFIERS.map((k) => [k, "root"]))))).toEqual(["bridge"]);
         expect(allowedVerifiers("verify-sig", "root", [], owners({}))).toEqual([]);
     });
-    it("at most 32 accounts of a package are read, in the order of their names; the rest are not allowed", () => {
-        const names = Array.from({ length: 40 }, (_, i) => `v${String(i).padStart(2, "0")}`);
-        const { accounts, more } = packageAccounts("bridge", "root", [pkg("root", "bridge", ...[...names].reverse())]);
-        expect(accounts).toEqual(names.slice(0, MAX_PACKAGE_ACCOUNTS));
-        expect(more).toBe(true);
-        const allowed = allowedVerifiers("bridge", "root", [pkg("root", "bridge", ...names)], owners(Object.fromEntries(names.map((v) => [v, "root"]))));
-        expect(allowed).toHaveLength(MAX_PACKAGE_ACCOUNTS + 1);
-        expect(allowed).not.toContain("v32");
+    it("A PACKAGE THAT ONLY RESERVES NAMES is not the package that installed the app (#2461): relay may name verify-rly, bridge may not, a name that sorts last is found, a key verifier is still refused", () => {
+        // The chain as DevDefault makes it: one owner, the real packages, and a package that NAMES a thousand
+        // accounts, every app and every verifier among them, and installs none of them.
+        const filler = Array.from({ length: 1000 }, (_, i) => `a${String(i).padStart(4, "0")}`);
+        const reserved = [...filler, "relay", "verify-rly", "relay+1", "bridge", "r-bridge", "tokens", "zz-last", "verify-zz", "verify-sig"];
+        const installed = [reserving("root", ...reserved), pkg("root", "relay", "verify-rly", "relay+1"), pkg("root", "bridge", "r-bridge"), pkg("root", "zz-last", "verify-zz")];
+        const now = owners(Object.fromEntries(reserved.map((name) => [name, "root"])));
+        expect(allowedVerifiers("relay", "root", installed, now)).toEqual(["relay", "relay+1", "verify-rly"]);
+        // One package of its owner NAMES both: that makes them nothing to each other.
+        expect(allowedVerifiers("bridge", "root", installed, now)).toEqual(["bridge", "r-bridge"]);
+        expect(allowedVerifiers("zz-last", "root", installed, now)).toEqual(["verify-zz", "zz-last"]);
+        // An account only the reserving package names has no package: itself.
+        expect(allowedVerifiers("tokens", "root", installed, now)).toEqual(["tokens"]);
+        // The reserving package alone gives nothing, in whichever order the chain lists it.
+        expect(allowedVerifiers("relay", "root", installed.slice(0, 1), now)).toEqual(["relay"]);
+        expect(allowedVerifiers("relay", "root", [...installed].reverse(), now)).toEqual(["relay", "relay+1", "verify-rly"]);
+        // A key verifier, though a real package installs it beside the app.
+        expect(allowedVerifiers("relay", "root", [pkg("root", "relay", "verify-rly", "verify-sig", "verify-k1")], now)).toEqual(["relay", "verify-rly"]);
+        // A service the package says it installs but does not list among its accounts is not taken;
+        // and the app itself must be INSTALLED by the package, not only named by it.
+        expect(allowedVerifiers("relay", "root", [{ owner: "root", accounts: ["relay"], services: ["relay", "verify-rly"] }], now)).toEqual(["relay"]);
+        expect(allowedVerifiers("relay", "root", [{ owner: "root", accounts: ["relay", "verify-rly"], services: ["verify-rly"] }], now)).toEqual(["relay"]);
+    });
+    it("NOTHING IS CUT: every service of the package is read, whatever its name; more than a client reads is a refusal with words", () => {
+        const names = Array.from({ length: MAX_PACKAGE_SERVICES + 1 }, (_, i) => `v${String(i).padStart(3, "0")}`);
+        const services = packageServices("bridge", "root", [pkg("root", "bridge", ...[...names].reverse())]);
+        expect(services).toEqual(names);
+        expect(tooManyServices("bridge", services)).toBe("the package of bridge installs 65 services beside it, more than the 64 a client reads: no verify service is taken to be bridge's");
+        expect(tooManyServices("bridge", services.slice(0, MAX_PACKAGE_SERVICES))).toBeUndefined();
+        const allowed = allowedVerifiers("bridge", "root", [pkg("root", "bridge", ...names.slice(1))], owners(Object.fromEntries(names.map((v) => [v, "root"]))));
+        expect(allowed).toHaveLength(MAX_PACKAGE_SERVICES + 1);
+        expect(allowed).toContain("v064");
     });
 
     it("THE TERMINAL'S CASES, one for one (rust/clpsi/src/driver.rs, `an_apps_verify_services_are_its_own_account_and_its_owners_package_with_it_owned_by_that_owner_now` and `the_accounts_whose_owners_are_read_are_bounded`): the same tables, the same answers", () => {
@@ -475,24 +546,14 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
         // An owner read for an account the package does not list gives nothing.
         expect(allowedVerifiers("ethbridge", "bridgeco", installed, owners({ "verify-btc": "bridgeco", tokens: "bridgeco" }))).toEqual(["ethbridge"]);
 
-        // The bound.
-        const names = Array.from({ length: 40 }, (_, i) => `acct${String(i).padStart(2, "0")}`);
-        const big = [pkg("owner", ...names, "big")];
-        const { accounts, more } = packageAccounts("big", "owner", big);
-        expect(more).toBe(true);
-        expect(accounts).toHaveLength(MAX_PACKAGE_ACCOUNTS);
-        expect(accounts.at(-1)).toBe("acct31");
-        const allowed = allowedVerifiers("big", "owner", big, owners(Object.fromEntries(names.map((name) => [name, "owner"]))));
-        expect(allowed).toHaveLength(MAX_PACKAGE_ACCOUNTS + 1);
-        expect(allowed.includes("acct31") && !allowed.includes("acct32")).toBe(true);
-        expect(packageAccounts("ethbridge", "bridgeco", [pkg("bridgeco", "ethbridge", "verify-eth")])).toEqual({ accounts: ["verify-eth"], more: false });
+        expect(packageServices("ethbridge", "bridgeco", [pkg("bridgeco", "ethbridge", "verify-eth")])).toEqual(["verify-eth"]);
     });
 
     /**
      * A node that answers the requests from tables; every request is recorded. `auth`: an account's auth service
      * (absent: `auth-delg`, when it has an owner's row or is listed; an account named there with "" does not exist).
      */
-    const node = (world: { owner: Record<string, string>; auth?: Record<string, string>; pages: { owner: string; accounts: string[] }[][] }, asked: [string, string][] = []) => {
+    const node = (world: { owner: Record<string, string>; auth?: Record<string, string>; pages: { owner: string; accounts: string[]; services: string[] }[][] }, asked: [string, string][] = []) => {
         const ask = async (service: string, query: string) => {
             asked.push([service, query]);
             if (service === "auth-delg") {
@@ -528,6 +589,31 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
         expect(asked[1][1]).toBe('query { owner(account: "bridge") { owner } }');
         expect(asked[4][1]).toBe('query { a0: getAccount(accountName: "bridgev") { authService } a1: getAccount(accountName: "sold") { authService } }');
         expect(asked[5][1]).toBe('query { a0: owner(account: "bridgev") { owner } a1: owner(account: "sold") { owner } }');
+    });
+    it("a package that only NAMES the app is read past: the pages go on until one INSTALLS it, and only that one's services are asked about (#2461)", async () => {
+        const reserved = ["bridge", "bridgev", "relay", "verify-rly", ...Array.from({ length: 200 }, (_, i) => `n${i}`)];
+        const { ask, asked } = node({
+            owner: Object.fromEntries(reserved.map((name) => [name, "root"])),
+            pages: [[reserving("root", ...reserved)], [pkg("root", "relay", "verify-rly")], [pkg("root", "bridge", "bridgev")], [pkg("root", "never-read")]],
+        });
+        expect(await readVerifiers("bridge", ask)).toEqual(["bridge", "bridgev"]);
+        expect(asked.map(([service]) => service)).toEqual(["accounts", "auth-delg", "packages", "packages", "packages", "accounts", "auth-delg"]);
+        expect(asked[2][1]).toContain("node { owner accounts services }");
+        // Two hundred reserved names, and one account is asked about: the one the app's own package installs.
+        expect(asked[5][1]).toBe('query { a0: getAccount(accountName: "bridgev") { authService } }');
+        // Relay, on the same chain: its own verifier, and not bridge's.
+        expect(await readVerifiers("relay", node({ owner: Object.fromEntries(reserved.map((name) => [name, "root"])), pages: [[reserving("root", ...reserved), pkg("root", "relay", "verify-rly"), pkg("root", "bridge", "bridgev")]] }).ask)).toEqual(["relay", "verify-rly"]);
+        // Only the reserving package: the app may name itself.
+        expect(await readVerifiers("bridge", node({ owner: { bridge: "root", bridgev: "root" }, pages: [[reserving("root", ...reserved)]] }).ask)).toEqual(["bridge"]);
+    });
+    it("a package that installs more services than a client reads gives NO list (every evidence is refused), not a shortened one", async () => {
+        const many = Array.from({ length: MAX_PACKAGE_SERVICES + 1 }, (_, i) => `s${String(i).padStart(3, "0")}`);
+        const world = (services: string[]) => node({ owner: Object.fromEntries(["bridge", ...services].map((name) => [name, "root"])), pages: [[pkg("root", "bridge", ...services)]] });
+        const over = world(many);
+        expect(await readVerifiers("bridge", over.ask)).toBeUndefined();
+        // (Nothing was asked about any of them.)
+        expect(over.asked.map(([service]) => service)).toEqual(["accounts", "auth-delg", "packages"]);
+        expect(await readVerifiers("bridge", world(many.slice(0, MAX_PACKAGE_SERVICES)).ask)).toHaveLength(MAX_PACKAGE_SERVICES + 1);
     });
     it("an app with no owner may name itself, and nothing more is asked", async () => {
         const { ask, asked } = node({ owner: {}, pages: [[pkg("root", "bridge", "bridgev")]] });

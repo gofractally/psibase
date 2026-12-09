@@ -2,6 +2,7 @@
 import { type GuestSession } from "../guest-session";
 import { type Network } from "./device";
 import { type Carried, type Unlocked } from "./passkey";
+import { requireInBlock } from "./push-reply";
 
 export type View =
     | "welcome"
@@ -97,10 +98,10 @@ export const setLinks = (
     });
 };
 
-/** Sends a transaction the node prepared, and waits until it is applied. */
-export const pushPrepared = async (transactOrigin: string, hex: string) => {
+/** Sends a transaction the node prepared, and waits until it is in a published block. */
+export const pushPreparedToBlock = async (transactOrigin: string, hex: string) => {
     const bytes = Uint8Array.from(hex.match(/.{2}/g) ?? [], (b) => parseInt(b, 16));
-    const res = await fetch(`${transactOrigin}/push_transaction?wait_for=applied`, {
+    const res = await fetch(`${transactOrigin}/push_transaction?wait_for=block`, {
         method: "POST",
         headers: {
             "Content-Type": "application/octet-stream",
@@ -108,10 +109,7 @@ export const pushPrepared = async (transactOrigin: string, hex: string) => {
         },
         body: new Blob([bytes.buffer as ArrayBuffer]),
     });
-    const trace = res.ok
-        ? ((await res.json()) as { error?: string | null })
-        : { error: await res.text() };
-    if (trace.error) throw new Error(trace.error);
+    await requireInBlock(res);
 };
 
 /**

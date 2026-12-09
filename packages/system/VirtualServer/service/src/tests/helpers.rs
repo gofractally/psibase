@@ -243,36 +243,57 @@ pub(super) fn fees_held(chain: &psibase::Chain, token_id: TID, receiver: Account
     escrow_balance(chain, token_id, fees_address(receiver))
 }
 
-/// The row of `account`'s credit, or of its reserve named `sub`: read from
-/// the service's table as the node holds it.
-pub(super) fn credit_row(
-    chain: &psibase::Chain,
-    account: AccountNumber,
-    sub: Option<&str>,
-) -> Option<crate::tables::tables::Credit> {
+/// The account's row (its fuel and its disk), as the node holds it.
+pub(super) fn account_row(chain: &psibase::Chain, account: AccountNumber) -> Option<crate::tables::tables::DiskAccountRow> {
+    use psibase::Table;
+    chain.open::<_, crate::tables::tables::DiskAccountTable>().get_index_pk().get(&account)
+}
+
+/// The row of the fuel of the account's reserve named `sub`.
+pub(super) fn reserve_row(chain: &psibase::Chain, account: AccountNumber, sub: &str) -> Option<crate::tables::tables::Credit> {
     use psibase::Table;
     chain
         .open::<_, crate::tables::tables::CreditTable>()
         .get_index_pk()
-        .get(&(account, sub.map(psibase::services::virtual_server::res_sub_tag).unwrap_or_default()))
+        .get(&(account, psibase::services::virtual_server::res_sub_tag(sub)))
 }
 
-/// What the row is billed as (`ConfigRow::storage_cost` of its key and
-/// value): what writing it for the first time adds.
-pub(super) fn credit_row_bytes(chain: &psibase::Chain, row: &crate::tables::tables::Credit) -> i64 {
-    use crate::tables::tables::CreditTable;
+/// What an account's row is billed as (`ConfigRow::storage_cost` of its
+/// key and value): what writing it for the first time adds.
+pub(super) fn account_row_bytes(chain: &psibase::Chain, row: &crate::tables::tables::DiskAccountRow) -> i64 {
+    use crate::tables::tables::DiskAccountTable;
     use psibase::{Table, TableRecord};
-    let table = chain.open::<_, CreditTable>();
-    let prefix = psio::to_key(&(CreditTable::SERVICE, CreditTable::TABLE_INDEX));
+    let table = chain.open::<_, DiskAccountTable>();
+    let prefix = psio::to_key(&(DiskAccountTable::SERVICE, DiskAccountTable::TABLE_INDEX));
     let key = table.serialize_key(0, &row.get_primary_key());
     psibase::ConfigRow::default()
         .storage_cost(prefix.len() + key.data.len(), psio::to_pssz(row).len()) as i64
 }
 
-/// The credit of `account` (of its reserve named `sub`); nothing while it
+/// The fuel of `account` (of its reserve named `sub`); nothing while it
 /// has no row.
 pub(super) fn credit_of(chain: &psibase::Chain, account: AccountNumber, sub: Option<&str>) -> u64 {
-    credit_row(chain, account, sub).map_or(0, |row| row.credit)
+    match sub {
+        None => account_row(chain, account).map_or(0, |row| row.fuel),
+        Some(sub) => reserve_row(chain, account, sub).map_or(0, |row| row.credit),
+    }
+}
+
+/// WHAT A BLOCK'S CPU COSTS at the price of now: an account whose fuel is
+/// under this at the start of a transaction is refilled from its escrow.
+pub(super) fn block_cpu_cost(chain: &psibase::Chain) -> u64 {
+    use crate::tables::tables::{NetworkSpecsTable, RateLimitPricingTable};
+    use psibase::Table;
+    let cpu_ns = chain.open::<_, NetworkSpecsTable>().get_index_pk().get(&()).expect("network specs").cpu_ns;
+    let unit = chain.open::<_, RateLimitPricingTable>().get_index_pk().get(&0u8).expect("cpu pricing").billable_unit;
+    let whole = cpu_ns / unit * unit;
+    let trace = chain.run_action(
+        psibase::RunMode::RPC,
+        false,
+        Wrapper::pack_from(PRODUCER_ACCOUNT).get_cpu_cost(whole),
+    );
+    assert!(trace.error.is_none(), "{:?}", trace.error_text());
+    psio::from_pssz::<Quantity>(&trace.action_traces[0].raw_retval).unwrap().value
 }
 
 /// Every call the billing service made into the token service in one
@@ -305,14 +326,16 @@ pub(super) fn token_calls(trace: &psibase::TransactionTrace) -> Vec<String> {
 pub(super) struct BillingEvents {
     pub ui: Vec<(Vec<AccountNumber>, psibase::services::virtual_server::Billed)>,
     pub history: usize,
+    /// The UI events of the blocks' starts, to everybody.
+    pub summaries: Vec<psibase::services::virtual_server::Summary>,
 }
 
 pub(super) fn billing_events(chain: &psibase::Chain) -> BillingEvents {
-    use psibase::services::virtual_server::{Billed, UI_EVENT_BILLED};
+    use psibase::services::virtual_server::{Billed, Summary, UI_EVENT_BILLED, UI_EVENT_SUMMARY};
     chain.finish_block();
     let u16_at = |bytes: &[u8], at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]) as usize;
     let u64_at = |bytes: &[u8], at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
-    let mut events = BillingEvents { ui: Vec::new(), history: 0 };
+    let mut events = BillingEvents { ui: Vec::new(), history: 0, summaries: Vec::new() };
     for emitted in chain.take_events() {
         if emitted.service != Wrapper::SERVICE {
             continue;
@@ -323,7 +346,10 @@ pub(super) fn billing_events(chain: &psibase::Chain) -> BillingEvents {
         let body = 2 + u16_at(event, 4);
         let data = &event[body + 20..];
         let event_bit = u64_at(event, body + 10) & ((1u64 << 56) - 1);
-        if emitted.kind == 0 {
+        if emitted.kind == 0 && event_bit == UI_EVENT_SUMMARY {
+            assert_eq!(event[6], 1, "the summary of a block is for everybody");
+            events.summaries.push(Summary::unpack(data).expect("a summary"));
+        } else if emitted.kind == 0 {
             assert_eq!(event_bit, UI_EVENT_BILLED);
             assert_eq!(event[6], 0, "a billing event is never public");
             let readers = event[11..body]

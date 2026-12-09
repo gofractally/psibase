@@ -618,8 +618,36 @@ impl Node {
         };
         let id = leader_msg.best_prepared;
         let mut state = self.chain.get_state(&id).cloned();
+        // The leader's view change sets the limit the view is ready under
+        // (`is_term_ready` compares `(best_prepared_term, best_prepared)`),
+        // so its term must be one this node has checked. Below, with a
+        // state, the term is the block's and the prepares are a quorum
+        // (`validate_view_change`). In the two cases that start the view
+        // from this node's last irreversible block nothing is proven.
+        // What makes starting there safe is that the irreversible block is
+        // at least as good as the block the leader says it has prepared:
+        // so the term it names must not be above the irreversible block's.
+        // (The block it names, if any, is at or below that block.) A
+        // producer that has signed a commit for a later block holds a pair
+        // above that limit, and is not counted. With a higher term a
+        // leader could raise the limit above every honest view change and
+        // start the view below a block that a quorum has signed commits
+        // for. (gofractally/psibase#2450; C++ `get_subtree_from_leader`,
+        // the same rule.)
+        let unproven = |node: &Node, what: &str| -> ForkResult<Option<BlockHeaderState>> {
+            let root = committed(node)?;
+            let limit = root.as_ref().map_or(0, |state| state.info.header.term);
+            if leader_msg.best_prepared_term > limit {
+                log::debug!(target: "consensus", "invalid view change of the leader of term {}: {what} in term {}, above the irreversible block's term {limit}", node.current_term, leader_msg.best_prepared_term);
+                return Ok(None);
+            }
+            Ok(root)
+        };
         if id == Checksum256::default() {
-            state = committed(self)?;
+            state = unproven(self, "no block")?;
+            if state.is_none() {
+                return Ok(None);
+            }
         } else if let Some(s) = &state {
             // check prepares
             if !self.validate_view_change(s, leader_msg) {
@@ -629,7 +657,15 @@ impl Node {
         }
         if state.is_none() {
             if self.chain.get_block_id(psibase::get_block_num(&id))? == id {
-                state = committed(self)?;
+                // The block is irreversible here and its state is gone.
+                // (An honest leader that still has the state sends the
+                // block's term and the prepares; one that has dropped it
+                // too sends term 0, `make_view_change`. Both are at or
+                // below the irreversible block's term.)
+                state = unproven(self, "an irreversible block")?;
+                if state.is_none() {
+                    return Ok(None);
+                }
             } else {
                 log::debug!(target: "consensus", "leader view change refers to unknown state");
                 return Ok(None);

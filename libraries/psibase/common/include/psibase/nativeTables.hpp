@@ -409,6 +409,74 @@ namespace psibase
    };
    using ConsensusChangeTable = Table<ConsensusChangeRow, &ConsensusChangeRow::start>;
 
+   /// One change of the producers, with what proves it to someone who
+   /// knows the producers before it: a row of `DbId::producerChange`, under
+   /// the key `start` (a block number, as in `blockLog`). The Rust node's
+   /// `ProducerChangeRecord`; rust/node/psinode-native/LIGHT-RECORDS.md.
+   ///
+   /// - `start`: the block whose header carries `newConsensus`. If a change
+   ///   was replaced before it ended, the later block.
+   /// - `end`: the first block whose `commitNum` is at least `start`.
+   /// - `commit`: the block the proof says is irreversible,
+   ///   `start <= commit <= end`.
+   /// - the three headers, each `pssz(BlockHeader)` with `authCode` absent:
+   ///   the bytes whose SHA-256, with the block number written over its
+   ///   first four bytes, is the block's id.
+   /// - `proofKind` `endSignature`: the outgoing set is CFT; `proof` is the
+   ///   signature of the `end` block by its producer.
+   /// - `proofKind` `blockConfirm`: the outgoing set is BFT; `proof` is the
+   ///   `BlockConfirm` of block `commit`.
+   /// The optional last part of a `ProducerChangeRecord`: the first
+   /// `BlockConfirm` the node held of a block at or after `end`, which
+   /// shows that block `end` itself is irreversible.
+   ///
+   /// - `blockNum == end`, no `headers`: `confirm` is by both sets.
+   /// - `blockNum > end`: `confirm` is by the new set alone; `headers` are
+   ///   blocks `end + 1` to `blockNum` in order (at most 256), each as the
+   ///   record's other headers are.
+   struct ProducerChangeFinality
+   {
+      BlockNum                       blockNum = 0;
+      std::vector<std::vector<char>> headers;
+      std::vector<char>              confirm;
+      friend bool operator==(const ProducerChangeFinality&,
+                             const ProducerChangeFinality&) = default;
+      PSIO_REFLECT(ProducerChangeFinality, blockNum, headers, confirm)
+   };
+
+   struct ProducerChangeRecord
+   {
+      BlockNum          start  = 0;
+      BlockNum          commit = 0;
+      BlockNum          end    = 0;
+      std::vector<char> startHeader;
+      std::vector<char> commitHeader;
+      std::vector<char> endHeader;
+      std::uint8_t      proofKind = 0;
+      std::vector<char> proof;
+      // Absent until the node holds such a confirm, and on some nodes for
+      // good. A record without it has the bytes it had before the member
+      // existed.
+      std::optional<ProducerChangeFinality> finality;
+
+      static constexpr std::uint8_t endSignature = 0;
+      // The most headers a finality part holds
+      static constexpr BlockNum maxFinalityDistance = 256;
+      static constexpr std::uint8_t blockConfirm = 1;
+      static constexpr auto         db           = psibase::DbId::producerChange;
+      friend bool operator==(const ProducerChangeRecord&, const ProducerChangeRecord&) = default;
+      PSIO_REFLECT(ProducerChangeRecord,
+                   start,
+                   commit,
+                   end,
+                   startHeader,
+                   commitHeader,
+                   endHeader,
+                   proofKind,
+                   proof,
+                   finality)
+   };
+
    struct SnapshotStateItem
    {
       snapshot::StateChecksum               state;

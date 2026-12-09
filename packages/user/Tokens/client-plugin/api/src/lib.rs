@@ -1956,6 +1956,15 @@ interface! {
         /// is not withdrawn from in part. `amount_units` is digits, the
         /// smallest unit. It submits nothing.
         fn withdraw_from(tx: u64, token: u32, kind: u8, amount_units: String, memo: String);
+        /// Adds, to a transaction the calling app's plugin opened, the
+        /// user's own acceptance of `token` (the service's `accept`): the
+        /// user holds a balance of it from then on, which is what lets a
+        /// `withdraw_from` after it in the same transaction land in a
+        /// balance that never held the token. Accepting a token already
+        /// accepted changes nothing. It moves nothing and asks the user
+        /// nothing of its own; the transaction is shown and signed as any
+        /// that crosses apps. It submits nothing.
+        fn accept_into(tx: u64, token: u32);
         /// For the network's resource app (`vserver`) only: adds, to the
         /// transaction `tx`, a deposit of the user's into their FUEL (what
         /// the resource service holds for them, under its own kind): at most

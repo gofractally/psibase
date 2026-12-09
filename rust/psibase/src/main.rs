@@ -83,7 +83,7 @@ struct NodeArgs {
 #[clap(long_about = None)]
 struct TxArgs {
     /// Controls how transaction traces are reported. Possible values are
-    /// error, stack, full, or json
+    /// error, stack, full, json, or reply (the whole reply of the push)
     #[clap(long, value_name = "FORMAT", default_value = "stack")]
     trace: TraceFormat,
 

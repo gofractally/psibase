@@ -1,0 +1,438 @@
+//! The bridge's queries (gofractally/psibase#2449; bridge.md
+//! "Interface"). Public, with no session: the other chain's page reads
+//! them. They say nothing of any account.
+#![allow(non_snake_case)]
+
+use bridge::tables::{OpenedTable, VaultTable, VoidedTable, WrappedTable};
+use psibase::Table;
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(text: &str, most: usize) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 || text.len() > 2 * most || !text.is_ascii() {
+        return None;
+    }
+    (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()).collect()
+}
+
+fn unhex32(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 64 || !text.is_ascii() {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+/// Where a wrapped token comes from.
+#[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
+pub struct Home {
+    /// The id of the token's home chain (hex).
+    pub home_chain: String,
+    /// The token's number there.
+    pub home_token: u32,
+    /// The wrapped token here.
+    pub token: u32,
+}
+
+/// A transfer an account sent from this chain: the `sent` event of it.
+#[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
+pub struct SentTransfer {
+    /// The message's number among those from this chain to `toChain`
+    /// (decimal text).
+    pub seq: String,
+    /// The id of the chain it is for (hex).
+    pub to_chain: String,
+    /// The local token.
+    pub token: u32,
+    /// In the token's smallest unit, as decimal text.
+    pub amount: String,
+    pub receiver: String,
+    /// A token of this chain was locked; false: a wrapped token is on its
+    /// way home.
+    pub locked: bool,
+    /// The message's body (hex): what whoever carries it, or asks for
+    /// its refund, brings.
+    pub body: String,
+}
+
+/// What the bridge holds for an account in one token.
+#[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
+pub struct Held {
+    /// The token here.
+    pub token: u32,
+    /// In the token's smallest unit, as decimal text.
+    pub amount: String,
+    /// It is a wrapped token (false: a token of this chain).
+    pub wrapped: bool,
+}
+
+/// A bridge message, read: what a `Lock` or a `Return` says. All none
+/// where the bytes are neither.
+#[derive(Debug, Clone, Default, PartialEq, Eq, async_graphql::SimpleObject)]
+pub struct Said {
+    /// "lock" (a token of the sending chain arrives, wrapped) or "return"
+    /// (a token of this chain comes home).
+    pub kind: Option<String>,
+    /// The token where it was created: its chain's id (hex) and its number there.
+    pub home_chain: Option<String>,
+    pub home_token: Option<u32>,
+    /// The token here, where there is one: the wrapped token of a lock
+    /// (none before its first arrival), the home token of a return.
+    pub token: Option<u32>,
+    /// In the token's smallest unit, as decimal text.
+    pub amount: Option<String>,
+    pub receiver: Option<String>,
+    /// Who sent it, where the message says (an answer does not).
+    pub sender: Option<String>,
+}
+
+/// A transfer of this chain that was voided where it was for.
+#[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
+pub struct VoidSeen {
+    /// The channel its notice was received on (hex), and the chain that
+    /// voided it (hex id).
+    pub channel: String,
+    pub to_chain: String,
+    /// The transfer's number among those from this chain to that one
+    /// (decimal text).
+    pub seq: String,
+    /// The body hash the notice named (hex): `refund` takes the body
+    /// that hashes to it.
+    pub body_hash: String,
+    /// Its sender has been given it back.
+    pub refunded: bool,
+}
+
+/// What `receive` would do now with a message from a chain's service,
+/// were its record proven and not processed.
+#[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
+pub struct Judged {
+    /// "received" (a transfer, into its receiver's deposit), "recorded"
+    /// (a notice of a void), "refused", or "no-channel" (this chain's
+    /// producers have endorsed no channel for that chain: refused too).
+    pub would: String,
+    /// With "refused": the reason's number and its words; 0 and empty otherwise.
+    pub reason: u8,
+    pub why: String,
+    #[graphql(flatten)]
+    pub said: Said,
+}
+
+/// The most rows one `voided` gives.
+pub const MAX_ROWS: usize = 50;
+
+fn said(payload: &[u8]) -> Said {
+    use bridge::chain::OnChain;
+    use bridge_core::{BridgePayload, Chain};
+    let here = OnChain::new().chain_id();
+    let account = |number: u64| psibase::AccountNumber::new(number).to_string();
+    match bridge_core::payload::unpack(payload) {
+        Some(BridgePayload::Lock(lock)) => Said {
+            kind: Some("lock".into()),
+            home_chain: Some(hex(&lock.token.home)),
+            home_token: Some(lock.token.token),
+            token: OnChain::new().wrapped(&lock.token.home, lock.token.token),
+            amount: Some(lock.amount.to_string()),
+            receiver: Some(account(lock.receiver)),
+            sender: lock.sender.map(account),
+        },
+        Some(BridgePayload::Return(ret)) => Said {
+            kind: Some("return".into()),
+            home_chain: Some(hex(&ret.token.home)),
+            home_token: Some(ret.token.token),
+            token: (ret.token.home == here).then_some(ret.token.token),
+            amount: Some(ret.amount.to_string()),
+            receiver: Some(account(ret.receiver)),
+            sender: ret.sender.map(account),
+        },
+        None => Said::default(),
+    }
+}
+
+/// What `receive` would do now with a body from `from_service` on chain
+/// `from`: the rules' own reads (`bridge_core::judge`), and nothing
+/// moved. It says nothing of the record's proof, of its expiry, or of
+/// whether relay has processed it: those are relay's.
+fn would(from: &[u8; 32], from_service: psibase::AccountNumber, body: &[u8]) -> (&'static str, u8) {
+    use bridge_core::{reason, Chain, Verdict};
+    let mut chain = bridge::chain::OnChain::new();
+    if chain.endorsed(from).is_none() {
+        return ("no-channel", 0);
+    }
+    if from_service == relay::SERVICE {
+        return match bridge_core::payload::unpack_voided(body) {
+            Some(_) if bridge_core::REFUNDS_VOIDED => ("recorded", 0),
+            Some(_) => ("refused", reason::NO_REFUNDS),
+            None => ("refused", reason::MALFORMED),
+        };
+    }
+    if from_service != bridge::SERVICE {
+        return ("refused", reason::NOT_BRIDGE);
+    }
+    match bridge_core::judge(&mut chain, from, body) {
+        Ok(Verdict::Mint { .. } | Verdict::Release { .. }) => ("received", 0),
+        Ok(Verdict::Refuse(why)) => ("refused", why),
+        // (The rules' reads do not fail; were one to, `receive` would.)
+        Err(_) => ("refused", 0),
+    }
+}
+
+/// The header the node puts on a request it hands on from another app's
+/// host (`https://<app>/proxy/<this service>/<path>`), naming that app.
+pub const VIA_HEADER: &str = "X-Psibase-Via";
+
+/// Whether the request was made by another app's page, through the node.
+pub fn came_through_another_app(request: &psibase::HttpRequest) -> bool {
+    request.headers.iter().any(|header| header.matches(VIA_HEADER))
+}
+
+/// The most transfers one `sentBy` gives.
+pub const MAX_SENT: usize = 100;
+
+/// A history row's value as text, whichever way the index gave it.
+fn digits(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn truth(v: &serde_json::Value) -> bool {
+    *v == true || v.as_u64() == Some(1) || v.as_str() == Some("1") || v.as_str() == Some("true")
+}
+
+#[psibase::service(name = "bridge+1")]
+#[allow(non_snake_case)]
+mod service {
+    use super::*;
+    use async_graphql::*;
+    use psibase::services::tokens;
+    use psibase::*;
+
+    /// `user`: who asks, where the request is the account's own (made on
+    /// the bridge's own host, with its session). Only `deposit` and
+    /// `sentBy` look at it; everything else is answered to anybody.
+    struct Query {
+        user: Option<AccountNumber>,
+    }
+
+    impl Query {
+        fn own(&self, user: AccountNumber) -> async_graphql::Result<()> {
+            if self.user != Some(user) {
+                return Err(async_graphql::Error::new(format!("permission denied: these are {user}'s own, answered to {user} on the bridge's own host")));
+            }
+            Ok(())
+        }
+    }
+
+    fn chain_of(text: &str) -> async_graphql::Result<[u8; 32]> {
+        unhex32(text).ok_or_else(|| async_graphql::Error::new("a chain id is 32 bytes of hex"))
+    }
+
+    fn table() -> WrappedTable {
+        WrappedTable::with_service(bridge::SERVICE)
+    }
+
+    #[Object]
+    impl Query {
+        /// The local token that stands for a token of another chain, if
+        /// one has arrived. `homeChain`: that chain's id (hex).
+        async fn wrapped(&self, home_chain: String, home_token: u32) -> async_graphql::Result<Option<u32>> {
+            Ok(table().get_index_by_home().get(&(chain_of(&home_chain)?, home_token)).map(|row| row.token))
+        }
+
+        /// The home chain and token of a wrapped token; nothing for a
+        /// token of this chain.
+        async fn home(&self, local_token: u32) -> Option<Home> {
+            table().get_index_pk().get(&local_token).map(|row| Home { home_chain: hex(&row.homeChain), home_token: row.homeToken, token: row.token })
+        }
+
+        /// Every wrapped token here.
+        async fn wrapped_tokens(&self) -> Vec<Home> {
+            table().get_index_pk().iter().map(|row| Home { home_chain: hex(&row.homeChain), home_token: row.homeToken, token: row.token }).collect()
+        }
+
+        /// What is locked of a token of this chain for another chain
+        /// (hex id), in the token's smallest unit, as decimal text.
+        async fn vault(&self, token: u32, chain: String) -> async_graphql::Result<String> {
+            let chain = chain_of(&chain)?;
+            // A chain whose id shares its first 16 bytes with the vault's
+            // chain has no vault: nothing is locked for it.
+            let tag = bridge_core::vault_tag(&chain);
+            let row = VaultTable::with_service(bridge::SERVICE).get_index_pk().get(&((tag >> 64) as u64, tag as u64));
+            if row.map(|row| row.chain) != Some(chain) {
+                return Ok("0".into());
+            }
+            let vault = bridge_core::vault(bridge::SERVICE.value, &chain);
+            // The token service answers a trustee's own query service.
+            let held = tokens::Wrapper::call().getEscrow(token, bridge::chain::address(&vault));
+            Ok(held.amount.value.to_string())
+        }
+
+        /// A wrapped token's supply, as the invariant means it: what was
+        /// issued, less what was retired, less what the bridge took back
+        /// into its pool when it was sent home. In the token's smallest
+        /// unit, as decimal text. Null for a token that is not wrapped.
+        async fn supply(&self, local_token: u32) -> Option<String> {
+            table().get_index_pk().get(&local_token)?;
+            let row = tokens::Wrapper::call().getToken(local_token)?;
+            let pool = tokens::Wrapper::call().getEscrow(local_token, bridge::chain::address(&bridge_core::pool(bridge::SERVICE.value)));
+            Some(bridge_core::wrapped_supply(row.issued, row.retired, pool.amount.value).to_string())
+        }
+
+        /// The channel this chain's producers endorsed for a chain (hex
+        /// id), in hex: the one the bridge receives on. Null: none.
+        async fn channel(&self, chain: String) -> async_graphql::Result<Option<String>> {
+            Ok(relay::Wrapper::call().endorsed(chain_of(&chain)?).map(|channel| hex(&channel)))
+        }
+
+        /// THE BODY OF A MESSAGE THE BRIDGE SENT (hex), by the chain it is
+        /// for (hex) and its number (decimal text). Null: the bridge sent
+        /// no such message, or this node no longer has its `sent` event
+        /// (history, which a node may prune). The name and arguments are
+        /// the ones every service that sends over relay answers, so that
+        /// a carrier can ask any of them.
+        async fn relay_body(&self, to_chain: String, seq: String) -> async_graphql::Result<Option<String>> {
+            let to_chain = hex(&chain_of(&to_chain)?);
+            let seq: u64 = seq.parse().map_err(|_| async_graphql::Error::new("a number is decimal text"))?;
+            let query = "SELECT * FROM \"history.bridge.sent\" WHERE CAST(seq AS TEXT) = ?".to_string();
+            let reply = psibase::services::r_events::Wrapper::call().sqlQuery(query, vec![seq.to_string().into()]);
+            let rows: Vec<serde_json::Value> = serde_json::from_slice(&reply).map_err(|_| "the history's answer is not JSON")?;
+            Ok(rows.iter().find(|row| digits(&row["toChain"]).to_lowercase() == to_chain).map(|row| digits(&row["body"]).to_lowercase()))
+        }
+
+        /// The transfers of this chain that were voided where they were
+        /// for, by the notices received: on one channel (hex) from number
+        /// `first` on, or (no channel named) on every channel; the lowest
+        /// first, at most 50. `refund(channel, seq, body)` gives one back.
+        async fn voided(&self, channel: Option<String>, first: Option<String>) -> async_graphql::Result<Vec<VoidSeen>> {
+            let first: u64 = first.map_or(Ok(0), |text| text.parse()).map_err(|_| async_graphql::Error::new("a number is decimal text"))?;
+            let (from, to) = match channel {
+                Some(channel) => {
+                    let channel = chain_of(&channel).map_err(|_| async_graphql::Error::new("a channel id is 32 bytes of hex"))?;
+                    ((channel, first), (channel, u64::MAX))
+                }
+                None => (([0u8; 32], 0), ([0xffu8; 32], u64::MAX)),
+            };
+            Ok(VoidedTable::with_service(bridge::SERVICE)
+                .get_index_pk()
+                .range(from..=to)
+                .take(MAX_ROWS)
+                .map(|row| VoidSeen { channel: hex(&row.channel), to_chain: hex(&row.chain), seq: row.seq.to_string(), body_hash: hex(&row.bodyHash), refunded: row.paid })
+                .collect())
+        }
+
+        /// WHAT `receive` WOULD DO NOW with a message from `fromService`
+        /// on chain `fromChain` (hex id) whose body is `body` (hex): the
+        /// rules' own reads, and nothing moved. And what the body says.
+        /// It says nothing of the record: whether it is proven, has
+        /// expired or was processed is relay's to answer.
+        async fn judged(&self, from_chain: String, from_service: AccountNumber, body: String) -> async_graphql::Result<Judged> {
+            let from = chain_of(&from_chain)?;
+            let bytes = unhex(&body, 2048).ok_or_else(|| async_graphql::Error::new("a body is hex, at most 2048 bytes"))?;
+            let (would, reason) = would(&from, from_service, &bytes);
+            let why = if reason == 0 { String::new() } else { bridge_core::reason::words(reason).to_string() };
+            Ok(Judged { would: would.to_string(), reason, why, said: said(&bytes) })
+        }
+
+        /// Whether deposits of a token are open at the bridge: `open` was
+        /// called for a token of this chain, or it is a wrapped token.
+        /// (The bridge's offer of deposits in the token service.) What a
+        /// sender asks before the first send of a token: where it is
+        /// false, `open(token)` goes first in the same transaction.
+        async fn opened(&self, token: u32) -> bool {
+            tokens::Wrapper::call().getOffer(token, bridge::SERVICE, bridge_core::KIND_DEPOSIT).is_some()
+        }
+
+        /// Whether this chain's producers have endorsed a channel for a
+        /// chain (hex id): the bridge sends to no other chain, and
+        /// accepts a message from no other.
+        async fn endorsed(&self, chain: String) -> async_graphql::Result<bool> {
+            Ok(relay::Wrapper::call().endorsed(chain_of(&chain)?).is_some())
+        }
+
+        /// What the bridge holds in `user`'s deposit of a token: put in
+        /// and not yet sent, or arrived and not yet taken into the
+        /// balance. In the token's smallest unit, as decimal text. The
+        /// user only.
+        async fn deposit(&self, user: AccountNumber, token: u32) -> async_graphql::Result<String> {
+            self.own(user)?;
+            let deposit = bridge_core::deposit(bridge::SERVICE.value, user.value);
+            let held = tokens::Wrapper::call().getEscrow(token, bridge::chain::address(&deposit));
+            Ok(held.amount.value.to_string())
+        }
+
+        /// EVERYTHING the bridge holds for `user`: each token with
+        /// something in the account's deposit, whoever sent it and from
+        /// whatever device. The user only.
+        ///
+        /// A deposit is the token service's row, by (account, token, the
+        /// bridge, kind 16), and the token service lists a trustee's rows
+        /// to it by token, not by account. So this asks the token service
+        /// about each token the bridge can hold anything of: the wrapped
+        /// tokens here and the tokens of this chain opened to deposits
+        /// (the bridge's own two tables, a row a token). One read a
+        /// token; nothing is written for a transfer.
+        async fn deposits(&self, user: AccountNumber) -> async_graphql::Result<Vec<Held>> {
+            self.own(user)?;
+            let deposit = bridge::chain::address(&bridge_core::deposit(bridge::SERVICE.value, user.value));
+            let mut tokens: Vec<(u32, bool)> = table().get_index_pk().iter().map(|row| (row.token, true)).collect();
+            let opened = OpenedTable::with_service(bridge::SERVICE);
+            tokens.extend(opened.get_index_pk().iter().map(|row| (row.token, false)));
+            let mut held = Vec::new();
+            for (token, wrapped) in tokens {
+                let amount = tokens::Wrapper::call().getEscrow(token, deposit.clone()).amount.value;
+                if amount > 0 {
+                    held.push(Held { token, amount: amount.to_string(), wrapped });
+                }
+            }
+            held.sort_by_key(|row| row.token);
+            Ok(held)
+        }
+
+        /// The transfers `user` sent from this chain, the newest first:
+        /// at most `first` (and at most 100) of the stored `sent` events
+        /// that name it as their sender. From the node's history, which a
+        /// node may prune. The user only.
+        async fn sent_by(&self, user: AccountNumber, first: u32) -> async_graphql::Result<Vec<SentTransfer>> {
+            self.own(user)?;
+            let limit = (first as usize).min(MAX_SENT);
+            if limit == 0 {
+                return Ok(Vec::new());
+            }
+            let query = format!("SELECT ROWID, * FROM \"history.bridge.sent\" WHERE sender = ? ORDER BY ROWID DESC LIMIT {limit}");
+            let reply = psibase::services::r_events::Wrapper::call().sqlQuery(query, vec![user.to_string().into()]);
+            let rows: Vec<serde_json::Value> = serde_json::from_slice(&reply).map_err(|_| "the history's answer is not JSON")?;
+            Ok(rows
+                .iter()
+                .map(|row| SentTransfer {
+                    seq: digits(&row["seq"]),
+                    to_chain: digits(&row["toChain"]).to_lowercase(),
+                    token: digits(&row["token"]).parse().unwrap_or(0),
+                    amount: digits(&row["amount"]),
+                    receiver: digits(&row["receiver"]),
+                    locked: truth(&row["locked"]),
+                    body: digits(&row["body"]).to_lowercase(),
+                })
+                .collect())
+        }
+    }
+
+    #[action]
+    fn serveSys(request: HttpRequest, _socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+        // An account's own rows are answered to that account, on this
+        // service's own host, and not to a request another app's page
+        // made through the node. Everything else is public: the other
+        // chain's page reads it with no session here.
+        let root = psibase::services::http_server::Wrapper::call().rootHost(request.host.clone());
+        let root = root.to_string_lossy();
+        let user = (!crate::came_through_another_app(&request) && request.host.eq_ignore_ascii_case(&format!("bridge.{root}"))).then_some(user).flatten();
+        serve_graphql(&request, Query { user })
+    }
+}

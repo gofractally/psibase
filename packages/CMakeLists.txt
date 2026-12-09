@@ -5,6 +5,10 @@ function(add_sys_cargo_psibase_test name)
         NAME rs-test-${name}
         COMMAND ${ROOT_BINARY_DIR}/rust/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/system/${name}/service/Cargo.toml --target-dir ${SYSTEM_WORKSPACE_TARGET} --psitest=${ROOT_BINARY_DIR}/psitest
     )
+    # These tests build into one cargo target directory. Two of them run
+    # at once (ctest -j) build the same crates there, and one can read an
+    # artifact the other is replacing: so one at a time in each directory.
+    set_tests_properties(rs-test-${name} PROPERTIES RESOURCE_LOCK cargo-psibase-system-target)
 endfunction()
 
 function(add_usr_cargo_psibase_test name)
@@ -12,6 +16,8 @@ function(add_usr_cargo_psibase_test name)
         NAME rs-test-${name}
         COMMAND ${ROOT_BINARY_DIR}/rust/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/user/${name}/service/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} --psitest=${ROOT_BINARY_DIR}/psitest
     )
+    # One at a time in the user target directory, for the reason above.
+    set_tests_properties(rs-test-${name} PROPERTIES RESOURCE_LOCK cargo-psibase-user-target)
 endfunction()
 
 function(downloadThirdParty depName depUrl)
@@ -44,6 +50,8 @@ if(DEFINED IS_WASM)
     add_usr_cargo_psibase_test(Chainmail)
     add_usr_cargo_psibase_test(DiffAdjust)
     add_usr_cargo_psibase_test(Escrow)
+    # The bridge on tester chains, with a stand-in for relay (its test package).
+    add_usr_cargo_psibase_test(Bridge)
     add_usr_cargo_psibase_test(Evaluations)
     add_usr_cargo_psibase_test(Identity)
     # The file store on chain: handles against the IPFS tools' vectors,
@@ -63,6 +71,15 @@ if(DEFINED IS_WASM)
     # Sign-up funding and the network token's creation (two chain tests
     # that no target ran).
     add_usr_cargo_psibase_test(Genesis)
+    # Merkle receipts and the range tree (gofractally/psibase#2447, #2448)
+    add_usr_cargo_psibase_test(Merkle)
+    # Relay between two tester chains (gofractally/psibase#2448): the tests
+    # are in the crate of its test service, rly-echo.
+    add_test(
+        NAME rs-test-Relay
+        COMMAND ${ROOT_BINARY_DIR}/rust/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/user/Relay/test-service/echo/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} --psitest=${ROOT_BINARY_DIR}/psitest
+    )
+    set_tests_properties(rs-test-Relay PROPERTIES RESOURCE_LOCK cargo-psibase-user-target)
     # The exchange holds users' funds: its chain tests (custody against the
     # token ledger, the matcher, margin, stops, the seeded sequence that sums
     # its accounts after every action, the first review's cases) run here.

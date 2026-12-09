@@ -138,7 +138,7 @@ must be UTF-8 (400).
 What it does to a service's reply (`HttpReplyBuilder::service_reply`):
 `Server`; the service's headers, each name once except `Set-Cookie`;
 `Content-Type` from the reply; the block stamp (`Psibase-Block`,
-`Psibase-Block-Id`, `Psibase-In-Block`, added to
+`Psibase-Block-Id`, added to
 `Access-Control-Expose-Headers`; not on a 304 or a reply a cache may store);
 the sibling-subdomain CORS rewrite; `Strict-Transport-Security` on TLS
 except for localhost names; `Connection` / `Keep-Alive: timeout=N` by the
@@ -234,6 +234,14 @@ in `/native/admin/perf` as `queryWaits` (`parked`, `atBlock`, `waitEnded`,
 `sessionLimit`, `noSession`, `tooFar`; null before the server has started).
 A request whose head was at N already, and one whose header is not a block
 number, are counted in none.
+
+`/native/admin/perf` also has `callbackFailures` (`onTransaction`, `onBlock`,
+`callback`): the callbacks of the chain's notify rows that failed since the
+node started, one for each "<kind> failed: ..." line of the log
+(`psinode_native::health::counters::CallbackFailures`, added to in
+`BlockContext::notify`). These are the node's, not a thread's, and are not
+part of `queryWaits`. A failed callback changes nothing else: the block goes
+on.
 
 **Time.** The log's response time of a parked request has its wait in it
 (it is how long the client waited); the health record's request time
@@ -434,6 +442,13 @@ with the trace: equal without times), an unknown sender, no actions
 (refused with a text). With `wait_for=final` a transaction that fails its
 trial is never answered by either node (both given 6 s).
 
+(That is the comparison as it was run. Since gofractally/psibase#2419
+there is no `applied`: `live/http_diff.py` pushes these at `block` and at
+`final`, the body is a `PushReply`
+(`packages/system/Transact/PUSH-LEVELS.md`), and a transaction that fails
+its trial is answered at once at either level, `outcome: "trial_failed"`.
+Not run again against the C++ node since.)
+
 **3. Subjective state and callbacks.** During the replay with the local
 services installed **no notification callback fails** (0, counted with
 `PSINODE_RS_LOG_CALLBACKS`; without them every `r-transact` callback
@@ -495,7 +510,8 @@ gofractally/psibase#2357 (`/Users/dlarimer/psibase-tokens`, HEAD
 (`libraries/psibase_http/handle_request.cpp`, `Socket.{hpp,cpp}`,
 `BlockContext.{hpp,cpp}`, `NativeFunctions.cpp` differ). The binary is the
 oracle, so the feature is ported from that tree: `BlockStamp`,
-`Socket::send_at`, `BlockContext::head_stamp` / `reporting_in_block`,
+`Socket::send_at`, `BlockContext::head_stamp` / `reporting_in_block`
+(the latter gone again with `Psibase-In-Block`: gofractally/psibase#2419),
 `stamp_block`. Without it 320 of the first 376 comparisons differed, 307 of
 them by those headers alone.
 
@@ -608,8 +624,9 @@ files can be unusable.
    nodes; the limit the node enforces is above what the service can take.
 3. **No time limit on a query** (`TODO: time limit`): see "Where a query
    runs".
-4. **`wait_for=final` on a transaction that fails its trial is never
-   answered** (the client's timeout ends it).
+4. (Was: `wait_for=final` on a transaction that fails its trial is never
+   answered. Since gofractally/psibase#2419 the service answers it at once,
+   `outcome: "trial_failed"`.)
 5. **A C++ node started on a copy of a cleanly stopped node's database
    directory aborted** (`sal: retain of control block ... whose reference
    count was zero`), once, on a copy of `/tmp/psinode-rs-exec-cap2/work/single/a`
@@ -632,8 +649,10 @@ files can be unusable.
 * **The second and later messages of a WebSocket under back-pressure**
   beyond "two messages before reading".
 * **A node that applies blocks while it serves** (the other worker's node
-  binary): the block stamp of a reply sent from a transaction callback
-  (`Psibase-In-Block`) is ported from reading and never produced here.
+  binary): a reply sent from a block's callback. (`Psibase-In-Block`,
+  which this named, is gone: gofractally/psibase#2419. What `onBlock`
+  answers is held until the block is the head and is tested with a node
+  that produces: `programs/psinode/tests/test_block_reply.py`.)
 * **`push_boot` on a node that produces**, the key endpoints with keys.
 * That the reference build is the commit named above (its tree may have
   had uncommitted changes when it was built).

@@ -338,7 +338,7 @@ fn an_unpin_shows_what_comes_back_before_anything_is_unpinned() {
     assert_eq!(psio::from_pssz::<args::estimate_unpin>(&asked.body).unwrap().path, "/photos");
     assert!(reply(&asked, &Some(api::Cost { bytes: 325_058_560, billed: true, amount: "1802000".into(), complete: false })).is_empty());
     let screen_now = screen();
-    for line in ["Unpin \"photos\"?", "The folder and everything in it leave your files.", "Files that nobody else keeps are removed from the network.", "Storage released: at least 310.0 MB", "Estimated refund: at least 1802000 (the billing token's smallest unit)", "The refund is set when the unpin is applied, at the price of storage then.", "u: unpin Esc: keep"] {
+    for line in ["Unpin \"photos\"?", "The folder and everything in it leave your files.", "Files that nobody else keeps are removed from the network.", "Storage released: at least 310.0 MB", "It returns to your reserved disk. No tokens are paid for it.", "Reserved disk is used before any is bought.", "u: unpin Esc: keep"] {
         assert!(screen_now.contains(line), "{line}\n{screen_now}");
     }
     assert_eq!(hint(), "u unpin   Esc keep");
@@ -347,7 +347,7 @@ fn an_unpin_shows_what_comes_back_before_anything_is_unpinned() {
     // Again, and unpinned: one call.
     let asked = one(key("x"), "estimate_unpin");
     assert!(reply(&asked, &Some(api::Cost { bytes: 100, billed: false, amount: "0".into(), complete: true })).is_empty());
-    assert!(screen().contains("Storage released: 100 B") && screen().contains("Estimated refund: nothing: this network does not charge for storage"));
+    assert!(screen().contains("Storage released: 100 B") && screen().contains("This network does not charge for storage."));
     let call = applied(key("u"), "unpin");
     assert_eq!(psio::from_pssz::<args::unpin>(&call.body).unwrap().path, "/photos");
     assert!(screen().contains("\"photos\" left your files."));
@@ -389,7 +389,7 @@ fn an_upload_is_chosen_in_the_clients_chooser_priced_in_a_dialog_and_sent_by_the
     assert!(reply(&estimate, &local::Estimate { total: 40_055_621, present: 18_245_222, cost: cost.clone() }).is_empty());
     assert!(reply(&work, &false).is_empty());
     let screen_now = screen();
-    for line in ["Already stored on the network: 17.4 MB (not sent)", "New storage: 20.8 MB", "Estimated cost: about 124830 (the billing token's smallest unit)", "Unpinning later refunds the price of storage on that day, less the network's fee.", "Enter: upload Esc: cancel"] {
+    for line in ["Already stored on the network: 17.4 MB (not sent)", "New storage: 20.8 MB", "Estimated cost: about 124830 (the billing token's smallest unit)", "Unpinning later returns the storage to your reserved disk. No tokens are paid for it.", "Enter: upload Esc: cancel"] {
         assert!(screen_now.contains(line), "{line}\n{screen_now}");
     }
     // `t`: kept for contracts instead; the cost is asked again.

@@ -1,0 +1,45 @@
+import type { ReactNode } from "react";
+
+/** A panel of the page: a title, what it is measured in, and its content. */
+export const Card = ({ id, title, sub, children }: { id: string; title: string; sub?: string; children: ReactNode }) => (
+    <section className="bg-card text-card-foreground min-w-0 rounded-lg border p-3" data-testid={id} aria-label={title}>
+        <header className="mb-1 flex flex-wrap items-baseline gap-x-2">
+            <h2 className="text-sm font-semibold">{title}</h2>
+            {sub && <span className="text-muted-foreground text-xs">{sub}</span>}
+        </header>
+        {children}
+    </section>
+);
+
+/** A part of the page that is not built yet: its place, and what will be there. */
+export const Soon = ({ id, title, what }: { id: string; title: string; what: string }) => (
+    <Card id={id} title={title}>
+        <p className="text-muted-foreground py-4 text-sm" data-soon>
+            Not available yet. {what}
+        </p>
+    </Card>
+);
+
+/** Why a part could not be read. */
+export const Unread = ({ problem }: { problem: string }) => (
+    <p role="alert" className="py-4 text-sm">
+        This could not be read: {problem}
+    </p>
+);
+
+/** One of the figures across the top. */
+export const Tile = ({ id, label, text, below }: { id: string; label: string; text: string; below: string }) => {
+    // "16.8200 PSI / MB": the figure, and what it is in.
+    const cut = text.indexOf(" ");
+    const [figure, unit] = cut < 0 ? [text, ""] : [text.slice(0, cut), text.slice(cut + 1)];
+    return (
+        <div className="bg-card min-w-0 rounded-lg border px-3 py-2" data-testid={id}>
+            <div className="text-muted-foreground text-xs">{label}</div>
+            <div className="text-lg leading-tight font-semibold tabular-nums">
+                {figure}
+                {unit && <span className="text-muted-foreground ml-1 text-xs font-normal">{unit}</span>}
+            </div>
+            <div className="text-muted-foreground text-xs">{below}</div>
+        </div>
+    );
+};

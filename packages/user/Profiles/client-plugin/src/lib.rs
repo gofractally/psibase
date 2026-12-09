@@ -50,10 +50,6 @@ pub struct Mirror {
     /// The block this is as of (an answer's, or the block the user's own
     /// change was applied in): what is of an earlier block never replaces it.
     pub block: Option<pcp::stamp::Stamp>,
-    /// Not 0: this is the user's own change, held on the word that it is
-    /// "in block N" (a block still being made): until this time (ms)
-    /// unless a read at that block or later confirms it; then read again.
-    pub provisional_until: u64,
 }
 table!(Mirror as "Profile", transient, String, |row| row.account.clone());
 
@@ -126,7 +122,7 @@ async fn read(account: &str) -> Result<Option<Profile>> {
     let name = AccountNumber::from_exact(account).map_err(|_| Error::new(format!("{account} is not an account")))?.to_string();
     let now = pcp::now_ms();
     if let Some(held) = Table::<Mirror>::new().get(&name).await? {
-        if now.saturating_sub(held.read_at) < fresh_for(&held) && !pcp::stamp::overdue(held.provisional_until, now) {
+        if now.saturating_sub(held.read_at) < fresh_for(&held) {
             return Ok(held.found.then_some(held.profile));
         }
     }
@@ -166,19 +162,15 @@ async fn read(account: &str) -> Result<Option<Profile>> {
     });
     // An answer of an earlier block than what is held (the user's own
     // change, applied since; an answer that was on its way) is dropped:
-    // what is held stays, and is what is answered.
-    // The user's own change is provisional (see `stamp::judge`): an answer
-    // of its block or later that has it confirms it; one that has not
-    // replaces it (the change never came to be); past its time the
-    // answer stands either way.
+    // what is held stays, and is what is answered. (The user's own change
+    // is as of the block the node answered its push with, which is
+    // published: an answer of that block or later stands.)
     if let Some(held) = Table::<Mirror>::new().get(&name).await? {
-        let has_write = profile.as_ref() == Some(&held.profile) && held.found;
-        let verdict = pcp::stamp::judge(held.block.as_ref(), held.provisional_until, read.block.as_ref(), has_write, pcp::now_ms());
-        if verdict == pcp::stamp::Verdict::Keep {
+        if pcp::stamp::order(held.block.as_ref(), read.block.as_ref()) == pcp::stamp::Order::Older {
             return Ok(held.found.then_some(held.profile));
         }
     }
-    let mirror = Mirror { account: name, found: profile.is_some(), profile: profile.clone().unwrap_or_default(), read_at: now, block: read.block, provisional_until: 0 };
+    let mirror = Mirror { account: name, found: profile.is_some(), profile: profile.clone().unwrap_or_default(), read_at: now, block: read.block };
     Table::<Mirror>::new().put(&mirror).await?;
     Ok(profile)
 }
@@ -332,15 +324,14 @@ impl ApiHandler for Profiles {
         transaction.add("setProfile", psio::to_pssz(&(display_name.clone(), bio.clone())));
         let applied = transaction.submit().await?;
         // What is held of the user's own profile is what was just set: the
-        // transaction is applied, and the plugin knows what it said. (Not
-        // read again from the node at once: a query answered right after
-        // "applied" can still be of the block before.)
+        // transaction is in a published block, and the plugin knows what
+        // it said: nothing is read again to learn of it.
         let profile = Profile { account: user.clone(), display_name, bio, avatar: format!("/avatar/{user}") };
         // As of the block the transaction was applied in: a read answered
         // at an earlier block never puts the old profile back. (The
         // service emits no event for a profile changing: that is a gap in
         // the SERVICE; another device's change is seen at the next read.)
-        Table::<Mirror>::new().put(&Mirror { account: user.clone(), found: true, profile, read_at: pcp::now_ms(), block: applied.block.clone(), provisional_until: pcp::now_ms() + pcp::stamp::PROVISIONAL_MS }).await?;
+        Table::<Mirror>::new().put(&Mirror { account: user.clone(), found: true, profile, read_at: pcp::now_ms(), block: applied.block.clone() }).await?;
         emit().profile_changed();
         Ok(applied.id)
     }

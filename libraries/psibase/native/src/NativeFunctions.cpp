@@ -22,6 +22,54 @@
 
 namespace psibase
 {
+   // (declared in ExecutionContext.hpp; the comment is where it is used)
+   void checkDbAccess(const DbMode& dbMode, DbId db, bool isRead, bool isWrite)
+   {
+      switch (db)
+      {
+         // Objective databases
+         case DbId::native:
+         case DbId::service:
+            check(dbMode.isSubjective || dbMode.isSync,
+                  "database access disabled during proof verification");
+            check(!isWrite || !dbMode.isSubjective,
+                  "database cannot be written in subjective context");
+            check(!isWrite || dbMode.isSync, "database cannot be written in async context");
+            break;
+         // Subjective databases that follow forks
+         case DbId::blockLog:
+         case DbId::writeOnly:
+            check(!isRead || dbMode.isSubjective,
+                  "subjective databases cannot be read in a deterministic context");
+            check(!isWrite || dbMode.isSync, "database cannot be written in async context");
+            break;
+         // Chain independent databases
+         case DbId::nativeSubjective:
+         case DbId::nativeSession:
+         case DbId::subjective:
+         case DbId::session:
+         case DbId::temporary:
+            check(dbMode.isSubjective,
+                  "subjective databases cannot be accessed in a deterministic context");
+            break;
+         // What the node alone writes: the block signatures and the
+         // node's records. Read where the block log is read, outside
+         // blocks; never written by a service.
+         case DbId::blockProof:
+         case DbId::blockConfirm:
+         case DbId::producerChange:
+         case DbId::firstBlock:
+            check(!isWrite, "database is written by the node only");
+            check(!isRead || dbMode.isSubjective,
+                  "service may not read this db, or must use another intrinsic");
+            break;
+         default:
+            throw std::runtime_error(
+                "service may not read this db, or must use another intrinsic");
+      }
+   }
+
+
    namespace
    {
       // The table a native key is of: its first bytes, most significant
@@ -82,40 +130,7 @@ namespace psibase
       // The stronger form, in which a context that cannot write is given a
       // read-only session before it starts, so that there is nothing for a
       // kept handle to write to, comes with the storage rework.
-      inline void checkDbAccess(const DbMode& dbMode, DbId db, bool isRead, bool isWrite)
-      {
-         switch (db)
-         {
-            // Objective databases
-            case DbId::native:
-            case DbId::service:
-               check(dbMode.isSubjective || dbMode.isSync,
-                     "database access disabled during proof verification");
-               check(!isWrite || !dbMode.isSubjective,
-                     "database cannot be written in subjective context");
-               check(!isWrite || dbMode.isSync, "database cannot be written in async context");
-               break;
-            // Subjective databases that follow forks
-            case DbId::blockLog:
-            case DbId::writeOnly:
-               check(!isRead || dbMode.isSubjective,
-                     "subjective databases cannot be read in a deterministic context");
-               check(!isWrite || dbMode.isSync, "database cannot be written in async context");
-               break;
-            // Chain independent databases
-            case DbId::nativeSubjective:
-            case DbId::nativeSession:
-            case DbId::subjective:
-            case DbId::session:
-            case DbId::temporary:
-               check(dbMode.isSubjective,
-                     "subjective databases cannot be accessed in a deterministic context");
-               break;
-            default:
-               throw std::runtime_error(
-                   "service may not read this db, or must use another intrinsic");
-         }
-      }
+      using psibase::checkDbAccess;
 
       // A read or a write through an open handle
       // (gofractally/psibase#2416, see checkDbAccess).
@@ -157,6 +172,8 @@ namespace psibase
          {
             return {true, true};
          }
+         if (db == DbId::blockProof || isNodeRecord(db))
+            throw std::runtime_error("database is written by the node only");
          throw std::runtime_error("service may not write this db (" +
                                   std::to_string(static_cast<std::uint32_t>(db)) +
                                   "), or must use another intrinsic");

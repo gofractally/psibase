@@ -163,38 +163,65 @@ pub enum Msg {
     Verifiers { app: String, list: Result<Vec<String>> },
 }
 
-/// The most accounts of an app's package(s) whose owners are read for
-/// [`allowed_verifiers`]: a package's list is small; what is beyond this
-/// many (in the order of their names) is not read and not allowed.
-pub const MAX_PACKAGE_ACCOUNTS: usize = 32;
+/// An installed package, as the chain's `packages` service records it
+/// (`InstalledPackage`): who installed it (the sender of `postinstall`,
+/// which lists only accounts that sender controls), every account it
+/// NAMES, and the accounts it installs AS SERVICES.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installed {
+    pub owner: String,
+    pub accounts: Vec<String>,
+    pub services: Vec<String>,
+}
+
+/// The most services of an app's package(s) whose owners are read for
+/// [`allowed_verifiers`]. A package installs a handful. More than this is
+/// NOT cut down: the list is then not made at all, and every evidence of
+/// that app is refused with the reason ([`too_many_services`]).
+pub const MAX_PACKAGE_SERVICES: usize = 64;
 
 /// The accounts that could be `app`'s verify services, before their own
-/// owners are looked at: every account of an installed package that lists
-/// `app` AND whose recorded owner is `app`'s owner (`packages`: each
-/// installed package's owner and accounts). Without `app` itself and
-/// without the chain's key verifiers; sorted; at most
-/// [`MAX_PACKAGE_ACCOUNTS`] (the second value says whether some were left
-/// out).
-pub fn package_accounts(app: &str, owner: Option<&str>, packages: &[(String, Vec<String>)]) -> (Vec<String>, bool) {
-    let mut accounts = Vec::new();
+/// owners are looked at: THE SERVICES OF A PACKAGE THAT INSTALLS `app`'S
+/// OWN SERVICE. That is every account an installed package lists among
+/// its `services` (and its `accounts`), where the same package lists `app`
+/// among its `services` and its recorded owner is `app`'s owner. Without
+/// `app` itself and the chain's key verifiers; sorted.
+///
+/// A PACKAGE THAT ONLY NAMES ACCOUNTS NEVER COUNTS (gofractally/psibase#2461).
+/// `ReservedNames` lists a thousand accounts, the app and every other
+/// app's verifier among them, and installs none of them as a service: read
+/// as "the package that installed the app", it would make every account in
+/// it one package with every other, and the rule would mean nothing.
+pub fn package_services(app: &str, owner: Option<&str>, packages: &[Installed]) -> Vec<String> {
+    let mut services = Vec::new();
     if let Some(owner) = owner {
-        for (package_owner, listed) in packages {
-            if package_owner == owner && listed.iter().any(|account| account == app) {
-                accounts.extend(listed.iter().filter(|account| *account != app).cloned());
+        for package in packages {
+            let lists = |account: &str| package.services.iter().any(|s| s == account) && package.accounts.iter().any(|a| a == account);
+            if package.owner == owner && lists(app) {
+                services.extend(package.services.iter().filter(|service| *service != app && lists(service)).cloned());
             }
         }
     }
-    accounts.retain(|account| !host::KEY_VERIFIERS.contains(&account.as_str()));
-    accounts.sort();
-    accounts.dedup();
-    let more = accounts.len() > MAX_PACKAGE_ACCOUNTS;
-    accounts.truncate(MAX_PACKAGE_ACCOUNTS);
-    (accounts, more)
+    services.retain(|service| !host::KEY_VERIFIERS.contains(&service.as_str()));
+    services.sort();
+    services.dedup();
+    services
+}
+
+/// Why no list is made for `app`, if its package(s) install more services
+/// than a host reads the owners of: nothing is dropped silently.
+pub fn too_many_services(app: &str, services: &[String]) -> Option<String> {
+    (services.len() > MAX_PACKAGE_SERVICES).then(|| {
+        format!(
+            "the package of {app} installs {} services beside it, more than the {MAX_PACKAGE_SERVICES} a client reads: no verify service is taken to be {app}'s",
+            services.len()
+        )
+    })
 }
 
 /// The verify services `app`'s plugin may name in evidence. The rule:
-/// `app` itself; and an account that an installed package lists together
-/// with `app` under `app`'s owner ([`package_accounts`]) AND whose owner
+/// `app` itself; and a service that an installed package installs together
+/// with `app`'s own service under `app`'s owner ([`package_services`]) AND whose owner
 /// NOW, as the chain's `auth-delg` says (`owners`: account and owner, for
 /// the accounts that have one AND whose auth service is `auth-delg` now:
 /// [`owners_in_control`]), is `app`'s owner. `app`'s own owner is one in
@@ -206,11 +233,11 @@ pub fn package_accounts(app: &str, owner: Option<&str>, packages: &[(String, Vec
 /// the time it was installed, and an account can change owner later. An
 /// account with no owner on `auth-delg` is not allowed (except `app`
 /// itself). The chain's key verifiers are never among them.
-pub fn allowed_verifiers(app: &str, owner: Option<&str>, packages: &[(String, Vec<String>)], owners: &[(String, String)]) -> Vec<String> {
+pub fn allowed_verifiers(app: &str, owner: Option<&str>, packages: &[Installed], owners: &[(String, String)]) -> Vec<String> {
     let mut allowed = vec![app.to_string()];
     if let Some(owner) = owner {
-        let (accounts, _) = package_accounts(app, Some(owner), packages);
-        allowed.extend(accounts.into_iter().filter(|account| owners.iter().any(|(a, o)| a == account && o == owner)));
+        let services = package_services(app, Some(owner), packages);
+        allowed.extend(services.into_iter().filter(|service| owners.iter().any(|(a, o)| a == service && o == owner)));
     }
     allowed.retain(|account| !host::KEY_VERIFIERS.contains(&account.as_str()));
     allowed.sort();
@@ -237,9 +264,10 @@ pub fn owners_in_control(owners: &[(String, String)], auth: &[(String, String)])
 /// Reads what [`allowed_verifiers`] needs from the chain: the app's owner
 /// (`auth-delg`'s `owner(account)`), the installed packages (`packages`'
 /// `installed`, page by page; the table is keyed by name and owner, not by
-/// account, so the pages are read until the app is found in a package of
-/// its owner's, within a bound), and then the owner, now, of each account
-/// of that package (one request, at most [`MAX_PACKAGE_ACCOUNTS`] reads).
+/// account, so the pages are read until a package of its owner's is found
+/// that installs the app's own service, within a bound), and then the
+/// owner, now, of each service of that package (one request; more than
+/// [`MAX_PACKAGE_SERVICES`] of them is a refusal, not a cut).
 async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
     let ask = |service: &'static str, query: String| {
         let node = node.clone();
@@ -265,7 +293,7 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
         }
         None => None,
     };
-    let mut packages: Vec<(String, Vec<String>)> = Vec::new();
+    let mut packages: Vec<Installed> = Vec::new();
     let mut after = String::new();
     // At most this many pages of a hundred: a chain with more installed
     // packages than that lists an app's package among the first, or the
@@ -275,17 +303,18 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
             break;
         }
         let query = format!(
-            r#"query {{ installed(first: 100{}) {{ edges {{ node {{ owner accounts }} }} pageInfo {{ hasNextPage endCursor }} }} }}"#,
+            r#"query {{ installed(first: 100{}) {{ edges {{ node {{ owner accounts services }} }} pageInfo {{ hasNextPage endCursor }} }} }}"#,
             if after.is_empty() { String::new() } else { format!(r#", after: "{after}""#) }
         );
         let page = ask("packages", query).await?;
         let installed = &page["installed"];
         for edge in installed["edges"].as_array().into_iter().flatten() {
             let node = &edge["node"];
-            let accounts = node["accounts"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect();
-            packages.push((node["owner"].as_str().unwrap_or_default().to_string(), accounts));
+            let names = |field: &str| node[field].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect::<Vec<String>>();
+            packages.push(Installed { owner: node["owner"].as_str().unwrap_or_default().to_string(), accounts: names("accounts"), services: names("services") });
         }
-        let found = owner.as_deref().map_or(false, |owner| packages.iter().any(|(o, accounts)| o == owner && accounts.iter().any(|a| a == app)));
+        // (Found: a package of its owner's that INSTALLS the app's service. One that only names the app is read past.)
+        let found = owner.as_deref().map_or(false, |owner| packages.iter().any(|p| p.owner == owner && p.services.iter().any(|s| s == app) && p.accounts.iter().any(|a| a == app)));
         if found || !installed["pageInfo"]["hasNextPage"].as_bool().unwrap_or(false) {
             break;
         }
@@ -295,9 +324,10 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
         }
     }
     // Who owns each of those accounts NOW: one request, a field for each.
-    let (accounts, more) = package_accounts(app, owner.as_deref(), &packages);
-    if more {
-        crate::dev_log(&format!("{app}: its package lists more than {MAX_PACKAGE_ACCOUNTS} accounts: the rest are not read and not allowed in evidence"));
+    let accounts = package_services(app, owner.as_deref(), &packages);
+    // More than a client reads: no list, and the words say why. Nothing is cut.
+    if let Some(why) = too_many_services(app, &accounts) {
+        return Err(anyhow!("{why}"));
     }
     let mut owners = Vec::new();
     // (A name is put into the query's text only if it is an account's: the chain wrote it, and it is checked all the same.)
@@ -328,40 +358,25 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
     Ok(allowed_verifiers(app, owner.as_deref(), &packages, &owners_in_control(&owners, &auth)))
 }
 
-/// What a session knows of where its own last applied transaction is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where a session's own last applied transaction is: the block the
+/// node's reply to its push named (`PushReply::block`), which was
+/// published when the reply was sent. No read of this session is answered
+/// below it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LastApplied {
-    /// The block the transaction is in: the node's own word, or not said.
-    pub block: Option<u32>,
-    /// The block no read of this session is answered below because of it:
-    /// the transaction's block where the node named it, else the block the
-    /// reply was of (the write is in the state as of that block).
-    pub floor: Option<u32>,
-}
-
-/// What the reply that says "applied" tells of blocks.
-///
-/// THE RULE. A receipt's block is the node's own word (`Psibase-In-Block`,
-/// given on a reply sent from inside the block the transaction executes
-/// in) or it is not said: it is never made from the reply's stamp. This
-/// host pushes a transaction ONCE, so the reply it reads is the only one
-/// it was given for these bytes.
-///
-/// What it cannot tell: the same bytes pushed by ANOTHER process (two
-/// identical calls within one second are one transaction id). A node
-/// answers a push of a transaction that is already applied later, as of a
-/// later head; that it then names the block of the first, or none, is the
-/// node's to get right (gofractally/psibase#2368, item 2).
-fn applied_at(in_block: Option<u32>, stamp: Option<u32>) -> LastApplied {
-    LastApplied { block: in_block, floor: in_block.or(stamp) }
+    pub block: psibase_client_plugin::stamp::Stamp,
 }
 
 /// What became of a push, as the plugin that submitted is told: the
 /// packed receipt, or the failure with its kind; and, where it was
-/// applied, what the reply says of blocks. `refused_key`: what `transact`
+/// applied, the block it is in. `refused_key`: what `transact`
 /// says when the sender's auth service refuses the claim.
-fn outcome_of(pushed: Result<crate::node::PushReply>, txid: String, refused_key: &str) -> (Result<Vec<u8>>, Option<LastApplied>) {
-    use crate::node::PushReply;
+///
+/// The push waits for `block` (node.rs `PUSH_LEVEL`). Applied is ONLY
+/// `outcome: ok` with a block named: a reply that says less (a trial that
+/// passed) is not a receipt. This host pushes a transaction ONCE.
+fn outcome_of(pushed: Result<crate::node::PushAnswer>, txid: String, refused_key: &str) -> (Result<Vec<u8>>, Option<LastApplied>) {
+    use crate::node::PushAnswer;
     let refusal = |error: &str| -> anyhow::Error {
         // The account's auth service did not take this terminal's key:
         // the key was replaced since this terminal signed in (that is
@@ -380,19 +395,29 @@ fn outcome_of(pushed: Result<crate::node::PushReply>, txid: String, refused_key:
         // Refused before anything was applied, in a way that is known.
         Err(error) if format!("{error:#}").contains(refused_key) || format!("{error:#}").contains(OUT_OF_FUEL) => (Err(refusal(&format!("{error:#}"))), None),
         // Sent, and no word of what became of it: it may still be applied.
+        // (Also what the node says when it ends the wait itself: the block
+        // was not published, or the node is stopping.)
         Err(error) => (Err(anyhow!("{}", failure(kind::UNKNOWN_OUTCOME, format!("{error:#}")))), None),
         // The node's own word that it did not look at the transaction:
         // not a refusal by any service, and nothing to wait for.
-        Ok(PushReply::NotTried(words)) => (Err(anyhow!("{}", failure(kind::HOST, format!("{NOT_TRIED}. The node's words: {words}")))), None),
-        Ok(PushReply::Answered(reply)) => match reply.trace.error_text().filter(|e| !e.is_empty()) {
-            Some(error) => (Err(refusal(&error)), None),
-            None => {
-                // The receipt's block is the node's own word or is not
-                // said (see `applied_at`); the block is not finished, so
-                // it has no id yet.
-                let applied = applied_at(reply.in_block, reply.stamp.as_ref().map(|stamp| stamp.number));
-                let block = applied.block.map(|number| psibase_client_plugin::stamp::Stamp { number, id: String::new() });
-                (Ok(psio::to_pssz(&host::Applied { id: txid, block })), Some(applied))
+        Ok(PushAnswer::NotTried(words)) => (Err(anyhow!("{}", failure(kind::HOST, format!("{NOT_TRIED}. The node's words: {words}")))), None),
+        Ok(PushAnswer::Answered(reply)) => match (reply.outcome.as_str(), reply.block) {
+            // In a published block, which the reply names with its id.
+            ("ok", Some(block)) if block.number > 0 => {
+                let block = psibase_client_plugin::stamp::Stamp { number: block.number, id: block.id };
+                (Ok(psio::to_pssz(&host::Applied { id: txid, block: Some(block.clone()) })), Some(LastApplied { block }))
+            }
+            // The node said "ok" of something less than a block: not a
+            // receipt, and not a refusal either.
+            ("ok", _) => (
+                Err(anyhow!("{}", failure(kind::UNKNOWN_OUTCOME, format!("the node answered at the level `{}` and named no block", reply.level)))),
+                None,
+            ),
+            // The trial failed, it failed in a block, or it expired: the
+            // node's plain words (the trace's error where there is one).
+            (outcome, _) => {
+                let words = reply.error.filter(|e| !e.is_empty()).or_else(|| reply.trace.as_ref().and_then(|trace| trace.error_text()).filter(|e| !e.is_empty()));
+                (Err(refusal(&words.unwrap_or_else(|| format!("the transaction was not applied ({outcome})")))), None)
             }
         },
     }
@@ -464,6 +489,9 @@ pub enum QuestionKind {
     Pick { call: u64, options: host::PickOptions },
     /// `host.save_file`: the chooser, for where a file is kept.
     Save { call: u64, name: String },
+    /// `host.outside` for a host that is not on the user's list: clpsi's
+    /// own question. Yes is remembered and the request is made.
+    Outside { call: u64, app: String, via: String, host: String, request: host::OutsideRequest },
 }
 
 impl Question {
@@ -471,6 +499,7 @@ impl Question {
         match &self.kind {
             QuestionKind::Ask { choices, .. } => choices.clone(),
             QuestionKind::Sign { .. } => vec!["Sign and send".to_string(), "Cancel".to_string()],
+            QuestionKind::Outside { .. } => vec!["Allow, and remember".to_string(), "Not now".to_string()],
             QuestionKind::Passphrase { .. } | QuestionKind::Pick { .. } | QuestionKind::Save { .. } => vec![],
         }
     }
@@ -482,7 +511,7 @@ impl Question {
     /// The number of the plugin's request it answers.
     pub fn call(&self) -> u64 {
         match &self.kind {
-            QuestionKind::Ask { call, .. } | QuestionKind::Sign { call } | QuestionKind::Passphrase { call } | QuestionKind::Pick { call, .. } | QuestionKind::Save { call, .. } => *call,
+            QuestionKind::Ask { call, .. } | QuestionKind::Sign { call } | QuestionKind::Passphrase { call } | QuestionKind::Pick { call, .. } | QuestionKind::Save { call, .. } | QuestionKind::Outside { call, .. } => *call,
         }
     }
     pub fn is_secret(&self) -> bool {
@@ -535,6 +564,26 @@ struct Sub {
     answered_at: Option<Instant>,
     /// `--at-least-block` of the terminal whose request led to it.
     at_least: u32,
+    /// The last block the subscriber was sent an update of.
+    told: u32,
+}
+
+impl Sub {
+    /// Whether the subscriber is sent an update of `block` that carries
+    /// `events` events; moves `told` on. A BLOCK IS ANNOUNCED ONCE: the
+    /// socket says a block twice where it holds something for the
+    /// subscription (its events when the transaction is applied, then the
+    /// head's notice when the block is published), and a plugin says "as
+    /// of block N" for each update it gets. Events are always delivered;
+    /// an update that carries none is sent only for a block above the last
+    /// one told.
+    fn tells_of(&mut self, block: u32, events: usize) -> bool {
+        if events == 0 && block <= self.told {
+            return false;
+        }
+        self.told = self.told.max(block);
+        true
+    }
 }
 
 struct Tables {
@@ -637,6 +686,8 @@ pub struct Driver {
     pub broker: Broker,
     pub apps: Apps,
     node: Node,
+    /// What makes requests to hosts outside the network ([`crate::outside`]); none: it could not be made, and none is.
+    outside: Option<crate::outside::Client>,
     home: Home,
     pub user: String,
     pub chain: String,
@@ -897,6 +948,7 @@ impl Driver {
         Driver {
             broker,
             apps,
+            outside: crate::outside::Client::new(node.cacert()).ok(),
             node,
             vault: VaultClient::new(&home),
             home,
@@ -1217,7 +1269,10 @@ impl Driver {
                 Err(error) => {
                     // Not known: what waited is refused (an empty list),
                     // and the chain is asked again the next time.
-                    crate::dev_log(&format!("{app}: which verify services are its own could not be read ({error:#}): evidence is refused"));
+                    let said = format!("{app}: which verify services are its own could not be read ({error:#}): evidence is refused");
+                    crate::dev_log(&said);
+                    // (Said where a person sees it: the plugin is told only that the verify service is not the app's.)
+                    eprintln!("clpsi: {said}");
                     self.broker.set_allowed_verifiers(&app, Vec::new());
                     self.broker.forget_allowed_verifiers(&app);
                 }
@@ -1291,9 +1346,9 @@ impl Driver {
                 // nothing for.
                 let calls: Vec<u64> = self
                     .subs
-                    .values()
+                    .values_mut()
                     .filter(|sub| sub.answered.map_or(false, |at| head.block > at))
-                    .map(|sub| sub.call)
+                    .filter_map(|sub| sub.tells_of(head.block, 0).then_some(sub.call))
                     .collect();
                 let update = psio::to_pssz(&host::Update { block: head.block, answer: None, events: vec![] });
                 for call in calls {
@@ -1336,6 +1391,7 @@ impl Driver {
                 }
                 entry.answered = Some(block);
                 entry.answered_at = Some(Instant::now());
+                entry.told = block;
                 let update = host::Update {
                     block,
                     // As the service gave it: what it is, is the plugin's to know.
@@ -1346,9 +1402,13 @@ impl Driver {
             }
             events::Event::Events { sub, block, bodies } => {
                 self.told_of = self.told_of.max(block);
-                if let Some(entry) = self.subs.get(&sub).filter(|s| s.answered.is_some()) {
+                if let Some(entry) = self.subs.get_mut(&sub).filter(|s| s.answered.is_some()) {
                     if entry.answered_at.map_or(false, |at| at.elapsed() >= PROVEN_AFTER) {
                         self.failed_subs.remove(&entry.app);
+                    }
+                    // (A notice with nothing in it, of a block already told of, is not said again.)
+                    if !entry.tells_of(block, bodies.len()) {
+                        return;
                     }
                     let update = host::Update { block, answer: None, events: bodies };
                     self.broker.host_reply(entry.call, NEXT, psio::to_pssz(&update));
@@ -1507,7 +1567,7 @@ impl Driver {
                     // everybody: nothing is asked of the node for it.
                     self.events_socket();
                     let block = self.head.map_or(0, |head| head.block);
-                    self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: Some(block), answered_at: Some(Instant::now()), command: None, asked_again: 0, at_least: 0 });
+                    self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: Some(block), answered_at: Some(Instant::now()), command: None, asked_again: 0, at_least: 0, told: block });
                     let update = host::Update { block, answer: Some(Vec::new()), events: vec![] };
                     self.broker.host_reply(id, NEXT, psio::to_pssz(&update));
                     return Ok(());
@@ -1530,7 +1590,7 @@ impl Driver {
                     });
                     return Ok(());
                 }
-                self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: None, answered_at: None, command: None, asked_again: 0, at_least: self.at_least_of(self.whose(call.root)) });
+                self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: None, answered_at: None, command: None, asked_again: 0, at_least: self.at_least_of(self.whose(call.root)), told: 0 });
                 // The event socket takes a query's body as text, with its
                 // content type; the node's default is GraphQL.
                 let mut query = String::from_utf8(a.request.body).map_err(|_| anyhow!("the event socket carries a query as text"))?;
@@ -1618,7 +1678,7 @@ impl Driver {
             // the service of the plugin that added each.
             psibase_broker::broker::SUBMIT => {
                 let a: Submit = psio::from_pssz(&call.body).map_err(bad)?;
-                self.submit(call, a.actions, a.evidence.unwrap_or_default())?;
+                self.submit(call, a.actions, a.evidence.unwrap_or_default(), a.evidence_by.unwrap_or_default())?;
             }
             // From the broker: which verify services may this app's plugin
             // name in evidence? The chain says (see `verifiers_of`);
@@ -1696,6 +1756,47 @@ impl Driver {
                 }
                 drop(lock);
                 self.broker.host_reply(id, OK, psio::to_pssz(&applied));
+            }
+            // A REQUEST TO A HOST OUTSIDE THE NETWORK ([`crate::outside`];
+            // gofractally/psibase#2456). THE RULE, as every host keeps it:
+            //   - only inside a call a VIEW started (`root`): a
+            //     subscription's update, a timer and an event have none;
+            //   - the host must be on the USER's list for (the view's app,
+            //     the app whose plugin asks, the host), exactly as written;
+            //   - not on the list: the user is asked HERE, in clpsi's own
+            //     words, at the terminal whose view's request led to it; a
+            //     yes is remembered. Nobody there to ask (a script, `--yes`
+            //     or not: it answers a plugin's questions, not this one):
+            //     refused, with the kind that says the three.
+            "outside" => {
+                let a: args::outside = psio::from_pssz(&call.body).map_err(bad)?;
+                if call.root == 0 {
+                    return Err(anyhow!("{}", failure(kind::HOST, "an outside host is contacted only for what a view asked: no view asked for this")));
+                }
+                if self.user.is_empty() {
+                    return Err(anyhow!("{}", failure(kind::NOT_SIGNED_IN, "sign in first")));
+                }
+                if let Some(fault) = crate::outside::request_fault(&a.host, &a.request) {
+                    return Err(anyhow!("{}", failure(kind::HOST, fault)));
+                }
+                let (app, via) = (call.origin.clone(), call.app.clone());
+                if crate::outside::List::of(&self.home, &self.chain, &self.user).has(&app, &via, &a.host) {
+                    self.outside_request(id, a.host, a.request);
+                    return Ok(());
+                }
+                let seat = self.whose(call.root);
+                if self.unattended_of(seat).is_some() {
+                    return Err(anyhow!("{}", crate::outside::not_allowed(&app, &via, &a.host)));
+                }
+                self.ask(seat, Question {
+                    app: app.clone(),
+                    title: format!("Allow {}?", crate::outside::allowance_text(&app, &via, &a.host, "to contact")),
+                    lines: vec![
+                        crate::outside::ALLOWING_MEANS.to_string(),
+                        format!("Requests go to https://{} and nowhere else, with nothing of this network's in them.", a.host),
+                    ],
+                    kind: QuestionKind::Outside { call: id, app, via, host: a.host, request: a.request },
+                });
             }
             // The user's own files ([`crate::files`]): the chooser is
             // clpsi's, shown at the terminal whose view's request led
@@ -1817,11 +1918,11 @@ impl Driver {
     /// asked for (`--at-least-block`), and the block of the session's own
     /// last applied transaction (where the node named none: the block its
     /// reply was of). A client reads its own writes: an answer
-    /// the node gives as of an earlier block (which a read made right
-    /// after "applied" can be) is asked for again, whichever plugin reads.
+    /// the node gives as of an earlier block (another node's, or one that
+    /// was on its way) is asked for again, whichever plugin reads.
     /// `seat`: whose read it is (`--at-least-block` is a terminal's).
     fn floor(&self, seat: Option<SeatId>) -> u32 {
-        self.at_least_of(seat).max(self.last_applied.and_then(|applied| applied.floor).unwrap_or(0))
+        self.at_least_of(seat).max(self.last_applied.as_ref().map_or(0, |applied| applied.block.number))
     }
 
     /// The block a transaction of this session is to be tried at or after
@@ -1886,6 +1987,18 @@ impl Driver {
         self.tables.get_mut(service).unwrap()
     }
 
+    /// Has the request made, for a host that is on the list; the answer goes to the plugin when it comes.
+    fn outside_request(&mut self, id: u64, host: String, request: host::OutsideRequest) {
+        let Some(client) = self.outside.clone() else {
+            return self.broker.host_fail(id, &failure(kind::HOST, "this client can make no outside request"));
+        };
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let result = client.fetch(&host, request).await.map(|answer| psio::to_pssz(&answer));
+            let _ = tx.send(Msg::Done { id, result });
+        });
+    }
+
     // -----------------------------------------------------------------
     // Questions
 
@@ -1930,6 +2043,18 @@ impl Driver {
 
     fn decide(&mut self, seat: Option<SeatId>, question: Question, answer: Answer) {
         match (question.kind, answer) {
+            // Yes: on the list from now on, and the request is made.
+            (QuestionKind::Outside { call, app, via, host, request }, Answer::Choice(0)) => {
+                match crate::outside::List::of(&self.home, &self.chain, &self.user).set(&app, &via, &host, true, self.now()) {
+                    Ok(()) => self.outside_request(call, host, request),
+                    Err(error) => self.broker.host_fail(call, &failure(kind::HOST, format!("your list of outside hosts could not be written: {error:#}"))),
+                }
+            }
+            (QuestionKind::Outside { call, app, via, host, .. }, Answer::Gone) => {
+                self.broker.host_fail(call, &no_terminal(format!("nobody is here to be asked: {}", crate::outside::allowance_text(&app, &via, &host, "may not contact"))))
+            }
+            // Anything else is no: nothing is remembered, and it is asked again the next time.
+            (QuestionKind::Outside { call, app, via, host, .. }, _) => self.broker.host_fail(call, &crate::outside::not_allowed(&app, &via, &host)),
             // Nobody was there to answer: the host's own refusal, and
             // nothing is kept of what was asked about.
             (QuestionKind::Ask { call, .. }, Answer::Gone) => {
@@ -1999,7 +2124,8 @@ impl Driver {
     // (with the psibase library). In the design this is the work of the
     // `transact` client plugin and of `auth-sig`'s, which are not moved yet.
 
-    fn submit(&mut self, call: HostCall, actions: Vec<TxAction>, evidence: Vec<Evidence>) -> Result<()> {
+    /// `by`: for each piece of evidence, the app whose plugin attached it (the broker's word: `Submit::evidence_by`).
+    fn submit(&mut self, call: HostCall, actions: Vec<TxAction>, evidence: Vec<Evidence>, by: Vec<String>) -> Result<()> {
         // The broker checked the evidence; the host checks once more what
         // it is about to sign: the bounds, never a key verifier, and never
         // on a transaction the user would have to be asked about.
@@ -2013,12 +2139,21 @@ impl Driver {
             if call.confirm {
                 return Err(anyhow!("a transaction with evidence is one app's own"));
             }
+            // Every piece is somebody's: the broker checked its verify
+            // service against THAT app's list. One without is not signed.
+            if by.len() != evidence.len() {
+                return Err(anyhow!("a transaction's evidence says who attached each piece"));
+            }
             let said = format!(
                 "{} carries evidence: {}",
                 call.app,
                 evidence
                     .iter()
-                    .map(|piece| format!("a proof of {} bytes for {}", piece.proof.len(), piece.verify_service))
+                    .zip(&by)
+                    .map(|(piece, by)| {
+                        let whose = if *by == call.app { String::new() } else { format!(", attached by {by}") };
+                        format!("a proof of {} bytes for {}{whose}", piece.proof.len(), piece.verify_service)
+                    })
                     .collect::<Vec<_>>()
                     .join(", ")
             );
@@ -2194,12 +2329,12 @@ impl Driver {
             None => format!("transaction {txid}: pushed once"),
         });
         tokio::spawn(async move {
-            // Pushed for "applied": the node answers at once, with the
-            // failure of its trial run or when the transaction is in a
-            // block. ONE push: a refusal is a refusal, "not tried" is
+            // Pushed for `block`: the node answers at once with the
+            // failure of its trial run, or when the transaction's block
+            // is published. ONE push: a refusal is a refusal, "not tried" is
             // said as that, and neither is sent again (see `NOT_TRIED`).
             let pushed = node.push(signed, after).await;
-            if let Ok(crate::node::PushReply::NotTried(words)) = &pushed {
+            if let Ok(crate::node::PushAnswer::NotTried(words)) = &pushed {
                 crate::dev_log(&format!("transaction {txid}: NOT TRIED by the node, and not sent again: {words}"));
             }
             let (result, applied) = outcome_of(pushed, txid, &refused_key);
@@ -2226,6 +2361,23 @@ pub(crate) mod tests {
     use super::*;
 
     #[test]
+    fn a_subscriber_is_told_of_a_block_once() {
+        let mut sub = Sub { call: 1, app: "tokens".into(), command: None, asked_again: 0, answered: Some(1332), answered_at: None, at_least: 0, told: 1332 };
+        // Block 1333 holds the user's transaction: its events come first,
+        // then the head's notice when the block is published.
+        assert!(sub.tells_of(1333, 2));
+        assert!(!sub.tells_of(1333, 0), "the block was announced with its events");
+        // A block with nothing for the subscription: its notice, once.
+        assert!(sub.tells_of(1334, 0));
+        assert!(!sub.tells_of(1334, 0));
+        // Events are always delivered, and never move the block back.
+        assert!(sub.tells_of(1334, 1));
+        assert!(sub.tells_of(1333, 1));
+        assert_eq!(sub.told, 1334);
+        assert!(!sub.tells_of(1332, 0));
+    }
+
+    #[test]
     fn what_a_terminal_lent_is_dropped_when_it_detaches() {
         use crate::keep::{Kept, Lent};
         let mut passphrase = Some("given-beforehand".to_string());
@@ -2237,8 +2389,15 @@ pub(crate) mod tests {
         assert!(kept.of("alice").is_empty() && kept.fresh().unwrap().is_none() && !kept.asks("bob"), "nothing is known, lent or asked for after it");
     }
 
-    fn package(owner: &str, accounts: &[&str]) -> (String, Vec<String>) {
-        (owner.to_string(), accounts.iter().map(|a| a.to_string()).collect())
+    /// A package that installs every account it lists as a service.
+    fn package(owner: &str, accounts: &[&str]) -> Installed {
+        let accounts: Vec<String> = accounts.iter().map(|a| a.to_string()).collect();
+        Installed { owner: owner.to_string(), services: accounts.clone(), accounts }
+    }
+
+    /// A package that only NAMES accounts (as `ReservedNames` does): it installs no service.
+    fn reserving(owner: &str, accounts: &[&str]) -> Installed {
+        Installed { owner: owner.to_string(), accounts: accounts.iter().map(|a| a.to_string()).collect(), services: Vec::new() }
     }
 
     fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -2296,22 +2455,63 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_accounts_whose_owners_are_read_are_bounded() {
-        let names: Vec<String> = (0..40).map(|n| format!("acct{n:02}")).collect();
+    fn a_package_that_only_reserves_names_is_not_the_package_that_installed_the_app() {
+        // The chain as DevDefault makes it (gofractally/psibase#2461): one owner, the real packages, and a
+        // package that NAMES a thousand accounts, every app and every verifier among them, and installs none.
+        let filler: Vec<String> = (0..1000).map(|n| format!("a{n:04}")).collect();
+        let mut reserved: Vec<&str> = filler.iter().map(String::as_str).collect();
+        reserved.extend(["relay", "verify-rly", "relay+1", "bridge", "r-bridge", "tokens", "zz-last", "verify-zz", "verify-sig"]);
+        let installed = [
+            reserving("root", &reserved),
+            package("root", &["relay", "verify-rly", "relay+1"]),
+            package("root", &["bridge", "r-bridge"]),
+            // A verifier whose name sorts after everything else.
+            package("root", &["zz-last", "verify-zz"]),
+        ];
+        let mut now: Vec<(String, String)> = reserved.iter().map(|name| (name.to_string(), "root".to_string())).collect();
+        now.sort();
+        // Relay may name verify-rly: its own package installs it. Nothing of the reserving package comes with it.
+        assert_eq!(allowed_verifiers("relay", Some("root"), &installed, &now), ["relay", "relay+1", "verify-rly"]);
+        // Bridge may NOT name verify-rly, though one package of its owner names both.
+        assert_eq!(allowed_verifiers("bridge", Some("root"), &installed, &now), ["bridge", "r-bridge"]);
+        // A name that sorts last is found: nothing is cut.
+        assert_eq!(allowed_verifiers("zz-last", Some("root"), &installed, &now), ["verify-zz", "zz-last"]);
+        // An account only the reserving package names has no package: itself.
+        assert_eq!(allowed_verifiers("tokens", Some("root"), &installed, &now), ["tokens"]);
+        // The reserving package ALONE gives nothing, in whichever order the chain lists it.
+        assert_eq!(allowed_verifiers("relay", Some("root"), &installed[..1], &now), ["relay"]);
+        let mut reversed = installed.to_vec();
+        reversed.reverse();
+        assert_eq!(allowed_verifiers("relay", Some("root"), &reversed, &now), ["relay", "relay+1", "verify-rly"]);
+        // A key verifier is refused though a real package installs it beside the app.
+        let with_key = [package("root", &["relay", "verify-rly", "verify-sig", "verify-k1"])];
+        assert_eq!(allowed_verifiers("relay", Some("root"), &with_key, &now), ["relay", "verify-rly"]);
+        // A service the package says it installs but does not list among its accounts (which is what
+        // `postinstall` checks the ownership of) is not taken.
+        let unlisted = [Installed { owner: "root".into(), accounts: vec!["relay".into()], services: vec!["relay".into(), "verify-rly".into()] }];
+        assert_eq!(allowed_verifiers("relay", Some("root"), &unlisted, &now), ["relay"]);
+        // And the app itself must be INSTALLED by the package, not only named by it.
+        let named = [Installed { owner: "root".into(), accounts: vec!["relay".into(), "verify-rly".into()], services: vec!["verify-rly".into()] }];
+        assert_eq!(allowed_verifiers("relay", Some("root"), &named, &now), ["relay"]);
+    }
+
+    #[test]
+    fn more_services_than_a_client_reads_is_a_refusal_with_words_and_nothing_is_cut() {
+        let names: Vec<String> = (0..MAX_PACKAGE_SERVICES + 1).map(|n| format!("svc{n:03}")).collect();
         let mut listed: Vec<&str> = names.iter().map(String::as_str).collect();
         listed.push("big");
         let installed = [package("owner", &listed)];
-        let (accounts, more) = package_accounts("big", Some("owner"), &installed);
-        assert!(more);
-        assert_eq!(accounts.len(), MAX_PACKAGE_ACCOUNTS);
-        assert_eq!(accounts.last().unwrap(), "acct31", "the first of them by name; the app itself is not counted");
-        // Beyond the bound: not allowed, whoever owns them.
+        let services = package_services("big", Some("owner"), &installed);
+        // All of them, in order: the app itself is not counted.
+        assert_eq!(services.len(), MAX_PACKAGE_SERVICES + 1);
+        assert_eq!((services.first().unwrap().as_str(), services.last().unwrap().as_str()), ("svc000", "svc064"));
+        let why = too_many_services("big", &services).expect("refused");
+        assert_eq!(why, "the package of big installs 65 services beside it, more than the 64 a client reads: no verify service is taken to be big's");
+        // At the bound: a list, whole.
+        assert_eq!(too_many_services("big", &services[..MAX_PACKAGE_SERVICES]), None);
         let now: Vec<(String, String)> = names.iter().map(|name| (name.clone(), "owner".to_string())).collect();
-        let allowed = allowed_verifiers("big", Some("owner"), &installed, &now);
-        assert_eq!(allowed.len(), MAX_PACKAGE_ACCOUNTS + 1);
-        assert!(allowed.contains(&"acct31".to_string()) && !allowed.contains(&"acct32".to_string()));
-        let (accounts, more) = package_accounts("ethbridge", Some("bridgeco"), &[package("bridgeco", &["ethbridge", "verify-eth"])]);
-        assert_eq!((accounts, more), (vec!["verify-eth".to_string()], false));
+        assert_eq!(allowed_verifiers("big", Some("owner"), &[package("owner", &listed[1..])], &now).len(), MAX_PACKAGE_SERVICES + 1);
+        assert_eq!(package_services("ethbridge", Some("bridgeco"), &[package("bridgeco", &["ethbridge", "verify-eth"])]), ["verify-eth"]);
     }
 
     /// The chain's key verifiers, as the `psibase` crate lists them for
@@ -2765,7 +2965,7 @@ pub(crate) mod tests {
         driver.terminal(2).at_least = 50;
         assert_eq!((driver.floor(Some(1)), driver.floor(Some(2)), driver.floor(None)), (0, 50, 0));
         // The session's own last transaction is everybody's floor.
-        driver.last_applied = Some(applied_at(Some(40), None));
+        driver.last_applied = Some(LastApplied { block: psibase_client_plugin::stamp::Stamp { number: 40, id: String::new() } });
         assert_eq!((driver.floor(Some(1)), driver.floor(Some(2)), driver.floor(None)), (40, 50, 40));
     }
 
@@ -2791,18 +2991,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_receipts_block_is_the_nodes_own_word_or_is_not_said() {
-        // Answered at application: the node names the block.
-        assert_eq!(applied_at(Some(58), Some(57)), LastApplied { block: Some(58), floor: Some(58) });
-        // The reply names no block (the transaction was already applied
-        // when it came; an older node): NO block, not the stamp + 1. The
-        // session reads from the reply's stamp.
-        assert_eq!(applied_at(None, Some(60)), LastApplied { block: None, floor: Some(60) });
-        // No header at all: nothing is known, and nothing is made up.
-        assert_eq!(applied_at(None, None), LastApplied { block: None, floor: None });
-    }
-
-    #[test]
     fn a_push_says_the_block_the_clients_state_is_of_when_there_is_one_and_a_session() {
         // The session's floor (its own last write, --at-least-block) and
         // what the node told it of on the event socket: the higher.
@@ -2815,12 +3003,19 @@ pub(crate) mod tests {
         assert_eq!(push_after(58, 61, false), None);
     }
 
-    fn trace(error: Option<&str>) -> crate::node::Pushed {
-        let json = match error {
-            Some(error) => serde_json::json!({ "actionTraces": [], "error": error }),
-            None => serde_json::json!({ "actionTraces": [], "error": null }),
-        };
-        crate::node::Pushed { trace: serde_json::from_value(json).unwrap(), in_block: Some(70), stamp: None }
+    /// The node's reply to a push at `block`: in block 70, or `outcome`
+    /// with the trace's error.
+    fn reply(outcome: &str, error: Option<&str>) -> crate::node::PushReply {
+        let applied = outcome == "ok";
+        crate::node::PushReply {
+            level: if outcome == "trial_failed" { "speculative" } else { "block" }.to_string(),
+            outcome: outcome.to_string(),
+            id: "ab".to_string(),
+            head: None,
+            block: applied.then(|| crate::node::PushBlock { number: 70, id: "7a".repeat(32) }),
+            trace: (outcome != "expired").then(|| serde_json::from_value(serde_json::json!({ "actionTraces": [], "error": error })).unwrap()),
+            error: error.map(str::to_string),
+        }
     }
 
     fn kind_and_text(result: Result<Vec<u8>>) -> (String, String) {
@@ -2831,29 +3026,47 @@ pub(crate) mod tests {
 
     #[test]
     fn a_refusal_is_a_refusal_and_not_tried_is_said_as_that() {
-        use crate::node::PushReply;
+        use crate::node::PushAnswer;
         let key = "Authorization for alice -> ";
-        // Applied: the receipt, and the block the node named.
-        let (result, applied) = outcome_of(Ok(PushReply::Answered(trace(None))), "ab".into(), key);
+        let stamp = psibase_client_plugin::stamp::Stamp { number: 70, id: "7a".repeat(32) };
+        // Applied: the receipt, and the block the node named, with its id.
+        let (result, applied) = outcome_of(Ok(PushAnswer::Answered(reply("ok", None))), "ab".into(), key);
         let receipt: host::Applied = psio::from_pssz(&result.unwrap()).unwrap();
-        assert_eq!((receipt.id.as_str(), receipt.block.map(|b| b.number)), ("ab", Some(70)));
-        assert_eq!(applied, Some(LastApplied { block: Some(70), floor: Some(70) }));
-        // Refused by a service: its own sentence, kind `chain`; nothing applied.
-        let (result, applied) = outcome_of(Ok(PushReply::Answered(trace(Some("insufficient balance")))), "ab".into(), key);
+        assert_eq!((receipt.id.as_str(), receipt.block), ("ab", Some(stamp.clone())));
+        assert_eq!(applied, Some(LastApplied { block: stamp }));
+        // Refused by a service in the trial: its own sentence, kind `chain`; nothing applied.
+        let (result, applied) = outcome_of(Ok(PushAnswer::Answered(reply("trial_failed", Some("insufficient balance")))), "ab".into(), key);
         assert_eq!(kind_and_text(result), (kind::CHAIN.to_string(), "insufficient balance".to_string()));
+        assert_eq!(applied, None);
+        // Failed when a block applied it: the block's error, never a receipt.
+        let (result, applied) = outcome_of(Ok(PushAnswer::Answered(reply("failed", Some("insufficient balance")))), "ab".into(), key);
+        assert_eq!(kind_and_text(result), (kind::CHAIN.to_string(), "insufficient balance".to_string()));
+        assert_eq!(applied, None);
+        // Expired: the node's words.
+        let (result, applied) = outcome_of(Ok(PushAnswer::Answered(reply("expired", Some("The transaction expired before it was in a block.")))), "ab".into(), key);
+        assert_eq!(kind_and_text(result), (kind::CHAIN.to_string(), "The transaction expired before it was in a block.".to_string()));
+        assert_eq!(applied, None);
+        // "ok" of a trial is NOT applied: no receipt is made of it.
+        let mut passed = reply("ok", None);
+        (passed.level, passed.block) = ("speculative".to_string(), None);
+        let (result, applied) = outcome_of(Ok(PushAnswer::Answered(passed)), "ab".into(), key);
+        assert_eq!(kind_and_text(result).0, kind::UNKNOWN_OUTCOME);
         assert_eq!(applied, None);
         // Not tried: the node's words, kind `host`, and it says that nothing was applied.
         let said = "Not tried: the transaction asked to be tried at or after block 70, and this node's head is at block 68 after 3 s";
-        let (result, applied) = outcome_of(Ok(PushReply::NotTried(said.to_string())), "ab".into(), key);
+        let (result, applied) = outcome_of(Ok(PushAnswer::NotTried(said.to_string())), "ab".into(), key);
         let (kind_word, words) = kind_and_text(result);
         assert_eq!(kind_word, kind::HOST);
         assert!(words.contains(said) && words.contains("nothing was applied"), "{words}");
         assert_eq!(applied, None);
         // The kinds that were told apart before still are.
-        let (result, _) = outcome_of(Ok(PushReply::Answered(trace(Some("Authorization for alice -> auth-sig failed")))), "ab".into(), key);
+        let (result, _) = outcome_of(Ok(PushAnswer::Answered(reply("trial_failed", Some("Authorization for alice -> auth-sig failed")))), "ab".into(), key);
         assert_eq!(kind_and_text(result).0, kind::KEY_REPLACED);
-        let (result, _) = outcome_of(Ok(PushReply::Answered(trace(Some("alice has insufficient resource balance")))), "ab".into(), key);
+        let (result, _) = outcome_of(Ok(PushAnswer::Answered(reply("trial_failed", Some("alice has insufficient resource balance")))), "ab".into(), key);
         assert_eq!(kind_and_text(result).0, kind::OUT_OF_FUEL);
+        // The node ended the wait itself: sent, and not known.
+        let (result, _) = outcome_of(Err(anyhow!("the block the transaction was in was not published (503 Service Unavailable)")), "ab".into(), key);
+        assert_eq!(kind_and_text(result).0, kind::UNKNOWN_OUTCOME);
         let (result, _) = outcome_of(Err(anyhow!("connection reset")), "ab".into(), key);
         assert_eq!(kind_and_text(result).0, kind::UNKNOWN_OUTCOME);
     }
@@ -2885,6 +3098,158 @@ pub(crate) mod tests {
     }
 
     const NOT_CHOSEN: &str = "that is not a file you chose for this app";
+
+    #[tokio::test]
+    async fn evidence_is_attached_to_another_apps_transaction_by_the_plugin_whose_package_has_the_verifier_and_by_no_other() {
+        // Mall's view asked mall's plugin, which opens ITS OWN transaction with its own action and asks shop's
+        // plugin; shop's plugin attaches a claim of shop's own verify service (`SharedTransaction::evidence`).
+        let (mut driver, shop, _one, _two, _home) = two_terminals("tx-prove");
+        let mall = a_mall(&mut driver);
+        driver.broker.set_allowed_verifiers("shop", vec!["shop".into()]);
+        driver.broker.set_allowed_verifiers("mall", vec!["mall".into()]);
+        let at_shop = the_mall_asks_the_shop(&mut driver, &mall, &shop, 1, 5);
+        let at_mall = mall.got().iter().rev().find(|e| e.method == "checkout").unwrap().request;
+        let piece = |verify: &str| vec![Evidence { verify_service: verify.to_string(), claim: vec![7; 32], proof: vec![9; 40] }];
+        let action = || vec![host::Action { method: "receive".to_string(), data: vec![] }];
+        let open = |driver: &mut Driver, number: u64| -> u64 {
+            asks_host(driver, &mall, "mall", Some(at_mall), number, "tx_open", &());
+            let handle: u64 = answer_of(&mall, number);
+            asks_host(driver, &mall, "mall", Some(at_mall), number + 1, "tx_add", &(handle, action()));
+            handle
+        };
+
+        // Shop's plugin, handed the transaction, attaches shop's own: taken.
+        let handle = open(&mut driver, 10);
+        asks_host(&mut driver, &shop, "shop", Some(at_shop), 20, "tx_prove", &(handle, piece("shop")));
+        assert_eq!(shop.replies(20)[0].0, psibase_client_plugin::envelope::OK);
+        // Mall's plugin attaching shop's verifier ITSELF; shop attaching mall's, or a key verifier: refused.
+        asks_host(&mut driver, &mall, "mall", Some(at_mall), 21, "tx_prove", &(handle, piece("shop")));
+        assert!(refusal(&mall, 21).starts_with("shop is not a verify service of mall's"), "{}", refusal(&mall, 21));
+        asks_host(&mut driver, &shop, "shop", Some(at_shop), 22, "tx_prove", &(handle, piece("mall")));
+        assert!(refusal(&shop, 22).starts_with("mall is not a verify service of shop's"), "{}", refusal(&shop, 22));
+        asks_host(&mut driver, &shop, "shop", Some(at_shop), 23, "tx_prove", &(handle, piece("verify-sig")));
+        assert!(refusal(&shop, 23).contains("checks the signatures of accounts"), "{}", refusal(&shop, 23));
+        // A plugin that was not handed it (of its own accord, with the right number): refused.
+        asks_host(&mut driver, &shop, "shop", None, 24, "tx_prove", &(handle, piece("shop")));
+        assert!(refusal(&shop, 24).contains("its opener did not ask you"), "{}", refusal(&shop, 24));
+        // The opener submits: every action is mall's own and mall's view started it, so NOBODY IS ASKED; it
+        // goes to be signed with its evidence. (This driver has no key: that is where it stops, and what says
+        // it got there.)
+        asks_host(&mut driver, &mall, "mall", Some(at_mall), 25, "tx_submit", &(handle,));
+        assert!(driver.question(1).is_none() && driver.question(2).is_none(), "attached evidence needs no question");
+        assert!(refusal(&mall, 25).contains("no key for this account"), "{}", refusal(&mall, 25));
+
+        // THE TWO THAT CANNOT SHARE A TRANSACTION: attached evidence and the joiner's own ACTION. The
+        // transaction then crosses apps and would have to be confirmed: with evidence it is refused, unasked.
+        let handle = open(&mut driver, 30);
+        asks_host(&mut driver, &shop, "shop", Some(at_shop), 40, "tx_prove", &(handle, piece("shop")));
+        asks_host(&mut driver, &shop, "shop", Some(at_shop), 41, "tx_add", &(handle, vec![host::Action { method: "pay".to_string(), data: vec![] }]));
+        asks_host(&mut driver, &mall, "mall", Some(at_mall), 42, "tx_submit", &(handle,));
+        assert!(refusal(&mall, 42).contains("a transaction with evidence is one app's own"), "{}", refusal(&mall, 42));
+        assert!(driver.question(1).is_none());
+        // Without the evidence the same transaction is one the user is asked about, as ever.
+        let handle = open(&mut driver, 50);
+        asks_host(&mut driver, &shop, "shop", Some(at_shop), 60, "tx_add", &(handle, vec![host::Action { method: "pay".to_string(), data: vec![] }]));
+        asks_host(&mut driver, &mall, "mall", Some(at_mall), 61, "tx_submit", &(handle,));
+        // (Not refused: it waits to be shown to the user, who is asked.)
+        assert!(mall.replies(61).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_outside_host_is_contacted_only_from_the_users_list_which_the_terminal_asks_for_once_and_remembers() {
+        let (mut driver, plugin, one, _two, home) = two_terminals("outside");
+        driver.outside = Some(crate::outside::Client::plain());
+        let (host, mut seen) = crate::outside::tests::serve(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok".to_vec()).await;
+        let request = host::OutsideRequest { method: "GET".into(), path: "/proof?block=7".into(), content_type: String::new(), body: vec![] };
+        let list = || crate::outside::List::of(&Home(home.0.clone()), "c0ffee", "alice").list();
+        let asked = |driver: &Driver| driver.question(1).map(|q| (q.app.clone(), q.title.clone(), q.lines.clone(), q.choices()));
+
+        // Of the plugin's own accord (a subscription's update, a timer, an event): no view asked. Refused, nobody is asked.
+        asks_host(&mut driver, &plugin, "shop", None, 20, "outside", &(host.clone(), request.clone()));
+        assert!(refusal(&plugin, 20).starts_with("host: an outside host is contacted only for what a view asked"), "{}", refusal(&plugin, 20));
+        assert!(driver.question(1).is_none() && driver.question(2).is_none());
+
+        // The view asked, and the host is not on the list: clpsi's own question, at the terminal whose view asked.
+        let serving = the_view_asks(&mut driver, &plugin, &one, 1);
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 21, "outside", &(host.clone(), request.clone()));
+        let (app, title, lines, choices) = asked(&driver).expect("the question");
+        assert_eq!((app.as_str(), title), ("shop", format!("Allow shop to contact {host}?")));
+        assert_eq!(lines[0], "It can send that host anything it knows about you here.");
+        assert_eq!(choices, ["Allow, and remember", "Not now"]);
+        assert!(driver.question(2).is_none() && plugin.replies(21).is_empty());
+        // No: refused with the kind of its own, nothing is remembered, nothing was sent.
+        driver.answer(1, Answer::Choice(1));
+        assert_eq!(refusal(&plugin, 21), format!("not-allowed: shop may not contact {host}: it is not on your list of outside hosts. It can send that host anything it knows about you here."));
+        assert!(list().is_empty() && seen.try_recv().is_err());
+
+        // Asked again the next time; yes: on the list, and the request is made.
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 22, "outside", &(host.clone(), request.clone()));
+        assert!(asked(&driver).is_some());
+        driver.answer(1, Answer::Choice(0));
+        for _ in 0..200 {
+            if !plugin.replies(22).is_empty() {
+                break;
+            }
+            driver.step(Duration::from_millis(50)).await;
+        }
+        assert_eq!(answer_of::<host::OutsideResponse>(&plugin, 22), host::OutsideResponse { status: 200, content_type: "text/plain".into(), body: b"ok".to_vec() });
+        assert!(seen.recv().await.unwrap().starts_with("GET /proof?block=7 HTTP/1.1\r\n"));
+        assert_eq!(list().iter().map(|r| (r.app.as_str(), r.via.as_str(), r.host.as_str())).collect::<Vec<_>>(), [("shop", "shop", host.as_str())]);
+
+        // Remembered: not asked a second time.
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 23, "outside", &(host.clone(), request.clone()));
+        assert!(driver.question(1).is_none());
+        for _ in 0..200 {
+            if !plugin.replies(23).is_empty() {
+                break;
+            }
+            driver.step(Duration::from_millis(50)).await;
+        }
+        assert_eq!(answer_of::<host::OutsideResponse>(&plugin, 23).status, 200);
+
+        // Exactly that host: another port of it is another host, and is asked about.
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 24, "outside", &("outside.localhost:1".to_string(), request.clone()));
+        assert_eq!(asked(&driver).unwrap().1, "Allow shop to contact outside.localhost:1?");
+        driver.answer(1, Answer::Dismiss);
+        assert!(refusal(&plugin, 24).starts_with("not-allowed: shop may not contact outside.localhost:1"));
+
+        // What is not a request to a named host is refused before anybody is asked.
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 25, "outside", &("127.0.0.1:80".to_string(), request.clone()));
+        assert!(refusal(&plugin, 25).starts_with("host: an outside host is named, not numbered"));
+        let put = host::OutsideRequest { method: "PUT".into(), ..request.clone() };
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 26, "outside", &(host.clone(), put));
+        assert!(refusal(&plugin, 26).starts_with("host: an outside request is a GET or a POST"));
+        assert!(driver.question(1).is_none());
+
+        // ANOTHER APP'S VIEW (mall's view asked mall's plugin, which asked shop's): shop's own allowance, given in
+        // shop's view, does not apply. The question names both, and its yes is for that pairing only.
+        let mall = a_mall(&mut driver);
+        let through = the_mall_asks_the_shop(&mut driver, &mall, &plugin, 1, 5);
+        asks_host(&mut driver, &plugin, "shop", Some(through), 27, "outside", &(host.clone(), request.clone()));
+        let (app, title, _, _) = asked(&driver).expect("asked for the pairing");
+        assert_eq!((app.as_str(), title), ("mall", format!("Allow mall, through shop, to contact {host}?")));
+        driver.answer(1, Answer::Choice(1));
+        assert!(refusal(&plugin, 27).starts_with(&format!("not-allowed: mall, through shop, may not contact {host}")));
+        assert_eq!(list().len(), 1);
+
+        // Nobody to ask (a script, with `--yes` or without: that answers a plugin's questions, not this one): refused.
+        for (number, approve) in [(28u64, true), (29, false)] {
+            driver.terminal(1).unattended = Some(Unattended { approve });
+            asks_host(&mut driver, &plugin, "shop", Some(serving), number, "outside", &("outside.localhost:2".to_string(), request.clone()));
+            assert!(refusal(&plugin, number).starts_with("not-allowed: shop may not contact outside.localhost:2"), "{}", refusal(&plugin, number));
+            assert!(driver.question(1).is_none());
+        }
+        // (What is on the list is still served there.)
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 30, "outside", &(host.clone(), request.clone()));
+        for _ in 0..200 {
+            if !plugin.replies(30).is_empty() {
+                break;
+            }
+            driver.step(Duration::from_millis(50)).await;
+        }
+        assert_eq!(answer_of::<host::OutsideResponse>(&plugin, 30).status, 200);
+        assert_eq!(list().len(), 1, "nothing else was remembered");
+    }
 
     fn options(multiple: bool) -> host::PickOptions {
         host::PickOptions { title: "add to @alice".to_string(), multiple, files: true, folders: true }

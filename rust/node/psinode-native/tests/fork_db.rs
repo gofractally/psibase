@@ -481,3 +481,196 @@ fn a_block_is_of_the_past_from_ten_seconds() {
     assert!(!old_enough(i64::MAX, now));
     assert!(old_enough(i64::MIN, now));
 }
+
+/// A socket of another thread that a held answer is for.
+struct Waiting(psinode_native::socket::SocketBase);
+
+impl psinode_native::socket::Socket for Waiting {
+    fn base(&self) -> &psinode_native::socket::SocketBase {
+        &self.0
+    }
+    fn can_auto_close(&self) -> bool {
+        true
+    }
+    fn send(self: Rc<Self>, _writer: &psinode_native::db::Writer, _data: &[u8], _flags: u32) -> psinode_native::Result<()> {
+        Ok(())
+    }
+    fn info(&self) -> psibase::SocketInfo {
+        psibase::SocketInfo::HttpSocketInfo(psibase::HttpSocketInfo {
+            endpoint: None,
+            tls: None,
+        })
+    }
+}
+
+/// What a block's `onBlock` answers to a request is held until the block is
+/// this node's head, and a request whose answer was made in a block that
+/// never became the head is told `lost`, by the node, when another block
+/// is the head at that number (gofractally/psibase#2419,
+/// `packages/system/Transact/PUSH-LEVELS.md`: status 503,
+/// `{"outcome":"lost",...}`).
+///
+/// Here, and not in a test of a running node: a block's callbacks have run
+/// and the block is not published only when the block fails after them (its
+/// id is not the one its header gives, the store refuses its state) or
+/// when a node that catches up leaves it unpublished and then changes
+/// fork. Neither can be asked of a live node from outside. The test
+/// executor stands for the block's execution: it answers the request that
+/// waits for the block, as `onBlock` does between `hold_for_block` and
+/// `end_block_hold` (`BlockContext::write_revision`), and then says whether
+/// the block failed. What is tested is the node's own part:
+/// `ForkDb::release_block_hold` at each publication of a head, the chain
+/// it walks to tell the blocks of the head from the others, and
+/// `lost_reply`.
+#[test]
+fn a_reply_from_a_block_that_does_not_become_the_head_is_lost() {
+    use psinode_native::fork_db::lost_reply;
+    use psinode_native::socket::{thread_socket_base, Foreign, Socket, SocketRouter, Sockets};
+    use std::collections::BTreeMap;
+    use std::sync::mpsc;
+
+    let scratch = Scratch::new("fork-db-lost-reply");
+    let config = DatabaseConfig::with_sizes(1 << 26);
+    let shared = SharedDatabase::open(scratch.path(), &config, OpenMode::CreateNew).unwrap();
+    let system_context = Rc::new(SystemContext::new(shared.clone(), WasmCache::new(4, None).unwrap()));
+    let sockets = Sockets::new(shared.clone()).unwrap();
+    *system_context.sockets.borrow_mut() = Some(sockets.clone());
+    let router = SocketRouter::new();
+    sockets.attach_router(router.clone());
+    let (post, inbox) = mpsc::channel::<Foreign>();
+    router.register(1, Box::new(move |op| post.send(op).is_ok())).unwrap();
+
+    // Three requests wait, each on a socket of the thread that serves HTTP.
+    let share = shared.share();
+    let (go, steps) = mpsc::channel::<()>();
+    let (said, heard) = mpsc::channel::<Vec<i32>>();
+    let owner = std::thread::spawn({
+        let router = router.clone();
+        move || {
+            let shared = share.attach().unwrap();
+            let writer = shared.create_writer();
+            let theirs = Sockets::new_thread(shared.clone(), thread_socket_base(1));
+            theirs.attach_router(router);
+            let waiting: Vec<Rc<Waiting>> = (0..3)
+                .map(|_| Rc::new(Waiting(psinode_native::socket::SocketBase::new())))
+                .collect();
+            for socket in &waiting {
+                let socket: Rc<dyn Socket> = socket.clone();
+                theirs.add(&writer, &socket, None, None).unwrap();
+            }
+            said.send(waiting.iter().map(|s| s.base().id.get()).collect()).unwrap();
+            steps.recv().unwrap();
+            for socket in &waiting {
+                theirs.remove_socket(&writer, &**socket).unwrap();
+            }
+            theirs.shutdown();
+        }
+    });
+    let fds = heard.recv().unwrap();
+
+    // Which request a block answers, and with what; which blocks fail
+    // after they have answered.
+    let answers: Rc<RefCell<BTreeMap<Checksum256, (i32, &'static str)>>> = Rc::default();
+    let failing: Rc<RefCell<BTreeSet<Checksum256>>> = Rc::default();
+    let mut db = ForkDb::new_for_test(system_context, {
+        let answers = answers.clone();
+        let failing = failing.clone();
+        let sockets = sockets.clone();
+        let writer = shared.create_writer();
+        Box::new(move |prev, block| {
+            let id = psibase::block_id(&block.block.header);
+            if let Some((fd, text)) = answers.borrow().get(&id) {
+                sockets.hold_for_block(block.block.header.blockNum, id);
+                assert_eq!(sockets.send(&writer, *fd, text.as_bytes(), 0, None).unwrap(), 0);
+                sockets.end_block_hold();
+            }
+            if failing.borrow().contains(&id) {
+                Err(psinode_native::Error::msg("the test says this block fails"))
+            } else {
+                Ok(prev.revision.clone().expect("the block before was executed"))
+            }
+        })
+    })
+    .unwrap();
+    db.set_term(1);
+    let sent = |inbox: &mpsc::Receiver<Foreign>| -> Vec<(i32, Vec<u8>)> {
+        inbox
+            .try_iter()
+            .filter_map(|op| match op {
+                Foreign::Send { fd, data, .. } => Some((fd, data)),
+                Foreign::Flags { .. } => None,
+            })
+            .collect()
+    };
+    // What had reached the sockets when each block was accepted: that is
+    // after its execution and before it is published as the head.
+    let before_publication: Rc<RefCell<Vec<(u32, usize)>>> = Rc::default();
+    let switch = |db: &mut ForkDb, inbox: &mpsc::Receiver<Foreign>, seen: &mut Vec<(i32, Vec<u8>)>| {
+        let before_publication = before_publication.clone();
+        let head = db
+            .async_switch_fork(&mut |_, state| {
+                seen.extend(sent(inbox));
+                before_publication.borrow_mut().push((state.block_num(), seen.len()));
+                Ok(())
+            })
+            .unwrap()
+            .map(|info| info.blockId);
+        seen.extend(sent(inbox));
+        head
+    };
+    let mut seen: Vec<(i32, Vec<u8>)> = Vec::new();
+
+    // Block 2 answers the first request. The answer is not sent while the
+    // block is executed, and is sent when the block is the head.
+    let b2 = block(&GENESIS, 2, 1, 0, 1);
+    answers.borrow_mut().insert(id_of(&b2), (fds[0], "in block 2"));
+    db.insert_block(b2.clone()).unwrap();
+    assert_eq!(switch(&mut db, &inbox, &mut seen), Some(id_of(&b2)));
+    assert_eq!(*before_publication.borrow(), vec![(2, 0)]);
+    assert_eq!(seen, vec![(fds[0], b"in block 2".to_vec())]);
+    assert_eq!(sockets.block_hold_len(), 0);
+
+    // A block 3 answers the second request and then fails: it is never
+    // the head. Nothing is said yet: the head is still below it, and the
+    // request goes on waiting.
+    let lost3 = block(&id_of(&b2), 3, 1, 0, 2);
+    answers.borrow_mut().insert(id_of(&lost3), (fds[1], "in the block 3 that failed"));
+    failing.borrow_mut().insert(id_of(&lost3));
+    db.insert_block(lost3.clone()).unwrap();
+    switch(&mut db, &inbox, &mut seen);
+    assert_eq!(*db.get_head_state().block_id(), id_of(&b2));
+    assert!(db.get_state(&id_of(&lost3)).unwrap().invalid);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(sockets.block_hold_len(), 1);
+
+    // Another block 3 answers the third request and becomes the head. The
+    // second request is told `lost`, in place of the answer that named a
+    // block this node does not have; the third is sent its own.
+    let b3 = block(&id_of(&b2), 3, 1, 0, 3);
+    answers.borrow_mut().insert(id_of(&b3), (fds[2], "in block 3"));
+    db.insert_block(b3.clone()).unwrap();
+    assert_eq!(switch(&mut db, &inbox, &mut seen), Some(id_of(&b3)));
+    assert_eq!(before_publication.borrow().last(), Some(&(3, 1)));
+    assert_eq!(
+        seen[1..],
+        [(fds[1], lost_reply()), (fds[2], b"in block 3".to_vec())]
+    );
+    assert_eq!(sockets.block_hold_len(), 0);
+    // What `lost` is on the wire.
+    let reply: psibase::HttpReply = psio::from_pssz(&seen[1].1).unwrap();
+    assert_eq!(reply.status, 503);
+    assert_eq!(reply.contentType, "application/json");
+    let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(body["outcome"], "lost");
+    assert!(body["error"].as_str().is_some_and(|words| !words.is_empty()));
+    assert_eq!(body.as_object().unwrap().len(), 2);
+
+    // Later heads say nothing more to anybody.
+    let b4 = block(&id_of(&b3), 4, 1, 0, 3);
+    db.insert_block(b4.clone()).unwrap();
+    assert_eq!(switch(&mut db, &inbox, &mut seen), Some(id_of(&b4)));
+    assert_eq!(seen.len(), 3);
+
+    go.send(()).unwrap();
+    owner.join().unwrap();
+}

@@ -431,13 +431,14 @@ class Check:
 
     def push(self, node, packed):
         '''(applied, error text)'''
-        with node.post('/push_transaction?wait_for=applied', service='transact',
+        with node.post('/push_transaction?wait_for=block', service='transact',
                        headers={'Content-Type': 'application/octet-stream'}, data=packed) as result:
             if result.status_code != 200:
                 return (False, 'HTTP %d: %s' % (result.status_code, result.text.strip()[:300]))
-            trace = result.json()
-            if trace.get('error') is not None:
-                return (False, trace['error'])
+            try:
+                psinode.push_reply_trace(result)
+            except psinode.TransactionError as e:
+                return (False, e.trace['error'])
             return (True, None)
 
     def make_account(self, node, name, spki, verifier=None):
@@ -445,19 +446,14 @@ class Check:
         spec = {'key': spki, 'seq': 0, 'verifier': verifier}
         actions = [Action(name, 'auth-sig', 'setKeys', {'owner': spec, 'active': spec}),
                    Action(name, 'accounts', 'setAuthServ', {'authService': 'auth-sig'})]
-        # push_transaction?wait_for=applied returns before the next push
-        # sees the new account (doc/rust-node-review-notes.md): try again.
-        for attempt in range(20):
-            packed = node.pack_signed_transaction(Transaction(self.tapos(node), actions=actions, claims=[]))
-            applied, error = self.push(node, packed)
-            if applied:
-                # ...and before the next push sees the key.
-                self.wait_blocks(node, 2)
-                return
-            if 'does not exist' not in (error or ''):
-                break
-            time.sleep(0.3)
-        raise Exception(error)
+        # The reply of the level block comes when its block is the head, on
+        # both nodes, so the next push sees the new account and the key.
+        packed = node.pack_signed_transaction(Transaction(self.tapos(node), actions=actions, claims=[]))
+        applied, error = self.push(node, packed)
+        if not applied:
+            raise Exception(error)
+        # (Kept from before: two blocks before the next push uses the key.)
+        self.wait_blocks(node, 2)
 
     # ---- scenario: main --------------------------------------------------
 

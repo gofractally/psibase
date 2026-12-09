@@ -135,6 +135,12 @@ export default defineConfig((config) => ({
                     path.resolve(appDirectory, "src/guest-session.ts"),
                     path.resolve(appDirectory, "src/host/origin.ts"),
                 ],
+                // What /outside.html runs beside its own few lines (gofractally/psibase#2456): the rules of an
+                // outside request and the user's list. A chunk of its own so that the page that may connect to
+                // any https host loads these and NOT the host's ("client-host"), which would otherwise take them in.
+                "outside-page": ["src/host/outside.ts", "src/host/outside-store.ts", "src/host/storage-keys.ts", "src/host/failure.ts"].map((file) =>
+                    path.resolve(appDirectory, file),
+                ),
                 "client-host": [
                     "src/host/frame.ts",
                     "src/host/token-reader.ts",
@@ -164,7 +170,7 @@ export default defineConfig((config) => ({
                     // left in, every arrival of a new account asked for the
                     // stylesheet, was refused it, and logged a violation
                     // (gofractally/psibase#2404, the wallet e2e's step 4a).
-                    if (ctx.path.endsWith("arrive.html")) return html.replace(/\s*<link rel="stylesheet"[^>]*>/g, "");
+                    if (ctx.path.endsWith("arrive.html") || ctx.path.endsWith("outside.html")) return html.replace(/\s*<link rel="stylesheet"[^>]*>/g, "");
                     if (!ctx.path.endsWith("host.html")) return html;
                     // The shared worker's script is asked for WITH the frame's
                     // script, not after the frame has run: the file is named
@@ -202,6 +208,8 @@ export default defineConfig((config) => ({
                 // Switching an app to another of its accounts: the page in between (gofractally/psibase#2390).
                 switch: path.resolve(appDirectory, "switch.html"),
                 arrive: path.resolve(appDirectory, "arrive.html"),
+                // The one page that contacts hosts outside the network, a child of host.html (gofractally/psibase#2456).
+                outside: path.resolve(appDirectory, "outside.html"),
                 // Framed by the network's front page to ask whether this browser is signed in.
                 "signed-in": path.resolve(appDirectory, "signed-in.html"),
                 // Signs a terminal in: the link a terminal client shows names this file.

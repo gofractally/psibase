@@ -28,7 +28,7 @@ void EmitEvents::foo2(std::string s, int i)
    emit().history().e(s, i);
 }
 
-psibase::EventNumber EmitEvents::emitMerkle(std::string s)
+std::uint32_t EmitEvents::emitMerkle(std::string s)
 {
    return emit().merkle().m(s);
 }

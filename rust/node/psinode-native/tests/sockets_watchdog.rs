@@ -1065,3 +1065,76 @@ fn the_storage_use_is_read_by_a_privileged_service_only() {
     let (result, _) = run_action(&node, "x-nousage", None);
     assert_eq!(result, Err(Error::msg("kvGetStorageUsage requires privileges")));
 }
+
+/// What a block's `onBlock` sends to a socket of another thread waits
+/// until the block is the head (gofractally/psibase#2419): it is sent, in
+/// order, when the head is published on the block's chain; it is replaced
+/// by the node's own answer, once for each socket, when the head passes
+/// the block's number on another chain; and it stays while the head is
+/// below the block.
+#[test]
+fn what_on_block_sends_waits_for_the_head() {
+    use psinode_native::socket::{thread_socket_base, Foreign, SocketRouter};
+    use std::sync::mpsc;
+    let node = Node::new("socket-block-hold");
+    let router = SocketRouter::new();
+    node.sockets.attach_router(router.clone());
+    let (post, inbox) = mpsc::channel::<Foreign>();
+    router.register(1, Box::new(move |op| post.send(op).is_ok())).unwrap();
+    let share = node.system.shared_database.share();
+    let (go, steps) = mpsc::channel::<()>();
+    let (said, heard) = mpsc::channel::<i32>();
+    let owner = std::thread::spawn({
+        let router = router.clone();
+        move || {
+            let shared = share.attach().unwrap();
+            let writer = shared.create_writer();
+            let sockets = Sockets::new_thread(shared.clone(), thread_socket_base(1));
+            sockets.attach_router(router);
+            let socket = Recorder::new();
+            let dyn_socket: Rc<dyn Socket> = socket.clone();
+            sockets.add(&writer, &dyn_socket, None, None).unwrap();
+            said.send(socket.base().id.get()).unwrap();
+            steps.recv().unwrap();
+            sockets.remove_socket(&writer, &*socket).unwrap();
+            sockets.shutdown();
+        }
+    });
+    let fd = heard.recv().unwrap();
+    let id = |n: u8| psibase::Checksum256::from([n; 32]);
+    let sent = |inbox: &mpsc::Receiver<Foreign>| -> Vec<Vec<u8>> {
+        inbox
+            .try_iter()
+            .map(|op| match op {
+                Foreign::Send { data, .. } => data,
+                Foreign::Flags { .. } => b"flags".to_vec(),
+            })
+            .collect()
+    };
+    let lost = || b"lost".to_vec();
+    // Outside a block's onBlock: at once.
+    assert_eq!(node.sockets.send(&node.writer, fd, b"now", 0, None).unwrap(), 0);
+    assert_eq!(sent(&inbox), vec![b"now".to_vec()]);
+    for (num, texts) in [(5u32, vec!["five"]), (6, vec!["six", "six again"]), (7, vec!["seven"])] {
+        node.sockets.hold_for_block(num, id(num as u8));
+        for text in texts {
+            assert_eq!(node.sockets.send(&node.writer, fd, text.as_bytes(), 0, None).unwrap(), 0);
+        }
+        node.sockets.end_block_hold();
+    }
+    assert_eq!(sent(&inbox), Vec::<Vec<u8>>::new());
+    assert_eq!(node.sockets.block_hold_len(), 4);
+    // The head is below all of them: nothing.
+    node.sockets.release_block_hold(4, &|_| Some(id(0)), &lost);
+    assert_eq!(sent(&inbox), Vec::<Vec<u8>>::new());
+    // The head is a block 6 that is not the one that answered, on 5.
+    node.sockets
+        .release_block_hold(6, &|num| Some(if num == 5 { id(5) } else { id(60) }), &lost);
+    assert_eq!(sent(&inbox), vec![b"five".to_vec(), b"lost".to_vec()]);
+    assert_eq!(node.sockets.block_hold_len(), 1);
+    node.sockets.release_block_hold(7, &|num| Some(id(num as u8)), &lost);
+    assert_eq!(sent(&inbox), vec![b"seven".to_vec()]);
+    assert_eq!(node.sockets.block_hold_len(), 0);
+    go.send(()).unwrap();
+    owner.join().unwrap();
+}

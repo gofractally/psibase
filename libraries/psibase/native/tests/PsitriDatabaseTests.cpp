@@ -950,6 +950,80 @@ TEST_CASE("outside a section reads see what is published and writes are refused"
    REQUIRE(value(db, DbId::subjective, "a") == "two");
 }
 
+// The node's records (blockConfirm, producerChange, firstBlock): in the
+// node-local tree under their own bytes, written by native code only, read
+// through a database as they are published, inside a section or not.
+TEST_CASE("the record databases are written by native code and read through a database",
+          "[storage][psitri]")
+{
+   SharedDatabase     shared(directory("node-records"), config,
+                             psibase::storage::open_mode::create_new);
+   Sockets            sockets(shared);
+   SocketAutoCloseSet closing;
+   Database           db(shared, shared.emptyRevision());
+   auto               session = db.startWrite(shared.createWriter());
+   auto               writer  = shared.createWriter();
+   auto key = [](std::uint32_t n)
+   {
+      return std::string{static_cast<char>(n >> 24), static_cast<char>(n >> 16),
+                         static_cast<char>(n >> 8), static_cast<char>(n)};
+   };
+
+   for (DbId record : {DbId::blockConfirm, DbId::producerChange, DbId::firstBlock})
+   {
+      REQUIRE(value(db, record, key(2)) == "<missing>");
+      // no database session writes them, in a section or out of one
+      REQUIRE_THROWS(put(db, record, "x", key(2)));
+      REQUIRE_THROWS(db.kvRemoveRaw(record, span(key(2))));
+      db.checkoutSubjective();
+      REQUIRE_THROWS(put(db, record, "x", key(2)));
+      db.abortSubjective();
+   }
+
+   shared.kvPutSubjective(*writer, DbId::blockConfirm, span(key(7)), span("seven"));
+   shared.kvPutSubjective(*writer, DbId::blockConfirm, span(key(300)), span("three hundred"));
+   shared.kvPutSubjective(*writer, DbId::producerChange, span(key(5)), span("change"));
+   shared.kvPutSubjective(*writer, DbId::firstBlock, span(key(2)), span("first"));
+   // a row of a neighbour in the tree
+   shared.kvPutSubjective(*writer, DbId::nativeSubjective, span(key(7)), span("other"));
+
+   REQUIRE(value(db, DbId::blockConfirm, key(7)) == "seven");
+   REQUIRE(value(db, DbId::producerChange, key(5)) == "change");
+   REQUIRE(value(db, DbId::firstBlock, key(2)) == "first");
+   REQUIRE(value(db, DbId::producerChange, key(7)) == "<missing>");
+
+   // in order of block number, and no other database's rows
+   {
+      auto first = db.kvGreaterEqualRaw(DbId::blockConfirm, {}, 0);
+      REQUIRE(first);
+      CHECK(std::string(first->key.begin(), first->key.end()) == key(7));
+      auto next = db.kvGreaterEqualRaw(DbId::blockConfirm, span(key(8)), 0);
+      REQUIRE(next);
+      CHECK(std::string(next->key.begin(), next->key.end()) == key(300));
+      CHECK(std::string(next->value.begin(), next->value.end()) == "three hundred");
+      CHECK(!db.kvGreaterEqualRaw(DbId::blockConfirm, span(key(301)), 0));
+      auto newest = db.kvMaxRaw(DbId::blockConfirm, {});
+      REQUIRE(newest);
+      CHECK(std::string(newest->key.begin(), newest->key.end()) == key(300));
+      CHECK(!db.kvGreaterEqualRaw(DbId::firstBlock, span(key(3)), 0));
+   }
+
+   // A section reads the records as they are published (the node writes
+   // them between sections: a section holds the node-local write lock), and
+   // its commit leaves them as they are.
+   shared.kvRemoveSubjective(*writer, DbId::blockConfirm, span(key(7)));
+   shared.kvPutSubjective(*writer, DbId::blockConfirm, span(key(9)), span("nine"));
+   db.checkoutSubjective();
+   put(db, DbId::subjective, "one", "a");
+   REQUIRE(value(db, DbId::blockConfirm, key(9)) == "nine");
+   REQUIRE(value(db, DbId::blockConfirm, key(7)) == "<missing>");
+   REQUIRE(db.commitSubjective(sockets, closing));
+   REQUIRE(value(db, DbId::subjective, "a") == "one");
+   REQUIRE(value(db, DbId::blockConfirm, key(9)) == "nine");
+   REQUIRE(value(db, DbId::blockConfirm, key(7)) == "<missing>");
+   REQUIRE(value(db, DbId::blockConfirm, key(300)) == "three hundred");
+}
+
 TEST_CASE("sections on several threads lose no update and readers are not held",
           "[storage][psitri]")
 {
@@ -2013,4 +2087,113 @@ TEST_CASE("a tree committed by another thread's own session is stored in a revis
       auto four = blockWithIndex(shared, writer, shared.getHead(), blockId(4, 1), "four");
       checkBlock(shared, four, {"one", "two-b", "three", "four"}, {"two-a"});
    }
+}
+
+namespace
+{
+   // A socket that records what it is sent and with which block
+   struct HeldSocket : AutoCloseSocket
+   {
+      std::vector<std::string>*  log;
+      std::string                name;
+      explicit HeldSocket(std::vector<std::string>* log, std::string name)
+          : log(log), name(std::move(name))
+      {
+      }
+      void send(Writer&, std::span<const char>, std::uint32_t) override {}
+      void sendAt(Writer&, std::span<const char> data, std::uint32_t, const HeadBlock* head) override
+      {
+         auto stamp = head ? (*head)() : std::optional<BlockStamp>{};
+         log->push_back(name + ":" + std::string(data.begin(), data.end()) + "@" +
+                        (stamp ? std::to_string(stamp->blockNum) : std::string("-")));
+      }
+      void       sendLost(Writer&) override { log->push_back(name + ":lost"); }
+      SocketInfo info() const override { return HttpSocketInfo{}; }
+      void onClose(const std::optional<std::string>&) noexcept override
+      {
+         log->push_back(name + ":closed");
+      }
+   };
+}  // namespace
+
+TEST_CASE("what is sent in the callback of a block waits for the block to be the head",
+          "[storage][psitri][sockets]")
+{
+   // gofractally/psibase#2419, packages/system/Transact/PUSH-LEVELS.md N1/N3
+   SharedDatabase shared(directory("hold"), config, psibase::storage::open_mode::create_new);
+   auto           writer  = shared.createWriter();
+   auto           sockets = std::make_shared<Sockets>(shared);
+   std::vector<std::string> log;
+   auto a = std::make_shared<HeldSocket>(&log, "a");
+   auto b = std::make_shared<HeldSocket>(&log, "b");
+   auto c = std::make_shared<HeldSocket>(&log, "c");
+   for (auto& socket : {a, b, c})
+      sockets->add(*writer, socket);
+   auto send = [&](const std::shared_ptr<HeldSocket>& socket, std::string_view text, BlockNum head)
+   {
+      HeadBlock at = [&] { return std::optional{BlockStamp{head, blockId(head, 1)}}; };
+      REQUIRE(sockets->send(*writer, socket->id, std::span<const char>{text.data(), text.size()}, 0,
+                            &at) == 0);
+   };
+   auto idOn = [](std::uint8_t fork)
+   { return [fork](BlockNum num) { return blockId(num, fork); }; };
+   using Log = std::vector<std::string>;
+
+   // Outside the callback of a block nothing is kept
+   send(a, "now", 4);
+   CHECK(log == Log{"a:now@4"});
+   log.clear();
+
+   // In it everything is, in order; and a socket that the service lets go
+   // of when it has answered is not closed before it was sent to
+   sockets->holdForBlock(5, blockId(5, 1));
+   send(a, "one", 5);
+   send(b, "two", 5);
+   send(a, "three", 5);
+   {
+      SocketAutoCloseSet owner;
+      const auto flags = static_cast<std::uint32_t>(SocketFlags::autoClose) |
+                         static_cast<std::uint32_t>(SocketFlags::lockClose);
+      REQUIRE(sockets->setFlags(b->id, flags, flags, &owner, nullptr) == 0);
+      owner.close(*writer, *sockets);
+   }
+   sockets->endBlockHold();
+   // Another thread's sends are not this block's
+   std::thread([&] { send(c, "other thread", 4); }).join();
+   CHECK(log == Log{"c:other thread@4"});
+   log.clear();
+   CHECK(sockets->blockHoldSize() == 3);
+
+   // A head below the block: they stay
+   sockets->releaseBlockHold(*writer, 4, idOn(1));
+   CHECK(log.empty());
+   // The block is the head: sent in the order given, stamped with it, and
+   // the socket that was let go of closes after its reply
+   sockets->releaseBlockHold(*writer, 5, idOn(1));
+   CHECK(log == Log{"a:one@5", "b:two@5", "b:closed", "a:three@5"});
+   CHECK(sockets->blockHoldSize() == 0);
+   log.clear();
+
+   // Another block is published at that number: each socket is told once,
+   // in place of what it was sent; what was said in a later block stays
+   sockets->holdForBlock(6, blockId(6, 1));
+   send(a, "x", 6);
+   send(a, "y", 6);
+   send(c, "z", 6);
+   sockets->endBlockHold();
+   sockets->holdForBlock(8, blockId(8, 2));
+   send(c, "later", 8);
+   sockets->endBlockHold();
+   sockets->releaseBlockHold(*writer, 7, idOn(2));
+   CHECK(log == Log{"a:lost", "c:lost"});
+   CHECK(sockets->blockHoldSize() == 1);
+   log.clear();
+   sockets->releaseBlockHold(*writer, 8, idOn(2));
+   CHECK(log == Log{"c:later@8"});
+
+   // What is still kept when the node stops goes with the sockets
+   sockets->holdForBlock(9, blockId(9, 2));
+   send(a, "never", 9);
+   sockets->endBlockHold();
+   sockets->shutdown();
 }

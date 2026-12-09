@@ -153,10 +153,51 @@ pub trait Publish {
     fn publish(self) -> Result<BodyTypes, HostTypes::Error>;
 }
 
+/// Where a transaction is pushed: answered when a block containing it is
+/// published, so that what the page reads next has it
+/// (gofractally/psibase#2419).
+pub const PUSH_AT_BLOCK: &str = "/push_transaction?wait_for=block";
+
+/// The reply to a push (PUSH-LEVELS.md beside the transact service). Only
+/// what this plugin reads of it.
+#[derive(serde::Deserialize)]
+pub struct PushReply {
+    pub level: String,
+    pub outcome: String,
+    #[serde(default)]
+    pub trace: Option<psibase::TransactionTrace>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+impl PushReply {
+    /// None if the transaction is applied in a block; otherwise why it is
+    /// not known to be, in plain words.
+    pub fn failure(&self) -> Option<String> {
+        if self.outcome == "ok" {
+            return match self.level.as_str() {
+                "block" | "final" => None,
+                level => Some(format!(
+                    "The node answered at the level `{level}`: the transaction is not known to be in a block."
+                )),
+            };
+        }
+        Some(
+            self.error
+                .clone()
+                .or_else(|| self.trace.as_ref().and_then(|trace| trace.error_text()))
+                .unwrap_or_else(|| match self.outcome.as_str() {
+                    "expired" => "The transaction expired before it was in a block.".to_string(),
+                    outcome => format!("The transaction was not applied ({outcome})."),
+                }),
+        )
+    }
+}
+
 impl Publish for SignedTransaction {
     fn publish(self) -> Result<BodyTypes, HostTypes::Error> {
         Ok(Server::post(&HostTypes::PostRequest {
-            endpoint: "/push_transaction".to_string(),
+            endpoint: PUSH_AT_BLOCK.to_string(),
             body: HostTypes::BodyTypes::Bytes(psio::to_pssz(&self)),
         })?)
     }

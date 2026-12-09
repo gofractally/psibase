@@ -67,7 +67,7 @@ namespace psibase
       auto status = db.kvGet<StatusRow>(StatusRow::db, statusKey());
       if (!status || !status->head)
          return {};
-      return BlockStamp{status->head->header.blockNum, status->head->blockId, reportingInBlock};
+      return BlockStamp{status->head->header.blockNum, status->head->blockId};
    }
 
    static bool singleProducer(const StatusRow& status, AccountNumber producer)
@@ -243,6 +243,25 @@ namespace psibase
       auto restore        = psibase::finally{[&] { isProducing = oldIsProducing; }};
       isProducing         = true;
 
+      // What these callbacks send says "in this block", and the block is
+      // not the head yet: it is kept until the block is published, so
+      // that no caller is told of a block a query cannot read
+      // (gofractally/psibase#2419; Sockets::holdForBlock).
+      std::shared_ptr<Sockets> holding;
+      if (writer && systemContext.sockets)
+      {
+         if (auto status = db.kvGet<StatusRow>(StatusRow::db, statusKey()); status && status->head)
+         {
+            holding = systemContext.sockets;
+            holding->holdForBlock(status->head->header.blockNum, status->head->blockId);
+         }
+      }
+      auto endHold = psibase::finally{[&]
+                                      {
+                                         if (holding)
+                                            holding->endBlockHold();
+                                      }};
+
       for (const Action& action : actions)
       {
          if (action.sender != AccountNumber{})
@@ -283,16 +302,8 @@ namespace psibase
       auto actions = psio::pssz_view<NotifyRow>(notifySpan).actions().unpack();
 
       auto oldIsProducing = isProducing;
-      auto oldReporting   = reportingInBlock;
-      auto restore        = psibase::finally{[&]
-                                      {
-                                         isProducing      = oldIsProducing;
-                                         reportingInBlock = oldReporting;
-                                      }};
+      auto restore        = psibase::finally{[&] { isProducing = oldIsProducing; }};
       isProducing         = true;
-      // A reply sent from here says a transaction was applied in the block
-      // being executed; a rejected one is in no block.
-      reportingInBlock = trace.error ? 0 : current.header.blockNum;
 
       // A trace without an encoding goes to the callbacks cut: they are
       // told the outcome whatever the trace is (psibase/trace.hpp).

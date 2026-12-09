@@ -1,0 +1,20 @@
+[package]
+name = "bridge-core"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+description = "The bridge's rules over the token ledger and the relay, with no dependency on the chain"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# The token ledger's address and its constants: the bridge is written in
+# the token rule's own words.
+tokens-core = { path = "../../Tokens/core", version = "0.29.0" }
+psio.workspace = true
+
+[dev-dependencies]
+# THE REAL TOKEN RULE in the native tests: the in-memory ledger of tokens.
+tokens-core = { path = "../../Tokens/core", version = "0.29.0", features = ["model"] }

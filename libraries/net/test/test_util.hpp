@@ -343,6 +343,9 @@ void pushTransaction(psibase::BlockContext* ctx, psibase::Transaction trx);
 void setProducers(psibase::BlockContext* ctc, const psibase::ConsensusData& producers);
 
 psibase::Transaction setProducers(const psibase::ConsensusData& producers);
+// Makes `service` a verify service whose code is the named wasm file
+// (MockTransact::setVerify), in the block being built.
+void setVerify(psibase::BlockContext* ctx, std::string_view service, std::string_view wasmFile);
 
 std::vector<psibase::AccountNumber> makeAccounts(
     const std::vector<std::string_view>& producer_names);

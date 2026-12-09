@@ -86,6 +86,47 @@ namespace
 
 }  // namespace
 
+namespace
+{
+   // The trace a push's reply carries, or one that says its error (a
+   // reply with no trace: expired)
+   TransactionTrace traceOf(PushReply reply)
+   {
+      if (reply.trace)
+         return std::move(*reply.trace);
+      return TransactionTrace{.error = std::move(reply.error)};
+   }
+
+   // The reply to a push. One that waits for `block` is answered when the
+   // block the transaction is in has ended (a failure is answered at once).
+   HttpReply awaitReply(TestChain& t, AsyncHttpReply reply)
+   {
+      auto got = reply.poll();
+      if (!got)
+      {
+         t.startBlock();
+         got = reply.poll();
+      }
+      if (!got)
+         abortMessage("HTTP response not available");
+      return std::move(*got);
+   }
+   PushReply awaitPush(TestChain& t, AsyncHttpReply reply)
+   {
+      return unpackReply<PushReply>(awaitReply(t, reply));
+   }
+   TransactionTrace awaitTrace(TestChain& t, AsyncHttpReply reply)
+   {
+      return traceOf(awaitPush(t, reply));
+   }
+   template <typename Body>
+   AsyncHttpReply pushAt(TestChain& t, std::string_view level, const Body& body)
+   {
+      return t.asyncPost(Transact::service, "/push_transaction?wait_for=" + std::string{level},
+                         body);
+   }
+}  // namespace
+
 struct LoginInterface
 {
    void loginSys(std::string rootHost);
@@ -220,8 +261,7 @@ TEST_CASE("push_transaction: a sender whose authority is delegated to the produc
    auto             accounts = transactor<Accounts>{"root"_a, Accounts::service};
    auto             trx =
        t.signTransaction(t.makeTransaction({accounts.setAuthServ(AuthAny::service)}));
-   auto trace = t.post<TransactionTrace>(Transact::service, "/push_transaction?wait_for=applied",
-                                         PsszBody{std::move(trx)});
+   auto trace = awaitTrace(t, t.asyncPost(Transact::service, "/push_transaction?wait_for=block", PsszBody{std::move(trx)}));
    INFO(trace.error.value_or(""));
    CHECK(!trace.error);
    CHECK(t.from("root"_a).to<Accounts>().getAuthOf("root"_a).returnVal() == AuthAny::service);
@@ -233,8 +273,7 @@ TEST_CASE("Test push_transaction")
 
    auto httpPush = [&](const SignedTransaction& trx)
    {
-      return Result<void>(t.post<TransactionTrace>(
-          Transact::service, "/push_transaction?wait_for=applied", PsszBody{std::move(trx)}));
+      return Result<void>(awaitTrace(t, t.asyncPost(Transact::service, "/push_transaction?wait_for=block", PsszBody{std::move(trx)})));
    };
 
    SECTION("No signature")
@@ -273,14 +312,14 @@ TEST_CASE("Test push_transaction")
          // skip to the transaction expiration
          t.startBlock(expiration);
          t.finishBlock();
-         CHECK(Result<void>(reply.get<TransactionTrace>()).failed("signature invalid"));
+         CHECK(Result<void>(awaitTrace(t, reply)).failed("signature invalid"));
          CHECK(t.from(Accounts::service).to<Accounts>().getAuthOf(alice).returnVal() ==
                AuthSig::AuthSig::service);
       }
       SECTION("Missing")
       {
          trx.proofs.pop_back();
-         auto reply = t.post(Transact::service, "/push_transaction?wait_for=applied",
+         auto reply = t.post(Transact::service, "/push_transaction?wait_for=block",
                              PsszBody{std::move(trx)});
          CHECK(reply.status == HttpStatus::internalServerError);
          CHECK(t.from(Accounts::service).to<Accounts>().getAuthOf(alice).returnVal() ==
@@ -289,7 +328,7 @@ TEST_CASE("Test push_transaction")
       SECTION("Extra")
       {
          trx.proofs.push_back({});
-         auto reply = t.post(Transact::service, "/push_transaction?wait_for=applied",
+         auto reply = t.post(Transact::service, "/push_transaction?wait_for=block",
                              PsszBody{std::move(trx)});
          CHECK(reply.status == HttpStatus::internalServerError);
          CHECK(t.from(Accounts::service).to<Accounts>().getAuthOf(alice).returnVal() ==
@@ -316,7 +355,7 @@ TEST_CASE("Test push_transaction")
       auto           trx = t.signTransaction(t.makeTransaction({std::move(act)}, 5), {aliceKeys});
 
       t.setAutoRun(false);
-      auto reply = t.asyncPost(Transact::service, "/push_transaction?wait_for=applied",
+      auto reply = t.asyncPost(Transact::service, "/push_transaction?wait_for=block",
                                PsszBody{std::move(trx)});
       // Verify signatures
       while (t.runQueueItem())
@@ -352,7 +391,7 @@ TEST_CASE("Test push_transaction")
       // Now push the transaction
       t.runAll();
 
-      auto trace = reply.get<TransactionTrace>();
+      auto trace = awaitTrace(t, reply);
       CHECK(Result<void>(std::move(trace)).failed(expectMsg));
    }
    SECTION("Change verify service 2 keys")
@@ -373,7 +412,7 @@ TEST_CASE("Test push_transaction")
       t.startBlock();
 
       t.setAutoRun(false);
-      auto reply = t.asyncPost(Transact::service, "/push_transaction?wait_for=applied",
+      auto reply = t.asyncPost(Transact::service, "/push_transaction?wait_for=block",
                                PsszBody{std::move(trx)});
 
       // Count items in queue
@@ -412,7 +451,7 @@ TEST_CASE("Test push_transaction")
       // Now push the transaction
       t.runAll();
 
-      auto trace = reply.get<TransactionTrace>();
+      auto trace = awaitTrace(t, reply);
       CHECK(Result<void>(std::move(trace)).failed("service account has no code"));
    }
    SECTION("Duplicate push 2 keys error")
@@ -433,7 +472,7 @@ TEST_CASE("Test push_transaction")
       std::size_t                 remaining = 8;
       do
       {
-         replies.push_back(t.asyncPost(Transact::service, "/push_transaction?wait_for=applied",
+         replies.push_back(t.asyncPost(Transact::service, "/push_transaction?wait_for=block",
                                        PsszBody{trx}));
       } while (t.runQueueItem() && --remaining != 0);
 
@@ -441,9 +480,10 @@ TEST_CASE("Test push_transaction")
 
       for (auto& reply : replies)
       {
-         auto trace = reply.poll<TransactionTrace>();
-         REQUIRE(trace.has_value());
-         CHECK(trace->error.has_value());
+         auto answer = reply.poll<PushReply>();
+         REQUIRE(answer.has_value());
+         CHECK(answer->outcome == "trial_failed");
+         CHECK(answer->error.has_value());
       }
    }
    SECTION("verify flags")
@@ -487,7 +527,7 @@ TEST_CASE("Test push_transaction")
       SECTION("cancel flags")
       {
          t.setAutoRun(false);
-         auto reply = t.asyncPost(Transact::service, "/push_transaction?wait_for=applied",
+         auto reply = t.asyncPost(Transact::service, "/push_transaction?wait_for=block",
                                   PsszBody{strx});
          while (t.runQueueItem())
          {
@@ -501,7 +541,7 @@ TEST_CASE("Test push_transaction")
 
          t.runAll();
 
-         auto trace = reply.get<TransactionTrace>();
+         auto trace = awaitTrace(t, reply);
          CHECK(trace.error.value_or("") != "");
       }
    }
@@ -521,7 +561,7 @@ TEST_CASE("A pushed transaction is included only after its speculative run has p
    };
    auto push = [&](SignedTransaction trx)
    {
-      return t.asyncPost(Transact::service, "/push_transaction?wait_for=applied",
+      return t.asyncPost(Transact::service, "/push_transaction?wait_for=block",
                          PsszBody{std::move(trx)});
    };
    auto exists = [&](AccountNumber name)
@@ -542,7 +582,7 @@ TEST_CASE("A pushed transaction is included only after its speculative run has p
       REQUIRE(trace.has_value());
       CHECK_FALSE(trace->error.has_value());
       CHECK(exists("alice"_a));
-      CHECK(Result<void>(reply.get<TransactionTrace>()).succeeded());
+      CHECK(Result<void>(awaitTrace(t, reply)).succeeded());
    }
    SECTION("with signatures, both the run and the checks must have finished")
    {
@@ -562,7 +602,7 @@ TEST_CASE("A pushed transaction is included only after its speculative run has p
       auto trace = t.pushNextTransaction();
       REQUIRE(trace.has_value());
       CHECK_FALSE(trace->error.has_value());
-      CHECK(Result<void>(reply.get<TransactionTrace>()).succeeded());
+      CHECK(Result<void>(awaitTrace(t, reply)).succeeded());
    }
    SECTION("dropped, with the failure reported, when the run fails")
    {
@@ -573,7 +613,7 @@ TEST_CASE("A pushed transaction is included only after its speculative run has p
       REQUIRE(t.runQueueItem());
       // Never offered to a block; the submitter is told.
       CHECK_FALSE(t.pushNextTransaction().has_value());
-      CHECK(reply.get<TransactionTrace>().error.has_value());
+      CHECK(awaitTrace(t, reply).error.has_value());
       t.startBlock();
       CHECK_FALSE(t.pushNextTransaction().has_value());
    }
@@ -590,7 +630,7 @@ TEST_CASE("A pushed transaction is included only after its speculative run has p
       // Sent by the new account: refused where it is submitted, before any
       // speculative run, because its sender does not exist.
       auto refused =
-          t.post(Transact::service, "/push_transaction?wait_for=applied",
+          t.post(Transact::service, "/push_transaction?wait_for=block",
                  PsszBody{t.signTransaction(
                      t.makeTransaction({accounts.setAuthServ(AuthAny::service)}))});
       CHECK(refused.status == HttpStatus::internalServerError);
@@ -600,12 +640,12 @@ TEST_CASE("A pushed transaction is included only after its speculative run has p
       while (t.runQueueItem())
       {
       }
-      CHECK(secondReply.get<TransactionTrace>().error.has_value());
+      CHECK(awaitTrace(t, secondReply).error.has_value());
       auto trace = t.pushNextTransaction();
       REQUIRE(trace.has_value());
       CHECK_FALSE(trace->error.has_value());
       CHECK_FALSE(t.pushNextTransaction().has_value());
-      CHECK(Result<void>(firstReply.get<TransactionTrace>()).succeeded());
+      CHECK(Result<void>(awaitTrace(t, firstReply)).succeeded());
       CHECK(exists(bob));
 
       // Sent again once the first is in a block, both pass and are included.
@@ -622,8 +662,8 @@ TEST_CASE("A pushed transaction is included only after its speculative run has p
          REQUIRE(trace.has_value());
          CHECK_FALSE(trace->error.has_value());
       }
-      CHECK(Result<void>(again.get<TransactionTrace>()).succeeded());
-      CHECK(Result<void>(byBob.get<TransactionTrace>()).succeeded());
+      CHECK(Result<void>(awaitTrace(t, again)).succeeded());
+      CHECK(Result<void>(awaitTrace(t, byBob)).succeeded());
 
       // Or both in one transaction, with no block between.
       const auto carol   = "carol"_a;
@@ -635,7 +675,7 @@ TEST_CASE("A pushed transaction is included only after its speculative run has p
       trace = t.pushNextTransaction();
       REQUIRE(trace.has_value());
       CHECK_FALSE(trace->error.has_value());
-      CHECK(Result<void>(grouped.get<TransactionTrace>()).succeeded());
+      CHECK(Result<void>(awaitTrace(t, grouped)).succeeded());
    }
 }
 
@@ -647,10 +687,11 @@ TEST_CASE("Test firstAuth")
    auto alice = t.addAccount("alice");
    auto trx   = t.signTransaction(
        t.makeTransaction({Action{.sender = alice, .service = AccountNumber{"nop"}}}));
-   auto reply = t.post(Transact::service, "/push_transaction?wait_for=applied", PsszBody{trx});
+   auto reply = awaitReply(
+       t, t.asyncPost(Transact::service, "/push_transaction?wait_for=block", PsszBody{trx}));
    if (static_cast<int>(reply.status) < 400)
    {
-      CHECK(TraceResult{unpackReply<TransactionTrace>(std::move(reply))}.failed(""));
+      CHECK(TraceResult{traceOf(unpackReply<PushReply>(std::move(reply)))}.failed(""));
    }
 }
 
@@ -662,8 +703,7 @@ TEST_CASE("Test stats")
    auto trx   = t.signTransaction(
        t.makeTransaction({Action{.sender = alice, .service = AccountNumber{"nop"}}}));
    CHECK(
-       Result<void>(t.post<TransactionTrace>(
-                        Transact::service, "/push_transaction?wait_for=applied", PsszBody{trx}))
+       Result<void>(awaitTrace(t, t.asyncPost(Transact::service, "/push_transaction?wait_for=block", PsszBody{trx})))
            .succeeded());
 
    t.startBlock();
@@ -941,7 +981,7 @@ TEST_CASE("Test transaction size")
 
    SECTION("posted to push_transaction")
    {
-      auto post = [&](std::size_t size, std::string_view waitFor = "applied")
+      auto post = [&](std::size_t size, std::string_view waitFor = "block")
       {
          return t.asyncPost(Transact::service, "/push_transaction?wait_for=" + std::string{waitFor},
                             PsszBody{makeLargeTransaction(t, alice, size)});
@@ -990,11 +1030,11 @@ TEST_CASE("Test transaction size")
          CHECK(std::string_view{reply->body.data(), reply->body.size()}.contains(
              "A block on this chain holds at most 4194304 bytes"));
          // The next one is not held up.
-         CHECK(Result<void>(post(MiB).get<TransactionTrace>()).succeeded());
+         CHECK(Result<void>(awaitTrace(t, post(MiB))).succeeded());
       }
       SECTION("1 MiB: the client gets the trace")
       {
-         auto trace = post(MiB).get<TransactionTrace>();
+         auto trace = awaitTrace(t, post(MiB));
          CHECK(!isReduced(trace));
          CHECK(argumentBytes(trace) >= 2 * MiB);
          CHECK(Result<void>(std::move(trace)).succeeded());
@@ -1004,19 +1044,36 @@ TEST_CASE("Test transaction size")
          // A trace of 3.2 MiB, 6.4 MiB as JSON: about the largest that is
          // sent whole.
          auto size  = 16 * MiB / 10;
-         auto trace = post(size).get<TransactionTrace>();
+         auto trace = awaitTrace(t, post(size));
          CHECK(!isReduced(trace));
          CHECK(argumentBytes(trace) >= 2 * size);
          CHECK(Result<void>(std::move(trace)).succeeded());
       }
-      SECTION("8000 small actions: the client gets the trace")
+      // THE SIZE OF A TRACE OF SMALL ACTIONS, measured here with `nop`
+      // actions of 8 bytes of arguments (the packed trace, as
+      // `psio::to_pssz` gives it): 2,450 bytes, and 446 for each root
+      // action. Of the 446: 64 are the action's own trace; 32 are its
+      // entry in the argument of the resource service's `finishTx` (one
+      // `StorageUsage`, four counts of 8 bytes, for every root action,
+      // whether or not it stored anything: gofractally/psibase#2445; that
+      // argument was one entry for the whole transaction before: 8000
+      // actions then made 3,314,354 bytes and now make 3,570,450, which is
+      // why the count here was 8000 and no longer is); the rest is what
+      // `transact` records for each action it runs. r-transact sends a trace of up to 3,407,872 bytes (3.25 MiB)
+      // whole. So 7300 actions make 3,258,250 bytes: above 3 MiB and under
+      // that limit; 7800 make 3,481,250: just over it. A CHANGE TO WHAT A
+      // TRACE HOLDS FOR EACH ACTION MOVES THESE: when one of the two
+      // sections below fails, measure the trace again (its size for two
+      // counts gives the bytes an action), choose the counts anew and
+      // correct the figures here. The limit is not what changes.
+      SECTION("7300 small actions: the client gets the trace")
       {
-         // A trace of 3.2 MiB whose JSON text is 2.3 times its bytes
-         // (7.7 MB): member names, not hex.
-         std::size_t count = 8000;
-         auto        trace = t.asyncPost(Transact::service, "/push_transaction?wait_for=applied",
-                                         PsszBody{makeManyActionsTransaction(t, alice, count, 8)})
-                                 .get<TransactionTrace>();
+         // A trace of 3.1 MiB whose JSON text is 2.3 times its bytes:
+         // member names, not hex.
+         std::size_t count = 7300;
+         auto        trace = awaitTrace(
+             t, t.asyncPost(Transact::service, "/push_transaction?wait_for=block",
+                            PsszBody{makeManyActionsTransaction(t, alice, count, 8)}));
          CHECK(!isReduced(trace));
          std::size_t called = 0;
          auto        visit  = [&](this auto&& self, const ActionTrace& at) -> void
@@ -1030,24 +1087,36 @@ TEST_CASE("Test transaction size")
          for (const auto& at : trace.actionTraces)
             visit(at);
          CHECK(called == count);
-         CHECK(psio::to_pssz(trace).size() > 3 * MiB);
+         auto size = psio::to_pssz(trace).size();
+         CHECK(size > 3 * MiB);
+         CHECK(size < 13 * MiB / 4);
+         CHECK(Result<void>(std::move(trace)).succeeded());
+      }
+      SECTION("7800 small actions, just over what is sent whole: the client gets the outcome")
+      {
+         auto reply = awaitReply(
+             t, t.asyncPost(Transact::service, "/push_transaction?wait_for=block",
+                            PsszBody{makeManyActionsTransaction(t, alice, 7800, 8)}));
+         CHECK(reply.status == HttpStatus::ok);
+         auto trace = traceOf(unpackReply<PushReply>(std::move(reply)));
+         CHECK(isReduced(trace));
          CHECK(Result<void>(std::move(trace)).succeeded());
       }
       SECTION("12000 small actions: the client gets the outcome")
       {
-         auto reply = t.asyncPost(Transact::service, "/push_transaction?wait_for=applied",
-                                  PsszBody{makeManyActionsTransaction(t, alice, 12000, 8)})
-                          .get();
+         auto reply = awaitReply(
+             t, t.asyncPost(Transact::service, "/push_transaction?wait_for=block",
+                            PsszBody{makeManyActionsTransaction(t, alice, 12000, 8)}));
          CHECK(reply.status == HttpStatus::ok);
-         auto trace = unpackReply<TransactionTrace>(std::move(reply));
+         auto trace = traceOf(unpackReply<PushReply>(std::move(reply)));
          CHECK(isReduced(trace));
          CHECK(Result<void>(std::move(trace)).succeeded());
       }
       SECTION("2 MiB: the client gets the outcome")
       {
-         auto reply = post(2 * MiB).get();
+         auto reply = awaitReply(t, post(2 * MiB));
          CHECK(reply.status == HttpStatus::ok);
-         auto trace = unpackReply<TransactionTrace>(std::move(reply));
+         auto trace = traceOf(unpackReply<PushReply>(std::move(reply)));
          CHECK(isReduced(trace));
          CHECK(Result<void>(std::move(trace)).succeeded());
       }
@@ -1065,10 +1134,11 @@ TEST_CASE("Test transaction size")
          auto trace = t.pushNextTransaction();
          REQUIRE(!!trace);
          CHECK(TraceResult{std::move(*trace)}.succeeded());
-         auto answer = reply.poll<TransactionTrace>();
-         REQUIRE(!!answer);
-         CHECK(isReduced(*answer));
-         CHECK(Result<void>(std::move(*answer)).succeeded());
+         // Not before the block it is in has ended
+         CHECK(!reply.poll());
+         auto answer = awaitTrace(t, reply);
+         CHECK(isReduced(answer));
+         CHECK(Result<void>(std::move(answer)).succeeded());
       }
       SECTION("4.5 MiB: a client that waits for finality gets the outcome")
       {
@@ -1079,7 +1149,11 @@ TEST_CASE("Test transaction size")
          {
             t.startBlock();
             t.finishBlock();
-            answer = reply.poll<TransactionTrace>();
+            if (auto got = reply.poll<PushReply>())
+            {
+               CHECK(got->level == "final");
+               answer = traceOf(std::move(*got));
+            }
          }
          REQUIRE(!!answer);
          CHECK(isReduced(*answer));
@@ -1092,15 +1166,14 @@ TEST_CASE("Test transaction size")
              t.makeTransaction({Action{.sender  = alice,
                                        .service = AccountNumber{"no-such-svc"},
                                        .rawData = std::vector<char>(9 * MiB / 2, 'x')}}));
-         auto trace = t.post<TransactionTrace>(
-             Transact::service, "/push_transaction?wait_for=applied", PsszBody{std::move(trx)});
+         auto trace = awaitTrace(t, t.asyncPost(Transact::service, "/push_transaction?wait_for=block", PsszBody{std::move(trx)}));
          CHECK(isReduced(trace));
          CHECK(trace.error.value_or("") != "");
       }
       SECTION("5 MiB less 1 KiB: the largest body")
       {
          raiseBlockLimit();
-         auto trace = post(5 * MiB - 1024).get<TransactionTrace>();
+         auto trace = awaitTrace(t, post(5 * MiB - 1024));
          CHECK(isReduced(trace));
          CHECK(Result<void>(std::move(trace)).succeeded());
       }
@@ -1218,7 +1291,7 @@ TEST_CASE("Measure transaction size", "[.measure]")
       {
          auto trx   = makeLargeTransaction(t, alice, size, salt++);
          auto start = std::chrono::steady_clock::now();
-         auto reply = t.asyncPost(Transact::service, "/push_transaction?wait_for=applied",
+         auto reply = t.asyncPost(Transact::service, "/push_transaction?wait_for=block",
                                   PsszBody{std::move(trx)});
          std::printf("post %zu bytes: ", size);
          if (auto refused = reply.poll())
@@ -1245,7 +1318,7 @@ TEST_CASE("Measure transaction size", "[.measure]")
             auto start = std::chrono::steady_clock::now();
             std::printf("post %zu actions of %zu bytes (%zu bytes): ", count, argSize,
                         psio::to_pssz(trx).size());
-            auto reply = t.asyncPost(Transact::service, "/push_transaction?wait_for=applied",
+            auto reply = t.asyncPost(Transact::service, "/push_transaction?wait_for=block",
                                      PsszBody{std::move(trx)});
             if (auto refused = reply.poll())
             {
@@ -1257,5 +1330,524 @@ TEST_CASE("Measure transaction size", "[.measure]")
             }
             finish(reply, start);
          }
+   }
+}
+
+// gofractally/psibase#2419: push_transaction answers at one of four levels.
+// The wire is PUSH-LEVELS.md beside this service.
+namespace
+{
+   std::string hexOf(const Checksum256& id)
+   {
+      static constexpr char digits[] = "0123456789abcdef";
+      std::string           result;
+      for (auto byte : id)
+      {
+         auto b = static_cast<unsigned char>(byte);
+         result.push_back(digits[b >> 4]);
+         result.push_back(digits[b & 15]);
+      }
+      return result;
+   }
+
+   PushBlock headOf(TestChain& t)
+   {
+      auto status = t.kvGet<StatusRow>(StatusRow::db, statusKey());
+      return PushBlock{status->head->header.blockNum, hexOf(status->head->blockId)};
+   }
+
+   std::string idOf(const SignedTransaction& trx)
+   {
+      return hexOf(sha256(trx.transaction.data(), trx.transaction.size()));
+   }
+
+   std::string textOf(const HttpReply& reply)
+   {
+      return std::string{reply.body.begin(), reply.body.end()};
+   }
+}  // namespace
+
+TEST_CASE("push_transaction: the level asked for is one of four, and `applied` is none of them")
+{
+   DefaultTestChain t;
+   auto             accounts = transactor<Accounts>{Accounts::service, Accounts::service};
+   auto             trx      = t.signTransaction(t.makeTransaction(
+       {accounts.newAccount("alice"_a, AuthAny::service, NewAccountMode::requireNew)}, 30));
+   auto exists = [&]
+   { return t.from(Accounts::service).to<Accounts>().exists("alice"_a).returnVal(); };
+
+   for (std::string_view level : {"applied", "Final", "block,final", "0"})
+   {
+      INFO("wait_for=" << level);
+      auto reply = pushAt(t, level, PsszBody{trx}).get();
+      CHECK(reply.status == HttpStatus::badRequest);
+      CHECK(reply.contentType == "text/plain");
+      CHECK(textOf(reply) == "wait_for is one of none, speculative, block, final");
+   }
+   CHECK_FALSE(exists());
+
+   SECTION("`none` with `after` is refused: nobody waits")
+   {
+      auto reply =
+          t.asyncPost(Transact::service, "/push_transaction?wait_for=none&after=1", PsszBody{trx})
+              .get();
+      CHECK(reply.status == HttpStatus::badRequest);
+      CHECK(textOf(reply).contains("after needs a wait_for that waits"));
+      CHECK_FALSE(exists());
+   }
+   SECTION("no level named is `final`")
+   {
+      auto reply = t.asyncPost(Transact::service, "/push_transaction", PsszBody{trx});
+      std::optional<PushReply> answer;
+      for (int i = 0; i < 8 && !answer; ++i)
+      {
+         t.startBlock();
+         t.finishBlock();
+         answer = reply.poll<PushReply>();
+      }
+      REQUIRE(!!answer);
+      CHECK(answer->level == "final");
+      CHECK(answer->outcome == "ok");
+   }
+}
+
+TEST_CASE("push_transaction at `none`: answered when accepted, with the id and nothing else")
+{
+   DefaultTestChain t;
+   auto             accounts = transactor<Accounts>{Accounts::service, Accounts::service};
+   auto             trx      = t.signTransaction(t.makeTransaction(
+       {accounts.newAccount("alice"_a, AuthAny::service, NewAccountMode::requireNew)}));
+   auto exists = [&]
+   { return t.from(Accounts::service).to<Accounts>().exists("alice"_a).returnVal(); };
+   // Nothing runs but the request itself
+   t.setAutoRun(false);
+   auto binary = GENERATE(false, true);
+   HttpRequestBuilder request;
+   if (binary)
+      request.header(HttpHeader{"Accept", "application/octet-stream"});
+   auto reply = t.asyncHttp(std::move(request).post(
+                                Transact::service, "/push_transaction?wait_for=none", PsszBody{trx}))
+                    .get();
+   REQUIRE(reply.status == HttpStatus::ok);
+   CHECK(reply.contentType == (binary ? "application/octet-stream" : "application/json"));
+   auto answer = binary ? psio::from_pssz<PushReply>(reply.body)
+                        : unpackReply<PushReply>(std::move(reply));
+   CHECK(answer.level == "none");
+   CHECK(answer.outcome == "ok");
+   CHECK(answer.id == idOf(trx));
+   CHECK(!answer.head);
+   CHECK(!answer.block);
+   CHECK(!answer.trace);
+   CHECK(!answer.error);
+   // Not tried yet; it goes the way of any push afterwards
+   CHECK_FALSE(exists());
+   t.runAll();
+   CHECK(exists());
+}
+
+TEST_CASE("push_transaction at `speculative`: the trial's result and the head it ran against")
+{
+   DefaultTestChain t;
+   auto             exists = [&](AccountNumber name)
+   { return t.from(Accounts::service).to<Accounts>().exists(name).returnVal(); };
+
+   SECTION("passed: marked speculative, names no block, and nothing is applied")
+   {
+      auto accounts = transactor<Accounts>{Accounts::service, Accounts::service};
+      auto trx      = t.signTransaction(t.makeTransaction(
+          {accounts.newAccount("alice"_a, AuthAny::service, NewAccountMode::requireNew)}));
+      t.setAutoRun(false);
+      auto reply = pushAt(t, "speculative", PsszBody{trx});
+      CHECK(!reply.poll());
+      auto head = headOf(t);
+      // The trial and its continuation
+      REQUIRE(t.runQueueItem());
+      auto answer = reply.get<PushReply>();
+      CHECK(answer.level == "speculative");
+      CHECK(answer.outcome == "ok");
+      CHECK(answer.id == idOf(trx));
+      REQUIRE(!!answer.head);
+      CHECK(*answer.head == head);
+      CHECK(!answer.block);
+      REQUIRE(!!answer.trace);
+      CHECK(!answer.trace->error);
+      CHECK(!answer.error);
+      CHECK_FALSE(exists("alice"_a));
+      // It is queued like any other
+      auto trace = t.pushNextTransaction();
+      REQUIRE(!!trace);
+      CHECK(!trace->error);
+      CHECK(exists("alice"_a));
+   }
+   SECTION("the signature is checked on a later head: `head` is still the trial's")
+   {
+      auto alice    = t.addAccount("alice", aliceKeys.first);
+      auto accounts = transactor<Accounts>{alice, Accounts::service};
+      auto trx      = t.signTransaction(
+          t.makeTransaction({accounts.setAuthServ(AuthAny::service)}, 30), {aliceKeys});
+      t.setAutoRun(false);
+      auto reply = pushAt(t, "speculative", PsszBody{trx});
+      auto trialHead = headOf(t);
+      // The trial; the signature check is still queued
+      REQUIRE(t.runQueueItem());
+      CHECK(!reply.poll());
+      t.startBlock();
+      t.finishBlock();
+      t.startBlock();
+      t.finishBlock();
+      auto laterHead = headOf(t);
+      REQUIRE(laterHead.number > trialHead.number);
+      REQUIRE(t.runQueueItem());
+      CHECK_FALSE(t.runQueueItem());
+      auto answer = reply.get<PushReply>();
+      CHECK(answer.level == "speculative");
+      CHECK(answer.outcome == "ok");
+      REQUIRE(!!answer.head);
+      CHECK(*answer.head == trialHead);
+      // The trace is the trial's, kept until the signature was checked
+      REQUIRE(!!answer.trace);
+      CHECK(!answer.trace->error);
+      CHECK(!answer.trace->actionTraces.empty());
+      CHECK(!answer.block);
+   }
+   SECTION("failed: `trial_failed`, with the trace and the head")
+   {
+      t.addAccount("alice");
+      auto accounts = transactor<Accounts>{Accounts::service, Accounts::service};
+      auto trx      = t.signTransaction(t.makeTransaction(
+          {accounts.newAccount("alice"_a, AuthAny::service, NewAccountMode::requireNew)}));
+      t.setAutoRun(false);
+      auto reply = pushAt(t, "speculative", PsszBody{trx});
+      auto head  = headOf(t);
+      REQUIRE(t.runQueueItem());
+      auto answer = reply.get<PushReply>();
+      CHECK(answer.level == "speculative");
+      CHECK(answer.outcome == "trial_failed");
+      REQUIRE(!!answer.head);
+      CHECK(*answer.head == head);
+      REQUIRE(!!answer.error);
+      CHECK(*answer.error != "");
+      REQUIRE(!!answer.trace);
+      CHECK(answer.trace->error == answer.error);
+      CHECK(!answer.block);
+      CHECK_FALSE(t.pushNextTransaction().has_value());
+   }
+}
+
+TEST_CASE("push_transaction at `block`: answered when the block has ended, naming it")
+{
+   DefaultTestChain t;
+   auto             accounts = transactor<Accounts>{Accounts::service, Accounts::service};
+   auto             trx      = t.signTransaction(t.makeTransaction(
+       {accounts.newAccount("alice"_a, AuthAny::service, NewAccountMode::requireNew)}, 30));
+   auto exists = [&]
+   { return t.from(Accounts::service).to<Accounts>().exists("alice"_a).returnVal(); };
+
+   // Tried, queued and applied in the block being built
+   auto reply = pushAt(t, "block", PsszBody{trx});
+   // Applied, and nobody is told: nothing can read the block yet
+   CHECK(!reply.poll());
+   t.finishBlock();
+   auto head   = headOf(t);
+   auto answer = reply.get<PushReply>();
+   CHECK(answer.level == "block");
+   CHECK(answer.outcome == "ok");
+   CHECK(answer.id == idOf(trx));
+   REQUIRE(!!answer.block);
+   // The block it is in is the head, by number and id: a read made now is
+   // at that block or later
+   CHECK(*answer.block == head);
+   CHECK(!answer.head);
+   REQUIRE(!!answer.trace);
+   CHECK(!answer.trace->error);
+   CHECK(!answer.error);
+
+   SECTION("it is applied")
+   {
+      CHECK(exists());
+   }
+   SECTION("pushed again while it is not final: answered at once from the record, same block")
+   {
+      auto again = pushAt(t, "block", PsszBody{trx}).get<PushReply>();
+      INFO(again.error.value_or(""));
+      CHECK(again.level == "block");
+      CHECK(again.outcome == "ok");
+      REQUIRE(!!again.block);
+      CHECK(*again.block == *answer.block);
+   }
+   SECTION("pushed again once it is final and forgotten: the trial refuses the duplicate")
+   {
+      for (int i = 0; i < 3; ++i)
+      {
+         t.startBlock();
+         t.finishBlock();
+      }
+      auto again = pushAt(t, "block", PsszBody{trx}).get<PushReply>();
+      CHECK(again.level == "speculative");
+      CHECK(again.outcome == "trial_failed");
+      CHECK(!again.block);
+      REQUIRE(!!again.error);
+      INFO(*again.error);
+      CHECK(again.error->contains("duplicate"));
+   }
+}
+
+TEST_CASE("push_transaction at `final`: names the block the transaction is in")
+{
+   DefaultTestChain t;
+   auto             accounts = transactor<Accounts>{Accounts::service, Accounts::service};
+   auto             trx      = t.signTransaction(t.makeTransaction(
+       {accounts.newAccount("alice"_a, AuthAny::service, NewAccountMode::requireNew)}, 30));
+   auto finalReply = pushAt(t, "final", PsszBody{trx});
+   // The same transaction, by someone who waits for less
+   auto blockReply = pushAt(t, "block", PsszBody{trx});
+   t.finishBlock();
+   auto in = headOf(t);
+   // `block` is answered now; `final` is not
+   auto atBlock = blockReply.get<PushReply>();
+   CHECK(atBlock.level == "block");
+   REQUIRE(!!atBlock.block);
+   CHECK(*atBlock.block == in);
+   CHECK(!finalReply.poll());
+
+   std::optional<PushReply> answer;
+   for (int i = 0; i < 8 && !answer; ++i)
+   {
+      t.startBlock();
+      t.finishBlock();
+      answer = finalReply.poll<PushReply>();
+   }
+   REQUIRE(!!answer);
+   CHECK(answer->level == "final");
+   CHECK(answer->outcome == "ok");
+   CHECK(answer->id == idOf(trx));
+   REQUIRE(!!answer->block);
+   // The containing block, not the block at which it became final
+   CHECK(*answer->block == in);
+   CHECK(headOf(t).number > in.number);
+   REQUIRE(!!answer->trace);
+   CHECK(!answer->trace->error);
+}
+
+TEST_CASE("push_transaction: a failed trial ends a wait for `block` or `final` at once")
+{
+   DefaultTestChain t;
+   t.addAccount("alice");
+   auto accounts = transactor<Accounts>{Accounts::service, Accounts::service};
+   auto trx      = t.signTransaction(t.makeTransaction(
+       {accounts.newAccount("alice"_a, AuthAny::service, NewAccountMode::requireNew)}));
+   std::string_view level = GENERATE("block", "final");
+   INFO("wait_for=" << level);
+   // No block ends between the push and the reply
+   t.setAutoRun(false);
+   auto reply = pushAt(t, level, PsszBody{trx});
+   REQUIRE(t.runQueueItem());
+   auto answer = reply.get<PushReply>();
+   CHECK(answer.level == "speculative");
+   CHECK(answer.outcome == "trial_failed");
+   CHECK(!answer.block);
+   REQUIRE(!!answer.error);
+   CHECK(*answer.error != "");
+}
+
+TEST_CASE("push_transaction: the trial passed and the block refused it: `failed`, never the trial")
+{
+   DefaultTestChain t;
+   auto             accounts = transactor<Accounts>{Accounts::service, Accounts::service};
+   // Two transactions that each create the same account. Each passes its
+   // trial (neither is in a block); the block applies one.
+   auto first = t.signTransaction(t.makeTransaction(
+       {accounts.newAccount("alice"_a, AuthAny::service, NewAccountMode::requireNew)}, 5));
+   auto second = t.signTransaction(t.makeTransaction(
+       {accounts.newAccount("alice"_a, AuthAny::service, NewAccountMode::requireNew)}, 6));
+   std::string_view level = GENERATE("block", "final");
+   INFO("wait_for=" << level);
+   t.setAutoRun(false);
+   auto firstReply  = pushAt(t, "block", PsszBody{first});
+   auto secondReply = pushAt(t, level, PsszBody{second});
+   while (t.runQueueItem())
+   {
+   }
+   auto trace = t.pushNextTransaction();
+   REQUIRE(!!trace);
+   CHECK(!trace->error);
+   trace = t.pushNextTransaction();
+   REQUIRE(!!trace);
+   REQUIRE(!!trace->error);
+   // Told at once, in the block's words
+   auto answer = secondReply.get<PushReply>();
+   CHECK(answer.level == "block");
+   CHECK(answer.outcome == "failed");
+   CHECK(answer.id == idOf(second));
+   CHECK(!answer.block);
+   CHECK(!answer.head);
+   REQUIRE(!!answer.error);
+   CHECK(*answer.error == *trace->error);
+   REQUIRE(!!answer.trace);
+   CHECK(answer.trace->error == trace->error);
+   // The first is answered when its block ends
+   CHECK(!firstReply.poll());
+   t.finishBlock();
+   CHECK(firstReply.get<PushReply>().outcome == "ok");
+}
+
+TEST_CASE("push_transaction: `expired` when its time passes and it is in no block")
+{
+   DefaultTestChain t;
+   auto             accounts = transactor<Accounts>{Accounts::service, Accounts::service};
+   auto             trx      = t.signTransaction(t.makeTransaction(
+       {accounts.newAccount("alice"_a, AuthAny::service, NewAccountMode::requireNew)}, 5));
+   std::string_view level = GENERATE("block", "final");
+   INFO("wait_for=" << level);
+   t.setAutoRun(false);
+   auto reply = pushAt(t, level, PsszBody{trx});
+   // Tried and queued, and no block takes it
+   while (t.runQueueItem())
+   {
+   }
+   CHECK(!reply.poll());
+   auto expiration = trx.transaction->tapos().expiration().unpack();
+   t.startBlock(expiration);
+   t.finishBlock();
+   std::optional<PushReply> answer;
+   for (int i = 0; i < 8 && !answer; ++i)
+   {
+      t.startBlock();
+      t.finishBlock();
+      answer = reply.poll<PushReply>();
+   }
+   REQUIRE(!!answer);
+   CHECK(answer->level == "block");
+   CHECK(answer->outcome == "expired");
+   CHECK(answer->id == idOf(trx));
+   CHECK(!answer->block);
+   CHECK(!answer->trace);
+   REQUIRE(!!answer->error);
+   CHECK(*answer->error == "The transaction expired before it was in a block.");
+   CHECK_FALSE(t.from(Accounts::service).to<Accounts>().exists("alice"_a).returnVal());
+}
+
+// What the tester cannot show: it has one thread, publishes a block when it
+// ends, and never gives one up. Each of these is the node's to test
+// (PUSH-LEVELS.md, "What the service needs from the node"). They are hidden
+// and fail with the name of what they wait for when asked for by name:
+//   psitest Transact-test.wasm "[needs-node]"
+TEST_CASE("needs the node: push_transaction at `block`: a query sent on receipt reads that block or later",
+          "[.][needs-node]")
+{
+   FAIL("needs the node's hold (N1): a reply sent from the acceptBlock callback of block N is "
+        "held until N is published as the node's head");
+}
+TEST_CASE("needs the node: push_transaction: the block is never published: 503 {\"outcome\":\"lost\"}",
+          "[.][needs-node]")
+{
+   FAIL("needs the node's hold (N1): another block published at N answers each held socket "
+        "once with 503 and outcome `lost`");
+}
+TEST_CASE("needs the node: push_transaction: the node stops with a request held: 503 {\"outcome\":\"wait_ended\"}",
+          "[.][needs-node]")
+{
+   FAIL("needs the node's stop (N5): held requests are answered `wait_ended` after the last "
+        "block is published");
+}
+TEST_CASE("needs the node: push_transaction: the reply carries the UI events of the run", "[.][needs-node]")
+{
+   FAIL("needs the events of a run handed to onSpecTrx / onTrx beside the trace "
+        "(gofractally/psibase#2408)");
+}
+
+// A chain's block holds at most 8 MiB (the ceiling of maxBlockSize; 4 MiB
+// unless the chain raises it), so that is the largest transaction r-transact's
+// callbacks are ever run for, whether it was pushed here (at most 5 MiB) or
+// came in another producer's block. Its trace is about twice its size. The
+// callbacks must hold that and answer: a trap in one leaves whoever waits
+// without an answer until the transaction expires. The node logs a callback
+// that fails ("onTransaction failed", "onBlock failed"); the ctest
+// t-Transact-push-callbacks runs this case and the push-level cases and fails
+// on either line.
+TEST_CASE("push_transaction: the largest transactions a chain accepts")
+{
+   DefaultTestChain      t;
+   auto                  alice = t.addAccount("alice");
+   constexpr std::size_t MiB   = 1024 * 1024;
+   REQUIRE(t.from(Transact::service).to<Transact>().setMaxBlockSize(8 * MiB).succeeded());
+   t.finishBlock();
+
+   SECTION("8 MiB in a block, nobody waiting here")
+   {
+      auto trx = makeLargeTransaction(t, alice, 8 * MiB - 4096);
+      CHECK(TraceResult{t.pushTransaction(trx)}.succeeded());
+      t.finishBlock();
+   }
+   SECTION("8 MiB that fails in a block, nobody waiting here")
+   {
+      auto trx = t.signTransaction(
+          t.makeTransaction({Action{.sender  = alice,
+                                    .service = AccountNumber{"no-such-svc"},
+                                    .rawData = std::vector<char>(8 * MiB - 4096, 'x')}}));
+      CHECK(TraceResult{t.pushTransaction(trx)}.failed(""));
+      t.finishBlock();
+   }
+   SECTION("the largest that can be pushed, waiting for `block`: outcome, id and block")
+   {
+      auto trx   = makeLargeTransaction(t, alice, 5 * MiB - 1024);
+      auto reply = pushAt(t, "block", PsszBody{trx});
+      CHECK(!reply.poll());
+      t.finishBlock();
+      auto answer = reply.get<PushReply>();
+      CHECK(answer.level == "block");
+      CHECK(answer.outcome == "ok");
+      CHECK(answer.id == idOf(trx));
+      REQUIRE(!!answer.block);
+      CHECK(*answer.block == headOf(t));
+      // The trace is too large to keep and send: a marker stands for it
+      REQUIRE(!!answer.trace);
+      REQUIRE(answer.trace->actionTraces.size() == 1);
+      CHECK(answer.trace->actionTraces[0].action.service == RTransact::service);
+      CHECK(!answer.trace->error);
+   }
+   SECTION("large, passes its trial and fails in the block: `failed` at once, with the error")
+   {
+      // A small transaction creates an account; a large one runs 2 MiB
+      // of arguments and then creates the same account. Each passes its
+      // trial; the block applies the small one, and the large one fails
+      // with a trace of more than 4 MiB, which is more than is sent.
+      auto accounts = transactor<Accounts>{Accounts::service, Accounts::service};
+      auto create = accounts.newAccount("bob"_a, AuthAny::service, NewAccountMode::requireNew);
+      auto first  = t.signTransaction(t.makeTransaction({create}, 20));
+      auto second = t.signTransaction(
+          t.makeTransaction({Action{.sender  = alice,
+                                    .service = Nop::service,
+                                    .method  = MethodNumber{"nop"},
+                                    .rawData = std::vector<char>(2 * MiB, 'x')},
+                             create},
+                            21));
+      t.setAutoRun(false);
+      auto firstReply  = pushAt(t, "block", PsszBody{first});
+      auto secondReply = pushAt(t, "block", PsszBody{second});
+      while (t.runQueueItem())
+      {
+      }
+      // Both passed their trials: nobody is told anything yet
+      CHECK(!firstReply.poll());
+      CHECK(!secondReply.poll());
+      auto trace = t.pushNextTransaction();
+      REQUIRE(!!trace);
+      CHECK(!trace->error);
+      trace = t.pushNextTransaction();
+      REQUIRE(!!trace);
+      REQUIRE(!!trace->error);
+      auto answer = secondReply.get<PushReply>();
+      CHECK(answer.level == "block");
+      CHECK(answer.outcome == "failed");
+      CHECK(answer.id == idOf(second));
+      CHECK(!answer.block);
+      REQUIRE(!!answer.error);
+      CHECK(*answer.error == *trace->error);
+      REQUIRE(!!answer.trace);
+      REQUIRE(answer.trace->actionTraces.size() == 1);
+      CHECK(answer.trace->actionTraces[0].action.service == RTransact::service);
+      t.finishBlock();
+      CHECK(firstReply.get<PushReply>().outcome == "ok");
    }
 }

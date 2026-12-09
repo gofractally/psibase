@@ -14,11 +14,12 @@
 //         as long as it likes; only the time spent pushing is counted.
 //   get   Repeats one cheap query.
 //
-// The node answers a push when the transaction has been applied (or is
-// final), never before: push_transaction has no mode that does not wait.
-// So the number of transactions in flight is the number of connections,
+// The node answers a push at the level asked for (--wait-for: none,
+// speculative, block or final; gofractally/psibase#2419). With `block`,
+// the default, a transaction is in flight until its block is published,
+// so the number of transactions in flight is the number of connections,
 // and the throughput a run can reach is bounded by
-// connections / (time to be applied). Use enough connections.
+// connections / (time to be in a published block). Use enough connections.
 //
 // See tests/timing/usage_metering.py for a complete run against a node.
 use std::collections::BTreeMap;
@@ -39,7 +40,9 @@ enum Mode {
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq)]
 enum WaitFor {
-    Applied,
+    None,
+    Speculative,
+    Block,
     Final,
 }
 
@@ -88,7 +91,7 @@ struct Args {
     forwarded_per_connection: Option<std::net::Ipv4Addr>,
 
     /// push: when the node answers
-    #[clap(long, value_enum, default_value = "applied")]
+    #[clap(long, value_enum, default_value = "block")]
     wait_for: WaitFor,
 
     /// push: the account that sends the transfers (repeatable; all sign with
@@ -262,13 +265,18 @@ async fn one_request(request: reqwest::RequestBuilder, push: bool) -> Result<(),
         ));
     }
     if push {
-        // The reply is the transaction's trace
-        let trace: serde_json::Value =
+        // The reply is a PushReply (packages/system/Transact/PUSH-LEVELS.md):
+        // `outcome` is "ok" when the level asked for was reached; otherwise
+        // `error` says why not, in words.
+        let reply: serde_json::Value =
             serde_json::from_slice(&body).map_err(|_| "reply is not JSON".to_string())?;
-        match trace.get("error") {
-            Some(serde_json::Value::Null) | None => {}
-            Some(serde_json::Value::String(e)) => return Err(failure_kind(e)),
-            Some(other) => return Err(failure_kind(&other.to_string())),
+        match reply.get("outcome").and_then(|outcome| outcome.as_str()) {
+            Some("ok") => {}
+            Some(outcome) => {
+                let words = reply.get("error").and_then(|e| e.as_str()).unwrap_or(outcome);
+                return Err(failure_kind(words));
+            }
+            None => return Err("reply names no outcome".to_string()),
         }
     }
     Ok(())
@@ -614,7 +622,9 @@ async fn main() -> Result<(), anyhow::Error> {
                 return Err(anyhow!("push needs at least one --from account"));
             }
             let wait_for = match args.wait_for {
-                WaitFor::Applied => "applied",
+                WaitFor::None => "none",
+                WaitFor::Speculative => "speculative",
+                WaitFor::Block => "block",
                 WaitFor::Final => "final",
             };
             let push_url = service_url(

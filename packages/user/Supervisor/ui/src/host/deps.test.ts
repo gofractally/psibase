@@ -23,6 +23,7 @@ const made = async (status: number, token: string | undefined = "a-token") => {
         sibling: (app, path) => `https://${app}.example${path}`,
         submit: async () => ({ id: "", block: 0, floor: 0 }),
         refused,
+        outside: () => Promise.reject(new Error("no outside request in this test")),
         log: () => undefined,
     } as Environment);
     return { deps, asked, refused };
@@ -84,6 +85,7 @@ describe("a query says the block it wants to be answered at or after (gofractall
             session: 1,
             sibling: (app, path) => `https://${app}.example${path}`,
             submit: async () => ({ id: "", block: 0, floor: 0 }),
+            outside: () => Promise.reject(new Error("no outside request in this test")),
             log: () => undefined,
         } as Environment);
         return { deps, sent };

@@ -8,6 +8,7 @@ from predicates import *
 from test_psibase import TestPackage, make_package_repository
 from services import XAdmin, Transact
 from psibase import Transaction, Action
+from psinode import TransactionError, push_reply_trace
 import testutil
 import os
 import re
@@ -18,7 +19,7 @@ import unittest
 
 NUM = 'Psibase-Block'
 ID = 'Psibase-Block-Id'
-IN = 'Psibase-In-Block'
+GONE = 'Psibase-In-Block'    # no reply has it (gofractally/psibase#2419)
 EXPOSE = 'Access-Control-Expose-Headers'
 FOREVER = 'max-age=31536000, immutable'
 
@@ -142,44 +143,40 @@ class TestBlockStamp(unittest.TestCase):
             self.assertUnstamped(reply)
 
     @testutil.psinode_test
-    def test_applied_transaction(self, cluster):
+    def test_block_reply(self, cluster):
         a = cluster.complete(*testutil.generate_names(1))[0]
         a.boot(packages=['Minimal', 'Explorer'])
         a.wait(new_block())
 
-        # A query is read at a block and is in none
-        with a.get('/common/tapos/head') as reply:
-            reply.raise_for_status()
-            self.stamp(reply)
-            self.assertNotIn(IN, reply.headers)
-
-        # The reply that says a transaction was applied is sent from inside
-        # the block the transaction is in. That block is not the one the
-        # reply was read at (it has no id yet): it is named beside it, and
-        # the transaction's effect is in the state from that block on.
+        # The reply that says a transaction is in a block
+        # (gofractally/psibase#2419, packages/system/Transact/PUSH-LEVELS.md)
+        # names the block in its body, with its id. The node holds the reply
+        # until that block is its head, so the block the reply is stamped
+        # with is the block the transaction is in: the same number and the
+        # same id, which is the id the chain has for it.
         trx = Transaction(a.get_tapos(), actions=[
             Action('transact', 'transact', 'setSnapTime', {'seconds': 1000000})], claims=[])
         packed = a.pack_signed_transaction(trx, [])
-        with a.post('/push_transaction?wait_for=applied', service='transact',
+        with a.post('/push_transaction?wait_for=block', service='transact',
                     headers={'Content-Type': 'application/octet-stream'}, data=packed) as reply:
             reply.raise_for_status()
-            self.assertIsNone(reply.json()['error'])
+            body = reply.json()
             (num, id) = self.stamp(reply)
-            self.assertEqual(len(reply.raw.headers.getlist(IN)), 1, reply.raw.headers)
-            inBlock = int(reply.headers[IN])
-            self.assertIn(IN, [name.strip() for name in reply.headers[EXPOSE].split(',')])
-        # This asserts the only path there is today: the transaction was
-        # applied in the block being produced, whose parent is the head the
-        # reply was read at. A callback run while an older block is replayed
-        # would name that block, and the relation to the stamp would differ.
-        self.assertEqual(inBlock, num + 1)
-        # The block it named becomes the head, on top of the one stamped
-        while self.head(a) < inBlock:
-            a.wait(new_block())
+            head = self.head(a)
+            # No header names the block: Psibase-In-Block is gone
+            self.assertNotIn(GONE, reply.headers)
+            self.assertNotIn(GONE, reply.headers[EXPOSE])
+        self.assertEqual((body['level'], body['outcome']), ('block', 'ok'))
+        self.assertIsNone(body['trace']['error'])
+        self.assertRegex(body['id'], r'\A[0-9a-f]{64}\Z')
+        self.assertIsNone(body.get('head'))
+        self.assertEqual(body['block'], {'number': num, 'id': id})
+        # It was the head when the reply came
+        self.assertGreaterEqual(head, num)
         self.assertEqual(self.block_id(a, num), id)
 
     @testutil.psinode_test
-    def test_repush_applied(self, cluster):
+    def test_repush_in_a_block(self, cluster):
         a = cluster.complete(*testutil.generate_names(1))[0]
         a.boot(packages=['Minimal', 'Explorer'])
         a.install(sources=[testutil.test_packages()], packages=['Counter'])
@@ -187,11 +184,11 @@ class TestBlockStamp(unittest.TestCase):
 
         # A transaction that is pushed again, byte for byte (the same id),
         # after it was applied is in the block it was applied in and in no
-        # other (gofractally/psibase#2368). Only the reply sent while it
-        # was being applied names that block. The answer to a second push
-        # names none: it is the first application, told again, and it is
-        # read at that block or a later one, so that what it is stamped
-        # with has the transaction.
+        # other (gofractally/psibase#2368). The answer to a second push,
+        # while that block is not final, is the first application told
+        # again from the record: it names the same block, and it is read
+        # at that block or a later one, so that what it is stamped with
+        # has the transaction (gofractally/psibase#2419).
         def push(packed):
             begin = time.monotonic()
             (status, trace, named, num) = self.push(a, packed)
@@ -204,33 +201,28 @@ class TestBlockStamp(unittest.TestCase):
         self.assertEqual(self.value(trace), 1)
         self.assertIsNotNone(first)
 
-        # Pushed again at once: its block is still being produced. It is
-        # answered as applied: by the node when that block is the head or,
-        # if it arrived in the moment between the end of the block and its
-        # publication, when the block is final (a limit the node states:
-        # replyAppliedLate). Either way no block is named and the stamp has
-        # the transaction; which of the two it was is not asserted.
+        # Pushed again at once. The first reply was held until its block
+        # was the head, so this is the answer from the record of the
+        # application: the same trace and the same block.
         (trace, named, num, _) = push(packed)
-        print('first push in block %d; pushed again at once: stamped %d' % (first, num))
+        print('first push in block %d; pushed again at once: in block %s, stamped %d' % (first, named, num))
         self.assertIsNone(trace['error'])
         self.assertEqual(self.value(trace), 1)
-        self.assertIsNone(named)
+        self.assertEqual(named, first)
         self.assertGreaterEqual(num, first)
 
-        # Pushed again when its block has just become the head: this is the
-        # answer from the record of the application. It comes at once and
-        # not from the end of a later block, which is where a transaction
-        # that is tracked was answered before (the next block ends a second
-        # from now); it is read at the head; and it names no block. (The
-        # moment is found by looking: a push whose answer is not back
-        # before the next block is made again with a new transaction.)
+        # The answer from the record comes at once and not from the end of
+        # a later block (the next block ends a second from now), and it is
+        # read at the head. (The moment is found by looking: a push whose
+        # answer is not back before the next block is made again with a
+        # new transaction.)
         for attempt in range(5):
             packed = self.inc(a, 'counter')
             (trace, first, _, _) = push(packed)
             self.assertIsNone(trace['error'])
             count = self.value(trace)
-            while self.head(a) < first:
-                time.sleep(0.01)
+            # The reply came when its block was the head, not before
+            self.assertGreaterEqual(self.head(a), first)
             (trace, named, num, elapsed) = push(packed)
             header = a.get_block_header()
             print('in block %d; pushed again: stamped %d after %.3f s; then head %d' % (
@@ -243,12 +235,12 @@ class TestBlockStamp(unittest.TestCase):
         self.assertLess(elapsed, 0.5)
         self.assertIsNone(trace['error'])
         self.assertEqual(self.value(trace), count)
-        self.assertIsNone(named)
+        self.assertEqual(named, first)
         self.assertEqual(num, first)
 
         # Blocks later the block is final, nobody waits, and the record is
-        # gone: the same bytes are tried, and refused as already in the
-        # chain
+        # gone: the same bytes are tried, and the trial refuses them as
+        # already in the chain. No block is named.
         while self.head(a) < first + 4:
             time.sleep(0.1)
         (trace, named, _, _) = push(packed)
@@ -273,90 +265,103 @@ class TestBlockStamp(unittest.TestCase):
         # it is from: the pushes that are to be held carry a session
         user = self.session(a, 'pusher-one')
 
-        # A transaction that depends on one that was just applied
-        # (gofractally/psibase#2368). The reply that says the first was
-        # applied comes while its block is being produced, and a trial is
-        # of the head, which is the block before: there the account the
-        # second is sent by does not exist. The second says which block it
-        # must be tried at or after (`after`), the node holds it, untried,
+        # A transaction that says which block it must be tried at or after
+        # (`after`, gofractally/psibase#2368): the node holds it, untried,
         # until that block is its head, and it is applied: never refused.
+        #
+        # The reply that says a transaction is in a block comes when that
+        # block is the head (gofractally/psibase#2419), so one that depends
+        # on it needs no `after`: tried at once, the account the second is
+        # sent by exists. What is held here is a push that names the block
+        # after the first one's, which is above the head.
         count = 0
         for name in ['alice-push', 'bobby-push', 'carol-push', 'david-push', 'erica-push']:
-            (status, trace, first, _) = self.push(a, self.create(a, name))
+            (status, trace, first, num) = self.push(a, self.create(a, name))
             self.assertEqual(status, 200)
             self.assertIsNone(trace['error'])
             self.assertIsNotNone(first)
-            (status, trace, second, _) = self.push(user, self.inc(a, name), after=first)
+            # The reply of the level block is stamped with its block
+            self.assertEqual(num, first)
+            if name == 'alice-push':
+                # with no `after`, and no session: not refused
+                (status, trace, second, _) = self.push(a, self.inc(a, name))
+                self.assertEqual(status, 200, trace)
+                self.assertIsNone(trace['error'])
+                count += 1
+                self.assertEqual(self.value(trace), count)
+                self.assertGreater(second, first)
+                continue
+            (status, trace, second, _) = self.push(user, self.inc(a, name), after=first + 1)
             self.assertEqual(status, 200, trace)
             self.assertIsNone(trace['error'])
             count += 1
             self.assertEqual(self.value(trace), count)
-            # It was tried once the first one's block was the head, so it
-            # is in the block after it: held for the rest of one block
-            self.assertEqual(second, first + 1)
-            print('%s: created in block %d, its transaction in block %d' % (name, first, second))
+            # It was tried once the block it named was the head, so it is
+            # in a block after that one
+            self.assertGreater(second, first + 1)
+            print('%s: created in block %d, its transaction, held for block %d, in block %d' % (name, first, first + 1, second))
 
         # Held with final to wait for, and with nothing said (which is to
         # wait for final): the same, and the reply is the one such a push
-        # gets, which names no block
+        # gets: it names the block the transaction is in, and is read at
+        # that block or a later one
         for (name, query) in [('fiona-push', 'wait_for=final'), ('gregg-push', None)]:
             (status, trace, first, _) = self.push(a, self.create(a, name))
             self.assertIsNone(trace['error'])
-            (status, trace, named, num) = self.push(user, self.inc(a, name), after=first, query=query)
+            (status, trace, named, num) = self.push(user, self.inc(a, name), after=first + 1, query=query)
             self.assertEqual(status, 200, trace)
             self.assertIsNone(trace['error'])
             count += 1
             self.assertEqual(self.value(trace), count)
-            self.assertIsNone(named)
-            # in a block after the first one's, which the reply is read after
-            self.assertGreater(num, first)
+            self.assertGreater(named, first + 1)
+            self.assertGreaterEqual(num, named)
 
         # The same transaction pushed again while it is held, by somebody
         # else and with no block named, waits with the first: it is not
-        # tried on the side (it would be refused: its sender does not exist
-        # at the head) and it is applied once.
-        self.next_block(a)
+        # tried on the side (it would then be in an earlier block than the
+        # one it is held for) and it is applied once.
         (status, trace, first, _) = self.push(a, self.create(a, 'henry-push'))
         self.assertIsNone(trace['error'])
         packed = self.inc(a, 'henry-push')
         def second():
             time.sleep(0.05)
             return self.push(a, packed)
-        replies = self.together([lambda: self.push(user, packed, after=first), second])
+        replies = self.together([lambda: self.push(user, packed, after=first + 1), second])
         count += 1
         for (status, trace, named, _) in replies:
             self.assertEqual(status, 200, trace)
             self.assertIsNone(trace['error'])
             self.assertEqual(self.value(trace), count)
-            self.assertEqual(named, first + 1)
+            self.assertGreater(named, first + 1)
+        self.assertEqual(replies[0][2], replies[1][2])
         (status, trace, _, _) = self.push(a, self.inc(a, 'henry-push'))
         count += 1
         self.assertEqual(self.value(trace), count)
 
         # `after` at or below the head changes nothing, with either thing to
         # wait for and with none, and needs no session
-        for (query, after) in [('wait_for=applied', self.head(a)), ('wait_for=applied', 1),
+        for (query, after) in [('wait_for=block', self.head(a)), ('wait_for=block', 1),
                                ('wait_for=final', self.head(a)), (None, self.head(a))]:
             (status, trace, named, num) = self.push(a, self.inc(a, 'alice-push'), after=after, query=query)
             self.assertEqual(status, 200, trace)
             self.assertIsNone(trace['error'])
-            if query == 'wait_for=applied':
-                self.assertEqual(named, num + 1)
+            if query == 'wait_for=block':
+                self.assertEqual(named, num)
             else:
-                self.assertIsNone(named)
+                self.assertGreaterEqual(num, named)
 
         # A transaction that was held and then fails its trial is refused as
         # a trial refuses: a trace with the error, not a word about blocks
         (status, trace, first, _) = self.push(a, self.inc(a, 'alice-push'))
         self.assertIsNone(trace['error'])
-        (status, trace, named, _) = self.push(user, self.create(a, 'alice-push'), after=first)
+        (status, trace, named, _) = self.push(user, self.create(a, 'alice-push'), after=first + 1)
         self.assertEqual(status, 200, trace)
         self.assertIn('account already exists', trace['error'])
         self.assertIsNone(named)
         # and so is one whose sender does not pass the first check
         (status, trace, first, _) = self.push(a, self.inc(a, 'alice-push'))
         self.assertIsNone(trace['error'])
-        (status, trace, named, _) = self.push(user, self.inc(a, 'grace-push'), after=first)
+        (status, trace, named, _) = self.push(user, self.inc(a, 'grace-push'), after=first + 1)
         self.assertEqual(status, 200, trace)
         self.assertIsNotNone(trace['error'])
         print('held, then refused at the first check: %s' % trace['error'])
@@ -452,13 +457,13 @@ class TestBlockStamp(unittest.TestCase):
             self.next_block(a)
             (status, trace, first, _) = self.push(a, packed.pop())
             self.assertIsNone(trace['error'])
-            # (all of them were held: the block was not the head yet)
-            self.assertLess(self.head(a), first)
-            replies = self.together([lambda p=p: self.push(user, p, after=first) for p in packed])
+            # (all of them were held: the block after it was not the head yet)
+            self.assertLess(self.head(a), first + 1)
+            replies = self.together([lambda p=p: self.push(user, p, after=first + 1) for p in packed])
             for (status, trace, named, _) in replies:
                 self.assertEqual(status, 200, trace)
                 self.assertIsNone(trace['error'])
-                self.assertEqual(named, first + 1)
+                self.assertGreater(named, first + 1)
 
         # The rest is asked of b, which no longer hears of blocks: what it
         # holds, it holds for 3 seconds, and then gives up.
@@ -524,7 +529,7 @@ class TestBlockStamp(unittest.TestCase):
         gone = users[2]
         def abandon(packed):
             try:
-                with gone.post('/push_transaction?wait_for=applied&after=%d' % after, service='transact',
+                with gone.post('/push_transaction?wait_for=block&after=%d' % after, service='transact',
                                headers={'Content-Type': 'application/octet-stream'}, data=packed, timeout=0.5) as reply:
                     return reply.status_code
             except Exception as e:
@@ -656,21 +661,35 @@ class TestBlockStamp(unittest.TestCase):
             self.assertLess(time.monotonic(), end, 'not held in time')
             time.sleep(0.02)
 
-    def push(self, node, packed, after=None, query='wait_for=applied'):
+    def push(self, node, packed, after=None, query='wait_for=block'):
         '''Pushes a packed transaction. Returns the status, the trace (or the
-        text, if the node did not answer with a trace), the block the reply
-        names as the transaction's, and the block it is stamped with.'''
+        text, if the transaction was not accepted: a refusal is words), the
+        number of the block the reply names as the transaction's (None if
+        it names none), and the block the reply is stamped with.'''
         args = [query] if query else []
         if after is not None:
             args.append('after=%s' % after)
         with node.post('/push_transaction' + ('?' + '&'.join(args) if args else ''), service='transact',
                        headers={'Content-Type': 'application/octet-stream'}, data=packed) as reply:
-            named = reply.raw.headers.getlist(IN)
-            self.assertLessEqual(len(named), 1, reply.raw.headers)
-            json = reply.headers.get('Content-Type', '').startswith('application/json')
-            (num, _) = self.stamp(reply) if NUM in reply.headers else (None, None)
-            return (reply.status_code, reply.json() if json else reply.text,
-                    int(named[0]) if named else None, num)
+            self.assertNotIn(GONE, reply.headers)
+            (num, id) = self.stamp(reply) if NUM in reply.headers else (None, None)
+            if reply.status_code != 200:
+                return (reply.status_code, reply.text, None, num)
+            body = reply.json()
+            try:
+                trace = push_reply_trace(reply)
+                # In a block, which the reply is read at or after
+                block = body['block']
+                self.assertIn(body['level'], ['block', 'final'])
+                self.assertRegex(block['id'], r'\A[0-9a-f]{64}\Z')
+                self.assertGreaterEqual(num, block['number'])
+                if num == block['number']:
+                    self.assertEqual(id, block['id'])
+                return (200, trace, block['number'], num)
+            except TransactionError as e:
+                # In no block, and the reply says so by naming none
+                self.assertIsNone(body.get('block'))
+                return (200, e.trace, None, num)
 
     def value(self, trace):
         '''What counter's inc returned: the counter after it'''
@@ -701,6 +720,9 @@ class TestBlockStamp(unittest.TestCase):
         exposed = [name.strip() for name in reply.headers[EXPOSE].split(',')]
         self.assertIn(NUM, exposed)
         self.assertIn(ID, exposed)
+        # and nothing names a block the answer is "in"
+        self.assertNotIn(GONE, reply.headers)
+        self.assertNotIn(GONE, exposed)
         return (int(num), id)
 
     def assertUnstamped(self, reply):

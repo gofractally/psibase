@@ -28,7 +28,7 @@ use crate::blocknet::ConnectionState;
 use crate::node::{hex, other, Node};
 use psibase::{Block, BlockInfo, BlockNum, BlockSignatureInfo, Checksum256, SignedBlock};
 use psinode_native::fork_db::{
-    get_block_num, ConsensusAlgorithm, ForkDb, ForkResult, LightHeaderState, SnapshotLoader,
+    get_block_num, BlockHeaderState, ConsensusAlgorithm, ForkDb, ForkResult, LightHeaderState, SnapshotLoader,
     SnapshotSender, Xid,
 };
 use psinode_native::Error;
@@ -90,6 +90,44 @@ impl SnapshotStats {
             self.rows_sent,
             self.snapshots_sent,
         )
+    }
+}
+
+/// Verifies a `BlockConfirm` of the block of `state` as the consensus does
+/// the one a block carries (`verify_irreversible_signature`): `commits` by
+/// a quorum of the block's producers and, if a change of the producers is
+/// pending at the block, `nextCommits` by a quorum of the set that takes
+/// over. For the `finality` part of a producer change record
+/// (`LIGHT-RECORDS.md`).
+pub fn verify_block_confirm(chain: &ForkDb, state: &BlockHeaderState, aux: &[u8]) -> Result<(), Error> {
+    let commits: BlockConfirm = psio::from_pssz(aux).map_err(|e| Error::msg(format!("BlockConfirm: {e}")))?;
+    if commits.blockNum != state.block_num() {
+        return Err(Error::msg("the BlockConfirm is of another block"));
+    }
+    if state.producers.algorithm != ConsensusAlgorithm::Bft {
+        return Err(Error::msg("a BlockConfirm of a block that is not under BFT"));
+    }
+    crate::bft::verify_msig(
+        chain,
+        false,
+        state.get_prods_auth_revision()?,
+        state.block_id(),
+        &commits.commits,
+        &state.producers,
+    )?;
+    match (&state.next_producers, &commits.nextCommits) {
+        (Some(next), Some(next_commits)) => {
+            let revision = next
+                .auth_state
+                .borrow()
+                .as_ref()
+                .map(|auth| auth.revision.clone())
+                .ok_or_else(|| Error::msg("Auth services not loaded"))?;
+            crate::bft::verify_msig(chain, false, revision, state.block_id(), next_commits, next)
+        }
+        (Some(_), None) => Err(Error::msg("nextCommits required during joint consensus")),
+        (None, Some(_)) => Err(Error::msg("Unexpected nextCommits outside joint consensus")),
+        (None, None) => Ok(()),
     }
 }
 

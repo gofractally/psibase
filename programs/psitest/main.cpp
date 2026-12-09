@@ -617,6 +617,10 @@ struct test_chain
          vmReplayCapture.finish(db, revision, blockContext->current);
          head                     = revision;
          db.setHead(*writer, revision);
+         // What the block's callback sent was kept until the block is the
+         // head, as on a node (Sockets::holdForBlock)
+         sys->sockets->releaseBlockHold(*writer, blockContext->current.header.blockNum,
+                                        [&](psibase::BlockNum) { return blockId; });
          db.removeRevisions(*writer, blockId);  // temp rule: head is now irreversible
          PSIBASE_LOG_CONTEXT_BLOCK(logger, blockContext->current.header, blockId);
          PSIBASE_LOG(logger, info) << "Produced block";

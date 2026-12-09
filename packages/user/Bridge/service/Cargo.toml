@@ -1,0 +1,48 @@
+[package]
+name = "bridge"
+description = "Moves a token between chains: locked at home, wrapped abroad"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+server = "r-bridge"
+# THE BRIDGE'S QUERIES ARE READ BY THE OTHER CHAIN'S PAGE, which cannot
+# sign in here (bridge.md "The user interface"). They say only which local
+# token stands for which token of another chain, and what is locked for a
+# chain: nothing of any account.
+# The site: the client plugin (`/client-plugin.wasm`) and the terminal
+# view (`/cli.view.wasm`), which the build puts in ../client-plugin/dist.
+data = [
+    { src = "../client-plugin/dist", dst = "/" },
+]
+postinstall = [
+    { sender = "bridge", service = "http", method = "setPublic", data = { isPublic = true } },
+]
+
+[dependencies]
+bridge-core = { path = "../core", version = "0.29.0" }
+relay = { path = "../../Relay/service", version = "0.29.0" }
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase_macros.workspace = true
+async-graphql.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+psibase-user-workspace-hack.workspace = true
+
+[dev-dependencies]
+bridge-pkg = { path = "..", version = "0.29.0" }
+bridge-test-pkg = { path = "../test", version = "0.29.0" }
+bridge-test-relay = { path = "../test/relay", version = "0.29.0" }
+tokens-pkg = { path = "../../Tokens", version = "0.29.0" }
+tokens = { path = "../../Tokens/service", version = "0.29.0" }
+# The real relay between tester chains (src/real_tests.rs): its packages,
+# so that the tests install this tree's Merkle and Relay, and the crate
+# that carries real messages.
+relay-testing = { path = "../../Relay/testing", version = "0.29.0" }
+relay-core = { path = "../../Relay/core", version = "0.29.0" }
+relay-pkg = { path = "../../Relay", version = "0.29.0" }
+merkle-pkg = { path = "../../Merkle", version = "0.29.0" }

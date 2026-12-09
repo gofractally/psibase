@@ -94,11 +94,11 @@ forward and the broker delivers the call again when `decide` was given; the
 view's `decisions`, `request`, `decide`, `readers`, `forget_reader`), `request_payment`
 (below), `pay`,
 `my_permission`, `give_up`,
-`to_units`, `to_decimal`, `deposit_into`, `withdraw_from`, `balance_of_user`,
+`to_units`, `to_decimal`, `deposit_into`, `withdraw_from`, `accept_into`, `balance_of_user`,
 `acceptance` (whether the signed-in user has accepted the one token the app
 names: "none", "accepted" or "rejected"; the user is not asked; `../TERMS-PAGE.md`).
 
-`withdraw_from` and `balance_of_user` have NATIVE TESTS ONLY (`tests/wallet.rs`): no
+`withdraw_from`, `accept_into` and `balance_of_user` have NATIVE TESTS ONLY (`tests/wallet.rs`): no
 second app calls them end to end yet, and they are not reachable from a browser page
 until the host's consent work lands. `withdraw_from` leaves the whole-only rule to the
 service (a part leaves an escrow only under an offer with the partial bit); the plugin

@@ -557,10 +557,9 @@ pub fn activity_row(activity: api::Activity, token: &api::TokenInfo, me: &str) -
 
 /// What a view says of a command that was APPLIED: the host's reply to
 /// `submit` said so (both hosts answer `Applied` only from the node's
-/// reply to a push that waited for application). A host confirms
-/// application without naming a block when the node's reply has no
-/// `Psibase-In-Block` (clpsi driver.rs `outcome_of` / `applied_at`; the
-/// browser's supervisor.ts `pushAnswered`): then it is "applied", no more.
+/// reply to a push that waited for `block`, which names the block the
+/// transaction is in). `block` is that block's number; a host that named
+/// none (`host::Applied::block` is optional) is said as "applied", no more.
 pub fn receipt_text(done: &str, block: Option<u32>) -> String {
     match block {
         Some(block) if block > 0 => format!("{done}: applied in block {block}"),

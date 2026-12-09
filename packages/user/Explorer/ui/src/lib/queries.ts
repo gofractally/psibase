@@ -2,12 +2,16 @@ import type {
     BlockHeader,
     BlockRecord,
     Connection,
+    ConsensusChanges,
     ConsensusData,
+    EventRootBlocks,
+    BlockMerkleEvents,
+    MerkleEventsUnavailable,
     Producer,
-    TransactionLocation,
+    TimeGaps,
 } from "./types";
 
-import { getJson } from "@psibase/common-lib";
+import { getJson, postGraphQLGetJson, proxyUrl } from "@psibase/common-lib";
 
 import { graphqlAuth } from "@shared/lib/graphql/graphql-auth";
 import { callPluginFunction } from "@shared/lib/plugins";
@@ -22,9 +26,9 @@ const parseOptional = <T>(json: string | undefined): T | null =>
 // ---------------------------------------------------------------------------
 // Explorer service (block log)
 //
-// Block and transaction lookups go through the explorer plugin, which sends the
-// logged-in user's credentials (the service redacts transactions the viewer is
-// not a party to) and decodes action payloads into `data`.
+// The explorer service answers from block headers only: a block's number, id,
+// time, producer, roots and size. It has no query for a transaction, an
+// action or a count of either, for anybody.
 // ---------------------------------------------------------------------------
 
 export type BlockRangeArgs = BlockRange;
@@ -36,20 +40,12 @@ export const fetchBlocks = async (
         await callPluginFunction(explorer.blockLog.getBlocks, [args]),
     ) as Connection<BlockRecord>;
 
-/** Full block including decoded action payloads, merkle roots, and consensus changes. */
+/** One block: its whole header (roots, an announced consensus) and its size. */
 export const fetchBlock = async (
     blockNum: number,
 ): Promise<BlockRecord | null> =>
     parseOptional<BlockRecord>(
         await callPluginFunction(explorer.blockLog.getBlock, [blockNum]),
-    );
-
-/** Block without action payloads. */
-export const fetchBlockSummary = async (
-    blockNum: number,
-): Promise<BlockRecord | null> =>
-    parseOptional<BlockRecord>(
-        await callPluginFunction(explorer.blockLog.getBlockSummary, [blockNum]),
     );
 
 export const fetchBlockHeader = async (
@@ -61,16 +57,81 @@ export const fetchBlockHeader = async (
 export const fetchHead = async (): Promise<BlockHeader | null> =>
     (await callPluginFunction(explorer.blockLog.getHead, [])) ?? null;
 
-export const findTransaction = async (
-    id: string,
-    maxBlocks?: number,
-): Promise<TransactionLocation | null> =>
-    parseOptional<TransactionLocation>(
-        await callPluginFunction(explorer.blockLog.findTransaction, [
-            id,
-            maxBlocks,
+/** How many blocks one look back through the headers covers. */
+export const SCAN_BLOCKS = 5000;
+
+export const fetchConsensusChanges = async (
+    before?: number,
+): Promise<ConsensusChanges> =>
+    JSON.parse(
+        await callPluginFunction(explorer.blockLog.getConsensusChanges, [
+            before,
+            SCAN_BLOCKS,
         ]),
-    );
+    ) as ConsensusChanges;
+
+export const fetchTimeGaps = async (before?: number): Promise<TimeGaps> =>
+    JSON.parse(
+        await callPluginFunction(explorer.blockLog.getTimeGaps, [
+            before,
+            SCAN_BLOCKS,
+        ]),
+    ) as TimeGaps;
+
+export const fetchMerkleEventBlocks = async (
+    before?: number,
+): Promise<EventRootBlocks> =>
+    JSON.parse(
+        await callPluginFunction(explorer.blockLog.getMerkleEventBlocks, [
+            before,
+            SCAN_BLOCKS,
+        ]),
+    ) as EventRootBlocks;
+
+/**
+ * The merkle events of one block, or why they cannot be listed.
+ *
+ * THE ONE PLACE the list comes from. The `merkle` service answers
+ * `block(number: N) { count root }` and
+ * `blockEvents(block: N) { event emitter key value hash expires }`, and this
+ * function returns exactly those. A page asks another service through its
+ * own host (`/proxy/merkle/graphql`, gofractally/psibase#2328), so nothing
+ * about who may ask whom is changed for this.
+ *
+ * On a chain without the service the answer is "no-service"; if the service
+ * is there and does not answer these two queries, "not-connected". Neither
+ * means "no events": that is a block whose event root is zero.
+ */
+export const fetchBlockMerkleEvents = async (
+    blockNum: number,
+): Promise<BlockMerkleEvents | MerkleEventsUnavailable> => {
+    if (
+        !(await callPluginFunction(
+            explorer.blockLog.merkleServiceInstalled,
+            [],
+        ))
+    ) {
+        return "no-service";
+    }
+    try {
+        const reply = await postGraphQLGetJson<{
+            data?: {
+                block: { count: number; root: string } | null;
+                blockEvents: BlockMerkleEvents["events"] | null;
+            };
+        }>(
+            proxyUrl("merkle", "graphql"),
+            `{ block(number: ${blockNum}) { count root }
+               blockEvents(block: ${blockNum}) { event emitter key value hash expires } }`,
+        );
+        const block = reply.data?.block;
+        const events = reply.data?.blockEvents;
+        if (!block || !events) return "not-connected";
+        return { count: block.count, root: block.root, events };
+    } catch {
+        return "not-connected";
+    }
+};
 
 // ---------------------------------------------------------------------------
 // Producers

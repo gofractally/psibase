@@ -15,7 +15,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 pub type Socket = WebSocketStream<Box<dyn Io>>;
 
 /// Names under `localhost` are this machine, as browsers have it.
-struct LocalhostResolver;
+pub(crate) struct LocalhostResolver;
 
 fn is_localhost(name: &str) -> bool {
     name == "localhost" || name.ends_with(".localhost")
@@ -44,29 +44,54 @@ pub struct Node {
     pub token: Option<String>,
 }
 
-/// A push's reply: the trace, and the two things its headers can say of
-/// blocks. They are different things and neither is made from the other.
-pub struct Pushed {
-    pub trace: TransactionTrace,
-    /// The block the transaction is IN: `Psibase-In-Block`, the node's own
-    /// word, which it gives on a reply sent from inside the block the
-    /// transaction executes in (the block is not finished, so it has no id
-    /// yet). A reply without it names no block, and none is guessed: "the
-    /// reply's stamp + 1" holds only for a reply sent at application and is
-    /// wrong for every other (a transaction already applied that is pushed
-    /// again is answered later, as of a later head, with no such header).
-    pub in_block: Option<u32>,
-    /// The block the reply itself is of (`Psibase-Block`): the head of the
-    /// run that answered. Where the transaction is applied, its write is in
-    /// the state as of that block at the latest by the reply that names no
-    /// block; it is never the transaction's block.
-    pub stamp: Option<psibase_client_plugin::stamp::Stamp>,
+/// A block as a push's reply names it: the Rust twin of
+/// `SystemService::PushBlock` (packages/system/Transact/include/services/system/RTransact.hpp).
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, Deserialize)]
+pub struct PushBlock {
+    pub number: u32,
+    /// 64 lower-case hex digits.
+    pub id: String,
 }
 
+/// The reply to `push_transaction` once the transaction is accepted
+/// (status 200): the Rust twin of `SystemService::PushReply`, members in
+/// its order. The wire is packages/system/Transact/PUSH-LEVELS.md
+/// (gofractally/psibase#2419).
+///
+/// `outcome` is `"ok"` when `level` was reached. Any other outcome
+/// (`"trial_failed"`, `"failed"`, `"expired"`) means `level` was NOT
+/// reached, and `error` says why in plain words.
+#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, Deserialize)]
+pub struct PushReply {
+    /// `"none"`, `"speculative"`, `"block"` or `"final"`.
+    pub level: String,
+    pub outcome: String,
+    /// The transaction id, 64 lower-case hex digits.
+    pub id: String,
+    /// `speculative` only: the head the trial ran against.
+    #[serde(default)]
+    pub head: Option<PushBlock>,
+    /// `block`, `final`: the block the transaction is IN, which is
+    /// published: a query sent now reads it.
+    #[serde(default)]
+    pub block: Option<PushBlock>,
+    /// Of the trial (`speculative`) or of the application in the block.
+    #[serde(default)]
+    pub trace: Option<TransactionTrace>,
+    /// Present iff `outcome` is not `"ok"`.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// The level this client pushes at: answered when a block containing the
+/// transaction is published, with that block's number and id, or at once
+/// with why not (a failed trial ends the wait under every level).
+pub const PUSH_LEVEL: &str = "block";
+
 /// How a push was answered.
-pub enum PushReply {
-    /// The node looked at the transaction: its trace says what became of it.
-    Answered(Pushed),
+pub enum PushAnswer {
+    /// The node looked at the transaction: the reply says what became of it.
+    Answered(PushReply),
     /// The node did NOT look at it, and says so in these words: it was
     /// pushed for a block (`after`) the node's head did not reach in the
     /// node's time, or is too far from, or the node holds nothing for
@@ -74,13 +99,37 @@ pub enum PushReply {
     NotTried(String),
 }
 
-/// Where a transaction is pushed: answered when applied; and, with
-/// `after`, tried by the node only at that block or later.
+/// Where a transaction is pushed: answered when it is in a published
+/// block; and, with `after`, tried by the node only at that block or later.
 pub fn push_path(after: Option<u32>) -> String {
     match after {
-        Some(block) => format!("/push_transaction?wait_for=applied&after={block}"),
-        None => "/push_transaction?wait_for=applied".to_string(),
+        Some(block) => format!("/push_transaction?wait_for={PUSH_LEVEL}&after={block}"),
+        None => format!("/push_transaction?wait_for={PUSH_LEVEL}"),
     }
+}
+
+/// What the node itself says when it ends a held push with the outcome
+/// unknown (status 503, JSON `{"outcome": "lost" | "wait_ended", "error":
+/// words}`): the block the service answered from was never published, or
+/// the node is stopping. The transaction may still be applied. The words
+/// for it, or nothing if `body` is not that.
+pub fn ended_by_the_node(body: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Ended {
+        outcome: String,
+        #[serde(default)]
+        error: Option<String>,
+    }
+    let ended: Ended = serde_json::from_slice(body).ok()?;
+    let what = match ended.outcome.as_str() {
+        "lost" => "the block the transaction was in was not published",
+        "wait_ended" => "the node ended the wait",
+        _ => return None,
+    };
+    Some(match ended.error.filter(|words| !words.trim().is_empty()) {
+        Some(words) => format!("{what}: {words}"),
+        None => what.to_string(),
+    })
 }
 
 /// How every sentence of the node's begins when it did not try a pushed
@@ -187,6 +236,11 @@ async fn site_file(service: &str, path: &str, reply: reqwest::Response) -> Resul
 }
 
 impl Node {
+    /// The certificate authority trusted besides the system's, if one was given (a development network's).
+    pub fn cacert(&self) -> Option<&[u8]> {
+        self.cacert.as_deref()
+    }
+
     pub fn new(api: &str, proxy: Option<&str>, cacert: Option<&str>, local: bool) -> Result<Node> {
         let api = Url::parse(api).with_context(|| format!("not a node address: {api}"))?;
         if api.domain().is_none() {
@@ -393,23 +447,26 @@ impl Node {
         }
     }
 
-    /// Pushes a signed transaction and returns its trace once it is applied,
-    /// with what the reply's headers say of blocks (see `Pushed`).
+    /// Pushes a signed transaction and returns the node's reply once the
+    /// transaction is in a published block, or cannot be (see `PushReply`).
     ///
     /// `after`: the block this client's state is of. The NODE then holds
     /// the transaction, untried, until its head is at that block or later
     /// (gofractally/psibase#2368), so a transaction that depends on what
     /// this client has already seen is not trial-run against an older
     /// head. A node that does not get there in time says so
-    /// (`PushReply::NotTried`): nothing was looked at, nothing is applied.
-    pub async fn push(&self, signed: Vec<u8>, after: Option<u32>) -> Result<PushReply> {
+    /// (`PushAnswer::NotTried`): nothing was looked at, nothing is applied.
+    ///
+    /// An error is "sent, and it is not known what became of it": the
+    /// node ended the wait itself (`ended_by_the_node`), refused in some
+    /// other way, or could not be heard.
+    pub async fn push(&self, signed: Vec<u8>, after: Option<u32>) -> Result<PushAnswer> {
         let request = self
             .client
-            // `wait_for=applied`: answered at once, with the failure of the
-            // speculative run or when the transaction is applied. (Without
-            // it the node waits for "final", and answers a FAILED
-            // transaction only when it has expired.) Whether it stays
-            // applied is what the plugin's events and blocks say.
+            // `wait_for=block`: answered at once with the failure of the
+            // trial run, or when the transaction's block is published.
+            // Whether the block stays is what the plugin's events and
+            // blocks say.
             .post(self.url("transact", &push_path(after))?)
             .header("Content-Type", "application/octet-stream")
             .header("Accept", "application/octet-stream")
@@ -419,18 +476,20 @@ impl Node {
         if !status.is_success() {
             let text = reply.text().await.unwrap_or_default();
             if let Some(words) = not_tried(status.as_u16(), &text) {
-                return Ok(PushReply::NotTried(words));
+                return Ok(PushAnswer::NotTried(words));
+            }
+            if let Some(words) = ended_by_the_node(text.as_bytes()) {
+                bail!("{words} ({status})");
             }
             bail!("the node refused the transaction ({status}): {text}");
         }
         let json = reply.headers().get("Content-Type").map_or(false, |ty| ty == "application/json");
-        let (in_block, stamp) = (in_block_of(reply.headers()), stamp_of(reply.headers()));
         let body = reply.bytes().await?;
-        let trace = match json {
-            true => serde_json::from_slice(&body)?,
-            false => psio::from_pssz::<TransactionTrace>(&body).map_err(|e| anyhow!("the transaction's trace: {e}"))?,
+        let reply = match json {
+            true => serde_json::from_slice(&body).map_err(|e| anyhow!("the node's reply to the push: {e}"))?,
+            false => psio::from_pssz::<PushReply>(&body).map_err(|e| anyhow!("the node's reply to the push: {e}"))?,
         };
-        Ok(PushReply::Answered(Pushed { trace, in_block, stamp }))
+        Ok(PushAnswer::Answered(reply))
     }
 
     /// Whether this client has an account's session at the node (a
@@ -497,11 +556,6 @@ fn hex_bytes(text: &str) -> Vec<u8> {
     (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap_or(0)).collect()
 }
 
-/// The block a push's reply says the transaction is in (`Psibase-In-Block`).
-fn in_block_of(headers: &reqwest::header::HeaderMap) -> Option<u32> {
-    headers.get("Psibase-In-Block")?.to_str().ok()?.trim().parse().ok()
-}
-
 /// The block a reply says it is of (`Psibase-Block`, `Psibase-Block-Id`).
 fn stamp_of(headers: &reqwest::header::HeaderMap) -> Option<psibase_client_plugin::stamp::Stamp> {
     let number = headers.get("Psibase-Block")?.to_str().ok()?.trim().parse().ok()?;
@@ -519,24 +573,59 @@ mod tests {
     }
 
     #[test]
-    fn a_pushs_reply_names_the_transactions_block_only_in_its_own_header() {
-        let both = headers(&[("psibase-in-block", "58"), ("psibase-block", "60"), ("psibase-block-id", "ab")]);
-        assert_eq!(in_block_of(&both), Some(58));
+    fn a_reply_is_stamped_with_the_block_it_was_read_at() {
+        let both = headers(&[("psibase-block", "60"), ("psibase-block-id", "ab")]);
         assert_eq!(stamp_of(&both).map(|s| (s.number, s.id)), Some((60, "ab".to_string())));
-        // The stamp alone: no block of the transaction, and none is made of it.
-        let stamp = headers(&[("psibase-block", "60")]);
-        assert_eq!(in_block_of(&stamp), None);
-        assert_eq!(stamp_of(&stamp).map(|s| s.number), Some(60));
-        // Nothing, or what is no number: nothing.
-        assert_eq!(in_block_of(&headers(&[])), None);
-        assert_eq!(in_block_of(&headers(&[("psibase-in-block", "soon")])), None);
+        assert_eq!(stamp_of(&headers(&[("psibase-block", "60")])).map(|s| s.number), Some(60));
         assert!(stamp_of(&headers(&[])).is_none());
     }
 
     #[test]
-    fn a_push_names_the_block_it_is_to_be_tried_after_only_when_there_is_one() {
-        assert_eq!(push_path(None), "/push_transaction?wait_for=applied");
-        assert_eq!(push_path(Some(58)), "/push_transaction?wait_for=applied&after=58");
+    fn a_push_waits_for_its_block_and_names_the_block_it_is_to_be_tried_after_only_when_there_is_one() {
+        assert_eq!(push_path(None), "/push_transaction?wait_for=block");
+        assert_eq!(push_path(Some(58)), "/push_transaction?wait_for=block&after=58");
+    }
+
+    /// The level asked for is one the service knows, by its own words
+    /// (`levelName` in RTransact.cpp), and `applied` is not one.
+    #[test]
+    fn the_level_pushed_at_is_one_of_the_services() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/system/Transact/src/RTransact.cpp");
+        let source = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let names = &source[source.find("levelName(PushLevel level)").expect("levelName")..];
+        let names = &names[..names.find("\n   }").expect("its end")];
+        assert!(names.contains(&format!("return \"{PUSH_LEVEL}\";")), "{names}");
+        assert!(!names.contains("applied"));
+    }
+
+    #[test]
+    fn a_reply_is_read_packed_and_as_json_and_members_that_do_not_apply_may_be_absent_or_null() {
+        let block = PushBlock { number: 58, id: "ab".repeat(32) };
+        let reply = PushReply {
+            level: "block".into(),
+            outcome: "ok".into(),
+            id: "cd".repeat(32),
+            head: None,
+            block: Some(block.clone()),
+            trace: Some(serde_json::from_value(serde_json::json!({ "actionTraces": [], "error": null })).unwrap()),
+            error: None,
+        };
+        let packed: PushReply = psio::from_pssz(&psio::to_pssz(&reply)).unwrap();
+        assert_eq!((packed.level.as_str(), packed.outcome.as_str(), packed.block.clone()), ("block", "ok", Some(block.clone())));
+        assert!(packed.trace.is_some() && packed.head.is_none() && packed.error.is_none());
+        let json = format!(r#"{{"level":"block","outcome":"ok","id":"{}","head":null,"block":{{"number":58,"id":"{}"}},"trace":{{"actionTraces":[],"error":null}},"error":null}}"#, "cd".repeat(32), "ab".repeat(32));
+        let read: PushReply = serde_json::from_str(&json).unwrap();
+        assert_eq!(read.block, Some(block));
+        let absent: PushReply = serde_json::from_str(r#"{"level":"block","outcome":"expired","id":"00","error":"The transaction expired before it was in a block."}"#).unwrap();
+        assert_eq!((absent.outcome.as_str(), absent.block, absent.error.as_deref()), ("expired", None, Some("The transaction expired before it was in a block.")));
+    }
+
+    #[test]
+    fn what_the_node_says_when_it_ends_the_wait_itself_is_read_and_nothing_else_is() {
+        assert_eq!(ended_by_the_node(br#"{"outcome":"lost","error":"block 70 was not published"}"#).as_deref(), Some("the block the transaction was in was not published: block 70 was not published"));
+        assert_eq!(ended_by_the_node(br#"{"outcome":"wait_ended"}"#).as_deref(), Some("the node ended the wait"));
+        assert_eq!(ended_by_the_node(br#"{"outcome":"ok"}"#), None);
+        assert_eq!(ended_by_the_node(b"service unavailable"), None);
     }
 
     #[test]
@@ -655,10 +744,10 @@ mod tests {
         let said = "Not tried: the transaction asked to be tried at or after block 70, and this node's head is at block 68 after 3 s";
         let (node, seen) = node_answering("409 Conflict", said).await;
         match node.push(vec![1, 2, 3], Some(70)).await.unwrap() {
-            PushReply::NotTried(words) => assert_eq!(words, said),
-            PushReply::Answered(_) => panic!("a 409 is not an answer about the transaction"),
+            PushAnswer::NotTried(words) => assert_eq!(words, said),
+            PushAnswer::Answered(_) => panic!("a 409 is not an answer about the transaction"),
         }
-        assert_eq!(*seen.lock().unwrap(), ["POST /push_transaction?wait_for=applied&after=70 HTTP/1.1"]);
+        assert_eq!(*seen.lock().unwrap(), ["POST /push_transaction?wait_for=block&after=70 HTTP/1.1"]);
     }
 
     #[tokio::test]
@@ -669,7 +758,18 @@ mod tests {
             Ok(_) => panic!("a 500 is an error"),
         };
         assert!(error.contains("transaction has expired"), "{error}");
-        assert_eq!(*seen.lock().unwrap(), ["POST /push_transaction?wait_for=applied HTTP/1.1"]);
+        assert_eq!(*seen.lock().unwrap(), ["POST /push_transaction?wait_for=block HTTP/1.1"]);
+    }
+
+    #[tokio::test]
+    async fn a_wait_the_node_ended_itself_is_an_error_in_its_words_and_is_not_pushed_again() {
+        let (node, seen) = node_answering("503 Service Unavailable", r#"{"outcome":"lost","error":"block 70 was not published"}"#).await;
+        let error = match node.push(vec![1, 2, 3], None).await {
+            Err(error) => format!("{error:#}"),
+            Ok(_) => panic!("a 503 is an error"),
+        };
+        assert!(error.contains("was not published") && !error.contains("refused"), "{error}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 }
 

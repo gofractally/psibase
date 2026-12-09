@@ -1,0 +1,259 @@
+//! What the bridge's client plugin decides and builds, with nothing of the
+//! client in it: which actions a command is (service, method, packed
+//! arguments), in which order, and what is refused before anything is
+//! signed.
+//!
+//! The service's chain tests include this file by its path
+//! (`service/src/tests.rs`) and push exactly these lists, so what the
+//! plugin sends is what was tested against the real token service.
+
+use bridge_core::{Error, KIND_DEPOSIT};
+use psibase::services::token_types::Quantity;
+use psibase::services::tokens::{Address, Wrapper as Tokens};
+use psibase::{AccountNumber, Checksum256, Memo, ServiceWrapper};
+
+pub const BRIDGE: &str = "bridge";
+pub const TOKENS: &str = "tokens";
+
+/// The memos of the user's own transfers into and out of the deposit.
+pub mod memo {
+    pub const TO_SEND: &str = "to send to another chain";
+    pub const RECEIVED: &str = "received from another chain";
+}
+
+/// An action of a transaction: the sender is the signed-in account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Act {
+    pub service: String,
+    pub method: String,
+    pub data: Vec<u8>,
+}
+
+fn of_tokens(action: psibase::Action) -> Act {
+    Act { service: TOKENS.to_string(), method: action.method.to_string(), data: action.rawData }
+}
+
+fn of_bridge(method: &str, data: Vec<u8>) -> Act {
+    Act { service: BRIDGE.to_string(), method: method.to_string(), data }
+}
+
+fn memo_of(text: &str) -> Memo {
+    Memo::new(text.to_string()).expect("the bridge's memos are short")
+}
+
+/// `{bridge, user, 16}`: what the bridge holds for an account.
+pub fn deposit(user: AccountNumber) -> Address {
+    Address { trustee: AccountNumber::from_exact(BRIDGE).expect("bridge is an account's name"), beneficiary: user, kind: KIND_DEPOSIT, tag: String::new() }
+}
+
+/// `bridge.open(token)`: once for a token of this chain, before its first deposit.
+pub fn open(token: u32) -> Act {
+    of_bridge("open", psio::to_pssz(&(token,)))
+}
+
+/// `tokens.transfer`: out of the user's balance into their deposit.
+pub fn into_deposit(user: AccountNumber, token: u32, units: u64) -> Act {
+    of_tokens(Tokens::pack().transfer(token, Address::own(user), deposit(user), Quantity::new(units), memo_of(memo::TO_SEND), vec![], 0, 0))
+}
+
+/// `bridge.send(token, amount, toChain, receiver, days)`.
+pub fn bridge_send(token: u32, units: u64, to_chain: &[u8; 32], receiver: AccountNumber, days: u16) -> Act {
+    let to_chain: Checksum256 = *to_chain;
+    of_bridge("send", psio::to_pssz(&(token, Quantity::new(units), to_chain, receiver, days)))
+}
+
+/// `tokens.accept(token)`: the user holds a balance of the token from now on.
+pub fn accept(token: u32) -> Act {
+    of_tokens(Tokens::pack().accept(token))
+}
+
+/// `tokens.transfer`: out of the user's deposit into their balance.
+pub fn out_of_deposit(user: AccountNumber, token: u32, units: u64) -> Act {
+    of_tokens(Tokens::pack().transfer(token, deposit(user), Address::own(user), Quantity::new(units), memo_of(memo::RECEIVED), vec![], 0, 0))
+}
+
+/// WHAT THE RELAY APP'S PLUGIN PROVED INTO A TRANSACTION, read: the
+/// first four arguments of `bridge.receive`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proven {
+    pub channel: Checksum256,
+    pub checkpoint: Option<relay_core::CheckpointClaim>,
+    pub events: relay_core::EventsClaim,
+    pub record: relay_core::Record,
+}
+
+/// Reads the relay app's answer (`relay_client_api::Proven`): the
+/// channel's 32 bytes and the pssz of each claim and of the record.
+/// None: it is not that.
+pub fn proven(channel: &[u8], checkpoint: Option<&[u8]>, events: &[u8], record: &[u8]) -> Option<Proven> {
+    Some(Proven {
+        channel: channel.try_into().ok()?,
+        checkpoint: match checkpoint {
+            Some(bytes) => Some(psio::from_pssz(bytes).ok()?),
+            None => None,
+        },
+        events: psio::from_pssz(events).ok()?,
+        record: psio::from_pssz(record).ok()?,
+    })
+}
+
+/// `bridge.receive(channel, checkpoint, events, record, body)`: alone in
+/// its transaction, which carries the proof. Anyone's to send.
+pub fn receive(proven: &Proven, body: &[u8]) -> Act {
+    of_bridge("receive", psio::to_pssz(&(proven.channel, proven.checkpoint.clone(), proven.events.clone(), proven.record.clone(), body.to_vec())))
+}
+
+/// `bridge.listen(chain)`: the bridge declares to relay the channel it
+/// listens on for a chain, the endorsed one. Anyone's to send.
+pub fn listen(chain: &[u8; 32]) -> Act {
+    let chain: Checksum256 = *chain;
+    of_bridge("listen", psio::to_pssz(&(chain,)))
+}
+
+/// `bridge.refund(channel, seq, body)`: a voided transfer, back into its
+/// sender's deposit. Anyone's to send.
+pub fn refund(channel: &[u8; 32], seq: u64, body: &[u8]) -> Act {
+    let channel: Checksum256 = *channel;
+    of_bridge("refund", psio::to_pssz(&(channel, seq, body.to_vec())))
+}
+
+/// TAKE BACK: one transaction. The bridge's `refund`, then out of the
+/// sender's deposit into its balance.
+pub fn take_back_actions(channel: &[u8; 32], seq: u64, body: &[u8], user: AccountNumber, token: u32, units: u64) -> Vec<Act> {
+    let mut actions = vec![refund(channel, seq, body)];
+    actions.extend(take_actions(user, token, units));
+    actions
+}
+
+/// The body of the notice that says transfer `seq`, whose body is
+/// `body`, was voided: what anybody rebuilds.
+pub fn notice_body(seq: u64, body: &[u8]) -> Vec<u8> {
+    bridge_core::payload::pack_voided(&bridge_core::payload::Voided { seq, bodyHash: psibase::sha256(body) })
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/// A body as a link carries it: base64 with `-` and `_`, no padding.
+pub fn body_text(body: &[u8]) -> String {
+    let mut out = String::with_capacity(body.len().div_ceil(3) * 4);
+    for chunk in body.chunks(3) {
+        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        for i in 0..=chunk.len() {
+            out.push(B64[(n >> (18 - 6 * i) & 63) as usize] as char);
+        }
+    }
+    out
+}
+
+/// And back. None: it is not that, or is longer than a body can be.
+pub fn body_of(text: &str) -> Option<Vec<u8>> {
+    let text = text.trim();
+    if text.len() > 2800 || text.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    for chunk in text.as_bytes().chunks(4) {
+        let mut n = 0u32;
+        for (i, c) in chunk.iter().enumerate() {
+            n |= (B64.iter().position(|b| b == c)? as u32) << (18 - 6 * i);
+        }
+        for i in 0..chunk.len() - 1 {
+            out.push((n >> (16 - 8 * i)) as u8);
+        }
+        // What is left over in the last digit says nothing: it must be nothing.
+        if chunk.len() < 4 && n >> (8 * (4 - chunk.len())) << (8 * (4 - chunk.len())) != n {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// What a link is: `/receive?from=<chain>&n=<seq>&body=<body>`.
+pub fn link(from_chain: &str, seq: u64, body: &[u8]) -> String {
+    format!("/receive?from={from_chain}&n={seq}&body={}", body_text(body))
+}
+
+/// SEND: one transaction. `opened`: deposits of the token are open at the
+/// bridge already (it was sent before, or it is a wrapped token); where
+/// they are not, `open` goes first.
+pub fn send_actions(user: AccountNumber, token: u32, units: u64, to_chain: &[u8; 32], receiver: AccountNumber, days: u16, opened: bool) -> Vec<Act> {
+    let mut actions = Vec::new();
+    if !opened {
+        actions.push(open(token));
+    }
+    actions.push(into_deposit(user, token, units));
+    actions.push(bridge_send(token, units, to_chain, receiver, days));
+    actions
+}
+
+/// TAKE: out of the deposit into the balance, which takes a token only
+/// once its account accepted it (accepting again changes nothing). Also
+/// the second transaction of every receive of one's own: the first
+/// carries the proof, and a proof goes only with the app's own actions.
+pub fn take_actions(user: AccountNumber, token: u32, units: u64) -> Vec<Act> {
+    vec![accept(token), out_of_deposit(user, token, units)]
+}
+
+/// What is known of a send before it is signed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sending {
+    pub units: u64,
+    /// This chain's id, and the chain the transfer is for.
+    pub here: [u8; 32],
+    pub to_chain: [u8; 32],
+    /// The receiver's account number; 0: none was named.
+    pub receiver: u64,
+    pub days: u16,
+    /// The home chain of the token, if it is a wrapped token.
+    pub home: Option<[u8; 32]>,
+    /// What a token of this chain's issuer gave up.
+    pub unrecallable: bool,
+    pub uncancellable: bool,
+    /// This chain's producers endorsed a channel for `to_chain`.
+    pub endorsed: bool,
+}
+
+pub const DAYS: &str = "a transfer is given 1 to 22 days to be received";
+
+/// Why the service would refuse this send, in the service's own words, in
+/// the order it would: nothing is signed then. `None`: nothing the plugin
+/// can know stands against it.
+pub fn refuse_send(s: &Sending) -> Option<String> {
+    let refusal = if s.units == 0 {
+        Error::ZeroAmount
+    } else if s.receiver == 0 {
+        Error::NoReceiver
+    } else if s.to_chain == s.here {
+        Error::ThisChain
+    } else if !s.endorsed {
+        Error::NoEndorsedChannel
+    } else if s.home.is_some_and(|home| home != s.to_chain) {
+        Error::WrappedGoesHome
+    } else if s.home.is_none() && !s.unrecallable {
+        Error::Recallable
+    } else if s.home.is_none() && !s.uncancellable {
+        Error::Cancellable
+    } else if !(bridge_core::MIN_DAYS..=22).contains(&s.days) {
+        return Some(DAYS.to_string());
+    } else {
+        return None;
+    };
+    Some(refusal.message())
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A chain's id from its 64 hex digits.
+pub fn chain_id(text: &str) -> Option<[u8; 32]> {
+    let text = text.trim();
+    if text.len() != 64 || !text.is_ascii() {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}

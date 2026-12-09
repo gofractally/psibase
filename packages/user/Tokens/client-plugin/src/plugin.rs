@@ -3300,4 +3300,15 @@ impl ApiHandler for Tokens {
         let action = Service::pack().transfer(token, from, Address::own(me), Quantity::new(units), memo(&memo_text)?, vec![], 0, 0);
         add(&host::join_transaction(tx), action).await
     }
+
+    async fn accept_into(&self, tx: u64, token: u32) -> Result<()> {
+        // As `deposit_into` and `withdraw_from`: for another app's plugin,
+        // with somebody signed in, of a token that exists, into the
+        // transaction that app opened. The acceptance is the signed-in
+        // account's own and nobody else's: there is no argument for whose.
+        calling_app()?;
+        signed_in()?;
+        known_token(token).await?;
+        add(&host::join_transaction(tx), Service::pack().accept(token)).await
+    }
 }

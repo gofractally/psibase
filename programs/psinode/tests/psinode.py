@@ -196,6 +196,35 @@ class TransactionError(Exception):
         super().__init__(trace['error'])
         self.trace = trace
 
+def push_reply_trace(response):
+    '''
+    The trace of a push that reached its level, from the reply of
+    push_transaction (a PushReply: packages/system/Transact/PUSH-LEVELS.md).
+
+    Raise TransactionError if it did not (outcome trial_failed, failed or
+    expired): its trace is the reply's, or {'error': words} if the reply has
+    none. A node that ends the wait itself answers 503, which raises
+    requests.HTTPError.
+    '''
+    response.raise_for_status()
+    return reply_trace(response.json())
+
+def reply_trace(reply):
+    '''
+    push_reply_trace for a caller that read the body itself: reply is the
+    PushReply, or what a node says when it ends the wait (503: an outcome
+    and words), as parsed JSON.
+    '''
+    trace = reply.get('trace')
+    if reply['outcome'] != 'ok':
+        words = reply.get('error') or reply['outcome']
+        if trace is None:
+            trace = {'error': words}
+        elif not trace.get('error'):
+            trace['error'] = words
+        raise TransactionError(trace)
+    return trace
+
 class GraphQLError(Exception):
     def __init__(self, payload):
         msg = payload["errors"][0].get("message", "GraphQL error")
@@ -593,19 +622,17 @@ class API:
             if len(keys) != 0:
                 raise Exception("Transaction is already signed")
             return trx
-    def push_transaction(self, trx, keys=[], wait_for="applied"):
+    def push_transaction(self, trx, keys=[], wait_for="block"):
         '''
         Push a transaction to the chain and return the transaction trace
+        once it is in a published block (wait_for: none, speculative, block
+        or final)
 
         Raise TransactionError if the transaction fails
         '''
         packed = self.pack_signed_transaction(trx, keys)
         with self.post('/push_transaction?wait_for=%s' % wait_for, service='transact', headers={'Content-Type': 'application/octet-stream'}, data=packed) as result:
-            result.raise_for_status()
-            trace = result.json()
-            if trace['error'] is not None:
-                raise TransactionError(trace)
-            return trace
+            return push_reply_trace(result)
     def push_action(self, sender, service, method, data, keys=[]):
         '''
         Push a transaction consisting of a single action to the chain and return the transaction trace

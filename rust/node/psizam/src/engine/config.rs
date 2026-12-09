@@ -139,6 +139,13 @@ pub fn engine_config(options: &EngineOptions) -> Config {
     // engine_options::memory16 is false for the node.
     c.psizam_memory16(false);
 
+    // A trap is taken as a Unix signal on the thread that trapped, on macOS
+    // as on Linux. wasmtime's default on macOS is a Mach exception: the
+    // kernel messages a second thread and waits for its answer, about 18 us
+    // a trap where the signal is about 4. Nothing here uses Mach exception
+    // ports of its own (a crash reporter would be the reason to keep them).
+    c.macos_use_mach_ports(false);
+
     if options.pool_instances != 0 {
         let slots = options.pool_instances;
         let mut pool = PoolingAllocationConfig::new();
