@@ -135,15 +135,6 @@ export type Methods = {
         args: { token: string; amount: string; to_chain: string; receiver: string; days: number };
         result: SendReceipt;
     };
-    /** The same with the bridge's own actions alone, out of what is already in the person's deposit. */
-    send_from_deposit: {
-        args: { token: string; amount: string; to_chain: string; receiver: string; days: number };
-        result: SendReceipt;
-    };
-    /** Opens a token of this chain to deposits at the bridge if it is not open yet; the token's number. */
-    open_deposits: { args: { token: string }; result: number };
-    /** `take_back` with the bridge's own action alone: back into the person's deposit. */
-    refund: { args: { to_chain: string; seq: number }; result: Receipt };
     /** Proves what another chain calls itself: the relay app's own transaction. */
     prove_name: { args: { chain: string }; result: null };
     sent: { args: { page: Page }; result: Connection<Progress> };

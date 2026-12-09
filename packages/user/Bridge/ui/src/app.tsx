@@ -8,19 +8,17 @@ import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useStat
 import { ChainName } from "@/components/chain-name";
 
 import { type Bridge, useBridge } from "@/hooks/use-bridge";
-import { WALLET_CONFIRMS_ON_ITS_OWN_PAGES } from "@/lib/mode";
+import { type Need, type NeedsPerson, approvalPage, askHost, backToSend, keepDraft, needOf, takeDraft } from "@/lib/ask";
 import { type BridgePlugin, type Progress, STATE, type Waiting } from "@/lib/plugin";
-import { backToReceived, backToSend, returned, walletPage } from "@/lib/wallet";
 import {
-    ALSO_WHAT_YOU_PUT_IN,
     CANNOT_ASK_YET,
+    APPROVED_NOT_SIGNED,
     CANNOT_SEE_BALANCES,
     DECIDE_IN_WALLET,
     DEFAULT_DAYS,
+    HOST_WAS_ASKED,
     HOW_IT_COMES_BACK,
     INTRO,
-    IN_NOW_SEND,
-    IN_YOUR_BALANCE,
     KEEP_THE_LINK,
     LET_IT_SEE,
     type LinkParts,
@@ -31,29 +29,28 @@ import {
     NOT_A_LINK,
     NAME_PROVEN,
     NOT_LET,
-    NOT_PUT_IN,
-    NOT_TAKEN_OUT,
+    NOT_SIGNED,
     NO_OTHER_CHAINS,
     NO_WRAPPED,
     OPEN_IT_THERE,
     PROVE_ITS_NAME,
+    PRESS_SEND_AGAIN,
     PROVIDER_WHY,
-    RECEIVED_TAKE_IT,
     SEND_HINTS,
     SHOWN_NOT_KEPT,
     SIGN_IN,
+    TRYING_AGAIN,
     VOIDED,
-    WHY_TWO_STEPS,
+    YOU_COME_BACK,
     allowCommand,
-    approvalPage,
     forgotten,
+    hostCannotConfirm,
     hostsToAllow,
     linkParts,
     notAllowed,
     openedBy,
     providerKept,
-    putIn,
-    receivedNotTaken,
+    receivedSaid,
     sentState,
     steps,
     takeBackAfter,
@@ -77,19 +74,30 @@ type Said = {
     bad: boolean;
     /** The call failed because a host is not on the person's list: of this chain's provider. */
     allow?: string;
+    /** The call ended because another app (the wallet) needs the person to decide: its request. */
+    need?: Need;
 };
 
 const OTHER = "other";
 const DAYS_REFUSED = "a transfer is given 1 to 22 days to be received";
 
 /** A sentence after a press: green, or the refusal in red; and what to do where a host is not allowed. */
-const Note = ({ said, provider }: { said?: Said; provider?: string }) => {
+const Note = ({ said, provider, decide }: { said?: Said; provider?: string; decide?: (need: Need) => void }) => {
     if (!said || !said.text) return null;
     return (
         <div className="space-y-2 text-sm" data-testid="note" data-bad={said.bad ? "true" : "false"}>
-            <p role={said.bad ? "alert" : "status"} className={said.bad ? "text-destructive" : "text-emerald-700 dark:text-emerald-400"}>
+            <p role={said.bad ? "alert" : "status"} className={said.bad ? "text-destructive" : said.need ? "" : "text-emerald-700 dark:text-emerald-400"}>
                 {said.text}
             </p>
+            {/* ANOTHER APP NEEDS THE PERSON (lib/ask.ts): its own sentence above, and the one way there. */}
+            {said.need && decide && (
+                <div className="bg-muted/50 space-y-2 rounded-md border p-3" data-testid="needs-you" data-app={said.need.app} data-request={said.need.id}>
+                    <p>{YOU_COME_BACK}</p>
+                    <Button type="button" size="sm" data-testid="decide-in-wallet" onClick={() => decide(said.need as Need)}>
+                        {DECIDE_IN_WALLET}
+                    </Button>
+                </div>
+            )}
             {said.allow !== undefined && (
                 <div className="bg-muted/50 space-y-1 rounded-md border p-3" data-testid="allow-help">
                     <p>{CANNOT_ASK_YET}</p>
@@ -145,14 +153,17 @@ const Link = ({ link, onCopy }: { link: string; onCopy: () => void }) => (
 
 export const App = ({
     plugin,
-    twoSteps = WALLET_CONFIRMS_ON_ITS_OWN_PAGES,
     leave = (address: string) => window.location.assign(address),
+    framed = window.top !== window,
+    tellHost = (message: NeedsPerson, origin: string) => window.parent.postMessage(message, origin),
 }: {
     plugin: BridgePlugin;
-    /** The wallet confirms what leaves and enters the balance on its own pages (`lib/mode.ts`). */
-    twoSteps?: boolean;
-    /** Leaves this page for another address (the wallet's page). */
+    /** Leaves this page for another address (the wallet's approval page). Never called when the page is framed. */
     leave?: (address: string) => void;
+    /** The page is not the top window: it runs as a frame of the home page (the dock), and does not navigate itself. */
+    framed?: boolean;
+    /** What a framed page says to its host (`lib/ask.ts` `askHost`). */
+    tellHost?: (message: NeedsPerson, origin: string) => void;
 }) => {
     const bridge: Bridge = useBridge(plugin);
     const { user, deposits, waiting, shown, sent, holdings, chains, providers, seen, tokens } = bridge;
@@ -169,6 +180,27 @@ export const App = ({
         });
     }, []);
 
+    /** The presses that ended with another app needing the person (read by who pressed, after the press). */
+    const asked = useRef<Record<string, boolean>>({});
+
+    /**
+     * THE ONE WAY TO THE APP THAT NEEDS THE PERSON. As the top window: its
+     * own approval page, in this tab (it brings the person back). FRAMED:
+     * no navigation; the host is told, and shows that app on top.
+     */
+    const decide = useCallback(
+        (key: string) => (need: Need) => {
+            if (!user) return;
+            if (framed) {
+                askHost(need, user, window.location, tellHost);
+                say(key, { text: HOST_WAS_ASKED, bad: false, need });
+                return;
+            }
+            leave(approvalPage(need, user, window.location));
+        },
+        [framed, leave, tellHost, user, say],
+    );
+
     /**
      * A press: one call of the plugin. What it answers is said in green
      * under what was pressed; a refusal in red, in its own words. Then
@@ -177,6 +209,7 @@ export const App = ({
     const press = useCallback(
         async (key: string, chain: string | null, run: () => Promise<string>, doneAt: string = key) => {
             say(key, null);
+            asked.current[key] = false;
             if (doneAt !== key) say(doneAt, null);
             setBusy((was) => ({ ...was, [key]: true }));
             let done = false;
@@ -185,7 +218,13 @@ export const App = ({
                 say(doneAt, { text: await run(), bad: false });
                 done = true;
             } catch (error) {
-                say(key, { text: why(error), bad: true, allow: notAllowed(error) && chain !== null ? chain : undefined });
+                const need = needOf(error);
+                // ANOTHER APP NEEDS THE PERSON: not a refusal. Its own sentence, and the button (`Note`).
+                if (need) say(key, { text: need.words, bad: false, need });
+                // THE BROWSER HOST cannot sign a transaction two apps add to yet: said plainly.
+                else if (hostCannotConfirm(error)) say(key, { text: key === "send" ? APPROVED_NOT_SIGNED : NOT_SIGNED, bad: true });
+                else say(key, { text: why(error), bad: true, allow: notAllowed(error) && chain !== null ? chain : undefined });
+                if (need) asked.current[key] = true;
             } finally {
                 setBusy((was) => ({ ...was, [key]: false }));
             }
@@ -243,50 +282,52 @@ export const App = ({
     const picked = home || (chains.includes(form.chain) ? form.chain : OTHER);
     const toChain = picked === OTHER ? form.other.trim() : picked;
 
-    // BACK FROM THE WALLET (the two-step mode): the form is as it was left,
-    // and what the wallet says was done is said. (It proves nothing: what
-    // the bridge holds is read again through the plugin, as on any load.)
-    const cameBack = useRef(false);
-    useEffect(() => {
-        if (user === undefined || cameBack.current) return;
-        cameBack.current = true;
-        if (window.location.pathname !== "/") return;
-        const back = returned(window.location.search);
-        if (!back) return;
-        if (back.to === "send") {
-            const { draft } = back;
-            setForm({ token: draft.token, amount: draft.amount, chain: draft.chain, other: draft.chain, receiver: draft.receiver, days: draft.days || String(DEFAULT_DAYS) });
-            if (back.status === "deposited") say("send", { text: IN_NOW_SEND, bad: false });
-            else if (back.status === "cancelled") say("send", { text: NOT_PUT_IN, bad: false });
-        } else if (back.status === "withdrawn") say("received", { text: IN_YOUR_BALANCE, bad: false });
-        else if (back.status === "cancelled") say("received", { text: NOT_TAKEN_OUT, bad: false });
-        window.history.replaceState(null, "", "/");
-    }, [user, say]);
-
-    /** STEP 1 of a send in two steps: the token is opened at the bridge, and the wallet's page puts the amount in. */
-    const putItIn = () =>
-        void press("send", null, async () => {
-            const token = await plugin.call("open_deposits", { token: form.token });
-            leave(walletPage("deposit", token, form.amount, backToSend({ token: form.token, amount: form.amount, chain: toChain, receiver: form.receiver, days: form.days }, window.location), window.location));
-            return "";
-        });
-
-    const send = (event: FormEvent) => {
-        event.preventDefault();
-        setReceipt(null);
-        const days = form.days.trim() === "" ? String(DEFAULT_DAYS) : form.days.trim();
+    /** One send: the plugin's `send`, with what the form holds (or what was kept of it). */
+    const sendNow = async (draft: { token: string; amount: string; chain: string; receiver: string; days: string }, again: boolean) => {
+        const days = draft.days.trim() === "" ? String(DEFAULT_DAYS) : draft.days.trim();
         // (What is not a number is not sent as one: the plugin's own sentence for it.)
         if (!/^[0-9]{1,5}$/.test(days)) {
             say("send", { text: DAYS_REFUSED, bad: true });
             return;
         }
-        void press("send", toChain, async () => {
-            // In two steps: out of what the person put in at their wallet, the bridge's own actions alone.
-            const sentNow = await plugin.call(twoSteps ? "send_from_deposit" : "send", { token: form.token, amount: form.amount, to_chain: toChain, receiver: form.receiver, days: Number(days) });
-            if (sentNow.link) setReceipt({ link: sentNow.link, chain: toChain.toLowerCase() });
-            bridge.name(toChain.toLowerCase());
+        await press("send", draft.chain, async () => {
+            const sentNow = await plugin.call("send", { token: draft.token, amount: draft.amount, to_chain: draft.chain, receiver: draft.receiver, days: Number(days) });
+            if (sentNow.link) setReceipt({ link: sentNow.link, chain: draft.chain.toLowerCase() });
+            bridge.name(draft.chain.toLowerCase());
             return sentNow.text;
         });
+        // THE WALLET NEEDS THE PERSON: what was entered is kept for when they are back.
+        if (asked.current.send && user) keepDraft(user, { ...draft, again });
+    };
+
+    // BACK FROM THE WALLET (`/?back=send`, the path the wallet has on
+    // record): the form is as it was left, the address is the page's own
+    // again, and the send is ASKED AGAIN, the same, ONCE by itself. What
+    // the wallet's address says of the outcome is not read: the plugin's
+    // answer is. A send that the wallet still asks about after that is the
+    // person's to press.
+    const cameBack = useRef(false);
+    useEffect(() => {
+        if (!user || cameBack.current) return;
+        cameBack.current = true;
+        if (!backToSend(window.location)) return;
+        window.history.replaceState(null, "", "/");
+        const draft = takeDraft(user);
+        if (!draft) return;
+        setForm({ token: draft.token, amount: draft.amount, chain: draft.chain, other: draft.chain, receiver: draft.receiver, days: draft.days || String(DEFAULT_DAYS) });
+        if (draft.again) {
+            say("send", { text: PRESS_SEND_AGAIN, bad: false });
+            return;
+        }
+        say("send", { text: TRYING_AGAIN, bad: false });
+        void sendNow(draft, true);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [user]);
+
+    const send = (event: FormEvent) => {
+        event.preventDefault();
+        setReceipt(null);
+        void sendNow({ token: form.token, amount: form.amount, chain: toChain, receiver: form.receiver, days: form.days }, false);
     };
 
     const copy = (key: string, link: string) => {
@@ -349,31 +390,9 @@ export const App = ({
                                             testid="deposit"
                                             data={{ "data-token": String(deposit.token) }}
                                             buttons={
-                                                twoSteps ? (
-                                                    // IN TWO STEPS an amount at the bridge always has both ways out: on, or back.
-                                                    <>
-                                                        <Button
-                                                            size="sm"
-                                                            variant="outline"
-                                                            data-testid="send-it"
-                                                            onClick={() => {
-                                                                setForm({ ...form, token: String(deposit.token), amount: deposit.amount });
-                                                                setReceipt(null);
-                                                                say("send", null);
-                                                                amountField.current?.focus();
-                                                            }}
-                                                        >
-                                                            Send it
-                                                        </Button>
-                                                        <Button size="sm" data-testid="take" onClick={() => leave(walletPage("withdraw", deposit.token, deposit.amount, backToReceived(window.location), window.location))}>
-                                                            Take it into your balance
-                                                        </Button>
-                                                    </>
-                                                ) : (
-                                                    <Button size="sm" disabled={busy.received} data-testid="take" onClick={() => void press("received", null, async () => (await plugin.call("take", { token: deposit.token })).text)}>
-                                                        Take into balance
-                                                    </Button>
-                                                )
+                                                <Button size="sm" disabled={busy.received} data-testid="take" onClick={() => void press("received", null, async () => (await plugin.call("take", { token: deposit.token })).text)}>
+                                                    Take into balance
+                                                </Button>
                                             }
                                         >
                                             <p className="font-medium">{deposit.amount} {deposit.token_name}</p>
@@ -382,7 +401,6 @@ export const App = ({
                                 })}
                             </ul>
                         )}
-                        {twoSteps && <Quiet>{ALSO_WHAT_YOU_PUT_IN}</Quiet>}
                         <Note said={said.received} />
                     </Section>
                 )}
@@ -407,11 +425,8 @@ export const App = ({
                                             <>
                                                 {canReceive(row) && (
                                                     <Button size="sm" disabled={busy[key]} data-testid="receive" onClick={() =>
-                                                        void press(key, row.from_chain, async () => {
-                                                            const { text } = await plugin.call("receive", { from_chain: row.from_chain, seq, body: "" });
-                                                            // In two steps it is received and waits above, where the wallet's page takes it.
-                                                            return twoSteps && receivedNotTaken(text) ? RECEIVED_TAKE_IT : text;
-                                                        }, "link")
+                                                        // (Received, and the wallet's part not signed by this browser: said plainly.)
+                                                        void press(key, row.from_chain, async () => receivedSaid((await plugin.call("receive", { from_chain: row.from_chain, seq, body: "" })).text), "link")
                                                     }>
                                                         Receive
                                                     </Button>
@@ -473,7 +488,6 @@ export const App = ({
                 {/* 3. Send. */}
                 {user && (
                     <Section id="send" title="Send to another chain">
-                        {twoSteps && <p className="text-sm" data-testid="why-two-steps">{WHY_TWO_STEPS}</p>}
                         <form className="space-y-3" onSubmit={send}>
                             {bridge.tokensNotGranted && (
                                 <div className="flex flex-wrap items-center gap-3 text-sm" data-testid="balances-not-seen">
@@ -485,24 +499,15 @@ export const App = ({
                                         disabled={busy.balances}
                                         data-testid="ask-balances"
                                         onClick={() =>
-                                            void press("balances", null, async () => {
-                                                try {
-                                                    return (await plugin.call("ask_balances", {})) === "granted" ? "" : NOT_LET;
-                                                } catch (error) {
-                                                    // The wallet asks on its own page: opened beside this one.
-                                                    const decide = approvalPage(error, user, window.location);
-                                                    if (!decide) throw error;
-                                                    window.open(decide, "_blank", "noopener");
-                                                    return DECIDE_IN_WALLET;
-                                                }
-                                            })
+                                            // (Where the wallet has to ask the person, the press ends with its need: the same button as for a send.)
+                                            void press("balances", null, async () => ((await plugin.call("ask_balances", {})) === "granted" ? "" : NOT_LET))
                                         }
                                     >
                                         {LET_IT_SEE}
                                     </Button>
                                 </div>
                             )}
-                            <Note said={said.balances} />
+                            <Note said={said.balances} decide={decide("balances")} />
                             {tokens && tokens.length > 0 && (
                                 <fieldset className="space-y-2">
                                     <legend className="text-sm font-medium">Token</legend>
@@ -570,18 +575,9 @@ export const App = ({
                             {SEND_HINTS.map((hint) => (
                                 <Quiet key={hint}>{hint}</Quiet>
                             ))}
-                            {twoSteps ? (
-                                <div className="flex flex-wrap gap-2">
-                                    <Button type="button" variant="outline" disabled={busy.send} data-testid="put-in" onClick={putItIn}>
-                                        1. {putIn(form.amount, chosen?.token_name ?? form.token)}
-                                    </Button>
-                                    <Button type="submit" disabled={busy.send} data-testid="send-button">2. Send</Button>
-                                </div>
-                            ) : (
-                                <Button type="submit" disabled={busy.send} data-testid="send-button">Send</Button>
-                            )}
+                            <Button type="submit" disabled={busy.send} data-testid="send-button">Send</Button>
                         </form>
-                        <Note said={said.send} provider={providers[toChain]} />
+                        <Note said={said.send} provider={providers[toChain]} decide={decide("send")} />
                         {receipt && (
                             <div className="space-y-2" data-testid="send-receipt">
                                 <Link link={receipt.link} onCopy={() => copy("send-copy", receipt.link)} />
@@ -608,7 +604,7 @@ export const App = ({
                                             data={{ "data-chain": row.to_chain, "data-seq": String(row.seq), "data-state": row.state }}
                                             buttons={
                                                 row.state === STATE.canTakeBack && row.has_body ? (
-                                                    <Button size="sm" disabled={busy[key]} data-testid="take-back" onClick={() => void press(key, row.to_chain, async () => (await plugin.call(twoSteps ? "refund" : "take_back", { to_chain: row.to_chain, seq: Number(row.seq) })).text)}>
+                                                    <Button size="sm" disabled={busy[key]} data-testid="take-back" onClick={() => void press(key, row.to_chain, async () => (await plugin.call("take_back", { to_chain: row.to_chain, seq: Number(row.seq) })).text)}>
                                                         Take back
                                                     </Button>
                                                 ) : undefined

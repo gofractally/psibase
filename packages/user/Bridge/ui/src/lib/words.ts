@@ -182,45 +182,46 @@ export const SEND_HINTS = [
     "Check the account on the other chain: this chain cannot see whether it exists there.",
     "You get a link: the transfer is received with it. Keep it.",
 ];
-// ---- two steps: the wallet confirms what leaves and enters the balance ----
-
-export const WHY_TWO_STEPS =
-    "Your wallet confirms what leaves and enters your balance, so sending is two steps here: put the amount in at your wallet, then send it. What you put in and do not send can be taken out again.";
-/** The first step's button: what is put in, where the form says. */
-export const putIn = (amount: string, name: string) =>
-    amount.trim() && name.trim() ? `Put ${amount.trim()} ${name.trim()} in at your wallet` : "Put it in at your wallet";
 export const PROVE_ITS_NAME = "Prove its name";
 export const NAME_PROVEN = "Its name is proven here now.";
-export const IN_NOW_SEND = "The bridge holds it for you now. Send it.";
-export const NOT_PUT_IN = "Nothing was put in.";
-export const IN_YOUR_BALANCE = "It is in your balance.";
-export const NOT_TAKEN_OUT = "Nothing was taken out: it is still here.";
-export const ALSO_WHAT_YOU_PUT_IN = "What you put in at your wallet and have not sent is here too.";
-export const RECEIVED_TAKE_IT = "Received. Take it into your balance at your wallet.";
+
+// ---- when the wallet needs the person (lib/ask.ts) ----
+
+/** The one button under the wallet's sentence. */
+export const DECIDE_IN_WALLET = "Decide in your wallet";
+/** Said with it: what pressing does, and that nothing typed is lost. */
+export const YOU_COME_BACK = "You are taken to your wallet to decide, and brought back here. What you entered is kept.";
+/** Framed, where the host that should show the wallet does not answer yet. */
+export const HOST_WAS_ASKED = "This page asked the home page to show your wallet. If nothing opens, open the bridge in a tab of its own.";
+/** Back from the wallet, while the send is tried again. */
+export const TRYING_AGAIN = "Back from your wallet: sending now.";
+/** Back from the wallet a second time for the same send: the person presses. */
+export const PRESS_SEND_AGAIN = "Your wallet still asks. After you have decided there, press Send.";
+
+/**
+ * THE BROWSER HOST'S REFUSAL of a transaction that two apps add to
+ * (Supervisor/ui/src/host/consent.ts: "declined: this needs your
+ * confirmation, which this client cannot ask for yet"). The wallet has
+ * said yes by then; the host has no rule yet under which it signs the
+ * wallet's action beside the bridge's. THIS GOES AWAY WHEN THE HOST'S RULE
+ * LANDS: the same press then succeeds, and nothing here changes.
+ */
+const HOST_CANNOT_CONFIRM = "this needs your confirmation, which this client cannot ask for yet";
+export const hostCannotConfirm = (text: unknown): boolean => messageOf(text).includes(HOST_CANNOT_CONFIRM);
+export const CANNOT_SIGN_FOR_TWO_APPS = "this browser cannot sign it yet: a transaction that two apps add to. It works in the terminal client today.";
+/** After a send the wallet approved. */
+export const APPROVED_NOT_SIGNED = `Your wallet approved it, but ${CANNOT_SIGN_FOR_TWO_APPS}`;
+/** For what the wallet is not asked about (out of the deposit into the balance). */
+export const NOT_SIGNED = `T${CANNOT_SIGN_FOR_TWO_APPS.slice(1)}`;
 /** The plugin's answer where the wallet's part of a receive was not signed. */
 export const receivedNotTaken = (text: string) => text.startsWith("Received, not yet in your balance.");
+/** That answer, with the host's refusal said plainly. */
+export const receivedSaid = (text: string) => (receivedNotTaken(text) && hostCannotConfirm(text) ? `Received, not yet in your balance. ${NOT_SIGNED}` : text);
 
 export const CANNOT_SEE_BALANCES = "The bridge cannot see your balances yet.";
 export const LET_IT_SEE = "Let the bridge see your balances";
 export const NOT_LET = "You did not let the bridge see your balances: name the token by its symbol or its number.";
 export const NOTHING_TO_SEND = "You hold no token here. Name one by its symbol or its number if that is wrong.";
-/**
- * WHERE THE PERSON DECIDES A QUESTION THE WALLET HAS FOR THEM, from the
- * failure the plugin's call ended with: `needs-user: tokens <id>: …` (the
- * wallet's words, passed on: letting the bridge see the balances is such
- * a question). In a browser the wallet's view is not shown over another
- * app's page: the page opens the wallet's own approval page,
- *   https://tokens.<network>/approve.html?request=<id>&user=<account>
- * as the Exchange's page does (Exchange/ui/src/links.js). Null for any
- * other failure, and for a question that is not the wallet's.
- */
-export const approvalPage = (error: unknown, user: string, location: { protocol: string; host: string }): string | null => {
-    const found = /^needs-user: tokens ([A-Za-z0-9_-]{1,64}): /.exec(messageOf(error));
-    if (!found || !user) return null;
-    const network = location.host.split(".").slice(1).join(".");
-    return `${location.protocol}//tokens.${network}/approve.html?${new URLSearchParams({ request: found[1], user })}`;
-};
-export const DECIDE_IN_WALLET = "Decide in your wallet (opened in another tab), then press the button again.";
 /** A token of the send form: its name, and what the person has of it. */
 export const youHave = (name: string, balance: string) => `${name}   you have ${balance}`;
 export const DEFAULT_DAYS = 7;

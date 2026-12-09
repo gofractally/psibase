@@ -1,7 +1,8 @@
 //! The bridge plugin against a played host: no node and no broker. The
 //! host here keeps the persistent tables; answers the queries the plugin
-//! makes of its own service; plays the wallet's plugin (which adds the
-//! user's own transfers to a transaction, as the real one does); plays
+//! makes of its own service; plays the wallet's plugin (which is ASKED
+//! for the user's transfer of a send, `request_payment`, and adds it only
+//! by its own rules; and adds the transfers out of the deposit); plays
 //! the relay app's plugin (`relay-client-api`: how far a message is, THE
 //! PROOF of one attached to a transaction the bridge's plugin opened, and
 //! the void of an expired one); and records every transaction the plugin
@@ -141,6 +142,22 @@ enum Describes {
     Fails(String),
 }
 
+/// The wallet's three answers to `request_payment` (its rules are its
+/// own: the bridge sees only which of them it gets).
+#[derive(Clone, Debug, PartialEq)]
+enum Pays {
+    /// A permission covers it, or the user approved exactly this request:
+    /// the wallet adds ITS transfer to the transaction and answers true.
+    Covered,
+    /// Nothing covers it: recorded, and the failure `needs-user` with the
+    /// request's id, in these words exactly. Nothing is added.
+    NeedsUser(String),
+    /// The user declined this request: false. Nothing is added.
+    Declined,
+    /// Any other failure of the wallet's, in these words.
+    Fails(String),
+}
+
 struct Host {
     store: Store,
     user: String,
@@ -153,6 +170,10 @@ struct Host {
     read_granted: bool,
     read_answer: &'static str,
     read_fails: Option<String>,
+    /// What the wallet answers the bridge's `request_payment`: see [`Pays`].
+    pays: Pays,
+    /// Every `request_payment` the wallet was sent: (token, amount as asked, the transaction's handle).
+    payments_asked: Vec<(u32, String, u64)>,
     balances_asked: usize,
     read_asked: usize,
     // ---- the bridge's query service ----
@@ -232,6 +253,8 @@ impl Host {
             read_granted: true,
             read_answer: "granted",
             read_fails: None,
+            pays: Pays::Covered,
+            payments_asked: Vec::new(),
             balances_asked: 0,
             read_asked: 0,
             wrapped: Vec::new(),
@@ -460,12 +483,33 @@ impl Host {
                     None => fail(&format!("“{}” is not an amount", a.amount)),
                 }
             }
-            "deposit_into" => {
-                let a: w::deposit_into = psio::from_pssz(&envelope.body).unwrap();
-                let to = Address { trustee: bridge, beneficiary: me, kind: a.kind, tag: String::new() };
-                let action = Tokens::pack().transfer(a.token, Address::own(me), to, Quantity::new(a.amount_units.parse().unwrap()), Memo::new(a.memo).unwrap(), vec![], 0, 0);
-                self.open.get_mut(&a.tx).expect("an open transaction").push(Act { service: "tokens".to_string(), method: action.method.to_string(), data: action.rawData });
-                (OK, Vec::new())
+            // THE BRIDGE NEVER BUILDS OR ORDERS THE USER'S TRANSFER INTO THE
+            // DEPOSIT WITHOUT THE WALLET'S RULES: it asks with `request_payment`.
+            "deposit_into" => panic!("the bridge called the wallet's deposit_into: a send asks with request_payment"),
+            "request_payment" => {
+                let a: w::request_payment = psio::from_pssz(&envelope.body).unwrap();
+                // EVERY ARGUMENT, as the wallet would read it.
+                assert!(self.open.contains_key(&a.tx), "the transaction named ({}) is one the bridge opened and has not submitted or dropped", a.tx);
+                let info = self.tokens.iter().find(|t| t.id == a.token).expect("a token the wallet knows").clone();
+                let units = tokens_core::decimal::parse(&a.amount, info.precision).expect("the amount is a decimal of the token's");
+                assert_eq!(a.amount, tokens_core::decimal::format(units, info.precision), "the amount is written with the token's places");
+                assert_eq!(a.from, tokens_client_api::Address::default(), "from: all empty, the user's own balance");
+                assert_eq!(a.to, tokens_client_api::Address { trustee: "bridge".to_string(), beneficiary: self.user.clone(), kind: 16, tag: String::new(), name: String::new() }, "to: what the bridge holds for the user");
+                assert_eq!(a.memo, logic::memo::TO_SEND);
+                assert_eq!(a.standing, Some(tokens_client_api::Limits { each: a.amount.clone(), total: a.amount.clone(), days: 30 }), "the proposal: this amount, each and in 30 days");
+                assert_eq!(a.back, "/?back=send");
+                assert_eq!(a.back, bridge_client_plugin::BACK_TO_SEND);
+                self.payments_asked.push((a.token, a.amount.clone(), a.tx));
+                match self.pays.clone() {
+                    Pays::Covered => {
+                        let to = Address { trustee: bridge, beneficiary: me, kind: a.to.kind, tag: String::new() };
+                        let action = Tokens::pack().transfer(a.token, Address::own(me), to, Quantity::new(units), Memo::new(a.memo).unwrap(), vec![], 0, 0);
+                        self.open.get_mut(&a.tx).unwrap().push(Act { service: "tokens".to_string(), method: action.method.to_string(), data: action.rawData });
+                        (OK, psio::to_pssz(&true))
+                    }
+                    Pays::Declined => (OK, psio::to_pssz(&false)),
+                    Pays::NeedsUser(words) | Pays::Fails(words) => fail(&words),
+                }
             }
             "withdraw_from" => {
                 let a: w::withdraw_from = psio::from_pssz(&envelope.body).unwrap();
@@ -2130,108 +2174,75 @@ fn a_chains_name_is_proven_by_the_relay_app_on_the_endorsed_channel() {
     assert!(host.names_asked.is_empty());
 }
 
-// ---- with the bridge's own actions alone: for a client that cannot ask the wallet's confirmation ----
+// ---- the wallet is ASKED for the transfer (the skill's "Asking another app for something") ----
 
 #[test]
-fn send_from_deposit_is_the_bridges_own_actions_alone_out_of_what_is_already_in() {
+fn send_asks_the_wallet_and_with_its_yes_it_is_one_transaction_of_both_apps() {
+    // STEPS 1, 2 (a permission covers it) and 7: the wallet adds ITS OWN
+    // transfer to the bridge's transaction and says yes; ONE transaction.
     let mut host = Host::start();
-    // 25.00 of CFE is in alice's deposit at the bridge (she put it in at her wallet).
-    host.deposits.insert(7, 2500);
-    let body = host.body_of_send(7, 1000, "bob");
-    host.sent_events.push(SentEvent { seq: 0, to: there(), token: 7, units: 1000, receiver: "bob".to_string(), locked: true, body: body.clone() });
-    let call = |host: &mut Host, token: &str, amount: &str, to: &str, receiver: &str, days: u16| -> Result<SendReceipt, String> {
-        host.view("send_from_deposit", psio::to_pssz(&(token.to_string(), amount.to_string(), to.to_string(), receiver.to_string(), days))).map(|bytes| psio::from_pssz(&bytes).unwrap())
-    };
-    let receipt = call(&mut host, "cfe", "10", &there(), "bob", 7).unwrap();
-    // ONE transaction of THE BRIDGE'S OWN ACTIONS: `open` (the token was
-    // never sent before) and `send`. NO ACTION OF THE WALLET'S: nothing
-    // in it needs the person's confirmation.
-    assert_eq!(host.applied, vec![vec![logic::open(7), logic::bridge_send(7, 1000, &[0xbb; 32], account("bob"), 7)]]);
-    assert_eq!(host.names(), [["bridge.open", "bridge.send"]]);
-    assert!(host.applied[0].iter().all(|action| action.service == "bridge"));
-    // The receipt is a send's: its number, its link with what it says, its words.
+    let receipt = host.sends("cfe", 7, "10", 1000, &there(), "bob", 7);
+    assert_eq!(host.payments_asked.len(), 1);
+    assert_eq!((host.payments_asked[0].0, host.payments_asked[0].1.as_str()), (7, "10.00"));
+    assert_eq!(host.names(), [["bridge.open", "tokens.transfer", "bridge.send"]]);
+    assert_eq!(host.applied, vec![logic::send_actions(account("alice"), 7, 1000, &[0xbb; 32], account("bob"), 7, false)]);
+    assert_eq!((host.dropped, host.open.len()), (0, 0));
     assert_eq!(receipt.seq, Some(0));
-    assert_eq!(receipt.link, format!("/receive?from={}&n=0&body={}", here(), text(&body)));
-    assert_eq!(
-        receipt.text,
-        "10.00 CFE is locked here. bob receives 10.00 wrapped CFE on the other chain, which can be sent back at any time. It is on its way, as number 0, and can be received there for 7 days. Keep the link: it is what the transfer is received with."
-    );
-    assert_eq!(host.sent().len(), 1);
-
-    // Open already: `send` alone.
+    // Open already: the wallet is asked all the same, and `open` is not in it.
     host.opened.push(7);
-    host.sent_events.push(SentEvent { seq: 1, to: there(), token: 7, units: 500, receiver: "bob".to_string(), locked: true, body: host.body_of_send(7, 500, "bob") });
-    call(&mut host, "7", "5", &there(), "bob", 3).unwrap();
-    assert_eq!(host.applied[1], vec![logic::bridge_send(7, 500, &[0xbb; 32], account("bob"), 3)]);
-    // A wrapped token goes home the same way, without `open`.
-    host.wrapped.push((there(), 3, 12));
-    host.deposits.insert(12, 400);
-    host.sent_events.push(SentEvent { seq: 2, to: there(), token: 12, units: 400, receiver: "carol".to_string(), locked: false, body: host.body_of_send(12, 400, "carol") });
-    let home = call(&mut host, "12", "4", &there(), "carol", 7).unwrap();
-    assert_eq!(host.applied[2], vec![logic::bridge_send(12, 400, &[0xbb; 32], account("carol"), 7)]);
-    assert!(home.text.starts_with("4.00 wrapped #12 is on its way home. carol receives 4.00 of the original on its home chain."), "{}", home.text);
-
-    // TOO LITTLE IS IN: said, with how much is, and nothing is signed.
-    host.deposits.insert(7, 250);
-    assert_eq!(call(&mut host, "cfe", "10", &there(), "bob", 7), Err("Only 2.50 of it is held by the bridge for you: put the amount in first, at your wallet.".to_string()));
-    host.deposits.remove(&8);
-    assert_eq!(call(&mut host, "tea", "1", &there(), "bob", 7), Err("Only 0.00 of it is held by the bridge for you: put the amount in first, at your wallet.".to_string()));
-    // What `send` refuses before anything is signed, this refuses too, in the same words.
-    for (token, amount, to, receiver, days, words) in [
-        ("cfe", "0", there(), "bob", 7, "amount must be more than zero"),
-        ("cfe", "1", here(), "bob", 7, "that is this chain: name another chain"),
-        ("cfe", "1", there(), "", 7, "name the account that is to receive"),
-        ("9", "1", there(), "bob", 7, "only a token its issuer can no longer take back (unrecallable) can be sent to another chain"),
-        ("cfe", "1", there(), "bob", 23, "a transfer is given 1 to 22 days to be received"),
-        ("12", "1", third(), "bob", 7, "a wrapped token can be sent only to its home chain"),
-        ("nope", "1", there(), "bob", 7, "there is no token nope"),
-    ] {
-        assert_eq!(call(&mut host, token, amount, &to, receiver, days), Err(words.to_string()), "{token} {amount} {receiver} {days}");
-    }
-    assert_eq!(host.applied.len(), 3, "nothing more was signed");
-    assert!(host.open.is_empty());
-    // The chain's refusal, in its words.
-    host.deposits.insert(7, 2500);
-    host.refusals = vec![Some("chain: service 'tokens' aborted with message: the token's issuer has frozen it".to_string())];
-    assert_eq!(call(&mut host, "cfe", "10", &there(), "bob", 7), Err("chain: the token's issuer has frozen it".to_string()));
-    // WHO MAY.
-    let args = psio::to_pssz(&("cfe".to_string(), "1".to_string(), there(), "bob".to_string(), 7u16));
-    assert_eq!(host.call_on("shop", "shop/view", "send_from_deposit", args.clone()), Err("this is for the Bridge app's own view".to_string()));
-    let mut host = Host::start_as("");
-    assert_eq!(host.view("send_from_deposit", args), Err("not-signed-in: sign in first".to_string()));
+    host.sends("7", 7, "2.5", 250, &there(), "bob", 3);
+    assert_eq!(host.names()[1], ["tokens.transfer", "bridge.send"]);
+    assert_eq!(host.payments_asked[1].1, "2.50", "the amount goes to the wallet with the token's places");
+    // What the bridge refuses itself is refused BEFORE the wallet is asked.
+    assert_eq!(host.send("cfe", "0", &there(), "bob", 7), Err("amount must be more than zero".to_string()));
+    assert_eq!(host.send("9", "1", &there(), "bob", 7), Err("only a token its issuer can no longer take back (unrecallable) can be sent to another chain".to_string()));
+    assert_eq!(host.payments_asked.len(), 2);
 }
 
 #[test]
-fn open_deposits_opens_a_token_of_this_chain_once_and_answers_its_number() {
+fn where_the_wallet_needs_the_person_nothing_is_signed_and_its_failure_is_passed_up_as_it_is() {
+    // STEP 2 (no permission) and STEP 3: the wallet recorded the request
+    // and refuses `needs-user` with its id. The bridge adds nothing to
+    // that: the page reads the app and the id out of these very words.
     let mut host = Host::start();
-    let call = |host: &mut Host, token: &str| -> Result<u32, String> { host.view("open_deposits", psio::to_pssz(&(token.to_string(),))).map(|bytes| psio::from_pssz(&bytes).unwrap()) };
-    // NOT OPEN YET: one transaction, the bridge's `open`, alone. The token's number is the answer.
-    assert_eq!(call(&mut host, "cfe"), Ok(7));
-    assert_eq!(host.applied, vec![vec![logic::open(7)]]);
-    // (The chain has it open now.)
-    host.opened.push(7);
-    // THE SECOND TIME: nothing is signed; the number all the same, however the token is named.
-    assert_eq!(call(&mut host, "#7"), Ok(7));
-    assert_eq!(call(&mut host, " 7 "), Ok(7));
-    assert_eq!(host.applied.len(), 1);
-    // A WRAPPED TOKEN's deposits opened when it was made: nothing.
-    host.wrapped.push((there(), 3, 12));
-    assert_eq!(call(&mut host, "12"), Ok(12));
-    assert_eq!(host.applied.len(), 1);
-    // REFUSED for a token that could not be sent, in the core's words; and for no token.
-    assert_eq!(call(&mut host, "9"), Err(bridge_core::Error::Recallable.message()));
-    assert_eq!(call(&mut host, "cnc"), Err(bridge_core::Error::Cancellable.message()));
-    assert_eq!(call(&mut host, "nope"), Err("there is no token nope".to_string()));
-    assert_eq!(host.applied.len(), 1);
-    assert!(host.open.is_empty());
-    // The chain's refusal (or the person's no) of the `open`.
-    host.refusals = vec![Some("declined: you did not approve the transaction".to_string())];
-    assert_eq!(call(&mut host, "tea"), Err("declined: you did not approve the transaction".to_string()));
-    // WHO MAY.
-    assert_eq!(host.call_on("shop", "shop/view", "open_deposits", psio::to_pssz(&("cfe".to_string(),))), Err("this is for the Bridge app's own view".to_string()));
-    let mut host = Host::start_as("");
-    assert_eq!(host.view("open_deposits", psio::to_pssz(&("cfe".to_string(),))), Err("not-signed-in: sign in first".to_string()));
+    let wallets = "needs-user: tokens Zq3_k-81AbCdEfGh: bridge asks to move 10.00 CFE: that is yours to decide, in tokens";
+    host.pays = Pays::NeedsUser(wallets.to_string());
+    assert_eq!(host.send("cfe", "10", &there(), "bob", 7), Err(wallets.to_string()), "byte for byte, kind and id and words");
     host.nothing_signed();
+    assert_eq!((host.dropped, host.open.len()), (1, 0), "the transaction the bridge opened (its `open` already in it) is dropped");
+    assert!(host.sent().is_empty() && host.events.is_empty(), "nothing is kept as sent, and no view is told of a transfer");
+    // The failure keeps ITS KIND for a view that asks.
+    let failure = psibase_client_plugin::Error::new(wallets);
+    assert_eq!(failure.kind(), psibase_client_plugin::kind::NEEDS_USER);
+    assert_eq!(failure.needed(), Some(("tokens", "Zq3_k-81AbCdEfGh")), "the app to go to and the request's id");
+
+    // STEP 7: THE PERSON APPROVED IN THE WALLET; asked again, the same:
+    // the wallet adds its action and it is ONE transaction.
+    host.pays = Pays::Covered;
+    let receipt = host.sends("cfe", 7, "10", 1000, &there(), "bob", 7);
+    assert_eq!(host.payments_asked.len(), 2);
+    assert_eq!((host.payments_asked[0].0, &host.payments_asked[0].1), (host.payments_asked[1].0, &host.payments_asked[1].1), "the same request, asked again");
+    assert_eq!(host.names(), [["bridge.open", "tokens.transfer", "bridge.send"]]);
+    assert_eq!(receipt.seq, Some(0));
+    assert_eq!(host.sent().len(), 1);
+    assert_eq!(host.dropped, 1);
+
+    // ANY OTHER FAILURE of the wallet's is passed up the same way, and the transaction dropped.
+    host.pays = Pays::Fails("bridge has 8 requests waiting for alice in the wallet already: no more are taken until those are decided or run out".to_string());
+    assert_eq!(host.send("cfe", "1", &there(), "bob", 7), Err("bridge has 8 requests waiting for alice in the wallet already: no more are taken until those are decided or run out".to_string()));
+    assert_eq!((host.applied.len(), host.dropped, host.open.len()), (1, 2, 0));
+}
+
+#[test]
+fn a_no_in_the_wallet_is_declined_in_one_sentence_and_nothing_is_sent() {
+    // The skill: "A decline is remembered for that request only. A must
+    // take no without asking again in a loop."
+    let mut host = Host::start();
+    host.pays = Pays::Declined;
+    assert_eq!(host.send("cfe", "10", &there(), "bob", 7), Err("declined: You declined it in your wallet. Nothing was sent.".to_string()));
+    host.nothing_signed();
+    assert_eq!((host.payments_asked.len(), host.dropped, host.open.len()), (1, 1, 0), "asked ONCE; the opened transaction dropped");
+    assert!(host.sent().is_empty() && host.events.is_empty());
 }
 
 #[test]

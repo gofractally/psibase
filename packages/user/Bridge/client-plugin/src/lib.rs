@@ -95,6 +95,14 @@ interface! {
         /// caller opened: what lets an arrived token into the balance of
         /// an account that never held it.
         fn accept_into(tx: u64, token: u32);
+        /// THE WALLET IS ASKED to move the user's tokens as part of a
+        /// transaction the caller opened (the skill's "Asking another app
+        /// for something"): the wallet consults ITS rules; with a
+        /// permission, or once the user approved exactly this request,
+        /// it adds ITS OWN action and answers true; false: the user
+        /// declined; else it records the request and fails `needs-user`
+        /// with the request's id, for the user to decide in the wallet.
+        fn request_payment(tx: u64, token: u32, amount: String, from: tokens_client_api::Address, to: tokens_client_api::Address, memo: String, standing: Option<tokens_client_api::Limits>, back: String) -> bool;
         /// The user's own balances, under the wallet's read grant for
         /// the calling app; and the request for that grant.
         fn balances_of_user(page: Page) -> Connection<tokens_client_api::UserBalance>;
@@ -349,103 +357,6 @@ async fn notice_of(chain: &str, body_hash: &[u8; 32]) -> Result<Option<(Sent, Ve
     Ok(None)
 }
 
-/// SEND. `from_deposit` false: ONE transaction with the wallet's transfer
-/// into the deposit in it, which the host has confirmed (the terminal
-/// client asks). True: THE BRIDGE'S OWN ACTIONS ALONE, out of what is in
-/// the deposit already: what a page can sign where the host cannot ask
-/// for a confirmation yet; the person put the amount in at the wallet.
-async fn send_as(token: String, amount: String, to_chain: String, receiver: String, days: u16, from_deposit: bool) -> Result<SendReceipt> {
-        let user = mine()?;
-        let here_id = here()?;
-        // What can be told without asking anybody.
-        if token.trim().is_empty() {
-            return Err(Error::new("name the token to send"));
-        }
-        if amount.trim().is_empty() {
-            return Err(Error::new("say how much to send"));
-        }
-        let to = chain_of(&to_chain)?;
-        let to_chain = logic::hex(&to);
-        let receiver_name = receiver.trim().to_lowercase();
-        let receiver = AccountNumber::from_exact(&receiver_name).map(|account| account.value).unwrap_or(0);
-        let mut sending = logic::Sending { units: 1, here: here_id, to_chain: to, receiver, days, home: None, unrecallable: true, uncancellable: true, endorsed: true };
-        if let Some(why) = logic::refuse_send(&sending) {
-            return Err(Error::new(why));
-        }
-        // The token and the amount, as the wallet reads them.
-        let Some(info) = the_wallet().find_token(token.trim().to_string()).await? else {
-            return Err(Error::new(format!("there is no token {}", token.trim())));
-        };
-        sending.units = the_wallet().to_units(info.id, amount.trim().to_string()).await?;
-        // What the bridge's service knows of the token and of that chain.
-        let facts = query::send_facts(info.id, &to_chain).await?;
-        sending.home = facts.home.as_ref().map(|home| home.chain);
-        sending.unrecallable = info.unrecallable;
-        sending.uncancellable = info.uncancellable;
-        sending.endorsed = facts.endorsed;
-        if let Some(why) = logic::refuse_send(&sending) {
-            return Err(Error::new(why));
-        }
-        let wrapped = facts.home.is_some();
-        let units = sending.units;
-        // ONE transaction. Its order is `logic::send_actions`': the
-        // bridge's `open` where the token was never sent, the user's
-        // transfer into their deposit (the wallet adds it), `send`.
-        if from_deposit {
-            let held = query::deposits(&user.to_string(), &[info.id]).await?.first().copied().unwrap_or(0);
-            if held < units {
-                return Err(Error::new(format!("Only {} of it is held by the bridge for you: put the amount in first, at your wallet.", decimal(held, info.precision))));
-            }
-        }
-        let tx = host::open_transaction().await?;
-        let ours = logic::send_actions(user, info.id, units, &to, AccountNumber::new(receiver), days, wrapped || facts.opened);
-        for action in ours {
-            if action.service == logic::BRIDGE {
-                tx.add(action.method, action.data).await?;
-            } else if !from_deposit {
-                the_wallet().deposit_into(tx.handle(), info.id, api::KIND_DEPOSIT, units.to_string(), logic::memo::TO_SEND.to_string()).await?;
-            }
-        }
-        let applied = tx.submit().await.map_err(plain)?;
-        let (id, block) = receipt_of(&applied);
-        let amount = decimal(units, info.precision);
-        let name = name_of(&info, wrapped);
-        let mut text = match wrapped {
-            false => format!("{amount} {name} is locked here. {receiver_name} receives {amount} wrapped {} on the other chain, which can be sent back at any time.", info.label()),
-            true => format!("{amount} {name} is on its way home. {receiver_name} receives {amount} of the original on its home chain."),
-        };
-        // The transfer's number and its body are in the service's `sent`
-        // event: the newest of the user's that is this transfer and not
-        // yet known here.
-        let mut found = None;
-        match query::sent_by(&user.to_string(), NEWEST_SENT).await {
-            Ok(rows) => {
-                for row in rows.into_iter().filter(|row| row.to_chain == to_chain && row.token == info.id && row.units == units && row.receiver == receiver_name) {
-                    if Table::<Sent>::new().get(&(to_chain.clone(), row.seq)).await?.is_none() {
-                        found = Some((row.seq, row.body));
-                        break;
-                    }
-                }
-            }
-            Err(error) => pcp::log(&format!("bridge: the number of the transfer just sent was not read: {error}")),
-        }
-        let mut receipt = SendReceipt { id, block, seq: found.as_ref().map(|(seq, _)| *seq), ..SendReceipt::default() };
-        match found {
-            Some((seq, body)) => {
-                receipt.link = logic::link(&host::chain(), seq, &body);
-                Table::<Sent>::new().put(&Sent { to_chain, seq, token: info.id, units, receiver: receiver_name, locked: !wrapped, sent_at: pcp::now_ms() / 1000, body, days }).await?;
-                text.push_str(&format!(" It is on its way, as number {seq}, and can be received there for {days} {}.", if days == 1 { "day" } else { "days" }));
-                if !receipt.link.ends_with('=') {
-                    text.push_str(" Keep the link: it is what the transfer is received with.");
-                }
-            }
-            None => text.push_str(" It is on its way; its number could not be read yet."),
-        }
-        receipt.text = text;
-        emit().transfers_changed();
-        Ok(receipt)
-}
-
 /// TAKE BACK. `into_the_balance` true: one transaction, the bridge's
 /// refund and the wallet's two actions. False: THE REFUND ALONE, into the
 /// person's deposit at the bridge, which a page can sign; the person then
@@ -490,6 +401,13 @@ async fn take_back_as(to_chain: String, seq: u64, into_the_balance: bool) -> Res
         })
 }
 
+/// What the wallet is proposed as the period of a standing permission
+/// for sends: the user sets what is given.
+const PROPOSED_DAYS: u32 = 30;
+/// Where the user returns after deciding in the wallet: a path on the
+/// bridge's own site, where the page finds the form it kept.
+pub const BACK_TO_SEND: &str = "/?back=send";
+
 impl ApiHandler for Bridge {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
         Ok(())
@@ -513,33 +431,112 @@ impl ApiHandler for Bridge {
     }
 
     async fn send(&self, token: String, amount: String, to_chain: String, receiver: String, days: u16) -> Result<SendReceipt> {
-        send_as(token, amount, to_chain, receiver, days, false).await
-    }
-
-    async fn send_from_deposit(&self, token: String, amount: String, to_chain: String, receiver: String, days: u16) -> Result<SendReceipt> {
-        send_as(token, amount, to_chain, receiver, days, true).await
-    }
-
-    async fn open_deposits(&self, token: String) -> Result<u32> {
-        mine()?;
+        let user = mine()?;
+        let here_id = here()?;
+        // What can be told without asking anybody.
+        if token.trim().is_empty() {
+            return Err(Error::new("name the token to send"));
+        }
+        if amount.trim().is_empty() {
+            return Err(Error::new("say how much to send"));
+        }
+        let to = chain_of(&to_chain)?;
+        let to_chain = logic::hex(&to);
+        let receiver_name = receiver.trim().to_lowercase();
+        let receiver = AccountNumber::from_exact(&receiver_name).map(|account| account.value).unwrap_or(0);
+        let mut sending = logic::Sending { units: 1, here: here_id, to_chain: to, receiver, days, home: None, unrecallable: true, uncancellable: true, endorsed: true };
+        if let Some(why) = logic::refuse_send(&sending) {
+            return Err(Error::new(why));
+        }
+        // The token and the amount, as the wallet reads them.
         let Some(info) = the_wallet().find_token(token.trim().to_string()).await? else {
             return Err(Error::new(format!("there is no token {}", token.trim())));
         };
-        let wrapped = query::home(info.id).await?.is_some();
-        if !wrapped && !info.unrecallable {
-            return Err(Error::new(bridge_core::Error::Recallable.message()));
+        sending.units = the_wallet().to_units(info.id, amount.trim().to_string()).await?;
+        // What the bridge's service knows of the token and of that chain.
+        let facts = query::send_facts(info.id, &to_chain).await?;
+        sending.home = facts.home.as_ref().map(|home| home.chain);
+        sending.unrecallable = info.unrecallable;
+        sending.uncancellable = info.uncancellable;
+        sending.endorsed = facts.endorsed;
+        if let Some(why) = logic::refuse_send(&sending) {
+            return Err(Error::new(why));
         }
-        if !wrapped && !info.uncancellable {
-            return Err(Error::new(bridge_core::Error::Cancellable.message()));
+        let wrapped = facts.home.is_some();
+        let units = sending.units;
+        // ONE transaction. Its order is `logic::send_actions`': the
+        // bridge's `open` where the token was never sent, the user's
+        // transfer into their deposit (the wallet adds it), `send`.
+        // ONE transaction, in `logic::send_actions`' order: the bridge's
+        // `open` where the token was never sent; the user's transfer into
+        // their deposit, WHICH THE WALLET IS ASKED FOR and adds itself if
+        // its rules allow; the bridge's `send`.
+        let tx = host::open_transaction().await?;
+        let ours = logic::send_actions(user, info.id, units, &to, AccountNumber::new(receiver), days, wrapped || facts.opened);
+        for action in ours {
+            if action.service == logic::BRIDGE {
+                tx.add(action.method, action.data).await?;
+                continue;
+            }
+            // The user's own balance (all empty) to what the bridge holds
+            // for them. With it, a proposal for a standing permission of
+            // the same size, which the user is free to refuse or change.
+            let asked = decimal(units, info.precision);
+            let into = tokens_client_api::Address { trustee: logic::BRIDGE.to_string(), beneficiary: user.to_string(), kind: api::KIND_DEPOSIT, ..Default::default() };
+            let proposal = tokens_client_api::Limits { each: asked.clone(), total: asked.clone(), days: PROPOSED_DAYS };
+            let answer = the_wallet().request_payment(tx.handle(), info.id, asked, tokens_client_api::Address::default(), into, logic::memo::TO_SEND.to_string(), Some(proposal), BACK_TO_SEND.to_string()).await;
+            match answer {
+                Ok(true) => {}
+                Ok(false) => {
+                    tx.drop().await?;
+                    return Err(Error::of(kind::DECLINED, "You declined it in your wallet. Nothing was sent."));
+                }
+                // `needs-user` with the request's id, or any other failure
+                // of the wallet's: as the wallet said it, kind and all.
+                Err(error) => {
+                    tx.drop().await?;
+                    return Err(error);
+                }
+            }
         }
-        // (Asked with a chain that is nobody's: only `opened` is read.)
-        if !wrapped && !query::send_facts(info.id, &logic::hex(&[0u8; 32])).await?.opened {
-            let tx = host::open_transaction().await?;
-            let action = logic::open(info.id);
-            tx.add(action.method, action.data).await?;
-            tx.submit().await.map_err(plain)?;
+        let applied = tx.submit().await.map_err(plain)?;
+        let (id, block) = receipt_of(&applied);
+        let amount = decimal(units, info.precision);
+        let name = name_of(&info, wrapped);
+        let mut text = match wrapped {
+            false => format!("{amount} {name} is locked here. {receiver_name} receives {amount} wrapped {} on the other chain, which can be sent back at any time.", info.label()),
+            true => format!("{amount} {name} is on its way home. {receiver_name} receives {amount} of the original on its home chain."),
+        };
+        // The transfer's number and its body are in the service's `sent`
+        // event: the newest of the user's that is this transfer and not
+        // yet known here.
+        let mut found = None;
+        match query::sent_by(&user.to_string(), NEWEST_SENT).await {
+            Ok(rows) => {
+                for row in rows.into_iter().filter(|row| row.to_chain == to_chain && row.token == info.id && row.units == units && row.receiver == receiver_name) {
+                    if Table::<Sent>::new().get(&(to_chain.clone(), row.seq)).await?.is_none() {
+                        found = Some((row.seq, row.body));
+                        break;
+                    }
+                }
+            }
+            Err(error) => pcp::log(&format!("bridge: the number of the transfer just sent was not read: {error}")),
         }
-        Ok(info.id)
+        let mut receipt = SendReceipt { id, block, seq: found.as_ref().map(|(seq, _)| *seq), ..SendReceipt::default() };
+        match found {
+            Some((seq, body)) => {
+                receipt.link = logic::link(&host::chain(), seq, &body);
+                Table::<Sent>::new().put(&Sent { to_chain, seq, token: info.id, units, receiver: receiver_name, locked: !wrapped, sent_at: pcp::now_ms() / 1000, body, days }).await?;
+                text.push_str(&format!(" It is on its way, as number {seq}, and can be received there for {days} {}.", if days == 1 { "day" } else { "days" }));
+                if !receipt.link.ends_with('=') {
+                    text.push_str(" Keep the link: it is what the transfer is received with.");
+                }
+            }
+            None => text.push_str(" It is on its way; its number could not be read yet."),
+        }
+        receipt.text = text;
+        emit().transfers_changed();
+        Ok(receipt)
     }
 
     async fn refund(&self, to_chain: String, seq: u64) -> Result<Receipt> {

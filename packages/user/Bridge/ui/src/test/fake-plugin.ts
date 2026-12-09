@@ -212,23 +212,11 @@ export class FakePlugin implements BridgePlugin {
             }
             case "transfer":
                 return done({ ...(this.found ?? waiting(Number(a.seq), STATE.ready)), from_chain: String(a.from_chain), seq: Number(a.seq), kept: false, has_body: a.body !== "" });
-            case "open_deposits": {
-                this.own();
-                const named = String(a.token).trim().replace(/^#/, "");
-                return done(/^[0-9]+$/.test(named) ? Number(named) : 7);
-            }
-            case "refund":
-                this.own();
-                this.sentRows = this.sentRows.map((row) => (row.to_chain === a.to_chain && Number(row.seq) === a.seq ? { ...row, state: STATE.takenBack } : row));
-                this.deposits.push({ token: 7, token_name: "CFE", amount: "10.00", units: 1000 });
-                this.changed();
-                return done({ id: "cafe", block: 14, text: "Given back: 10.00 CFE is held by the bridge for you. Take it into your balance." });
             case "prove_name":
                 this.own();
                 this.names[String(a.chain)] = { name: "network", name_time: 1_797_000_000 };
                 this.changed();
                 return done(null);
-            case "send_from_deposit":
             case "send": {
                 this.own();
                 const seq = this.sentRows.length;

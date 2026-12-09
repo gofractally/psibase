@@ -4,7 +4,6 @@ import { STATE } from "./plugin";
 import {
     SIGN_IN,
     allowCommand,
-    approvalPage,
     chainNameWords,
     dayOf,
     hostsToAllow,
@@ -14,8 +13,11 @@ import {
     openedBy,
     providerKept,
     providerWords,
-    putIn,
+    APPROVED_NOT_SIGNED,
+    NOT_SIGNED,
+    hostCannotConfirm,
     receivedNotTaken,
+    receivedSaid,
     sentState,
     steps,
     takeBackAfter,
@@ -30,7 +32,7 @@ import {
     why,
 } from "./words";
 
-import { backToReceived, backToSend, returned, walletPage } from "./wallet";
+import { approvalPage, askHost, backToSend, keepDraft, needOf, takeDraft } from "./ask";
 
 import { HERE, SAID, progress, waiting } from "@/test/fake-plugin";
 
@@ -179,14 +181,6 @@ describe("a refusal", () => {
         expect(notGranted(new Error("chain: not-granted: no"))).toBe(false);
         expect(notGranted(new Error("the wallet could not be asked"))).toBe(false);
     });
-    it("names the wallet's page where the wallet asks the person, and nothing for any other failure", () => {
-        const at = { protocol: "https:", host: "bridge.chain-a.example:8443" };
-        expect(approvalPage(new Error("needs-user: tokens r41: bridge asks to read your balances"), "alice", at)).toBe("https://tokens.chain-a.example:8443/approve.html?request=r41&user=alice");
-        expect(approvalPage(new Error("needs-user: relay r41: something"), "alice", at)).toBeNull();
-        expect(approvalPage(new Error("needs-user: tokens r/41: x"), "alice", at)).toBeNull();
-        expect(approvalPage(new Error("not-granted: no"), "alice", at)).toBeNull();
-        expect(approvalPage(new Error("needs-user: tokens r41: x"), "", at)).toBeNull();
-    });
     it("is known as a host that is not allowed by how it begins", () => {
         const refusal = new Error("not-allowed: relay.chain-b.example is not on your list of outside hosts for bridge");
         expect(notAllowed(refusal)).toBe(true);
@@ -195,39 +189,72 @@ describe("a refusal", () => {
     });
 });
 
-describe("the wallet's pages", () => {
-    const at = { protocol: "https:", host: "bridge.chain-a.example:8443", hostname: "bridge.chain-a.example", origin: "https://bridge.chain-a.example:8443" };
-    it("are the wallet's deposit and withdraw pages of this network, for what the bridge holds", () => {
-        expect(walletPage("deposit", 7, "10", "", at)).toBe("https://tokens.chain-a.example:8443/deposit?custodian=bridge&kind=16&token=7&amount=10");
-        expect(walletPage("withdraw", 12, "2.00", "https://bridge.chain-a.example:8443/?back=received", at)).toBe(
-            "https://tokens.chain-a.example:8443/withdraw?custodian=bridge&kind=16&token=12&amount=2.00&return=https%3A%2F%2Fbridge.chain-a.example%3A8443%2F%3Fback%3Dreceived",
-        );
+describe("when the wallet needs the person", () => {
+    const at = { protocol: "https:", host: "bridge.chain-a.example:8443" };
+    const failure = new Error("needs-user: tokens Zq3_k-81AbCdEfGh: bridge asks to move 10.00 CFE: that is yours to decide, in tokens");
+    it("the failure names the app, the request and the wallet's own sentence", () => {
+        expect(needOf(failure)).toEqual({ app: "tokens", id: "Zq3_k-81AbCdEfGh", words: "bridge asks to move 10.00 CFE: that is yours to decide, in tokens" });
+        expect(needOf("needs-user: tokens r41: bridge asks to read your balances")).toEqual({ app: "tokens", id: "r41", words: "bridge asks to read your balances" });
     });
-    it("carry an amount only as plain digits (the wallet drops any other)", () => {
-        expect(walletPage("deposit", 7, " 1,240.50 ", "", at)).toContain("amount=1240.50");
-        expect(walletPage("deposit", 7, "ten", "", at)).not.toContain("amount");
-        expect(walletPage("deposit", 7, "", "", at)).not.toContain("amount");
+    it("no other failure is one", () => {
+        for (const text of [
+            "needs-user: relay r41: something",
+            "needs-user: tokens r/41: x",
+            "needs-user: alice's vault is locked. Use your passkey to unlock it, then try again.",
+            "needs-user: this needs a question the supervisor cannot ask from here",
+            "not-granted: no",
+            "declined: You declined it in your wallet. Nothing was sent.",
+            "chain: needs-user: tokens r41: x",
+        ])
+            expect(needOf(new Error(text)), text).toBeNull();
     });
-    it("come back to this page with the form's values, which are read back as they were", () => {
+    it("the way there is the wallet's own approval page of this network, with the request and the account and nothing else", () => {
+        expect(approvalPage(needOf(failure)!, "alice", at)).toBe("https://tokens.chain-a.example:8443/approve.html?request=Zq3_k-81AbCdEfGh&user=alice");
+    });
+    it("framed, the host is told instead: one message, to the home page's origin", () => {
+        const posted: unknown[][] = [];
+        askHost(needOf(failure)!, "alice", at, (message, origin) => posted.push([message, origin]));
+        expect(posted).toEqual([[{ dock: 1, type: "needs-user", app: "tokens", request: "Zq3_k-81AbCdEfGh", user: "alice" }, "https://home.chain-a.example:8443"]]);
+    });
+    it("the page knows the address the wallet returns to", () => {
+        expect(backToSend({ pathname: "/", search: "?back=send" })).toBe(true);
+        expect(backToSend({ pathname: "/", search: "?back=send&status=approved" })).toBe(true);
+        expect(backToSend({ pathname: "/", search: "" })).toBe(false);
+        expect(backToSend({ pathname: "/", search: "?back=received" })).toBe(false);
+        expect(backToSend({ pathname: "/receive", search: "?back=send" })).toBe(false);
+    });
+    it("what was entered is kept for the account, and read back once", () => {
+        const held = new Map<string, string>();
+        const kept = { getItem: (k: string) => held.get(k) ?? null, setItem: (k: string, v: string) => void held.set(k, v), removeItem: (k: string) => void held.delete(k) };
         const draft = { token: "cfe", amount: "10", chain: "bb".repeat(32), receiver: "bob", days: "3" };
-        const back = backToSend(draft, at);
-        expect(back.startsWith("https://bridge.chain-a.example:8443/?back=send&")).toBe(true);
-        // The wallet adds what was done.
-        const came = new URL(back);
-        came.searchParams.set("status", "deposited");
-        expect(returned(came.search)).toEqual({ to: "send", status: "deposited", draft });
-        expect(returned(new URL(backToReceived(at)).search)).toEqual({ to: "received", status: "", draft: { token: "", amount: "", chain: "", receiver: "", days: "" } });
-        expect(returned("?from=aa&n=1")).toBeNull();
-        expect(returned("")).toBeNull();
+        keepDraft("alice", draft, kept);
+        expect(takeDraft("bob", kept)).toBeNull();
+        expect(takeDraft("alice", kept)).toEqual({ ...draft, again: false });
+        expect(takeDraft("alice", kept)).toBeNull();
+        keepDraft("alice", { ...draft, again: true }, kept);
+        expect(takeDraft("alice", kept)).toEqual({ ...draft, again: true });
+        held.set("bridge:send-draft:alice", "not json");
+        expect(takeDraft("alice", kept)).toBeNull();
     });
-    it("name the first step by what is put in", () => {
-        expect(putIn("10", "CFE")).toBe("Put 10 CFE in at your wallet");
-        expect(putIn("", "CFE")).toBe("Put it in at your wallet");
-        expect(putIn("10", "")).toBe("Put it in at your wallet");
+});
+
+describe("what this browser cannot sign yet", () => {
+    const HOSTS = "declined: this needs your confirmation, which this client cannot ask for yet";
+    it("is known by the host's sentence", () => {
+        expect(hostCannotConfirm(new Error(HOSTS))).toBe(true);
+        expect(hostCannotConfirm(new Error("declined: You declined it in your wallet. Nothing was sent."))).toBe(false);
+        expect(hostCannotConfirm(new Error("chain: insufficient balance"))).toBe(false);
+    });
+    it("is said plainly, with where it does work", () => {
+        expect(APPROVED_NOT_SIGNED).toBe("Your wallet approved it, but this browser cannot sign it yet: a transaction that two apps add to. It works in the terminal client today.");
+        expect(NOT_SIGNED).toBe("This browser cannot sign it yet: a transaction that two apps add to. It works in the terminal client today.");
     });
     it("know the plugin's answer where the wallet's part of a receive was not signed", () => {
         expect(receivedNotTaken("Received, not yet in your balance. Taking it into your balance was refused: x. It shows under …")).toBe(true);
         expect(receivedNotTaken("Received: 10.00 wrapped CFE is in your balance.")).toBe(false);
         expect(receivedNotTaken("It was received here already.")).toBe(false);
+        expect(receivedSaid(`Received, not yet in your balance. Taking it into your balance was refused: ${HOSTS}`)).toBe(`Received, not yet in your balance. ${NOT_SIGNED}`);
+        expect(receivedSaid("Received, not yet in your balance. Taking it into your balance was refused: chain: frozen")).toBe("Received, not yet in your balance. Taking it into your balance was refused: chain: frozen");
+        expect(receivedSaid("Received: 10.00 wrapped CFE is in your balance.")).toBe("Received: 10.00 wrapped CFE is in your balance.");
     });
 });

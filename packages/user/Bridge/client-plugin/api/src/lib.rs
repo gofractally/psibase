@@ -269,26 +269,26 @@ interface! {
         /// the chain `to_chain` (its id, hex). `days`: how long it can be
         /// received there (1 to 22). ONE transaction: the bridge's
         /// `open` first if the token was never sent before, the user's
-        /// transfer into their deposit (added by the wallet's plugin),
-        /// and the bridge's `send`. Refused before anything is signed
-        /// where the plugin can know the service would refuse.
+        /// transfer into what the bridge holds for them, and the bridge's
+        /// `send`. Refused before anything is signed where the plugin
+        /// can know the service would refuse.
+        ///
+        /// THE TRANSFER IS THE WALLET'S: the bridge's plugin ASKS the
+        /// wallet's plugin for it (the wallet's `request_payment`, with a
+        /// proposal for a standing permission of the same size). Where
+        /// the wallet holds a permission for the bridge, or the user has
+        /// approved exactly this request, the wallet adds its own action
+        /// and the one transaction is submitted. Where it does not, this
+        /// FAILS WITH THE WALLET'S KIND `needs-user` and its words, which
+        /// name the request's id (`needs-user: tokens <id>: …`): the view
+        /// keeps what was entered, sends the user to the wallet to decide
+        /// (in a browser `https://tokens.<network>/approve.html?request=<id>&user=<account>`;
+        /// the wallet returns them to `/?back=send`), and calls `send`
+        /// again, the same. Declined in the wallet: the kind `declined`.
         fn send(token: String, amount: String, to_chain: String, receiver: String, days: u16) -> SendReceipt;
-        /// THE SAME, WITH THE BRIDGE'S OWN ACTIONS ALONE, out of what is
-        /// already in the user's deposit at the bridge: for a client
-        /// whose host cannot yet ask the user to confirm a transaction
-        /// that holds another app's action (a page, today). The user put
-        /// the amount in at the wallet first. Refused, saying how much
-        /// is in, where the deposit holds less.
-        fn send_from_deposit(token: String, amount: String, to_chain: String, receiver: String, days: u16) -> SendReceipt;
-        /// Opens a token of this chain to deposits at the bridge, if it
-        /// is not open yet (the bridge's own action; nothing for a
-        /// wrapped token): what must be so before the user can put an
-        /// amount in at the wallet. Answers the token's number. Refused
-        /// for a token that could not be sent.
-        fn open_deposits(token: String) -> u32;
         /// `take_back` with the bridge's own action alone: the voided
-        /// transfer goes back into the user's deposit at the bridge, and
-        /// the user takes it out at the wallet.
+        /// transfer goes back into what the bridge holds for the user
+        /// ("Received, not yet in your balance"), to be taken from there.
         fn refund(to_chain: String, seq: u64) -> Receipt;
         /// The transfers the user sent from this device, by the chain
         /// they are for and their number, each with how far it is.
