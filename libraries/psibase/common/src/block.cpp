@@ -9,9 +9,10 @@ namespace psibase
    {
       // The members before newConsensus
       constexpr std::size_t headerFixedMembers = 156;
-      // newConsensus is place 0, authCode place 1, previousDelta place 2
+      // newConsensus is place 0, authCode place 1, previousDelta place 2,
+      // deltaSet place 3
       constexpr std::size_t authCodePlace = 1;
-      constexpr std::size_t knownPlaces   = 3;
+      constexpr std::size_t knownPlaces   = 4;
 
       [[noreturn]] void notAHeader(const char* why)
       {
@@ -104,6 +105,34 @@ namespace psibase
       out.push_back(0);
       out.insert(out.end(), body.begin() + end(authCodePlace), body.end());
       return out;
+   }
+
+   Checksum256 deltaCommitHash(const Checksum256& set, AccountNumber producer, BlockNum through)
+   {
+      char bytes[44];
+      std::memcpy(bytes, set.data(), 32);
+      for (int i = 0; i < 8; ++i)
+         bytes[32 + i] = static_cast<char>(producer.value >> (8 * i));
+      for (int i = 0; i < 4; ++i)
+         bytes[40 + i] = static_cast<char>(through >> (8 * i));
+      return sha256(bytes, sizeof(bytes));
+   }
+
+   std::vector<char> deltaCommitSigned(AccountNumber      producer,
+                                       BlockNum           through,
+                                       const Checksum256& commit)
+   {
+      // 15 letters and the zero byte that ends them
+      static const char purpose[16] = "psibase.dcommit";
+      std::vector<char> bytes;
+      bytes.reserve(60);
+      bytes.insert(bytes.end(), purpose, purpose + 16);
+      for (int i = 0; i < 8; ++i)
+         bytes.push_back(static_cast<char>(producer.value >> (8 * i)));
+      for (int i = 0; i < 4; ++i)
+         bytes.push_back(static_cast<char>(through >> (8 * i)));
+      bytes.insert(bytes.end(), commit.begin(), commit.end());
+      return bytes;
    }
 
    BlockNum packedHeaderBlockNum(std::span<const char> packed)
