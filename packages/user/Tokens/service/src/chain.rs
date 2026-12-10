@@ -368,7 +368,7 @@ impl Ledger for Chain {
             memo: memo.to_string(),
             data: data.to_vec(),
         };
-        psibase::services::merkle::Wrapper::call().emit(0, crate::proof_key(token, from.beneficiary, to.beneficiary), psio::to_pssz(&event), crate::PROOF_DAYS);
+        psibase::services::merkle::emit(&crate::proof_key(token, from.beneficiary, to.beneficiary), &psio::to_pssz(&event));
     }
 }
 

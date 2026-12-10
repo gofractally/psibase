@@ -15,12 +15,17 @@ server = "r-merkle"
 # merkle events, an event's proof, the events under a key): it serves no
 # page and nothing else. (The account, not the visitor, answers for these
 # requests.)
+# AN INDEX SERVICE THAT CANNOT FAIL (gofractally/psibase#2405): its index
+# requests run on the thread of such services, unmetered, and are never in
+# a block's record of failed events.
+flags = ["indexCannotFail"]
 postinstall = [
     { sender = "merkle", service = "http", method = "setPublic", data = { isPublic = true } },
-    # The range tree grows by one leaf a block: this service asks the
-    # events service, which the chain calls at the start of every block, to
-    # call its blockStart. It asks because it has that action.
-    { sender = "merkle", service = "events", method = "callAtBlockStart", data = { enable = true } },
+    # THE CHAIN'S EVENT ROOT SERVICE: the node puts this service's root in
+    # every block header and calls its endBlock at the end of every block.
+    # It holds from the block after this one, as the flag does: nothing
+    # may emit a merkle event before then.
+    { sender = "transact", service = "transact", method = "setEventRootService", data = { service = "merkle" } },
 ]
 
 [dependencies]

@@ -142,7 +142,7 @@ mod service {
         let serial = table.get_index_pk().get(&()).map_or(0, |row| row.serial) + 1;
         let status = status();
         let time = status.current.time.floor::<psio::time::Seconds>().ticks();
-        services::merkle::Wrapper::call().emit(0, crate::NAME_KEY.to_vec(), psio::to_pssz(&crate::NameEvent { serial, time, name: name.to_string() }), crate::NAME_DAYS);
+        services::merkle::emit(crate::NAME_KEY, &psio::to_pssz(&crate::NameEvent { serial, time, name: name.to_string() }));
         table.put(&Emitted { serial, time, consensus: consensus_now(&status) }).unwrap();
     }
 

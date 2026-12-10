@@ -69,8 +69,8 @@ pub mod service {
     /// Emits a merkle event of its own with any key and value: what a
     /// service that is not relay can put under a block's event root.
     #[action]
-    fn emitRaw(key: Vec<u8>, value: Vec<u8>) -> u32 {
-        merkle::Wrapper::call().emit(0, key, value, 1)
+    fn emitRaw(key: Vec<u8>, value: Vec<u8>) {
+        merkle::emit(&key, &value)
     }
 
     /// Declares, at relay, the channel this service listens on for a

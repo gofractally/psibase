@@ -145,6 +145,36 @@ namespace
    };
 }  // namespace
 
+// THE INDEX CONFIGURATION ROW, byte for byte as the node reads it
+// (gofractally/psibase#2405; Rust `psibase::IndexConfigRow`): the key is
+// table 24, index 0; the value is 16 bytes with no header, the two limits
+// and the account, little-endian.
+TEST_CASE("the index configuration row's key and default bytes")
+{
+   auto hex = [](const std::vector<char>& bytes)
+   {
+      std::string out;
+      for (unsigned char c : bytes)
+      {
+         char two[3];
+         std::snprintf(two, sizeof(two), "%02X", c);
+         out += two;
+      }
+      return out;
+   };
+   CHECK(hex(psio::encode(psio::key{}, IndexConfigRow::key())) == "001800");
+   CHECK(hex(psio::to_pssz(IndexConfigRow{})) == "07000000E80300000000000000000000");
+   IndexConfigRow row{.maxCannotFailEventsPerTransaction = 5,
+                      .maxCannotFailEventsPerBlock       = 65535,
+                      .eventRootService                  = AccountNumber{"merkle"}};
+   auto           packed = psio::to_pssz(row);
+   REQUIRE(packed.size() == 16);
+   std::uint64_t account;
+   std::memcpy(&account, packed.data() + 8, 8);
+   CHECK(account == AccountNumber{"merkle"}.value);
+   CHECK(hex(std::vector<char>(packed.begin(), packed.begin() + 8)) == "05000000FFFF0000");
+}
+
 TEST_CASE("Test login")
 {
    DefaultTestChain t;

@@ -168,11 +168,14 @@ fn the_producers_set_the_call_limits_with_billing_on(chain: psibase::Chain) -> R
     // (gofractally/psibase#2437); it was 5, 4 and 5 when a write that grew
     // a row was three calls deep.)
     assert_eq!((k_plain, k_delegated, k_wide), (3, 3, 3));
-    // The trace shows 12 names; the transaction's service count
-    // (doc/consensus/service-count.md) is 11: one of them is only called in
-    // another run mode, which is not counted. (Measured from the node, and
-    // held by the floor test below: at a limit of 16 the path runs.)
-    assert_eq!(s, 12, "the services in the trace");
+    // The trace shows 11 names: one of them is only called in another run
+    // mode, which the transaction's service count
+    // (doc/consensus/service-count.md) does not count. (It was 12 while
+    // `transact` called the events service in every transaction to save
+    // the block's merkle root; the merkle index reports its root to the
+    // node itself now, gofractally/psibase#2447. Held by the floor test
+    // below: at a limit of 16 the path runs.)
+    assert_eq!(s, 11, "the services in the trace");
     assert!(k < ConfigRow::CALL_DEPTH_FLOOR, "the floor leaves no margin over {k}");
     assert!((s as u32) < ConfigRow::SERVICES_PER_TRANSACTION_FLOOR, "the floor leaves no margin over {s}");
 

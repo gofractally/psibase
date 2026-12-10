@@ -865,6 +865,21 @@ fn gen_polyfill(psibase_mod: &proc_macro2::TokenStream) -> proc_macro2::TokenStr
             pub unsafe extern "C" fn getCurrentAction() -> u32 {
                 panic!("getCurrentAction not supported in tester");
             }
+            // Index requests (gofractally/psibase#2405) are made by a
+            // service inside a transaction, and indexed by the chain. A
+            // service's code linked into a test makes none itself.
+            #[no_mangle]
+            pub unsafe extern "C" fn indexEvent(_gas: u64, _thread: u32, _service: u64, _key: *const u8, _key_len: u32, _value: *const u8, _value_len: u32, _flags: u32) -> u32 {
+                panic!("indexEvent not supported in tester");
+            }
+            #[no_mangle]
+            pub unsafe extern "C" fn indexSetRoot(_root: *const u8, _len: u32) {
+                panic!("indexSetRoot not supported in tester");
+            }
+            #[no_mangle]
+            pub unsafe extern "C" fn indexGasStated() -> u64 {
+                panic!("indexGasStated not supported in tester");
+            }
         }
     }
 }

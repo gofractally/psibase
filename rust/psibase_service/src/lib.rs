@@ -83,7 +83,10 @@ pub unsafe fn kv_open_dispatch_leave() {
 
 unsafe fn open_through_service(db: DbId, prefix: &[u8], mode: KvMode) -> native_raw::KvHandle {
     match db {
-        DbId::Service | DbId::WriteOnly | DbId::BlockLog | DbId::Native => KvHandle::import_raw(
+        // (An events database is opened through `db` too: read only,
+        // under the rule of the service database. On an index thread a
+        // service opens its own as `Service`, which the node maps.)
+        DbId::Service | DbId::WriteOnly | DbId::BlockLog | DbId::Native | DbId::Events1 | DbId::Events2 | DbId::Events3 => KvHandle::import_raw(
             services::db::Wrapper::call().open(db, prefix.to_vec().into(), mode as u8),
         ),
         _ => KvHandle::import_raw(
@@ -108,6 +111,9 @@ pub unsafe fn psibase_proxy_kv_open_impl(
         | DbId::WriteOnly
         | DbId::BlockLog
         | DbId::Native
+        | DbId::Events1
+        | DbId::Events2
+        | DbId::Events3
         | DbId::Subjective
         | DbId::Session
         | DbId::Temporary => {

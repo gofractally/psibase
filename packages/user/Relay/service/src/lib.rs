@@ -426,7 +426,12 @@ pub mod service {
         // The proof is kept past the expiry by the void window and the
         // clock margin: a void in its window can still be proven.
         let keep = days + ((VOID_WINDOW + CLOCK_MARGIN) / 86_400) as u16;
-        merkle::Wrapper::call().emit(0, message_key(&toChain, seq), psio::to_pssz(&record), keep.min(PROOF_DAYS));
+        // (Every merkle event's proof is kept 30 days; nothing is stated
+        // here. `keep` is what this message needs, which must fit in it.)
+        if keep > PROOF_DAYS {
+            abort_message("a message's life, void window and margin must fit in the 30 days its proof is kept");
+        }
+        merkle::emit(&message_key(&toChain, seq), &psio::to_pssz(&record));
         seq
     }
 
