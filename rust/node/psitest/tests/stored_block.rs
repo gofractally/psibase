@@ -175,27 +175,52 @@ fn a_test_pushes_blocks_given_their_stored_rows() {
     assert_eq!(status, 1, "{stderr}");
     assert!(stderr.contains("block previous does not match expected"), "{stderr}");
 
-    // L3: the genesis row with a header that has one more place holding
-    // nothing (bytes that are not exactly a packed header) is refused,
-    // and so is a row with a byte after its last part.
+    // The genesis header has two places after its fixed members
+    // (newConsensus, authCode). `more` places after them, each holding
+    // nothing, and the row with that header.
     let header = psibase::stored_header_bytes(&rows[0]).unwrap().to_vec();
-    let fixed = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
-    let mut longer = ((fixed + 4) as u32).to_le_bytes().to_vec();
-    longer.extend_from_slice(&header[4..4 + 156]);
-    for at in (4 + 156..4 + fixed).step_by(4) {
-        let n = u32::from_le_bytes(header[at..at + 4].try_into().unwrap()) + 4;
-        longer.extend_from_slice(&n.to_le_bytes());
-    }
-    longer.extend_from_slice(&((header.len() - 4 + 4) as u32).to_le_bytes());
-    longer.extend_from_slice(&header[4 + fixed..]);
-    let mut not_exact = vec![1u8];
-    not_exact.extend_from_slice(&(longer.len() as u32).to_le_bytes());
-    not_exact.extend_from_slice(&longer);
-    not_exact.extend_from_slice(&rows[0][5 + header.len()..]);
-    let (status, stderr) = run("not-exact.wat", &[not_exact]);
+    let with_more_places = |more: usize| -> (Vec<u8>, Vec<u8>) {
+        let fixed = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
+        let grown = 4 * more;
+        let mut longer = ((fixed + grown) as u32).to_le_bytes().to_vec();
+        longer.extend_from_slice(&header[4..4 + 156]);
+        for at in (4 + 156..4 + fixed).step_by(4) {
+            let n = u32::from_le_bytes(header[at..at + 4].try_into().unwrap()) + grown as u32;
+            longer.extend_from_slice(&n.to_le_bytes());
+        }
+        for _ in 0..more {
+            longer.extend_from_slice(&((header.len() - 4 + grown) as u32).to_le_bytes());
+        }
+        longer.extend_from_slice(&header[4 + fixed..]);
+        let mut row = vec![1u8];
+        row.extend_from_slice(&(longer.len() as u32).to_le_bytes());
+        row.extend_from_slice(&longer);
+        row.extend_from_slice(&rows[0][5 + header.len()..]);
+        (longer, row)
+    };
+
+    // A malformed header (not L3): one more place holding nothing is the
+    // place of previousDelta, empty, which no reader takes as a header
+    // (`fourPlacesFourthEmpty` of the vectors).
+    let (malformed, row) = with_more_places(1);
+    assert!(psio::from_pssz::<psibase::BlockHeader>(&malformed).is_err(), "no reader takes it");
+    let (status, stderr) = run("malformed-header.wat", &[row]);
     assert_eq!(status, 1, "{stderr}");
     assert!(stderr.contains("not a stored block: its header is not a header"), "{stderr}");
 
+    // L3: three more places holding nothing (previousDelta and deltaSet
+    // absent, and a fifth place no node knows). A reader that skips reads
+    // it as the genesis header; it is not exactly that header's packing,
+    // and the row is refused.
+    let (not_exact, row) = with_more_places(3);
+    let read: psibase::BlockHeader = psio::from_pssz(&not_exact).expect("a reader that skips reads it");
+    assert_eq!(psio::to_pssz(&read), header, "as the genesis header");
+    assert!(psibase::exact_pssz::<psibase::BlockHeader>(&not_exact).is_err());
+    let (status, stderr) = run("not-exact.wat", &[row]);
+    assert_eq!(status, 1, "{stderr}");
+    assert!(stderr.contains("not a stored block: its header is not a header"), "{stderr}");
+
+    // And so is a row with a byte after its last part.
     let mut trailing = rows[0].clone();
     trailing.push(7);
     let (status, stderr) = run("trailing.wat", &[trailing]);
