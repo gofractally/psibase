@@ -14,6 +14,7 @@
 #include <psibase/saturating.hpp>
 #include <psibase/serviceEntry.hpp>
 #include <psibase/finally.hpp>
+#include <psibase/indexRequests.hpp>
 #include <psio/to_hex.hpp>
 
 #include <sys/stat.h>
@@ -547,6 +548,11 @@ namespace psibase
             verifyNotifyTableRow(key, value);
          else if (table == scheduledSnapshotTable)
             verifyScheduledSnapshotRow(key, value);
+         else if (table == indexConfigTable)
+         {
+            if (auto refusal = indexConfigRowRefusal(key, value))
+               throw std::runtime_error(*refusal);
+         }
          else
             throw std::runtime_error("Unrecognized key in nativeConstrained");
       }
@@ -675,7 +681,7 @@ namespace psibase
          return table == statusTable || table == codeTable || table == codeByHashTable ||
                 table == configTable || table == transactionWasmConfigTable ||
                 table == proofWasmConfigTable || table == notifyTable ||
-                table == scheduledSnapshotTable;
+                table == scheduledSnapshotTable || table == indexConfigTable;
       }
 
       // The removal of a row of `native` (of a key with no row nothing is
@@ -783,6 +789,11 @@ namespace psibase
          verifyNotifyTableRow(key, value);
       else if (table == scheduledSnapshotTable)
          verifyScheduledSnapshotRow(key, value);
+      else if (table == indexConfigTable)
+      {
+         if (auto refusal = indexConfigRowRefusal(key, value))
+            throw std::runtime_error(*refusal);
+      }
       else if (table == deltaCommitTable)
          verifyDeltaCommitRow(key, value);
       else if (table == deltaAttestTable)
