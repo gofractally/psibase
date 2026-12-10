@@ -483,6 +483,14 @@ TEST_CASE("delta attest: blocks with commits", "[delta-attest][block-sections][s
          CHECK(block.header.trxHash == checksum(c["trxHash"]));
       }
       CHECK(block.bodyMatchesHeader());
+      // (the check a node makes of the bytes it received, without
+      // unpacking them)
+      auto packedMatches = [](const Block& b)
+      {
+         auto bytes = psio::to_pssz(b);
+         return Block::bodyMatchesHeader(psio::pssz_view<Block>{std::span<const char>{bytes}});
+      };
+      CHECK(Block::bodyMatchesHeader(psio::pssz_view<Block>{std::span<const char>{packed}}));
       // The header commits to the commits: without them, or with one of
       // them changed, or in another order, the body is not the header's
       if (block.deltaCommits)
@@ -490,17 +498,21 @@ TEST_CASE("delta attest: blocks with commits", "[delta-attest][block-sections][s
          auto altered = block;
          altered.deltaCommits.reset();
          CHECK(!altered.bodyMatchesHeader());
+         CHECK(!packedMatches(altered));
          altered = block;
          altered.deltaCommits->front().through += 1;
          CHECK(!altered.bodyMatchesHeader());
+         CHECK(!packedMatches(altered));
          altered = block;
          altered.deltaCommits->front().proof.push_back(0);
          CHECK(!altered.bodyMatchesHeader());
+         CHECK(!packedMatches(altered));
          if (block.deltaCommits->size() > 1)
          {
             altered = block;
             std::swap(altered.deltaCommits->front(), altered.deltaCommits->back());
             CHECK(!altered.bodyMatchesHeader());
+            CHECK(!packedMatches(altered));
          }
       }
 
