@@ -1525,20 +1525,26 @@ fn one_accounts_activity_is_read_by_its_address(chain: psibase::Chain) -> Result
 /// action and is in no trace, and it is indexed when its block ends. So
 /// this ends the block and asks `merkle+1`.
 pub(crate) fn merkle_events(chain: &psibase::Chain) -> Vec<(Vec<u8>, Vec<u8>)> {
+    // The blocks since this was last asked (the first time: the last
+    // two: a push may already have ended its block and begun the next).
+    thread_local! {
+        static SEEN: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    }
     chain.finish_block();
     let head = chain.kv_get::<StatusRow, _>(StatusRow::DB, &status_key()).unwrap().unwrap().head.unwrap().header.blockNum;
-    let reply: serde_json::Value = chain.graphql(account!("merkle"), &format!("query {{ blockEvents(block: {head}) {{ emitter key value }} }}")).unwrap();
+    let from = SEEN.with(|seen| seen.replace(Some(head))).filter(|seen| *seen < head).map_or(head.saturating_sub(1), |seen| seen + 1);
     let unhex = |text: &serde_json::Value| -> Vec<u8> {
         let text = text.as_str().unwrap();
         (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap()).collect()
     };
-    reply["data"]["blockEvents"]
-        .as_array()
-        .unwrap_or_else(|| panic!("{reply}"))
-        .iter()
-        .filter(|event| event["emitter"] == "tokens")
-        .map(|event| (unhex(&event["key"]), unhex(&event["value"])))
-        .collect()
+    let mut found = Vec::new();
+    for block in from..=head {
+        let reply: serde_json::Value = chain.graphql(account!("merkle"), &format!("query {{ blockEvents(block: {block}) {{ emitter key value }} }}")).unwrap();
+        for event in reply["data"]["blockEvents"].as_array().unwrap_or_else(|| panic!("{reply}")).iter().filter(|event| event["emitter"] == "tokens") {
+            found.push((unhex(&event["key"]), unhex(&event["value"])));
+        }
+    }
+    found
 }
 
 /// THE LARGEST RECEIPT IS UNDER 1,024 BYTES: the most a merkle event's

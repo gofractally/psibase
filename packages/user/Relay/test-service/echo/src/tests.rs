@@ -1708,3 +1708,47 @@ fn relays_own_query_answers_a_messages_proof_from_the_merkle_service(_chain: psi
     assert!(said.contains("this node holds no proof yet that the block is irreversible"), "{said}");
     Ok(())
 }
+
+
+// WHAT INDEXING A MERKLE EVENT COSTS ON THE NODE'S PATH, in wasm: a block
+// of merkle events is ended, and the time of that is compared with a
+// block of as many transactions that emit nothing. (The tester indexes a
+// block when it ends, by the node's own code.) Printed, not asserted: it
+// is a measurement.
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
+fn the_cost_of_indexing_a_block_of_merkle_events(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use std::time::Instant;
+    let mut chain = chain;
+    chain.new_account(ALICE)?;
+    chain.finish_block();
+    chain.set_auto_block_start(false);
+    const EVENTS: u32 = 280;
+    let mut block = |size: Option<usize>, round: u32| -> f64 {
+        chain.start_block();
+        for n in 0..EVENTS {
+            match size {
+                Some(size) => {
+                    let mut key = [9u8; 41];
+                    key[..4].copy_from_slice(&n.to_le_bytes());
+                    key[4..8].copy_from_slice(&round.to_le_bytes());
+                    crate::Wrapper::push_from(&chain, ALICE).emitRaw(key.to_vec(), vec![7u8; size]).get().unwrap();
+                }
+                None => {
+                    crate::Wrapper::push_from(&chain, ALICE).received(round * 100_000 + n).get().unwrap();
+                }
+            }
+        }
+        let ending = Instant::now();
+        chain.finish_block();
+        ending.elapsed().as_nanos() as f64 / 1000.0
+    };
+    for (name, size) in [("a value of 129 bytes", 129usize), ("a value of 1,024 bytes", 1024)] {
+        let (mut with, mut without) = (f64::MAX, f64::MAX);
+        for round in 0..5u32 {
+            without = without.min(block(None, round * 2 + size as u32));
+            with = with.min(block(Some(size), round * 2 + 1 + size as u32));
+        }
+        println!("INDEXING {name}: a block of {EVENTS} events ends in {with:.0} us, of {EVENTS} transactions with no event in {without:.0} us: {:.1} us an event (least of 5)", (with - without) / EVENTS as f64);
+    }
+    Ok(())
+}

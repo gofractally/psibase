@@ -30,42 +30,33 @@ fn the_index_configuration_is_set_by_the_producers_through_transact(chain: psiba
     chain.new_account(alice).unwrap();
     chain.finish_block();
 
-    // NO ROW: 7 a transaction, 1,000 a block, no root service. The key is
-    // table 24, index 0; the default's bytes are these 16.
+    // THE DEFAULTS: 7 a transaction, 1,000 a block, no root service. The
+    // key is table 24, index 0; the default's bytes are these 16.
     assert_eq!(psio::to_key(&psibase::index_config_key()), KEY);
-    assert_eq!(row_bytes(&chain), None);
-    let default = row(&chain);
+    let default = IndexConfigRow::default();
     assert_eq!((default.maxCannotFailEventsPerTransaction, default.maxCannotFailEventsPerBlock, default.root_service()), (7, 1000, None));
     assert_eq!(psio::to_pssz(&default), bytes_of(7, 1000, 0));
+    // ON THIS CHAIN the merkle package has named its service the root
+    // service when it was installed (it comes with Tokens), with the
+    // default limits written out.
+    let installed = bytes_of(7, 1000, merkle.value);
+    assert_eq!(row_bytes(&chain), Some(installed.clone()));
+    assert_eq!(row(&chain).root_service(), Some(merkle));
     let config_before = config(&chain);
 
     // Anybody else, the producer's own account too: refused, by each action.
     for sender in [alice, PRODUCER_ACCOUNT] {
-        let refused = transact::Wrapper::push_from(&chain, sender).setEventRootService(Some(merkle));
+        let refused = transact::Wrapper::push_from(&chain, sender).setEventRootService(None);
         assert!(refused.trace.error_text().unwrap_or_default().contains("Wrong sender"), "{sender}: {:?}", refused.trace.error_text());
         let refused = transact::Wrapper::push_from(&chain, sender).setCannotFailEventLimits(1, 1);
         assert!(refused.trace.error_text().unwrap_or_default().contains("Wrong sender"), "{sender}: {:?}", refused.trace.error_text());
     }
-    assert_eq!(row_bytes(&chain), None);
+    assert_eq!(row_bytes(&chain), Some(installed));
 
     // THE PRODUCERS' STAGED PATH: the action runs as transact itself.
     let staged = || chain.propose::<transact::Wrapper>(PRODUCER_ACCOUNT, transact::SERVICE);
-    let first = staged().setEventRootService(Some(merkle));
-    // A NODE THAT DOES NOT KNOW THE ROW refuses a write to a native key
-    // it has no table for (the C++ node and its tester, until they have
-    // it). There is nothing more to check there.
-    if first.trace.error_text().unwrap_or_default().contains("Unrecognized key in nativeConstrained") {
-        println!("INDEX-CONFIG NOT RUN: this tester's node does not know native table 24 and refused the write");
-        assert_eq!(row_bytes(&chain), None);
-        return Ok(());
-    }
-    first.trace.ok()?;
-    // 16 bytes: the default limits, written out, and the account.
-    assert_eq!(row_bytes(&chain), Some(bytes_of(7, 1000, merkle.value)));
-    assert_eq!(row(&chain).root_service(), Some(merkle));
-
-    // The limits, which leave the root service; and the root service
-    // again, which leaves the limits.
+    // The limits, which leave the root service; and the root service,
+    // which leaves the limits.
     staged().setCannotFailEventLimits(5, 800).trace.ok()?;
     assert_eq!(row_bytes(&chain), Some(bytes_of(5, 800, merkle.value)));
     staged().setEventRootService(None).trace.ok()?;

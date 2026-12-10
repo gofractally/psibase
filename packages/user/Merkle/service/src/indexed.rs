@@ -48,6 +48,11 @@ impl Host for Rows {
     fn set_root(&mut self, root: Checksum256) {
         psibase::index_set_root(&root)
     }
+    /// The node's own SHA-256 (the CPU's instructions): several times
+    /// faster than the same hash compiled into this service.
+    fn sha256(data: &[u8]) -> Checksum256 {
+        psibase::host_sha256(data)
+    }
 }
 
 thread_local! {
