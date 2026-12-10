@@ -266,21 +266,46 @@ the only one. A browser that was closed while a transaction waited asks
 `tx_status` for its unfinished ids when it next opens, within the time of
 (c); after that the entry stays "outcome not known".
 
-## (f) A dry run that is not submitted
+## (f) The estimate before approval: a trial of a transaction that cannot be included
 
-- **The owner's point 1 does not cover it.** The trial at submission runs
-  after the person approved and the key signed; an estimate shown BEFORE
-  approval needs a run that is not queued.
-- **Proposed:** `POST /push_transaction?wait_for=estimate`: the same trial,
-  answered with the `trial` part of the record and the head, and nothing is
-  queued and no status record kept. (`PUSH-LEVELS.md:93`: "The signature
-  checks are other runs".)
-- **Before signing (node side's fact).** A trial never has proofs, so an
-  estimate is the same run. The request must still carry as many proofs as
-  claims to pass the one check before a trial; the service's estimate route
-  would take the transaction with its claims and waive that check, or take
-  empty proofs. On the node the not-queued trial is a flag on the run queue;
-  the service decides who may ask.
+**The owner (12-09):** "there is a bit in the transaction that will prevent
+it from being accidentally included." That is `do_not_broadcast` in the
+transaction's tapos flags (bit 0): the node refuses to commit a transaction
+that carries it, and login already requires it (`RT.cpp:2843`). (Relayed by
+the node session; the node's refusal was not read by me.)
+
+- **The owner's point 1 does not cover an estimate.** The trial at
+  submission runs after the person approved and the key signed; an estimate
+  shown BEFORE approval needs a run that is not queued.
+- **The form.** The client builds the transaction WITH that bit set,
+  unsigned, and pushes it. The transaction service sees the bit, runs the
+  same trial, answers with the `trial` part of the record and the head, and
+  never queues it and keeps no status record. Even a mistake in the service
+  cannot put it in a block: the node refuses the bit. This replaces the
+  `wait_for=estimate` of the first draft; nothing in the code argues for a
+  separate level.
+- **Unsigned.** A trial never has proofs (node side's fact, above). The one
+  check before a trial is that there are as many proofs as claims: for a
+  transaction with the bit the service takes empty proofs or waives the
+  check. On the node the not-queued trial is a flag on the run queue.
+- **Two transactions, two ids.** The estimate and the real transaction (built
+  again without the bit, then signed) differ in the bit, so their ids
+  differ. Nothing ties them on the node; the dock keeps the estimate with
+  the question it was shown in, and the real one's id in the signing record.
+- **What the dock shows from it**, in its first-write question (and later,
+  where the owner wants, before any transaction): "About 0.0042 PSI of fuel"
+  at the trial's prices, from the payer's `Billed` record of the trial, and
+  if the trial failed, that it would fail and why, before the person is
+  asked to approve. With the caveats that make it "about":
+  - time is measured on that node at that moment; the producer's figure, the
+    one that is billed, will differ;
+  - storage depends on state, which can change before inclusion;
+  - prices are the spot prices when consumed (`VS/lib.rs:76-77`);
+  - the signed transaction is larger by its proofs, and the checking of its
+    claims is charged too (the next section), which an unsigned trial does
+    not run.
+  **NOT ESTABLISHED:** a rule that a user is billed an upper estimate; I did
+  not find one.
 - **Who is billed: nobody on chain, so the node limits it (node side's
   view, 3). THIS IS THE ABUSE SURFACE, decided here:** a trial that is not
   queued takes nothing from any account, so it is free time on the node. It
@@ -292,13 +317,72 @@ the only one. A browser that was closed while a transaction waited asks
   any account in an unsigned transaction. A request with no session gets the
   connection's allowance alone, or is refused: to be set by the node
   session. Its subjective writes are discarded (the rule in (b)).
-- **How good it is.** Fixed by the transaction: its size, though the signed
-  one is larger by its proofs. By state at the time: storage. By the node
-  and the moment: time. All three are priced at the spot price when consumed
-  (`VS/lib.rs:76-77`). So it is an estimate of the order of the charge, to
-  be shown as "about". **NOT ESTABLISHED:** a rule that a user is billed an
-  upper estimate; I did not find one.
+- **The events rule holds for it too:** the answer carries the payer's
+  `Billed` only to a session that is the payer's.
 - **Node-local.** It puts nothing in a block.
+
+## (f2) The time spent checking claims, charged in a category of its own
+
+**The owner (12-09):** "we need to include the CPU (subjective) time of the
+proof/claim validation; even the producer needs to log the time it spent
+validating it and add that to the total CPU time of the transaction. That
+said the claim validation could be objective gas, they run off of the main
+thread and don't access the database." And: "As a general rule even if we
+use objective gas, we should record the gas so that replay doesn't have to
+track it... the vserver resource billing should have a separate category for
+claim validation charges from general CPU. That way we can rate limit it
+and/or make it cheaper than actual CPU to encourage people to put more work
+in claims than in main thread validation."
+
+Today the signature checks are separate runs, and nothing charges for them
+(the billing points are `VS/lib.rs:79-89`: none is for claims). The design:
+
+- **One total for a transaction**, in units the node records in the block
+  (time the producer measured, or gas; recorded either way, so that replay
+  reads the figure and does not measure or count again). A block format and
+  consensus change on the node side, riding with or after
+  `claude/rs-index-v2`: the node session's.
+- **Billed by `Transact` in ONE call to the resource service**, in a
+  category of its own beside size and time. Its place in the sequence
+  (`VS/lib.rs:79-89`): after `useCpuSys` (step 4) and before `finishTx`
+  (step 5), so that it is settled with the rest:
+
+  ```
+  1. setBillableAcc      who pays; the payer's limits are set
+  2. useNetSys           size
+  3. (the actions run)
+  4. useCpuSys           the time the transaction ran
+  4a. useClaimSys(user, units)     NEW: the checking of its claims, one total
+  5. finishTx            the settlement, which sends the payer its one record
+  ```
+
+- **What the resource service needs:**
+  - a price and a capacity for the new category, as size and time have
+    (the rate-limited pricing `useCpuSys` uses, `VS/lib.rs:823-831`), set
+    apart so that it can be made cheaper than time and limited by itself;
+  - its place in `Billed`: one more pair of fields, `claim_units` and
+    `claim_cost`, counted in `cost`. The same record, the same UI event and
+    history event: no extra row, event or call per transaction
+    (`VS/events.rs:27-56`, `rust/psibase/src/services/virtual_server.rs:1010`);
+  - the Resources page's figures: the category's price and use beside the
+    others (`packages/system/VirtualServer/ui`).
+- **Who pays: the payer of the transaction.** A proof a relay checks is such
+  a claim, so whoever carries a message across pays for the checking of its
+  proof.
+- **For the status record:** the per-claim figures (which verify service,
+  how many units) come to the transaction service with `onVerify` or the
+  trial's third argument, node-local, for the record's `trial` part and for
+  a rate limit. They are the transaction's own, not an event.
+- **THE GAP: checking done for a transaction whose trial then fails is
+  charged to nothing.** No transaction is applied, so no payer is billed.
+  The order (trial first, then the verify runs, queued only after both)
+  already spends the cheap run before the costly ones; what remains (a
+  transaction that passes its trial and fails a signature, or is never
+  included) is held to the node's own subjective limit for the sender and
+  the connection, as the unqueued trial is.
+- **NOT ESTABLISHED:** whether the units are time or gas (the owner allows
+  either); how the producer's figure for claims is kept apart from the time
+  it records for the run today.
 
 ## (g) What changes, and in what order
 
@@ -310,12 +394,14 @@ the only one. A browser that was closed while a transaction waited asks
 | 3. `TxStatus` in place of the three trace-holding rows; `tx_status`; the kept time | `RT.hpp`, `RT.cpp` | RTransact | none: node-local tables and HTTP |
 | 4. `PushReply` without `trace` and without `events` (struck), with the status token and the trial's figures; the debug gate | `RT.hpp`, `RT.cpp`, `PUSH-LEVELS.md`; `rust/clpsi/src/node.rs`; whatever else reads `trace` | RTransact, clpsi | none |
 | 5. The dock's record filled from the reply and `tx_status` | browser host, `packages/user/Home` | browser | no |
-| 6. The not-queued trial: a flag on the node's run queue, `wait_for=estimate` on the service (which decides who may ask), and the node's limit for it | both nodes; `RT.cpp`, `PUSH-LEVELS.md`; the host and the dock's question | node sessions, RTransact, browser | none |
+| 6. The estimate: a trial of a transaction built with `do_not_broadcast`, unsigned, answered and never queued; a flag on the node's run queue; the node's limit for it | both nodes; `RT.cpp`, `PUSH-LEVELS.md`; the host and the dock's question | node sessions, RTransact, browser | none |
+| 8. Claims charged in a category of their own: the units recorded in the block; `useClaimSys`; the price, capacity and `Billed` fields; the Resources page | both nodes; `Transact.cpp`; `packages/system/VirtualServer` | node sessions; Transact; the resource service | **YES: block format and consensus**, with or after `claude/rs-index-v2` |
 | 7. A message to the submitter on the event socket when the status changes, if wanted: an action on `x-events` and a message type | the `x-events` service, `RT.cpp`, the browser host | the service side (not node work: node side's fact) | none |
 
 `doc/consensus/paths.txt` has no line naming Transact; **NOT ESTABLISHED**
-how it classes the transaction service's HTTP part. Nothing above changes a
-block, a transaction's id or what a transaction is charged.
+how it classes the transaction service's HTTP part. Steps 1 to 7 change no
+block, no transaction's id and nothing a transaction is charged. Step 8
+does: it is consensus.
 
 ## Decisions wanted
 
