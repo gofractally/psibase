@@ -193,13 +193,13 @@ export type Methods = {
     /** The other networks this one knows, as their cards show them: for anybody. */
     networks: { args: Record<string, never>; result: Network[] };
     /** What another network's page handed over says, before anything is signed. */
-    offered: { args: { claim: string }; result: Offered };
+    offered: { args: { claim: Carried }; result: Offered };
     /** Connects it here: one transaction of the relay app's own actions. */
-    connect: { args: { claim: string; name_proof: string; provider: string }; result: Connected };
+    connect: { args: { claim: Carried; name_proof: Carried; provider: string }; result: Connected };
     /** What the bridge says of a token, named by its number or its symbol. Anyone may ask. */
     about: { args: { token: string }; result: About };
     /** The sending chain: the transfer with its whole proof, from where the other chain is (`changes`). */
-    export: { args: { to_chain: string; seq: number; changes: number }; result: string };
+    export: { args: { to_chain: string; seq: number; changes: number }; result: Carried };
     /** The transfer as it would be sent: its body, as a link carries one. Nothing is signed. */
     preview: { args: { token: string; amount: string; receiver: string }; result: string };
     /** The providers this device has sent to, each with its chain; and keeping one. */
@@ -235,6 +235,21 @@ export interface BridgePlugin {
     /** The person pressed the one button of a `needsUser` refusal: the library goes to that app's page (DOCK-APPS.md section 5). */
     proceed(need: { hop: string }): void;
 }
+
+/**
+ * BYTES AT THE PLUGIN'S DOOR. The plugin's interface takes and gives
+ * bytes (`list<u8>`: a proof, a claim), and the pages keep them as bytes
+ * (`Uint8Array`). ONE STEP IN BETWEEN IS TEXT TODAY, and it is not the
+ * bridge's: a page's call is carried to its plugin as JSON text
+ * (common-lib `client-plugin.ts`: `args: JSON.stringify(args)`), and in
+ * that form a byte sequence is one hex string (psio's `ijson`; upper case
+ * on the way back). These two functions are that step and nothing else
+ * uses hex; when the host carries bytes, they go.
+ */
+export type Carried = string;
+export const toPlugin = (bytes: Uint8Array): Carried => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+export const fromPlugin = (carried: Carried | ArrayLike<number>): Uint8Array =>
+    typeof carried === "string" ? Uint8Array.from(carried.match(/[0-9a-fA-F]{2}/g) ?? [], (pair) => parseInt(pair, 16)) : Uint8Array.from(carried);
 
 /** One token that crossed between this network and another (the plugin's `NetworkToken`). */
 export type NetworkToken = {

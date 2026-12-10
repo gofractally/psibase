@@ -950,10 +950,11 @@ impl ApiHandler for Bridge {
         receive_with(from_chain, seq, body, None).await
     }
 
-    async fn receive_given(&self, from_chain: String, seq: u64, body: String, proof: String) -> Result<Received> {
-        let Some(proof) = logic::proof_of(&proof) else {
+    async fn receive_given(&self, from_chain: String, seq: u64, body: String, proof: Vec<u8>) -> Result<Received> {
+        // (BYTES, as the sending network's plugin gave them: nothing here turns a proof into text.)
+        if proof.is_empty() || proof.len() > logic::MOST_PROOF {
             return Err(Error::new("what was handed over is not a transfer's proof"));
-        };
+        }
         receive_with(from_chain, seq, body, Some(proof)).await
     }
 
@@ -963,12 +964,12 @@ impl ApiHandler for Bridge {
         query::follows(&from).await?.ok_or_else(|| Error::new(NO_CHANNEL))
     }
 
-    async fn export(&self, to_chain: String, seq: u64, changes: u32) -> Result<String> {
+    async fn export(&self, to_chain: String, seq: u64, changes: u32) -> Result<Vec<u8>> {
         mine()?;
         let to = logic::hex(&chain_of(&to_chain)?);
         // The relay app's plugin on this chain: the message with its
         // whole proof. Its failures are the answer, unchanged.
-        Ok(logic::body_text(&the_carrier().export_proof(id_bytes(&to), seq, changes).await?))
+        the_carrier().export_proof(id_bytes(&to), seq, changes).await
     }
 
     async fn void(&self, from_chain: String, seq: u64) -> Result<()> {

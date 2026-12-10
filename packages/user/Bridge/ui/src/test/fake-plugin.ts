@@ -33,8 +33,9 @@ export const THIRD = "cc".repeat(32);
 /** What a link says of a transfer, as the plugin carries it. */
 export const SAID = "AD6qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqcAAAACAMqaOwAAAADoAwAAAAAAAAAAAAAAOkA-AFjMNI4AAAAAA";
 
-/** A transfer's proof as `export` hands it over. */
-export const PROOF = "UFJPT0Y";
+/** A transfer's proof: the bytes, and as `export`'s answer is carried to the page (the host's text step: hex, upper case). */
+export const PROOF = Uint8Array.from([0x50, 0x52, 0x4f, 0x4f, 0x46]);
+export const PROOF_CARRIED = "50524F4F46";
 
 export const linkOf = (from: string, seq: number) => `/receive?from=${from}&n=${seq}&body=${SAID}`;
 
@@ -292,7 +293,7 @@ export class FakePlugin implements BridgePlugin {
             case "networks":
                 return done(this.networkRows);
             case "offered": {
-                // (Played: an offer's claim is the chain's id itself, in hex.)
+                // (Played: an offer's claim is the chain's id itself, as its bytes are carried.)
                 const chain = String(a.claim);
                 const known = this.networkRows.find((row) => row.chain === chain);
                 return done({ chain, this_network: chain === HERE, known: known?.status ?? "", name_here: known?.name ?? "", changes: 2, any_one_producer: false, ...this.offeredMore });
@@ -328,7 +329,7 @@ export class FakePlugin implements BridgePlugin {
                     this.notReady--;
                     throw new Error("not-ready: that message's block 12 is not proven final yet");
                 }
-                return done(PROOF);
+                return done(PROOF_CARRIED);
             case "preview":
                 this.own();
                 return done(SAID);

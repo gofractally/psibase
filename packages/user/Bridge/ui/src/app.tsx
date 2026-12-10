@@ -13,7 +13,7 @@ import { type NeedsUser, dock, needsUser } from "@psibase/common-lib";
 import { backToSend, backToTake, handedOver as handedOverForm, keepDraft, takeDraft } from "@/lib/ask";
 import { HISTORY as HISTORY_PATH, SEND as SEND_PATH } from "@/lib/routes";
 import { type Other, type Windows, browserWindows, dockWindows, otherWindow } from "@/lib/other";
-import { type BridgePlugin, OWN_BALANCE, type PaidFrom, type Progress, STATE, type UsedProvider, type Waiting } from "@/lib/plugin";
+import { type BridgePlugin, OWN_BALANCE, fromPlugin, type PaidFrom, type Progress, STATE, type UsedProvider, type Waiting } from "@/lib/plugin";
 import { type Ask, type Post, type Posted, newId, readMessage, receiverAt } from "@/lib/talk";
 import {
     CANNOT_ASK_YET,
@@ -398,7 +398,8 @@ export const App = ({
             exporting = true;
             for (let waited = 0; ; waited += RETRY_SECONDS) {
                 try {
-                    const proof = await plugin.call("export", { to_chain: chain, seq: parts.seq, changes: want.changes });
+                    // (Bytes from here on: the proof crosses to the other network's window as it is.)
+                    const proof = fromPlugin(await plugin.call("export", { to_chain: chain, seq: parts.seq, changes: want.changes }));
                     const withProof: Post = { ...handed, proof };
                     if (!readMessage(withProof)) return say(key, { text: NOT_READABLE, bad: true });
                     if (!window_.isOpen(provider)) return say(key, { text: NO_WINDOW, bad: true });

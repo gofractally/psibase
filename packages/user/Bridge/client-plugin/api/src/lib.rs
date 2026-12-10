@@ -574,7 +574,7 @@ interface! {
         /// window (base64 as a body's). Nobody outside is asked: the
         /// relay app's plugin attaches what it was given, and this chain
         /// checks all of it.
-        fn receive_given(from_chain: String, seq: u64, body: String, proof: String) -> Received;
+        fn receive_given(from_chain: String, seq: u64, body: String, proof: Vec<u8>) -> Received;
         /// ON THE RECEIVING CHAIN: how many changes of `from_chain`'s
         /// producers this chain has followed on the channel the bridge
         /// receives on: what the sending page's `export` is given, so
@@ -585,7 +585,7 @@ interface! {
         /// body's). `changes`: the other chain's `follows`. Kind
         /// `not-ready`: this chain cannot prove it yet (a few seconds
         /// after the send).
-        fn export(to_chain: String, seq: u64, changes: u32) -> String;
+        fn export(to_chain: String, seq: u64, changes: u32) -> Vec<u8>;
         /// Asks the relay app to VOID a transfer from `from_chain` that
         /// expired here unreceived: the relay app's own transaction. The
         /// chain then sends its sender a notice.
