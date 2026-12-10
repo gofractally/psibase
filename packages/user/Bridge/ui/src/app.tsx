@@ -258,7 +258,7 @@ export const App = ({
         openApp("relay", path);
     };
     /** The typed address is of a network relay does not know (or cannot use yet): asked whether to create the relay. */
-    const [noRelay, setNoRelay] = useState<{ provider: string; ready: boolean; back: string } | null>(null);
+    const [noRelay, setNoRelay] = useState<{ provider: string; ready: boolean; need?: NeedsUser } | null>(null);
     /** This page's own address, without what it was opened with (never the front page's: a reload stays here). */
     const home = view === "history" ? HISTORY_PATH : SEND_PATH;
     // (Arrived on one of the two pages: whatever was kept for a way back is spent.)
@@ -547,6 +547,18 @@ export const App = ({
         setBusy((was) => ({ ...was, send: true }));
         try {
             const body = await plugin.call("preview", { token: form.token, amount: form.amount, receiver: to.receiver });
+            // IS THERE A RELAY TO THAT NETWORK? The relay app's to answer (its plugin's `need`, asked through the
+            // bridge's plugin). Where there is none it has written the request down and its own page makes one: the
+            // person is asked whether to, and comes back to this form as it was typed (`back`).
+            try {
+                const back = `/?${new URLSearchParams({ to: `${to.receiver}@${to.provider}`, token: form.token, amount: form.amount })}`;
+                const relay = await plugin.call("relay_to", { address: to.provider, back });
+                if (!relay.usable) return setNoRelay({ provider: to.provider, ready: false });
+            } catch (error) {
+                const need = needsUser(error);
+                if (need) return setNoRelay({ provider: to.provider, ready: true, need });
+                // (Any other refusal: what relay knows is read once the other network has said which it is, below.)
+            }
             const kept = used.find((row) => row.provider === to.provider)?.chain ?? "";
             if (kept) bridge.name(kept);
             const next: Going = { ...to, token: form.token, label: chosen?.token_name ?? (/^[0-9]+$/.test(form.token.trim()) ? `#${form.token.trim()}` : form.token.trim().toUpperCase()), amount: form.amount, days, from: form.from, body, stage: "confirm", chain: kept, home: chosen?.home_chain ?? "" };
@@ -611,9 +623,7 @@ export const App = ({
             if (!known || !P.canSend(known)) {
                 setGoing(null);
                 say("send", null);
-                // (The way back, on a host of its own: this page with the form as it was typed. In the dock this page stays loaded.)
-                const back = `${window.location.origin}/?${new URLSearchParams({ to: `${asking.receiver}@${asking.provider}`, token: asking.token, amount: asking.amount })}`;
-                return setNoRelay({ provider: asking.provider, ready: !known, back });
+                return setNoRelay({ provider: asking.provider, ready: !known });
             }
             if (asking.chain) return void goOn({ ...asking, chain: answer.chain });
             // NOT USED BEFORE: the chain it names is shown, and sending takes one more press.
@@ -691,9 +701,9 @@ export const App = ({
             {/* EVERY SENTENCE BREAKS WHERE IT MUST: another app's words may hold a chain's 64 digits as one word, anywhere on the page. */}
             <main className="mx-auto w-full max-w-3xl space-y-4 p-3 [overflow-wrap:anywhere] sm:p-6" data-testid="bridge" data-loaded={bridge.loaded ? "true" : "false"}>
                 {view === "send" && user && (
-                    <div className="flex flex-wrap items-center gap-2" data-testid="your-address">
+                    <div className="bg-card flex flex-wrap items-center gap-3 rounded-2xl border p-3 sm:px-5" data-testid="your-address">
                         <span className="text-muted-foreground text-sm">{P.YOUR_ADDRESS}</span>
-                        <span className="bg-muted rounded-full px-3 py-1 font-mono text-sm font-medium" data-testid="address">
+                        <span className="bg-primary/10 text-primary rounded-full px-4 py-1.5 font-mono text-base font-semibold" data-testid="address">
                             {myAddress}
                         </span>
                         <Button
@@ -719,7 +729,7 @@ export const App = ({
                                 <span className="text-muted-foreground">{P.SEND_TO}</span>
                                 {networks.filter(P.canSend).map((network) => (
                                     <span key={network.chain} className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5" data-testid="send-to-network">
-                                        <span className="bg-muted flex size-5 items-center justify-center rounded-full text-xs font-semibold" aria-hidden="true">
+                                        <span className={`${P.hueOf(network.chain)} flex size-5 items-center justify-center rounded-full text-xs font-semibold text-white`} aria-hidden="true">
                                             {P.markOf(network)}
                                         </span>
                                         {P.cardName(network)}
@@ -862,18 +872,21 @@ export const App = ({
                         </form>
                         {/* NO RELAY TO THE NETWORK TYPED: the relay app makes one, on its own page; the form is kept for the way back. */}
                         {noRelay && (
-                            <div className="flex flex-wrap items-center gap-3 rounded-md border p-3 text-sm" data-testid="no-relay">
+                            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm dark:border-amber-900 dark:bg-amber-950" role="status" data-testid="no-relay">
                                 <span>{noRelay.ready ? P.NO_RELAY : P.RELAY_NOT_READY}</span>
                                 {noRelay.ready && (
-                                    <Button asChild size="sm">
-                                        <a
-                                            href={`${relaySite}${P.relayAdd(noRelay.provider)}&back=${encodeURIComponent(noRelay.back)}`}
-                                            onClick={toRelay(P.relayAdd(noRelay.provider))}
-                                            data-testid="create-relay"
-                                        >
+                                    noRelay.need ? (
+                                        // THE RELAY APP ASKED FOR ITS OWN PAGE: the library goes there (in the dock it comes up on top) and brings the person back.
+                                        <Button type="button" size="sm" data-testid="create-relay" onClick={() => decide(noRelay.need!)}>
                                             {P.CREATE}
-                                        </a>
-                                    </Button>
+                                        </Button>
+                                    ) : (
+                                        <Button asChild size="sm">
+                                            <a href={`${relaySite}${P.relayAdd(noRelay.provider)}`} onClick={toRelay(P.relayAdd(noRelay.provider))} data-testid="create-relay">
+                                                {P.CREATE}
+                                            </a>
+                                        </Button>
+                                    )
                                 )}
                             </div>
                         )}
@@ -953,14 +966,14 @@ export const App = ({
                 {view === "send" && (
                     <Section id="tokens" title={P.TOKENS_TITLE}>
                         {networks.every((network) => network.tokens.length === 0) ? (
-                            <Quiet>{P.NO_TOKENS}</Quiet>
+                            <p className="rounded-xl border border-dashed p-6 text-center text-sm" data-testid="no-tokens">{P.NO_TOKENS}</p>
                         ) : (
                             <ul className="grid gap-3 sm:grid-cols-2">
                                 {networks.flatMap((network) =>
                                     network.tokens.map((token) => (
                                         <li key={`${network.chain}:${token.token}`} className="space-y-3 rounded-lg border p-3" data-testid="token-tile" data-token={String(token.token)}>
                                             <div className="flex items-center gap-2">
-                                                <span className="bg-muted flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold" aria-hidden="true">
+                                                <span className={`${P.hueOfName(token.token_name.replace(/^.*\./, ""))} flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold text-white`} aria-hidden="true" data-testid="token-mark">
                                                     {token.token_name.replace(/^.*\./, "").slice(0, 1).toUpperCase()}
                                                 </span>
                                                 <div className="min-w-0">

@@ -1,0 +1,76 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createRoot } from "react-dom/client";
+
+import { clientPlugin, dock } from "@psibase/common-lib";
+
+import { AccountMenu } from "@shared/components/account-menu";
+import { ThemeProvider } from "@shared/components/theme-provider";
+import { useConnectAccount } from "@shared/hooks/use-connect-account";
+import { queryClient } from "@shared/lib/query-client";
+import { Button } from "@shared/shadcn/ui/button";
+import { Toaster } from "@shared/shadcn/ui/sonner";
+import "@shared/styles/globals.css";
+
+import { type Plugin, relayOf } from "@/lib/relay";
+import { routeOf } from "@/lib/routes";
+import { browserAsker, dockAsker } from "@/lib/windows";
+import * as W from "@/lib/words";
+
+import { AddNetwork, NetworkPage, Networks, useUser } from "./pages";
+
+// This page's own app's client plugin: nothing here names a service.
+const framed = window.top !== window;
+/** UNDER THE DOCK a frame opens no window: the dock asks the person, opens it, and passes the messages. */
+const relay = relayOf(clientPlugin() as unknown as Plugin, framed ? dockAsker((address) => dock.window(address)) : browserAsker());
+
+const Pages = () => {
+    const { mutate: signIn } = useConnectAccount();
+    const user = useUser(relay);
+    const route = routeOf(window.location);
+    return (
+        <div className="bg-background text-foreground min-h-dvh">
+            <header className="flex items-center gap-3 border-b px-3 py-2 sm:px-6" data-dock-hide>
+                <a href="/" className="font-semibold">
+                    {W.TITLE}
+                </a>
+                <span className="ml-auto" />
+                {user ? (
+                    <span className="flex items-center gap-3">
+                        <span className="text-muted-foreground text-sm" data-testid="whoami">
+                            {user}
+                        </span>
+                        {/* (Not mounted in the dock: the account there is the dock's.) */}
+                        {!framed && <AccountMenu />}
+                    </span>
+                ) : user === "" ? (
+                    <Button size="sm" variant="outline" onClick={() => signIn()} data-testid="header-sign-in">
+                        {W.SIGN_IN}
+                    </Button>
+                ) : null}
+            </header>
+            {route.page === "add" ? (
+                <AddNetwork
+                    relay={relay}
+                    signIn={() => signIn()}
+                    address={route.address}
+                    request={route.request}
+                    // (Under the dock the app that asked is shown again by the dock; on relay's own host the tab goes there.)
+                    go={(href, app, path) => (framed ? dock.open(app, path) : window.location.assign(href))}
+                />
+            ) : route.page === "network" ? (
+                <NetworkPage relay={relay} name={route.key} />
+            ) : (
+                <Networks relay={relay} />
+            )}
+        </div>
+    );
+};
+
+createRoot(document.getElementById("root")!).render(
+    <ThemeProvider defaultTheme="system" storageKey="vite-ui-theme">
+        <QueryClientProvider client={queryClient}>
+            <Pages />
+            <Toaster />
+        </QueryClientProvider>
+    </ThemeProvider>,
+);

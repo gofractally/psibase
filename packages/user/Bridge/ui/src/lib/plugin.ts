@@ -190,12 +190,10 @@ export type Methods = {
     this_chain: { args: Record<string, never>; result: string };
     /** Notes on this device that the other network's page reported the transfer arrived. */
     arrived: { args: { to_chain: string; seq: number; by: string }; result: null };
-    /** The other networks this one knows, as their cards show them: for anybody. */
+    /** Is there a relay to the network at an address? The relay app answers; where there is none it ends `needs-user` (relay's own page makes one). */
+    relay_to: { args: { address: string; back: string }; result: { chain: string; name: string; usable: boolean } };
+    /** The other networks relay knows, each with the tokens that crossed: for anybody. */
     networks: { args: Record<string, never>; result: Network[] };
-    /** What another network's page handed over says, before anything is signed. */
-    offered: { args: { claim: Carried }; result: Offered };
-    /** Connects it here: one transaction of the relay app's own actions. */
-    connect: { args: { claim: Carried; name_proof: Carried; provider: string }; result: Connected };
     /** What the bridge says of a token, named by its number or its symbol. Anyone may ask. */
     about: { args: { token: string }; result: About };
     /** The sending chain: the transfer with its whole proof, from where the other chain is (`changes`). */
@@ -270,7 +268,7 @@ export type NetworkToken = {
     received_today: string;
     received_amount_today: string;
 };
-/** Another network this one knows, as its card shows it (the plugin's `Network`). `status`: connected, one-producer, proposed. */
+/** Another network relay knows (the plugin's `Network`). `status`: connected, one-producer; proposed: relay says it is not usable yet. */
 export type Network = {
     chain: string;
     name: string;
@@ -285,9 +283,6 @@ export type Network = {
     sent: string;
     received: string;
 };
-/** What an offer says before anything is signed (the plugin's `Offered`). */
-export type Offered = { chain: string; this_network: boolean; known: string; name_here: string; changes: number; any_one_producer: boolean };
-export type Connected = { chain: string; name: string; held: boolean; text: string };
 
 /** One screen's worth: the page lists no more (the terminal view asks for 20). */
 export const PAGE: Page = { first: 100, after: null, last: null, before: null };

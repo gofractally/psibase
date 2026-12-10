@@ -1346,80 +1346,13 @@ impl ApiHandler for Bridge {
         Ok(networks)
     }
 
-    async fn offer(&self) -> Result<api::Offer> {
+    async fn relay_to(&self, address: String, back: String) -> Result<api::RelayTo> {
         own()?;
-        // This network's own word, through the relay app's plugin: that its block producers are its own, and
-        // its name where it can prove one (none yet: the network is connected unnamed, and named later).
-        let claim = the_carrier().own_claim().await?;
-        let name_proof = the_carrier().export_name(None).await.unwrap_or_default();
-        Ok(api::Offer { chain: here_hex()?, name: String::new(), claim, name_proof })
-    }
-
-    async fn offered(&self, claim: Vec<u8>) -> Result<api::Offered> {
-        own()?;
-        let Ok(relay_core::ClaimProof { claim: relay_core::RelayClaim::Descent(descent), .. }) = psio::from_pssz::<relay_core::ClaimProof>(&claim) else {
-            return Err(Error::new("that is not what a network says of itself to be connected"));
-        };
-        let chain = logic::hex(&descent.chain);
-        let known = known_networks().await?.into_iter().find(|row| row.chain == chain);
-        Ok(api::Offered {
-            this_network: chain == here_hex()?,
-            known: known.as_ref().map(|row| logic::link_status(row.endorsed, row.any_one_producer).to_string()).unwrap_or_default(),
-            name_here: known.map(|row| row.name).unwrap_or_default(),
-            chain,
-            changes: descent.changes,
-            any_one_producer: descent.anyOneProducer,
-        })
-    }
-
-    async fn connect(&self, claim: Vec<u8>, name_proof: Vec<u8>, provider: String) -> Result<api::Connected> {
-        mine()?;
-        let provider = provider_of(&provider)?;
-        // ONE TRANSACTION, and every action in it is the relay app's own: its plugin is asked through the host,
-        // attaches its proof and adds its `register` and `setName`. The bridge adds nothing of its own here.
-        let tx = host::open_transaction().await?;
-        let registered = match the_carrier().register_from(tx.handle(), claim).await {
-            Ok(registered) => registered,
-            Err(error) => {
-                tx.drop().await?;
-                return Err(error);
-            }
-        };
-        let mut name = String::new();
-        let mut named = false;
-        if !name_proof.is_empty() {
-            match the_carrier().set_name_from(tx.handle(), name_proof, registered.channel.clone()).await {
-                Ok(said) => {
-                    named = !said.held;
-                    name = said.name;
-                }
-                // (A network whose name cannot be proven yet is connected without one; its name is confirmed later.)
-                Err(error) if error.kind() == "not-ready" => {}
-                Err(error) => {
-                    tx.drop().await?;
-                    return Err(error);
-                }
-            }
-        }
-        let chain = logic::hex(&registered.chain);
-        // (Nothing to register and nothing to name: nothing to sign.)
-        if registered.held && !named {
-            tx.drop().await?;
-        } else {
-            tx.submit().await.map_err(plain)?;
-        }
-        // Where this device reaches it: kept as the person typed it, for the relay app too.
-        if Table::<Used>::new().get(&provider).await?.is_none() {
-            the_carrier().set_provider(registered.chain.clone(), provider.clone()).await?;
-            Table::<Used>::new().put(&Used { provider: provider.clone(), chain: chain.clone(), since: pcp::now_ms() / 1000 }).await?;
-        }
-        emit().transfers_changed();
-        let called = if name.is_empty() { provider.clone() } else { name.clone() };
-        let text = match registered.held {
-            true => format!("{called} was known to this network already."),
-            false => format!("{called} is now known to this network. It waits for this network's block producers to accept it; until then nothing can be sent to it or received from it."),
-        };
-        Ok(api::Connected { chain, name, held: registered.held, text })
+        let address = provider_of(&address)?;
+        // THE RELAY APP'S TO ANSWER, AND TO MAKE: where it has no connection its plugin asks for its own page and
+        // this ends with its `needs-user`, passed on as it is. The bridge adds nothing and opens no transaction.
+        let network = the_carrier().need(address, back).await?;
+        Ok(api::RelayTo { chain: logic::hex(&network.chain), name: network.name, usable: logic::link_status(network.endorsed, network.any_one_producer) != api::link::PROPOSED })
     }
 
     async fn chains(&self) -> Result<Vec<ChainSeen>> {

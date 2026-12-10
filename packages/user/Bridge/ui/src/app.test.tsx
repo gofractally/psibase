@@ -505,15 +505,46 @@ describe("the Token Bridge's front page", () => {
         const href = new URL(create.getAttribute("href")!);
         expect(`${href.origin}${href.pathname}`).toBe("https://relay.chain-a.example/add");
         expect(href.searchParams.get("address")).toBe(PROVIDER);
-        // The way back: this page, with the form as it was typed.
-        const back = new URL(href.searchParams.get("back")!);
-        expect([back.origin, back.pathname, back.searchParams.get("to"), back.searchParams.get("amount")]).toEqual([ORIGIN, "/", `bob@${PROVIDER}`, "10"]);
         expect(plugin.made("send")).toEqual([]);
         expect(plugin.made("use_provider")).toEqual([]);
         expect(opened).toEqual([]);
         // A new try clears the question.
         await submit(section("send"));
         expect(one("no-relay")).toBeNull();
+    });
+    it("NO RELAY, AS THE RELAY APP SAYS IT at the Send press (its `needs-user`): the question, and Create hands the need to the library, which goes to relay's own page and brings the person back to this form; no window opens and nothing is sent", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.refuse.relay_to = "needs-user: relay r1: There is no connection to chain-b.example yet. Relay can make one: it will ask you.";
+        await show(plugin);
+        await fill();
+        await submit(section("send"));
+        // Asked with the way back: this form as it was typed, a path of the bridge's own site.
+        const [asked] = plugin.made("relay_to") as { address: string; back: string }[];
+        expect(asked.address).toBe(PROVIDER);
+        expect(asked.back.startsWith("/?")).toBe(true);
+        expect(new URLSearchParams(asked.back.slice(2)).get("to")).toBe(`bob@${PROVIDER}`);
+        expect(words(one("no-relay"))).toBe("No relay exists to this network. Would you like to create one? Create");
+        expect(one("check-button")).toBeNull();
+        expect(win.opened).toEqual([]);
+        await press(one("create-relay"));
+        expect(left).toHaveLength(1);
+        expect(plugin.made("send")).toEqual([]);
+        // BACK, the relay made: the same press goes on as for any network.
+        delete plugin.refuse.relay_to;
+        plugin.relayTo[PROVIDER] = { chain: THERE, name: "closed-net", usable: true };
+        await submit(section("send"));
+        expect(one("no-relay")).toBeNull();
+        expect(one("check-button")).not.toBeNull();
+    });
+    it("a relay that is there but that the relay app says cannot be used yet: one plain line at the Send press, no Create", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.relayTo[PROVIDER] = { chain: THERE, name: "", usable: false };
+        await show(plugin);
+        await fill();
+        await submit(section("send"));
+        expect(words(one("no-relay"))).toBe("The relay to this network is not ready yet.");
+        expect(one("create-relay")).toBeNull();
+        expect(one("check-button")).toBeNull();
     });
     it("IN THE DOCK, Create and “Manage networks” ask the dock for the relay app, and nothing navigates; a relay that is there but cannot be used yet is said so, with no Create", async () => {
         const plugin = withNetworks();

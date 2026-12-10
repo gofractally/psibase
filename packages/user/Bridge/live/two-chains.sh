@@ -10,8 +10,9 @@
 # others), each one psinode-rs with one producer `prod` that SIGNS (a new
 # secp256k1 block key, given to the node and named at boot), booted as
 # DevDefault with Merkle, Relay and Bridge from the build's own packages,
-# (PACKAGES names others), named NAME_A / NAME_B where those are set
-# (what the network calls itself, which the other chain then proves),
+# (PACKAGES names others), named NAME_A / NAME_B (default alpha-net and
+# beta-net; empty: unnamed) with one line of what each says of itself
+# (DESC_A / DESC_B), which the other chain then proves with the name,
 # moved to BFT with its one producer (a chain is proven only under BFT),
 # its range length set to RANGE blocks (default 8) so that a transfer's
 # checkpoint comes within seconds.
@@ -144,9 +145,13 @@ walk(json.load(sys.stdin))' > "$dir/psi-token" || true
     "$FUEL" "$BUILD" "$dir" "$host" carrier || echo "fuel for carrier on chain $name failed" >&2
     # WHAT THE NETWORK CALLS ITSELF (NAME_A, NAME_B), set before the other
     # chain registers this one, so that the registration proves the name too.
-    local called; called=$([ "$name" = a ] && echo "${NAME_A:-}" || echo "${NAME_B:-}")
+    local called; called=$([ "$name" = a ] && echo "${NAME_A-alpha-net}" || echo "${NAME_B-beta-net}")
+    # AND WHAT IT SAYS OF ITSELF (DESC_A, DESC_B: one line, at most 80 characters), proven with the name: set first,
+    # in the same transaction, so that the name event the other chain proves carries both. Its picture is the neutral
+    # mark the pages make from its name until a network's picture can be proven too.
+    local says; says=$([ "$name" = a ] && echo "${DESC_A-A test network. Anyone can make an account here.}" || echo "${DESC_B-A second test network, to send tokens to and from.}")
     if [ -n "$called" ]; then
-        echo "[$first,{\"sender\":\"branding\",\"service\":\"branding\",\"method\":\"setNetworkName\",\"data\":{\"name\":\"$called\"}}]" |
+        python3 -c 'import json,sys; first=json.loads(sys.argv[1]); b=lambda m,d:{"sender":"branding","service":"branding","method":m,"data":d}; print(json.dumps([first]+([b("setDescription",{"description":sys.argv[3]})] if sys.argv[3] else [])+[b("setNetworkName",{"name":sys.argv[2]})]))' "$first" "$called" "$says" |
             P push $api --sign "$dir/block.key" - > "$dir/name.log" 2>&1 || echo "naming chain ${name} as ${called} failed; see $dir/name.log" >&2
     fi
     echo "chain $name: https://$host:$port  directory $dir  pid $pid"
@@ -188,8 +193,8 @@ sys.exit(0 if blocks and d['identity']['irreversible'] >= (max(blocks)//r + 1)*r
         done
         echo "the name of $at did not become provable: it is registered unnamed" >&2
     }
-    [ -z "${NAME_A:-}" ] || name_provable "$HOST_A:$PORT_A"
-    [ -z "${NAME_B:-}" ] || name_provable "$HOST_B:$PORT_B"
+    [ -z "${NAME_A-alpha-net}" ] || name_provable "$HOST_A:$PORT_A"
+    [ -z "${NAME_B-beta-net}" ] || name_provable "$HOST_B:$PORT_B"
     # (A chain is proven from a checkpoint: the carrier is asked until the
     # other chain holds the channel.)
     for _ in $(seq 1 40); do
