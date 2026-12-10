@@ -322,8 +322,10 @@ namespace psibase::http
       // joined from. The join falls back by itself to the newest set
       // before it, and fails only when the node has none (or not the
       // deltas after it). Each set that is taken is below the one that
-      // was refused (state_delta::Join holds it to that): this ends.
+      // was refused (state_delta::Join holds it to that), and there are
+      // at most deltaMaxFallbacks of them in turn: this ends.
       std::optional<BlockNum> setBefore;
+      std::uint32_t           fallbacks = 0;
       for (;;)
       {
          auto result = joinFrom(shared, options, address, host, trusted, setBefore);
@@ -334,8 +336,27 @@ namespace psibase::http
              << "Delta join: the delta set at block " << checkpoint
              << " is within a change of the producers and cannot be joined from: nothing of it "
                 "was applied. The newest set before it is asked for";
+         deltaFallBack(address, fallbacks, setBefore, checkpoint);
          setBefore = checkpoint;
       }
+   }
+
+   void deltaFallBack(const std::string&      address,
+                      std::uint32_t&          fallbacks,
+                      std::optional<BlockNum> before,
+                      BlockNum                checkpoint)
+   {
+      ++fallbacks;
+      if (before && checkpoint >= *before)
+         throw Failed(address + ": the delta set is at block " + std::to_string(checkpoint) +
+                      ", which is not below block " + std::to_string(*before) +
+                      ", where a set was asked for from before: nothing of it is applied");
+      if (fallbacks > deltaMaxFallbacks)
+         throw Failed(address + ": " + std::to_string(deltaMaxFallbacks) +
+                      " delta sets in turn, down to the one at block " +
+                      std::to_string(checkpoint) +
+                      ", are within a change of the producers and cannot be joined from: the "
+                      "join is given up. Nothing was applied");
    }
 
    static std::variant<DeltaJoined, WithinChange> joinFrom(SharedDatabase          shared,

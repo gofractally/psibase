@@ -22,6 +22,7 @@
 #include <psibase/stateDelta.hpp>
 #include <psibase/stateDeltaJoin.hpp>
 #include <psibase/stateDeltaMerger.hpp>
+#include <psibase/stateDeltaPrune.hpp>
 #include <psibase/stateDeltaStream.hpp>
 #include <psibase/stateDeltaSync.hpp>
 
@@ -37,6 +38,7 @@
 
 #include <rapidjson/document.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -430,6 +432,39 @@ namespace
       // (the node is stopped before its store goes, and the chain can go
       // on without it)
       chain.stopLast();
+   }
+
+   // The names of the files of `directory`, in order; none if it is not
+   // there
+   std::vector<std::string> filesOf(const std::filesystem::path& directory)
+   {
+      std::vector<std::string> names;
+      std::error_code          ec;
+      for (std::filesystem::directory_iterator file{directory, ec}, end; !ec && file != end;
+           file.increment(ec))
+         names.push_back(file->path().filename().string());
+      std::ranges::sort(names);
+      return names;
+   }
+
+   // A store that refused a set holds nothing of it: no directory block
+   // and no kept schedule, no file of a delta, no merge state
+   void holdsNothingOfASet(TempDatabase& db)
+   {
+      const auto deltas = sd::deltasDirectory(sharedOf(db).directory());
+      CHECK(filesOf(sd::setsDirectory(deltas)) == std::vector<std::string>{});
+      CHECK(filesOf(sd::mergedDirectory(deltas)) == std::vector<std::string>{});
+      CHECK(!std::filesystem::exists(sd::stateFile(deltas)));
+   }
+
+   // The checkpoints of the sets a store would give a joiner that asks
+   std::vector<std::uint32_t> keptSets(TempDatabase& db)
+   {
+      std::vector<std::uint32_t> checkpoints;
+      for (const auto& [checkpoint, kept] : sd::prune::keptSchedules(
+               sd::setsDirectory(sd::deltasDirectory(sharedOf(db).directory()))))
+         checkpoints.push_back(checkpoint);
+      return checkpoints;
    }
 
    std::size_t count(const std::vector<sd::Bytes>& frames, unsigned char kind)
@@ -1895,6 +1930,9 @@ TEST_CASE("delta join: a joiner given a set within a change of consensus takes t
          CHECK(!head.has_value());
          CHECK(state.rows == 0);
          CHECK(!sd::joinIsUnfinished(root));
+         // Nothing of the refused set is left: a node that started on
+         // this store would give it to no joiner.
+         holdsNothingOfASet(db);
       }
       steps.push_back(std::move(step));
    }
@@ -1936,6 +1974,9 @@ TEST_CASE("delta join: a joiner given a set within a change of consensus takes t
       CHECK(head == std::optional{std::pair{trusted - 1, chain.id(trusted - 1)}});
       CHECK(state == chain.state(trusted - 1));
       CHECK(!sd::joinIsUnfinished(root));
+      // What it would give a joiner that asks: the set it joined from,
+      // and nothing of the two it refused.
+      CHECK(keptSets(db) == std::vector<std::uint32_t>{27});
    }
    if (const char* file = std::getenv("PSIBASE_TEST_JOIN_FALLBACK_VECTOR"))
    {
@@ -1986,7 +2027,8 @@ TEST_CASE("delta join: a joiner given a set within a change of consensus takes t
 
    // A node that answers with the set that was refused, or a later one,
    // is not asked again: a set from before one that was refused is below
-   // it.
+   // it. It is refused at its first message, before anything of it is
+   // taken.
    {
       TempDatabase other;
       auto         joinOptions = options(chain.id(trusted), 4);
@@ -1999,6 +2041,38 @@ TEST_CASE("delta join: a joiner given a set within a change of consensus takes t
       CHECK(!join.isMarked());
       CHECK(!stored(other).first.has_value());
       CHECK(stored(other).second.rows == 0);
+      holdsNothingOfASet(other);
+   }
+   // The join that runs by itself gives up on such a node, and after 16
+   // sets in turn that are within a change, whatever the node answers.
+   {
+      const std::string address   = "node:1";
+      std::uint32_t     fallbacks = 0;
+      // (the first set that was refused: nothing was asked for from
+      // before a block)
+      http::deltaFallBack(address, fallbacks, std::nullopt, 35);
+      http::deltaFallBack(address, fallbacks, BlockNum{35}, 31);
+      CHECK(fallbacks == 2);
+      for (BlockNum given : {31u, 40u})
+         CHECK(failed([&] { http::deltaFallBack(address, fallbacks, BlockNum{31}, given); }) ==
+               "node:1: the delta set is at block " + std::to_string(given) +
+                   ", which is not below block 31, where a set was asked for from before: "
+                   "nothing of it is applied");
+      fallbacks = 0;
+      std::optional<BlockNum> before;
+      BlockNum                checkpoint = 1000;
+      for (std::uint32_t turn = 1; turn <= http::deltaMaxFallbacks; ++turn)
+      {
+         http::deltaFallBack(address, fallbacks, before, checkpoint);
+         CHECK(fallbacks == turn);
+         before = checkpoint;
+         checkpoint -= 4;
+      }
+      CHECK(http::deltaMaxFallbacks == 16);
+      CHECK(failed([&] { http::deltaFallBack(address, fallbacks, before, checkpoint); }) ==
+            "node:1: 16 delta sets in turn, down to the one at block 936, are within a change "
+            "of the producers and cannot be joined from: the join is given up. Nothing was "
+            "applied");
    }
    // What is asked: from before the lower of the two; from before the
    // block alone where no block is trusted.
@@ -2055,9 +2129,71 @@ TEST_CASE("delta join: a joiner given a set within a change of consensus takes t
    }
 
    // The node: it runs the blocks from the trusted one on, and its merges
-   // go on from the schedule of the set it joined from (what the two
-   // refused sets left in its files is replaced by its own).
+   // go on from the schedule of the set it joined from (the two refused
+   // sets left nothing in its files).
    runsOn(chain, std::move(db), trusted, 47);
+}
+
+// A join that asks for a set from before a block (the set at that block
+// was refused) takes no set that is not below it: a node that does not
+// heed `before` would give the refused one again, and the join would take
+// it whole and ask again, for ever.
+TEST_CASE("delta join: a set that is not below the block asked for is refused",
+          "[deltas][delta-join][fallback][not-below]")
+{
+   TEST_START(logger);
+   Chain          chain{30};
+   const BlockNum trusted = 26;
+   TempDatabase   db;
+   const auto     root = sharedOf(db).root();
+   // What a node gives that is asked for its newest set below block 26:
+   // the set at block 23.
+   std::vector<sd::Bytes> given;
+   {
+      sd::Join first{sharedOf(db), options(chain.id(trusted), 3)};
+      given = chain.serve(first.request());
+   }
+   const auto setOf = [](const std::vector<sd::Bytes>& frames)
+   {
+      REQUIRE(!frames.empty());
+      REQUIRE(frames[0].size() >= 5);
+      REQUIRE(frames[0][0] == sd::frameSet);
+      std::uint32_t checkpoint = 0;
+      for (int i = 0; i < 4; ++i)
+         checkpoint |= static_cast<std::uint32_t>(frames[0][1 + i]) << (8 * i);
+      return checkpoint;
+   };
+   REQUIRE(setOf(given) == 23);
+   for (BlockNum before : {23u, 20u})
+   {
+      INFO("from before block " << before);
+      auto asks      = options(chain.id(trusted), 3);
+      asks.setBefore = before;
+      {
+         sd::Join join{sharedOf(db), asks};
+         CHECK(join.request().before == std::optional{before});
+         // (every message of the node's answer: the first is refused)
+         CHECK(refused([&] { feed(join, given, ~std::size_t{0}); }, "not below block") ==
+               "the delta set is at block 23, which is not below block " + std::to_string(before) +
+                   ", where a set was asked for from before: nothing of it is applied");
+         CHECK(!join.withinChange().has_value());
+         CHECK(!join.isMarked());
+      }
+      CHECK(!stored(db).first.has_value());
+      // nothing was applied: no mark
+      CHECK(!sd::joinIsUnfinished(root));
+      // nothing of the set was taken
+      holdsNothingOfASet(db);
+   }
+   // The node that heeds it gives an older set, and that one is taken.
+   auto asks      = options(chain.id(trusted), 3);
+   asks.setBefore = 23;
+   sd::Join   join{sharedOf(db), asks};
+   const auto frames = chain.serve(join.request());
+   CHECK(setOf(frames) < 23);
+   REQUIRE(feed(join, frames, ~std::size_t{0}));
+   std::vector<std::string> notes;
+   CHECK(join.finish(notes).head == std::optional{std::pair{trusted - 1, chain.id(trusted - 1)}});
 }
 
 // The same case from the file of doc/consensus/vectors, join-fallback.json:
@@ -2166,14 +2302,21 @@ TEST_CASE("delta join: the fallback vector", "[deltas][delta-join][fallback][vec
          CHECK(!join.head().has_value());
          CHECK(!sd::joinIsUnfinished(root));
          CHECK(!stored(db).first.has_value());
+         // Nothing of the refused set is left: no schedule, no file of
+         // a delta, no merge state
+         holdsNothingOfASet(db);
          setBefore = join.withinChange();
       }
       else
       {
          CHECK(sd::joinIsUnfinished(root));
          std::vector<std::string> notes;
-         join.finish(notes);
+         const auto               synced = join.finish(notes);
          CHECK(!sd::joinIsUnfinished(root));
+         // What it would give a joiner that asks: the set it joined
+         // from, and nothing of those it refused
+         REQUIRE(synced.set.has_value());
+         CHECK(keptSets(db) == std::vector<std::uint32_t>{synced.set->checkpoint});
       }
    }
    const auto [head, state] = stored(db);

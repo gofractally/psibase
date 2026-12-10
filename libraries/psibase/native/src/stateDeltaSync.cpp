@@ -251,6 +251,15 @@ namespace psibase::state_delta
                            ", " + hexOf(id) + ", not the attested one at block " +
                            std::to_string(_options.attested->first) + ", " +
                            hexOf(_options.attested->second) + ": nothing of it is applied");
+            // A set was asked for from before a block (the one at that
+            // block was refused): one that is not below it is not what
+            // was asked for, whatever the node is. Without this a node
+            // that does not heed `before` would be given the refused set
+            // again, for ever.
+            if (_options.setBefore && checkpoint >= *_options.setBefore)
+               throw Fault("the delta set is at block " + std::to_string(checkpoint) +
+                           ", which is not below block " + std::to_string(*_options.setBefore) +
+                           ", where a set was asked for from before: nothing of it is applied");
             if (sha256(block.data(), block.size()) != id)
                throw Fault("the delta set's block is not the one its id names");
             const auto             rest = frame.subspan(41 + blockLen);
@@ -267,13 +276,6 @@ namespace psibase::state_delta
                throw Fault("the delta set is at block " + std::to_string(checkpoint) +
                            ", which is not below the trusted block " + std::to_string(*number) +
                            ": nothing of it is applied");
-            // A set from before one that was refused is below it: a peer
-            // that gives the refused set again, or a later one, is not
-            // asked a third time.
-            if (!_options.attested && _options.setBefore && checkpoint >= *_options.setBefore)
-               throw Fault("the delta set is at block " + std::to_string(checkpoint) +
-                           ", which is not below block " + std::to_string(*_options.setBefore) +
-                           ", where a set was asked for from before: nothing of it is applied");
             std::error_code ec;
             std::filesystem::create_directories(_merged, ec);
             if (ec)
@@ -425,9 +427,22 @@ namespace psibase::state_delta
                   if (why.find(setWithinChange) != std::string::npos)
                      _withinChange = expected;
                   // Nothing of the set is applied: the database is as it
-                  // was, and has no join in it.
+                  // was, and has no join in it. What the set wrote before
+                  // it was applied goes too, whatever it was refused for:
+                  // its directory block, its schedule, the merge state
+                  // and the files of its deltas. A node that started on
+                  // this database would otherwise give the refused set to
+                  // a joiner that asks.
                   if (!_localHead)
                   {
+                     slices.clear();
+                     maps.clear();
+                     std::error_code gone;
+                     std::filesystem::remove(sets / name, gone);
+                     std::filesystem::remove(scheduleFile(sets, expected), gone);
+                     std::filesystem::remove(state, gone);
+                     for (const auto& entry : taken.schedule.entries)
+                        std::filesystem::remove(fileOf(_merged, entry.file.ref.id), gone);
                      try
                      {
                         unmark();
