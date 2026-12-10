@@ -434,6 +434,11 @@ namespace psibase::state_delta
 
    // An id as the files, the texts and the log have it: lower-case hex
    std::string hexOf(const Checksum256& id);
+   // The id a word of the merge state, or of a kept schedule, names: the
+   // word is exactly what hexOf writes for the id. The same id in the
+   // other letter case, or with anything about it, names nothing: the
+   // text is one this node did not write.
+   std::optional<Checksum256> idOfHex(std::string_view word);
    // The file of the merged delta `id` in `directory`: `<id in lower-case
    // hex>.delta`
    std::filesystem::path fileOf(const std::filesystem::path& directory, const Checksum256& id);

@@ -857,6 +857,14 @@ namespace psibase::state_delta
       }
    }  // namespace
 
+   std::optional<Checksum256> idOfHex(std::string_view word)
+   {
+      auto id = digestOfHex(word);
+      if (!id || hexOf(*id) != word)
+         return std::nullopt;
+      return id;
+   }
+
    std::string Schedule::toText() const
    {
       std::string out = "state-delta-merge 1\nparams " + std::to_string(params.fanOut) + " " +
@@ -905,7 +913,8 @@ namespace psibase::state_delta
             e.first = number<std::uint32_t>(words[1]);
             e.last  = number<std::uint32_t>(words[2]);
             e.rank  = rankOf(words[3]);
-            auto id = digestOfHex(words[4]);
+            // (exactly the hex this node writes: idOfHex)
+            auto id = idOfHex(words[4]);
             if (!id)
                notAState();
             const auto size  = number<std::uint64_t>(words[5]);
@@ -1218,7 +1227,7 @@ namespace psibase::state_delta
                 return false;
              try
              {
-                auto id = digestOfHex(words[3]);
+                auto id = idOfHex(words[3]);
                 if (!id)
                    return false;
                 const auto made = fileIdOf(Ref{*id, number<std::uint64_t>(words[4])},
