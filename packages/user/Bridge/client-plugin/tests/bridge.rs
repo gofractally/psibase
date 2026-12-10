@@ -881,7 +881,7 @@ impl Host {
                 assert_eq!(a.channel, vec![0xc0; 32], "named on the channel the same transaction registers");
                 let name = String::from_utf8(a.name).unwrap();
                 self.relay_added.push((a.tx, format!("setName {name}")));
-                (OK, psio::to_pssz(&relay_client_api::Named { held: false, serial: 1, time: 1_797_000_000, name }))
+                (OK, psio::to_pssz(&relay_client_api::Named { held: false, serial: 1, time: 1_797_000_000, name, ..Default::default() }))
             }
             other => panic!("the plugin asked the relay app for {other}"),
         }
