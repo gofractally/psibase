@@ -277,10 +277,12 @@ TEST_CASE("bytes that are not a stored block")
       // A FIFTH PART: the commits to delta sets the block includes
       // (doc/consensus/delta-set-attestation.md, section 9). After the
       // record of failed events, or after `00` where the block has none.
-      // (A list of one record of one byte: a table of one offset, 4,
-      // and the record.)
-      const std::vector<char> commits{'\x01', '\x05', '\x00', '\x00', '\x00',
-                                      '\x04', '\x00', '\x00', '\x00', '\x07'};
+      // (A list of one commit, as the node packs it.)
+      const auto        one = unhex(stored_row_vectors::oneCommit);
+      std::vector<char> commits{'\x01'};
+      for (int i = 0; i < 4; ++i)
+         commits.push_back(static_cast<char>((one.size() >> (8 * i)) & 0xff));
+      commits.insert(commits.end(), one.begin(), one.end());
       auto                    both = with;
       both.insert(both.end(), commits.begin(), commits.end());
       auto fifth = readStoredRow(both);
@@ -289,8 +291,8 @@ TEST_CASE("bytes that are not a stored block")
       REQUIRE(fifth->deltaCommits.has_value());
       CHECK(fifth->failedEvents->size == 3);
       CHECK(fifth->deltaCommits->kind == 1);
-      CHECK(fifth->deltaCommits->size == 5);
-      CHECK(fifth->deltaCommits->stored == 10);
+      CHECK(fifth->deltaCommits->size == one.size());
+      CHECK(fifth->deltaCommits->stored == one.size() + 5);
       CHECK(fifth->parts == read->parts);
       CHECK(storedRowHeaderBytes(both) == unhex(vector.header));
       // No record of failed events, and commits: `00` holds its place.
@@ -303,7 +305,7 @@ TEST_CASE("bytes that are not a stored block")
       REQUIRE(alone.has_value());
       CHECK(!alone->failedEvents.has_value());
       REQUIRE(alone->deltaCommits.has_value());
-      CHECK(alone->deltaCommits->size == 5);
+      CHECK(alone->deltaCommits->size == one.size());
       // Not the commits part: another first byte, the empty list, a
       // length that is not the rest of the row, a byte after it.
       for (char kind : {'\x00', '\x02', '\x03'})
@@ -346,6 +348,10 @@ TEST_CASE("bytes that are not a stored block")
       CHECK(storedRowHeaderBytes(row).size() == read->header.size());
    }
    for (const auto& row : stored_row_vectors::notWithCommits)
+      CHECK(!readStoredRow(unhex(row)).has_value());
+   // Commits that are not exactly a packing (a place after a commit's last
+   // member): the node refuses the row, and so does this reader.
+   for (const auto& row : stored_row_vectors::notExact)
       CHECK(!readStoredRow(unhex(row)).has_value());
 }
 
