@@ -88,6 +88,10 @@ pub const INDEX_HOST_FUNCTIONS: &[HostFunction] = &[
     env("indexEvent", &[I64, I32, I64, I32, I32, I32, I32, I32], &[I32]),
     env("indexSetRoot", &[I32, I32], &[]),
     env("indexGasStated", &[], &[I64]),
+    // Not of index threads only: every service, in every kind of run
+    // (the owner, 2026-12-09: "sha256 host call for all contexts is
+    // approved"). Here because the C++ node does not have it yet.
+    env("sha256", &[I32, I32, I32], &[]),
 ];
 
 /// The functions the node calls a service through, as the module exports

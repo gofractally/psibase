@@ -456,6 +456,37 @@ fn a_block_of_a_test_chain_is_indexed() {
     assert!(blocks.iter().all(|block| block.header.eventMerkleRoot == [0u8; 32]));
 }
 
+/// The host function `sha256` on a test chain: the chain's `transact`
+/// hashes in every transaction and would fail it on a digest that is not
+/// SHA-256's; an index service on thread 3 hashes too; one on thread 2
+/// expects another digest and fails, so the comparison is made.
+#[test]
+fn a_test_chain_has_the_sha256_host_function() {
+    let mut script = Script::new();
+    script.start();
+    let boot = script.push(&genesis(
+        hashing(false, &[(SECOND, 3, "idxsha"), (SECOND, 2, "idxshabad")]),
+        vec![("idxsha", 0, hashing(false, &[])), ("idxshabad", 0, hashing(true, &[]))],
+    ));
+    script.finish();
+    let steps = script.block(1..3);
+    let (events2, events3) = (script.dump(DbId::Events2), script.dump(DbId::Events3));
+    let log = script.dump(DbId::BlockLog);
+    let said = script.run("sha256");
+
+    assert_eq!(said[boot].error(), None);
+    for step in &steps {
+        assert_eq!(said[*step].error(), None);
+    }
+    assert_eq!(
+        failed(said[events2].rows()).iter().map(|row| (row.eventNum, row.service)).collect::<Vec<_>>(),
+        [(1, account("idxshabad")), (3, account("idxshabad"))]
+    );
+    assert!(failed(said[events3].rows()).is_empty());
+    let blocks = blocks(said[log].rows());
+    assert_eq!(record_of(&blocks[1]), Some((4, vec![1, 3])));
+}
+
 /// The chain names a root service (`IndexConfigRow`): from the next block
 /// the tester ends every block for it (`endBlock`), also one without a
 /// transaction, and the header has the root it reported. The row's limits

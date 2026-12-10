@@ -157,8 +157,10 @@ fn an_interrupter_stops_its_own_store_and_no_other() {
 #[test]
 fn the_host_function_table_is_the_admission_table() {
     let imports = host_imports::<Double>().unwrap();
-    assert_eq!(imports.len(), 40);
-    assert_eq!(imports.iter().filter(|i| !i.local).count(), 32);
+    // (30 and 8 the C++ node has, and 4 it does not have yet: the three
+    // of index requests and `sha256`)
+    assert_eq!(imports.len(), 42);
+    assert_eq!(imports.iter().filter(|i| !i.local).count(), 34);
     let names: Vec<&str> = imports.iter().map(|i| i.name).collect();
     assert_eq!(names[0], "getResult");
     assert_eq!(names[21], "kvGetStorageUsage");
@@ -677,6 +679,8 @@ impl Host for Typed {
         events_wait(region: Span, consumed: u32) -> u32;
         index_event(gas: u64, thread: u32, service: u64, key: Span, value: Span, flags: u32) -> u32;
         index_set_root(root: Span) -> ();
+        index_gas_stated() -> u64;
+        sha256(data: Span, out: Ptr<[u8; 32]>) -> ();
     }
 }
 

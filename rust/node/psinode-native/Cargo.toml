@@ -24,6 +24,10 @@ psibase = { path = "../../psibase" }
 psio = { path = "../../../external/psio/rust/psio" }
 psinode-storage = { path = "../psinode-storage" }
 psizam = { path = "../psizam", features = ["engine"] }
+# The `sha256` host function (INDEX-THREADS.md). 0.11, beside the 0.10 of
+# the rest of the node: 0.11 uses the processor's SHA instructions on
+# aarch64 as on x86 (0.10 does so on x86 only, without its `asm` feature).
+sha2_11 = { package = "sha2", version = "0.11" }
 # The fork database logs in the C++ phrases the test harness reads (channels
 # "chain" and "block"). Already in the lock file (psinode-net).
 log = "0.4"

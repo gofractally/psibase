@@ -282,3 +282,76 @@ pub fn requesting(requests: &[(u64, u32, &str)], peek: Option<&[u8]>) -> Vec<u8>
 "#
     ))
 }
+
+/// The import of the host function `sha256`. Not in [`IMPORTS`]: a module
+/// that imports it is admitted only by a node that has it, and the other
+/// test services must stay what they were.
+pub const SHA256_IMPORT: &str = r#"(import "env" "sha256" (func $sha256 (param i32 i32 i32)))"#;
+
+/// Text that hashes the `len` bytes at `ptr` with the host function, has
+/// the digest written at `out`, and fails by a trap if it is not
+/// `expected`.
+pub fn sha256_check(ptr: u32, len: u32, out: u32, expected: &[u8; 32]) -> String {
+    let mut text = format!("(call $sha256 (i32.const {ptr}) (i32.const {len}) (i32.const {out}))\n");
+    for i in 0..4u32 {
+        let word = i64::from_le_bytes(expected[8 * i as usize..8 * i as usize + 8].try_into().unwrap());
+        text += &format!(
+            "(if (i64.ne (i64.load align=1 (i32.const {})) (i64.const {word})) (then unreachable))\n",
+            out + 8 * i
+        );
+    }
+    text
+}
+
+/// The 1,100 bytes the test services hash: byte `i` is `7 * i + 1`.
+pub fn sha256_pattern(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (7 * i + 1) as u8).collect()
+}
+
+/// A module that hashes, wherever it is run, `abc`, no bytes and 1,100
+/// bytes with the host function `sha256`, and fails by a trap if a digest
+/// is not SHA-256's. It does so when it is called (`called`: as a service
+/// in a transaction, a query, a callback or proof verification, and as an
+/// index service) and in `processTransaction` (as a chain's `transact`),
+/// where it then makes these index requests (gas, thread, service).
+/// `wrong`: it expects a digest that is not the hash, so it always fails.
+pub fn hashing(wrong: bool, requests: &[(u64, u32, &str)]) -> Vec<u8> {
+    let pattern = sha256_pattern(1100);
+    let mut abc: [u8; 32] = psibase::sha256(b"abc").into();
+    if wrong {
+        abc[31] ^= 1;
+    }
+    let checks = sha256_check(32, 3, 400, &abc)
+        + &sha256_check(0, 0, 400, &psibase::sha256(b"").into())
+        + &sha256_check(2000, 1100, 400, &psibase::sha256(&pattern).into());
+    let calls: String = requests
+        .iter()
+        .map(|(gas, thread, service)| {
+            format!(
+                "(drop (call $indexEvent (i64.const {gas}) (i32.const {thread}) (i64.const {}) (i32.const 36) (i32.const 2) (i32.const 40) (i32.const 5) (i32.const 0)))\n",
+                account(service).value as i64
+            )
+        })
+        .collect();
+    wat::parse_str(format!(
+        r#"
+(module
+  {IMPORTS}
+  {SHA256_IMPORT}
+  (memory (export "memory") 1)
+  (data (i32.const 32) "abc")
+  (data (i32.const 36) "k1")
+  (data (i32.const 40) "hello")
+  (data (i32.const 2000) "{pattern}")
+  (func $check
+    {checks})
+  (func (export "start") (param i64))
+  (func (export "called") (param i64 i64) (call $check))
+  (func (export "processTransaction")
+    (call $check)
+    {calls}))
+"#,
+        pattern = escaped(&pattern).0,
+    ))
+    .unwrap()
+}

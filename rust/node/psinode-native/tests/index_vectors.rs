@@ -14,7 +14,7 @@
 //! open is `tests/data/standard-open-vectors.txt`.
 
 mod common;
-use common::index_services::{account, assemble, escaped, IMPORTS};
+use common::index_services::{account, assemble, escaped, sha256_check, sha256_pattern, IMPORTS, SHA256_IMPORT};
 use common::Scratch;
 use psibase::{AccountNumber, Action, BlockTime, Checksum256, CodeByHashRow, CodeRow, DbId};
 use psinode_native::db::{ConstRevisionPtr, Database, SharedDatabase, WriterPtr};
@@ -92,6 +92,10 @@ fn index_bytes_vectors() {
         "#   The action the node gives an index service for a request: sender 0, method index.",
         "# end-block-action <service> <blockNum> <blockTime> <packed Action> <its rawData alone>",
         "#   The action the node gives the root service at the end of a block: sender 0, method endBlock.",
+        "# sha256 <input> <digest>",
+        "#   The host function sha256(data, len, out): the 32 bytes it writes for these input bytes (SHA-256, FIPS 180-4).",
+        "# sha256-repeat <byte> <count> <digest>",
+        "#   The same for an input of <count> bytes that are all <byte>.",
     ]
     .iter()
     .map(|line| line.to_string())
@@ -343,6 +347,54 @@ fn index_bytes_vectors() {
             hex(&data)
         ));
     }
+    // The host function sha256. The digests are computed here by another
+    // implementation than the host function's, and three are the
+    // standard's own examples; then the host function is run on every
+    // input, in a service on an index thread, and must give them.
+    let nist = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    let mut inputs: Vec<Vec<u8>> = vec![Vec::new(), b"abc".to_vec(), nist.to_vec()];
+    // (around the end of a block of 64 bytes, where the padding takes a
+    // block more; and over many blocks)
+    inputs.extend([1usize, 55, 56, 63, 64, 65, 119, 120, 1100].map(sha256_pattern));
+    let digest = |bytes: &[u8]| -> [u8; 32] { psibase::sha256(bytes).into() };
+    let mut checks = Vec::new();
+    for input in &inputs {
+        lines.push(format!("sha256\t{}\t{}", hex(input), hex(&digest(input))));
+        let (data, len) = escaped(input);
+        checks.push(self::service(
+            &format!("{SHA256_IMPORT}\n(data (i32.const 4096) \"{data}\")"),
+            "",
+            &sha256_check(4096, len as u32, 8192, &digest(input)),
+        ));
+    }
+    let million = vec![b'a'; 1_000_000];
+    lines.push(format!("sha256-repeat\t61\t1000000\t{}", hex(&digest(&million))));
+    checks.push(self::service(
+        SHA256_IMPORT,
+        "",
+        &format!(
+            "(drop (memory.grow (i32.const 16))) (memory.fill (i32.const 196608) (i32.const 0x61) (i32.const 1000000)) {}",
+            sha256_check(196608, 1_000_000, 8192, &digest(&million))
+        ),
+    ));
+    let line = |start: &str| lines.iter().find(|line| line.starts_with(start)).cloned().unwrap_or_default();
+    assert!(line("sha256\t-\t").ends_with("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
+    assert!(line("sha256\t616263\t").ends_with("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+    assert!(line(&format!("sha256\t{}\t", hex(nist))).ends_with("248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"));
+    assert!(line("sha256-repeat\t").ends_with("cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"));
+    let bench = Bench::new();
+    for (n, module) in checks.into_iter().enumerate() {
+        let state = bench.state(account("idxvec"), &Code::Module(module));
+        // (on thread 1, where no gas is counted, and on thread 3)
+        assert!(matches!(run(&bench, &state, 1, &[event(0)])[0], Outcome::Ends(_)), "sha256 vector {n}, thread 1");
+        assert!(matches!(run(&bench, &state, 3, &[event(1 << 40)])[0], Outcome::Ends(_)), "sha256 vector {n}, thread 3");
+    }
+    // (and the comparison is made: a digest with one bit changed fails)
+    let mut wrong = digest(b"abc");
+    wrong[0] ^= 1;
+    let module = self::service(&format!("{SHA256_IMPORT}\n(data (i32.const 4096) \"abc\")"), "", &sha256_check(4096, 3, 8192, &wrong));
+    let state = bench.state(account("idxvec"), &Code::Module(module));
+    assert_eq!(run(&bench, &state, 3, &[event(AMPLE)])[0], Outcome::Fails);
     hold("index-bytes-vectors.txt", &(lines.join("\n") + "\n"));
 }
 
@@ -616,6 +668,10 @@ fn cases() -> Vec<Case> {
     one("kvLessThan", "", "", &format!("{OPEN} {PUT} (drop (call $kvLessThan (local.get $h) (i32.const 20) (i32.const 2) (i32.const 0)))"));
     one("kvMax-none", "", "", &format!("{OPEN} (drop (call $kvMax (local.get $h) (i32.const 16) (i32.const 1)))"));
     one("kvMax", "", "", &format!("{OPEN} {PUT} (drop (call $kvMax (local.get $h) (i32.const 16) (i32.const 1)))"));
+    for len in [0usize, 55, 64, 65, 170, 1100] {
+        let expected: [u8; 32] = psibase::sha256(&vec![0u8; len]).into();
+        one(&format!("sha256-{len}-bytes"), SHA256_IMPORT, "", &sha256_check(4096, len as u32, 8192, &expected));
+    }
     one("getKey", "", "", &format!("{OPEN} {PUT} (drop (call $kvGreaterEqual (local.get $h) (i32.const 16) (i32.const 2) (i32.const 0))) (drop (call $probe_getKey (i32.const 1024) (i32.const 64)))"));
     // (more memory than a module may have: -1, and the event goes on)
     one("memory-grow-refused", "", "", "(drop (memory.grow (i32.const 65536)))");
@@ -714,6 +770,22 @@ fn cases() -> Vec<Case> {
         ),
         AMPLE,
     );
+    // The hash. Each case that ends also compares the digest and would
+    // fail by a trap on another. The memory of these services is 196,608
+    // bytes, all zero from 4096
+    let zeros = |len: usize| -> [u8; 32] { psibase::sha256(&vec![0u8; len]).into() };
+    fails("fails-host-sha256-data-out-of-memory", SHA256_IMPORT, "", "(call $sha256 (i32.const 0x7ffffff0) (i32.const 16) (i32.const 8192))", AMPLE);
+    fails("fails-host-sha256-length-out-of-memory", SHA256_IMPORT, "", "(call $sha256 (i32.const 4096) (i32.const 192513) (i32.const 8192))", AMPLE);
+    fails("fails-host-sha256-digest-out-of-memory", SHA256_IMPORT, "", "(call $sha256 (i32.const 4096) (i32.const 64) (i32.const 196577))", AMPLE);
+    fails("fails-host-sha256-digest-pointer-out-of-memory", SHA256_IMPORT, "", "(call $sha256 (i32.const 4096) (i32.const 64) (i32.const 0x7ffffff0))", AMPLE);
+    fails("sha256-digest-at-the-end-of-memory", SHA256_IMPORT, "", &sha256_check(4096, 64, 196576, &zeros(64)), AMPLE);
+    fails("sha256-data-to-the-end-of-memory", SHA256_IMPORT, "", &sha256_check(65536, 131072, 8192, &zeros(131072)), AMPLE);
+    fails("sha256-no-bytes-at-the-end-of-memory", SHA256_IMPORT, "", &sha256_check(196608, 0, 8192, &zeros(0)), AMPLE);
+    // (the digest is written over the input: the 64 `K` at 100)
+    fails("sha256-digest-over-its-input", SHA256_IMPORT, "", &sha256_check(100, 64, 116, &psibase::sha256(&[b'K'; 64]).into()), AMPLE);
+    // 100,000 bytes are 2,000,000 gas and the call's 500: with a million
+    // the event is out of gas in the call, before a byte is hashed
+    fails("fails-out-of-gas-in-sha256", SHA256_IMPORT, "", "(call $sha256 (i32.const 4096) (i32.const 100000) (i32.const 8192))", 1_000_000);
     fails("fails-host-getResult-out-of-memory", "", "", "(drop (call $getCurrentAction)) (drop (call $getResult (i32.const 0x7ffffff0) (i32.const 64) (i32.const 0)))", AMPLE);
     let me = account("idxvec");
     let own = psio::to_key(&me);
@@ -811,6 +883,7 @@ fn cases() -> Vec<Case> {
         });
     };
     first("thread-1-1000-turns", "", "(call $spin (i32.const 1000))");
+    first("thread-1-sha256-1100-bytes", SHA256_IMPORT, &sha256_check(4096, 1100, 8192, &psibase::sha256(&[0u8; 1100]).into()));
     first("thread-1-kvPut", "", &format!("{OPEN} {PUT}"));
     first("thread-1-indexSetRoot", "", "(call $indexSetRoot (i32.const 100) (i32.const 32))");
     first("thread-1-fails-indexSetRoot-31-bytes", "", "(call $indexSetRoot (i32.const 100) (i32.const 31))");
@@ -883,6 +956,10 @@ fn index_event_vectors() {
         assert_eq!(run(&bench, &state, case.thread, &case.events), results, "{}", case.name);
         write(&case.name, &case.events, &results);
         outcomes.insert(case.name.clone(), results.clone());
+        if case.name.starts_with("sha256-") || case.name.starts_with("thread-1-sha256") {
+            // (a digest that is not SHA-256's would have failed the event)
+            assert!(results.iter().all(|outcome| matches!(outcome, Outcome::Ends(_))), "{}", case.name);
+        }
         if case.name.contains("fails-") {
             assert_eq!(*results.last().unwrap(), Outcome::Fails, "{}", case.name);
         }
