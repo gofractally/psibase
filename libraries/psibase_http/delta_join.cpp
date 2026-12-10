@@ -1,11 +1,13 @@
 #include <psibase/deltaJoin.hpp>
 
+#include <psibase/deltaAttest.hpp>
 #include <psibase/deltaProof.hpp>
 #include <psibase/exactPssz.hpp>
 #include <psibase/http_types.hpp>
 #include <psibase/log.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/stateDelta.hpp>
+#include <psibase/stateDeltaMerger.hpp>
 
 #include <boost/asio/connect.hpp>
 #include <boost/asio/io_context.hpp>
@@ -249,6 +251,13 @@ namespace psibase::http
          return delta_proof::adminRead(handle, rest);
       };
       config->read = [] { return state_delta::streamMessagesRead(); };
+      config->set      = [deltas] { return state_delta::setStatus(deltas); };
+      config->attested = [shared, deltas]
+      {
+         // (a handle of the calling thread)
+         auto handle = shared;
+         return deltaAttest::status(handle, deltas);
+      };
       return config;
    }
 

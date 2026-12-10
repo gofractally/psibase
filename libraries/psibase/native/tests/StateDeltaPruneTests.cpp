@@ -353,6 +353,15 @@ TEST_CASE("delta prune: a pass over the files", "[state-delta][prune]")
    // Again: nothing more.
    CHECK(!files.pass(pruner, std::pair{15u, files.attestedId(15)}));
    CHECK(files.there() == pruned);
+   // As the admin read of the attested set has it (its member `files`)
+   CHECK(heldText(files.deltas) == "{\"standingBytes\":4600,\"waitingBytes\":0,\"freedBytes\":" +
+                                       std::to_string(held.freedBytes) +
+                                       ",\"removedFiles\":17,\"slowestRate\":0}");
+   CHECK(held.freedBytes > 0);
+   // (a directory nothing has looked at)
+   CHECK(heldText(files.deltas / "none") ==
+         "{\"standingBytes\":0,\"waitingBytes\":0,\"freedBytes\":0,\"removedFiles\":0,"
+         "\"slowestRate\":0}");
 }
 
 // The grace time on the files: within it everything stays and is counted
@@ -370,6 +379,10 @@ TEST_CASE("delta prune: a pass within the grace time", "[state-delta][prune]")
    const auto held = heldOf(files.deltas);
    CHECK(held.standingBytes == 4000 + 600);
    CHECK(held.waitingBytes == 2000 + 800);
+   // (the rate the grace time is counted with is said with them)
+   CHECK(heldText(files.deltas) == "{\"standingBytes\":4600,\"waitingBytes\":2800,\"freedBytes\":" +
+                                       std::to_string(held.freedBytes) + ",\"removedFiles\":" +
+                                       std::to_string(held.removedFiles) + ",\"slowestRate\":1}");
 }
 
 // A stream on the files: the set it gives and what that set names stay
@@ -553,4 +566,78 @@ TEST_CASE("delta prune: a name that is not exactly the digits names nothing",
    write(files.deltas / ("00000010" + std::string(56, '+') + ".delta"), "");
    CHECK(blockDeltaByNumber(files.deltas, 16) ==
          std::optional{files.deltas / Files::block(16, 0)});
+}
+
+// What a node shows of its set (GET <admin>/state-delta-set, setStatus):
+// the merge state file as JSON, byte for byte what the Rust node writes
+// (state_delta_set_status in rust/node/psinode/src/http.rs).
+TEST_CASE("the set a node shows", "[state-delta][schedule][shows]")
+{
+   // (as the other cases of this file name their directories)
+   struct Dir
+   {
+      Dir()
+          : path(std::filesystem::temp_directory_path() /
+                 ("psibase-prune-shows-" + std::to_string(::getpid())))
+      {
+         std::filesystem::remove_all(path);
+         std::filesystem::create_directories(path);
+      }
+      ~Dir()
+      {
+         std::error_code ec;
+         std::filesystem::remove_all(path, ec);
+      }
+      std::filesystem::path path;
+   } dir;
+   const std::string none  = "{\"checkpoint\":null}";
+   const auto        write = [&](std::string_view text)
+   {
+      std::filesystem::create_directories(stateFile(dir.path).parent_path());
+      std::ofstream out{stateFile(dir.path), std::ios::binary | std::ios::trunc};
+      out.write(text.data(), static_cast<std::streamsize>(text.size()));
+   };
+   // No file; a file that is no merge state; a state before the first
+   // checkpoint
+   CHECK(setStatus(dir.path) == none);
+   write("something else\n");
+   CHECK(setStatus(dir.path) == none);
+   write("state-delta-merge 1\nparams 4 1 30\ncheckpoint none\n");
+   CHECK(setStatus(dir.path) == none);
+   // The state of "the schedule as text" (StateDeltaTests.cpp), with a
+   // line of the merger's own
+   const std::string text =
+       "state-delta-merge 1\n"
+       "params 4 1 30\n"
+       "checkpoint 47\n"
+       "entry 2 31 base abababababababababababababababababababababababababababababababab "
+       "2000000 "
+       "2000123 1\n"
+       "entry 32 47 2 0101010101010101010101010101010101010101010101010101010101010101 400 400 "
+       "0\n"
+       "decided 2 31 base 75 2000000\n"
+       "decided 32 47 3 4294967295 18446744073709551615\n";
+   write(text + "ready 1 2 3\n");
+   const auto directory = setDirectory(Schedule::fromText(text).entries);
+   const auto setId     = sha256(directory.data(), directory.size());
+   CHECK(setStatus(dir.path) ==
+         "{\"checkpoint\":47,\"id\":\"" + hexOf(setId) +
+             "\",\"fanOut\":4,\"lowestLevel\":1,\"rate\":30,\"deltas\":["
+             "{\"first\":2,\"last\":31,\"kind\":\"base\",\"id\":"
+             "\"abababababababababababababababababababababababababababababababab\","
+             "\"size\":2000000,\"reserved\":true},"
+             "{\"first\":32,\"last\":47,\"kind\":2,\"id\":"
+             "\"0101010101010101010101010101010101010101010101010101010101010101\","
+             "\"size\":400,\"reserved\":false}],\"decided\":["
+             "{\"first\":2,\"last\":31,\"kind\":\"base\",\"place\":75,\"bytes\":2000000},"
+             "{\"first\":32,\"last\":47,\"kind\":3,\"place\":4294967295,"
+             "\"bytes\":18446744073709551615}]}");
+   // No delta stands and nothing is decided
+   write("state-delta-merge 1\nparams 16 2 100000000\ncheckpoint 256\n");
+   const auto empty   = setDirectory({});
+   const auto emptyId = sha256(empty.data(), empty.size());
+   CHECK(setStatus(dir.path) ==
+         "{\"checkpoint\":256,\"id\":\"" + hexOf(emptyId) +
+             "\",\"fanOut\":16,\"lowestLevel\":2,\"rate\":100000000,\"deltas\":[],"
+             "\"decided\":[]}");
 }

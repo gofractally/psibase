@@ -1,7 +1,9 @@
 #include <psibase/deltaAttest.hpp>
 
+#include <psibase/SystemContext.hpp>
 #include <psibase/check.hpp>
 #include <psibase/db.hpp>
+#include <psibase/stateDeltaPrune.hpp>
 
 #include <psio/key.hpp>
 #include <psio/pssz.hpp>
@@ -342,5 +344,48 @@ namespace psibase::deltaAttest
                          .through  = through,
                          .commit   = deltaCommitHash(id, producer, through),
                          .proof    = std::move(proof)};
+   }
+
+   std::string statusOf(Rows&            rows,
+                        std::size_t      heldCommits,
+                        std::size_t      knownSets,
+                        std::string_view files)
+   {
+      const auto row = state(rows);
+      const auto set = [](const std::optional<DeltaSetRef>& set, BlockNum by)
+      {
+         if (!set)
+            return std::string{"null"};
+         return "{\"through\":" + std::to_string(set->through) + ",\"id\":\"" +
+                state_delta::hexOf(set->id) + "\",\"revealedBy\":" + std::to_string(by) + "}";
+      };
+      std::string open;
+      for (const auto& commit : commits(rows))
+      {
+         if (!open.empty())
+            open += ',';
+         open += "{\"through\":" + std::to_string(commit.through) + ",\"producer\":\"" +
+                 commit.producer.str() + "\"}";
+      }
+      return "{\"attested\":" + set(row.attested, row.attestedAt) +
+             ",\"revealed\":" + set(row.revealed, row.revealedAt) + ",\"commits\":[" + open +
+             "],\"held\":{\"commits\":" + std::to_string(heldCommits) +
+             ",\"sets\":" + std::to_string(knownSets) + "},\"files\":" + std::string{files} + "}";
+   }
+
+   std::string status(SharedDatabase& shared, const std::filesystem::path& deltas)
+   {
+      try
+      {
+         Database     database{shared, shared.getHead()};
+         auto         reading = database.startRead();
+         DatabaseRows rows{database};
+         return statusOf(rows, heldCommits.load(), knownSets.load(),
+                         state_delta::prune::heldText(deltas));
+      }
+      catch (std::exception&)
+      {
+         return "{\"attested\":null,\"revealed\":null,\"commits\":[]}";
+      }
    }
 }  // namespace psibase::deltaAttest

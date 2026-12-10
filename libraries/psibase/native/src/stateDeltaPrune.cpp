@@ -151,6 +151,23 @@ namespace psibase::state_delta::prune
       return s->held;
    }
 
+   std::string heldText(const std::filesystem::path& deltas)
+   {
+      Held          held;
+      std::uint64_t rate = 0;
+      {
+         auto            s = shared(deltas);
+         std::lock_guard lock{s->mutex};
+         held = s->held;
+         rate = s->rate;
+      }
+      return "{\"standingBytes\":" + std::to_string(held.standingBytes) +
+             ",\"waitingBytes\":" + std::to_string(held.waitingBytes) +
+             ",\"freedBytes\":" + std::to_string(held.freedBytes) +
+             ",\"removedFiles\":" + std::to_string(held.removedFiles) +
+             ",\"slowestRate\":" + std::to_string(rate) + "}";
+   }
+
    std::vector<Lease> leasesOf(const std::filesystem::path& deltas)
    {
       auto               s = shared(deltas);

@@ -138,6 +138,15 @@ namespace psibase::http
    // GET <deltaSetProofTarget>newest, <deltaSetProofTarget>before/<N>:
    // the proof of an attested delta set (psibase/deltaProof.hpp)
    inline constexpr std::string_view deltaSetProofTarget = "/native/admin/rs/delta-set-proof/";
+   // GET: the node's last finished checkpoint, its set and the decided
+   // merges (psibase/stateDeltaMerger.hpp, setStatus)
+   inline constexpr std::string_view stateDeltaSetTarget = "/native/admin/rs/state-delta-set";
+   // GET: the attested set, the set revealed last, the open commits,
+   // what the node holds and its delta files (psibase/deltaAttest.hpp,
+   // status)
+   inline constexpr std::string_view deltaSetAttestedTarget = "/native/admin/rs/delta-set-attested";
+   // GET: what the node says about itself (psibase/node_status.hpp)
+   inline constexpr std::string_view rsStatusTarget = "/native/admin/rs/status";
 
    // What a node gives its joiners (http_config::delta_stream): the
    // stream and the reads beside it, from the node's block log and the

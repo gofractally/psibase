@@ -28,15 +28,20 @@
 #include <psibase/block.hpp>
 #include <psibase/nativeTables.hpp>
 
+#include <atomic>
 #include <cstddef>
+#include <filesystem>
 #include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace psibase
 {
    struct Database;
-}
+   struct SharedDatabase;
+}  // namespace psibase
 
 namespace psibase::deltaAttest
 {
@@ -182,4 +187,36 @@ namespace psibase::deltaAttest
                           BlockNum           through,
                           const Checksum256& id,
                           std::vector<char>  proof);
+
+   // What this process's node holds for the blocks it makes: the commits
+   // and the set ids (ForkDb's deltaCommitsHeld and deltaSetsKnown).
+   // Written by the node's thread after each block; read by the admin
+   // read of the attested set. (One node a process.) The twins of
+   // HELD_COMMITS and KNOWN_SETS.
+   inline std::atomic<std::size_t> heldCommits{0};
+   inline std::atomic<std::size_t> knownSets{0};
+
+   // What the node answers GET <admin>/delta-set-attested with
+   // (doc/consensus/delta-set-attestation.md, "What a node shows"), from
+   // the rows of `native` at the head: `{"attested":{"through","id",
+   // "revealedBy"} or null,"revealed":the same or null,"commits":
+   // [{"through","producer"}],"held":{"commits","sets"},"files":
+   // {"standingBytes","waitingBytes","freedBytes","removedFiles",
+   // "slowestRate"}}`. `attested`: the newest set whose revealing block
+   // the chain of the head says is irreversible; `revealed`: the set
+   // revealed last; `commits`: those no reveal has closed; `held`: the
+   // two numbers above; `files`: what the merge thread's last look at
+   // the delta files in `deltas` found (stateDeltaPrune.hpp).
+   // `{"attested":null,"revealed":null,"commits":[]}` if the state
+   // cannot be read. `shared`: a handle of the calling thread. The twin
+   // of delta_set_attested_status in rust/node/psinode/src/http.rs,
+   // byte for byte.
+   std::string status(SharedDatabase& shared, const std::filesystem::path& deltas);
+   // `status` from its parts: the rows of a state, the two numbers of
+   // `held`, and the `files` member as the prune writes it
+   // (state_delta::prune::heldText). Throws what reading a row throws.
+   std::string statusOf(Rows&            rows,
+                        std::size_t      heldCommits,
+                        std::size_t      knownSets,
+                        std::string_view files);
 }  // namespace psibase::deltaAttest

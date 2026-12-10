@@ -77,6 +77,18 @@ namespace psibase::state_delta
    std::filesystem::path mergedDirectory(const std::filesystem::path& deltas);
    std::filesystem::path setsDirectory(const std::filesystem::path& deltas);
    std::filesystem::path stateFile(const std::filesystem::path& deltas);
+   // What the node answers GET <admin>/state-delta-set with
+   // (doc/consensus/state-deltas.md, "What a node shows"): the last
+   // finished checkpoint, its set id, the parameters, the standing
+   // deltas and the decided merges, as JSON, read from the merge state
+   // file: `{"checkpoint":N,"id":"<set id>","fanOut":F,"lowestLevel":L,
+   // "rate":R,"deltas":[{"first","last","kind":"base" or the level,"id",
+   // "size","reserved"}],"decided":[{"first","last","kind","place",
+   // "bytes"}]}`; `{"checkpoint":null}` before the first checkpoint and
+   // for a file that is no merge state. A read of one file: nothing
+   // waits for the merge thread. The twin of state_delta_set_status in
+   // rust/node/psinode/src/http.rs, byte for byte.
+   std::string setStatus(const std::filesystem::path& deltas);
    // The file of the delta of the block `id` among the block deltas:
    // `<block id, upper-case hex>.delta`
    std::filesystem::path blockDeltaFile(const std::filesystem::path& deltas, const Checksum256& id);

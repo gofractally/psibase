@@ -8,6 +8,7 @@
 // The twin of the Rust node's rust/node/psinode/tests/consensus_sim/
 // routing.rs.
 
+#include <psibase/node_status.hpp>
 #include <psibase/peer_manager.hpp>
 #include <psibase/shortest_path_routing.hpp>
 
@@ -16,6 +17,7 @@
 
 #include <catch2/catch_all.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -126,6 +128,52 @@ namespace
    {
       return {text.begin(), text.end()};
    }
+
+   // What node `index` must say of itself (GET /native/admin/rs/status,
+   // rsStatus): the members of the Rust node's Status::json
+   // (rust/node/psinode/src/status.rs) that this node has, with its
+   // names, in its order, ids in upper-case hex. `producers`: the names
+   // in the order of their numbers; `peers`: its connections, all ready.
+   std::string shown(Routed&                              net,
+                     std::size_t                          index,
+                     const std::vector<std::string_view>& producers,
+                     std::size_t                          peers)
+   {
+      const auto number = [](auto n) { return std::to_string(n); };
+      const auto block  = [&](BlockNum num, const Checksum256& id)
+      {
+         static const char digits[] = "0123456789ABCDEF";
+         std::string       hex;
+         for (auto b : id)
+         {
+            hex += digits[b >> 4];
+            hex += digits[b & 15];
+         }
+         return "{\"blockNum\":" + number(num) + ",\"id\":\"" + hex + "\"}";
+      };
+      std::vector<AccountNumber> accounts;
+      for (auto name : producers)
+         accounts.emplace_back(name);
+      std::ranges::sort(accounts, {}, &AccountNumber::value);
+      std::string set = "CFT:[";
+      for (const auto& account : accounts)
+         set += (set.back() == '[' ? "" : ",") + account.str();
+      auto&       node         = net[index];
+      const auto* head         = node.chain().get_head_state();
+      const auto  irreversible = node.chain().commit_index();
+      return "{\"implementation\":\"psinode\",\"head\":" +
+             block(head->blockNum(), head->blockId()) +
+             ",\"irreversible\":" + block(irreversible, node.chain().get_block_id(irreversible)) +
+             ",\"term\":" + number(node.consensus().current_term) +
+             ",\"algorithm\":\"cft\",\"producers\":\"" + set + "]\",\"peers\":" + number(peers) +
+             ",\"readyPeers\":" + number(peers) +
+             ",\"envelopesForwarded\":" + number(net.forwarded(index)) +
+             ",\"producerMessages\":{\"received\":" + number(net.received(index)) +
+             ",\"sent\":" + number(net.sent(index)) +
+             ",\"unrouted\":" + number(net.unrouted(index)) +
+             ",\"notReturned\":" + number(net.notReturned(index)) +
+             "},\"logStart\":" + number(node.chain().getLogStart()) + "}";
+   }
 }  // namespace
 
 // A line a - b - c: a message of a reaches c through b, which is not its
@@ -163,6 +211,21 @@ TEST_CASE("producer message: it reaches a producer that is not a neighbour",
    CHECK(net.received(1) - b == 5);
    for (std::size_t i = 0; i < 3; ++i)
       CHECK(net.notReturned(i) == 0);
+   // What each says of itself: a has one peer, b two, c one
+   for (std::size_t i = 0; i < 3; ++i)
+   {
+      INFO("node " << net.name(i));
+      const auto shows = rsStatus(net[i]);
+      CHECK(shows == shown(net, i, {"a", "b", "c"}, i == 1 ? 2 : 1));
+      // (the numbers this test knows, by their names)
+      if (i == 0)
+         CHECK(shows.find("\"producerMessages\":{\"received\":1,\"sent\":" +
+                          std::to_string(sentBefore + 8) + ",\"unrouted\":0,\"notReturned\":0}") !=
+               std::string::npos);
+      if (i == 2)
+         CHECK(shows.find("\"producerMessages\":{\"received\":" + std::to_string(c + 4) +
+                          ",\"sent\":2,\"unrouted\":0,\"notReturned\":0}") != std::string::npos);
+   }
 }
 
 // Every producer connected to every other: each gets a message once, and
@@ -235,6 +298,11 @@ TEST_CASE("producer message: a producer with no route is counted", "[producer-me
    CHECK(logged.count("A service's message for the producers did not go to 1 of them: this node "
                       "has no route to c") == 2);
    CHECK(logged.count("has had no route to") == 0);
+   // It says so of itself: one peer is left, and two were not sent
+   const auto shows = rsStatus(net[0]);
+   CHECK(shows == shown(net, 0, {"a", "b", "c"}, 1));
+   CHECK(shows.find(",\"unrouted\":" + std::to_string(unroutedBefore + 2) + ",") !=
+         std::string::npos);
 }
 
 // ---- when a producer with no route is a warning ----

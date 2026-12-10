@@ -1853,6 +1853,93 @@ TEST_CASE("delta attest: a commit the leader lost is offered again", "[delta-att
    CHECK(offered() == before);
 }
 
+// What a node shows of the attested set (GET <admin>/delta-set-attested):
+// the rows at its head, what it holds for the blocks it makes and its
+// delta files, as the Rust node writes them (delta_set_attested_status in
+// rust/node/psinode/src/http.rs), through what psinode's server calls
+// (http::deltaStreamConfig). One producer of three commits: its commit is
+// open and every node holds it; then the others do, and the set is
+// attested and what was held is forgotten.
+TEST_CASE("delta attest: what a node shows of the attested set", "[delta-attest][node][shows]")
+{
+   TEST_START(logger);
+   boost::asio::io_context ctx;
+   NodeSet<cft_node>       nodes(ctx);
+   setup<CftConsensus>(nodes, {"a", "b", "c"});
+   runFor(ctx, 10s);
+   const auto through = irreversibleOnAll(nodes);
+   REQUIRE(through >= 3);
+   Checksum256 set;
+   set.fill(0xa7);
+   const DeltaSetRef ref{.through = through, .id = set};
+   // (no merge thread runs here: nothing has looked at the files)
+   const std::string files =
+       "{\"standingBytes\":0,\"waitingBytes\":0,\"freedBytes\":0,\"removedFiles\":0,"
+       "\"slowestRate\":0}";
+   const auto config = [](auto& n)
+   {
+      auto& shared = n->system->sharedDatabase;
+      return http::deltaStreamConfig(shared, state_delta::deltasDirectory(shared.directory()), 0ms);
+   };
+   const auto shows = [&](auto& n)
+   {
+      const auto reads = config(n);
+      REQUIRE(static_cast<bool>(reads->attested));
+      return reads->attested();
+   };
+   CHECK(http::deltaSetAttestedTarget == "/native/admin/rs/delta-set-attested");
+   CHECK(http::stateDeltaSetTarget == "/native/admin/rs/state-delta-set");
+   for (auto& n : nodes.nodes)
+   {
+      INFO("node " << n->node.producer_name().str());
+      CHECK(shows(n) ==
+            "{\"attested\":null,\"revealed\":null,\"commits\":[],"
+            "\"held\":{\"commits\":0,\"sets\":0},\"files\":" +
+                files + "}");
+      // (and of its set: no merge has finished a checkpoint here)
+      REQUIRE(static_cast<bool>(config(n)->set));
+      CHECK(config(n)->set() == "{\"checkpoint\":null}");
+   }
+
+   // One producer commits; the others have the set and do not commit
+   const auto one = nodes[0].producer_name().str();
+   nodes[0].delta_set_finished(through, set);
+   for (std::size_t i = 1; i < nodes.nodes.size(); ++i)
+      nodes[i].chain().knowDeltaSet(ref);
+   runFor(ctx, 5s);
+   for (auto& n : nodes.nodes)
+   {
+      INFO("node " << n->node.producer_name().str());
+      CHECK(n->node.chain().getDeltaCommitsHeld().size() == 1);
+      CHECK(n->node.chain().getDeltaSetsKnown().size() == 1);
+      CHECK(shows(n) == "{\"attested\":null,\"revealed\":null,\"commits\":[{\"through\":" +
+                            std::to_string(through) + ",\"producer\":\"" + one +
+                            "\"}],\"held\":{\"commits\":1,\"sets\":1},\"files\":" + files + "}");
+   }
+
+   // The others commit: the set is revealed and attested, and what was
+   // held is forgotten
+   for (std::size_t i = 1; i < nodes.nodes.size(); ++i)
+      nodes[i].delta_set_finished(through, set);
+   REQUIRE(waitAttested(ctx, nodes, through, 40s));
+   runFor(ctx, 3s);
+   const auto        revealedBy = nodes[0].chain().deltaAttestRowAtHead().revealedAt;
+   const std::string shown      = "{\"through\":" + std::to_string(through) +
+                             ",\"id\":\"a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+                             "a7a7a7a7\",\"revealedBy\":" +
+                             std::to_string(revealedBy) + "}";
+   REQUIRE(revealedBy > through);
+   for (auto& n : nodes.nodes)
+   {
+      INFO("node " << n->node.producer_name().str());
+      CHECK(n->node.chain().getDeltaCommitsHeld().empty());
+      CHECK(n->node.chain().getDeltaSetsKnown().empty());
+      CHECK(shows(n) ==
+            "{\"attested\":" + shown + ",\"revealed\":" + shown +
+                ",\"commits\":[],\"held\":{\"commits\":0,\"sets\":0},\"files\":" + files + "}");
+   }
+}
+
 // What a node holds is bounded whether it makes blocks or not. A node
 // that follows is sent 5000 commits of accounts that are no producers,
 // 5000 ids of checkpoints nobody committed to, and commits in each

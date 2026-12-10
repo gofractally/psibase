@@ -555,3 +555,55 @@ TEST_CASE("delta attest rules: the commits a leader's block takes", "[delta-atte
                                  { return c.producer == AccountNumber{"a"} && c.through == 100; }));
    }
 }
+
+// What a node shows of the attested set (GET <admin>/delta-set-attested,
+// statusOf): the rows as JSON, byte for byte what the Rust node writes
+// (delta_set_attested_status in rust/node/psinode/src/http.rs).
+TEST_CASE("delta attest rules: what a node shows", "[delta-attest][shows]")
+{
+   const std::string files =
+       "{\"standingBytes\":1,\"waitingBytes\":2,\"freedBytes\":3,\"removedFiles\":4,"
+       "\"slowestRate\":5}";
+   Mem rows;
+   // A state without the rows
+   CHECK(attest::statusOf(rows, 0, 0, files) ==
+         "{\"attested\":null,\"revealed\":null,\"commits\":[],"
+         "\"held\":{\"commits\":0,\"sets\":0},\"files\":" +
+             files + "}");
+   // A set revealed and not attested yet, with two commits open
+   Checksum256 one, two;
+   one.fill(0xab);
+   two.fill(0x0c);
+   DeltaAttestRow row;
+   row.revealed   = DeltaSetRef{.through = 36, .id = one};
+   row.revealedAt = 41;
+   rows.put(attestKey(), psio::to_pssz(row));
+   for (const auto& [through, name] :
+        std::vector<std::pair<BlockNum, std::string_view>>{{44, "alice"}, {40, "bob"}})
+      rows.put(keyOf(through, AccountNumber{name}),
+               psio::to_pssz(DeltaCommitRow{
+                   .producer = AccountNumber{name}, .through = through, .commit = two}));
+   const std::string revealed =
+       "{\"through\":36,\"id\":"
+       "\"abababababababababababababababababababababababababababababababab\","
+       "\"revealedBy\":41}";
+   const std::string open =
+       "[{\"through\":40,\"producer\":\"bob\"},{\"through\":44,\"producer\":\"alice\"}]";
+   CHECK(attest::statusOf(rows, 7, 16, files) ==
+         "{\"attested\":null,\"revealed\":" + revealed + ",\"commits\":" + open +
+             ",\"held\":{\"commits\":7,\"sets\":16},\"files\":" + files + "}");
+   // An older set attested
+   row.attested   = DeltaSetRef{.through = 20, .id = two};
+   row.attestedAt = 25;
+   rows.put(attestKey(), psio::to_pssz(row));
+   CHECK(attest::statusOf(rows, 0, 1, files) ==
+         "{\"attested\":{\"through\":20,\"id\":"
+         "\"0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c\","
+         "\"revealedBy\":25},\"revealed\":" +
+             revealed + ",\"commits\":" + open +
+             ",\"held\":{\"commits\":0,\"sets\":1},\"files\":" + files + "}");
+   // A row that is not one: it is not shown as something else (status
+   // then answers with the three members alone)
+   rows.put(attestKey(), std::vector<char>{1, 2, 3});
+   CHECK_THROWS(attest::statusOf(rows, 0, 1, files));
+}
