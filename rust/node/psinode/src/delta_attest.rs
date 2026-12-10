@@ -28,6 +28,8 @@ pub struct DeltaAttestState {
     pub attested: Option<(BlockNum, DeltaSetRef)>,
     /// The checkpoints whose id this node has sent to the producers.
     told: Vec<BlockNum>,
+    /// What the merge thread's slot held when it was read last.
+    slot_seen: Option<(BlockNum, Checksum256)>,
     /// The checkpoints this node has committed to.
     committed: Vec<BlockNum>,
     pub commits_made: u64,
@@ -76,6 +78,16 @@ impl Node {
     /// After a block was made or taken: what became attested, and the ids
     /// the producers can now be told.
     pub(crate) fn delta_attest_tick(&mut self) {
+        // The merge thread's slot: read, never waited for.
+        let finished = self.chain.system_context().delta_set_slot.borrow().as_ref().and_then(|slot| {
+            let slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+            slot.as_ref().map(|finished| (finished.set.checkpoint, finished.set.id))
+        });
+        if finished.is_some() && finished != self.delta_attest.slot_seen {
+            self.delta_attest.slot_seen = finished;
+            let (through, id) = finished.expect("checked");
+            self.delta_set_finished(through, id);
+        }
         for (block, set) in std::mem::take(&mut self.chain.delta_sets_attested) {
             log::info!(
                 target: "consensus",

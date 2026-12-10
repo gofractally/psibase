@@ -102,6 +102,7 @@ NODE_TESTS = os.path.abspath(os.path.join(NODE, '..', '..', 'programs', 'psinode
 LOGGING_LIVE = os.path.join(NODE, 'psinode', 'live', 'logging_live.py')
 MOUNTS_LIVE = os.path.join(NODE, 'psinode', 'live', 'mounts_live.py')
 DELTA_JOIN_LIVE = os.path.join(NODE, 'psinode', 'live', 'delta_join_live.py')
+DELTA_ATTEST_LIVE = os.path.join(NODE, 'psinode', 'live', 'delta_attest_live.py')
 
 # Everything a step or a ctest entry puts below the fixtures directory.
 # `clean` removes these and nothing else.
@@ -379,12 +380,12 @@ def step_mounts(args):
     passed(args.out)
 
 
-def step_delta_join(args):
+def step_delta_join(args, script=DELTA_JOIN_LIVE):
     need(os.path.join(args.build, 'share', 'psibase', 'packages', 'index.json'), 'the package index')
     need(args.psinode_rs, 'psinode-rs')
     fresh(args.out)
     work = scratch('psinode-rs-ci-')
-    argv = [sys.executable, DELTA_JOIN_LIVE, '--build', args.build, '--psinode-rs', args.psinode_rs,
+    argv = [sys.executable, script, '--build', args.build, '--psinode-rs', args.psinode_rs,
             '--work', os.path.join(work, 'w')]
     if args.pythonpath:
         argv += ['--pythonpath', args.pythonpath]
@@ -401,6 +402,10 @@ def step_delta_join(args):
     finally:
         remove_scratch(work)
     passed(args.out)
+
+
+def step_delta_attest(args):
+    step_delta_join(args, DELTA_ATTEST_LIVE)
 
 
 def step_clean(args):
@@ -421,7 +426,7 @@ def step_clean(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('step', choices=['corpus', 'kept', 'logs', 'modules', 'live', 'p2p', 'node-test', 'logging', 'mounts', 'delta-join', 'clean'])
+    parser.add_argument('step', choices=['corpus', 'kept', 'logs', 'modules', 'live', 'p2p', 'node-test', 'logging', 'mounts', 'delta-join', 'delta-attest', 'clean'])
     parser.add_argument('--build', default=os.environ.get('PSINODE_CPP_BUILD'),
                         help='the C++ build directory (default: $PSINODE_CPP_BUILD; there is no other default)')
     parser.add_argument('--fixtures', required=True, help='where the generated inputs go (CMake: <build>/rust-node-fixtures)')
@@ -429,14 +434,14 @@ def main():
     parser.add_argument('--state-dump', help='state-dump.wasm')
     parser.add_argument('--psinode-rs', help='live, node-test, logging, mounts: the Rust node')
     parser.add_argument('--test', help='node-test: the test of programs/psinode/tests, without .py')
-    parser.add_argument('--pythonpath', help="node-test, delta-join: where PSIO's Python package is")
+    parser.add_argument('--pythonpath', help="node-test, delta-join, delta-attest: where PSIO's Python package is")
     parser.add_argument('--phase', help='live: the phase of sync_live.py')
-    parser.add_argument('--out', help='live, p2p, mounts, delta-join: where the reports and logs go')
+    parser.add_argument('--out', help='live, p2p, mounts, delta-join, delta-attest: where the reports and logs go')
     parser.add_argument('--time-limit', type=int, default=1400, help='live, p2p, mounts: seconds')
     # live, p2p: options this script does not know go to the live script as
     # they are.
     args, args.rest = parser.parse_known_args()
-    if args.rest and args.step not in ('live', 'p2p', 'node-test', 'delta-join'):
+    if args.rest and args.step not in ('live', 'p2p', 'node-test', 'delta-join', 'delta-attest'):
         parser.error('unknown arguments: %s' % ' '.join(args.rest))
     args.fixtures = os.path.abspath(args.fixtures)
     if args.step == 'clean':
@@ -462,7 +467,7 @@ def main():
     if args.step == 'p2p':
         required('tools', 'out')
         args.out = os.path.abspath(args.out)
-    if args.step in ('logging', 'mounts', 'delta-join'):
+    if args.step in ('logging', 'mounts', 'delta-join', 'delta-attest'):
         required('psinode_rs', 'out')
         args.out = os.path.abspath(args.out)
         args.psinode_rs = os.path.abspath(args.psinode_rs)
@@ -471,10 +476,11 @@ def main():
     if args.state_dump:
         args.state_dump = os.path.abspath(args.state_dump)
     # (`mounts` uses no fixture: it must not leave one behind after `clean`.)
-    if args.step not in ('mounts', 'delta-join'):
+    if args.step not in ('mounts', 'delta-join', 'delta-attest'):
         os.makedirs(os.path.join(args.fixtures, 'aot-cache'), exist_ok=True)
     {'corpus': step_corpus, 'kept': step_kept, 'logs': step_logs, 'modules': step_modules,
-     'live': step_live, 'p2p': step_p2p, 'logging': step_logging, 'mounts': step_mounts, 'delta-join': step_delta_join}[args.step](args)
+     'live': step_live, 'p2p': step_p2p, 'logging': step_logging, 'mounts': step_mounts, 'delta-join': step_delta_join,
+     'delta-attest': step_delta_attest}[args.step](args)
 
 
 if __name__ == '__main__':

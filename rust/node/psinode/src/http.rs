@@ -86,6 +86,9 @@ pub const STATE_DELTA_TARGET: &str = "/native/admin/rs/state-delta/";
 /// "last", "kind", "place", "bytes"}]}`; `{"checkpoint": null}` before the
 /// first.
 pub const STATE_DELTA_SET_TARGET: &str = "/native/admin/rs/state-delta-set";
+/// The newest attested delta set, as the state at the head has it
+/// (doc/consensus/delta-set-attestation.md, C8).
+pub const DELTA_SET_ATTESTED_TARGET: &str = "/native/admin/rs/delta-set-attested";
 /// How many sockets the node has (the socket set, WebSockets, outgoing
 /// requests): what a test looks at to see that nothing leaks.
 pub const SOCKETS_TARGET: &str = "/native/admin/rs/sockets";
@@ -424,6 +427,7 @@ fn hub_config(args: &HubArgs, system: &Rc<SystemContext>, events: &mpsc::Unbound
         crate::delta_stream::STATE_DELTA_STREAMS_TARGET,
         Box::new(|_: &HttpNode| crate::delta_stream::streams_status()),
     ));
+    http.extra_get.push((DELTA_SET_ATTESTED_TARGET, Box::new(|node: &HttpNode| delta_set_attested_status(node))));
     http.extra_get.push((STATE_DELTA_SET_TARGET, {
         let directory = psinode_native::state_deltas::directory_of(&system.shared_database.directory());
         Box::new(move |_: &HttpNode| state_delta_set_status(&directory))
@@ -1024,6 +1028,42 @@ mod tests {
             assert!(record.get(name).is_some(), "{name}");
         }
     }
+}
+
+/// [`DELTA_SET_ATTESTED_TARGET`]: the rows of `native` at the head.
+/// `attested`: the newest set whose revealing block (`revealedBy`) the
+/// chain of the head says is irreversible; `revealed`: the set revealed
+/// last, which may not be attested yet; `commits`: the commits no reveal
+/// has closed.
+fn delta_set_attested_status(node: &HttpNode) -> Vec<u8> {
+    use psinode_native::db::Database;
+    use psinode_native::delta_attest;
+    let shared = &node.system.shared_database;
+    let database = Database::new(shared.clone(), shared.get_head());
+    let read = || -> Option<String> {
+        let _reading = database.start_read().ok()?;
+        let row = delta_attest::state(&database).ok()?;
+        let commits = delta_attest::commits(&database).ok()?;
+        let set = |set: &Option<psibase::DeltaSetRef>, by: u32| match set {
+            Some(set) => format!(
+                "{{\"through\":{},\"id\":\"{}\",\"revealedBy\":{by}}}",
+                set.through,
+                psio::hex::to_hex(&set.id).to_lowercase()
+            ),
+            None => "null".to_string(),
+        };
+        let commits: Vec<String> = commits
+            .iter()
+            .map(|c| format!("{{\"through\":{},\"producer\":\"{}\"}}", c.through, c.producer))
+            .collect();
+        Some(format!(
+            "{{\"attested\":{},\"revealed\":{},\"commits\":[{}]}}",
+            set(&row.attested, row.attestedAt),
+            set(&row.revealed, row.revealedAt),
+            commits.join(",")
+        ))
+    };
+    read().unwrap_or_else(|| "{\"attested\":null,\"revealed\":null,\"commits\":[]}".to_string()).into_bytes()
 }
 
 /// [`STATE_DELTA_SET_TARGET`]: a read of one file. Nothing waits for the

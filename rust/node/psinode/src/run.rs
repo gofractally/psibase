@@ -1044,7 +1044,7 @@ fn run_with(
     // them in chain state), and the rate's default is not approved.
     // `PSINODE_RS_STATE_DELTA_MERGE=F,L,R` gives others (tests: small
     // ranges, so that levels and a move of the base come within minutes).
-    let _merge_thread = {
+    let merge_thread = {
         let mut params = psinode_native::state_delta_set::Params::default();
         if let Ok(text) = std::env::var("PSINODE_RS_STATE_DELTA_MERGE") {
             let numbers: Vec<u64> = text.split(',').filter_map(|n| n.trim().parse().ok()).collect();
@@ -1059,6 +1059,10 @@ fn run_with(
             params,
         )?
     };
+    // What it finished last is read by the node after each block: a
+    // producer commits to it (doc/consensus/delta-set-attestation.md).
+    *system_context.delta_set_slot.borrow_mut() = Some(merge_thread.slot.clone());
+    let _merge_thread = merge_thread;
     // From here a write the store has no room for stops the node
     // (`storage_full.rs`).
     let storage_full = crate::storage_full::Watch::install(&shared);

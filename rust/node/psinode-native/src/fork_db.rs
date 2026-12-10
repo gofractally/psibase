@@ -3464,6 +3464,11 @@ impl ForkDb {
         let mut commits = Vec::new();
         let mut refused = Vec::new();
         for commit in &self.delta_commits_held {
+            // (one the chain has already: kept until a reveal closes it,
+            // for another fork, and not verified again for this block)
+            if rows.get(&psio::to_key(&nt::delta_commit_key(commit.through, commit.producer)))?.is_some() {
+                continue;
+            }
             match validate_delta_commit_signature(&self.system_context, &head, commit) {
                 Ok(()) => commits.push(commit.clone()),
                 Err(e) => {

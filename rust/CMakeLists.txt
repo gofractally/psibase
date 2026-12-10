@@ -627,6 +627,25 @@ set_tests_properties(rust-node-live-delta-join PROPERTIES
     TIMEOUT 3300
 )
 
+# Attesting delta sets (doc/consensus/delta-set-attestation.md, section 9):
+# psinode/live/delta_attest_live.py, psinode-rs nodes only, nothing on TCP.
+# One producer and a follower, then three and seven BFT producers under
+# transfers: every checkpoint is attested on every node with the id of the
+# node's own set; six of seven still attest. With the attested join: an
+# eighth node that trusts the chain's first block alone.
+add_test(
+    NAME rust-node-live-delta-attest
+    COMMAND ${rust_node_ci} delta-attest --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
+            --psinode-rs ${rust_node_tools}/psinode-rs --pythonpath ${PSIBASE_PSIO_SOURCE_DIR}/python/src
+            --out ${CMAKE_BINARY_DIR}/rust-node-live/delta-attest --time-limit 3000
+)
+set_tests_properties(rust-node-live-delta-attest PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 3300
+)
+
 # Configuration changes, restart and shutdown through x-admin
 # (gofractally/psibase#2389; rust/node/psinode/ADMIN-CONFIG.md): one Rust
 # node, no C++ node, psinode/live/admin_config_live.py. It needs the
