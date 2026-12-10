@@ -58,9 +58,18 @@
 // of it was applied. The newest set before it is asked for") and asks the
 // same node for the newest set before that checkpoint, again if that one
 // is within a change too, and takes the block deltas from the older
-// checkpoint on, through the change. It fails only when the node has no
-// older set, or not the block deltas after it. A set that is not below the
-// one that was refused is refused itself. (The node that serves still
+// checkpoint on, through the change. A refused set leaves nothing behind,
+// whatever it was refused for: the set's block, its kept schedule, the
+// merge state and the files of the deltas it named are removed with the
+// refusal, so that a node which fell back gives no joiner anything of a
+// set it refused. A joiner that asked for a set from before block N
+// refuses a set that is not below N before it takes anything of it ("the
+// delta set is at block C, which is not below block N, where a set was
+// asked for from before: nothing of it is applied"): a node that does not
+// heed `before` would otherwise be asked for ever. The fallback is bounded
+// besides: after 16 sets in turn that are within a change the join is
+// given up (deltaFallBack). It fails otherwise only when the node has no
+// older set, or not the block deltas after it. (The node that serves still
 // offers the newest set below a block: the joiner has the refused set
 // whole before it knows.)
 //
@@ -133,6 +142,21 @@ namespace psibase::http
                        const std::string&                       host,
                        std::optional<std::chrono::milliseconds> readTimeout,
                        const state_delta::OnProgress&           progress = {});
+
+   // How many sets in turn a join falls back from before it gives up.
+   // (Each is at a lower checkpoint than the one before, so the turns end
+   // by themselves; this holds whatever a node answers.)
+   inline constexpr std::uint32_t deltaMaxFallbacks = 16;
+
+   // One more fallback to an older set, from the set at `checkpoint`
+   // (which was refused as within a change of consensus): it is below
+   // `before`, the block a set was asked for from before, and there were
+   // not too many. Throws std::runtime_error otherwise. `fallbacks`: how
+   // many there were, this one counted.
+   void deltaFallBack(const std::string&      address,
+                      std::uint32_t&          fallbacks,
+                      std::optional<BlockNum> before,
+                      BlockNum                checkpoint);
 
    // `delta-sync-from`, `trusted-head`, `delta-sync-threshold`,
    // `delta-sync-host`
