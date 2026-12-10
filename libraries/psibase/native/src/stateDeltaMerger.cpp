@@ -76,15 +76,13 @@ namespace psibase::state_delta
    std::optional<std::filesystem::path> blockDeltaByNumber(const std::filesystem::path& directory,
                                                            std::uint32_t                number)
    {
-      char prefix[16];
-      std::snprintf(prefix, sizeof(prefix), "%08X", number);
       std::optional<std::filesystem::path> found;
       std::error_code                      ec;
       for (std::filesystem::directory_iterator it{directory, ec}, end; !ec && it != end;
            it.increment(ec))
       {
-         const auto name = it->path().filename().string();
-         if (name.size() == 70 && name.starts_with(prefix) && name.ends_with(".delta"))
+         // (exactly a name the node writes: blockOfDeltaName)
+         if (blockOfDeltaName(it->path().filename().string()) == std::optional{number})
          {
             if (found)
                return std::nullopt;
