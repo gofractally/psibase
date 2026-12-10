@@ -168,16 +168,27 @@ namespace psibase
          feed32(hash, bytes.size());
          hash.update(bytes);
       }
-      void feedList(Sha256Stream& hash, const std::vector<std::vector<char>>& items)
+      // A list of byte lists: std::vector<std::vector<char>>, or the view
+      // of one in a packed value. One definition, so the two feed the
+      // same bytes.
+      void feedList(Sha256Stream& hash, const auto& items)
       {
          feed32(hash, items.size());
          for (const auto& item : items)
-            feed(hash, item);
+            feed(hash, std::span<const char>{item});
       }
    }  // namespace
 
    void BlockHashes::pushTransaction(std::span<const char>                 transaction,
                                      const std::vector<std::vector<char>>& subjectiveData)
+   {
+      feed(execution, transaction);
+      feedList(execution, subjectiveData);
+   }
+
+   void BlockHashes::pushTransaction(
+       std::span<const char>                           transaction,
+       psio::pssz_view<std::vector<std::vector<char>>> subjectiveData)
    {
       feed(execution, transaction);
       feedList(execution, subjectiveData);
@@ -198,6 +209,11 @@ namespace psibase
    }
 
    void BlockHashes::pushProofs(const std::vector<std::vector<char>>& p)
+   {
+      feedList(proofs, p);
+   }
+
+   void BlockHashes::pushProofs(psio::pssz_view<std::vector<std::vector<char>>> p)
    {
       feedList(proofs, p);
    }
@@ -262,6 +278,34 @@ namespace psibase
       if (proofs && proofHashOf(*proofs) != proofHash)
          return false;
       return BlockHashes::trxHashOf(executionHash(), proofHash) == header.trxHash;
+   }
+
+   bool Block::bodyMatchesHeader(psio::pssz_view<Block> packed)
+   {
+      const auto        transactions   = packed.transactions();
+      const auto        subjectiveData = packed.subjectiveData();
+      const auto        proofs         = packed.proofs();
+      const std::size_t count          = transactions.size();
+      if (count != subjectiveData.size() || (proofs && proofs->size() != count))
+         return false;
+      const Checksum256 proofHash = packed.proofHash().unpack();
+      BlockHashes       hashes;
+      if (proofs)
+      {
+         for (std::size_t i = 0; i < count; ++i)
+            hashes.pushProofs((*proofs)[i]);
+         if (hashes.proofHash() != proofHash)
+            return false;
+      }
+      // (as executionHash())
+      for (std::size_t i = 0; i < count; ++i)
+         hashes.pushTransaction(psio::bytes(transactions[i]), subjectiveData[i]);
+      if (const auto record = packed.failedEvents())
+         hashes.pushFailedEvents(std::span<const char>{*record});
+      if (const auto commits = packed.deltaCommits())
+         hashes.pushDeltaCommits(psio::to_pssz(commits->unpack()));
+      return BlockHashes::trxHashOf(hashes.executionHash(), proofHash) ==
+             packed.header().trxHash().unpack();
    }
 
    Checksum256 BlockInfo::makeBlockId(BlockHeader header)
