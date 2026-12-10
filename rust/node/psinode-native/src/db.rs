@@ -1471,6 +1471,27 @@ impl SharedDatabase {
         Ok(ids)
     }
 
+    /// Rust only, for the test that holds the fork database's keys to
+    /// `doc/consensus/vectors/state-delta-reference.json`: every key of
+    /// the fork database's root in key order, each with its value if the
+    /// value is bytes (`None`: a tree is linked there).
+    #[doc(hidden)]
+    pub fn fork_database_keys(&self, writer: &Writer) -> Result<Vec<(Vec<u8>, Option<Vec<u8>>)>> {
+        self.imp.owns(writer)?;
+        let top_root = writer.get_top_root()?;
+        let (mut key, mut found, mut out) = (Vec::new(), Vec::new(), Vec::new());
+        while writer.get_greater_equal(&top_root, &key, Some(&mut found), None, None)? {
+            let value = match writer.get_tree(&top_root, &found) {
+                Ok(Some(_)) => None,
+                _ => writer.get(&top_root, &found)?,
+            };
+            out.push((found.clone(), value));
+            key.clone_from(&found);
+            key.push(0);
+        }
+        Ok(out)
+    }
+
     /// Relies on block ids sorting by height (their first four bytes are the
     /// block number, big-endian).
     pub fn remove_revisions(&self, writer: &Writer, irreversible: &Checksum256) -> Result<()> {

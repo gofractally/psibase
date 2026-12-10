@@ -279,6 +279,9 @@ fn index_bytes_vectors() {
     }
     let (service_root, native_root) = ([0x11u8; 32], [0x22u8; 32]);
     let some = root_of(&rows);
+    // The same checksums for `doc/consensus/vectors/state-checksum.json`
+    let mut checksum_cases: Vec<String> = Vec::new();
+    let full = |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
     for (roots, counts) in [
         ([empty; 3], [0u64; 3]),
         ([empty, empty, some], [0, 0, 5]),
@@ -304,6 +307,38 @@ fn index_bytes_vectors() {
                 }
             );
             assert_eq!(psio::from_pssz::<psibase::StateChecksum>(&packed).unwrap(), checksum);
+            {
+                // (the node's own: what its producers sign)
+                let signed = psibase::snapshot::StateSignatureInfo::new(&checksum).data;
+                assert_eq!(signed[..4], [0x00, 0xce, 0xa8, 0x43]);
+                let events = if counts == [0; 3] {
+                    "null".to_string()
+                } else {
+                    format!(
+                        "{{\"events1\": \"{}\", \"events2\": \"{}\", \"events3\": \"{}\"}}",
+                        full(&roots[0]),
+                        full(&roots[1]),
+                        full(&roots[2])
+                    )
+                };
+                let delta = match &head_delta {
+                    Some(named) => format!("{{\"id\": \"{}\", \"size\": {}}}", full(&named.id), named.size),
+                    None => "null".to_string(),
+                };
+                checksum_cases.push(format!(
+                    "    {{\n      \"name\": \"eventsRoots {}, headDelta {}\",\n      \"serviceRoot\": \"{}\",\n      \"nativeRoot\": \"{}\",\n      \"eventsRows\": [{}, {}, {}],\n      \"eventsRoots\": {events},\n      \"headDelta\": {delta},\n      \"size\": {},\n      \"packed\": \"{}\",\n      \"signed\": \"{}\"\n    }}",
+                    if counts == [0; 3] { "absent".to_string() } else { format!("there (rows {}, {}, {})", counts[0], counts[1], counts[2]) },
+                    if head_delta.is_some() { "there" } else { "absent" },
+                    full(&service_root),
+                    full(&native_root),
+                    counts[0],
+                    counts[1],
+                    counts[2],
+                    packed.len(),
+                    full(&packed),
+                    full(&signed)
+                ));
+            }
             lines.push(format!(
                 "state-checksum\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 hex(&service_root),
@@ -329,6 +364,57 @@ fn index_bytes_vectors() {
     };
     assert!(!twice.is_canonical());
     lines.push(format!("state-checksum-refused\t{}", hex(&psio::to_pssz(&twice))));
+    {
+        let refused = psio::to_pssz(&twice);
+        let text = format!(
+            "{{\n  \"definition\": \"doc/consensus/state-deltas.md, section 6a; doc/consensus/header-v2.md, section 10\",\n  \"note\": \"bytes are lower-case hex. packed is the PSSZ of StateChecksum {{serviceRoot, nativeRoot, eventsRoots?, headDelta?}}. signed is what a producer signs: 00 ce a8 43, then sha256 of packed. eventsRows is the number of rows in events1, events2, events3: eventsRoots is absent exactly when all three are 0. The same bytes are the lines state-checksum of rust/node/psinode-native/tests/data/index-bytes-vectors.txt. refused: packed bytes a node does not take (a checksum has one form).\",\n  \"vectors\": [\n{}\n  ],\n  \"refused\": [\n    {{\"name\": \"eventsRoots there with three empty databases\", \"packed\": \"{}\"}}\n  ]\n}}\n",
+            checksum_cases.join(",\n"),
+            full(&refused)
+        );
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../doc/consensus/vectors/state-checksum.json");
+        if std::env::var_os("PSINODE_WRITE_INDEX_VECTORS").is_some() {
+            std::fs::write(&path, &text).unwrap();
+        }
+        let recorded = std::fs::read_to_string(&path).expect("doc/consensus/vectors/state-checksum.json");
+        assert!(recorded == text, "doc/consensus/vectors/state-checksum.json is not what the node does (PSINODE_WRITE_INDEX_VECTORS=1 writes it again)");
+        // Read back as a second implementation would: the bytes are the
+        // checksum the members say, and the refused bytes are refused.
+        let file: serde_json::Value = serde_json::from_str(&recorded).unwrap();
+        let unhex = |text: &str| -> Vec<u8> { (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap()).collect() };
+        let cases = file["vectors"].as_array().unwrap();
+        assert_eq!(cases.len(), 8);
+        let mut forms = std::collections::BTreeSet::new();
+        for case in cases {
+            let packed = unhex(case["packed"].as_str().unwrap());
+            let checksum: psibase::StateChecksum = psio::from_pssz(&packed).unwrap();
+            assert!(checksum.is_canonical());
+            assert_eq!(full(&checksum.serviceRoot), case["serviceRoot"].as_str().unwrap());
+            assert_eq!(full(&checksum.nativeRoot), case["nativeRoot"].as_str().unwrap());
+            assert_eq!(checksum.eventsRoots.is_some(), !case["eventsRoots"].is_null());
+            if let Some(roots) = &checksum.eventsRoots {
+                assert_eq!(full(&roots.events1), case["eventsRoots"]["events1"].as_str().unwrap());
+                assert_eq!(full(&roots.events2), case["eventsRoots"]["events2"].as_str().unwrap());
+                assert_eq!(full(&roots.events3), case["eventsRoots"]["events3"].as_str().unwrap());
+            }
+            assert_eq!(checksum.headDelta.is_some(), !case["headDelta"].is_null());
+            if let Some(named) = &checksum.headDelta {
+                assert_eq!(full(&named.id), case["headDelta"]["id"].as_str().unwrap());
+                assert_eq!(named.size, case["headDelta"]["size"].as_u64().unwrap());
+            }
+            assert_eq!(packed.len() as u64, case["size"].as_u64().unwrap());
+            assert_eq!(psio::to_pssz(&checksum), packed);
+            forms.insert((checksum.eventsRoots.is_some(), checksum.headDelta.is_some(), packed.len()));
+        }
+        // the four packed forms
+        assert_eq!(
+            forms.into_iter().collect::<Vec<_>>(),
+            vec![(false, false, 65), (false, true, 107), (true, false, 162), (true, true, 203)]
+        );
+        for case in file["refused"].as_array().unwrap() {
+            let packed = unhex(case["packed"].as_str().unwrap());
+            assert!(!psio::from_pssz::<psibase::StateChecksum>(&packed).is_ok_and(|checksum| checksum.is_canonical()));
+        }
+    }
 
     // The two actions the node makes
     lines.push(format!("method\tindex\t{}", psibase::index_method().value));

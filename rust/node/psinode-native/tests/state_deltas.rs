@@ -475,6 +475,45 @@ fn a_producer_whose_heads_delta_has_no_file_makes_it_again_at_start() {
 
 /// `block` with a header that names another delta of the block before:
 /// what a producer that lies would send.
+/// `doc/consensus/vectors/state-deltas.json`, `refusedWhenApplied`: a
+/// delta with a record of database 2 (`events0`) is refused by a node
+/// that applies it, at that record, whatever kind the record is and
+/// whatever else the delta holds. What was written before the record is
+/// in a session that is abandoned: the store is as it was.
+#[test]
+fn a_delta_with_events0_is_refused_when_applied() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../doc/consensus/vectors/state-deltas.json");
+    let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let unhex = |text: &str| psio::hex::from_hex(text).unwrap();
+    let mut node = Node::new("events0-refused");
+    node.produce(Vec::new());
+    let before = node.state();
+    let cases = file["refusedWhenApplied"].as_array().unwrap();
+    assert!(cases.len() >= 4);
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let bytes = unhex(case["delta"].as_str().unwrap());
+        let writer = node.shared.create_writer();
+        let database = Database::new(node.shared.clone(), node.shared.get_head());
+        let session = database.start_write(writer.clone()).unwrap();
+        // (a part record needs its row: the refusal comes before the row is looked for)
+        let error = state_deltas::apply(&database, &bytes).map(|_| ()).unwrap_err().to_string();
+        assert!(
+            error.contains("state delta: database 2 (events0) is in the delta and is no part of the chain's state"),
+            "{name}: {error}"
+        );
+        drop(session);
+        assert_eq!(node.state(), before, "{name}: nothing of the delta is kept");
+    }
+    // The cases a node applies hold no such record, and a delta of the
+    // databases beside it is applied.
+    let accepted = file["vectors"].as_array().unwrap().iter().find(|case| case["name"] == "put: a row that was not there").unwrap();
+    let writer = node.shared.create_writer();
+    let database = Database::new(node.shared.clone(), node.shared.get_head());
+    let _session = database.start_write(writer.clone()).unwrap();
+    assert_eq!(state_deltas::apply(&database, &unhex(accepted["delta"].as_str().unwrap())).unwrap().records, [1, 0, 0]);
+}
+
 /// A node that is dropped with a block open (its thread panicked in the
 /// middle of one) ends: the delta thread does not wait for the rest of a
 /// block that will not come while the drop waits for the thread.
@@ -604,6 +643,110 @@ fn from_snapshot(name: &str, producer: &Produced, at: usize, named: Option<State
     Node { scratch, shared, system_context, db }
 }
 
+/// `doc/consensus/vectors/state-delta-reference.json`: the keys of the
+/// fork database of a store as a snapshot load leaves it, with the bytes
+/// of the head's key and of the reference of the head's delta
+/// (`01 <block id> 21`), and what such a store does not have.
+/// `PSIBASE_WRITE_STATE_DELTA_VECTORS=1` writes the file.
+fn held_to_the_reference_vectors(made: &Produced, loaded: &Node, at: usize) {
+    let hex = |bytes: &[u8]| psio::hex::to_hex(bytes).to_lowercase();
+    let head = id_of(&made.blocks[at]);
+    let named = made.blocks[at + 1].block.header.previousDelta.unwrap();
+    let part_name = |key: &[u8]| -> &'static str {
+        match (key[0], key.last().copied().unwrap()) {
+            (0x00, _) => "the head: the id of the head block",
+            (0x01, 0x00) => "the block's entry, part 00: the light state (a tree)",
+            (0x01, 0x01) => "the block's entry, part 01: the objective state (a tree)",
+            (0x01, 0x10) => "the block's entry, part 10: events0 (a tree)",
+            (0x01, 0x11) => "the block's entry, part 11: events1 (a tree)",
+            (0x01, 0x12) => "the block's entry, part 12: events2 (a tree)",
+            (0x01, 0x13) => "the block's entry, part 13: events3 (a tree)",
+            (0x01, 0x21) => "the block's entry, part 21: the reference of the block's state delta, the id then the size as a little-endian u64",
+            (0xff, _) => "the store's format: ff and the text psibase-storage-format; the value is the identity string of the store and a line feed",
+            other => panic!("a key the layout does not have: {other:?}"),
+        }
+    };
+    let keys_of = |node: &Node| -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
+        let writer = node.shared.create_writer();
+        node.shared.fork_database_keys(&writer).unwrap()
+    };
+    let entries = |keys: &[(Vec<u8>, Option<Vec<u8>>)]| -> String {
+        keys.iter()
+            .map(|(key, value)| {
+                format!(
+                    "    {{\"key\": \"{}\", \"value\": {}, \"is\": \"{}\"}}",
+                    hex(key),
+                    value.as_ref().map_or("\"tree\"".to_string(), |value| format!("\"{}\"", hex(value))),
+                    part_name(key)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",\n")
+    };
+    let loaded_keys = keys_of(loaded);
+    // The node that produced the chain, for the same block: the entry of
+    // a block a node ran has the same parts and the same reference.
+    let of_head: Vec<_> = keys_of(&made.node).into_iter().filter(|(key, _)| key.len() == 34 && key[1..33] == head).collect();
+
+    // What the layout says, whatever the file says
+    let mut reference = named.id.to_vec();
+    reference.extend_from_slice(&named.size.to_le_bytes());
+    let mut part = |byte: u8| {
+        let mut key = vec![0x01];
+        key.extend_from_slice(&head);
+        key.push(byte);
+        key
+    };
+    assert_eq!(
+        loaded_keys,
+        vec![
+            (vec![0x00], Some(head.to_vec())),
+            (part(0x00), None),
+            (part(0x01), None),
+            (part(0x10), None),
+            (part(0x21), Some(reference.clone())),
+            (b"\xffpsibase-storage-format".to_vec(), Some(b"psibase.psitri.big.manifest.v2\n".to_vec())),
+        ],
+        "the fork database after a snapshot load: the head, the head's entry with its reference, the store's format"
+    );
+    assert_eq!(of_head, loaded_keys[1..5].to_vec(), "the same entry on the node that ran the block");
+    // What is absent after a load: every other block's entry, the state
+    // before the head (keys 02), any file of a delta, any block.
+    let directory = state_deltas::directory_of(&loaded.shared.directory());
+    let files = std::fs::read_dir(&directory).map(|entries| entries.count()).unwrap_or(0);
+    assert_eq!(files, 0, "no delta file");
+    let database = Database::new(loaded.shared.clone(), loaded.shared.get_head());
+    let session = database.start_read().unwrap();
+    let head_num = psibase::get_block_num(&head);
+    for num in 2..=head_num {
+        assert!(database.kv_get_raw(psibase::DbId::BlockLog, &psio::to_key(&num)).unwrap().is_none(), "no block {num}");
+    }
+    drop(session);
+    {
+        // (the node that ran the blocks has those rows under the same keys)
+        let database = Database::new(made.node.shared.clone(), made.node.shared.get_head());
+        let _session = database.start_read().unwrap();
+        assert!(database.kv_get_raw(psibase::DbId::BlockLog, &psio::to_key(&head_num)).unwrap().is_some());
+    }
+
+    let text = format!(
+        "{{\n  \"definition\": \"doc/consensus/state-deltas.md, sections 6 and 6a; the keys are rust/node/psinode-storage/src/layout.rs\",\n  \"note\": \"bytes are lower-case hex. The fork database is the tree under top root 0 of a node's store. forkDatabase is every key of it, in key order, for a store as a snapshot load of block {head_num} leaves it: a value is bytes, or the word tree where a tree is linked. sameOnANodeThatRanTheBlock is every key of that block's entry on the node that produced the chain (which has entries of other blocks too). The store is not consensus; what the reference says is (section 6a).\",\n  \"head\": \"{}\",\n  \"headDelta\": {{\"id\": \"{}\", \"size\": {}}},\n  \"referenceKey\": \"{}\",\n  \"referenceValue\": \"{}\",\n  \"forkDatabase\": [\n{}\n  ],\n  \"sameOnANodeThatRanTheBlock\": [\n{}\n  ],\n  \"absentAfterASnapshotLoad\": [\n    \"an entry of any other block (keys 01 <another id> <part>)\",\n    \"the state before the head (keys 02 <part>): only a node that produced its head keeps it\",\n    \"part 20 of any entry: reserved, never written\",\n    \"a file of any delta (state-deltas/<block id>.delta): a peer has the bytes\",\n    \"a row of the block log for block {head_num} or any block below it\"\n  ]\n}}\n",
+        hex(&head),
+        hex(&named.id),
+        named.size,
+        hex(&part(0x21)),
+        hex(&reference),
+        entries(&loaded_keys),
+        entries(&of_head),
+    );
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../doc/consensus/vectors/state-delta-reference.json");
+    if std::env::var_os("PSIBASE_WRITE_STATE_DELTA_VECTORS").is_some() {
+        std::fs::write(path, &text).unwrap();
+    }
+    let recorded = std::fs::read_to_string(path).expect("doc/consensus/vectors/state-delta-reference.json");
+    assert!(recorded == text, "doc/consensus/vectors/state-delta-reference.json is not what the node does (PSIBASE_WRITE_STATE_DELTA_VECTORS=1 writes it)");
+}
+
 /// A node whose state came from a snapshot of block N - 1 holds block N
 /// to the delta the snapshot named, like any other node: a header N that
 /// names another one is refused, and nothing of it is taken.
@@ -617,6 +760,8 @@ fn a_node_loaded_from_a_snapshot_refuses_a_block_that_names_another_delta() {
     assert_eq!(loaded.head(), head);
     assert_eq!(loaded.state(), made.states[at]);
     assert!(!loaded.deltas().has(&head).unwrap(), "no bytes of the head's delta");
+
+    held_to_the_reference_vectors(&made, &loaded, at);
 
     let wrong = lying(&made.blocks[at + 1]);
     assert!(loaded.receive(&wrong).is_err());

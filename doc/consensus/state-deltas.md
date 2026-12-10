@@ -298,6 +298,49 @@ from the delta's bytes:
 | The reference | In the store, as a part of the block's entry in the fork database: key `01 <block id> 21`, value the id then the size as a little-endian `u64` (`BlockPart::DeltaRef`). It goes when the entry goes (a block below the last irreversible one, a fork that died) | Never apart from the block's state |
 | The bytes | One file a delta, outside the store (section 4) | The file is lost or short. A peer can send the bytes again; the node still names the delta |
 
+**The keys.** The fork database is the tree under top root 0 of the
+store (`rust/node/psinode-storage/src/layout.rs`). Its keys, all of them:
+
+| Key | Value |
+|---|---|
+| `00` | The id of the head block, 32 bytes |
+| `01 <block id> 00` | A tree: the block's light state |
+| `01 <block id> 01` | A tree: the block's objective state |
+| `01 <block id> 10` | A tree: `events0` after the block. Always written, empty or not |
+| `01 <block id> 11`, `12`, `13` | A tree: `events1`, `events2`, `events3`. Written only once the thread has stored something |
+| `01 <block id> 20` | Reserved. Never written |
+| `01 <block id> 21` | 40 bytes: the id of the block's delta (32), then its size as a little-endian `u64`. Not a tree |
+| `02 <part>` | Trees: the state the head was produced on, parts as in a block's entry. Only on a node that produced its head, until the head moves |
+| `ff` then the text `psibase-storage-format` | The store's identity string and a line feed |
+
+**A store after a snapshot load of block N** has, in the fork database,
+exactly:
+
+1. `00`, with the id of block N;
+2. `01 <id of N> 00`, `01`, `10` (and `11` to `13` for an events
+   database that has rows): the trees of the state the snapshot gave;
+3. `01 <id of N> 21`, with `headDelta` of the snapshot's checksum (6a);
+4. the store's format key.
+
+It does not have: an entry of any other block; the keys `02`; a file of
+any delta (a peer has the bytes of block N's); a row of the block log
+for block N or any block below it.
+
+Sample: `doc/consensus/vectors/state-delta-reference.json`, every key
+and the two byte values of such a store for a block 5, and the same
+entry on the node that produced the block. The Rust test
+`a_node_loaded_from_a_snapshot_refuses_a_block_that_names_another_delta`
+holds the node to it:
+
+```
+00                        -> 0000000535d7df64...7bab6d13
+01 0000000535d7...6d13 00 -> tree
+01 0000000535d7...6d13 01 -> tree
+01 0000000535d7...6d13 10 -> tree
+01 0000000535d7...6d13 21 -> adcd304a3843f1a0...6d26eaeb 2701000000000000   (size 295)
+ff "psibase-storage-format" -> "psibase.psitri.big.manifest.v2\n"
+```
+
 The reference is written in the storage transaction that writes the
 block's entry and moves the head to it:
 
@@ -399,8 +442,12 @@ StateChecksum {
    | absent | there | 107: `42`, the two roots, `42 42` (the place of `eventsRoots`, which is empty: it ends where `headDelta` begins; the place of `headDelta`), the id, the size as a little-endian `u64` |
    | there | there | 203: `42`, the two roots, `42 a2`, the three roots, the id, the size |
 
-   Vectors: `rust/node/psinode-native/tests/data/index-bytes-vectors.txt`,
-   lines `state-checksum`.
+   Vectors: `doc/consensus/vectors/state-checksum.json` (eight
+   checksums, two of each form, each with its members, its packed bytes
+   and the 36 bytes a producer signs; one packed form that is refused).
+   The same bytes are the lines `state-checksum` of
+   `rust/node/psinode-native/tests/data/index-bytes-vectors.txt`. The
+   test `index_bytes_vectors` makes both files and reads the JSON back.
 6. **A producer** that computes the checksum of block N (when it commits
    a block with a scheduled snapshot) takes `headDelta` from the
    reference it keeps of block N. If the delta thread is still at that
@@ -881,6 +928,26 @@ of it that is about deltas.
    from two roots. Nothing was removed.
 9. **Merging.** A merged delta (section 10) holds the records of
    databases 3 to 5 merged by the same rules as those of 0 and 1.
+10. **Database 2 (`events0`).** No block's delta has a record of it.
+    A delta that has one is still a delta of the right form:
+    - **Reading** takes it. The form defines the numbers 0 to 5.
+    - **Merging** takes it and merges its records by the same rules as
+      any database's: nothing is refused for the number. Vector: `events
+      databases: events0 (2) and events3 (5) are merged as any database`
+      in `vectors/state-delta-merge.json`.
+    - **Applying** refuses it. A node that applies a delta to its state
+      refuses the delta at the first record of database 2, of any kind
+      (put, remove, part), with `state delta: database 2 (events0) is in
+      the delta and is no part of the chain's state`. What it wrote for
+      the records before that one is not kept: the group of deltas is
+      not published. So a merged delta that holds database 2 is refused
+      when a joiner applies it, not when it is made.
+    Vectors: `refusedWhenApplied` in `vectors/state-deltas.json` (four
+    deltas, `applied: refused`). Tests: `the_vectors` in
+    `state_delta.rs` (the form is right, the record is there) and
+    `a_delta_with_events0_is_refused_when_applied` in
+    `rust/node/psinode-native/tests/state_deltas.rs` (each is applied to
+    a store and refused; the store is as it was).
 
 Tests: `rust/node/psinode-native/tests/index_threads.rs`,
 `a_node_built_from_deltas_has_the_same_events_databases` (a producer on
