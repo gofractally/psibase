@@ -671,11 +671,10 @@ enum Event {
 /// 185 MB for the process, three 460, four 608, the ten of a row of
 /// `joint_consensus` 1.5 GB). The test runner starts one thread for each
 /// processor, and each test here has up to ten nodes: without a limit the
-/// suite asked for tens of GB at its peak, and on a machine that others
-/// were loading too an open failed with "Cannot allocate memory" in
-/// whichever test came then (3 of 6 runs of the whole suite). Four at once
-/// is at most 6 GB, and the suite is no slower: one test takes most of its
-/// time.
+/// suite asks for tens of GB at its peak, on a machine that others use
+/// too. Four at once is at most 6 GB, and the suite is hardly slower: one
+/// test takes most of its time. (This is not what made opens fail: that
+/// was the address space, `open_node`.)
 const SIM_PARALLEL_DEFAULT: usize = 4;
 
 struct Permit;
@@ -792,24 +791,19 @@ impl Sim {
     // ---- nodes ----
 
     fn open_node(&self, name: AccountNumber, dir: &std::path::Path, mode: OpenMode, skip_wait: bool) -> Node {
-        // With the limit on simulations ([`Permit`]) this suite no longer
-        // asks for more memory than a machine has. Another build or test
-        // run on the machine still can: an open that the system refuses
-        // for want of memory is tried again, and says so. It is the one
-        // place where a test waits on the real clock, and nothing of a run
-        // depends on it.
-        let mut tries = 0;
-        let shared = loop {
-            match SharedDatabase::open(dir, &DatabaseConfig::with_sizes(1 << 27), mode) {
-                Ok(shared) => break shared,
-                Err(e) if tries < 200 && format!("{e:?}").contains("OutOfMemory") => {
-                    tries += 1;
-                    eprintln!("consensus_sim: no memory to open a store ({}), try {tries}", dir.display());
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                Err(e) => panic!("open {}: {e:?}", dir.display()),
-            }
+        // `max_bytes`: a store reserves address space for the largest size
+        // its file may reach, and that is 32 TiB when no limit is given
+        // (`sal::max_database_size`). A process has 128 TiB: the fourth
+        // store open at once got less than it asked for, and one of the
+        // tens that this suite has open at once got none: "Cannot allocate
+        // memory" at open, or a store of "0 MiB" that "cannot give a write
+        // the 1 segment(s) it may need" (StorageFull), in whichever test
+        // came then. A node's chain here is a few MB.
+        let config = DatabaseConfig {
+            max_bytes: 1 << 30,
+            ..DatabaseConfig::with_sizes(1 << 27)
         };
+        let shared = SharedDatabase::open(dir, &config, mode).unwrap_or_else(|e| panic!("open {}: {e:?}", dir.display()));
         let system_context = Rc::new(SystemContext::new(shared, self.wasm_cache.clone()));
         let mut chain = ForkDb::new(system_context).expect("fork database");
         // A run of blocks is never cut by the wall clock (`may_slice`).
