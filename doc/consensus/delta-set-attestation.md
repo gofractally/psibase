@@ -235,14 +235,15 @@ part: transactions   part: subjectiveData   part: proofs
    packed with exactly its members, in order and without gaps, and
    nothing follows the last.
 
-   A reader that only finds where the part lies (the `Db` service's
-   `readStoredRow`, which does not read a commit) applies the first of
-   these tests: at least four bytes, and the first word not zero. It
-   refuses the first three rows of the table and takes the fourth: it
-   is given rows the node stored, which the node held to the whole
-   test when they came in. Inputs on which the two readers differ are
-   exactly those of the fourth row, for example each `stored` of
-   `notExact`.
+   The `Db` service's reader of a stored row (`readStoredRow`,
+   `packages/system/Db/include/services/system/BlockLogRow.hpp`)
+   applies the same test: the bytes are validated and read as a
+   `vector<DeltaCommit>`, must be exactly what packing that list gives,
+   and the list must have an entry. The two readers are one test: both
+   refuse every row of the table, and there is no input on which they
+   differ. Each `stored` of `notExact` in `vectors/delta-attest.json`
+   is refused by both (`packages/system/Db/test/StoredRowVectors.hpp`
+   holds such rows for the service's test).
 4. Neither part is compressed, and the row without proofs keeps both.
 
 **The rows of `native`** (written by the node when it applies a block,
