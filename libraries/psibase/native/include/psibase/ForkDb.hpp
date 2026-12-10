@@ -942,7 +942,20 @@ namespace psibase
       std::pair<const BlockHeaderState*, bool> insert(const psio::shared_pssz<SignedBlock>& b,
                                                       StoredRow row = nullptr)
       {
-         BlockInfo info(b->block().header().unpack());
+         // L3 of doc/consensus/header-v2.md: the block's bytes are
+         // exactly the packing of the block they hold, or it is not a
+         // block: refused before any hash is taken, any signature is
+         // checked or anything is kept. They are the bytes this node
+         // stores and sends on. (Walked where they lie; nothing is
+         // unpacked for it.)
+         if (!isExactPssz(b))
+            throw std::runtime_error("block: " + std::string(notExactPssz));
+         // L2: the id is the hash of the header's bytes as they lie in
+         // the block's bytes (received, or packed once by this node), not
+         // of the header packed again. Before the block is looked up.
+         BlockInfo info;
+         info.blockId = packedHeaderBlockId(packedSignedBlockHeaderBytes(psio::bytes(b)));
+         info.header  = b->block().header().unpack();
          PSIBASE_LOG_CONTEXT_BLOCK(blockLogger, info.header, info.blockId);
          if (info.header.blockNum <= commitIndex)
          {
@@ -1106,7 +1119,8 @@ namespace psibase
          auto     session = db.startRead();
          if (auto row = db.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, getBlockNum(id))))
          {
-            if (BlockInfo{storedHeader(*row)}.blockId == id)
+            // (the id of the header's bytes as they lie in the row)
+            if (storedBlockId(*row) == id)
                return std::make_shared<const std::vector<char>>(row->begin(), row->end());
          }
          return nullptr;
@@ -1127,14 +1141,20 @@ namespace psibase
             Database db{systemContext->sharedDatabase, head->revision};
             auto     session  = db.startRead();
             auto     blockNum = getBlockNum(id);
-            if (auto block = db.getBlock(blockNum))
+            // The id of the row's header, from its bytes as they lie
+            // there; the row is inflated only if it is the block asked
+            // for
+            std::optional<Block> block;
+            if (auto row = db.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, blockNum)))
             {
-               if (BlockInfo{*block}.blockId == id)
-               {
-                  auto proof = db.kvGet<std::vector<char>>(DbId::blockProof, blockNum);
-                  return psio::shared_pssz<SignedBlock>(
-                      SignedBlock{*block, proof ? *proof : std::vector<char>(), getBlockData(id)});
-               }
+               if (storedBlockId(*row) == id)
+                  block = fromStored(*row);
+            }
+            if (block)
+            {
+               auto proof = db.kvGet<std::vector<char>>(DbId::blockProof, blockNum);
+               return psio::shared_pssz<SignedBlock>(
+                   SignedBlock{*block, proof ? *proof : std::vector<char>(), getBlockData(id)});
             }
             return std::nullopt;
          }
@@ -1156,9 +1176,9 @@ namespace psibase
             {
                return next->previous;
             }
-            else if (auto header = db.getBlockHeader(num))
+            else if (auto id = db.storedBlockId(num))
             {
-               return BlockInfo{*header}.blockId;
+               return *id;
             }
             else
             {
@@ -1178,10 +1198,18 @@ namespace psibase
          {
             Database db{systemContext->sharedDatabase, head->revision};
             auto     session = db.startRead();
-            if (auto block = db.getBlock(num))
+            // (the block and its id from one read of the row: the id
+            // from the header's bytes as they lie there)
+            std::optional<Block> block;
+            Checksum256          id;
+            if (auto row = db.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, num)))
+            {
+               id    = storedBlockId(*row);
+               block = fromStored(*row);
+            }
+            if (block)
             {
                auto proof = db.kvGet<std::vector<char>>(DbId::blockProof, num);
-               auto id    = BlockInfo{*block}.blockId;
                return psio::shared_pssz<SignedBlock>(
                    SignedBlock{*block, proof ? *proof : std::vector<char>(), getBlockData(id)});
             }
@@ -1787,8 +1815,7 @@ namespace psibase
             auto& records = loader.validator->records;
             if (records.firstBlock)
             {
-               auto first = psio::from_pssz<BlockHeader>(*records.firstBlock);
-               check(BlockInfo{first}.blockId == getStatus(revision).chainId,
+               check(readLightHeader(*records.firstBlock).blockId == getStatus(revision).chainId,
                      "The first block that came with the snapshot is not the first block of "
                      "the chain");
             }
@@ -2089,6 +2116,17 @@ namespace psibase
       {
          return psibase::lightHeaderBytes(std::move(header));
       }
+      // The header and id of a header a record holds (L1 and L2 of
+      // doc/consensus/header-v2.md): the id is the hash of the bytes the
+      // record holds, which are exactly a packed header or are refused,
+      // and a header with authCode is not a record's. The twin of
+      // read_light_header.
+      static BlockInfo readLightHeader(std::span<const char> bytes)
+      {
+         auto info = BlockInfo::fromPacked(bytes);
+         check(!info.header.authCode, "a header of a light record has authCode");
+         return info;
+      }
 
       std::optional<std::vector<char>> lightRecord(DbId db, BlockNum num) const
       {
@@ -2280,7 +2318,7 @@ namespace psibase
             return {};
          ProducerChangeFinality finality{.blockNum = num,
                                          .confirm  = {confirm.begin(), confirm.end()}};
-         Checksum256 previous = BlockInfo{psio::from_pssz<BlockHeader>(record.endHeader)}.blockId;
+         Checksum256 previous = readLightHeader(record.endHeader).blockId;
          for (BlockNum between = end + 1; between <= num; ++between)
          {
             BlockHeader header;
