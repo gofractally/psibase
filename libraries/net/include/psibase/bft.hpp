@@ -250,7 +250,7 @@ namespace psibase::net
       {
          if (state->producers->algorithm != ConsensusAlgorithm::bft)
             return Base::verify_block_confirm(state, confirm);
-         auto data = psio::from_pssz<BlockConfirm>(confirm);
+         auto data = exactPssz<BlockConfirm>(confirm);
          check(data.blockNum == state->blockNum(), "BlockConfirm of another block");
          verifyIrreversibleSignature(data, state);
       }
@@ -2297,7 +2297,10 @@ namespace psibase::net
       void validate_aux_consensus_data(const BlockHeaderState*             state,
                                        psio::pssz_view<std::vector<char>> aux)
       {
-         auto        data   = psio::from_pssz<BlockConfirm>(aux);
+         // (exactly a packed BlockConfirm: L3 of
+         // doc/consensus/header-v2.md. The bytes are stored and sent on
+         // as they came.)
+         auto        data   = exactPssz<BlockConfirm>(std::span<const char>{aux});
          const auto& header = state->info.header;
          check(data.blockNum >= header.commitNum && data.blockNum <= header.blockNum,
                "blockNum out of range");
@@ -2516,7 +2519,8 @@ namespace psibase::net
          {
             if (!block->auxConsensusData())
                throw std::runtime_error("Consensus data missing for producer change");
-            auto commits = psio::from_pssz<BlockConfirm>(*block->auxConsensusData());
+            auto commits =
+                exactPssz<BlockConfirm>(std::span<const char>{*block->auxConsensusData()});
 
             const ExtendedBlockId* committed = nullptr;
             for (auto& xid : state.pendingBlocks)
