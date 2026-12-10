@@ -41,6 +41,16 @@ target_link_directories(StateDeltaTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(StateDeltaTests PRIVATE psibase Catch2::Catch2WithMain)
 add_test(NAME StateDeltaTests COMMAND StateDeltaTests)
 
+# Attesting a delta set: the rules a block is held to, over the cases of
+# doc/consensus/vectors/delta-attest-rules.json (the Rust node runs the
+# same file: rust/node/psinode-native/tests/delta_attest_rules.rs).
+add_executable(DeltaAttestRulesTests DeltaAttestRulesTests.cpp)
+target_compile_definitions(DeltaAttestRulesTests PRIVATE
+    PSIBASE_DELTA_ATTEST_RULES_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/delta-attest-rules.json")
+target_link_directories(DeltaAttestRulesTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(DeltaAttestRulesTests PRIVATE psibase Catch2::Catch2WithMain)
+add_test(NAME DeltaAttestRulesTests COMMAND DeltaAttestRulesTests)
+
 add_executable(MountTests MountTests.cpp)
 target_compile_definitions(MountTests PUBLIC -DCATCH_CONFIG_ENABLE_ALL_STRINGMAKERS=1)
 # The paths both nodes are tested against; the Rust node reads the same file
