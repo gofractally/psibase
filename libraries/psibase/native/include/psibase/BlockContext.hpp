@@ -209,10 +209,28 @@ namespace psibase
       // C8 and C9's record for every block, and for a block that was
       // given (start(Block&&)) its commits to delta sets and the set its
       // header reveals; one that breaks a rule refuses the block. A block
-      // made here has neither commits nor a reveal.
+      // made here has what it was offered (attestDeltaSets) and its state
+      // takes; one that was offered nothing has neither commits nor a
+      // reveal.
       //
       // The block start(Block&&) was given, while it starts
       const Block* receivedForAttest = nullptr;
+      // What the block this node makes is offered, until it starts
+      struct OfferedForAttest
+      {
+         std::vector<DeltaCommit> commits;
+         std::vector<DeltaSetRef> known;
+      };
+      std::optional<OfferedForAttest> offeredForAttest;
+      // What the block this node makes may include of attesting delta
+      // sets: the commits the node holds, of which the block takes those
+      // that are valid in it (at most one of a producer:
+      // deltaAttest::takeCommits), and the sets the node knows the id
+      // of, of which the block reveals the newest that its state lets it
+      // (C6: deltaAttest::newestRevealable). Before start. A block made
+      // without this includes nothing. The twin of attest_delta_sets in
+      // rust/node/psinode-native/src/block_context.rs.
+      void attestDeltaSets(std::vector<DeltaCommit> commits, std::vector<DeltaSetRef> known);
       // State deltas (doc/consensus/state-deltas.md). A node sets
       // makeDelta before start: the block's header then names
       // previousDelta, this node's own delta of the block before (none
