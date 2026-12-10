@@ -33,6 +33,11 @@ namespace psibase::tester::raw
    TESTER_NATIVE(getFork) void getFork(std::uint32_t chain, const psibase::Checksum256& id);
    TESTER_NATIVE(destroyChain) void destroyChain(std::uint32_t chain);
    TESTER_NATIVE(finishBlock) void finishBlock(std::uint32_t chain_index);
+   /// A block given as the row a block log stores it in: run on the
+   /// chain's head and made the head. The block's id (32 bytes) is read
+   /// with getResult; returns its size.
+   TESTER_NATIVE(pushStoredBlock)
+   std::uint32_t pushStoredBlock(std::uint32_t chain_index, const char* row, std::uint32_t row_len);
    /// The events (gofractally/psibase#2311) of the blocks finished since the
    /// last call: a packed std::vector<EmittedEvent>, read with getResult.
    TESTER_NATIVE(takeEvents) std::uint32_t takeEvents(std::uint32_t chain_index);

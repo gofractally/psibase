@@ -9,8 +9,8 @@
 
 use crate::logger::{self, ChainScope};
 use psibase::{
-    AccountNumber, BlockNum, BlockTime, Checksum256, Claim, HttpReply, HttpSocketInfo,
-    LocalEndpoint, ProducerMulticastSocketInfo, SignedTransaction, SocketEndpoint, SocketInfo,
+    AccountNumber, BlockInfo, BlockNum, BlockTime, Checksum256, Claim, HttpReply, HttpSocketInfo,
+    LocalEndpoint, ProducerMulticastSocketInfo, SignedBlock, SignedTransaction, SocketEndpoint, SocketInfo,
     SocketRow, StatusRow, TermNum, TransactionTrace,
 };
 use psinode_config::log::{Level, Record, TimeStamp, Value};
@@ -612,6 +612,67 @@ impl TestChain {
         self.block_context = None;
         self.revision_at_block_start = None;
         Ok(())
+    }
+
+    /// Pushes a block given as the row a block log stores it in
+    /// (doc/consensus/block-sections.md, section 11): what the test read
+    /// from a chain's block log with `kvGetRaw`. The row goes the way a
+    /// row of a node's block log does: it is refused unless its header
+    /// and every part are exactly their packing (L3 of
+    /// doc/consensus/header-v2.md), the block's id is the hash of the
+    /// header's bytes as they lie in the row (L2), and the block is run on
+    /// the chain's head as a node runs a block it was given: it must
+    /// follow the head, its body must be the one its header names, and
+    /// running it must give its id. The block becomes the head and is
+    /// irreversible, as a block the test finishes is.
+    ///
+    /// A row has no signature of the producer, so none is checked: a
+    /// stored block is one a node accepted. The commits to delta sets in
+    /// it are checked against the producers' keys as in any block.
+    ///
+    /// A block being built is finished first. Returns the block's id.
+    pub fn push_stored_block(&mut self, row: &[u8]) -> Result<Checksum256> {
+        use psinode_native::fork_db::{execute_block_state, BlockHeaderState};
+        self.finish_block()?;
+        let _scope = self.scope();
+        self.reset_contexts();
+        self.alt_block_context = None;
+        let refused = |e: psibase::StoredBlockError| Error::msg(format!("not a stored block: {}", e.0));
+        let block = psibase::from_stored(row).map_err(refused)?;
+        let id = psibase::stored_block_id(row).map_err(refused)?;
+        let info = BlockInfo { header: block.header.clone(), blockId: id };
+        let prev = {
+            let db = psinode_native::db::Database::new(self.db.clone(), self.head.clone());
+            let _session = db.start_read()?;
+            let status: Option<StatusRow> = db.kv_get(StatusRow::DB, &psibase::status_key())?;
+            match status.and_then(|s| s.head) {
+                None => {
+                    let mut state = BlockHeaderState::initial();
+                    state.revision = Some(self.head.clone());
+                    state
+                }
+                Some(head) => BlockHeaderState::from_revision(head, &self.sys, self.head.clone())?,
+            }
+        };
+        prev.load_auth_state(&self.sys, &self.writer)?;
+        check(
+            info.header.previous == *prev.block_id() || prev.block_num() == 1,
+            "block does not follow the block before",
+        )?;
+        let state = BlockHeaderState::next(&self.sys, &self.writer, &prev, info, None)?;
+        let signed = SignedBlock { block, signature: Vec::new(), auxConsensusData: None };
+        let executed = execute_block_state(&self.sys, &self.writer, &prev, state, &signed, true, false, false)
+            .map_err(|failure| failure.error)?;
+        check(*executed.state.block_id() == id, "the block run has another id than the row's header")?;
+        let revision = executed
+            .state
+            .revision
+            .clone()
+            .ok_or_else(|| Error::msg("the block was not executed"))?;
+        self.head = revision.clone();
+        self.db.set_head(&self.writer, revision)?;
+        self.db.remove_revisions(&self.writer, &id)?;
+        Ok(id)
     }
 
     /// `readBlockContext`

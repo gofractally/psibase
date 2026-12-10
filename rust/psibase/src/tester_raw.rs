@@ -35,6 +35,14 @@ extern "C" {
     /// This does nothing if a block isn't currently being produced.
     pub fn finishBlock(chain_handle: u32);
 
+    /// Push a block given as the row a block log stores it in
+    ///
+    /// The row (`kvGetRaw` of `DbId::BlockLog` on a chain) is refused
+    /// unless it is exactly a stored block and the block follows the
+    /// chain's head; the block is run and becomes the head. The block's
+    /// id, 32 bytes, is read with `getResult`; returns its size.
+    pub fn pushStoredBlock(chain_handle: u32, row: *const u8, row_len: u32) -> u32;
+
     /// The events (gofractally/psibase#2311) of the blocks finished since
     /// the last call: a packed `Vec<EmittedEvent>`, read with `getResult`.
     pub fn takeEvents(chain_handle: u32) -> u32;

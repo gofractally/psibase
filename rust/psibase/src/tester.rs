@@ -539,6 +539,20 @@ impl Chain {
         self.producing.replace(false);
     }
 
+    /// Pushes a block given as the row a block log stores it in: what
+    /// `kv_get_bytes(DbId::BlockLog, key of the block number)` returns on
+    /// a chain that has the block. The row is taken as a node takes a row
+    /// of a block log (refused unless its header and every part are
+    /// exactly their packing; the id is the hash of the header's bytes as
+    /// they lie in the row), and the block is run on this chain's head:
+    /// it must follow the head. A block being built is finished first. A
+    /// row that is refused ends the test. Returns the block's id.
+    pub fn push_stored_block(&self, row: &[u8]) -> Checksum256 {
+        let size = unsafe { tester_raw::pushStoredBlock(self.chain_handle, row.as_ptr(), row.len() as u32) };
+        self.producing.replace(false);
+        get_result_bytes(size).try_into().expect("the id of a block is 32 bytes")
+    }
+
     /// By default, the TestChain will automatically advance blocks.
     /// When disabled, the the chain will only advance blocks manually.
     /// To manually advance a block, call start_block.

@@ -530,6 +530,20 @@ namespace psibase
        */
       void finishBlock();
 
+      /**
+       * Pushes a block given as the row a block log stores it in (what
+       * kvGetRaw(DbId::blockLog, key of the block number) returns on a
+       * chain that has the block). The row is taken as a node takes a row
+       * of a block log: refused unless its header and every part are
+       * exactly their packing, the block's id is the hash of the header's
+       * bytes as they lie in the row, and the block is run on this
+       * chain's head: it must follow the head and running it must give
+       * that id. A block being built is finished first. A row has no
+       * producer's signature and none is checked. A row that is refused
+       * ends the test, as any call a chain cannot do. Returns the id.
+       */
+      Checksum256 pushStoredBlock(std::span<const char> row);
+
       /// The UI and history events (gofractally/psibase#2311) of the blocks
       /// finished since this was last called, in the order they were
       /// emitted, each with its block: what a node would deliver, to
