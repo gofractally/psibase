@@ -971,6 +971,7 @@ namespace psibase::http
          constexpr std::string_view deltaStreamTarget  = stateDeltaStreamTarget;
          constexpr std::string_view deltaStreamsTarget = stateDeltaStreamsTarget;
          constexpr std::string_view deltaPrefix        = stateDeltaTarget;
+         constexpr std::string_view deltaProofPrefix   = deltaSetProofTarget;
 
          // Used for requests that are not subject to CORS such as websockets
          auto forbidCrossOrigin = [this, &req_host, &send, &builder]()
@@ -1113,6 +1114,28 @@ namespace psibase::http
                body = server.http_config->delta_stream->get(
                    std::string_view{req_target.data() + deltaPrefix.size(),
                                     req_target.size() - deltaPrefix.size()});
+            }
+            catch (std::exception& e)
+            {
+               return send(builder.error(bhttp::status::internal_server_error, e.what()));
+            }
+            if (!body)
+               return send(builder.notFound(req.target()));
+            send(builder.ok(std::move(*body), "application/octet-stream"));
+         }
+         else if (req_target.starts_with(deltaProofPrefix) && server.http_config->delta_stream &&
+                  server.http_config->delta_stream->proof)
+         {
+            if (req.method() != bhttp::verb::get)
+               return send(builder.methodNotAllowed(req.target(), req.method_string(), "GET"));
+            // Made on this thread, from the node's records and its block
+            // log: neither the chain nor a stream waits.
+            std::optional<std::vector<char>> body;
+            try
+            {
+               body = server.http_config->delta_stream->proof(
+                   std::string_view{req_target.data() + deltaProofPrefix.size(),
+                                    req_target.size() - deltaProofPrefix.size()});
             }
             catch (std::exception& e)
             {
