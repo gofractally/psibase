@@ -3,7 +3,7 @@
 //! them. They say nothing of any account.
 #![allow(non_snake_case)]
 
-use bridge::tables::{OpenedTable, VaultTable, VoidedTable, WrappedTable};
+use bridge::tables::{OpenedTable, TotalsTable, VaultTable, VoidedTable, WrappedTable};
 use psibase::Table;
 
 fn hex(bytes: &[u8]) -> String {
@@ -26,6 +26,26 @@ fn unhex32(text: &str) -> Option<[u8; 32]> {
         *byte = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).ok()?;
     }
     Some(out)
+}
+
+/// The totals of one token between this chain and another: counts and
+/// amounts as decimal text (an amount in the token's smallest unit; it
+/// may be wider than 64 bits). `day`: days since 1970, the day the
+/// `…ThatDay` figures are of (the day of the last crossing).
+#[derive(async_graphql::SimpleObject, Debug, Clone)]
+pub struct TokenTotals {
+    pub token: u32,
+    pub sent: String,
+    pub sent_units: String,
+    pub received: String,
+    pub received_units: String,
+    pub returned: String,
+    pub returned_units: String,
+    pub day: u32,
+    pub sent_that_day: String,
+    pub sent_units_that_day: String,
+    pub received_that_day: String,
+    pub received_units_that_day: String,
 }
 
 /// Where a wrapped token comes from.
@@ -336,6 +356,36 @@ mod service {
         /// id), in hex: the one the bridge receives on. Null: none.
         async fn channel(&self, chain: String) -> async_graphql::Result<Option<String>> {
             Ok(relay::Wrapper::call().endorsed(chain_of(&chain)?).map(|channel| hex(&channel)))
+        }
+
+        /// WHAT HAS CROSSED BETWEEN THIS CHAIN AND `chain` (hex), by
+        /// token: transfers and amounts each way, since the first and on
+        /// the day of the last. PUBLIC: totals, and nothing of who. At
+        /// most 100 tokens, by their number here.
+        async fn totals(&self, chain: String) -> async_graphql::Result<Vec<TokenTotals>> {
+            let chain = chain_of(&chain)?;
+            Ok(TotalsTable::with_service(bridge::SERVICE)
+                .get_index_pk()
+                .range((chain, 0u32)..=(chain, u32::MAX))
+                .take(100)
+                .map(|row| {
+                    let t = bridge::chain::totals_of(&row);
+                    TokenTotals {
+                        token: row.token,
+                        sent: t.sent.transfers.to_string(),
+                        sent_units: t.sent.units.to_string(),
+                        received: t.received.transfers.to_string(),
+                        received_units: t.received.units.to_string(),
+                        returned: t.returned.transfers.to_string(),
+                        returned_units: t.returned.units.to_string(),
+                        day: t.day,
+                        sent_that_day: t.sent_that_day.transfers.to_string(),
+                        sent_units_that_day: t.sent_that_day.units.to_string(),
+                        received_that_day: t.received_that_day.transfers.to_string(),
+                        received_units_that_day: t.received_that_day.units.to_string(),
+                    }
+                })
+                .collect())
         }
 
         /// How many changes of that chain's producers this chain has

@@ -400,6 +400,79 @@ pub enum Event {
     Refunded { channel: ChannelId, seq: u64, to_chain: ChainId, token: Tid, amount: Amount, sender: Account },
 }
 
+/// A CROSSING, as the totals count it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Crossing {
+    /// A transfer left for that network.
+    Sent,
+    /// A transfer from that network was received here.
+    Received,
+    /// A transfer that had left was not received there in time and came
+    /// back to its sender: it stays counted as sent, and is counted here.
+    Returned,
+}
+
+/// How many transfers, and how much in the token's smallest unit. Exact:
+/// the amount is 128 bits wide, so it cannot overflow by any number of
+/// transfers of 64-bit amounts a chain could hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Tally {
+    pub transfers: u64,
+    pub units: u128,
+}
+impl Tally {
+    fn add(&mut self, amount: Amount) {
+        self.transfers += 1;
+        self.units += amount as u128;
+    }
+}
+
+/// WHAT HAS CROSSED BETWEEN THIS CHAIN AND ONE OTHER, OF ONE TOKEN (the
+/// token's number here): since the first transfer, and on the day of the
+/// last one. ONE ROW for a (chain, token), written in place by every
+/// crossing; nothing is kept for a transfer. For display: no rule reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Totals {
+    pub sent: Tally,
+    pub received: Tally,
+    pub returned: Tally,
+    /// The day (days since 1970, by this chain's block time) the two
+    /// below are of: the day this row was last written (a transfer sent,
+    /// received, or given back). Read on another day: they count for 0.
+    pub day: u32,
+    pub sent_that_day: Tally,
+    pub received_that_day: Tally,
+}
+impl Totals {
+    /// The totals after one more crossing, on `day`.
+    pub fn with(mut self, what: Crossing, amount: Amount, day: u32) -> Totals {
+        if day != self.day {
+            self.day = day;
+            self.sent_that_day = Tally::default();
+            self.received_that_day = Tally::default();
+        }
+        match what {
+            Crossing::Sent => {
+                self.sent.add(amount);
+                self.sent_that_day.add(amount);
+            }
+            Crossing::Received => {
+                self.received.add(amount);
+                self.received_that_day.add(amount);
+            }
+            Crossing::Returned => self.returned.add(amount),
+        }
+        self
+    }
+}
+
+/// One more crossing in the totals of (chain, token).
+fn count<C: Chain>(c: &mut C, chain: &ChainId, token: Tid, what: Crossing, amount: Amount) {
+    let day = c.day();
+    let totals = c.totals(chain, token).with(what, amount, day);
+    c.put_totals(chain, token, &totals);
+}
+
 /// What the rules need: the bridge's own rows, relay, the accounts
 /// service, and the token ledger as the bridge's own account sees it.
 pub trait Chain {
@@ -429,6 +502,12 @@ pub trait Chain {
     /// at any time.
     fn voided(&self, channel: &ChannelId, seq: u64) -> Option<VoidedRow>;
     fn put_voided(&mut self, channel: &ChannelId, seq: u64, row: &VoidedRow);
+    /// The totals of what crossed between this chain and `chain` of the
+    /// local token `token` (none yet: all zero), and keeping them.
+    fn totals(&self, chain: &ChainId, token: Tid) -> Totals;
+    fn put_totals(&mut self, chain: &ChainId, token: Tid, totals: &Totals);
+    /// Today, in days since 1970 by this chain's block time.
+    fn day(&mut self) -> u32;
     fn emit(&mut self, event: Event);
 
     // Relay.
@@ -557,6 +636,7 @@ pub fn send<C: Chain>(c: &mut C, sender: Account, token: Tid, amount: Amount, to
     // goes out in the event, for whoever carries the message.
     let body = payload::pack(&payload).ok_or(Error::PayloadTooLong)?;
     let seq = c.relay_send(to_chain, &c.hash(&body), days)?;
+    count(c, to_chain, token, Crossing::Sent, amount);
     c.emit(Event::Sent { seq, to_chain: *to_chain, token, amount, sender, receiver, locked, body });
     Ok(seq)
 }
@@ -762,6 +842,7 @@ pub fn refund<C: Chain>(c: &mut C, channel: &ChannelId, seq: u64, body: &[u8]) -
         }
     };
     c.put_voided(channel, seq, &VoidedRow { paid: true, ..row });
+    count(c, &to_chain, token, Crossing::Returned, amount);
     c.emit(Event::Refunded { channel: *channel, seq, to_chain, token, amount, sender });
     Ok(Outcome::Refunded)
 }
@@ -882,11 +963,13 @@ pub fn receive<C: Chain>(c: &mut C, channel: &ChannelId, from_chain: &ChainId, b
             }
             name_wrapped(c, channel, local, &lock.token.home)?;
             give_out(c, local, &deposit(bridge, lock.receiver), from_pool, to_mint, &from_there)?;
+            count(c, from_chain, local, Crossing::Received, lock.amount);
             c.emit(Event::Arrived { from_chain: *from_chain, token: local, amount: lock.amount, receiver: lock.receiver, minted: true });
             Ok(Outcome::Applied)
         }
         Verdict::Release { token, amount, receiver } => {
             c.transfer(token, &vault(bridge, from_chain), &deposit(bridge, receiver), amount, &from_there, 0)?;
+            count(c, from_chain, token, Crossing::Received, amount);
             c.emit(Event::Arrived { from_chain: *from_chain, token, amount, receiver, minted: false });
             Ok(Outcome::Applied)
         }
