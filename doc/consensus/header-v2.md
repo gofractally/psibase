@@ -865,6 +865,12 @@ from BFT to CFT stopped at the block that ends the joint consensus
 
 Not red any more: the `verify_schema` tests of the `psibase` crate (43 of
 43 with `PSIBASE_DATADIR` naming the packages of a build of this branch).
+With the packages of a build made before the services of the delta-set
+attestation were merged (`claude/delta-set-services`, 2026-12-10), three
+of them are red: `services::db`, `services::x_db` (`DbId` has
+`deltaReveal`, 99) and `services::transact` (the header has `deltaSet`).
+They pass against packages built from this branch (43 of 43, the
+services' own tree).
 
 ### 11.3 `ctest -L rust-node` entries that are red because the C++ side does not have the header
 
