@@ -138,7 +138,12 @@ std::optional<SignedTransaction> SystemService::RTransact::next()
       {
          auto item = *iter;
          sequence  = item.sequence + 1;
-         if (!included.get(std::tuple(item.expiration, item.id)))
+         // (Offered only if it is not in the chain already. `isIncluded`
+         // answers by the first 48 bits of the id: one time in 2^48 a
+         // pending transaction that is NOT in the chain is passed over here
+         // and never offered by this node; it then expires like one the
+         // chain refused as a duplicate.)
+         if (!isIncluded(included, item.expiration, item.id))
          {
             auto trxData = Session{}.open<TransactionDataTable>();
             auto data    = trxData.get(item.id);
@@ -1289,8 +1294,8 @@ void RTransact::onTrx(const Checksum256& id, psio::pssz_view<TransactionTrace> t
             table.put(
                 TxSuccessRecord{.id = id, .blockNum = blockNum, .trace = reducedTrace(trace)});
       }
-      else if (Transact::Tables{Transact::service}.open<IncludedTrxTable>().get(
-                   std::tuple(row->expiration, id)))
+      else if (isIncluded(Transact::Tables{Transact::service}.open<IncludedTrxTable>(),
+                          row->expiration, id))
       {
          // The transaction is in the chain: this was a second attempt to
          // apply it (a producer offering a transaction it had kept, after
