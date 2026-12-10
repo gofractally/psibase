@@ -43,6 +43,22 @@ pub mod tables {
         /// 0, or the issuance is cancelled and this is the time
         /// (seconds) from which anyone may sweep what is left of it.
         pub cancelled: u32,
+        /// THE TOKEN'S PUBLIC TOTALS (`tokens_core::stats`,
+        /// gofractally/psibase#2470), written with each movement that
+        /// counts. Transfers (the funds became another account's) and
+        /// their volume; custody moves (the same account's, into or out
+        /// of another's keeping) and theirs; each volume as the two
+        /// halves of a 128-bit number.
+        pub transfers: u64,
+        pub volume_hi: u64,
+        pub volume_lo: u64,
+        pub moves: u64,
+        pub moved_hi: u64,
+        pub moved_lo: u64,
+        /// The accounts whose own balance of the token is not zero.
+        pub holders: u32,
+        /// The day (days since 1970) of the last movement that counted.
+        pub day: u16,
     }
     impl TokenRecord {
         /// From a symbol to the token it is on.
@@ -69,6 +85,26 @@ pub mod tables {
         pub max_issued: u64,
         pub symbol: AccountNumber,
         pub cancelled: u32,
+    }
+
+    /// A TOKEN'S PUBLIC TOTALS as `getStats` answers them: how much the
+    /// token is used (`tokens_core::stats`). Volumes are in the token's
+    /// smallest unit, each as the two halves of a 128-bit number.
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct TokenStats {
+        /// Movements after which the funds were another account's.
+        pub transfers: u64,
+        pub volume_hi: u64,
+        pub volume_lo: u64,
+        /// Movements after which the same account's funds were in
+        /// another's keeping (into an app's, or out of it).
+        pub moves: u64,
+        pub moved_hi: u64,
+        pub moved_lo: u64,
+        /// The accounts whose own balance of the token is not zero.
+        pub holders: u32,
+        /// The day (days since 1970) of the last movement that counted.
+        pub day: u16,
     }
 
     /// A token's icon: the hash of a file stored by `sites`. Public.

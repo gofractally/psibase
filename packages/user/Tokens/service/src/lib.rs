@@ -219,6 +219,8 @@ pub mod service {
             add_index("transferred", 0);
             add_index("accepted", 0);
             add_index("accepted", 1);
+            // A token's days, for its series.
+            add_index("dayclosed", 0);
         }
     }
 
@@ -642,6 +644,28 @@ pub mod service {
         })
     }
 
+    /// A TOKEN'S PUBLIC TOTALS (gofractally/psibase#2470): how many
+    /// transfers and how much volume (movements after which the funds
+    /// were another account's), how many custody moves and how much (the
+    /// same account's funds into or out of another's keeping), how many
+    /// accounts hold some in their own balance, and the day of the last
+    /// movement counted. Exact, and anybody's to read. NEVER PROXIED.
+    #[action]
+    fn getStats(token_id: u32) -> Option<TokenStats> {
+        let s = reading().token(token_id)?.stats;
+        let halves = |v: u128| ((v >> 64) as u64, v as u64);
+        Some(TokenStats {
+            transfers: s.transfers,
+            volume_hi: halves(s.volume).0,
+            volume_lo: halves(s.volume).1,
+            moves: s.moves,
+            moved_hi: halves(s.moved).0,
+            moved_lo: halves(s.moved).1,
+            holders: s.holders,
+            day: s.day,
+        })
+    }
+
     /// ALIAS of `getEscrow` for an account's own balance.
     #[action]
     fn getBalance(token_id: u32, account: AccountNumber) -> Quantity {
@@ -721,6 +745,27 @@ pub mod service {
     #[event(history)]
     pub fn accepted(token_id: u32, account: AccountNumber) {}
 
+    /// THE HISTORY EVENT OF A DAY ON WHICH THE TOKEN MOVED: its totals as
+    /// they stood at the close of `day` (days since 1970), emitted once,
+    /// at the first movement of a later day. Cumulative: a day's own
+    /// figures are the difference from the event before. The volumes
+    /// (`volume`, `moved`) are whole numbers of the token's smallest
+    /// unit, written as digits: they outgrow 64 bits.
+    #[event(history)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn dayclosed(
+        token_id: u32,
+        day: u32,
+        transfers: u64,
+        volume: String,
+        moves: u64,
+        moved: String,
+        holders: u32,
+        issued: u64,
+        retired: u64,
+    ) {
+    }
+
     /// THE MERKLE EVENT OF A MOVEMENT (`proven`: a service's events
     /// share one namespace), emitted when the transfer asked
     /// for it or a standing order on the address it left does.
@@ -768,6 +813,9 @@ pub(crate) mod stored {
             }
             Event::Cancelled { token, deadline } => {
                 log.tokenLog(token, kind, deadline as u64, n(0));
+            }
+            Event::DayClosed { token, day, transfers, volume, moves, moved, holders, issued, retired } => {
+                log.dayclosed(token, day as u32, transfers, volume.to_string(), moves, moved.to_string(), holders, issued, retired);
             }
             Event::Transferred { token, from, to, amount, flags, memo, data, by, .. } => {
                 log.transferred(

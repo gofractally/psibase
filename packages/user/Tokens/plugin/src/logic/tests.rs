@@ -1400,3 +1400,17 @@ fn what_was_set_aside_is_taken_back_from_the_same_address() {
     assert_ne!(set_aside, escrow_to_set_aside("alice", "escrow", 18, ticket, None).unwrap().0);
     assert_ne!(set_aside, escrow_to_set_aside("alice", "bob", 17, ticket, None).unwrap().0);
 }
+
+#[test]
+fn a_tokens_totals_are_written_from_their_digits_with_the_tokens_places() {
+    assert!(token_stats_query(7).contains("tokenStats(tokenId: 7)") && token_stats_query(7).contains("token(tokenId: 7) { precision }"));
+    // A volume that outgrows 64 bits is written whole.
+    let json = r#"{"data":{"tokenStats":{"transfers":"12","volume":"340282366920938463463374607431768211455","custodyMoves":"3","custodyVolume":"400","holders":5,"issued":"10000000","retired":"0","day":20002},"token":{"precision":4}}}"#;
+    let s = token_stats_from_json(json).unwrap().unwrap();
+    assert_eq!(s.transfers, "12");
+    assert_eq!(s.volume, "34028236692093846346337460743176821.1455");
+    assert_eq!((s.custody_moves.as_str(), s.custody_volume.as_str()), ("3", "0.0400"));
+    assert_eq!((s.holders, s.issued.as_str(), s.retired.as_str(), s.day), (5, "1000.0000", "0.0000", 20002));
+    assert_eq!(token_stats_from_json(r#"{"data":{"tokenStats":null,"token":null}}"#).unwrap(), None);
+    assert_eq!((units_text("0", 2), units_text("5", 0), units_text("007", 2), units_text("x", 2), units_text("", 2)), (Some("0.00".into()), Some("5".into()), Some("0.07".into()), None, None));
+}

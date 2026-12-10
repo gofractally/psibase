@@ -1387,3 +1387,28 @@ describe("the fuel the billing service holds", () => {
         expect(withFuelCredit(wallet, null)).toBe(wallet);
     });
 });
+
+describe("how much a token is used, in plain words", () => {
+    it("says the holders, the transfers and their amount, and what went into or out of an app's keeping apart", async () => {
+        const { useLines, zTokenStats } = await import("./stats");
+        const stats = zTokenStats.parse({
+            transfers: "1204",
+            volume: "34028236692093846346337460743176821.1455",
+            custody_moves: "1",
+            custody_volume: "0.0400",
+            holders: 5,
+            issued: "1000.0000",
+            retired: "0.0000",
+            day: 20002,
+        });
+        expect(useLines(stats).map((line) => [line.label, line.value])).toEqual([
+            ["Accounts holding it", "5"],
+            ["Transfers between accounts", "1,204"],
+            ["Amount transferred", "34,028,236,692,093,846,346,337,460,743,176,821.1455"],
+            ["Moved into or out of an app\u2019s keeping", "1 time, 0.0400"],
+        ]);
+        expect(useLines({ ...stats, custody_moves: "3", custody_volume: "12.5000" })[3].value).toBe("3 times, 12.5000");
+        // An answer that lacks a figure is refused, not shown with a gap.
+        expect(zTokenStats.safeParse({ transfers: "1" }).success).toBe(false);
+    });
+});

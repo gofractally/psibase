@@ -202,6 +202,15 @@ fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
             "token {} at {at}",
             row.id
         );
+        // The token's public totals (gofractally/psibase#2470): what the
+        // chain counted is what the model counted. (Not the day: the
+        // model's clock is its own.)
+        assert_eq!(
+            (row.transfers, whole(row.volume_hi, row.volume_lo), row.moves, whole(row.moved_hi, row.moved_lo), row.holders),
+            (t.stats.transfers, t.stats.volume, t.stats.moves, t.stats.moved, t.stats.holders),
+            "the totals of token {} at {at}",
+            row.id
+        );
     }
     let totals: Vec<_> = chain.open::<_, TotalsTable>().get_index_pk().iter().map(|r| (r.token, r.issued, r.retired)).collect();
     let expected: Vec<_> = s.totals.iter().map(|(token, t)| (*token, t.issued, t.retired)).collect();
@@ -1929,5 +1938,65 @@ fn an_issuer_names_its_token_and_a_page_reads_the_whole_name(chain: psibase::Cha
     assert_eq!(by_name("alice", "", "PSI")["id"], alices);
     assert!(by_name("bridge", "", "PSI").is_null());
     assert!(by_name("bridge", "", "not a name").is_null());
+    Ok(())
+}
+
+/// A TOKEN'S PUBLIC TOTALS ON A CHAIN (gofractally/psibase#2470): kept in
+/// the token's record with each movement, read by another service
+/// (`getStats`) and by anybody's page (the query's `tokenStats`), with no
+/// sign-in.
+#[psibase::test_case(packages("Tokens"))]
+fn a_tokens_totals_are_public_and_count_what_changes_hands_and_what_changes_keeper(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let alice = account!("alice");
+    let bob = account!("bob");
+    let exchange = account!("exchange");
+    for account in [alice, bob, exchange] {
+        chain.new_account(account)?;
+    }
+    let a = Wrapper::push_from(&chain, alice);
+    let b = Wrapper::push_from(&chain, bob);
+    let token = a.create(Precision::new(2).unwrap(), 1_000_000.into()).get()?;
+    let stats = || Wrapper::push(&chain).getStats(token).get().unwrap().unwrap();
+    assert_eq!((stats().transfers, stats().holders), (0, 0), "a token nobody holds yet");
+    // Issued into the issuer's own balance: the issuer's, kept by the
+    // issuer: in no total. The issuer holds some now.
+    a.mint(token, 10_000.into(), "".into()).get()?;
+    assert_eq!((stats().transfers, stats().moves, stats().holders), (0, 0, 1));
+    for account in [bob, exchange] {
+        Wrapper::push_from(&chain, account).accept(token).get()?;
+        Wrapper::push_from(&chain, account).setState(token, 1).get()?;
+    }
+    // A transfer: another account's now.
+    a.transfer(token, Address::own(alice), Address::own(bob), 2_500.into(), "".into(), vec![], 0, 0).get()?;
+    // Into the exchange's keeping, still bob's: a custody move.
+    Wrapper::push_from(&chain, exchange).setOffer(token, 16, Some(0x07)).get()?;
+    let kept = Address { trustee: exchange, beneficiary: bob, kind: 16, tag: String::new() };
+    b.transfer(token, Address::own(bob), kept.clone(), 400.into(), "".into(), vec![], 0, 0).get()?;
+    // Bob retires 100: a transfer, to the issuer's retired address.
+    b.burn(token, 100.into(), "".into()).get()?;
+    let s = stats();
+    assert_eq!(
+        (s.transfers, s.volume_hi, s.volume_lo, s.moves, s.moved_hi, s.moved_lo, s.holders),
+        (2, 0, 2_600, 1, 0, 400, 2)
+    );
+    assert!(s.day > 20_000, "the day of the block: {}", s.day);
+    assert_eq!(Wrapper::push(&chain).getStats(999).get()?, None);
+    chain.finish_block();
+
+    // A page, signed in or not.
+    let reply: serde_json::Value = chain.graphql(
+        Wrapper::SERVICE,
+        &format!("query {{ tokenStats(tokenId: {token}) {{ transfers volume custodyMoves custodyVolume holders issued retired day }} none: tokenStats(tokenId: 999) {{ transfers }} tokenDays(tokenId: {token}) {{ day }} }}"),
+    )?;
+    let t = &reply["data"]["tokenStats"];
+    assert_eq!(
+        (t["transfers"].as_str(), t["volume"].as_str(), t["custodyMoves"].as_str(), t["custodyVolume"].as_str(), t["holders"].as_u64(), t["issued"].as_str(), t["retired"].as_str()),
+        (Some("2"), Some("2600"), Some("1"), Some("400"), Some(2), Some("10000"), Some("100")),
+        "{reply}"
+    );
+    assert_eq!(t["day"].as_u64(), Some(u64::from(s.day)));
+    assert!(reply["data"]["none"].is_null());
+    // No day of it is closed yet: the series is empty, and is answered.
+    assert_eq!(reply["data"]["tokenDays"].as_array().map(Vec::len), Some(0), "{reply}");
     Ok(())
 }
