@@ -17,7 +17,7 @@ import type { ClientPluginState } from "@psibase/common-lib";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
 import { type Other, type Windows, otherWindow } from "@/lib/other";
-import type { BridgePlugin, Connected, Network, Offered } from "@/lib/plugin";
+import { type BridgePlugin, type Connected, type Network, type Offered, toPlugin } from "@/lib/plugin";
 import * as W from "@/lib/portal-words";
 import { ADD, HISTORY, SEND, addPath, networkPath } from "@/lib/routes";
 import { newId, providerOf, readMessage } from "@/lib/talk";
@@ -340,7 +340,7 @@ export const NetworkPage = ({ plugin, name }: { plugin: BridgePlugin; name: stri
     );
 };
 
-type Found = { domain: string; claim: string; nameProof: string; offered: Offered };
+type Found = { domain: string; claim: Uint8Array; nameProof: Uint8Array; offered: Offered };
 
 /**
  * ADD A NETWORK, in three steps: where it is; whether it is the one
@@ -390,10 +390,10 @@ export const AddNetwork = ({
         if (!readMessage(question)) return;
         setSaid({ text: framed ? `${W.openInBarToLookUp(to)} ${W.lookingUp(to)}` : W.lookingUp(to), bad: false });
         window_.which(question, (offer) => {
-            // (Bytes travel as the plugin gives and takes them: hex. The message's reader has checked their form.)
+            // (Bytes, as the other network's window handed them over; text only at the plugin's door.)
             const [claim, nameProof] = [offer.claim, offer.name];
             plugin
-                .call("offered", { claim })
+                .call("offered", { claim: toPlugin(claim) })
                 .then((offered) => {
                     // (What it says its id is and what its proof is of must agree: one network, not two.)
                     if (offered.chain !== offer.chain) return setSaid({ text: W.noAnswer(to), bad: true });
@@ -409,7 +409,7 @@ export const AddNetwork = ({
         setBusy(true);
         setSaid(null);
         plugin
-            .call("connect", { claim: found.claim, name_proof: found.nameProof, provider: found.domain })
+            .call("connect", { claim: toPlugin(found.claim), name_proof: toPlugin(found.nameProof), provider: found.domain })
             .then(setDone)
             .catch((error: unknown) => {
                 const text = (error as Error)?.message ?? "";

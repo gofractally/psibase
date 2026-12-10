@@ -787,7 +787,7 @@ describe("where a transfer goes: the other chain's window", () => {
         const post = win.last("post")!;
         await win.say({ bridge: 1, type: "want", id: post[0].id, changes: 0 });
         expect(plugin.made("export")).toHaveLength(3);
-        expect(win.last("post")![0].proof).toBe(PROOF);
+        expect(win.last("post")![0].proof).toEqual(PROOF);
         expect(notes(section("send"))[1]).toEqual(["Waiting for chain-b.example.", false]);
         // It never can: said, with what to press; nothing more is posted.
         plugin.notReady = 1000;

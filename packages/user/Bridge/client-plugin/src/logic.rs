@@ -142,11 +142,8 @@ pub fn body_of(text: &str) -> Option<Vec<u8>> {
     bytes_of(text, 2800)
 }
 
-/// A transfer's proof as one page hands it to another: the same letters.
-/// None: not that, or more than relay's 32 KiB.
-pub fn proof_of(text: &str) -> Option<Vec<u8>> {
-    bytes_of(text, 32 * 1024 * 4 / 3 + 4).filter(|bytes| !bytes.is_empty() && bytes.len() <= 32 * 1024)
-}
+/// The most a transfer's proof may be: relay's 32 KiB.
+pub const MOST_PROOF: usize = 32 * 1024;
 
 fn bytes_of(text: &str, most: usize) -> Option<Vec<u8>> {
     let text = text.trim();

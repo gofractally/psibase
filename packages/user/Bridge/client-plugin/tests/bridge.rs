@@ -1116,8 +1116,8 @@ impl Host {
         page.edges.into_iter().map(|e| e.node).collect()
     }
 
-    fn receive_given(&mut self, from: &str, seq: u64, body: &str, proof: &str) -> Result<Received, String> {
-        self.view("receive_given", psio::to_pssz(&(from.to_string(), seq, body.to_string(), proof.to_string()))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    fn receive_given(&mut self, from: &str, seq: u64, body: &str, proof: &[u8]) -> Result<Received, String> {
+        self.view("receive_given", psio::to_pssz(&(from.to_string(), seq, body.to_string(), proof.to_vec()))).map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
 
     fn receive(&mut self, from: &str, seq: u64, body: &str) -> Result<Received, String> {
@@ -2675,7 +2675,7 @@ fn a_transfer_is_received_with_the_proof_it_was_given_and_nobody_outside_is_aske
     assert!(host.receive(&there(), 0, &text(&body)).is_err());
     assert!(host.applied.is_empty() && host.open.is_empty());
     let fetched = host.proofs_asked.len();
-    let received = host.receive_given(&there(), 0, &text(&body), &text(&proof)).unwrap();
+    let received = host.receive_given(&there(), 0, &text(&body), &proof).unwrap();
     // ONE TRANSACTION, the bridge's `receive`; the bytes went to relay's plugin as they were given.
     assert_eq!(host.names(), [["bridge.receive"]]);
     assert_eq!(host.proofs_given.len(), 1);
@@ -2692,18 +2692,17 @@ fn what_is_not_a_proof_is_refused_before_anything_is_opened_and_relays_refusal_d
     host.wrapped.push((there(), 3, 12));
     let body = lock(0xbb, 3, 1000, "bob", "alice");
     host.arriving(&there(), 0, &body);
-    for not_one in ["", "!!!", "A"] {
-        assert_eq!(host.receive_given(&there(), 0, &text(&body), not_one), Err("what was handed over is not a transfer's proof".to_string()));
-    }
+    // (Nothing at all is no proof. What is some bytes is relay's to judge.)
+    assert_eq!(host.receive_given(&there(), 0, &text(&body), b""), Err("what was handed over is not a transfer's proof".to_string()));
     // More than relay takes: 32 KiB.
-    assert_eq!(host.receive_given(&there(), 0, &text(&body), &text(&vec![7u8; 32 * 1024 + 1])), Err("what was handed over is not a transfer's proof".to_string()));
+    assert_eq!(host.receive_given(&there(), 0, &text(&body), &vec![7u8; 32 * 1024 + 1]), Err("what was handed over is not a transfer's proof".to_string()));
     assert!(host.proofs_given.is_empty() && host.applied.is_empty() && host.open.is_empty());
     // Bytes relay's plugin refuses: its sentence, and the transaction is dropped.
-    assert_eq!(host.receive_given(&there(), 0, &text(&body), &text(b"junk")), Err("those bytes are not a message with its proof".to_string()));
+    assert_eq!(host.receive_given(&there(), 0, &text(&body), b"junk"), Err("those bytes are not a message with its proof".to_string()));
     // A proof of ANOTHER transfer than the body: refused before anything is signed.
     let other = lock(0xbb, 3, 5, "bob", "alice");
     host.arriving(&there(), 1, &other);
-    assert_eq!(host.receive_given(&there(), 0, &text(&body), &text(&given(&there(), 1))), Err("This link is not that transfer's: it may be the link of another transfer.".to_string()));
+    assert_eq!(host.receive_given(&there(), 0, &text(&body), &given(&there(), 1)), Err("This link is not that transfer's: it may be the link of another transfer.".to_string()));
     assert!(host.applied.is_empty() && host.open.is_empty());
     assert_eq!(host.dropped, 2);
 }
@@ -2719,8 +2718,9 @@ fn the_sending_side_exports_a_transfers_proof_from_where_the_other_chain_is() {
     host.relay_fails = Some("not-ready: that message's block 12 is not proven final yet".to_string());
     assert_eq!(host.view("export", psio::to_pssz(&(there(), 0u64, 3u32))), Err("not-ready: that message's block 12 is not proven final yet".to_string()));
     host.relay_fails = None;
-    let exported: String = psio::from_pssz(&host.view("export", psio::to_pssz(&(there(), 0u64, 3u32))).unwrap()).unwrap();
-    assert_eq!(exported, text(&given(&here(), 0)));
+    // BYTES, as relay's plugin gave them: nothing in between makes text of a proof.
+    let exported: Vec<u8> = psio::from_pssz(&host.view("export", psio::to_pssz(&(there(), 0u64, 3u32))).unwrap()).unwrap();
+    assert_eq!(exported, given(&here(), 0));
     assert_eq!(host.exports_asked.last(), Some(&(there(), 0, 3)));
 }
 
