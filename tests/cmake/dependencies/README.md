@@ -23,7 +23,7 @@ The defaults are immutable Git revisions:
 | psio | `fe1b43a67f98ee958fff1d03c440a5a3a264c570` | Sources by FetchContent; the maintained upstream CMake project is added by `psibase_acquire_dependency` |
 | psitri | `0fd4723128f47e9445419f9043a20fe02d3f1306` | Sources only |
 | ucc | `d79166da0290fdf9d1f9d5880d4dfb45b2822cf3` | Sources only |
-| psizam | `3d519401155363f1e91c4ffb8f0cdcb2aee52617` | Sources only |
+| psizam | `f69de0a6bdcdd6ca5aa0222a8cb562c481061592` | Sources only |
 
 The PSIO pin is `main` of gofractally/psio: PSSZ with record evolution by
 appended optionals, mandatory pruning, type-derived offset widths, the `key`
