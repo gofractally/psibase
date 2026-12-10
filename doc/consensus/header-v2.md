@@ -603,3 +603,37 @@ section.
 
 `rust/node/psinode-native/INDEX-THREADS.md`, "With header v2", has the
 list of tests and the live runs.
+
+## 11. Tests that are red until the services follow
+
+These tests fail on this branch and are known. They read captures of a
+C++ node in the block form before header v2. Each fixture can be made
+again by the Rust node (`capture_chain.py --psinode-rs`); the tests then
+pin what the Rust node writes, and those whose names say "cpp" are
+renamed. No test is disabled for this, and none is to be added to this
+list without a line here.
+
+**What unblocks all of them:** the header-v2 edits of the `Db` and
+`Explorer` services (section 8, items 1 to 4). The Python node harness
+(`programs/psinode/tests/psinode.py`, `get_block_header`) reads every
+head through Explorer's `blocks` query, which aborts on this branch
+(`view: the bytes are not a frame of the type`), on any node, loaded
+from a snapshot or not. So a capture cannot boot a chain until the
+services are in. It also needs a build tree of this branch (the capture
+installs packages of the build).
+
+| Test (crate, file, tests) | Fixture | Why it is red |
+|---|---|---|
+| `psinode-difftest`, `tests/chain.rs`: `status_row_matches_the_chain`, `signatures_verify_over_rust_preimages`, `blocks_decode_link_and_hash` | `psinode-difftest/fixtures/cluster/*.snapshot.gz` | The blocks in the files are in the old form: `pssz: required record field missing` |
+| `psinode-difftest`, `tests/p2p.rs`: `a_tap_receives_the_chain_in_order`, `every_frame_round_trips`, `block_ids_are_the_ids_cpp_logged`, `message_type_coverage`, `signatures_verify_over_rust_bytes` | `psinode-difftest/fixtures/cluster/*.p2pcap.gz`, `block-ids.txt`, `messages-logged.txt` | The recorded frames carry old blocks and headers (message type 1 and those that hold a header) |
+| `psinode-difftest`, `tests/peer_vectors.rs`: `peer_vectors_are_current` | the same capture; it writes `doc/consensus/vectors/peer-messages.json` | No block of the capture decodes |
+| `psinode-net`, `tests/golden.rs`: `simplest_frames_by_hand`, `golden_frames_round_trip` | `doc/consensus/vectors/peer-messages.json` | The frames are the captured ones: `InitMessage` without its two new members, headers in the old form |
+| `psinode`, `tests/snapshot.rs`: `a_file_whose_rows_do_not_match_its_checksum_is_refused` | `psinode-difftest/fixtures/single/a.light.reduced.snapshot.gz` | The file's block log rows do not decode, so the load is refused before the checksum (`blockLog: pssz: required record field missing`). A file made by the Rust node also has `headDelta` (`state-deltas.md`, section 6a) |
+| `psinode-prover`, `tests/cpp_signatures.rs`: `blocks_signed_with_every_kind_of_key`, `difftest_fixtures_verify` | `psinode-prover/fixtures/tap-a.reduced.p2pcap.gz`, `keys.json`; the cluster capture | The signed blocks are in the old form, so what was signed is not what this node hashes |
+| `psinode-config`, `tests/cpp_log_lines.rs`: `every_format_gives_the_line_the_cpp_node_wrote`, `every_filter_passes_the_records_the_cpp_node_passed` | `psinode-config/fixtures/log` (`psinode-config/capture/log_capture.py`) | A record holds a block header as JSON without `trxHash` |
+
+Sixteen tests. Not in this list, and red for another reason:
+`psibase/tests/psio_twins.rs` (`StateChecksum: schema`, until the C++
+type has the members), and the `verify_schema` tests of the `psibase`
+crate, which need `PSIBASE_DATADIR` to name the packages of a build of
+this branch (ctest's `rs-tests` sets it).

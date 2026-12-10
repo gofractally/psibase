@@ -228,6 +228,32 @@ it, each with what it needs.
 | Safari: nothing here is verified | The demo's `.localhost` names rule Safari out; no run on Safari itself | A run by hand on a network under a name Safari accepts |
 | An app in the list cannot be closed or unloaded | Left out on purpose (decision 3) | A decision; small |
 
+## What the dock will and will not show (the tightening of 12-09)
+
+`SESSION-MODEL.md` beside this file says why. What a person meets:
+
+- **Only the apps of the dock's list are shown in it.** An address that
+  names any other account (`home.<network>/@<account>/`) gets one line, "…is
+  not one of the apps here.", and a link that opens that site in a tab of its
+  own. Alternative not taken: showing any account's site in a frame, as
+  before; such a site was told who is signed in.
+- **An app whose own host is entered as another account is taken away**, not
+  covered: the dock's note says which account it is entered as, with the one
+  press that opens it as this one. Alternative: leaving its page under the
+  note, which showed one account's figures in another's dock.
+- **Another app's approval page is put on top only for the app in front**,
+  and takes no press for 1.2 s after it appears. A background app's request
+  is answered "not now"; it is not brought forward. Alternative: bringing
+  the asking app forward, as before.
+- **A background app's calls are still carried** (a wallet stays current
+  while another app is in front); nothing is raised for it.
+- **When the account changes, every app's frame is discarded.** After a
+  switch in the dock the page is loaded anew. If the account changes in
+  another tab, the dock notices from the supervisor, tells no app, drops
+  every frame and starts again as the account signed in now.
+- **An app that cannot open here** after its round is said so without
+  blaming the browser, unless the browser really says nothing of who asks.
+
 ## Not done
 
 - The wallet's page still makes a supervisor frame of its own for the parts
@@ -246,6 +272,9 @@ it, each with what it needs.
   installed and their pages allow the dock to frame them.
 
 ## Run the tests
+
+The walk's asking app stands at the account `bridge` (the dock shows only
+listed apps), so the chain under test is booted WITHOUT the Bridge package.
 
 ```sh
 cd packages/user/Home/ui && yarn vitest run

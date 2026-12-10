@@ -154,9 +154,9 @@ pub fn delta_sync(
     Ok(result)
 }
 
-/// How [`delta_sync_stream`] groups what it applies: the deltas received
-/// are applied, and the state published, when this many wait or their
-/// bytes reach this (and at the end of the stream).
+/// How [`Join`] groups what it applies: the deltas received are applied,
+/// and the state published, when this many wait or their bytes reach this
+/// (and at the end of the stream).
 #[derive(Debug, Clone, Copy)]
 pub struct Batch {
     pub deltas: usize,
@@ -172,164 +172,296 @@ impl Default for Batch {
 trait Link: std::io::Read + std::io::Write {}
 impl<T: std::io::Read + std::io::Write> Link for T {}
 
-/// [`delta_sync`] over the stream of the node at `address` (`host:port`
-/// of its HTTP listener, or the path of its unix socket;
-/// `crate::delta_stream`): one WebSocket, every delta as it comes. Each
-/// is checked and applied as [`delta_sync`] does, in groups ([`Batch`]):
-/// a group is applied whole, with the move of the head, or not at all, so
-/// a joiner that is stopped at any point goes on from its head when it is
-/// run again.
+/// What a [`Join`] is to do.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct JoinOptions {
+    /// A database with no state asks for a delta set
+    /// (`doc/consensus/state-deltas.md`, section 12).
+    pub from_set: bool,
+    /// The join stops at the block before this one, and fails if the
+    /// stream's headers do not lead to it. A set is asked for from before
+    /// it.
+    pub trusted_head: Option<Checksum256>,
+    pub batch: Batch,
+}
+
+/// What a [`Join`] has just done, for whoever watches it.
+#[derive(Debug, Clone, Copy)]
+pub enum Progress {
+    /// The set's block is here and is the one its id names.
+    Set { checkpoint: BlockNum, id: Checksum256, deltas: usize },
+    /// A chunk of the set's delta `entry` was checked and written (`of`
+    /// deltas in the set; `bytes` of the set so far).
+    Chunk { entry: usize, of: usize, bytes: u64 },
+    /// Every delta of the set is here and checked; nothing is applied yet.
+    SetWhole { checkpoint: BlockNum },
+    /// The set is applied: the head is its checkpoint.
+    SetApplied { checkpoint: BlockNum },
+    /// A group of block deltas is applied: the head, and the block deltas
+    /// applied so far.
+    Group { head: BlockNum, deltas: u64 },
+}
+
+/// A set being taken: its schedule, the entry and the chunks of it so
+/// far, the file being written.
+struct Taking {
+    schedule: psinode_native::state_delta_set::Schedule,
+    directory: Vec<u8>,
+    entry: usize,
+    chunks: Vec<(Checksum256, u32)>,
+    file: Option<(std::fs::File, std::path::PathBuf)>,
+}
+
+/// Joining by state deltas, a message of the stream at a time
+/// (`crate::delta_stream`): the joiner's side, with no connection in it.
+/// [`delta_sync_stream`] and the node (`crate::delta_join`) feed it the
+/// messages of a peer; the tests feed it messages of their own.
 ///
-/// Unlike [`delta_sync`] the headers are not all there before the first
-/// delta is applied: a stream that does not reach `trusted_head` is found
-/// out at its end, and the database then holds a state nobody vouched
-/// for (the error says so).
+/// Each delta is checked and applied as [`delta_sync`] does, in groups
+/// ([`Batch`]): a group is applied whole, with the move of the head, or
+/// not at all. A join that is stopped at any point is taken up by a new
+/// `Join` on the same database: it asks for what follows the database's
+/// head, so no delta is applied twice.
 ///
-/// `from_set`: a database with no state asks for the node's delta set
-/// (`doc/consensus/state-deltas.md`, section 12) and, if the node has
-/// one, takes the base and the merged deltas after it, checks each chunk
-/// and each file against the set, applies them in one transaction, and
-/// goes on with the block deltas after the checkpoint. The set id is
-/// the node's word: nothing attests it yet.
+/// From a set ([`JoinOptions::from_set`], a database with no state): the
+/// base and the merged deltas after it are checked chunk by chunk and
+/// file by file against the set and kept; they are applied only when the
+/// delta of the set's last block has come too, in one transaction of the
+/// store with what names that delta (`state_deltas::apply_set_with_head_delta`).
+/// A join stopped before that has no state and begins again; one stopped
+/// after it has a head whose delta it can name. The set id is the
+/// peer's word: nothing attests it yet.
 ///
-/// `progress`: called after each group with the head and the deltas
-/// applied so far.
-#[allow(clippy::too_many_arguments)]
-pub fn delta_sync_stream(
-    database: &Path,
-    address: &str,
-    host: &str,
-    from_set: bool,
-    trusted_head: Option<Checksum256>,
-    batch: Batch,
-    notes: &mut Vec<String>,
-    progress: &mut dyn FnMut(BlockNum, u64),
-) -> Result<Synced, String> {
-    use crate::delta_stream::{
-        read_delta_frame, FRAME_CHUNK, FRAME_DELTA, FRAME_END, FRAME_ERROR, FRAME_SET, STATE_DELTA_STREAM_TARGET,
-    };
-    use psinode_native::state_delta_merger::{merged_directory, state_file};
-    use psinode_native::state_delta_set::{file_of, made_of, set_directory, set_id, Mapped, Schedule};
-    use std::io::Write;
-    use psinode_http::tungstenite::{self, protocol::WebSocketConfig, Message};
-    std::fs::create_dir_all(database).map_err(|e| format!("{}: {e}", database.display()))?;
-    let config = DatabaseConfig::with_sizes(32 * 1024 * 1024);
-    let shared = SharedDatabase::open(database, &config, OpenMode::Resize)
-        .map_err(|e| format!("{}: {e}", database.display()))?;
-    let wasm_cache = WasmCache::new(1, None).map_err(|e| e.to_string())?;
-    let system_context = Rc::new(SystemContext::new(shared.clone(), wasm_cache));
-    let writer = shared.create_writer();
-    let store = state_deltas::directory_of(&shared.directory());
-    let local_head = {
+/// With a trusted head the join stops at the block before it. The headers
+/// are not all there before the first delta is applied: a stream whose
+/// block of that number is another block is refused when that header
+/// comes, and what was applied before it is the peer's word (the error
+/// says so). The caller that can should ask the peer for that header
+/// first (`crate::delta_join`).
+pub struct Join {
+    system_context: Rc<SystemContext>,
+    writer: psinode_native::db::WriterPtr,
+    store: std::path::PathBuf,
+    merged: std::path::PathBuf,
+    options: JoinOptions,
+    local_head: Option<psibase::BlockInfo>,
+    result: Synced,
+    /// The block whose delta comes next.
+    expected: BlockNum,
+    /// The id of the last header received: the next one builds on it.
+    last_header: Option<Checksum256>,
+    waiting: Vec<(Vec<u8>, BlockHeader)>,
+    waiting_bytes: usize,
+    head: Option<psibase::BlockInfo>,
+    found_trusted: bool,
+    /// What the peer said when it ended the stream with an error.
+    failed: Option<String>,
+    taking: Option<Taking>,
+    /// A set whose deltas are all here and checked, and which waits for
+    /// the delta of its last block.
+    whole: Option<Taking>,
+    since: Instant,
+}
+
+impl Join {
+    /// Opens (or creates) the database at `database`. It must not be open
+    /// anywhere else.
+    pub fn open(database: &Path, config: &DatabaseConfig, options: JoinOptions) -> Result<Join, String> {
+        std::fs::create_dir_all(database).map_err(|e| format!("{}: {e}", database.display()))?;
+        let shared = SharedDatabase::open(database, config, OpenMode::Resize)
+            .map_err(|e| format!("{}: {e}", database.display()))?;
+        // (a system context to name the store; nothing is ever executed in it)
+        let wasm_cache = WasmCache::new(1, None).map_err(|e| e.to_string())?;
+        let system_context = Rc::new(SystemContext::new(shared.clone(), wasm_cache));
+        let writer = shared.create_writer();
+        let store = state_deltas::directory_of(&shared.directory());
+        let local_head = {
+            let db = Database::new(shared.clone(), shared.get_head());
+            let _reading = db.start_read().map_err(|e| e.to_string())?;
+            db.kv_get::<StatusRow, _>(StatusRow::DB, &psibase::status_key())
+                .map_err(|e| e.to_string())?
+                .and_then(|status| status.head)
+        };
+        let from = local_head.as_ref().map(|head| head.header.blockNum);
+        Ok(Join {
+            system_context,
+            writer,
+            merged: psinode_native::state_delta_merger::merged_directory(&store),
+            store,
+            options,
+            result: Synced { from, ..Default::default() },
+            expected: from.map_or(2, |n| n + 1),
+            local_head,
+            last_header: None,
+            waiting: Vec::new(),
+            waiting_bytes: 0,
+            head: None,
+            found_trusted: false,
+            failed: None,
+            taking: None,
+            whole: None,
+            since: Instant::now(),
+        })
+    }
+
+    /// The head of the database as it is now.
+    pub fn head(&self) -> Option<(BlockNum, Checksum256)> {
+        self.head.as_ref().or(self.local_head.as_ref()).map(|head| (head.header.blockNum, head.blockId))
+    }
+
+    /// The block of the database's block log with this number, if it has it.
+    pub fn block_id_of(&self, number: BlockNum) -> Result<Option<Checksum256>, String> {
+        let shared = &self.system_context.shared_database;
         let db = Database::new(shared.clone(), shared.get_head());
         let _reading = db.start_read().map_err(|e| e.to_string())?;
-        db.kv_get::<StatusRow, _>(StatusRow::DB, &psibase::status_key())
-            .map_err(|e| e.to_string())?
-            .and_then(|status| status.head)
-    };
-    let mut result = Synced { from: local_head.as_ref().map(|head| head.header.blockNum), ..Default::default() };
-
-    let error = |e: std::io::Error| format!("{address}: {e}");
-    let link: Box<dyn Link> = if address.contains('/') {
-        Box::new(std::os::unix::net::UnixStream::connect(address).map_err(error)?)
-    } else {
-        let link = std::net::TcpStream::connect(address).map_err(error)?;
-        let _ = link.set_nodelay(true);
-        Box::new(link)
-    };
-    // (a delta is one message; the largest is as large as the largest block's writes)
-    let limits = WebSocketConfig::default().max_message_size(Some(1 << 30)).max_frame_size(Some(1 << 30));
-    let (mut socket, _) =
-        tungstenite::client::client_with_config(format!("ws://{host}{STATE_DELTA_STREAM_TARGET}"), link, Some(limits))
-            .map_err(|e| format!("{address}: {e}"))?;
-    let position = match &local_head {
-        Some(head) => format!("{{\"after\":{},\"id\":\"{}\"}}", head.header.blockNum, psio::hex::to_hex(&head.blockId)),
-        None if from_set => "{\"after\":1,\"set\":true}".to_string(),
-        None => "{\"after\":1}".to_string(),
-    };
-    socket.send(Message::Text(position.into())).map_err(|e| format!("{address}: {e}"))?;
-
-    let mut expected = result.from.map_or(2, |n| n + 1);
-    // The id of the last header received: the next one builds on it.
-    let mut last_header: Option<Checksum256> = None;
-    let mut waiting: Vec<(Vec<u8>, BlockHeader)> = Vec::new();
-    let mut waiting_bytes = 0usize;
-    let mut head = None;
-    let mut found_trusted = false;
-    let mut failed: Option<String> = None;
-    let mut since = Instant::now();
-    // A set being taken: its schedule, the entry and the chunks of it so
-    // far, the file being written.
-    struct Taking {
-        schedule: Schedule,
-        entry: usize,
-        chunks: Vec<(Checksum256, u32)>,
-        file: Option<(std::fs::File, std::path::PathBuf)>,
+        Ok(db.get_block_header(number).map_err(|e| e.to_string())?.map(|header| psibase::block_id(&header)))
     }
-    let mut taking: Option<Taking> = None;
-    // The head a set left, whose own delta comes next and is kept, not applied.
-    let mut set_head: Option<psibase::BlockInfo> = None;
-    let mut keep_only = false;
-    let merged = merged_directory(&store);
-    let mut apply = |waiting: &mut Vec<(Vec<u8>, BlockHeader)>, result: &mut Synced| -> Result<(), String> {
-        if waiting.is_empty() {
+
+    fn trusted_num(&self) -> Option<BlockNum> {
+        self.options.trusted_head.map(|id| psibase::get_block_num(&id))
+    }
+
+    /// What this join asks the peer for: the one text message of the
+    /// stream.
+    pub fn request(&self) -> crate::delta_stream::Request {
+        match &self.local_head {
+            Some(head) => crate::delta_stream::Request {
+                after: head.header.blockNum,
+                id: Some(head.blockId),
+                set: false,
+                before: None,
+            },
+            None => crate::delta_stream::Request {
+                after: 1,
+                id: None,
+                set: self.options.from_set,
+                before: self.trusted_num().filter(|_| self.options.from_set),
+            },
+        }
+    }
+
+    fn apply(&mut self, progress: &mut dyn FnMut(Progress)) -> Result<(), String> {
+        if self.waiting.is_empty() {
             return Ok(());
         }
         let started = Instant::now();
-        let group: Vec<(&[u8], &BlockHeader)> = waiting.iter().map(|(bytes, header)| (&bytes[..], header)).collect();
+        let group: Vec<(&[u8], &BlockHeader)> = self.waiting.iter().map(|(bytes, header)| (&bytes[..], header)).collect();
         let first = group[0].1.blockNum - 1;
-        let joined = state_deltas::apply_block_deltas(&system_context, &writer, &group, Some(&store))
+        let joined = state_deltas::apply_block_deltas(&self.system_context, &self.writer, &group, Some(&self.store))
             .map_err(|e| format!("blocks {first} to {}: {e}", first + group.len() as u32 - 1))?;
-        result.applying += started.elapsed();
-        result.deltas += group.len() as u64;
-        for (sum, n) in result.records.iter_mut().zip(joined.applied.records) {
+        self.result.applying += started.elapsed();
+        self.result.deltas += group.len() as u64;
+        for (sum, n) in self.result.records.iter_mut().zip(joined.applied.records) {
             *sum += n;
         }
-        progress(joined.head.header.blockNum, result.deltas);
-        head = Some(joined.head);
-        waiting.clear();
+        // (where the block log begins: written with every group, so that a
+        // join stopped after any of them leaves a database a node can
+        // start on)
+        state_deltas::finish_join(&self.system_context, &self.writer, &joined.head).map_err(|e| e.to_string())?;
+        progress(Progress::Group { head: joined.head.header.blockNum, deltas: self.result.deltas });
+        self.head = Some(joined.head);
+        self.waiting.clear();
+        self.waiting_bytes = 0;
         Ok(())
-    };
-    loop {
-        let message = socket.read().map_err(|e| format!("{address}: the stream ended before its end: {e}"))?;
-        let Message::Binary(frame) = message else {
-            if let Message::Close(reason) = &message {
+    }
+
+    /// The header that came with a delta is of the chain as far as this
+    /// join can tell: it builds on the header before, and if it is of the
+    /// trusted block's number it is the trusted block. `true`: it is the
+    /// trusted block.
+    fn link(&mut self, header: &BlockHeader) -> Result<bool, String> {
+        let block = header.blockNum.wrapping_sub(1);
+        if self.last_header.is_some_and(|id| id != header.previous) {
+            return Err(format!("the header of block {} does not build on the header of block {block}", header.blockNum));
+        }
+        let id = psibase::block_id(header);
+        if let Some(trusted) = self.options.trusted_head {
+            let number = psibase::get_block_num(&trusted);
+            if header.blockNum == number && id != trusted {
                 return Err(format!(
-                    "{address}: the node closed the stream{}",
-                    reason.as_ref().map(|r| format!(": {}", r.reason)).unwrap_or_default()
+                    "block {number} of the peer's chain is {}, not the trusted block {}: nothing more of it is applied{}",
+                    psio::hex::to_hex(&id),
+                    psio::hex::to_hex(&trusted),
+                    self.unvouched()
                 ));
             }
-            continue;
-        };
+            if header.blockNum > number {
+                return Err(format!(
+                    "the stream is past the trusted block {} without having given it{}",
+                    psio::hex::to_hex(&trusted),
+                    self.unvouched()
+                ));
+            }
+        }
+        self.last_header = Some(id);
+        Ok(self.options.trusted_head == Some(id))
+    }
+
+    /// What an error that ends a join says of the state this join applied
+    /// before it.
+    fn unvouched(&self) -> String {
+        match (self.head.as_ref(), self.result.from) {
+            (Some(head), from) if from != Some(head.header.blockNum) => {
+                format!(" (the state this join applied, to block {}, is the peer's word)", head.header.blockNum)
+            }
+            _ => String::new(),
+        }
+    }
+
+    /// One binary message of the stream. `true`: the join needs no more
+    /// (it is at the block before the trusted head, or the stream ended).
+    /// An error ends the join: what was applied before it stays, each
+    /// group whole.
+    pub fn frame(&mut self, frame: &[u8], progress: &mut dyn FnMut(Progress)) -> Result<bool, String> {
+        use crate::delta_stream::{read_delta_frame, FRAME_CHUNK, FRAME_DELTA, FRAME_END, FRAME_ERROR, FRAME_SET};
+        use psinode_native::state_delta_merger::{sets_directory, state_file};
+        use psinode_native::state_delta_set::{file_of, keep_schedule, made_of, set_directory, set_id, Mapped, Schedule};
+        use std::io::Write;
         match frame.first() {
             Some(&FRAME_SET) => {
-                if local_head.is_some() || taking.is_some() || set_head.is_some() || result.deltas != 0 || !waiting.is_empty() || frame.len() < 41 {
-                    return Err(format!("{address}: a delta set where none comes"));
+                if self.local_head.is_some()
+                    || self.taking.is_some()
+                    || self.whole.is_some()
+                    || self.head.is_some()
+                    || self.result.deltas != 0
+                    || !self.waiting.is_empty()
+                    || !self.options.from_set
+                    || frame.len() < 41
+                {
+                    return Err("a delta set where none comes".to_string());
                 }
                 let checkpoint = u32::from_le_bytes(frame[1..5].try_into().expect("4"));
                 let id: Checksum256 = frame[5..37].try_into().expect("32");
                 let block_len = u32::from_le_bytes(frame[37..41].try_into().expect("4")) as usize;
                 if frame.len() < 41 + block_len {
-                    return Err(format!("{address}: a delta set that is cut short"));
+                    return Err("a delta set that is cut short".to_string());
                 }
                 let block = &frame[41..41 + block_len];
                 if set_id(block) != id {
-                    return Err(format!("{address}: the delta set's block is not the one its id names"));
+                    return Err("the delta set's block is not the one its id names".to_string());
                 }
-                let text = std::str::from_utf8(&frame[41 + block_len..]).map_err(|_| format!("{address}: the delta set's state is not text"))?;
+                let text = std::str::from_utf8(&frame[41 + block_len..]).map_err(|_| "the delta set's state is not text".to_string())?;
                 let schedule = Schedule::from_text(text, |_| None)?;
                 // Every delta's id, size and place are now known from the
                 // block the id names.
                 if schedule.checkpoint != Some(checkpoint) || schedule.entries.is_empty() || set_directory(&schedule.entries) != block {
-                    return Err(format!("{address}: the delta set's state is not of the set"));
+                    return Err("the delta set's state is not of the set".to_string());
                 }
-                std::fs::create_dir_all(&merged).map_err(|e| format!("{}: {e}", merged.display()))?;
-                result.set = Some(JoinedSet { checkpoint, id, deltas: schedule.entries.len(), ..Default::default() });
-                taking = Some(Taking { schedule, entry: 0, chunks: Vec::new(), file: None });
+                // The headers after the set must lead to the trusted block.
+                if let Some(number) = self.trusted_num().filter(|number| checkpoint >= *number) {
+                    return Err(format!(
+                        "the delta set is at block {checkpoint}, which is not below the trusted block {number}: nothing of it is applied"
+                    ));
+                }
+                std::fs::create_dir_all(&self.merged).map_err(|e| format!("{}: {e}", self.merged.display()))?;
+                self.result.set = Some(JoinedSet { checkpoint, id, deltas: schedule.entries.len(), ..Default::default() });
+                progress(Progress::Set { checkpoint, id, deltas: schedule.entries.len() });
+                self.taking = Some(Taking { schedule, directory: block.to_vec(), entry: 0, chunks: Vec::new(), file: None });
+                Ok(false)
             }
             Some(&FRAME_CHUNK) => {
-                let Some(taken) = taking.as_mut().filter(|_| frame.len() >= 9) else {
-                    return Err(format!("{address}: a piece of a delta set where none comes"));
+                let Some(taken) = self.taking.as_mut().filter(|_| frame.len() >= 9) else {
+                    return Err("a piece of a delta set where none comes".to_string());
                 };
                 let entry = &taken.schedule.entries[taken.entry];
                 let index = u32::from_le_bytes(frame[1..5].try_into().expect("4")) as usize;
@@ -341,15 +473,15 @@ pub fn delta_sync_stream(
                     || chunk != taken.chunks.len()
                     || bytes.len() as u64 != left.min(psinode_native::state_delta::CHUNK as u64)
                 {
-                    return Err(format!("{address}: not the next piece of the delta of blocks {} to {}", entry.first, entry.last));
+                    return Err(format!("not the next piece of the delta of blocks {} to {}", entry.first, entry.last));
                 }
                 let checking = Instant::now();
                 taken.chunks.push((psibase::sha256(bytes), bytes.len() as u32));
-                let set = result.set.as_mut().expect("with the set");
+                let set = self.result.set.as_mut().expect("with the set");
                 set.checking += checking.elapsed();
                 set.bytes += bytes.len() as u64;
                 if taken.file.is_none() {
-                    let path = merged.join(format!("{}.partial", entry.name()));
+                    let path = self.merged.join(format!("{}.partial", entry.name()));
                     let file = std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
                     taken.file = Some((file, path));
                 }
@@ -358,141 +490,241 @@ pub fn delta_sync_stream(
                 if had + bytes.len() as u64 == entry.made.reference.size {
                     // The file is whole: its tree must be the one the set links.
                     if made_of(&taken.chunks) != entry.made {
+                        let (_, path) = taken.file.take().expect("made");
+                        let _ = std::fs::remove_file(&path);
                         return Err(format!(
-                            "{address}: the delta of blocks {} to {} is not the one the set names",
+                            "the delta of blocks {} to {} is not the one the set names: nothing of the set is applied",
                             entry.first, entry.last
                         ));
                     }
                     let (file, path) = taken.file.take().expect("made");
                     drop(file);
-                    let to = file_of(&merged, &entry.made.reference.id);
+                    let to = file_of(&self.merged, &entry.made.reference.id);
                     std::fs::rename(&path, &to).map_err(|e| format!("{}: {e}", to.display()))?;
                     taken.chunks.clear();
                     taken.entry += 1;
                 }
+                progress(Progress::Chunk { entry: index, of: taken.schedule.entries.len(), bytes: set.bytes });
                 if taken.entry == taken.schedule.entries.len() {
-                    // Every delta of the set is here and checked: the
-                    // base, then each after it, in one transaction.
-                    let taken = taking.take().expect("there");
-                    result.fetching += since.elapsed();
-                    let started = Instant::now();
-                    let mut maps = Vec::new();
-                    for entry in &taken.schedule.entries {
-                        let path = file_of(&merged, &entry.made.reference.id);
-                        maps.push(Mapped::open(&path).map_err(|e| format!("{}: {e}", path.display()))?);
-                    }
-                    let slices: Vec<&[u8]> = maps.iter().map(|m| m.as_ref()).collect();
-                    // (the node that starts on this database goes on merging from here)
-                    let state = state_file(&store);
-                    std::fs::write(&state, taken.schedule.to_text()).map_err(|e| format!("{}: {e}", state.display()))?;
-                    let set = result.set.as_mut().expect("with the set");
-                    let joined = state_deltas::apply_set(&system_context, &writer, &slices, set.checkpoint)
-                        .map_err(|e| format!("the delta set at block {}: {e}", set.checkpoint))?;
-                    set.records = joined.applied.records;
-                    set.applying = started.elapsed();
-                    expected = set.checkpoint;
-                    keep_only = true;
-                    set_head = Some(joined.head);
-                    since = Instant::now();
+                    // Every delta of the set is here and checked. They are
+                    // applied when the delta of the set's last block has
+                    // come: the head must be one this node can name the
+                    // delta of.
+                    let checkpoint = set.checkpoint;
+                    self.whole = self.taking.take();
+                    self.expected = checkpoint;
+                    self.result.fetching += self.since.elapsed();
+                    self.since = Instant::now();
+                    progress(Progress::SetWhole { checkpoint });
                 }
+                Ok(false)
             }
-            Some(&FRAME_DELTA) if taking.is_some() => {
-                return Err(format!("{address}: a block's delta before the delta set is whole"));
-            }
-            Some(&FRAME_DELTA) if keep_only => {
-                // The delta of the checkpoint's own block: this node has
-                // its state already. It is kept, so that the node can name
-                // it when it runs the next block.
-                let delta = read_delta_frame(&frame)?;
-                let head = set_head.as_ref().expect("with the set");
-                if delta.block_num != expected
-                    || delta.next_header.blockNum != expected + 1
-                    || delta.next_header.previousDelta != Some(delta.reference)
-                    || psinode_native::state_delta::reference(delta.delta) != delta.reference
-                    || delta.next_header.previous != head.blockId
-                {
+            Some(&FRAME_DELTA) if self.taking.is_some() => Err("a block's delta before the delta set is whole".to_string()),
+            Some(&FRAME_DELTA) if self.whole.is_some() => {
+                // The delta of the checkpoint's own block: the set's state
+                // has it already. It is kept, with what names it, in the
+                // publication that makes the set's state the head.
+                let delta = read_delta_frame(frame)?;
+                let expected = self.expected;
+                if delta.block_num != expected || delta.next_header.blockNum != expected + 1 {
                     return Err(format!("block {expected}: not the delta of the delta set's last block"));
                 }
-                state_deltas::write_stored(&store, &head.blockId, delta.delta).map_err(|e| format!("{}: {e}", store.display()))?;
-                // What names it goes to the head's entry: the node holds
-                // the header of the next block to it.
-                system_context
-                    .shared_database
-                    .set_delta_reference(&writer, &head.blockId, &delta.reference)
-                    .map_err(|e| e.to_string())?;
-                last_header = Some(psibase::block_id(&delta.next_header));
-                found_trusted = trusted_head.is_some_and(|trusted| Some(trusted) == last_header);
-                expected += 1;
-                keep_only = false;
-                if found_trusted {
-                    break;
+                let found = self.link(&delta.next_header)?;
+                let taken = self.whole.take().expect("checked");
+                self.result.fetching += self.since.elapsed();
+                let started = Instant::now();
+                let mut maps = Vec::new();
+                for entry in &taken.schedule.entries {
+                    let path = file_of(&self.merged, &entry.made.reference.id);
+                    maps.push(Mapped::open(&path).map_err(|e| format!("{}: {e}", path.display()))?);
                 }
+                let slices: Vec<&[u8]> = maps.iter().map(|m| m.as_ref()).collect();
+                // The node that starts on this database goes on merging
+                // from here: the schedule is its own before the state is
+                // (a join stopped between the two has no state and takes
+                // a set again, which replaces this).
+                let sets = sets_directory(&self.store);
+                std::fs::create_dir_all(&sets).map_err(|e| format!("{}: {e}", sets.display()))?;
+                let set_file = sets.join(format!("{expected:08x}.set"));
+                std::fs::write(&set_file, &taken.directory).map_err(|e| format!("{}: {e}", set_file.display()))?;
+                keep_schedule(&sets, &taken.schedule)?;
+                let state = state_file(&self.store);
+                let partial = state.with_extension("partial");
+                std::fs::write(&partial, taken.schedule.to_text())
+                    .and_then(|()| std::fs::rename(&partial, &state))
+                    .map_err(|e| format!("{}: {e}", state.display()))?;
+                let joined = state_deltas::apply_set_with_head_delta(
+                    &self.system_context,
+                    &self.writer,
+                    &slices,
+                    expected,
+                    &state_deltas::HeadDelta { bytes: delta.delta, next_header: &delta.next_header, store: Some(&self.store) },
+                )
+                .map_err(|e| format!("the delta set at block {expected}: {e}"))?;
+                state_deltas::finish_join(&self.system_context, &self.writer, &joined.head).map_err(|e| e.to_string())?;
+                let set = self.result.set.as_mut().expect("with the set");
+                set.records = joined.applied.records;
+                set.applying = started.elapsed();
+                self.head = Some(joined.head);
+                self.expected += 1;
+                self.found_trusted = found;
+                self.since = Instant::now();
+                progress(Progress::SetApplied { checkpoint: expected });
+                Ok(found)
             }
             Some(&FRAME_DELTA) => {
-                let delta = read_delta_frame(&frame)?;
+                let delta = read_delta_frame(frame)?;
+                let expected = self.expected;
                 if delta.block_num != expected {
                     return Err(format!("the stream gave block {} where block {expected} comes", delta.block_num));
                 }
-                if delta.next_header.blockNum != expected + 1
-                    || delta.next_header.previousDelta != Some(delta.reference)
-                {
+                if delta.next_header.blockNum != expected + 1 || delta.next_header.previousDelta != Some(delta.reference) {
                     return Err(format!("block {expected}: the message's header does not name the message's delta"));
                 }
-                if last_header.is_some_and(|id| id != delta.next_header.previous) {
-                    return Err(format!("the header of block {} does not build on the header of block {expected}", expected + 1));
+                let found = self.link(&delta.next_header)?;
+                self.result.delta_bytes += delta.delta.len() as u64;
+                self.waiting_bytes += delta.delta.len();
+                self.waiting.push((delta.delta.to_vec(), delta.next_header));
+                self.expected += 1;
+                self.found_trusted = found;
+                self.result.fetching += self.since.elapsed();
+                if found || self.waiting.len() >= self.options.batch.deltas || self.waiting_bytes >= self.options.batch.bytes {
+                    self.apply(progress)?;
                 }
-                let id = psibase::block_id(&delta.next_header);
-                last_header = Some(id);
-                result.delta_bytes += delta.delta.len() as u64;
-                waiting_bytes += delta.delta.len();
-                waiting.push((delta.delta.to_vec(), delta.next_header));
-                expected += 1;
-                found_trusted = trusted_head.is_some_and(|trusted| trusted == id);
-                result.fetching += since.elapsed();
-                if found_trusted || waiting.len() >= batch.deltas || waiting_bytes >= batch.bytes {
-                    apply(&mut waiting, &mut result)?;
-                    waiting_bytes = 0;
-                }
-                since = Instant::now();
-                if found_trusted {
-                    break;
-                }
+                self.since = Instant::now();
+                Ok(found)
             }
-            Some(&FRAME_END) => break,
+            Some(&FRAME_END) => {
+                self.result.fetching += self.since.elapsed();
+                self.apply(progress)?;
+                Ok(true)
+            }
             Some(&FRAME_ERROR) => {
-                failed = Some(format!("{address}: {}", String::from_utf8_lossy(&frame[1..])));
-                break;
+                self.failed = Some(String::from_utf8_lossy(&frame[1..]).into_owned());
+                self.result.fetching += self.since.elapsed();
+                self.apply(progress)?;
+                Ok(true)
             }
-            _ => return Err(format!("{address}: not a message of the state delta stream")),
+            _ => Err("not a message of the state delta stream".to_string()),
         }
     }
-    result.fetching += since.elapsed();
-    apply(&mut waiting, &mut result)?;
-    drop(apply);
+
+    /// After the last message ([`Self::frame`] gave `true`): what the join
+    /// did, or why it is not where it was to end.
+    pub fn finish(mut self, notes: &mut Vec<String>) -> Result<Synced, String> {
+        if self.taking.is_some() {
+            return Err(self.failed.take().unwrap_or_else(|| "the stream ended before the delta set was whole".to_string()));
+        }
+        if self.whole.is_some() {
+            return Err(self.failed.take().unwrap_or_else(|| {
+                "the stream ended before the delta of the delta set's last block: nothing of the set is applied".to_string()
+            }));
+        }
+        self.result.head = self.head();
+        if let Some(e) = self.failed.take() {
+            return Err(e);
+        }
+        // A join that was at the block before the trusted one when it
+        // began (one that is run again after it ended) has nothing to
+        // take: the stream gives the header of the trusted block only with
+        // the delta of the block before it.
+        let was_there = self.trusted_num().is_some_and(|number| self.result.from.is_some_and(|from| from + 1 >= number));
+        if was_there && self.result.deltas == 0 {
+            notes.push(format!(
+                "the database was at block {} already, at or past the block before the trusted block: nothing was taken",
+                self.result.from.unwrap_or(0)
+            ));
+            return Ok(self.result);
+        }
+        match self.options.trusted_head {
+            Some(id) if !self.found_trusted && self.result.head.is_none_or(|(_, head)| head != id) => Err(format!(
+                "the stream did not reach the trusted block {}: the state applied (to block {}) is the peer's word",
+                psio::hex::to_hex(&id),
+                self.result.head.map_or(0, |(n, _)| n)
+            )),
+            Some(_) => Ok(self.result),
+            None => {
+                notes.push("no trusted head was given: the headers are linked to each other and taken on the peer's word".to_string());
+                Ok(self.result)
+            }
+        }
+    }
+}
+
+/// Feeds `join` the stream of the node at `address` (`host:port` of its
+/// HTTP listener, or the path of its unix socket; `crate::delta_stream`):
+/// one WebSocket, every message as it comes, until the join needs no
+/// more. `read_timeout`: how long a message is waited for.
+pub fn run_stream(
+    join: &mut Join,
+    address: &str,
+    host: &str,
+    read_timeout: Option<Duration>,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<(), String> {
+    use crate::delta_stream::STATE_DELTA_STREAM_TARGET;
+    use psinode_http::tungstenite::{self, protocol::WebSocketConfig, Message};
+    let error = |e: std::io::Error| format!("{address}: {e}");
+    let link: Box<dyn Link> = if address.contains('/') {
+        let link = std::os::unix::net::UnixStream::connect(address).map_err(error)?;
+        link.set_read_timeout(read_timeout).map_err(error)?;
+        Box::new(link)
+    } else {
+        let link = std::net::TcpStream::connect(address).map_err(error)?;
+        let _ = link.set_nodelay(true);
+        link.set_read_timeout(read_timeout).map_err(error)?;
+        Box::new(link)
+    };
+    // (a delta is one message; the largest is as large as the largest block's writes)
+    let limits = WebSocketConfig::default().max_message_size(Some(1 << 30)).max_frame_size(Some(1 << 30));
+    let (mut socket, _) =
+        tungstenite::client::client_with_config(format!("ws://{host}{STATE_DELTA_STREAM_TARGET}"), link, Some(limits))
+            .map_err(|e| format!("{address}: {e}"))?;
+    socket.send(Message::Text(join.request().to_text().into())).map_err(|e| format!("{address}: {e}"))?;
+    loop {
+        let message = socket.read().map_err(|e| format!("{address}: the stream ended before its end: {e}"))?;
+        let Message::Binary(frame) = message else {
+            if let Message::Close(reason) = &message {
+                return Err(format!(
+                    "{address}: the node closed the stream{}",
+                    reason.as_ref().map(|r| format!(": {}", r.reason)).unwrap_or_default()
+                ));
+            }
+            continue;
+        };
+        if join.frame(&frame, progress).map_err(|e| format!("{address}: {e}"))? {
+            break;
+        }
+    }
     let _ = socket.close(None);
-    if taking.is_some() {
-        return Err(failed.unwrap_or_else(|| format!("{address}: the stream ended before the delta set was whole")));
-    }
-    let head = head.or(set_head);
-    if let Some(head) = &head {
-        state_deltas::finish_join(&system_context, &writer, head).map_err(|e| e.to_string())?;
-    }
-    result.head = head.or(local_head).map(|head| (head.header.blockNum, head.blockId));
-    if let Some(e) = failed {
-        return Err(e);
-    }
-    match trusted_head {
-        Some(id) if !found_trusted && result.head.is_none_or(|(_, head)| head != id) => Err(format!(
-            "the stream did not reach the trusted block {}: the state applied (to block {}) is the peer's word",
-            psio::hex::to_hex(&id),
-            result.head.map_or(0, |(n, _)| n)
-        )),
-        Some(_) => Ok(result),
-        None => {
-            notes.push("no trusted head was given: the headers are linked to each other and taken on the peer's word".to_string());
-            Ok(result)
+    Ok(())
+}
+
+/// [`delta_sync`] over the stream of the node at `address`
+/// ([`run_stream`], [`Join`]).
+///
+/// `from_set`: a database with no state asks for the node's delta set.
+/// `progress`: called after each group of block deltas with the head and
+/// the block deltas applied so far.
+#[allow(clippy::too_many_arguments)]
+pub fn delta_sync_stream(
+    database: &Path,
+    address: &str,
+    host: &str,
+    from_set: bool,
+    trusted_head: Option<Checksum256>,
+    batch: Batch,
+    notes: &mut Vec<String>,
+    progress: &mut dyn FnMut(BlockNum, u64),
+) -> Result<Synced, String> {
+    let config = DatabaseConfig::with_sizes(32 * 1024 * 1024);
+    let mut join = Join::open(database, &config, JoinOptions { from_set, trusted_head, batch })?;
+    run_stream(&mut join, address, host, None, &mut |event| {
+        if let Progress::Group { head, deltas } = event {
+            progress(head, deltas);
         }
-    }
+    })?;
+    join.finish(notes).map_err(|e| format!("{address}: {e}"))
 }
 
 /// One `GET` of `target` from the HTTP listener at `address` (`host:port`,

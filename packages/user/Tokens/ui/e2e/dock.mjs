@@ -170,6 +170,47 @@ await step(p, "in the frame, a send to bob@other-net.example is handed to the br
     return `the wallet said: "${said}"; the frame asked the dock to open bridge at ${heard.path}; ${asked ? "the dock asked once to open Bridge as the account; " : ""}Bridge is in front`;
 }, false);
 
+await step(p, "the approval page under the wallet host's own session: asked for as another account than the one the wallet's host is entered as, it shows one line and nothing of a request, of a balance or of the account's figures, and offers nothing to press in a frame; asked for as the same account, it goes on to the request", async () => {
+    const other = `zz${rand()}`;
+    const framedApproval = async (user, { settle = false } = {}) => {
+        // The page as the dock raises it: a frame of the dock's page, the account in its address.
+        await page.evaluate(
+            ([src]) => {
+                document.getElementById("probe-approval")?.remove();
+                const frame = document.createElement("iframe");
+                frame.id = "probe-approval";
+                frame.src = src;
+                frame.style.cssText = "position:fixed;right:0;bottom:0;width:420px;height:420px;z-index:99999;background:#fff";
+                document.body.append(frame);
+            },
+            [`https://tokens.${root}/approve.html?request=${"ab".repeat(16)}&user=${user}`],
+        );
+        const end = Date.now() + T;
+        for (;;) {
+            const f = page.frames().find((x) => x.parentFrame() === page.mainFrame() && x.url().includes("/approve.html") && x.url().includes(`user=${user}`));
+            const text = f ? (await f.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").trim() : "";
+            if (f && /The wallet is open as|This request is not known|not known here/.test(text)) return { f, text };
+            // (`settle`: a page that is past the check and waits for its plugin is an answer too.)
+            if (settle && f && Date.now() > end - T + 15000) return { f, text };
+            if (Date.now() > end) throw new Error(`the approval page asked for as ${user} shows: ${text.slice(0, 200)}`);
+            await page.waitForTimeout(200);
+        }
+    };
+    // As ANOTHER account than the wallet's host is entered as.
+    const wrong = await framedApproval(other);
+    check(wrong.text.includes(`The wallet is open as @${A} here, not as @${other}.`), `the page says: ${wrong.text}`);
+    check(!/100\.0000|PSI|Approve|Decline|balance/i.test(wrong.text), `the page shows more than the one line: ${wrong.text}`);
+    const buttons = await wrong.f.locator("button:visible").count();
+    check(buttons === 0, `${buttons} button(s) are offered in the frame`);
+    await shot("dock-approval-other-account");
+    // As the account the wallet's host IS entered as: the page goes on and asks the plugin (which knows no such request).
+    // (This frame is not one the dock made, so the plugin may not answer it: what is held is that the page is past the check.)
+    const right = await framedApproval(A, { settle: true });
+    check(!right.text.includes("The wallet is open as"), `asked for as the same account, the page says: ${right.text}`);
+    await page.evaluate(() => document.getElementById("probe-approval")?.remove());
+    return `as another account: "${wrong.text}"; as the same account: "${right.text.slice(0, 70)}"`;
+}, false);
+
 await step(p, "the Terminal, from the dock: the wallet's text screen shows PSI, and its token facts say the issuer's name of it", async () => {
     const asked = await open("cli", () => window.__cli?.ready === true);
     const f = frameOf(page, "cli");

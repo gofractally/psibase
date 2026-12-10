@@ -31,6 +31,10 @@ crash-points = ["psinode-http/test-faults"]
 # embedder. No crate of the node workspace enables it, so the psinode
 # binary is built without it and has none of that code.
 embedding = ["psinode-native/embedding"]
+# psinode-native's switch that weakens a safety rule, for
+# `cargo test -p psinode --features consensus-mutations --test consensus_sim`.
+# Never in a node.
+consensus-mutations = ["psinode-native/consensus-mutations"]
 
 [dependencies]
 psibase = { path = "../../psibase" }
@@ -68,3 +72,5 @@ psinode-difftest = { path = "../psinode-difftest" }
 tempfile = "3.10"
 # The record of psinode-options/capture/config_check.py is JSON (tests/cli.rs).
 serde_json = "1.0"
+# The test service of tests/delta_join.rs is written as text.
+wat = "=1.263.0"

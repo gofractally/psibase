@@ -1,0 +1,222 @@
+//! A node that joins by state deltas itself
+//! (`doc/consensus/state-deltas.md`, section 12, "In the node";
+//! `doc/consensus/delta-set-attestation.md`, rule L4 without its steps 1
+//! and 2): started with `--delta-sync-from ADDRESS --trusted-head ID`, it
+//! brings its own database to the block before the trusted one by deltas
+//! from the node at `ADDRESS`, before anything else of it starts, and then
+//! starts on that database as it starts on any other: its merge thread
+//! goes on from the schedule it was given, it connects to its peers and
+//! runs the blocks from the trusted one on, and produces if it is a
+//! producer.
+//!
+//! | The database has | The node |
+//! |---|---|
+//! | No state | Takes the peer's newest delta set from before the trusted block (the base, the merged deltas), then the block deltas up to the block before the trusted one |
+//! | A state more than `--delta-sync-threshold` blocks before the block before the trusted one | Takes the block deltas after its head, up to the block before the trusted one |
+//! | A state nearer than that, or at or past it | Takes nothing: it catches up by running blocks, as without the option |
+//!
+//! The threshold's default is 256 blocks (one level-L range of the
+//! default merge parameters). Below it a connection for deltas saves
+//! little over running the blocks, which also checks the producers'
+//! signatures; above it applying is some hundred times faster than
+//! running (`state-deltas.md`, section 9).
+//!
+//! UNATTESTED. What is checked is what `psinode-rs-delta-sync` checks
+//! ([`crate::delta_sync::Join`]): every block delta is the one the next
+//! header names, the headers link to each other and to the trusted block,
+//! and every chunk and file of the set is the one the set id names. The
+//! set id itself is the peer's word; so is the state of the set's
+//! checkpoint, of which only the head block's id is tied to the trusted
+//! block. Before anything is applied the peer is asked for the header of
+//! the trusted block's number: a peer on another chain, or one that does
+//! not have the block, is refused with nothing written.
+//!
+//! Any failure stops the node before it starts (exit status 1) with the
+//! reason; the database holds what was applied before it, each group of
+//! deltas whole. Started again with the same options the node goes on
+//! from its head. Nothing is applied twice: every request names the
+//! database's head, and a delta is applied only to the block before its
+//! own (`state_deltas::apply_block_deltas`).
+//!
+//! While this runs the node serves nothing: no HTTP listener, no peer.
+//!
+//! For tests, `PSINODE_RS_TEST_DELTA_JOIN_PAUSE=STAGE:MS` makes the join
+//! sleep `MS` milliseconds each time it is at `STAGE` (`base`: a chunk of
+//! the set's first delta is written; `merged`: a chunk of a later one;
+//! `set`: the set is whole and not applied; `applied`: the set is
+//! applied; `tail`: a group of block deltas is applied), after it has
+//! logged `Delta join: at STAGE`. `PSINODE_RS_TEST_DELTA_JOIN_BATCH=N`
+//! makes a group of block deltas N deltas (64 otherwise).
+
+use crate::delta_sync::{http_get, run_stream, Batch, Join, JoinOptions, Progress};
+use crate::settings::Settings;
+use psibase::Checksum256;
+use psinode_options::options::DeltaSync;
+use std::time::{Duration, Instant};
+
+/// How long a message of the stream is waited for. (The peer itself waits
+/// up to 30 s for the block after a set's checkpoint.)
+const READ_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// What [`join`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// `--delta-sync-from` was not given.
+    NotAsked,
+    /// The database is at or past the block before the trusted one.
+    AtTrusted,
+    /// The database is within the threshold of it: by blocks.
+    Near { behind: u32 },
+    /// Deltas were applied; the head is the block before the trusted one.
+    Joined { head: u32, from_set: Option<u32>, deltas: u64 },
+}
+
+fn pause_for(stage: &str) {
+    let Ok(text) = std::env::var("PSINODE_RS_TEST_DELTA_JOIN_PAUSE") else { return };
+    let Some((at, ms)) = text.split_once(':') else { return };
+    if at == stage {
+        log::info!(target: "psinode", "Delta join: at {stage}");
+        std::thread::sleep(Duration::from_millis(ms.parse().unwrap_or(0)));
+    }
+}
+
+/// The host name of x-admin on the node at `address`.
+pub fn admin_host(address: &str, given: Option<&str>) -> String {
+    match given {
+        Some(host) => host.to_string(),
+        None if address.contains('/') => "x-admin.psibase.localhost".to_string(),
+        None => format!("x-admin.{address}"),
+    }
+}
+
+/// Joins by deltas if the options ask for it and the database is far
+/// enough behind. Called before the node opens its database; the
+/// database is closed again when this returns.
+pub fn join(settings: &Settings, options: &DeltaSync) -> Result<Outcome, String> {
+    let Some(address) = options.from.as_deref() else {
+        if options.trusted_head.is_some() {
+            return Err("trusted-head is given without delta-sync-from: there is nothing to hold to it".to_string());
+        }
+        return Ok(Outcome::NotAsked);
+    };
+    let Some(trusted) = options.trusted_head else {
+        return Err(
+            "delta-sync-from needs trusted-head: the id of a block of the chain that the operator vouches for. Without it the chain would be the word of the node the deltas come from"
+                .to_string(),
+        );
+    };
+    let host = admin_host(address, options.host.as_deref());
+    join_from(settings, address, &host, trusted, options.threshold)
+}
+
+fn join_from(settings: &Settings, address: &str, host: &str, trusted: Checksum256, threshold: u32) -> Result<Outcome, String> {
+    let hex = |id: &Checksum256| psio::hex::to_hex(id);
+    let number = psibase::get_block_num(&trusted);
+    if number < 3 {
+        return Err(format!("trusted-head {} is block {number}: a block after the chain's first is needed", hex(&trusted)));
+    }
+    let target = number - 1;
+    let started = Instant::now();
+    let mut batch = Batch::default();
+    if let Some(deltas) = std::env::var("PSINODE_RS_TEST_DELTA_JOIN_BATCH").ok().and_then(|n| n.parse().ok()).filter(|n| *n > 0) {
+        batch.deltas = deltas;
+    }
+    // (a node restarted right after its last process was killed can find
+    // the store locked for an instant: `run::open_database`)
+    let state = settings.database.join("state");
+    if state.exists() {
+        let _ = psinode_storage::wait_unlocked(&state, Duration::from_secs(2));
+    }
+    let mut join = Join::open(
+        &settings.database,
+        &settings.db,
+        JoinOptions { from_set: true, trusted_head: Some(trusted), batch },
+    )?;
+    let from = join.head();
+    if let Some((head, _)) = from {
+        if head >= number {
+            // The database is past the trusted block: it must have it.
+            if let Some(own) = join.block_id_of(number)?.filter(|own| *own != trusted) {
+                return Err(format!(
+                    "block {number} of this database is {}, not the trusted block {}: this database is of another chain or another fork",
+                    hex(&own),
+                    hex(&trusted)
+                ));
+            }
+        }
+        if head >= target {
+            log::info!(target: "psinode", "Delta join: the database is at block {head}, at or past the block before the trusted block {number}: nothing to take");
+            return Ok(Outcome::AtTrusted);
+        }
+        let behind = target - head;
+        if behind <= threshold {
+            log::info!(target: "psinode", "Delta join: the database is at block {head}, {behind} blocks before block {target}: within delta-sync-threshold ({threshold}), it catches up by blocks");
+            return Ok(Outcome::Near { behind });
+        }
+    }
+    // The peer's block of the trusted block's number, before anything is
+    // written here.
+    let header = http_get(address, host, &format!("{}{target}/next-header", crate::http::STATE_DELTA_TARGET))?
+        .ok_or_else(|| {
+            format!(
+                "{address}: the node does not have block {number}: its chain does not reach the trusted block {} (or it joined by deltas after that block). Nothing was applied",
+                hex(&trusted)
+            )
+        })?;
+    let header: psibase::BlockHeader =
+        psio::from_pssz(&header).map_err(|e| format!("{address}: the header of block {number}: {e}"))?;
+    let theirs = psibase::block_id(&header);
+    if theirs != trusted {
+        return Err(format!(
+            "{address}: block {number} of the node's chain is {}, not the trusted block {}: the node is on another chain or another fork. Nothing was applied",
+            hex(&theirs),
+            hex(&trusted)
+        ));
+    }
+    match from {
+        Some((head, _)) => log::info!(target: "psinode", "Delta join: from block {head} to block {target} by the block deltas of {address}"),
+        None => log::info!(target: "psinode", "Delta join: an empty database; to block {target} by a delta set and block deltas of {address}. UNATTESTED: the set is that node's word"),
+    }
+    let mut last_logged = Instant::now();
+    let mut progress = |event: Progress| match event {
+        Progress::Set { checkpoint, id, deltas } => {
+            log::info!(target: "psinode", "Delta join: the delta set at block {checkpoint}, {} ({deltas} deltas)", psio::hex::to_hex(&id).to_lowercase());
+        }
+        Progress::Chunk { entry, of, bytes } => {
+            if last_logged.elapsed() >= Duration::from_secs(10) {
+                last_logged = Instant::now();
+                log::info!(target: "psinode", "Delta join: delta {} of {of} of the set, {bytes} bytes so far", entry + 1);
+            }
+            pause_for(if entry == 0 { "base" } else { "merged" });
+        }
+        Progress::SetWhole { .. } => pause_for("set"),
+        Progress::SetApplied { checkpoint } => {
+            log::info!(target: "psinode", "Delta join: the delta set is applied: at block {checkpoint}");
+            pause_for("applied");
+        }
+        Progress::Group { head, deltas } => {
+            if last_logged.elapsed() >= Duration::from_secs(10) {
+                last_logged = Instant::now();
+                log::info!(target: "psinode", "Delta join: at block {head}, {deltas} block deltas applied");
+            }
+            pause_for("tail");
+        }
+    };
+    run_stream(&mut join, address, host, Some(READ_TIMEOUT), &mut progress)?;
+    let mut notes = Vec::new();
+    let synced = join.finish(&mut notes).map_err(|e| format!("{address}: {e}"))?;
+    let head = synced.head.map_or(0, |(head, _)| head);
+    if head != target {
+        return Err(format!(
+            "{address}: the stream ended at block {head}, before block {target}, the block before the trusted block"
+        ));
+    }
+    log::info!(target: "psinode",
+        "Delta join: at block {head} in {:.1} s{}; {} block deltas, {} bytes. The trusted block {} is run next, from a peer",
+        started.elapsed().as_secs_f64(),
+        synced.set.as_ref().map(|set| format!("; the delta set at block {} ({} deltas, {} bytes)", set.checkpoint, set.deltas, set.bytes)).unwrap_or_default(),
+        synced.deltas,
+        synced.delta_bytes,
+        hex(&trusted));
+    Ok(Outcome::Joined { head, from_set: synced.set.map(|set| set.checkpoint), deltas: synced.deltas })
+}

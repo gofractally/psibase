@@ -27,7 +27,11 @@ import path from "node:path";
 import { HOME, T, carryOn, check, done, dockState, frameOf, originOf, person, rand, root, shots, signUpAtWww, step } from "./lib.mjs";
 
 const A = `dk${rand()}`;
-const SHOP = "echo";
+// THE ASKING APP STANDS AT THE ACCOUNT `bridge`. The dock shows only the apps of its list, so the test's asking app
+// (clpsi's test plugin) is put at a listed app's account that the chain under test does not have: THE CHAIN IS BOOTED
+// WITHOUT THE BRIDGE PACKAGE. (The real Bridge in the dock is its own builder's walk; that the Terminal offers the
+// bridge is held by packages/user/Cli/ui/src/apps.test.ts.)
+const SHOP = "bridge";
 const HARNESS = "/common/chainid";
 const OTHER = "https://bridge.other-network.example";
 
@@ -124,11 +128,15 @@ const open = (app, up, beforePress) => openFor(p, A, app, up, beforePress);
  */
 const terminalWaits = (q, who) => async () => {
     await q.page.waitForTimeout(4000);
+    // (Its own host says nobody is signed in there, so the dock has taken its page away: under the note there is no
+    // page at all. Where one is still there, it has started nothing.)
     const f = frameOf(q.page, "cli");
     const state = await f?.evaluate(() => ({ ready: window.__cli?.ready === true, text: window.__cli?.text() ?? "" })).catch(() => undefined);
-    check(state, "the terminal's frame is not there under the dock's note");
-    check(!state.ready, `the terminal started before it was entered as ${who}:\n${state.text}`);
-    check(!/session is over/.test(state.text) && state.text.includes(`The terminal is not open as ${who} yet.`), `under the dock's note the terminal shows:\n${state.text}`);
+    if (state) {
+        check(!state.ready, `the terminal started before it was entered as ${who}:\n${state.text}`);
+        check(!/session is over/.test(state.text), `under the dock's note the terminal shows:\n${state.text}`);
+    }
+    check((await dockState(q.page)).frames.includes("cli") === !!f, "the dock's own list of frames and the page disagree");
     const said = q.log.filter((l) => /do not agree on who is signed in/.test(l));
     check(said.length === 0, `the terminal's page said: ${said.join(" | ")}`);
 };
@@ -163,6 +171,29 @@ await step(p, `${A} signs up, and the dock opens as ${A}: a header with the acco
     await shot("1-home");
     return `the dock: ${names.join(", ")}${pressed ? "; the dock's Sign in was pressed once (this browser keeps frames' storage apart)" : "; entered with nothing asked"}`;
 });
+
+await step(p, `an address that names an account that is NOT one of the dock's apps (home/@${A}/, the person's own account's site): a plain line and a link to a tab of its own; no frame, nothing told, nothing kept`, async () => {
+    await page.goto(`${HOME}/@${A}/some/page?x=1`);
+    await carryOn(p, A, atHome(A), 60000);
+    await page.waitForSelector("#stray", { timeout: T });
+    const words = (await page.locator("#lead").innerText()).replace(/\s+/g, " ");
+    check(words.includes(`"${A}" is not one of the apps here.`), `the dock says: ${words}`);
+    const link = page.locator("#stray-open");
+    check((await link.getAttribute("href")) === `${originOf(A)}/some/page?x=1` && (await link.getAttribute("target")) === "_blank", `the link: ${await link.getAttribute("href")}`);
+    // Looked at for longer than a frame would take to come: none was made, for any host.
+    await page.waitForTimeout(1500);
+    check((await page.locator("#stage iframe").count()) === 0, "a frame was made for an account that is not in the list");
+    const state = await dockState(page);
+    check(state.active === undefined && !state.open.includes(A) && !(A in state.routes) && state.frames.length === 0, `the dock kept it: ${JSON.stringify(state)}`);
+    check(!(await page.locator(`#dock [data-open="${A}"]`).count()), "the account is listed in the dock");
+    // The same from the tab's history (Back to it), and nothing of it is in what the dock keeps for the next visit.
+    await page.goto(`${HOME}/`);
+    await carryOn(p, A, atHome(A), 60000);
+    await page.waitForSelector('#dock [data-open="tokens"]', { timeout: T });
+    const kept = await page.evaluate(() => JSON.stringify(Object.entries(localStorage)));
+    check(!kept.includes(`"${A}/some`) && !kept.includes("/some/page"), "the address was kept in the dock's storage");
+    return `the dock: "${words}"; no frame`;
+}, false);
 
 /** The dock at an app's route, and that app's page (the harness) started in its frame. */
 const harnessIn = async (app) => {
@@ -231,6 +262,10 @@ await step(p, `a second app (${SHOP}, the test's asking app) is put on the chain
     const own = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "" };
     P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens", method: "transfer", data: { token_id: token, from: own, to: { trustee: "vserver", beneficiary: SHOP, kind: 31, tag: "" }, amount: { value: 50000000 }, memo: "fuel from the treasury", data: "", flags: 0, terms: 0 } }]));
     P(["upload", "-S", SHOP, "-t", "application/wasm", shopPlugin, "/client-plugin.wasm"]);
+    // (A front page, so that the network says the app is installed and the dock lists it.)
+    const front = path.join(process.env.CHAIN_DIR, "shop-index.html");
+    fs.writeFileSync(front, "<!doctype html><title>The test's asking app</title><p>The test's asking app.</p>");
+    P(["upload", "-S", SHOP, "-t", "text/html", front, "/index.html"]);
     // (So that the shop's own action is applied: a service that takes any action.)
     if (process.env.VERIFY_WASM && process.env.VERIFY_SCHEMA) P(["deploy", SHOP, process.env.VERIFY_WASM, process.env.VERIFY_SCHEMA]);
     const f = await harnessIn(SHOP);
@@ -294,7 +329,11 @@ await step(p, "the shop asks the wallet for a payment nothing covers: THE WALLET
     await startBuying("dock one");
     await page.waitForSelector("#ask:not([hidden])", { timeout: T });
     const said = (await page.locator("#ask > header").innerText()).replace(/\s+/g, " ");
-    check(/\bWallet\b/.test(said) && said.includes(`${SHOP} asked for this`), `the dock's bar over it says: ${said}`);
+    // (The asking app is named as the dock names the account it stands at: the one list's name for `bridge`.)
+    check(/\bWallet\b/.test(said) && said.includes("Bridge asked for this"), `the dock's bar over it says: ${said}`);
+    // IT TAKES NO PRESS AT FIRST: the page on top is not given the pointer for a moment after it appears, so a press
+    // that was on its way to the asking app's page does not land on Approve.
+    check(await page.evaluate(() => document.getElementById("ask").classList.contains("hold") && getComputedStyle(document.querySelector("#ask iframe")).pointerEvents === "none"), "the approval page takes presses from the moment it appears");
     const f = approval();
     check(f, "the page on top is not the wallet's approval page");
     const url = new URL(f.url());
@@ -314,6 +353,7 @@ await step(p, "the person approves ON THE WALLET'S PAGE: it comes down, the shop
     const from = pushes.length;
     // (The wallet's page holds Approve for a moment after it comes into view or is given the focus.)
     await page.waitForTimeout(1500);
+    await page.waitForSelector("#ask:not(.hold)", { timeout: T });
     await approval().getByTestId("approve-yes").click();
     const result = await bought();
     await page.waitForSelector("#ask", { state: "hidden", timeout: T });
@@ -351,6 +391,7 @@ await step(p, "declined on the wallet's page: it comes down and the shop hears \
     await startBuying("dock two");
     await page.waitForSelector("#ask:not([hidden])", { timeout: T });
     await page.waitForTimeout(1500);
+    await page.waitForSelector("#ask:not(.hold)", { timeout: T });
     await approval().getByTestId("approve-no").click();
     const result = await bought();
     check(result.ok && result.value === "declined" && pushes.length === from, `the shop's call: ${JSON.stringify(result)}; pushed ${pushes.length - from}`);
@@ -533,9 +574,12 @@ await step(p, "a browser that does not say where a request comes from: the app's
         await carryOn(p, A, async () => new URL(page.url()).host === `home.${root}`, 60000);
     }
     // Back in the dock with the app still refused: the round was not what it lacked, and the dock says what is.
-    await page.waitForFunction(() => /cannot open here/.test(document.getElementById("note")?.textContent ?? ""), null, { timeout: T });
+    await page.waitForFunction(() => /cannot open inside this page/.test(document.getElementById("note")?.textContent ?? ""), null, { timeout: T });
     const words = (await note.innerText()).replace(/\s+/g, " ");
-    check(words.includes("Your browser is set not to tell sites where a request comes from, so Files cannot open here."), `the dock says: ${words}`);
+    // (This browser does say who asks for the dock's own small frame, so the dock cannot know the request was stripped
+    // on the way: it says the app cannot open here, and does not blame the browser. The browser's own sentence is
+    // for one that says nothing anywhere: desk.test.ts.)
+    check(words.includes("Files cannot open inside this page."), `the dock says: ${words}`);
     const link = note.locator("a");
     check((await link.innerText()) === "Open Files in its own tab" && (await link.getAttribute("href"))?.startsWith(`${files}/`) && (await link.getAttribute("target")) === "_blank", `the link: ${await link.evaluate((a) => a.outerHTML)}`);
     check((await note.locator("button").count()) === 0, "the note still has a button that leads back to the same thing");
@@ -546,10 +590,120 @@ await step(p, "a browser that does not say where a request comes from: the app's
     return `the node: 403 with no Referer, ${said.status()} with the dock's; the dock: "${words}"; the frame holds the node's refusal: ${String(refused).slice(0, 90)}`;
 });
 
+// EVERY APP OF THE DOCK'S LIST, one by one, as a person opens it: after its one round its page is in its frame,
+// its own host says it is this account, and it shows its first screen. (The Wallet, the Terminal and the asking app
+// are walked above.) An app that does not come up framed fails here.
+const LISTED = [
+    { app: "symbol", name: "Symbols", shows: /Get a symbol/ },
+    { app: "ipfs", name: "Files", shows: /Your files/ },
+    { app: "exchange", name: "Exchange", shows: /Markets/ },
+    { app: "contacts", name: "Contacts", shows: /Add a contact/ },
+    { app: "profiles", name: "Profile", shows: /Display name/ },
+    { app: "vserver", name: "Resources", shows: /fuel|disk|Resources/i },
+    // Favor still uses the older supervisor in a frame of its own: where frames' storage is kept apart it comes up but
+    // not signed in (it has no client plugin to be moved to yet). Said, not failed, in that mode only.
+    { app: "favor", name: "Favor", shows: /Good to see you/, legacy: true },
+];
+for (const each of LISTED)
+    await step(p, `${each.name}, from the dock: its page comes up in its frame as ${A} and shows its first screen`, async () => {
+        const listed = await page.locator(`#dock [data-open="${each.app}"] .label`).innerText().catch(() => "");
+        check(listed === each.name, `the dock lists it as "${listed}"`);
+        let asked;
+        try {
+            asked = await open(each.app, () => (document.body?.innerText ?? "").trim().length > 40);
+        } catch (e) {
+            throw new Error(`${e.message}; the dock: ${(await page.locator("#note:not([hidden])").innerText().catch(() => "")).replace(/\s+/g, " ")}; ${p.log.filter((l) => /Content Security|frame-ancestors|pageerror/.test(l)).slice(-2).join(" | ")}`);
+        }
+        const f = frameOf(page, each.app);
+        const end = Date.now() + T;
+        let text = "";
+        while (!each.shows.test(text)) {
+            if (Date.now() > end) {
+                if (each.legacy && PARTITIONED) return `${asked}; up, NOT SIGNED IN in this mode (the older supervisor in a frame of its own): "${text.slice(0, 80)}"`;
+                throw new Error(`its first screen does not show: "${text.slice(0, 200)}"`);
+            }
+            await page.waitForTimeout(200);
+            text = (await f.evaluate(() => document.body?.innerText ?? "").catch(() => "")).replace(/\s+/g, " ");
+        }
+        const host = await f.evaluate(() => fetch("/common/whoami").then((r) => r.json()).then((j) => j.account));
+        check(host === A, `its own host says it is ${host}`);
+        check(!(await page.locator("#note:not([hidden])").isVisible()), "the dock's note is still over it");
+        check(new URL(page.url()).host === `home.${root}` && (await dockState(page)).active === each.app, "it is not in front in the dock");
+        return `${asked}; "${text.slice(0, 70)}"`;
+    }, false);
+
+// SWITCHING ACCOUNTS. A second account of the same person in the SAME browser. When the dock's account changes,
+// every app's frame goes with it: none goes on showing or acting as the account that was left.
+const C = `dm${rand()}`;
+const toAccounts = () => page.goto(`${originOf("supervisor")}/sign-in.html?${new URLSearchParams({ step: "account", app: "home", path: "/", asked: "1" })}`);
+const noTrace = async (of, where) => {
+    for (const f of page.frames().filter((x) => x.parentFrame() === page.mainFrame())) {
+        const text = await f.evaluate(() => document.body?.innerText ?? "").catch(() => "");
+        check(!text.includes(of), `${where}: a frame of ${new URL(f.url() || "about:blank").host} still shows ${of}`);
+    }
+};
+await step(p, `a second account (${C}) in the same browser: the dock is ${C}'s, with none of ${A}'s frames; the Wallet, whose own host is still ${A}'s, is not shown as ${A}: the dock says so and takes its page away; after the one round it is ${C}'s`, async () => {
+    // As A: the wallet and Symbols are open. (The wallet at its first page: the steps above left it at the harness.)
+    await page.goto(`${HOME}/@tokens/`);
+    await carryOn(p, A, atHome(A), 60000);
+    await open("tokens", () => !!document.querySelector('[data-testid="token-row"]'));
+    await open("symbol", () => /Get a symbol/.test(document.body?.innerText ?? ""));
+    check((await dockState(page)).frames.length >= 2, "the two apps are not both loaded");
+    await toAccounts();
+    // (The accounts page's own "New account" button, for a browser that already knows somebody's accounts.)
+    await page.locator('button[data-signup="provider"]').first().click({ timeout: T });
+    const did = await carryOn(p, C, atHome(C), 120000);
+    await page.waitForSelector('#dock [data-open="tokens"]', { timeout: T });
+    let state = await dockState(page);
+    check(state.account === C && state.frames.length === 0 && state.active === undefined, `the dock after the switch: ${JSON.stringify(state)}`);
+    check((await page.locator("#me .label").innerText()) === C, "the header does not say the new account");
+    // The wallet: its own host is entered as A. The dock says so; its page is gone, not behind the note.
+    await page.click('#dock [data-open="tokens"]');
+    await page.waitForSelector("#note:not([hidden])", { timeout: T });
+    const note = (await page.locator("#note").innerText()).replace(/\s+/g, " ");
+    check(note.includes(`Wallet is signed in as ${A} here, not as ${C}.`) || note.includes(`Wallet has not been opened as ${C}`), `the dock says: ${note}`);
+    await page.waitForFunction(() => !window.__home.frames.includes("tokens") || !document.querySelector('#stage iframe[data-app="tokens"]'), null, { timeout: T }).catch(() => {});
+    if (note.includes("signed in as")) check(!frameOf(page, "tokens"), "the wallet's page, entered as the other account, is still in the dock");
+    await noTrace("100.0000", "as the new account, before its round");
+    // The one round: the wallet is C's.
+    const asked = await openFor(p, C, "tokens", () => !!document.querySelector('[data-testid="token-row"]') || /Wallet/.test(document.body?.innerText ?? ""));
+    const host = await frameOf(page, "tokens").evaluate(() => fetch("/common/whoami").then((r) => r.json()).then((j) => j.account));
+    check(host === C, `the wallet's own host says ${host}`);
+    await noTrace(A, "after the round");
+    state = await dockState(page);
+    check(state.account === C && state.active === "tokens", `the dock: ${JSON.stringify(state)}`);
+    return `${did.join(", ") || "entered"}; the dock said: "${note.slice(0, 90)}"; ${asked}`;
+}, false);
+
+await step(p, `back to ${A}: again no frame of ${C}'s stays; and signing out leaves no frame at all`, async () => {
+    check((await dockState(page)).account === C, "the dock is not the second account's: the step before did not get there");
+    await toAccounts();
+    await carryOn(p, A, atHome(A), 120000);
+    await page.waitForSelector('#dock [data-open="tokens"]', { timeout: T });
+    let state = await dockState(page);
+    check(state.account === A && state.frames.length === 0, `the dock after switching back: ${JSON.stringify(state)}`);
+    await page.click('#dock [data-open="tokens"]');
+    await page.waitForSelector("#note:not([hidden])", { timeout: T });
+    await page.waitForTimeout(800);
+    await noTrace(C, "back as the first account, before its round");
+    const asked = await open("tokens", () => !!document.querySelector('[data-testid="token-row"]'));
+    const host = await frameOf(page, "tokens").evaluate(() => fetch("/common/whoami").then((r) => r.json()).then((j) => j.account));
+    check(host === A, `the wallet's own host says ${host}`);
+    // Signing out, from the dock's own account sheet.
+    await page.click("#me");
+    await page.click('[data-do="sign-out"]');
+    const out = async () => new URL(page.url()).host === `home.${root}` && (await page.evaluate(() => window.__home && window.__home.account === null).catch(() => false));
+    await carryOn(p, "", out, 60000).catch(async () => check(await out(), `signing out did not end at the dock as nobody: ${page.url()}`));
+    await page.waitForSelector("#welcome:not([hidden])", { timeout: T });
+    state = await dockState(page);
+    check(state.account === null && state.frames.length === 0 && (await page.locator("#stage iframe").count()) === 0, `after signing out: ${JSON.stringify(state)}`);
+    return `${asked}; signed out: no frame, the welcome page`;
+}, false);
+
 // THE OTHER ORDER, by somebody else in a browser of their own: the walk above opens the Wallet first and the Terminal
 // after it; here the Terminal is the first app the account opens, and the Wallet the second.
 const B = `dl${rand()}`;
-await step(p, `somebody else (${B}) opens the Terminal FIRST and the Wallet second: under the dock's note the terminal starts nothing, after the one press it is ${B}'s, the wallet opens beside it, and the Bridge's text screen opens in the terminal`, async () => {
+await step(p, `somebody else (${B}) opens the Terminal FIRST and the Wallet second: under the dock's note the terminal starts nothing, after the one press it is ${B}'s, and the wallet opens beside it`, async () => {
     const q = await person();
     const tab = q.page;
     const home = async () => new URL(tab.url()).host === `home.${root}` && (await tab.evaluate(() => window.__home?.account)) === B;
@@ -599,23 +753,9 @@ await step(p, `somebody else (${B}) opens the Terminal FIRST and the Wallet seco
     check(!/session is over/.test(after) && !(await tab.locator("#note:not([hidden])").isVisible()), `back at the terminal: ${after.replace(/\s+/g, " ").slice(0, 200)}`);
     const said = q.log.filter((l) => /do not agree on who is signed in/.test(l));
     check(said.length === 0, `the terminal's page said: ${said.join(" | ")}`);
-    // THE BRIDGE'S TEXT SCREEN, in the Terminal in the dock: the bridge is offered there as every app with a text
-    // screen is (Cli apps.ts; it once was not, the terminal's names did not have it), and its number opens it.
-    // (The chain under test has the Bridge installed: the walk's own script installs it beside Home.)
-    const bridgeCard = /(\d)\s+(Bridge|bridge)\b/.exec(after)?.[1];
-    check(bridgeCard, `the terminal offers no bridge: "${after.replace(/\s+/g, " ").slice(0, 300)}"`);
-    await frameOf(tab, "cli").locator("#terminal").click();
-    await tab.keyboard.press(bridgeCard);
-    let bridge = "";
-    for (const until = Date.now() + T; !bridge.split("\n")[0].includes("clpsi  bridge"); ) {
-        if (Date.now() > until) throw new Error(`the bridge's screen did not open in the terminal: "${bridge.replace(/\s+/g, " ").slice(0, 300)}"`);
-        await tab.waitForTimeout(150);
-        bridge = await screen();
-    }
-    check(bridge.split("\n")[0].includes(B) && !/session is over/.test(bridge), `the bridge's screen: ${bridge.replace(/\s+/g, " ").slice(0, 200)}`);
     await tab.screenshot({ path: `${shots}/8-terminal-first.png` }).catch(() => {});
     await q.context.close();
-    return `${asked}; the terminal's first line: ${landing.split("\n")[0].trim().replace(/\s+/g, " ").slice(0, 60)}; ${wallet}; the bridge's screen in the terminal: ${bridge.split("\n").slice(0, 4).join(" ").replace(/\s+/g, " ").trim().slice(0, 140)}`;
+    return `${asked}; the terminal's first line: ${landing.split("\n")[0].trim().replace(/\s+/g, " ").slice(0, 60)}; ${wallet}`;
 }, false);
 
 await done();

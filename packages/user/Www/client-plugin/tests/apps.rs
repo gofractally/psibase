@@ -162,7 +162,7 @@ fn only_the_candidates_are_asked_about_in_one_query_once_a_session() {
     assert_eq!(host.names(), ["ipfs"]);
     assert_eq!(host.queries.len(), 1, "asked once: {:?}", host.queries);
     let asked: Vec<&str> = host.queries[0].split("account: \"").skip(1).map(|part| part.split('"').next().unwrap()).collect();
-    assert_eq!(asked, CANDIDATES.iter().map(|(app, _, _)| *app).collect::<Vec<_>>());
+    assert_eq!(asked, CANDIDATES.to_vec());
 }
 
 #[test]

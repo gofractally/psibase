@@ -114,12 +114,16 @@ export const said = (title: unknown): string =>
  *   document (a setting, an extension, a proxy), and the node lets only the dock ask. Opening the app as the
  *   account does not help; the app opens in a tab of its own.
  *
- * Two signs of the second, either is enough: the browser did not say who asked for the dock's own small frame
- * (`saidWhoAsked` false: opener.ts), or the person already went through the round for this app in this tab and the
- * page still does not show (`entered`).
+ * - "refused": the person already went through the round for this app in this tab and its page still does not show
+ *   (`entered`), while the browser does say who asks. Why is not known here: the app's own policy may not let the
+ *   dock frame it, or its host refused for a reason of its own. The press would lead back to the same thing; the app
+ *   opens in a tab of its own. (The browser is not blamed for what may be the app's.)
+ *
+ * The sign of the second: the browser did not say who asked for the dock's own small frame (`saidWhoAsked` false:
+ * opener.ts).
  */
-export const whyNotShown = (signs: { saidWhoAsked: boolean | undefined; entered: boolean }): "not-opened" | "no-referer" =>
-    signs.saidWhoAsked === false || signs.entered ? "no-referer" : "not-opened";
+export const whyNotShown = (signs: { saidWhoAsked: boolean | undefined; entered: boolean }): "not-opened" | "no-referer" | "refused" =>
+    signs.saidWhoAsked === false ? "no-referer" : signs.entered ? "refused" : "not-opened";
 
 /**
  * AN APP'S OWN ICON, as its page told the dock: taken only if it is an image carried in the address itself (`data:`,
@@ -144,3 +148,21 @@ export const readIcons = (text: string | null): Record<string, string> => {
 
 /** The width classes of the dock: narrow (a bottom bar and a drawer), medium (icons), wide (icons with names). */
 export const widthClass = (width: number): "narrow" | "medium" | "wide" => (width <= 700 ? "narrow" : width >= 1400 ? "wide" : "medium");
+
+/**
+ * WHAT EACH APP IS CALLED, read from the one list every client reads (rust/psibase_client_plugin/apps.txt: an
+ * account, the name a person reads and one line on each line, `<account> | <name> | <one line>`; `#` starts a
+ * remark). In the list's order, which is the dock's. A line that is not of that form is left out.
+ */
+export type Named = { app: string; name: string; about: string };
+export const appsOf = (text: string): Named[] => {
+    const apps: Named[] = [];
+    for (const raw of text.split("\n")) {
+        const line = raw.trim();
+        if (!line || line.startsWith("#")) continue;
+        const [app, name, ...rest] = line.split("|").map((part) => part.trim());
+        if (!app || !name || !isApp(app) || apps.some((a) => a.app === app)) continue;
+        apps.push({ app, name, about: rest.join("|").trim() });
+    }
+    return apps;
+};

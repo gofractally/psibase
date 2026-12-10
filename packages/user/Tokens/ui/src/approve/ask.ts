@@ -575,3 +575,34 @@ export function balanceText(
         enough: true,
     };
 }
+
+// ------------------------------------------- whose session this page is under
+
+/**
+ * WHETHER ANYTHING OF A REQUEST MAY BE DRAWN. The approval page is a
+ * document of the wallet's own host, loaded with THAT HOST'S session,
+ * and is told in its address which account the request was made as
+ * (`user`). Shown on top in the dock, the account in the address is the
+ * dock's; if the wallet's host is entered as another, the page could show
+ * one account's figures while approving for another. So: only when the
+ * wallet's host says (`/common/whoami`) that it is entered as that very
+ * account. `whoami`: the account, `null` for nobody, `undefined` where
+ * the host could not be asked. Anything else draws nothing of the
+ * request and asks the plugin nothing about it.
+ */
+export const mayDraw = (
+    whoami: string | null | undefined,
+    user: string | undefined,
+): boolean => typeof whoami === "string" && whoami !== "" && whoami === user;
+
+/** The one line shown instead: who the wallet is open as here, and who was asked for. */
+export const notOpenAs = (
+    whoami: string | null | undefined,
+    user: string | undefined,
+): Words => [
+    "The wallet is open as ",
+    whoami ? { account: whoami } : "nobody",
+    " here",
+    ...(user ? [", not as ", { account: user } as const] : []),
+    ".",
+];

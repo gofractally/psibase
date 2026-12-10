@@ -55,7 +55,7 @@ impl Default for RandomTimer {
     fn default() -> RandomTimer {
         RandomTimer {
             duration: Duration::ZERO,
-            expiration: Instant::now(),
+            expiration: crate::clock::now(),
             waiting: false,
             brought_forward: false,
         }
@@ -68,13 +68,13 @@ impl RandomTimer {
     pub fn expires_after(&mut self, lower_bound: Duration, upper_bound: Duration) {
         let lo = lower_bound.as_nanos() as u64;
         let hi = (upper_bound.as_nanos() as u64).max(lo);
-        self.duration = Duration::from_nanos(rand::random_range(lo..=hi));
+        self.duration = Duration::from_nanos(crate::clock::random_range(lo, hi));
         self.restart();
         self.waiting = true;
     }
     /// Updates existing waiters
     pub fn restart(&mut self) {
-        self.expiration = Instant::now() + self.duration;
+        self.expiration = crate::clock::now() + self.duration;
         self.brought_forward = false;
     }
     pub fn cancel(&mut self) {
@@ -90,8 +90,8 @@ impl RandomTimer {
         if !self.waiting {
             return false;
         }
-        let wait = Duration::from_nanos(rand::random_range(0..=upper_bound.as_nanos() as u64));
-        let at = Instant::now() + wait;
+        let wait = Duration::from_nanos(crate::clock::random_range(0, upper_bound.as_nanos() as u64));
+        let at = crate::clock::now() + wait;
         if at < self.expiration {
             self.expiration = at;
             self.brought_forward = true;
@@ -132,7 +132,7 @@ pub struct AutoTimeout {
 
 impl AutoTimeout {
     pub fn new(initial_value: Duration) -> AutoTimeout {
-        let now = Instant::now();
+        let now = crate::clock::now();
         let window = Duration::from_secs(30 * 60);
         AutoTimeout {
             current: initial_value,
@@ -145,13 +145,13 @@ impl AutoTimeout {
     }
     pub fn stop(&mut self) {}
     pub fn start(&mut self) {
-        let now = Instant::now();
+        let now = crate::clock::now();
         self.last_reset = now;
         self.longest = Duration::ZERO;
         self.next_check = now + self.window;
     }
     pub fn reset(&mut self) {
-        let now = Instant::now();
+        let now = crate::clock::now();
         self.longest = self.longest.max(now - self.last_reset);
         self.last_reset = now;
         if now >= self.next_check {
