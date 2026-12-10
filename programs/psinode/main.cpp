@@ -1,23 +1,24 @@
-#include <csignal>
 #include <boost/asio/steady_timer.hpp>
+#include <csignal>
+#include <psibase/ActivityLog.hpp>
 #include <psibase/ConfigFile.hpp>
+#include <psibase/EventIndexer.hpp>
+#include <psibase/HealthSampler.hpp>
 #include <psibase/LogSocket.hpp>
 #include <psibase/Mount.hpp>
 #include <psibase/OpenSSLProver.hpp>
 #include <psibase/PKCS11Prover.hpp>
 #include <psibase/PsizamPolicy.hpp>
 #include <psibase/RunQueue.hpp>
-#include <psibase/EventIndexer.hpp>
-#include <psibase/ActivityLog.hpp>
-#include <psibase/HealthSampler.hpp>
 #include <psibase/Secrets.hpp>
 #include <psibase/TransactionContext.hpp>
+#include <psibase/UiEvents.hpp>
 #include <psibase/UsageMeter.hpp>
+#include <psibase/deltaJoin.hpp>
+#include <psibase/deltaProofVerify.hpp>
 #include <psibase/fileUtil.hpp>
 #include <psibase/finally.hpp>
-#include <psibase/deltaJoin.hpp>
 #include <psibase/http.hpp>
-#include <psibase/UiEvents.hpp>
 #include <psibase/log.hpp>
 #include <psibase/node.hpp>
 #include <psibase/prefix.hpp>
@@ -1832,9 +1833,10 @@ void run(const std::string&              db_path,
        delta_sync.from ? SharedDatabase{db_path, storeConfig, psibase::storage::open_mode::resize,
                                         SharedDatabase::ToJoin{}}
                        : SharedDatabase{db_path, storeConfig, psibase::storage::open_mode::resize};
-   // A node that joins by state deltas itself (--delta-sync-from,
-   // --trusted-head; psibase/deltaJoin.hpp): its database is brought to
-   // the block before the trusted one before anything else of the node
+   // A node that joins by state deltas itself (--delta-sync-from, with
+   // --trusted-genesis or --trusted-head; psibase/deltaJoin.hpp): its
+   // database is brought to the block before the trusted one (the
+   // revealing block of the attested set) before anything else of the node
    // uses it, and the node then starts on it as on any other. No service
    // runs. A failure is the node's: it does not start, and says why.
    psibase::http::deltaJoin(database, delta_sync);
@@ -3118,13 +3120,14 @@ int main(int argc, char* argv[])
    bool skip_consensus_record_wait = false;
    // (A node that joins by state deltas itself: psibase/deltaJoin.hpp.
    // The operator's word about one start too, and so not in the config
-   // file. The Rust node has the same four.)
+   // file. The Rust node has the same five.)
    std::string   delta_sync_from;
    std::string   trusted_head;
+   std::string   trusted_genesis;
    std::string   delta_sync_host;
    std::uint32_t delta_sync_threshold = 256;
-   auto add_cmdonly = [&skip_consensus_record_wait, &delta_sync_from, &trusted_head,
-                       &delta_sync_host, &delta_sync_threshold](auto& opts)
+   auto          add_cmdonly = [&skip_consensus_record_wait, &delta_sync_from, &trusted_head,
+                       &trusted_genesis, &delta_sync_host, &delta_sync_threshold](auto& opts)
    {
       opts.add_options()("help,h", "Show this message")("version,V", "Print version information")(
           "skip-consensus-record-wait", po::bool_switch(&skip_consensus_record_wait),
@@ -3139,11 +3142,18 @@ int main(int argc, char* argv[])
           "database with no state takes that node's delta set and the block deltas after it, one "
           "with a state the block deltas after its head if it is more than "
           "--delta-sync-threshold blocks behind. No service runs. The node then runs blocks from "
-          "its peers. Needs --trusted-head. Command line only")(
+          "its peers. Needs --trusted-genesis or --trusted-head. Command line only")(
           "trusted-head", po::value(&trusted_head)->value_name("block id"),
           "With --delta-sync-from: the id of a block of the chain that the operator vouches for, "
           "64 hexadecimal digits. The headers that come with the deltas must lead to it, and no "
           "delta of that block or a later one is applied. Command line only")(
+          "trusted-genesis", po::value(&trusted_genesis)->value_name("block id"),
+          "With --delta-sync-from: the id of the chain's first block, 64 hexadecimal digits. A "
+          "database with no state takes only a delta set the producers attested: that node's "
+          "proof of it is checked from this block, and the join is to the block before the one "
+          "whose header names the set. A database with a state takes nothing and catches up by "
+          "running blocks. With --trusted-head as well, a node that has no proof is joined from "
+          "as with --trusted-head alone, unattested. Command line only")(
           "delta-sync-threshold",
           po::value(&delta_sync_threshold)->default_value(256, "256")->value_name("blocks"),
           "With --delta-sync-from: a database that has a state takes deltas only if its head is "
@@ -3306,7 +3316,7 @@ int main(int argc, char* argv[])
       if (!delta_sync_host.empty())
          delta_sync.host = delta_sync_host;
       delta_sync.threshold = delta_sync_threshold;
-      if (!trusted_head.empty())
+      auto block_id        = [](const char* option, const std::string& text)
       {
          auto digit = [](char ch) -> int
          {
@@ -3319,19 +3329,28 @@ int main(int argc, char* argv[])
             return -1;
          };
          Checksum256 id{};
-         bool        good = trusted_head.size() == 64;
+         bool        good = text.size() == 64;
          for (std::size_t i = 0; good && i < 32; ++i)
          {
-            const int high = digit(trusted_head[2 * i]), low = digit(trusted_head[2 * i + 1]);
+            const int high = digit(text[2 * i]), low = digit(text[2 * i + 1]);
             good = high >= 0 && low >= 0;
             if (good)
                id[i] = static_cast<Checksum256::value_type>(high * 16 + low);
          }
          if (!good)
-            throw std::runtime_error("trusted-head is \"" + trusted_head +
+            throw std::runtime_error(std::string(option) + " is \"" + text +
                                      "\": a block id is 64 hexadecimal digits. The node does "
                                      "not start");
-         delta_sync.trustedHead = id;
+         return id;
+      };
+      if (!trusted_head.empty())
+         delta_sync.trustedHead = block_id("trusted-head", trusted_head);
+      if (!trusted_genesis.empty())
+      {
+         delta_sync.trustedGenesis = block_id("trusted-genesis", trusted_genesis);
+         // (the check of the proof of an attested set, on a fork database
+         // of its own: psibase/deltaProofVerify.hpp)
+         delta_sync.verifyProof = psibase::net::verifyDeltaProofOn;
       }
       RestartInfo restart;
       while (true)
