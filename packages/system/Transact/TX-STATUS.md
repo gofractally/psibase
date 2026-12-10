@@ -639,13 +639,21 @@ its own branch; not run or read by me):
   plus its parsing, with headroom. `verify-rly` itself is NOT measured.
 - **Not measured:** `verify-bls`, `verify-rly`.
 
-**The default capacity (PROPOSED, now a number):** 750,000,000 of gas a
-block: a thousand `k1` checks at the constant (about 23 ms of one core at
-the measured median; they run off the main thread). Its `gas16` code would
-be 39726, `0x9B2E` (750,256,128), though the capacity is a 64-bit figure in
-a row and needs no code. Shares, averaging and doubling and halving times:
-CPU's own defaults, until there is use to judge by. If proposal 1 is taken,
-the hard cap is a multiple of this.
+**The default capacity: DECIDED by the owner (12-09): 1,000,000,000 of gas a
+block.** His words: "1 billion gas per block is a better round number and
+lets us get over 1k tps". What that is, at the proposed constants:
+
+| In a block | How many |
+|---|---|
+| `verify-k1` checks (750,000 each) | about 1,333 |
+| `verify-r1` checks (3,600,000 each) | about 277 |
+| `verify-br1` checks (9,300,000 each) | about 107 |
+| 13-producer relay proofs, signatures only | about 102 with all 13 signatures (9,750,000 each), about 148 with 9 (6,750,000 each); fewer once the proof's own parsing is counted (not measured) |
+
+All `k1`, it is about 31 ms of one core at the measured median, off the main
+thread. The capacity is a 64-bit figure in a row and needs no code. Shares,
+averaging and doubling and halving times: CPU's own defaults, until there is
+use to judge by. If proposal 1 is taken, the hard cap is a multiple of this.
 
 **The order of landing.** The format change, the node's metered
 verification, `Transact`'s call and the resource service's new resource land
