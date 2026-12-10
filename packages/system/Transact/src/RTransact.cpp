@@ -1504,10 +1504,15 @@ void RTransact::onVerify(std::uint64_t                      id,
    }
    // The trial's trace is the one that was kept (keepTrial), not this
    // signature check's.
-   if (passedTxId)
-      sendTrialPassed(*passedTxId, std::nullopt);
+   // HANDED TO THE PRODUCERS FIRST, ANSWERED SECOND (gofractally/psibase#2478):
+   // whoever waits for `speculative` is told once the transaction has been
+   // handed to the producers, not before. That answer is provisional: it
+   // looks good to this node, it was forwarded, and the producers have yet
+   // to be heard from (PUSH-LEVELS.md; what they report back: TX-STATUS.md).
    if (broadcastTxId)
       forwardStoredTransaction(*broadcastTxId);
+   if (passedTxId)
+      sendTrialPassed(*passedTxId, std::nullopt);
 }
 
 void RTransact::onRequeue(std::uint64_t id, psio::pssz_view<TransactionTrace> trace)
@@ -1622,10 +1627,11 @@ void RTransact::onSpecTrx(std::uint64_t id, psio::pssz_view<TransactionTrace> tr
    {
       sendTrialFailed(*errorTxId, trace, true);
    }
-   if (passedTxId)
-      sendTrialPassed(*passedTxId, trace);
+   // Handed to the producers first, answered second: see onVerify.
    if (broadcastTxId)
       forwardStoredTransaction(*broadcastTxId);
+   if (passedTxId)
+      sendTrialPassed(*passedTxId, trace);
 }
 
 namespace
@@ -1787,12 +1793,13 @@ namespace
       }
       // No trace: this run made no trial (the transaction is one that is
       // not tried, or its trial was answered to whoever pushed it first).
-      if (queued && client && waitsFor(*client, PushLevel::speculative))
-         sendTrialPassed(id, std::nullopt);
+      // (Handed to the producers first, answered second: see onVerify.)
       if (result && !received && !speculate && trx.transaction()->claims().size() == 0)
       {
          forwardTransaction(trx);
       }
+      if (queued && client && waitsFor(*client, PushLevel::speculative))
+         sendTrialPassed(id, std::nullopt);
       return result;
    }
 
@@ -1921,10 +1928,18 @@ namespace
       auto table = RTransact{}.open<TransactionDataTable>();
       auto data  = table.getView(id);  // a lookup: no section
       // ONLY THE NODE A CLIENT GAVE IT TO SENDS IT (gofractally/psibase#2478).
-      // What is sent goes to every producer there is a route to, relayed
-      // by the nodes between (the node's producer multicast): a node that
-      // was sent it has nobody left to send it to. Sent on again by each
-      // of N producers it arrived N - 1 times at every node.
+      // Sent on again by each of N producers it arrived N - 1 times at
+      // every node.
+      //
+      // HELD, NOT TO LAND AS IT IS: what a node sends to the producers
+      // reaches only the producers it is DIRECTLY connected to. The node
+      // does not pass a service's message on from one node to the next (an
+      // envelope that holds one is refused as the wrong type where it
+      // arrives: rust/node/psinode/src/shortest_path_routing.rs,
+      // recv_routing_envelope; the C++ the same). Until the node relays
+      // these over more than one hop, receivers sending it on again is
+      // what reaches a producer the origin has no connection to, and this
+      // rule strands a transaction on any network that is not a full mesh.
       if (data && !(*data)->received())
          forwardTransaction((*data)->trx());
    }
