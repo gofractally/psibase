@@ -948,6 +948,16 @@ namespace psibase
       std::ranges::generate(dest, [&] { return rng(); });
    }
 
+   void NativeFunctions::sha256(std::span<const char>                        data,
+                                psizam::detail::argument_proxy<Checksum256*> out)
+   {
+      // No check of the run's mode: the answer depends on the caller's
+      // memory alone. `out` is the proxy's own copy, written back to the
+      // caller's memory when the call returns, so an input that overlaps
+      // the digest is read whole first.
+      *out = psibase::sha256(data.data(), data.size());
+   }
+
    void NativeFunctions::setMaxCpuTime(uint64_t nanoseconds)
    {
       check(code.flags & CodeRow::isPrivileged, "setMaxCpuTime requires privileges");

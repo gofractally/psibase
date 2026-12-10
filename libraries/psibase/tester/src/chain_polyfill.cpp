@@ -1,4 +1,5 @@
 #include <psibase/api.hpp>
+#include <psibase/crypto.hpp>
 #include <psibase/testerApi.hpp>
 
 #include <unistd.h>
@@ -174,6 +175,14 @@ std::int32_t psibase::raw::socketSend(std::int32_t  fd,
 
 // A test is not a transaction: there is nobody to send a UI event to.
 void psibase::raw::emitEvent(std::uint32_t kind, const char* event, std::uint32_t size) {}
+
+// A test module has no node under it for this call: the digest is the
+// service library's own.
+void psibase::raw::sha256(const char* data, std::uint32_t size, char* out)
+{
+   auto digest = psibase::sha256(data, size);
+   std::memcpy(out, digest.data(), digest.size());
+}
 
 std::int32_t psibase::raw::socketSubscribe(std::int32_t  fd,
                                            const char*   subscription,
