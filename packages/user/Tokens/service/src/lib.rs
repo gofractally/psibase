@@ -644,28 +644,6 @@ pub mod service {
         })
     }
 
-    /// A TOKEN'S PUBLIC TOTALS (gofractally/psibase#2470): how many
-    /// transfers and how much volume (movements after which the funds
-    /// were another account's), how many custody moves and how much (the
-    /// same account's funds into or out of another's keeping), how many
-    /// accounts hold some in their own balance, and the day of the last
-    /// movement counted. Exact, and anybody's to read. NEVER PROXIED.
-    #[action]
-    fn getStats(token_id: u32) -> Option<TokenStats> {
-        let s = reading().token(token_id)?.stats;
-        let halves = |v: u128| ((v >> 64) as u64, v as u64);
-        Some(TokenStats {
-            transfers: s.transfers,
-            volume_hi: halves(s.volume).0,
-            volume_lo: halves(s.volume).1,
-            moves: s.moves,
-            moved_hi: halves(s.moved).0,
-            moved_lo: halves(s.moved).1,
-            holders: s.holders,
-            day: s.day,
-        })
-    }
-
     /// ALIAS of `getEscrow` for an account's own balance.
     #[action]
     fn getBalance(token_id: u32, account: AccountNumber) -> Quantity {

@@ -113,31 +113,6 @@ pub struct Escrow {
     pub exists: bool,
 }
 
-/// A token's public totals as `getStats` answers them. Volumes are in
-/// the token's smallest unit, each as the two halves of a 128-bit number.
-#[derive(
-    Debug,
-    Clone,
-    PartialEq,
-    Eq,
-    psio::PsszPack,
-    psio::PsszUnpack,
-    psio::PsszView,
-    psio::ToPsszSchema,
-    psio::JsonText,
-    psio::Serde,
-)]
-pub struct TokenStats {
-    pub transfers: u64,
-    pub volume_hi: u64,
-    pub volume_lo: u64,
-    pub moves: u64,
-    pub moved_hi: u64,
-    pub moved_lo: u64,
-    pub holders: u32,
-    pub day: u16,
-}
-
 /// A token's name as `getName` answers it: its issuer, and the group and
 /// the name the issuer gave it.
 #[derive(
@@ -307,7 +282,7 @@ pub fn address_key(token_id: u32, address: &Address) -> Option<Vec<u8>> {
 #[crate::service(name = "tokens", dispatch = false, psibase_mod = "crate")]
 #[allow(unused_variables)]
 pub mod Service {
-    use super::{Address, Escrow, OfferKey, TokenName, TokenRow, TokenStats};
+    use super::{Address, Escrow, OfferKey, TokenName, TokenRow};
     use crate::services::token_types::{Precision, Quantity};
     use crate::{AccountNumber, Checksum256, Memo};
 
@@ -525,14 +500,6 @@ pub mod Service {
     /// The token an issuer gave this name to, or nothing.
     #[action]
     fn getNamed(issuer: AccountNumber, group: String, name: String) -> Option<u32> {
-        unimplemented!()
-    }
-
-    /// A token's public totals: transfers and their volume, custody
-    /// moves and theirs, the accounts holding some, the day of the last
-    /// movement counted.
-    #[action]
-    fn getStats(token_id: u32) -> Option<TokenStats> {
         unimplemented!()
     }
 
