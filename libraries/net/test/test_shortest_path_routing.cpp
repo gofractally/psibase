@@ -39,11 +39,27 @@ std::ostream& operator<<(std::ostream& os, const message1& msg)
    return os << msg.value;
 }
 
+// A message that a relay never sends back to the peer it came from, as
+// a service's message for the producers
+struct message2
+{
+   static constexpr unsigned type = 97;
+   std::int32_t              value;
+   std::string               to_string() const { return std::to_string(value); }
+   friend auto               operator<=>(const message2&, const message2&) = default;
+};
+PSIO_REFLECT(message2, value)
+
+std::ostream& operator<<(std::ostream& os, const message2& msg)
+{
+   return os << msg.value;
+}
+
 template <typename Derived>
 struct mock_consensus
 {
    explicit mock_consensus(boost::asio::io_context&) {}
-   using message_type = std::variant<message1>;
+   using message_type = std::variant<message1, message2>;
    AccountNumber producer_name() const { return producer; }
    void          set_producer_id(AccountNumber account)
    {
@@ -63,11 +79,13 @@ struct mock_consensus
       return !active_producers || active_producers->count(account) != 0;
    }
 
-   bool validate_message(const message1&) { return true; }
+   bool           validate_message(const message1&) { return true; }
+   ForwardNotBack validate_message(const message2& msg) { return {msg.value >= 0}; }
 
    void connect(peer_id id) {}
    void disconnect(peer_id id) {}
    void recv(peer_id id, message1 msg) { _recv_queue.push_back(msg); }
+   void recv(peer_id id, message2 msg) { _recv_queue2.push_back(msg); }
    void expect(std::vector<message1> messages)
    {
       CHECK(_recv_queue == messages);
@@ -80,6 +98,7 @@ struct mock_consensus
       return result;
    }
    std::vector<message1> _recv_queue;
+   std::vector<message2> _recv_queue2;
    AccountNumber         producer;
    std::string           name = "<anonymous node>";
    //
@@ -225,6 +244,71 @@ TEST_CASE("producers only")
    ctx.run();
    ctx.restart();
    CHECK(node3.consume() == std::vector{message1{42}});
+}
+
+peer_id peerOf(TestNode& from, TestNode& to)
+{
+   for (const auto& [id, ptr] : from.connections())
+   {
+      if (boost::log::attribute attr = ptr->logger.get_attributes()["RemoteEndpoint"];
+          attr && attr.get_value().extract<std::string>() == to.name)
+         return id;
+   }
+   FAIL("no connection");
+   return {};
+}
+
+// An envelope has no hop limit: its way is bounded by the selected routes
+// having no loop. A message that comes once for every transaction (a
+// service's message for the producers) is besides never sent back to the
+// peer it came from: the consensus says which (ForwardNotBack).
+TEST_CASE("a message that is never sent back to the peer it came from")
+{
+   boost::asio::io_context ctx;
+   TestNode                a(ctx, "a"), b(ctx, "b"), c(ctx, "c");
+   const AccountNumber     toC{"c"};
+   c.set_producer_id(toC);
+   connect(a, b);
+   connect(a, c);
+   ctx.run();
+   ctx.restart();
+   // b's way to c is through a
+   REQUIRE(b.network().is_reachable(toC));
+   const auto atB = peerOf(a, b);
+   // a gives b an envelope for c: b's next hop for c is a, the peer it
+   // came from. A message that may go back does, and a passes it on.
+   a.network().async_send(atB, RoutingEnvelope{toC, a.network().serialize_message(message1{1})});
+   ctx.run();
+   ctx.restart();
+   CHECK(c.consume() == std::vector{message1{1}});
+   CHECK(b.network().envelopesForwarded == 1);
+   CHECK(a.network().envelopesForwarded == 1);
+   CHECK(b.network().producerMessagesNotReturned == 0);
+   // One that may not is dropped at b, and counted.
+   a.network().async_send(atB, RoutingEnvelope{toC, a.network().serialize_message(message2{2})});
+   ctx.run();
+   ctx.restart();
+   CHECK(c._recv_queue2.empty());
+   CHECK(b.network().producerMessagesNotReturned == 1);
+   CHECK(b.network().envelopesForwarded == 1);
+   CHECK(a.network().envelopesForwarded == 1);
+   // Along the selected route it goes on as the other does: from b
+   // through a to c.
+   CHECK(b.network().sendto(toC, message2{3}));
+   ctx.run();
+   ctx.restart();
+   CHECK(c._recv_queue2 == std::vector{message2{3}});
+   CHECK(a.network().envelopesForwarded == 2);
+   CHECK(a.network().producerMessagesNotReturned == 0);
+   // One the consensus does not pass on is dropped by the relay.
+   CHECK(b.network().sendto(toC, message2{-1}));
+   ctx.run();
+   ctx.restart();
+   CHECK(c._recv_queue2 == std::vector{message2{3}});
+   CHECK(a.network().envelopesForwarded == 2);
+   // Where there is no route, sendto says so.
+   CHECK(!a.network().sendto(AccountNumber{"d"}, message1{4}));
+   CHECK(!b.network().sendto(AccountNumber{"d"}, message2{4}));
 }
 
 struct ConsoleLog

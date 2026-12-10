@@ -429,32 +429,8 @@ namespace psibase::net
          blocknet* self;
          void      send(Writer&, std::span<const char> data, std::uint32_t flags) override
          {
-            boost::asio::post(
-                self->_ioctx,
-                [this, data = std::vector(data.begin(), data.end())]
-                {
-                   auto state = self->_state;
-                   // Not held back while this producer may not sign
-                   // (may_sign_now): what goes out here is a service's
-                   // data for the other producers (a transaction that is
-                   // forwarded to them), signed so that they know which
-                   // producer's node sent it. It is no statement about
-                   // the chain: nothing a producer signed before can
-                   // contradict it, no threshold counts it, and the
-                   // record holds nothing about it. Holding it back
-                   // would only lose the transactions this node was
-                   // given during the wait.
-                   if (state == producer_state::leader || state == producer_state::follower ||
-                       state == producer_state::candidate)
-                   {
-                      self->for_each_key(
-                          [&](const Claim& key)
-                          {
-                             self->network().multicast_producers(WasmProducerMessage{
-                                 .data = data, .producer = self->self, .signer = key});
-                          });
-                   }
-                });
+            boost::asio::post(self->_ioctx, [this, data = std::vector(data.begin(), data.end())]
+                              { self->send_producer_data(data); });
          }
          SocketInfo info() const override { return ProducerMulticastSocketInfo{}; }
       };
@@ -2940,8 +2916,125 @@ namespace psibase::net
          }
       }
 
+      // What this node did with the messages of services for the
+      // producers (WasmProducerMessage, what a service's sendProds
+      // becomes)
+      struct ProducerMessageStats
+      {
+         // Those that came for this node and had a signature that
+         // verified
+         std::uint64_t received = 0;
+         // Those this node sent, one for each producer it went to
+         std::uint64_t sent = 0;
+         // Producers such a message of this node did not go to: there was
+         // no route to them
+         std::uint64_t unrouted = 0;
+      };
+      ProducerMessageStats producer_messages;
+      // How often at most a node says that a service's message for the
+      // producers did not go to all of them
+      static constexpr std::chrono::seconds unrouted_log_interval{10};
+      // When that was last said, and how many such messages there were
+      // since
+      std::optional<std::chrono::steady_clock::time_point> _unrouted_logged;
+      std::uint64_t                                        _unrouted_since_log = 0;
+
+      // The accounts that can commit in a block that follows the head:
+      // the producers of the head's schedule and of the one that is
+      // coming, in order, each once
+      std::vector<AccountNumber> producers_at_head() const
+      {
+         std::vector<AccountNumber> names;
+         for (const auto& set : active_producers)
+            if (set)
+               for (const auto& [name, claim] : set->activeProducers)
+                  names.push_back(name);
+         std::ranges::sort(names);
+         names.erase(std::unique(names.begin(), names.end()), names.end());
+         return names;
+      }
+
+      // What a service sent to the producers (socket 0), on the node's
+      // thread: signed with each key this node has as a producer, and
+      // sent (multicast_producer_message). A node that is not a producer
+      // sends nothing.
+      void send_producer_data(const std::vector<char>& data)
+      {
+         auto state = _state;
+         // Not held back while this producer may not sign (may_sign_now):
+         // what goes out here is a service's data for the other
+         // producers (a transaction that is forwarded to them), signed so
+         // that they know which producer's node sent it. It is no
+         // statement about the chain: nothing a producer signed before
+         // can contradict it, no threshold counts it, and the record
+         // holds nothing about it. Holding it back would only lose the
+         // transactions this node was given during the wait.
+         if (state == producer_state::leader || state == producer_state::follower ||
+             state == producer_state::candidate)
+         {
+            for_each_key(
+                [&](const Claim& key)
+                {
+                   multicast_producer_message(
+                       WasmProducerMessage{.data = data, .producer = self, .signer = key});
+                });
+         }
+      }
+
+      // A service's message for the producers: one envelope toward every
+      // producer of the head's schedule (and of the one that is coming)
+      // but this node. A producer there is no route to does not get it:
+      // that is counted, and said at most once in unrouted_log_interval
+      // with how many messages it was. (A relay passes such an envelope
+      // on: validate_message below.)
+      void multicast_producer_message(const WasmProducerMessage& msg)
+      {
+         std::vector<AccountNumber> unrouted;
+         for (auto producer : producers_at_head())
+         {
+            if (producer == self)
+               continue;
+            if (network().sendto(producer, msg))
+               ++producer_messages.sent;
+            else
+            {
+               ++producer_messages.unrouted;
+               unrouted.push_back(producer);
+            }
+         }
+         if (unrouted.empty())
+            return;
+         ++_unrouted_since_log;
+         const auto now = std::chrono::steady_clock::now();
+         if (!_unrouted_logged || now - *_unrouted_logged >= unrouted_log_interval)
+         {
+            std::string names;
+            for (auto producer : unrouted)
+            {
+               if (!names.empty())
+                  names += ", ";
+               names += producer.str();
+            }
+            PSIBASE_LOG(logger, warning)
+                << "A service's message for the producers did not go to " << unrouted.size()
+                << " of them: this node has no route to " << names << " (" << _unrouted_since_log
+                << " such messages since this was last said)";
+            _unrouted_logged    = now;
+            _unrouted_since_log = 0;
+         }
+      }
+
+      // An envelope with a service's message for the producers is passed
+      // on toward its destination as a consensus message is, so that it
+      // reaches a producer this node's peer is not connected to: at
+      // once, and never to the peer it came from. (Its signature was
+      // checked as theirs is before this is asked: a relay does not
+      // carry what does not verify.)
+      ForwardNotBack validate_message(const WasmProducerMessage&) { return {true}; }
+
       void recv(peer_id origin, const WasmProducerMessage& msg)
       {
+         ++producer_messages.received;
          // Usage metering (gofractally/psibase#2270): what this message
          // costs the node (handling it, and the trial run and signature
          // checks of a transaction it forwards) is charged to the owner
