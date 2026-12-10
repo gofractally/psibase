@@ -272,10 +272,13 @@ namespace psibase
          return storage;
       }
 
+      // A part is taken only if its bytes are exactly its packing
+      // (isExactPssz, L3 of doc/consensus/header-v2.md): the header, and
+      // each list as it is inflated
       template <typename T>
       T unpackPart(std::span<const char> bytes, std::string_view what)
       {
-         if (!psio::validate_pssz<T>(bytes).ok())
+         if (!isExactPssz<T>(bytes))
             refuse(what);
          return psio::from_pssz<T>(psio::trusted{bytes});
       }
@@ -309,6 +312,14 @@ namespace psibase
    BlockHeader storedHeader(std::span<const char> row)
    {
       return unpackPart<BlockHeader>(storedHeaderBytes(row), "its header is not a header");
+   }
+
+   Checksum256 storedBlockId(std::span<const char> row)
+   {
+      auto header = storedHeaderBytes(row);
+      if (!isExactPssz<BlockHeader>(header))
+         refuse("its header is not a header");
+      return packedHeaderBlockId(header);
    }
 
    std::array<StoredPart, 5> storedParts(std::span<const char> row)
