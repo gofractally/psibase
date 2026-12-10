@@ -160,19 +160,23 @@ namespace psibase::state_delta
       // ended). Fault ends the join: what was applied before it stays,
       // each group whole.
       bool frame(View frame, const OnProgress& progress = {});
-      // After the last message (`frame` gave true): what the join did.
-      // Fault: why it is not where it was to end.
+      // After the last message (`frame` gave true): what the join did,
+      // and the join is over. It ended as it should (with a trusted head:
+      // at the block before it, every header after what was applied
+      // having led to it): the mark of an unfinished join is removed.
+      // Fault: why it is not where it was to end; the mark stays.
       Synced finish(std::vector<std::string>& notes);
       // The mark of a join that did not finish (state_delta::joinMark,
       // stateDelta.hpp). The join puts it, synced, before the first
-      // thing it applies (the set, or the first group of block deltas).
-      // It does not remove it: whoever runs the join does, when the join
-      // has ended at the block it was for (`unmark`), and a stream that
-      // ended anywhere else leaves a database only a join opens.
+      // thing it applies (the set, or the first group of block deltas),
+      // and removes it in `finish` when it has ended as it should. A
+      // stream that ended anywhere else leaves a database only a join
+      // opens.
       //
       // Whether the database held an unfinished join, or holds this one
       bool isMarked() const;
-      // The join has ended at the block it was for: the mark is removed
+      // The mark is removed: for a join that found the database at the
+      // block it was for already, with a mark that was left
       void unmark();
       // The checkpoint of the set this join was given and refused because
       // it is within a change of consensus (setWithinChange): nothing of
@@ -200,6 +204,7 @@ namespace psibase::state_delta
       };
 
       std::optional<BlockNum> trustedNum() const;
+      Synced                  finishChecked(std::vector<std::string>& notes);
       void                    mark();
       void                    apply(const OnProgress& progress);
       bool                    link(const DeltaFrame& delta);
