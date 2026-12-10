@@ -208,18 +208,13 @@ fn a_leader_that_leaves_the_commits_out_delays_only_until_the_next_leader() {
     sim.setup(&bft(&["a", "b", "c", "d"]));
     let through = a_checkpoint(&mut sim);
     let leader = sim.producing().expect("a leader");
-    // every producer commits; the leader forgets what it holds before each of its blocks
+    // every producer commits; the leader leaves what it holds out of its
+    // blocks (the producers offer their commits again and again: it has
+    // them)
     let all: Vec<usize> = (0..4).collect();
-    for step in 0..40 {
-        if step == 0 {
-            finish_all(&mut sim, &all, through);
-        }
-        sim.with_node(leader, |node| {
-            node.chain.delta_commits_held.clear();
-            node.chain.delta_sets_known.clear();
-        });
-        sim.run_for(millis(250));
-    }
+    sim.with_node(leader, |node| node.chain.delta_attest_left_out = true);
+    finish_all(&mut sim, &all, through);
+    sim.run_for(secs(10));
     assert_eq!(sim.producing(), Some(leader), "{}", sim.describe());
     assert_eq!(attested(&sim, 0), None, "{}", sim.describe());
     assert!(open_commits(&sim, 0).is_empty());
@@ -228,6 +223,87 @@ fn a_leader_that_leaves_the_commits_out_delays_only_until_the_next_leader() {
     assert!(wait_attested(&mut sim, through, secs(120)), "{}", sim.describe());
     let other = (leader + 1) % 4;
     assert_eq!(revealed(&sim, other), Some(DeltaSetRef { through, id: id_of(through) }));
+}
+
+/// Message 48 is not signed and comes from any peer. A commit somebody
+/// made up in a producer's name for its next checkpoint, arriving before
+/// the producer's own, is not held (it does not verify at the head), so
+/// the real one is not a duplicate of it: the set is attested.
+#[test]
+fn a_made_up_commit_that_comes_first_does_not_shut_out_the_real_one() {
+    let mut sim = Sim::new(seed_or(311));
+    sim.setup(&cft(&["a"]));
+    sim.run_for(secs(5));
+    let through = sim.min_commit();
+    let producer = sim.node(0).self_;
+    sim.with_node(0, |node| {
+        node.recv_delta_commit(psibase::DeltaCommit {
+            producer,
+            through,
+            commit: Checksum256::from([7; 32]),
+            proof: vec![1, 2, 3],
+        })
+    });
+    assert_eq!(sim.node(0).delta_attest.commits_refused, 1);
+    assert!(sim.node(0).chain.delta_commits_held.is_empty());
+    finish(&mut sim, 0, through, id_of(through));
+    assert_eq!(sim.node(0).chain.delta_commits_held.len(), 1);
+    assert!(wait_attested(&mut sim, through, secs(10)), "{}", sim.describe());
+    assert_eq!(revealed(&sim, 0), Some(DeltaSetRef { through, id: id_of(through) }));
+}
+
+/// The same from the other side: among four producers, every node is
+/// given made-up commits of every producer for the checkpoint before the
+/// producers finish it. (The producers of this harness have no key:
+/// the one proof that verifies for them is the empty one, L4, so a
+/// made-up commit has another.)
+#[test]
+fn made_up_commits_of_every_producer_do_not_stop_four_producers() {
+    let mut sim = Sim::new(seed_or(312));
+    sim.setup(&bft(&["a", "b", "c", "d"]));
+    let through = a_checkpoint(&mut sim);
+    let names: Vec<_> = (0..4).map(|i| sim.node(i).self_).collect();
+    for index in 0..4 {
+        for producer in &names {
+            let producer = *producer;
+            sim.with_node(index, |node| {
+                node.recv_delta_commit(psibase::DeltaCommit { producer, through, commit: Checksum256::from([9; 32]), proof: vec![4, 5, 6] })
+            });
+        }
+        assert_eq!(sim.node(index).delta_attest.commits_refused, 4);
+    }
+    finish_all(&mut sim, &[0, 1, 2, 3], through);
+    assert!(wait_attested(&mut sim, through, secs(30)), "{}", sim.describe());
+}
+
+/// A producer offers its commit again until an irreversible block has
+/// it. The leader lost what the producers sent it (once, before this
+/// rule, and for good); it stays the leader, and the set is attested.
+#[test]
+fn a_commit_the_leader_lost_is_offered_again() {
+    let mut sim = Sim::new(seed_or(313));
+    sim.setup(&bft(&["a", "b", "c", "d"]));
+    let through = a_checkpoint(&mut sim);
+    let leader = sim.producing().expect("a leader");
+    let others: Vec<usize> = (0..4).filter(|i| *i != leader).collect();
+    // the leader leaves everything out while the commits come, then
+    // loses them
+    sim.with_node(leader, |node| node.chain.delta_attest_left_out = true);
+    finish_all(&mut sim, &[0, 1, 2, 3], through);
+    sim.run_for(secs(2));
+    sim.with_node(leader, |node| {
+        node.chain.delta_commits_held.clear();
+        node.chain.delta_attest_left_out = false;
+    });
+    assert_eq!(attested(&sim, 0), None, "{}", sim.describe());
+    assert!(wait_attested(&mut sim, through, secs(40)), "{}", sim.describe());
+    assert_eq!(sim.producing(), Some(leader), "{}", sim.describe());
+    assert!(others.iter().any(|i| sim.node(*i).delta_attest.commits_offered_again >= 1));
+    // and once it is irreversible nobody offers it any more
+    sim.run_for(secs(10));
+    let offered: Vec<u64> = (0..4).map(|i| sim.node(i).delta_attest.commits_offered_again).collect();
+    sim.run_for(secs(10));
+    assert_eq!(offered, (0..4).map(|i| sim.node(i).delta_attest.commits_offered_again).collect::<Vec<_>>());
 }
 
 #[test]

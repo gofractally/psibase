@@ -6,9 +6,12 @@
 //!
 //! * [`Node::delta_set_finished`]: this node finished a checkpoint (its
 //!   merge thread's slot, `run.rs`). A producer signs its commit, holds
-//!   it and sends it to the producers. Nothing waits for anything.
+//!   it and sends it to the producers, and sends it again every
+//!   [`OFFER_AGAIN`] until it is in an irreversible block or a reveal has
+//!   closed its checkpoint. Nothing waits for anything.
 //! * `DeltaCommitMessage`: a producer's commit, held for the blocks this
-//!   node makes.
+//!   node makes if it verifies at this node's head (C1); else dropped.
+//!   The message is not signed and comes from any peer.
 //! * `DeltaRevealMessage`: the id of a set. A producer that holds the id
 //!   of a set which the commits in its head let a block reveal sends it
 //!   to the producers once (C7), so a leader that did not merge has it.
@@ -18,6 +21,13 @@
 use crate::node::Node;
 use psibase::{BlockNum, Checksum256, DeltaCommit, DeltaSetRef};
 use psinode_net::{DeltaCommitMessage, DeltaRevealMessage, Message};
+
+/// How long a producer waits before it offers a commit of its own again
+/// that no irreversible block has yet. (A leader that did not have it,
+/// was not reached, or whose head did not have this producer's key yet
+/// dropped it or never saw it; a single send would leave the checkpoint
+/// without this producer for good.)
+pub const OFFER_AGAIN: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// What the node keeps of attesting delta sets besides what the fork
 /// database holds.
@@ -35,8 +45,16 @@ pub struct DeltaAttestState {
     /// For tests (`PSINODE_RS_TEST_DELTA_COMMIT=old-key`): the key this
     /// process signed its first commit with.
     first_claim: Option<psibase::Claim>,
+    /// This node's own commits that no irreversible block has yet, and
+    /// when each was offered last.
+    own: Vec<(DeltaCommit, std::time::Instant)>,
     pub commits_made: u64,
+    /// Offers of an own commit after the first.
+    pub commits_offered_again: u64,
     pub commits_received: u64,
+    /// Commits that came and were not held: they did not verify at this
+    /// node's head.
+    pub commits_refused: u64,
     pub reveals_sent: u64,
     pub reveals_received: u64,
 }
@@ -80,19 +98,59 @@ impl Node {
                 self.delta_attest.committed.push(through);
                 self.delta_attest.commits_made += 1;
                 log::info!(target: "consensus", "Delta commit: {} commits to its set at block {through}", self.self_);
-                self.chain.hold_delta_commit(commit.clone());
+                if let Err(e) = self.chain.hold_delta_commit(commit.clone()) {
+                    log::debug!(target: "consensus", "This node's delta commit for block {through} is not held: {e}");
+                }
+                self.delta_attest.own.push((commit.clone(), crate::clock::now()));
                 self.multicast_producers(&Message::DeltaCommit(DeltaCommitMessage { commit }));
             }
             Err(e) => log::debug!(target: "consensus", "No delta commit for block {through}: {e}"),
         }
     }
 
-    pub(crate) fn recv_delta_commit(&mut self, commit: DeltaCommit) {
+    pub fn recv_delta_commit(&mut self, commit: DeltaCommit) {
         self.delta_attest.commits_received += 1;
-        self.chain.hold_delta_commit(commit);
+        let (producer, through) = (commit.producer, commit.through);
+        if let Err(e) = self.chain.hold_delta_commit(commit) {
+            self.delta_attest.commits_refused += 1;
+            log::debug!(target: "consensus", "A delta commit of {producer} for block {through} is not held: {e}");
+        }
     }
 
-    pub(crate) fn recv_delta_reveal(&mut self, set: DeltaSetRef) {
+    /// A producer offers each commit of its own again until the chain's
+    /// irreversible block has it or a reveal has closed its checkpoint.
+    fn offer_own_delta_commits_again(&mut self) {
+        if self.delta_attest.own.is_empty() {
+            return;
+        }
+        let now = crate::clock::now();
+        let own = std::mem::take(&mut self.delta_attest.own);
+        let mut kept = Vec::with_capacity(own.len());
+        for (commit, offered) in own {
+            if self.chain.delta_commit_is_settled(commit.producer, commit.through).unwrap_or(false) {
+                continue;
+            }
+            if now.duration_since(offered) < OFFER_AGAIN {
+                kept.push((commit, offered));
+                continue;
+            }
+            // (held again too: a block of this node's own takes it, and
+            // one refused before, when its key was not at the head yet,
+            // verifies now)
+            let _ = self.chain.hold_delta_commit(commit.clone());
+            self.delta_attest.commits_offered_again += 1;
+            self.multicast_producers(&Message::DeltaCommit(DeltaCommitMessage { commit: commit.clone() }));
+            kept.push((commit, now));
+        }
+        // (bounded as the rows are)
+        if kept.len() > psinode_native::delta_attest::MAX_OPEN_COMMITS {
+            let excess = kept.len() - psinode_native::delta_attest::MAX_OPEN_COMMITS;
+            kept.drain(..excess);
+        }
+        self.delta_attest.own = kept;
+    }
+
+    pub fn recv_delta_reveal(&mut self, set: DeltaSetRef) {
         self.delta_attest.reveals_received += 1;
         self.chain.know_delta_set(set);
     }
@@ -116,6 +174,7 @@ impl Node {
             let (through, id) = finished.expect("checked");
             self.delta_set_finished(through, id);
         }
+        self.offer_own_delta_commits_again();
         for (block, set) in std::mem::take(&mut self.chain.delta_sets_attested) {
             log::info!(
                 target: "consensus",

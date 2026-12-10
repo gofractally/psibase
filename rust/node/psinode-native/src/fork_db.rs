@@ -1239,6 +1239,9 @@ pub struct ForkDb {
     /// those other producers sent it, until a set at or after their
     /// checkpoint is revealed.
     pub delta_commits_held: Vec<psibase::DeltaCommit>,
+    /// For tests: a leader that leaves out of its blocks what it holds
+    /// (no commit, no reveal).
+    pub delta_attest_left_out: bool,
     /// The sets this node knows the id of: those its merge thread made,
     /// and those a producer told it (`DeltaReveal`; held to the commits
     /// in the state by hashing before it is used).
@@ -1395,6 +1398,7 @@ impl ForkDb {
             proof_watchdog_limit: None,
             state_signatures_made: Vec::new(),
             delta_commits_held: Vec::new(),
+            delta_attest_left_out: false,
             delta_sets_known: Vec::new(),
             delta_sets_attested: Vec::new(),
             blocks_produced: 0,
@@ -3407,12 +3411,31 @@ impl ForkDb {
         self.prover.prove(data, claim)
     }
 
-    /// A commit for the blocks this node makes (its own, or one a
-    /// producer sent). Nothing is checked here: a block takes a commit
-    /// only if it is valid in it.
-    pub fn hold_delta_commit(&mut self, commit: psibase::DeltaCommit) -> bool {
+    /// A commit for the blocks this node makes (its own, or one that
+    /// came from a peer: message 48 is not signed and any peer sends it).
+    ///
+    /// It is held only if it verifies now as C1 asks of a block that
+    /// follows the head: the producer has a key there and the signature
+    /// over the 60 bytes verifies with it. So what is held of a
+    /// (producer, checkpoint) is that producer's own word, and a commit
+    /// anybody made up cannot take the place of the real one. (A block
+    /// checks C1 again when it takes the commit.) What does not verify
+    /// now is not held, also when it would verify later (the producer's
+    /// new key is not at this node's head yet): the producer offers its
+    /// commit again until it is in an irreversible block
+    /// (`psinode::delta_attest`), so nothing has to be kept on trust.
+    ///
+    /// `Ok(true)`: held. `Ok(false)`: one of this producer for this
+    /// checkpoint is held already (it was verified; this one is not
+    /// looked at). `Err`: refused, and why.
+    pub fn hold_delta_commit(&mut self, commit: psibase::DeltaCommit) -> Result<bool> {
         if self.delta_commits_held.iter().any(|c| c.producer == commit.producer && c.through == commit.through) {
-            return false;
+            return Ok(false);
+        }
+        // (for tests: a leader that includes what it was not to holds
+        // what it is given)
+        if crate::delta_attest::test_misbehaviour() != "bad-signature-in-block" {
+            validate_delta_commit_signature(&self.system_context, self.head_state(), &commit)?;
         }
         // What a node holds of a producer is bounded as the rows are: the
         // commits to its newest checkpoints. (While nothing is revealed
@@ -3425,7 +3448,19 @@ impl ForkDb {
             let lowest = own[0];
             self.delta_commits_held.retain(|c| !(c.producer == producer && c.through == lowest));
         }
-        true
+        Ok(true)
+    }
+
+    /// Whether the commit of `producer` for `through` needs no more
+    /// offering: the state of the chain's irreversible block has it, or a
+    /// reveal there has closed the checkpoint.
+    pub fn delta_commit_is_settled(&self, producer: AccountNumber, through: BlockNum) -> Result<bool> {
+        let id = self.get_block_id(self.commit_index)?;
+        let Some(revision) = self.get_revision(&id)? else {
+            return Ok(false);
+        };
+        let (revealed, commits) = self.delta_attest_at(revision)?;
+        Ok(revealed.is_some_and(|set| set.through >= through) || commits.iter().any(|c| c.producer == producer && c.through == through))
     }
 
     /// A set this node knows the id of. One id a checkpoint: the first.
@@ -3502,7 +3537,7 @@ impl ForkDb {
     /// head has it (C1), and the known sets. What a reveal has closed is
     /// forgotten here.
     fn delta_attest_for_block(&mut self, bc: &BlockContext) -> Result<(Vec<psibase::DeltaCommit>, Vec<psibase::DeltaSetRef>)> {
-        if self.delta_commits_held.is_empty() && self.delta_sets_known.is_empty() {
+        if self.delta_attest_left_out || (self.delta_commits_held.is_empty() && self.delta_sets_known.is_empty()) {
             return Ok((Vec::new(), Vec::new()));
         }
         let rows: &dyn crate::delta_attest::Rows = &*bc.db;
