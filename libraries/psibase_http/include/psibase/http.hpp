@@ -8,8 +8,16 @@
 #include <boost/type_erasure/any.hpp>
 #include <boost/type_erasure/callable.hpp>
 #include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <filesystem>
+#include <functional>
+#include <memory>
+#include <mutex>
 #include <optional>
+#include <string_view>
+#include <thread>
+#include <vector>
 #include <psibase/SystemContext.hpp>
 #include <psibase/trace.hpp>
 #include <shared_mutex>
@@ -159,6 +167,74 @@ namespace psibase::http
    };
    QueryWaits queryWaits();
 
+   // What a node gives a node that joins by state deltas
+   // (doc/consensus/state-deltas.md, "The stream"): the WebSocket at
+   // /native/admin/rs/state-delta-stream and the reads beside it. The
+   // targets have the names the Rust node gives them, so that a joiner
+   // of either node can take from either. Every member is called on a
+   // thread that is not the chain's.
+   struct delta_stream_config
+   {
+      using put_type   = std::function<bool(std::vector<unsigned char>)>;
+      using alive_type = std::function<bool()>;
+      using run_type   = std::function<void(const put_type&, const alive_type&)>;
+      // A joiner's one text message, on its connection's thread. Throws
+      // if it is not a request (the connection is closed with the
+      // reason). The stream it asks for is the function this gives: it
+      // is run on a thread of the stream's own and hands each binary
+      // message to `put`, which waits while the connection holds its
+      // fill and is false when the joiner is gone; `alive` says whether
+      // the joiner is still there.
+      std::function<run_type(std::string_view)> open;
+      // GET /native/admin/rs/state-delta/<rest>: the body, or nothing (404)
+      std::function<std::optional<std::vector<char>>(std::string_view)> get;
+      // Delta messages read from the files for all joiners so far
+      std::function<std::uint64_t()> read;
+      // Messages a connection holds that are not written yet, the one
+      // being written among them: what a joiner that does not read can
+      // make the node keep, with the one its thread waits to hand over
+      std::size_t outbox = 8;
+
+      // The threads the streams run on. A stream takes a thread that has
+      // finished its last stream, or a new one: a thread that has read
+      // the database keeps one of its readers for as long as the
+      // database is open (psitriStorage.cpp, threadReader), so the
+      // readers taken are as many as streams ever ran at once, not as
+      // many as streams ever ran.
+      //
+      // Each stream holds its connection and a handle of the database:
+      // the server stops the set before it lets go of either
+      // (server_impl::stop). A stream that is told to stop ends at its
+      // next message, or within a tenth of a second if it waits.
+      struct stream_threads
+      {
+         stream_threads() = default;
+         ~stream_threads();
+         stream_threads(const stream_threads&)            = delete;
+         stream_threads& operator=(const stream_threads&) = delete;
+         // Runs `stream` on a thread of the set. False: the set is
+         // stopping, and nothing is run.
+         bool run(std::function<void()> stream);
+         // Streams that have not ended
+         std::uint64_t now() const;
+         // No stream is taken after this, the streams that run are told
+         // (`stopped`), and all of them have ended when it returns.
+         void stop();
+         bool stopped() const;
+
+        private:
+         void                              work();
+         mutable std::mutex                mutex;
+         std::condition_variable           wake;
+         std::vector<std::thread>          workers;
+         std::deque<std::function<void()>> waiting;
+         std::size_t                       idle     = 0;
+         std::uint64_t                     running  = 0;
+         bool                              stopping = false;
+      };
+      std::shared_ptr<stream_threads> threads = std::make_shared<stream_threads>();
+   };
+
    struct http_config
    {
       uint32_t                 num_threads      = {};
@@ -176,6 +252,9 @@ namespace psibase::http
       // for the routes under /native/admin/health/. Null: not recording,
       // and the routes are not there.
       std::shared_ptr<psibase::health::Service> health = {};
+      // State deltas for a node that joins. Null: the targets are not
+      // there.
+      std::shared_ptr<const delta_stream_config> delta_stream = {};
       push_boot_t         push_boot_async   = {};
       get_config_t        get_perf          = {};
       get_config_t        get_metrics       = {};
