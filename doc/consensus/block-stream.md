@@ -205,8 +205,14 @@ cost to anything, because the block thread had nothing else to do.
 Every node publishes its open block's state **when its input is empty**:
 the leader when its queue of validated transactions is empty, any other
 node when it has applied a bundle and no further bundle waits. A following
-node applies a bundle as a batch and then lets readers on; under a backlog
-it applies several before it publishes.
+node applies a bundle as a batch and then publishes; under a backlog it
+applies several before it publishes.
+
+A reader never waits. It takes the state that is published at the moment
+it starts, which is that of the last batch finished, and reads it to its
+end; a batch that is being applied is not seen and is not waited for. A
+publication replaces the pointer and does not disturb a reader that holds
+the state before it.
 
 Dry runs and claim checks read the newest published state for the head,
 else the head. Queries read the head. The `PartialState` a dry run read is
