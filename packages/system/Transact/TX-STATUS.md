@@ -593,12 +593,59 @@ A payer that cannot afford its own stated claims is refused before anything
 is verified. "Verified, and then the trial fails" stays charged to nothing
 and is covered by the node's limit for the session.
 
-**The default capacity (a proposal, to be replaced when the node side's
-measurements arrive; the measured constants for each kind of key come from
-the run in progress):** `G × 1,000` gas per block, where `G` is the measured
-gas of one key signature: room for a thousand single-signature transactions
-in a block. Shares, averaging and doubling and halving times: CPU's own
-defaults, until there is use to judge by. I do not have `G`.
+**MEASURED by the node session, and the constants it proposes** (100,000
+random valid signatures for each kind of key, plus a constructed worst case;
+the engine's count; the verify wasms of head `f4a4c38c04`; its harness is on
+its own branch; not run or read by me):
+
+| Verify service | PROPOSED constant | Its `gas16` code (decodes to) | Random signatures, uncompressed key: min / median / max | Compressed key: min / median / max | Worst valid found |
+|---|---|---|---|---|---|
+| `verify-k1` | 750,000 | 19314, `0x4B72` (750,080) | 541,256 / 575,193 / 600,925 | 608,476 / 638,387 / 664,055 | 687,406 |
+| `verify-r1` | 3,600,000 | 23996, `0x5DBC` (3,600,384) | 2,861,078 / 3,015,326 / 3,095,399 | 3,052,508 / 3,212,306 / 3,288,231 | 3,340,036 |
+| `verify-br1` | 9,300,000 | 26847, `0x68DF` (9,302,016) | about 6,603,860 | about 9,241,400 to 9,242,410 | (constant-time code) |
+
+- **`k1` and `r1` are NOT constant:** their multiplication and inverse take
+  variable time. A maximum over 100 samples lands near the 99th percentile,
+  about 5% (`k1`) and 2.5% (`r1`) below what a CHOSEN valid signature
+  reaches. The constants are a loose analytic bound above the worst found.
+  This answers the earlier open point: an observed maximum is not enough; a
+  bound is used.
+- **A compressed key costs MORE gas** in every service (about +63,000,
+  +197,000, and +2,600,000 for `br1`), to be set against the 32 bytes it
+  saves.
+- **The constant belongs to a service AND its code** (hashes: VerifyK1
+  `f807c738…`, VerifyR1 `e2bbee39…`, VerifyBr1 `b9c51d82…`): a rebuild needs
+  measuring again.
+- **A FAILED verification is not cheap for the node.** An invalid signature
+  (wrong key, wrong hash, a corrupted r or s) costs the FULL amount; only a
+  malformed input is cheap (10,000 to 25,000). This is the work the node's
+  per-session limit has to cover (the gap, and proposal 2 below): a sender
+  of bad signatures makes the node do a whole check each time and is
+  charged nothing on chain.
+- **Host charges. PROPOSED by the node side:** outside an index thread the
+  node charges nothing beyond operators today, so the figures above are
+  operators only. Under the index rule a check would cost about 1,450 more
+  (inside the headroom). The proposal: verify mode uses the same host-charge
+  constants as index services, so that there is ONE gas rule.
+- **Wall time** (a loaded machine, the median, with the instance's
+  creation): `k1` 23 µs, `r1` about 120 µs, `br1` about 225 µs: about 0.025
+  to 0.04 ns for each unit of gas.
+- **A relay proof** is roughly n checks of `k1` plus its own parsing
+  (`verify-rly` calls `verify-k1` once for each signature). For 13
+  producers: between 9 signatures (two thirds and one) and all 13, so
+  6,750,000 to 9,750,000 of gas for the signatures at the constant, before
+  parsing; code 26957, `0x694D` (9,752,576) covers 13 at the constant with
+  nothing for parsing. The plugin states the real count times the constant
+  plus its parsing, with headroom. `verify-rly` itself is NOT measured.
+- **Not measured:** `verify-bls`, `verify-rly`.
+
+**The default capacity (PROPOSED, now a number):** 750,000,000 of gas a
+block: a thousand `k1` checks at the constant (about 23 ms of one core at
+the measured median; they run off the main thread). Its `gas16` code would
+be 39726, `0x9B2E` (750,256,128), though the capacity is a 64-bit figure in
+a row and needs no code. Shares, averaging and doubling and halving times:
+CPU's own defaults, until there is use to judge by. If proposal 1 is taken,
+the hard cap is a multiple of this.
 
 **The order of landing.** The format change, the node's metered
 verification, `Transact`'s call and the resource service's new resource land
@@ -749,7 +796,9 @@ fails."
      constant compiled into a client).
    - **An observed maximum can be exceeded** by a rarer input, and an
      understated figure fails the claim. So either a worst case DERIVED from
-     the code, or an observed maximum plus a stated headroom.
+     the code, or an observed maximum plus a stated headroom. (Answered by
+     the measurement in PHASE 1: a bound above the worst valid signature
+     found; the proposed constants are there.)
    - **The measurement is kept reproducible**, beside the engine's gas
      vectors, so that anyone can run it again and get the figure.
    Where the constant is used on the client: with the code that makes that
