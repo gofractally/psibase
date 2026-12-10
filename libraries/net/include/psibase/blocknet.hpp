@@ -2528,6 +2528,10 @@ namespace psibase::net
       // ids the producers can now be told
       void delta_attest_tick()
       {
+         // The merge thread removes what an attested set has replaced
+         // once this node says the revealing block is irreversible
+         state_delta::prune::noteIrreversible(chain().deltaFile(Checksum256{}).parent_path(),
+                                              chain().commit_index());
          // The merge thread's slot: read, never waited for
          if (delta_set_slot)
          {
