@@ -521,3 +521,70 @@ fn cft_producers_of_the_next_set_alone_take_part_in_the_change_that_installs_the
     let names = ["a", "b", "c"];
     a_change_that_installs_the_verify_service_of_its_own_claims(cft(&["a"]), keyed(&names, false), &names, 503);
 }
+
+/// A line a - r - b that a and b come to after they were connected to
+/// each other: the relay r was there all the time, or was away and comes
+/// back when the link between a and b is gone; and the producers took
+/// new claims meanwhile, or did not. In each case a and b get routes to
+/// each other through r and the chain goes on. (A relay that was away
+/// during a change of claims does not carry what is signed under the new
+/// claims until it has the blocks of the change; it gets them from a and
+/// b themselves.)
+#[test]
+fn a_line_through_a_relay_goes_on() {
+    for (away, change) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = format!("the relay was {}, {}", if away { "away" } else { "there" }, if change { "a change of claims" } else { "no change" });
+        let names = ["a", "b"];
+        let mut sim = Sim::new(seed_or(504));
+        sim.add_all(&["a", "b", "r"]);
+        sim.connect_all();
+        sim.boot(0, &cft(&names));
+        for index in 0..2 {
+            sim.with_node(index, |node| {
+                let prover = psinode_prover::CompoundProver::new();
+                prover.add(std::sync::Arc::new(KeysOfVerifyX));
+                node.set_prover(std::sync::Arc::new(prover));
+            });
+        }
+        sim.run_for(secs(5));
+        sim.assert_progress(secs(10), 2);
+        if away {
+            sim.crash(2);
+        }
+        if change {
+            sim.run_until(secs(10), millis(50), |sim| sim.producing().is_some());
+            let leader = sim.producing().expect("a block is being built");
+            sim.set_verify(leader, "verify-x", verify_code(1));
+            sim.set_producers(leader, &keyed(&names, false));
+            let ended = sim.run_until(secs(60), millis(500), |sim| {
+                (0..2).all(|index| {
+                    let state = sim.node(index).chain.get_head_state();
+                    state.next_producers.is_none()
+                        && state.producers.get_claim(account("a")).is_some_and(|claim| claim.service == account("verify-x"))
+                })
+            });
+            assert!(ended, "{what}: the change did not end:\n{}", sim.describe());
+        }
+        sim.assert_progress(secs(10), 2);
+        sim.disconnect(0, 1);
+        if away {
+            // (a and b have no peer at all for a while)
+            sim.run_for(secs(3));
+            sim.restart(2, Record::Kept);
+            sim.connect(0, 2);
+            sim.connect(1, 2);
+        }
+        let behind = sim.node(2).chain.get_head_state().block_num();
+        let (from, started) = (sim.max_commit(), sim.now());
+        let went_on = sim.run_until(secs(60), millis(100), |sim| sim.nodes[0].commit_index() >= from + 3 && sim.nodes[1].commit_index() >= from + 3);
+        eprintln!(
+            "{what}: the relay was at block {behind}, the others had block {from} irreversible; three more were irreversible {:?} later; the relay dropped {} signed messages and carried {} envelopes on",
+            sim.now() - started,
+            sim.node(2).stats.signed_dropped,
+            sim.node(2).stats.envelopes_forwarded
+        );
+        assert!(went_on, "{what}: the chain did not go on through the relay:\n{}", sim.describe());
+        assert!(sim.node(0).is_reachable(account("b")) && sim.node(1).is_reachable(account("a")), "{what}");
+        sim.assert_one_head();
+    }
+}

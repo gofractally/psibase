@@ -414,6 +414,7 @@ impl Node {
                         },
                     );
                     self.select_route(msg.producer, peer);
+                    self.ask_for_a_newer_route(peer, &key);
                 }
             }
             Some(route) => {
@@ -422,10 +423,34 @@ impl Node {
                     route.metric = msg.metric;
                     route.seqno = msg.seqno;
                     self.select_route(key.producer, key.peer);
+                    if msg.metric != RouteMetric::INFINITE {
+                        self.ask_for_a_newer_route(peer, &key);
+                    }
                 }
             }
         }
         Ok(())
+    }
+
+    /// A route that was just advertised could not be taken (it is not
+    /// feasible against what this node remembers of its source) and this
+    /// node has no route to the producer at all: the peer that advertised
+    /// it is asked for a newer sequence number, which makes the route
+    /// feasible when it comes. (`select_route` asks when a route is lost,
+    /// of the peers there are at that moment; a route that is offered
+    /// later, by a peer that was not there then, is asked for here.)
+    fn ask_for_a_newer_route(&mut self, peer: PeerId, key: &RouteKey) {
+        if self.routing.selected_routes.contains_key(&key.producer) {
+            return;
+        }
+        if let Some(source) = self.routing.source_table.get(&(key.producer, key.router)) {
+            let request = RouteSeqnoRequest {
+                producer: key.producer,
+                seqno: source.seqno.add(1),
+                ttl: 64,
+            };
+            self.async_send(peer, &Message::RouteSeqnoRequest(request));
+        }
     }
 
     fn make_update(&self, producer: ProducerId) -> RouteUpdateMessage {
