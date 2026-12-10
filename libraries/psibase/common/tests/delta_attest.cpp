@@ -572,14 +572,15 @@ TEST_CASE("delta attest: blocks with commits", "[delta-attest][block-sections][s
       CHECK(a != b);
    }
 
-   // Rows a reader refuses: 00 for the failed events and nothing after
-   // it; a fifth part of four zero bytes; bytes after the commits.
-   // (The file's maker calls the second an empty list of commits. It is
-   // not one: the PSSZ of an empty list is no bytes, and 00 00 00 00 is
-   // not the PSSZ of any list of commits, here or in the Rust library.
-   // The row of an empty list is made below.)
+   // Rows a reader refuses, each for the reason the file gives beside it
+   // (`notStoredWhy`): 00 for the failed events and nothing after it; a
+   // fifth part of four zero bytes, which is not the PSSZ of any list of
+   // commits; bytes after the commits; a fifth part that is there and has
+   // no byte, the empty list
    const auto& refused = doc["notStored"];
-   REQUIRE(refused.Size() == 3);
+   const auto& whys    = doc["notStoredWhy"];
+   REQUIRE(refused.Size() == 4);
+   REQUIRE(whys.Size() == refused.Size());
    const char* afterLast = "block log row is not a stored block: it has bytes after its last part";
    const char* notAList =
        "block log row is not a stored block: its part of commits to delta "
@@ -587,19 +588,26 @@ TEST_CASE("delta attest: blocks with commits", "[delta-attest][block-sections][s
    const char* emptyList =
        "block log row is not a stored block: its part of commits to delta "
        "sets is an empty list";
-   const char* why[3] = {afterLast, notAList, afterLast};
    for (rapidjson::SizeType i = 0; i < refused.Size(); ++i)
    {
       INFO("not stored: " << i);
-      const auto bad = unhex(refused[i]);
-      CHECK_THROWS_WITH(fromStored(bad), Equals(why[i]));
-      CHECK_THROWS_WITH(fromStoredWithin(bad, 16 * 1024 * 1024), Equals(why[i]));
+      const auto        bad = unhex(refused[i]);
+      const std::string why = std::string("block log row is not a stored block: ") +
+                              whys[i].GetString();
+      CHECK_THROWS_WITH(fromStored(bad), Equals(why));
+      CHECK_THROWS_WITH(fromStoredWithin(bad, 16 * 1024 * 1024), Equals(why));
    }
-   // (the kinds and lengths of the second row are a row's: only the
-   // reader of the block looks into the part)
+   // the four reasons, as this reader words them
+   CHECK(std::string("block log row is not a stored block: ") + whys[0].GetString() == afterLast);
+   CHECK(std::string("block log row is not a stored block: ") + whys[1].GetString() == notAList);
+   CHECK(std::string("block log row is not a stored block: ") + whys[2].GetString() == afterLast);
+   CHECK(std::string("block log row is not a stored block: ") + whys[3].GetString() == emptyList);
+   // (the kinds and lengths of the second and fourth rows are a row's:
+   // only the reader of the block looks into the part)
    CHECK_THROWS_WITH(storedParts(unhex(refused[0])), Equals(afterLast));
    CHECK(storedParts(unhex(refused[1]))[4] == StoredPart{storedPartPlain, 4});
    CHECK_THROWS_WITH(storedParts(unhex(refused[2])), Equals(afterLast));
+   CHECK(storedParts(unhex(refused[3]))[4] == StoredPart{storedPartPlain, 0});
 
    // A fifth part that is not a list of commits, and one that is not 01
    {
@@ -624,7 +632,8 @@ TEST_CASE("delta attest: blocks with commits", "[delta-attest][block-sections][s
          CHECK_THROWS_WITH(storedParts(bad), Equals(afterLast));
       }
       // The empty list: a fifth part of no bytes. A block that has one
-      // is written as it is, and its row is not read back.
+      // is written as it is, and its row is not read back (the file's
+      // fourth refused row is such a row, of a block without a record).
       auto block = fromStored(row);
       block.deltaCommits.emplace();
       auto emptyRow = toStored(block, std::nullopt);
