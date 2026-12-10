@@ -303,6 +303,19 @@ namespace psibase::state_delta::prune
    std::pair<std::vector<Checked>, std::vector<std::filesystem::path>> check(
        const std::filesystem::path& deltas)
    {
+      // (the deltas are in the store's directory, which is one below
+      // the database's, where the mark is: state/state-deltas. Of a
+      // temporary database the two are one.)
+      {
+         auto above = deltas;
+         if (!above.has_filename())
+            above = above.parent_path();
+         for (int i = 0; i < 2 && above.has_parent_path(); ++i)
+         {
+            above = above.parent_path();
+            refuseUnfinishedJoin(above);
+         }
+      }
       const auto            sets   = setsDirectory(deltas);
       const auto            merged = mergedDirectory(deltas);
       std::set<Checksum256> named;
