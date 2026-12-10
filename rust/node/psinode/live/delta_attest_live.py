@@ -305,6 +305,35 @@ class Live(delta_join_live.Live):
                        % (attested_of(seen)[0], seen.api().get_block_header(seen.head()[0])['producer']))
             wait('%s is with the others again' % bad.name, lambda: bad.head()[0] >= seen.head()[0] - 2, limit=300)
             self.check(same_state(seen, bad), 'keys: %s, signing rightly again, has the state of the others' % bad.name)
+        # A peer that is no producer floods the producers with made-up
+        # commits in each producer's name for the block numbers around the
+        # head (the next checkpoints are among them), commits of accounts
+        # that are no producers, and made-up ids of sets (messages 48 and
+        # 49 are not signed). Attesting goes on, and what every node holds
+        # stays bounded: at most 16 commits a producer, the ids of 16
+        # checkpoints.
+        held_of = lambda node: unix_get(node.socket, ATTESTED, timeout=10)['held']
+        z = self.node('z', peers=[p.socket for p in producers[:3]])
+        z.env['PSINODE_RS_TEST_DELTA_COMMIT'] = 'flood'
+        z.start()
+        try:
+            wait('z floods', lambda: 'this node floods its' in z.log_text(), limit=300)
+            wait('z is at the head', lambda: z.head()[0] >= a.head()[0] - 2, limit=600)
+            junk = lambda: len(self.logged(producers[:3], r'A delta commit of [a-f] for block \d+ is dropped'))
+            had = junk()
+            at = max((attested_of(p) or (0,))[0] for p in producers)
+            wait('attested under the flood', lambda: min((attested_of(p) or (0,))[0] for p in producers) >= at + 4 * SPAN, limit=600)
+            held = {n.name: held_of(n) for n in producers + [h, i]}
+            self.check(junk() > had + 20, 'keys: the producers z is connected to dropped made-up commits in the producers\' names (%d log lines, one a producer a block)' % (junk() - had))
+            self.check(True, 'keys: while z floods the producers with made-up commits and ids, attesting goes on: the set at block %d (it was %d)'
+                       % (min(attested_of(p)[0] for p in producers), at))
+            self.check(all(v['commits'] <= 16 * 7 and v['sets'] <= 16 * 7 for v in held.values()),
+                       'keys: what each node holds stays bounded under the flood: %s'
+                       % ', '.join('%s %d commits %d ids' % (n, v['commits'], v['sets']) for n, v in sorted(held.items())))
+            self.same_attested(producers, 'under the flood')
+        except Exception as e:
+            self.check(False, 'keys: attesting under a flood of made-up commits and ids: %r' % e)
+        z.stop()
         self.follows(i, a, 'keys, at the end', blocks=4)
         self.end_load()
         self.stop_all()

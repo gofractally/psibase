@@ -1242,6 +1242,13 @@ pub struct ForkDb {
     /// For tests: a leader that leaves out of its blocks what it holds
     /// (no commit, no reveal).
     pub delta_attest_left_out: bool,
+    /// Commits in a producer's name that came and did not verify since
+    /// the last block (`delta_attest::MAX_UNVERIFIED_A_BLOCK`).
+    delta_commits_unverified: Vec<(AccountNumber, u32)>,
+    /// What the state at a head says of attesting (the head's id, the
+    /// set revealed, the commits): read once a head for the checks of
+    /// what arrives.
+    delta_attest_of_head: RefCell<Option<(Checksum256, Option<psibase::DeltaSetRef>, Rc<Vec<psibase::DeltaCommitRow>>)>>,
     /// The sets this node knows the id of: those its merge thread made,
     /// and those a producer told it (`DeltaReveal`; held to the commits
     /// in the state by hashing before it is used).
@@ -1399,6 +1406,8 @@ impl ForkDb {
             state_signatures_made: Vec::new(),
             delta_commits_held: Vec::new(),
             delta_attest_left_out: false,
+            delta_commits_unverified: Vec::new(),
+            delta_attest_of_head: RefCell::new(None),
             delta_sets_known: Vec::new(),
             delta_sets_attested: Vec::new(),
             blocks_produced: 0,
@@ -3432,10 +3441,40 @@ impl ForkDb {
         if self.delta_commits_held.iter().any(|c| c.producer == commit.producer && c.through == commit.through) {
             return Ok(false);
         }
+        // The checks that cost nothing first. What a reveal has closed is
+        // of no use to any block; a checkpoint is a block that is
+        // irreversible (C2), so one above this node's head is not one yet
+        // (its producer offers the commit again).
+        if self.delta_revealed_at_head()? >= commit.through {
+            return Err(Error::msg(format!("delta commit of {}: a set at or after block {} is revealed", commit.producer, commit.through)));
+        }
+        if commit.through > self.head_state().block_num() {
+            return Err(Error::msg(format!("delta commit of {}: block {} is above this node's head", commit.producer, commit.through)));
+        }
+        if delta_commit_claim(self.head_state(), commit.producer).is_none() {
+            return Err(Error::msg(format!("delta commit of {}: not a producer at this node's head", commit.producer)));
+        }
+        let unverified = self.delta_commits_unverified.iter().find(|(name, _)| *name == commit.producer).map_or(0, |(_, n)| *n);
+        if unverified >= crate::delta_attest::MAX_UNVERIFIED_A_BLOCK {
+            return Err(Error::msg(format!(
+                "delta commit of {}: {unverified} in its name did not verify since the last block; no more are looked at until the next",
+                commit.producer
+            )));
+        }
         // (for tests: a leader that includes what it was not to holds
         // what it is given)
         if crate::delta_attest::test_misbehaviour() != "bad-signature-in-block" {
-            validate_delta_commit_signature(&self.system_context, self.head_state(), &commit)?;
+            if let Err(e) = validate_delta_commit_signature(&self.system_context, self.head_state(), &commit) {
+                match self.delta_commits_unverified.iter_mut().find(|(name, _)| *name == commit.producer) {
+                    Some((_, n)) => *n += 1,
+                    None => {
+                        // (said once a producer a block)
+                        log::warn!(target: "consensus", "A delta commit of {} for block {} is dropped: {e}", commit.producer, commit.through);
+                        self.delta_commits_unverified.push((commit.producer, 1));
+                    }
+                }
+                return Err(e);
+            }
         }
         // What a node holds of a producer is bounded as the rows are: the
         // commits to its newest checkpoints. (While nothing is revealed
@@ -3463,13 +3502,95 @@ impl ForkDb {
         Ok(revealed.is_some_and(|set| set.through >= through) || commits.iter().any(|c| c.producer == producer && c.through == through))
     }
 
-    /// A set this node knows the id of. One id a checkpoint: the first.
+    /// The checkpoint of the set revealed last in the state at the head
+    /// (0: none).
+    pub fn delta_revealed_at_head(&self) -> Result<BlockNum> {
+        Ok(self.delta_attest_of_head()?.0.map_or(0, |set| set.through))
+    }
+
+    /// [`Self::delta_attest_at_head`], read once a head.
+    fn delta_attest_of_head(&self) -> Result<(Option<psibase::DeltaSetRef>, Rc<Vec<psibase::DeltaCommitRow>>)> {
+        if let Some((head, revealed, rows)) = &*self.delta_attest_of_head.borrow() {
+            if *head == self.head {
+                return Ok((*revealed, rows.clone()));
+            }
+        }
+        let (revealed, rows) = self.delta_attest_at_head()?;
+        let rows = Rc::new(rows);
+        *self.delta_attest_of_head.borrow_mut() = Some((self.head, revealed, rows.clone()));
+        Ok((revealed, rows))
+    }
+
+    /// A set this node made: it knows the id. Nothing is checked (it is
+    /// this node's own merge). False if it knew it already.
     pub fn know_delta_set(&mut self, set: psibase::DeltaSetRef) -> bool {
-        if self.delta_sets_known.iter().any(|s| s.through == set.through) {
+        if self.delta_sets_known.contains(&set) {
             return false;
         }
         self.delta_sets_known.push(set);
-        true
+        self.bound_delta_sets_known();
+        self.delta_sets_known.contains(&set)
+    }
+
+    /// The id of a set a peer says a block can reveal (message 49: not
+    /// signed, from any peer). It is kept only if a producer's commit
+    /// vouches for it: the checkpoint is above the revealed one, and a
+    /// commit for it, in the state at the head or held here (so verified,
+    /// C1), is the hash of this id with its producer and the checkpoint.
+    /// A made-up checkpoint or id has no such commit and is not stored.
+    /// Several ids for one checkpoint may be known (no more than it has
+    /// commits): a wrong one does not take the place of the right one,
+    /// and a block reveals the one C5 allows.
+    ///
+    /// `Ok(true)`: kept. `Ok(false)`: known already. `Err`: refused.
+    pub fn learn_delta_set(&mut self, set: psibase::DeltaSetRef) -> Result<bool> {
+        if self.delta_sets_known.contains(&set) {
+            return Ok(false);
+        }
+        let (revealed, rows) = self.delta_attest_of_head()?;
+        if revealed.is_some_and(|revealed| revealed.through >= set.through) {
+            return Err(Error::msg(format!("the id of the delta set at block {}: a set at or after it is revealed", set.through)));
+        }
+        let vouches = |producer: AccountNumber, commit: &Checksum256| psibase::delta_commit_hash(&set.id, producer, set.through) == *commit;
+        let vouched = rows.iter().any(|row| row.through == set.through && vouches(row.producer, &row.commit))
+            || self.delta_commits_held.iter().any(|c| c.through == set.through && vouches(c.producer, &c.commit));
+        if !vouched {
+            return Err(Error::msg(format!("the id of the delta set at block {}: no commit this node has is to it", set.through)));
+        }
+        self.delta_sets_known.push(set);
+        self.bound_delta_sets_known();
+        Ok(self.delta_sets_known.contains(&set))
+    }
+
+    /// The known sets are those of the newest `MAX_KNOWN_CHECKPOINTS`
+    /// checkpoints.
+    fn bound_delta_sets_known(&mut self) {
+        let mut checkpoints: Vec<BlockNum> = self.delta_sets_known.iter().map(|s| s.through).collect();
+        checkpoints.sort_unstable();
+        checkpoints.dedup();
+        if checkpoints.len() > crate::delta_attest::MAX_KNOWN_CHECKPOINTS {
+            let lowest_kept = checkpoints[checkpoints.len() - crate::delta_attest::MAX_KNOWN_CHECKPOINTS];
+            self.delta_sets_known.retain(|s| s.through >= lowest_kept);
+        }
+    }
+
+    /// Forgets what is of no use to any block any more: commits and ids
+    /// at or below the checkpoint revealed in the state at the head, and
+    /// commits of an account that has no key to commit with at the head.
+    /// Every node does this after each block, whether it makes blocks or
+    /// not; what it holds is then at most 16 commits a producer and the
+    /// ids of 16 checkpoints.
+    pub fn forget_closed_delta_attest(&mut self) -> Result<()> {
+        self.delta_commits_unverified.clear();
+        if self.delta_commits_held.is_empty() && self.delta_sets_known.is_empty() {
+            return Ok(());
+        }
+        let revealed = self.delta_revealed_at_head()?;
+        self.delta_commits_held.retain(|c| c.through > revealed);
+        self.delta_sets_known.retain(|s| s.through > revealed);
+        let head = self.head_state().clone();
+        self.delta_commits_held.retain(|c| delta_commit_claim(&head, c.producer).is_some());
+        Ok(())
     }
 
     /// This node's commit to the set `id` at `through`, as `producer`,
@@ -3505,6 +3626,18 @@ impl ForkDb {
         let bc = BlockContext::new_read_only(&self.system_context, revision)?;
         let rows: &dyn crate::delta_attest::Rows = &*bc.db;
         Ok((crate::delta_attest::revealed(rows)?, crate::delta_attest::commits(rows)?))
+    }
+
+    /// The accounts that can commit in a block that follows the head.
+    pub fn producers_at_head(&self) -> Vec<AccountNumber> {
+        let head = self.head_state();
+        let mut names: Vec<AccountNumber> = head.producers.active_producers.keys().copied().collect();
+        if let Some(next) = &head.next_producers {
+            names.extend(next.active_producers.keys().copied());
+        }
+        names.sort_unstable();
+        names.dedup();
+        names
     }
 
     /// Whether the head leaves a change of the producers pending.

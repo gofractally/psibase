@@ -306,6 +306,104 @@ fn a_commit_the_leader_lost_is_offered_again() {
     assert_eq!(offered, (0..4).map(|i| sim.node(i).delta_attest.commits_offered_again).collect::<Vec<_>>());
 }
 
+/// What a node holds is bounded whether it makes blocks or not. A node
+/// that follows is sent 5000 commits of accounts that are no producers,
+/// 5000 ids of checkpoints nobody committed to, and commits in each
+/// producer's name: nothing of it is held. What it holds of the real
+/// commits and ids is forgotten when a block reveals the set, on the
+/// node that makes no block too; and a set is attested all the while.
+#[test]
+fn what_a_node_that_makes_no_block_holds_is_bounded() {
+    let mut sim = Sim::new(seed_or(314));
+    sim.setup(&bft(&["a", "b", "c", "d"]));
+    let through = a_checkpoint(&mut sim);
+    let leader = sim.producing().expect("a leader");
+    let follower = (leader + 1) % 4;
+    let names: Vec<_> = (0..4).map(|i| sim.node(i).self_).collect();
+    let head = sim.node(follower).chain.get_head().blockNum;
+    sim.with_node(follower, |node| {
+        for n in 0..5000u32 {
+            node.recv_delta_commit(psibase::DeltaCommit {
+                producer: psibase::AccountNumber::from(0x1000_0000u64 + n as u64),
+                through: through.min(head),
+                commit: Checksum256::from([3; 32]),
+                proof: vec![1, 2, 3],
+            });
+            node.recv_delta_reveal(DeltaSetRef { through: head + 1 + n, id: Checksum256::from([4; 32]) });
+        }
+        for producer in &names {
+            for n in 0..20u8 {
+                node.recv_delta_commit(psibase::DeltaCommit { producer: *producer, through, commit: Checksum256::from([n; 32]), proof: vec![n, 1] });
+            }
+        }
+    });
+    {
+        let node = sim.node(follower);
+        assert_eq!(node.chain.delta_commits_held.len(), 0);
+        assert_eq!(node.chain.delta_sets_known.len(), 0);
+        assert_eq!(node.delta_attest.commits_refused, 5000 + 80);
+        assert_eq!(node.delta_attest.reveals_refused, 5000);
+    }
+    // the real ones: held, the set attested, and then forgotten by the
+    // node that made no block as well
+    finish_all(&mut sim, &[0, 1, 2, 3], through);
+    assert!(wait_attested(&mut sim, through, secs(40)), "{}", sim.describe());
+    sim.run_for(secs(3));
+    assert_eq!(sim.producing(), Some(leader), "{}", sim.describe());
+    for index in 0..4 {
+        let node = sim.node(index);
+        assert!(node.chain.delta_commits_held.is_empty(), "node {index} holds {:?}", node.chain.delta_commits_held);
+        assert!(node.chain.delta_sets_known.is_empty(), "node {index} knows {:?}", node.chain.delta_sets_known);
+    }
+    // a commit and an id for the checkpoint a reveal has closed
+    sim.with_node(follower, |node| {
+        let before = (node.delta_attest.commits_refused, node.delta_attest.reveals_refused);
+        node.recv_delta_reveal(DeltaSetRef { through, id: id_of(through) });
+        node.delta_set_finished(through, id_of(through));
+        assert_eq!(node.delta_attest.reveals_refused, before.1 + 1);
+    });
+    sim.run_for(secs(2));
+    assert!(sim.node(follower).chain.delta_commits_held.is_empty());
+    assert!(sim.node(follower).chain.delta_sets_known.is_empty());
+
+    // The sets a node made itself: the newest 16 checkpoints.
+    let from = sim.node(follower).chain.get_head().blockNum;
+    sim.with_node(follower, |node| {
+        for n in 1..=40u32 {
+            node.chain.know_delta_set(DeltaSetRef { through: from + n, id: id_of(from + n) });
+        }
+    });
+    let known = &sim.node(follower).chain.delta_sets_known;
+    assert_eq!(known.len(), 16);
+    assert_eq!(known.iter().map(|s| s.through).min(), Some(from + 25));
+}
+
+/// Message 49 is not signed. An id is kept only if a commit the node has
+/// is to it: a made-up id for the very checkpoint the producers
+/// committed to is not kept, and does not take the place of the right
+/// one, which the leader that did not merge then reveals.
+#[test]
+fn a_made_up_id_is_not_kept_and_does_not_shut_out_the_right_one() {
+    let mut sim = Sim::new(seed_or(315));
+    sim.setup(&bft(&["a", "b", "c", "d"]));
+    let through = a_checkpoint(&mut sim);
+    let leader = sim.producing().expect("a leader");
+    let others: Vec<usize> = (0..4).filter(|i| *i != leader).collect();
+    sim.with_node(leader, |node| {
+        node.recv_delta_reveal(DeltaSetRef { through, id: Checksum256::from([5; 32]) });
+        assert_eq!(node.delta_attest.reveals_refused, 1);
+        assert!(node.chain.delta_sets_known.is_empty());
+    });
+    finish_all(&mut sim, &others, through);
+    // (again while the commits are there)
+    sim.run_for(millis(300));
+    sim.with_node(leader, |node| node.recv_delta_reveal(DeltaSetRef { through, id: Checksum256::from([5; 32]) }));
+    assert!(wait_attested(&mut sim, through, secs(40)), "{}", sim.describe());
+    assert_eq!(sim.producing(), Some(leader));
+    assert_eq!(revealed(&sim, leader), Some(DeltaSetRef { through, id: id_of(through) }));
+    assert!(sim.node(leader).delta_attest.reveals_refused >= 2);
+}
+
 #[test]
 fn a_leader_that_did_not_merge_is_told_the_id() {
     let mut sim = Sim::new(seed_or(307));

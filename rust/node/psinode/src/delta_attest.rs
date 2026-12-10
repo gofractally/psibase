@@ -14,7 +14,13 @@
 //!   The message is not signed and comes from any peer.
 //! * `DeltaRevealMessage`: the id of a set. A producer that holds the id
 //!   of a set which the commits in its head let a block reveal sends it
-//!   to the producers once (C7), so a leader that did not merge has it.
+//!   to the producers (C7), so a leader that did not merge has it, and
+//!   again every [`OFFER_AGAIN`] until a block reveals it. The message
+//!   is not signed: the id is kept only if a commit this node has (in
+//!   its head, or held and so verified) is to it.
+//! * After each block every node forgets what a reveal has closed
+//!   (`ForkDb::forget_closed_delta_attest`): what a node holds is
+//!   bounded whether it makes blocks or not.
 //! * A set is attested when the block that reveals it is irreversible
 //!   (C8): logged, and kept as [`Node::delta_set_attested`].
 
@@ -36,8 +42,13 @@ pub struct DeltaAttestState {
     /// The newest set that became attested while this node ran, and the
     /// block that revealed it.
     pub attested: Option<(BlockNum, DeltaSetRef)>,
-    /// The checkpoints whose id this node has sent to the producers.
-    told: Vec<BlockNum>,
+    /// The sets whose id this node has sent to the producers, and when
+    /// last.
+    told: Vec<(DeltaSetRef, std::time::Instant)>,
+    /// For tests (`flood`): how many made-up messages this node sent,
+    /// and when last.
+    pub flooded: u64,
+    flooded_at: Option<std::time::Instant>,
     /// What the merge thread's slot held when it was read last.
     slot_seen: Option<(BlockNum, Checksum256)>,
     /// The checkpoints this node has committed to.
@@ -57,14 +68,15 @@ pub struct DeltaAttestState {
     pub commits_refused: u64,
     pub reveals_sent: u64,
     pub reveals_received: u64,
+    /// Ids that came and were not kept: no commit this node has is to
+    /// them, or their checkpoint is closed.
+    pub reveals_refused: u64,
 }
 
 impl Node {
     /// This node has the set `id` at the checkpoint `through`.
     pub fn delta_set_finished(&mut self, through: BlockNum, id: Checksum256) {
-        if !self.chain.know_delta_set(DeltaSetRef { through, id }) {
-            return;
-        }
+        self.chain.know_delta_set(DeltaSetRef { through, id });
         if self.embedded_follower || self.delta_attest.committed.contains(&through) {
             return;
         }
@@ -152,7 +164,61 @@ impl Node {
 
     pub fn recv_delta_reveal(&mut self, set: DeltaSetRef) {
         self.delta_attest.reveals_received += 1;
-        self.chain.know_delta_set(set);
+        if let Err(e) = self.chain.learn_delta_set(set) {
+            self.delta_attest.reveals_refused += 1;
+            log::debug!(target: "consensus", "{e}");
+        }
+    }
+
+    /// For tests (`PSINODE_RS_TEST_DELTA_COMMIT=flood`): after each block
+    /// this node sends every peer it has, as messages 48 and 49 of its
+    /// own (not signed, not in an envelope), at most once a second, made-up commits in each
+    /// producer's name for every block number around the head (the next
+    /// checkpoints are among them), made-up commits of accounts that are
+    /// no producers, and made-up ids of sets.
+    fn flood_delta_attest(&mut self) {
+        // (once a second: a node that catches up takes hundreds of blocks
+        // a second, and its own queue of messages to send is bounded)
+        let now = crate::clock::now();
+        if self.delta_attest.flooded_at.is_some_and(|at| now.duration_since(at) < std::time::Duration::from_millis(900)) {
+            return;
+        }
+        self.delta_attest.flooded_at = Some(now);
+        let head = self.chain.get_head().blockNum;
+        let producers = self.chain.producers_at_head();
+        let peers: Vec<_> = self.peers.iter().map(|peer| peer.id).collect();
+        let junk = |n: u32| Checksum256::from(psibase::sha256(&n.to_le_bytes()));
+        let mut messages = Vec::new();
+        for through in head.saturating_sub(40)..=head + 8 {
+            for producer in &producers {
+                let commit = DeltaCommit { producer: *producer, through, commit: junk(through), proof: vec![1, 2, 3] };
+                messages.push(Message::DeltaCommit(DeltaCommitMessage { commit }));
+            }
+            messages.push(Message::DeltaReveal(DeltaRevealMessage { through, id: junk(through) }));
+        }
+        for n in 0..64u32 {
+            let turn = (self.delta_attest.flooded % 100_000) as u32;
+            let made_up = psibase::AccountNumber::from(0x1000_0000u64 + (turn + n) as u64);
+            let commit = DeltaCommit { producer: made_up, through: head.saturating_sub(n), commit: junk(n), proof: vec![1, 2, 3] };
+            messages.push(Message::DeltaCommit(DeltaCommitMessage { commit }));
+            messages.push(Message::DeltaReveal(DeltaRevealMessage { through: head + 1000 + turn + n, id: junk(n) }));
+        }
+        for peer in &peers {
+            for message in &messages {
+                self.async_send(*peer, message);
+            }
+        }
+        let sent = (messages.len() * peers.len()) as u64;
+        if sent != 0 && self.delta_attest.flooded == 0 {
+            log::warn!(
+                target: "consensus",
+                "TEST: this node floods its {} peers with made-up delta commits and set ids ({} each after each block, in the names of {} producers)",
+                peers.len(),
+                messages.len(),
+                producers.len()
+            );
+        }
+        self.delta_attest.flooded += sent;
     }
 
     /// After a block was made or taken: what became attested, and the ids
@@ -175,6 +241,19 @@ impl Node {
             self.delta_set_finished(through, id);
         }
         self.offer_own_delta_commits_again();
+        if psinode_native::delta_attest::test_misbehaviour() == "flood" {
+            self.flood_delta_attest();
+        }
+        // Every node, whether it makes blocks or not: what a reveal has
+        // closed is forgotten, and what is held is said.
+        if let Err(e) = self.chain.forget_closed_delta_attest() {
+            log::debug!(target: "consensus", "delta attest: {e}");
+        }
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            psinode_native::delta_attest::HELD_COMMITS.store(self.chain.delta_commits_held.len(), Relaxed);
+            psinode_native::delta_attest::KNOWN_SETS.store(self.chain.delta_sets_known.len(), Relaxed);
+        }
         for (block, set) in std::mem::take(&mut self.chain.delta_sets_attested) {
             log::info!(
                 target: "consensus",
@@ -193,18 +272,25 @@ impl Node {
             Ok((revealed, _)) => revealed.map_or(0, |set| set.through),
             Err(_) => return,
         };
-        self.delta_attest.told.retain(|through| *through > revealed);
+        self.delta_attest.told.retain(|(set, _)| set.through > revealed);
         self.delta_attest.committed.retain(|through| *through > revealed);
+        // (told again every OFFER_AGAIN until a block reveals it: the one
+        // told may not have had the commits that vouch for the id yet)
+        let now = crate::clock::now();
         let candidates: Vec<DeltaSetRef> = self
             .chain
             .delta_sets_known
             .iter()
-            .filter(|set| set.through > revealed && !self.delta_attest.told.contains(&set.through))
+            .filter(|set| {
+                set.through > revealed
+                    && !self.delta_attest.told.iter().any(|(told, at)| told == *set && now.duration_since(*at) < OFFER_AGAIN)
+            })
             .copied()
             .collect();
         for set in candidates {
             if self.chain.delta_set_revealable(&set).unwrap_or(false) {
-                self.delta_attest.told.push(set.through);
+                self.delta_attest.told.retain(|(told, _)| *told != set);
+                self.delta_attest.told.push((set, now));
                 self.delta_attest.reveals_sent += 1;
                 self.multicast_producers(&Message::DeltaReveal(DeltaRevealMessage {
                     through: set.through,

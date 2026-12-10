@@ -1093,8 +1093,15 @@ fn delta_set_attested_status(node: &HttpNode) -> Vec<u8> {
                 files.held.standing_bytes, files.held.waiting_bytes, files.held.freed_bytes, files.held.removed_files, files.rate
             )
         };
+        // What the node holds for the blocks it makes: bounded on every
+        // node (`ForkDb::forget_closed_delta_attest`).
+        let held = format!(
+            "{{\"commits\":{},\"sets\":{}}}",
+            delta_attest::HELD_COMMITS.load(std::sync::atomic::Ordering::Relaxed),
+            delta_attest::KNOWN_SETS.load(std::sync::atomic::Ordering::Relaxed)
+        );
         Some(format!(
-            "{{\"attested\":{},\"revealed\":{},\"commits\":[{}],\"files\":{files}}}",
+            "{{\"attested\":{},\"revealed\":{},\"commits\":[{}],\"held\":{held},\"files\":{files}}}",
             set(&row.attested, row.attestedAt),
             set(&row.revealed, row.revealedAt),
             commits.join(",")

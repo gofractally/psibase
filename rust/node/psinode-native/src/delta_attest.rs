@@ -69,6 +69,23 @@ pub fn test_misbehaviour() -> String {
 
 pub const MAX_OPEN_COMMITS: usize = 16;
 
+/// The checkpoints a node knows set ids of: the newest this many above
+/// the revealed one (as the rows are bounded).
+pub const MAX_KNOWN_CHECKPOINTS: usize = 16;
+
+/// Commits in one producer's name that did not verify, between two
+/// blocks, after which no more in that name are verified until the next
+/// block (a verification runs the producer's verify service: a peer must
+/// not be able to buy any number of them with unsigned messages).
+pub const MAX_UNVERIFIED_A_BLOCK: u32 = 8;
+
+/// What this process's node holds for the blocks it makes: the commits
+/// and the set ids (`ForkDb::delta_commits_held`, `delta_sets_known`).
+/// Written by the node's thread after each block; read by the admin
+/// read of the attested set. (One node a process.)
+pub static HELD_COMMITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub static KNOWN_SETS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// The producers a block is made under: the current set, and the next
 /// one while a change is pending.
 pub struct Producers<'a> {
