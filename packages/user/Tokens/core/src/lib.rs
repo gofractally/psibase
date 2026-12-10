@@ -22,6 +22,7 @@ pub mod decimal;
 pub mod events;
 pub mod ledger;
 pub mod name;
+pub mod stats;
 #[cfg(any(test, feature = "model"))]
 pub mod model;
 pub mod view;

@@ -16,6 +16,7 @@
 
 use crate::events::{Audience, Event};
 use crate::name::TokenName;
+use crate::stats::Stats;
 use crate::{kind, orders, terms, Account, Amount, Hash, Holder, Tid};
 use core::ops::Bound;
 
@@ -59,6 +60,10 @@ pub struct Token {
     /// good, and this is the time (seconds) from which anyone may sweep
     /// what is left of it; until then only its issuer.
     pub cancelled: u32,
+    /// THE TOKEN'S PUBLIC TOTALS (`crate::stats`): written here, in the
+    /// record every transfer has read already, with each movement that
+    /// counts.
+    pub stats: Stats,
 }
 
 impl Token {
@@ -307,6 +312,9 @@ pub trait Ledger {
     fn account_exists(&self, account: Account) -> bool;
     /// The time of the block being built, in seconds.
     fn now(&self) -> u32;
+    /// The day of the block being built (`stats::day_of`): asked once by
+    /// each movement that counts toward a token's totals.
+    fn day(&self) -> u16;
     /// THE CALL TO A TOKEN'S ISSUER: a proxied action asks the issuer's
     /// service what to do. `Err`: the issuer refused (on chain the
     /// issuer's service aborts with its own message and this does not
