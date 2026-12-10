@@ -538,6 +538,11 @@ namespace psibase
    {
       void pushTransaction(std::span<const char>                 transaction,
                            const std::vector<std::vector<char>>& subjectiveData);
+      // The same of a packed block: the items are fed from where they
+      // lie in its bytes and nothing is unpacked. It feeds what the form
+      // above feeds for the list the view unpacks to.
+      void pushTransaction(std::span<const char>                           transaction,
+                           psio::pssz_view<std::vector<std::vector<char>>> subjectiveData);
       // The block's record of failed events, after its last transaction
       // (doc/consensus/header-v2.md, section 10): ff ff ff ff, where the
       // length of a further transaction would stand and no transaction
@@ -549,6 +554,8 @@ namespace psibase
       // the PSSZ of the list. A block without the section feeds nothing.
       void pushDeltaCommits(std::span<const char> packed);
       void pushProofs(const std::vector<std::vector<char>>& proofs);
+      // (of a packed block, as pushTransaction)
+      void pushProofs(psio::pssz_view<std::vector<std::vector<char>>> proofs);
       // Both, of a transaction that has its subjective data (absent
       // counts as none)
       void        push(const SignedTransaction& trx);
@@ -616,6 +623,13 @@ namespace psibase
       // section if it is there, and the header's trxHash is the hash of
       // the two. Needs nothing but the block.
       bool bodyMatchesHeader() const;
+      // The same check of a packed block, read through its view: it says
+      // what bodyMatchesHeader() says of the block the bytes unpack to,
+      // and unpacks no part of it but the commits to delta sets (they
+      // are fed as the packing of the list, as executionHash() feeds
+      // them). A node holds each block it receives to its header with
+      // this, and a block of many transactions is not unpacked for it.
+      static bool bodyMatchesHeader(psio::pssz_view<Block> packed);
    };
 
    /// TODO: you have signed block headers, not signed blocks
