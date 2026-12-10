@@ -1801,7 +1801,7 @@ fn a_chain_is_registered_and_named_in_one_transaction(_chain: psibase::Chain) ->
         "{held}"
     );
     // Both are in this chain's content store, by their ids, as they were given.
-    let served = |id: &str| b.chain.get(account!("ipfs"), &format!("/ipfs/{id}")).ok().filter(|reply| reply.status == 200).map(|reply| reply.body.0.clone());
+    let served = |id: &str| b.chain.get(account!("ipfs"), &format!("/ipfs/{id}")).ok().filter(|reply| reply.status == 200).map(|reply| reply.body.clone());
     assert_eq!((served(&text), served(&icon)), (Some(document.clone()), Some(image.clone())));
     // Again: nothing changes, and it is not a failure.
     b.post(&[], vec![keep(&document, Some(&image))]).ok()?;

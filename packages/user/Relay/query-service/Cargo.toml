@@ -12,7 +12,6 @@ relay-core = { path = "../core", version = "0.29.0" }
 # pjson: a profile document kept here is read for its display members.
 psio = { workspace = true, features = ["pjson"] }
 # This chain's content store is read for a profile or an icon kept here.
-ipfs = { path = "../../Ipfs/service", version = "0.29.0" }
 ipfs-core = { path = "../../Ipfs/core", version = "0.29.0" }
 psibase.workspace = true
 psibase_service.workspace = true

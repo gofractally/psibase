@@ -108,7 +108,7 @@ mod tests {
         // What the content store serves by an id (its own door: a GET of /ipfs/<id>).
         let served = |id: &str| -> Option<Vec<u8>> {
             let reply = chain.get(account!("ipfs"), &format!("/ipfs/{id}")).ok()?;
-            (reply.status == 200).then(|| reply.body.0.clone())
+            (reply.status == 200).then(|| reply.body.clone())
         };
         Wrapper::push_from(&chain, Wrapper::SERVICE).setNetworkName("renamed1".to_string()).get()?;
         chain.finish_block();
