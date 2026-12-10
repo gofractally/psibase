@@ -405,6 +405,19 @@ namespace psibase
       PSIO_REFLECT(DeltaSetRef, definitionWillNotChange(), through, id)
    };
 
+   /// A producer's commitment to the delta set it has at a checkpoint
+   /// (doc/consensus/delta-set-attestation.md, section 3), as a block
+   /// includes it. Rust: `psibase::DeltaCommit`.
+   struct DeltaCommit
+   {
+      AccountNumber     producer;
+      BlockNum          through = 0;
+      Checksum256       commit  = {};
+      std::vector<char> proof;
+      friend bool       operator==(const DeltaCommit&, const DeltaCommit&) = default;
+      PSIO_REFLECT(DeltaCommit, producer, through, commit, proof)
+   };
+
    struct BlockHeader
    {
       Checksum256   previous = {};

@@ -34,8 +34,9 @@ namespace SystemService
    //    follows, `00`: the block has no record. A row that ends with
    //    that `00` is not a stored block.
    // 3. The commits part (the commits to delta sets the block includes)
-   //    is `01 le32(n) bytes`: the PSSZ of a list that is never empty.
-   //    Any other first byte there is refused.
+   //    is `01 le32(n) bytes`, and the bytes are exactly the PSSZ of a
+   //    list of commits that has at least one. Any other first byte
+   //    there is refused.
    // 4. Neither is ever deflated.
    //
    // This is the form of every row of the block log. blockLogHeaderSlice
@@ -165,19 +166,25 @@ namespace SystemService
       }
       if (left() != 0)
       {
-         // The commits: as they are, never the empty list, and the last.
-         // The bytes are the PSSZ of a list of records of varying length,
-         // which begins with the length of its table of offsets: four
-         // bytes for each record. No bytes, or a table of no length, is
-         // the empty list.
+         // The commits: as they are, and the last. THE BYTES ARE EXACTLY
+         // THE PSSZ OF A LIST OF COMMITS THAT HAS AT LEAST ONE
+         // (doc/consensus/delta-set-attestation.md, section 9, rule 3:
+         // the test the node applies, so the two readers are one test):
+         // they are read as that list, and must be what packing the list
+         // gives. No bytes, a table of no length, a commit with a place
+         // after its last member, bytes after the last commit: refused.
          const auto    start = pos;
          StoredRowPart part;
          if (static_cast<std::uint8_t>(row[pos]) != 1 || !asItIs(part) || left() != 0)
             return std::nullopt;
-         std::uint32_t table = 0;
-         for (int i = 0; part.size >= 4 && i < 4; ++i)
-            table |= std::uint32_t{static_cast<std::uint8_t>(row[start + 5 + i])} << (8 * i);
-         if (table == 0)
+         const auto bytes = row.subspan(start + 5, part.size);
+         using Commits    = std::vector<psibase::DeltaCommit>;
+         if (!psio::validate_pssz<Commits>(bytes).ok())
+            return std::nullopt;
+         const auto commits = psio::from_pssz<Commits>(psio::trusted{bytes});
+         const auto packed  = psio::to_pssz(commits);
+         if (commits.empty() || packed.size() != bytes.size() ||
+             std::memcmp(packed.data(), bytes.data(), bytes.size()) != 0)
             return std::nullopt;
          result.deltaCommits = part;
       }
