@@ -193,6 +193,12 @@ namespace psibase::http
       std::function<std::optional<std::vector<char>>(std::string_view)> proof;
       // Delta messages read from the files for all joiners so far
       std::function<std::uint64_t()> read;
+      // GET /native/admin/rs/state-delta-set: the body, JSON
+      // (state_delta::setStatus)
+      std::function<std::string()> set;
+      // GET /native/admin/rs/delta-set-attested: the body, JSON
+      // (deltaAttest::status)
+      std::function<std::string()> attested;
       // Messages a connection holds that are not written yet, the one
       // being written among them: what a joiner that does not read can
       // make the node keep, with the one its thread waits to hand over
@@ -260,6 +266,10 @@ namespace psibase::http
       std::shared_ptr<const delta_stream_config> delta_stream = {};
       push_boot_t         push_boot_async   = {};
       get_config_t        get_perf          = {};
+      // GET /native/admin/rs/status: what the node says about itself,
+      // with the Rust node's names (psibase/node_status.hpp). Null: the
+      // target is not there.
+      get_config_t        get_rs_status     = {};
       get_config_t        get_metrics       = {};
       get_config_t        get_keys          = {};
       generic_json_t      new_key           = {};
