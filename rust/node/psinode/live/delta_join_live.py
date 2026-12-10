@@ -267,6 +267,17 @@ class Live:
             options += ['--delta-sync-threshold', str(threshold)]
         return options
 
+    def trusted_after_change(self, node, changed_at, back):
+        """A block of `node`'s chain to name as trusted, such that the
+        newest set below it is one whose checkpoint is after the change of
+        producers seen at `changed_at`: a set whose checkpoint is within a
+        change is refused (not built), and the joiner asks for the newest
+        set below the trusted block, not for an older one."""
+        wait('a set after the change', lambda: the_set(node)['checkpoint'] is not None and the_set(node)['checkpoint'] >= changed_at + SPAN, limit=300)
+        checkpoint = the_set(node)['checkpoint']
+        wait('blocks after that set', lambda: node.head()[0] >= checkpoint + back + 1, limit=120)
+        return self.trusted_of(node, back=back)
+
     def joined_line(self, node):
         found = re.findall(r'Delta join: at block (\d+) in ([0-9.]+) s(?:; the delta set at block (\d+) \((\d+) deltas, (\d+) bytes\))?; (\d+) block deltas, (\d+) bytes', node.log_text())
         return found[-1] if found else None
@@ -567,9 +578,8 @@ class Live:
         changed_at = a.head()[0]
         self.check(True, 'the producers are a, b and c (CFT) from block %d or before; c has never run' % changed_at)
         # (a set whose checkpoint is after the change of producers)
-        wait('a set after the change', lambda: the_set(a)['checkpoint'] is not None and the_set(a)['checkpoint'] >= changed_at + SPAN, limit=180)
         c = self.node('c', producer=True, peers=[a.socket, b.socket])
-        trusted = self.trusted_of(a, back=2)
+        trusted = self.trusted_after_change(a, changed_at, 2)
         started = time.time()
         c.start(extra=self.join_options(a, trusted))
         line = self.joined_line(c)
@@ -625,9 +635,8 @@ class Live:
         changed_at = a.head()[0]
         self.check(True, 'the producers are a, b and c (BFT) from block %d or before' % changed_at)
         b = producers[1]
-        wait('a set after the change', lambda: the_set(b)['checkpoint'] is not None and the_set(b)['checkpoint'] >= changed_at + SPAN, limit=240)
         j = self.node('j', peers=[p.socket for p in producers])
-        trusted = self.trusted_of(b, back=3)
+        trusted = self.trusted_after_change(b, changed_at, 3)
         started = time.time()
         j.start(extra=self.join_options(b, trusted))
         line = self.joined_line(j)
@@ -649,12 +658,11 @@ class Live:
         changed_at = a.head()[0]
         self.check(True, 'the producers are a to g (BFT) from block %d or before' % changed_at)
         source = producers[4]
-        wait('a set after the change', lambda: the_set(source)['checkpoint'] is not None and the_set(source)['checkpoint'] >= changed_at + SPAN, limit=300)
         made = self.produced_by(a, changed_at, a.head()[0])
         self.note('blocks %d to %d were produced by %s' % (changed_at, changed_at + len(made) - 1, {p: made.count(p) for p in sorted(set(made))}))
         before = self.transfers[0]
         h = self.node('h', peers=[p.socket for p in producers])
-        trusted = self.trusted_of(source, back=3)
+        trusted = self.trusted_after_change(source, changed_at, 3)
         started = time.time()
         h.start(extra=self.join_options(source, trusted))
         line = self.joined_line(h)
