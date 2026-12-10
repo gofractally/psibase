@@ -19,6 +19,8 @@
 #include <algorithm>
 #include <optional>
 #include <psibase/CpuAccounting.hpp>
+#include <psibase/ForkDb.hpp>
+#include <psibase/SnapshotHeader.hpp>
 #include <psibase/Socket.hpp>
 #include <psibase/api.hpp>
 #include <psibase/db.hpp>
@@ -1483,6 +1485,14 @@ TEST_CASE("the write log of a block: the covered databases, nested sessions, a s
    CHECK(db.takeWritten().empty());
    put(db, DbId::service, "v", "next");
    CHECK(db.takeWritten() == Log{record(DbId::service, "next")});
+   // The databases of index threads 1 to 3 are covered: what this session
+   // writes there itself is logged like a write of `service`
+   put(db, DbId::events1, "v", "one");
+   put(db, DbId::events3, "v", "three");
+   db.kvRemoveRaw(DbId::events1, span("one"));
+   put(db, DbId::events2, "v", "two");
+   CHECK(db.takeWritten() == Log{record(DbId::events1, "one"), record(DbId::events3, "three"),
+                                 record(DbId::events1, "one"), record(DbId::events2, "two")});
    // Records appended in a nested session that is abandoned go with it
    {
       auto nested = db.startWrite(writer);
@@ -1631,34 +1641,54 @@ TEST_CASE("a delta with events0 is refused when it is applied", "[storage][psitr
       }
    }
 
-   // Databases 3 to 5 are the chain's state: the delta rule passes their
-   // records on to the database. (This store has no tree of an index
-   // thread yet, and says so itself; nothing of state_delta refuses.)
+   // Databases 3 to 5 are the chain's state: their records are written to
+   // the databases of index threads 1 to 3, each to its own and to no
+   // other. A put, a part and a remove, as for any other database.
+   const DbId events[] = {DbId::events1, DbId::events2, DbId::events3};
    for (std::uint32_t number : {sd::dbEvents1, sd::dbEvents2, sd::dbEvents3})
    {
       INFO("database " << number);
-      sd::Writer out{7, 7};
-      out.put(number, bytes("event"), bytes("value"));
-      auto     file = out.finish();
-      Database db(shared, base);
-      auto     session = db.startWrite(writer);
-      try
+      const DbId own = *sd::databaseOf(number);
+      CHECK(own == events[number - sd::dbEvents1]);
+      ConstRevisionPtr after;
       {
+         sd::Writer out{7, 7};
+         out.put(number, bytes("event"), bytes("value"));
+         out.put(number, bytes("gone"), bytes("soon"));
+         auto     file = out.finish();
+         Database db(shared, base);
+         auto     session = db.startWrite(writer);
+         auto     applied = sd::apply(db, file);
+         CHECK(applied.records[0] == 2);
+         for (DbId id : events)
+         {
+            INFO("read from " << static_cast<unsigned>(id));
+            CHECK(value(db, id, "event") == (id == own ? "value" : "<missing>"));
+            CHECK(value(db, id, "gone") == (id == own ? "soon" : "<missing>"));
+         }
+         CHECK(value(db, DbId::service, "event") == "<missing>");
+         CHECK(!db.kvGetRaw(DbId::writeOnly, span("event")));
+         after = session.writeRevision(blockId(40 + number));
+      }
+      {
+         // The next block's delta on the stored state: a part of the one
+         // row, the other removed
+         sd::Writer out{8, 8};
+         out.part(number, bytes("event"), sd::Bytes{'v' ^ 'V', 0, 0, 0, 0});
+         out.remove(number, bytes("gone"));
+         auto     file = out.finish();
+         Database db(shared, after);
+         auto     session = db.startWrite(writer);
+         CHECK(value(db, own, "event") == "value");
          auto applied = sd::apply(db, file);
-         // The index threads' databases are in the store: the row is there
-         CHECK(applied.records[0] == 1);
-         auto row = db.kvGetRaw(*sd::databaseOf(number), span("event"));
-         REQUIRE(row);
-         CHECK(std::string(row->begin(), row->end()) == "value");
+         CHECK(applied.records[0] + applied.records[1] + applied.records[2] == 2);
+         CHECK(value(db, own, "event") == "Value");
+         CHECK(value(db, own, "gone") == "<missing>");
       }
-      catch (sd::Fault& e)
-      {
-         FAIL("refused as a delta: " << e.what());
-      }
-      catch (std::exception& e)
-      {
-         CHECK(std::string(e.what()) == "not a chain database");
-      }
+      // The state the first delta was applied to has none of it
+      Database again(shared, base);
+      auto     reading = again.startRead();
+      CHECK(value(again, own, "event") == "<missing>");
    }
 }
 
@@ -3145,4 +3175,211 @@ TEST_CASE("what is sent in the callback of a block waits for the block to be the
    send(a, "never", 9);
    sockets->endBlockHold();
    sockets->shutdown();
+}
+
+// ---- The databases of index threads 1 to 3 -------------------------------
+// rust/node/psinode-native/INDEX-THREADS.md: "The three databases" and
+// "Snapshots and the signed state checksum".
+
+namespace
+{
+   std::vector<char> unhexBytes(std::string_view text)
+   {
+      std::vector<char> result;
+      auto digit = [](char c) -> unsigned { return c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10; };
+      for (std::size_t i = 0; i + 1 < text.size(); i += 2)
+         result.push_back(static_cast<char>(digit(text[i]) << 4 | digit(text[i + 1])));
+      return result;
+   }
+   std::vector<std::string> splitText(const std::string& line, char separator)
+   {
+      std::vector<std::string> fields;
+      for (std::size_t begin = 0;;)
+      {
+         auto end = line.find(separator, begin);
+         fields.push_back(line.substr(begin, end - begin));
+         if (end == std::string::npos)
+            return fields;
+         begin = end + 1;
+      }
+   }
+   // The `events-root` lines of the Rust node's vectors: the rows of a
+   // database (key=value, in hex) and the root of it.
+   struct EventsRootVector
+   {
+      std::vector<std::pair<std::vector<char>, std::vector<char>>> rows;
+      Checksum256                                                  root;
+   };
+   std::vector<EventsRootVector> eventsRootVectors()
+   {
+      std::ifstream in{PSIBASE_INDEX_BYTES_VECTORS};
+      REQUIRE(in.good());
+      std::vector<EventsRootVector> result;
+      for (std::string line; std::getline(in, line);)
+      {
+         auto fields = splitText(line, '\t');
+         if (fields[0] != "events-root")
+            continue;
+         REQUIRE(fields.size() == 3);
+         EventsRootVector v;
+         if (fields[1] != "-")
+            for (const auto& row : splitText(fields[1], ','))
+            {
+               auto parts = splitText(row, '=');
+               REQUIRE(parts.size() == 2);
+               v.rows.emplace_back(unhexBytes(parts[0]), unhexBytes(parts[1]));
+            }
+         auto root = unhexBytes(fields[2]);
+         REQUIRE(root.size() == v.root.size());
+         std::memcpy(v.root.data(), root.data(), root.size());
+         result.push_back(std::move(v));
+      }
+      return result;
+   }
+}  // namespace
+
+TEST_CASE("the databases of index threads 1 to 3 are parts of a block's state",
+          "[storage][psitri][events]")
+{
+   auto       path  = directory("events");
+   const auto first = blockId(1), second = blockId(2), fork = blockId(2, 1);
+   const DbId events[] = {DbId::events1, DbId::events2, DbId::events3};
+   {
+      SharedDatabase shared(path, config, psibase::storage::open_mode::create_new);
+      auto           writer = shared.createWriter();
+      auto           one    = revision(shared, writer, first, blockId(0), "block-1");
+      shared.setHead(*writer, one);
+      {
+         // A state no index thread wrote to: the three are empty
+         Database db(shared, one);
+         auto     reading = db.startRead();
+         for (auto id : events)
+            CHECK(value(db, id) == "<missing>");
+      }
+      // The second block: the same key in each of the three, in writeOnly
+      // (index thread 0, not state) and in `service`: five databases.
+      Database db(shared, one);
+      auto     session = db.startWrite(writer);
+      put(db, DbId::service, "block-2");
+      put(db, DbId::writeOnly, "thread-0");
+      put(db, DbId::events1, "thread-1");
+      put(db, DbId::events3, "thread-3");
+      put(db, DbId::events3, "more", "other");
+      // read in the session that wrote them
+      CHECK(value(db, DbId::events1) == "thread-1");
+      CHECK(value(db, DbId::events2) == "<missing>");
+      CHECK(value(db, DbId::events3) == "thread-3");
+      {
+         // a nested session that is abandoned takes its rows with it
+         auto nested = db.startWrite(writer);
+         put(db, DbId::events2, "abandoned");
+         db.kvRemoveRaw(DbId::events1, span("contract"));
+         CHECK(value(db, DbId::events2) == "abandoned");
+         CHECK(value(db, DbId::events1) == "<missing>");
+      }
+      CHECK(value(db, DbId::events2) == "<missing>");
+      CHECK(value(db, DbId::events1) == "thread-1");
+      auto two = session.writeRevision(second);
+
+      // A fork of the second block, on the first: its own rows
+      Database other(shared, one);
+      auto     otherSession = other.startWrite(writer);
+      put(other, DbId::events2, "fork");
+      auto forked = otherSession.writeRevision(fork);
+
+      shared.setHead(*writer, two);
+      Database again(shared, forked);
+      auto     reading = again.startRead();
+      CHECK(value(again, DbId::events1) == "<missing>");
+      CHECK(value(again, DbId::events2) == "fork");
+   }
+   {
+      // The store opened again: each block's state has what it had
+      SharedDatabase shared(path, config, psibase::storage::open_mode::read_write);
+      Database       db(shared, shared.getHead());
+      auto           reading = db.startRead();
+      CHECK(value(db, DbId::service) == "block-2");
+      CHECK(value(db, DbId::writeOnly) == "thread-0");
+      CHECK(value(db, DbId::events1) == "thread-1");
+      CHECK(value(db, DbId::events2) == "<missing>");
+      CHECK(value(db, DbId::events3) == "thread-3");
+      CHECK(value(db, DbId::events3, "other") == "more");
+      // in key order within one database, and never into the next
+      auto next = db.kvGreaterEqualRaw(DbId::events3, span("contract"), 0);
+      REQUIRE(next);
+      CHECK(std::string(next->key.begin(), next->key.end()) == "contract");
+      next = db.kvGreaterEqualRaw(DbId::events3, span("contract\1"), 0);
+      REQUIRE(next);
+      CHECK(std::string(next->key.begin(), next->key.end()) == "other");
+      CHECK(!db.kvGreaterEqualRaw(DbId::events1, span("contract\1"), 0));
+
+      auto before = shared.getRevision(*shared.createWriter(), first);
+      REQUIRE(before);
+      Database old(shared, before);
+      auto     oldReading = old.startRead();
+      for (auto id : events)
+         CHECK(value(old, id) == "<missing>");
+   }
+}
+
+TEST_CASE("the signed state checksum has the roots of the events databases when one has a row",
+          "[storage][psitri][events]")
+{
+   const auto vectors = eventsRootVectors();
+   REQUIRE(vectors.size() == 4);
+   // the first is the database without a row
+   REQUIRE(vectors[0].rows.empty());
+   const auto emptyRoot = vectors[0].root;
+
+   auto           path = directory("events-roots");
+   SharedDatabase shared(path, config, psibase::storage::open_mode::create_new);
+   auto           writer = shared.createWriter();
+   auto           one    = revision(shared, writer, blockId(1), blockId(0), "block-1");
+
+   // No row in any of the three: the member is not there, and the checksum
+   // is the bytes it was before index requests (two roots, 65 bytes).
+   const auto without = BuildStateChecksum{one, shared}();
+   CHECK(!without.eventsRoots);
+   CHECK(without.isCanonical());
+   CHECK(psio::to_pssz(without).size() == 65);
+
+   const DbId    events[] = {DbId::events1, DbId::events2, DbId::events3};
+   std::uint32_t block    = 1;
+   for (std::size_t filled = 0; filled < 3; ++filled)
+      for (const auto& v : vectors)
+      {
+         if (v.rows.empty())
+            continue;
+         // the rows of the vector in one of the three, nothing in the others
+         Database db(shared, one);
+         auto     session = db.startWrite(writer);
+         // (not in key order: the root is of the database, not of the writes)
+         for (auto row = v.rows.rbegin(); row != v.rows.rend(); ++row)
+            db.kvPutRaw(events[filled], row->first, row->second);
+         auto state    = session.writeRevision(blockId(++block));
+         auto checksum = BuildStateChecksum{state, shared}();
+         REQUIRE(checksum.eventsRoots);
+         CHECK(checksum.isCanonical());
+         const Checksum256 roots[] = {checksum.eventsRoots->events1, checksum.eventsRoots->events2,
+                                      checksum.eventsRoots->events3};
+         for (std::size_t i = 0; i < 3; ++i)
+            CHECK(roots[i] == (i == filled ? v.root : emptyRoot));
+         // the two other roots are what they were
+         CHECK(checksum.serviceRoot == without.serviceRoot);
+         CHECK(checksum.nativeRoot == without.nativeRoot);
+         CHECK(!checksum.headDelta);
+
+         // A row removed again: the database has no row, and the member
+         // goes with the last one
+         Database after(shared, state);
+         auto     removing = after.startWrite(writer);
+         for (const auto& row : v.rows)
+            after.kvRemoveRaw(events[filled], row.first);
+         CHECK(!BuildStateChecksum{removing.writeRevision(blockId(++block)), shared}().eventsRoots);
+      }
+   // writeOnly (index thread 0) is not state: a row there changes nothing
+   Database db(shared, one);
+   auto     session = db.startWrite(writer);
+   put(db, DbId::writeOnly, "event");
+   CHECK(BuildStateChecksum{session.writeRevision(blockId(++block)), shared}() == without);
 }

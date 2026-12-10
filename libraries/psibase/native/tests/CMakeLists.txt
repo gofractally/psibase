@@ -118,7 +118,9 @@ set_tests_properties(ExecutionMemoriesTests PROPERTIES TIMEOUT 120 PROCESSORS 6)
 
 add_executable(PsitriDatabaseTests PsitriDatabaseTests.cpp)
 target_compile_definitions(PsitriDatabaseTests PRIVATE PSIBASE_STORAGE_TEST_ROOT="${ROOT_BINARY_DIR}/storage-contract-databases"
-    PSIBASE_STATE_DELTA_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/state-deltas.json")
+    PSIBASE_STATE_DELTA_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/state-deltas.json"
+    # `events-root`: the rows of an events database and its root
+    PSIBASE_INDEX_BYTES_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/index-bytes-vectors.txt")
 target_link_directories(PsitriDatabaseTests PRIVATE ${ICU_LIBRARY_DIR})
 # psibase::storage_engine: for the engine's own header with its testing seam
 # (sal::block_allocator::testing_refuse_address_space_above); the library is
