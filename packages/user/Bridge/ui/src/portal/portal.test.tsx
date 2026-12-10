@@ -237,7 +237,7 @@ describe("add a network", () => {
         expect(plugin.made("offered")).toHaveLength(1);
         expect(words(one("found-domain"))).toBe(DOMAIN);
         expect(all("found-facts")[0].textContent).toContain("Secured by a large share of its block producers");
-        expect(words(one("found-facts"))).toContain("This network has followed 2 changes of its block producers.");
+        expect(words(one("found-facts"))).toContain("Its block producers have changed 2 times since it started.");
         expect(Array.from(one("found-checks")!.children, words)).toEqual([
             `You typed ${DOMAIN} yourself, or got it from someone you trust: anyone can run a network with a name close to one you know.`,
             "Connecting it moves nothing. Tokens move only when someone sends them, and only after this network's block producers accept the connection.",

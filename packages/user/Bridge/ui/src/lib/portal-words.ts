@@ -67,6 +67,9 @@ export const confirmedOn = (network: Pick<Network, "name" | "name_time">) =>
     network.name && network.name_time ? `It confirmed its name on ${new Date(network.name_time * 1000).toISOString().slice(0, 10)}.` : "";
 export const followed = (changes: number) =>
     changes === 0 ? "Its block producers have not changed since it started." : `This ${NETWORK} has followed ${changes} change${changes === 1 ? "" : "s"} of its block producers.`;
+/** Of a network not connected yet: what it says of itself. */
+export const changedSince = (changes: number) =>
+    changes === 0 ? "Its block producers have not changed since it started." : `Its block producers have changed ${changes} time${changes === 1 ? "" : "s"} since it started.`;
 export const NO_ADDRESS_HERE = `This device has no address for it yet. To send, type its address in “To” once: it is remembered.`;
 export const NOT_FOUND = `There is no such ${NETWORK} here.`;
 
