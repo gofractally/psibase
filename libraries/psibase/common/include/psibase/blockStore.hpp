@@ -76,8 +76,13 @@ namespace psibase
    /// The PSSZ of the header of a stored block: bytes of the row, nothing
    /// inflated (S2)
    std::span<const char> storedHeaderBytes(std::span<const char> row);
-   /// The header of a stored block. Nothing is inflated.
+   /// The header of a stored block. Nothing is inflated. Its bytes are
+   /// exactly a packed header or the row is refused.
    BlockHeader storedHeader(std::span<const char> row);
+   /// The id of a stored block, from the header's bytes as they lie in
+   /// the row (L2 of doc/consensus/header-v2.md). Nothing is inflated,
+   /// nothing is unpacked or packed again.
+   Checksum256 storedBlockId(std::span<const char> row);
    /// The kinds of the parts of a row (transactions, subjective data,
    /// proofs, failed events, commits to delta sets) and the length each
    /// has when inflated. Nothing is inflated and the parts are not looked
@@ -97,7 +102,9 @@ namespace psibase
 
    /// The block of a row of the block log. The row is all of one stored
    /// block or it is refused (S5); a block as it was stored before, its
-   /// PSSZ, is refused (S1).
+   /// PSSZ, is refused (S1). The header's bytes and each part as it is
+   /// inflated are exactly the packing of what is read from them, or the
+   /// row is refused (L3 of doc/consensus/header-v2.md).
    Block fromStored(std::span<const char> row);
    /// `fromStored` for a row that came from somebody else: refused before
    /// anything is inflated if its parts say they are more than `limit`
