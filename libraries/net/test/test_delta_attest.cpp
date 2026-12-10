@@ -92,6 +92,7 @@ namespace
    }
 
    using cft_node = node<null_link, mock_routing, cft_consensus, ForkDb>;
+   using bft_node = node<null_link, mock_routing, bft_consensus, ForkDb>;
 
    // The rows of attesting delta sets that a state has
    struct AttestRows
@@ -245,12 +246,38 @@ namespace
 
    // The lowest of what the nodes say is irreversible: a checkpoint every
    // leader's next block can take a commit to
-   BlockNum irreversibleOnAll(NodeSet<cft_node>& nodes)
+   template <typename Node>
+   BlockNum irreversibleOnAll(NodeSet<Node>& nodes)
    {
       BlockNum result = std::numeric_limits<BlockNum>::max();
       for (auto& n : nodes.nodes)
          result = std::min(result, n->node.chain().commit_index());
       return result;
+   }
+
+   // Runs until every node says the set at `through`, or a later one, is
+   // attested; false if `limit` passes first
+   template <typename Node>
+   bool waitAttested(boost::asio::io_context& ctx,
+                     NodeSet<Node>&           nodes,
+                     BlockNum                 through,
+                     std::chrono::seconds     limit)
+   {
+      auto all = [&]
+      {
+         return std::ranges::all_of(nodes.nodes, [&](auto& n)
+                                    {
+                                       const auto& attested = n->node.delta_set_attested();
+                                       return attested && attested->second.through >= through;
+                                    });
+      };
+      for (std::chrono::milliseconds waited{0}; waited < limit; waited += 500ms)
+      {
+         if (all())
+            return true;
+         runFor(ctx, 500ms);
+      }
+      return all();
    }
 }  // namespace
 
@@ -850,10 +877,9 @@ TEST_CASE("delta attest: a leader that does not have the set is told its id",
 // A producer with a key: its commit carries its signature (C1), which a
 // node that takes the block verifies. And what comes as message 48 is not
 // believed: a commit whose signature does not verify with the producer's
-// key is dropped by the node when it next makes a block, with a word in
-// the log, and no block has it; so is one of an account that is no
-// producer.
-TEST_CASE("delta attest: a producer signs its commit and a commit that does not verify is dropped",
+// key at the node's head is not held at all, and no block has it; nor is
+// one of an account that is no producer.
+TEST_CASE("delta attest: a producer signs its commit and a commit that does not verify is not held",
           "[delta-attest][node]")
 {
    TEST_START(logger);
@@ -888,17 +914,19 @@ TEST_CASE("delta attest: a producer signs its commit and a commit that does not 
    ctx.restart();
    ctx.poll();
    CHECK(nodes[0].delta_attest_state().commitsReceived == 3);
-   CHECK(nodes[0].chain().getDeltaCommitsHeld().size() == 3);
+   CHECK(nodes[0].delta_attest_state().commitsRefused == 3);
+   CHECK(nodes[0].chain().getDeltaCommitsHeld().empty());
+   CHECK(logged.count("A delta commit of prod for block " + std::to_string(earlier) +
+                      " is not held: ") == 1);
+   CHECK(logged.count("A delta commit of prod for block " + std::to_string(earlier - 1) +
+                      " is not held: ") == 1);
+   CHECK(logged.count("A delta commit of client for block " + std::to_string(earlier) +
+                      " is not held: delta commit of client: not a producer of this block") == 1);
    const auto from = nodes[0].chain().get_head_state()->blockNum();
    runFor(ctx, 3s);
    REQUIRE(nodes[0].chain().get_head_state()->blockNum() > from);
    CHECK(nodes[0].chain().getDeltaCommitsHeld().empty());
-   CHECK(logged.count("A delta commit of prod for block " + std::to_string(earlier) +
-                      " is dropped: ") == 1);
-   CHECK(logged.count("A delta commit of prod for block " + std::to_string(earlier - 1) +
-                      " is dropped: ") == 1);
-   CHECK(logged.count("A delta commit of client for block " + std::to_string(earlier) +
-                      " is dropped: delta commit of client: not a producer of this block") == 1);
+   CHECK(logged.count(" is dropped: ") == 0);
    {
       const auto chain = attestOf(nodes[0], from);
       CHECK(chain.commits.empty());
@@ -952,4 +980,130 @@ TEST_CASE("delta attest: a producer signs its commit and a commit that does not 
    CHECK(nodes[1].chain().getDeltaCommitsHeld() == heldBefore);
    for (const auto& held : heldBefore)
       CHECK(held.producer == prod);
+}
+
+// Message 48 is not signed and comes from any peer. A commit somebody
+// made up in a producer's name for its next checkpoint, arriving before
+// the producer's own, is not held (it does not verify at the head), so
+// the real one is not a duplicate of it: the set is attested. The twin of
+// a_made_up_commit_that_comes_first_does_not_shut_out_the_real_one
+// (rust/node/psinode/tests/consensus_sim/attest.rs).
+TEST_CASE("delta attest: a made-up commit that comes first does not shut out the real one",
+          "[delta-attest][node]")
+{
+   TEST_START(logger);
+   boost::asio::io_context ctx;
+   NodeSet<cft_node>       nodes(ctx);
+   setup<CftConsensus>(nodes, {"a"});
+   runFor(ctx, 5s);
+   const auto through = irreversibleOnAll(nodes);
+   REQUIRE(through >= 2);
+   const auto        producer = nodes[0].producer_name();
+   const Checksum256 set{7, 7, 7};
+   const DeltaSetRef ref{.through = through, .id = set};
+   Checksum256       madeUp;
+   madeUp.fill(7);
+   nodes[0].consensus().recv(0, DeltaCommitMessage{DeltaCommit{.producer = producer,
+                                                               .through  = through,
+                                                               .commit   = madeUp,
+                                                               .proof    = {1, 2, 3}}});
+   CHECK(nodes[0].delta_attest_state().commitsReceived == 1);
+   CHECK(nodes[0].delta_attest_state().commitsRefused == 1);
+   CHECK(nodes[0].chain().getDeltaCommitsHeld().empty());
+   nodes[0].delta_set_finished(through, set);
+   REQUIRE(nodes[0].chain().getDeltaCommitsHeld().size() == 1);
+   CHECK(nodes[0].chain().getDeltaCommitsHeld()[0] == commitOf(producer.str(), through, set));
+   REQUIRE(waitAttested(ctx, nodes, through, 10s));
+   CHECK(nodes[0].chain().deltaAttestAtHead().revealed == std::optional{ref});
+}
+
+// The same from the other side: among four producers, every node is
+// given made-up commits of every producer for the checkpoint before the
+// producers finish it. (The producers of this harness have no key: the
+// one proof that verifies for them is the empty one, L4, so a made-up
+// commit has another.) The twin of
+// made_up_commits_of_every_producer_do_not_stop_four_producers.
+TEST_CASE("delta attest: made-up commits of every producer do not stop four producers",
+          "[delta-attest][node]")
+{
+   TEST_START(logger);
+   boost::asio::io_context ctx;
+   NodeSet<bft_node>       nodes(ctx);
+   setup<BftConsensus>(nodes, {"a", "b", "c", "d"});
+   runFor(ctx, 15s);
+   const auto through = irreversibleOnAll(nodes);
+   REQUIRE(through >= 3);
+   const Checksum256 set{7, 7, 7};
+   const DeltaSetRef ref{.through = through, .id = set};
+   Checksum256       madeUp;
+   madeUp.fill(9);
+   for (auto& n : nodes.nodes)
+   {
+      for (std::string_view name : {"a", "b", "c", "d"})
+         n->node.consensus().recv(0, DeltaCommitMessage{DeltaCommit{.producer = AccountNumber{name},
+                                                                    .through  = through,
+                                                                    .commit   = madeUp,
+                                                                    .proof    = {4, 5, 6}}});
+      CHECK(n->node.delta_attest_state().commitsRefused == 4);
+      CHECK(n->node.chain().getDeltaCommitsHeld().empty());
+   }
+   for (auto& n : nodes.nodes)
+      n->node.delta_set_finished(through, set);
+   REQUIRE(waitAttested(ctx, nodes, through, 30s));
+   for (auto& n : nodes.nodes)
+      CHECK(n->node.chain().deltaAttestAtHead().revealed == std::optional{ref});
+}
+
+// A producer offers its commit again until an irreversible block has it.
+// The leader lost what the producers sent it (once, before this rule, and
+// for good); it stays the leader, and the set is attested. The twin of
+// a_commit_the_leader_lost_is_offered_again.
+TEST_CASE("delta attest: a commit the leader lost is offered again", "[delta-attest][node]")
+{
+   TEST_START(logger);
+   boost::asio::io_context ctx;
+   NodeSet<bft_node>       nodes(ctx);
+   setup<BftConsensus>(nodes, {"a", "b", "c", "d"});
+   runFor(ctx, 15s);
+   const auto through = irreversibleOnAll(nodes);
+   REQUIRE(through >= 3);
+   const Checksum256 set{7, 7, 7};
+   const auto        leader = nodes[0].chain().get_head_state()->info.header.producer;
+   bft_node*         leading = nullptr;
+   for (auto& n : nodes.nodes)
+      if (n->node.producer_name() == leader)
+         leading = &n->node;
+   REQUIRE(leading != nullptr);
+   // the leader leaves everything out while the commits come, then loses
+   // them
+   leading->chain().deltaAttestLeftOut = true;
+   for (auto& n : nodes.nodes)
+      n->node.delta_set_finished(through, set);
+   runFor(ctx, 2s);
+   CHECK(leading->chain().getDeltaCommitsHeld().size() == 4);
+   leading->chain().loseDeltaCommitsHeld();
+   leading->chain().deltaAttestLeftOut = false;
+   for (auto& n : nodes.nodes)
+      CHECK(!n->node.delta_set_attested().has_value());
+   REQUIRE(waitAttested(ctx, nodes, through, 40s));
+   CHECK(nodes[0].chain().get_head_state()->info.header.producer == leader);
+   auto offered = [&]
+   {
+      std::vector<std::uint64_t> result;
+      for (auto& n : nodes.nodes)
+         result.push_back(n->node.delta_attest_state().commitsOfferedAgain);
+      return result;
+   };
+   {
+      bool another = false;
+      for (auto& n : nodes.nodes)
+         another = another || (n->node.producer_name() != leader &&
+                               n->node.delta_attest_state().commitsOfferedAgain >= 1);
+      CHECK(another);
+   }
+   // and once it is irreversible nobody offers it any more
+   runFor(ctx, 10s);
+   const auto before = offered();
+   runFor(ctx, 10s);
+   CHECK(offered() == before);
 }
