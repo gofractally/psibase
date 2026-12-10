@@ -12,6 +12,7 @@ use tokens_core::ledger::{
     take_rows, Addr, Ask, Config, IconType, Ledger, LedgerRead, Reply, Row, RowKey, Rows, Slice, Token, Totals,
 };
 use tokens_core::name::TokenName;
+use tokens_core::stats::Stats;
 use tokens_core::{Account, Amount, Hash, Holder, Tid};
 
 /// The tables of `service`. A query service reads another account's
@@ -92,6 +93,14 @@ impl Ledger for Chain {
             max_issued: r.max_issued,
             symbol: r.symbol.value,
             cancelled: r.cancelled,
+            stats: Stats {
+                transfers: r.transfers,
+                volume: whole(r.volume_hi, r.volume_lo),
+                moves: r.moves,
+                moved: whole(r.moved_hi, r.moved_lo),
+                holders: r.holders,
+                day: r.day,
+            },
         })
     }
     fn set_token(&mut self, t: &Token) {
@@ -105,6 +114,14 @@ impl Ledger for Chain {
             max_issued: t.max_issued,
             symbol: AccountNumber::new(t.symbol),
             cancelled: t.cancelled,
+            transfers: t.stats.transfers,
+            volume_hi: halves(t.stats.volume).0,
+            volume_lo: halves(t.stats.volume).1,
+            moves: t.stats.moves,
+            moved_hi: halves(t.stats.moved).0,
+            moved_lo: halves(t.stats.moved).1,
+            holders: t.stats.holders,
+            day: t.stats.day,
         };
         table!(self, TokenTable).put(&row).unwrap();
     }
@@ -251,6 +268,21 @@ impl Ledger for Chain {
         let time = psio::PsszView::<psibase::BlockHeader>::trusted(&header).time();
         let micros = i64::from_le_bytes(time.bytes()[..8].try_into().unwrap());
         (micros / 1_000_000) as u32
+    }
+    fn day(&self) -> u16 {
+        // (Asked once by each movement that counts toward a token's
+        // totals.) The chain's status row, read where it lies and one
+        // member of it looked at: no call to another service, and
+        // nothing of the row unpacked.
+        use psibase::{status_key, StatusRow, StatusRowPsszAccessors};
+        use psibase::BlockHeaderPsszAccessors;
+        let native = psibase::KvHandle::new(psibase::DbId::Native, &[], psibase::KvMode::Read);
+        let Some(row) = psibase::kv_get_bytes(&native, &psio::to_key(&status_key())) else {
+            return 0;
+        };
+        let time = psio::PsszView::<StatusRow>::trusted(&row).current().time();
+        let micros = i64::from_le_bytes(time.bytes()[..8].try_into().unwrap());
+        tokens_core::stats::day_of((micros / 1_000_000) as u32)
     }
     fn ask(&mut self, issuer: Account, token: Tid, question: &Ask) -> tokens_core::Result<Reply> {
         // THE CALL TO A TOKEN'S ISSUER. A refusal does not return: the

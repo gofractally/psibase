@@ -103,6 +103,25 @@ namespace UserService
    };
    PSIO_REFLECT(TokensName, issuer, attr(group, utf8), attr(name, utf8))
 
+   /// A token's public totals, as `getStats` answers them: transfers (the
+   /// funds became another account's) and their volume, custody moves (the
+   /// same account's, into or out of another's keeping) and theirs, the
+   /// accounts holding some in their own balance, and the day (days since
+   /// 1970) of the last movement counted. Volumes are in the token's
+   /// smallest unit, each as the two halves of a 128-bit number.
+   struct TokensStats
+   {
+      std::uint64_t transfers = 0;
+      std::uint64_t volume_hi = 0;
+      std::uint64_t volume_lo = 0;
+      std::uint64_t moves     = 0;
+      std::uint64_t moved_hi  = 0;
+      std::uint64_t moved_lo  = 0;
+      std::uint32_t holders   = 0;
+      std::uint16_t day       = 0;
+   };
+   PSIO_REFLECT(TokensStats, transfers, volume_hi, volume_lo, moves, moved_hi, moved_lo, holders, day)
+
    /// The key of an offer, as `sweep` takes it.
    struct TokensOfferKey
    {
@@ -318,6 +337,8 @@ namespace UserService
       std::optional<TokensName>    getName(std::uint32_t token_id);
       std::optional<std::uint32_t> getNamed(psibase::AccountNumber issuer, std::string group, std::string name);
 
+      /// A token's public totals (gofractally/psibase#2470).
+      std::optional<TokensStats> getStats(std::uint32_t token_id);
       std::optional<TokensToken> getToken(std::uint32_t token_id);
       /// What `account` can spend itself; answered to the account, and to the
       /// issuer of a token created with `issuerSeesAll`, and to nobody else.
@@ -347,6 +368,13 @@ namespace UserService
             void tokenLog(std::uint32_t token_id, std::uint8_t kind,
                           std::uint64_t value, Account account) {}
             void accepted(std::uint32_t token_id, Account account) {}
+            /// A token's totals at the close of a day on which it moved
+            /// (cumulative; the volumes as digits).
+            void dayclosed(std::uint32_t token_id, std::uint32_t day,
+                           std::uint64_t transfers, std::string volume,
+                           std::uint64_t moves, std::string moved,
+                           std::uint32_t holders,
+                           std::uint64_t issued, std::uint64_t retired) {}
          };
          struct Merkle
          {
@@ -392,6 +420,7 @@ namespace UserService
       method(setName, token_id, attr(group, utf8), attr(name, utf8)),
       method(getName, token_id),
       method(getNamed, issuer, attr(group, utf8), attr(name, utf8)),
+      method(getStats, token_id),
       method(getToken, token_id),
       method(getBalance, token_id, account),
       method(getEscrow, token_id, address),
@@ -402,6 +431,7 @@ namespace UserService
       method(transferred, token_id, a, b, c, d, from_kind, to_kind, attr(from_tag, utf8), attr(to_tag, utf8), amount, flags, attr(memo, utf8), data, by),
       method(tokenLog, token_id, kind, value, account),
       method(accepted, token_id, account),
+      method(dayclosed, token_id, day, transfers, attr(volume, utf8), moves, attr(moved, utf8), holders, issued, retired),
    );
    PSIBASE_REFLECT_MERKLE_EVENTS(Tokens,
       method(proven, token_id, a, b, c, d, from_kind, to_kind, attr(from_tag, utf8), attr(to_tag, utf8), amount, attr(memo, utf8), data),
