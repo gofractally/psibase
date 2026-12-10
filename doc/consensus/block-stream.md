@@ -366,7 +366,8 @@ For the owner:
 Design, to be settled by reading and measuring:
 
 5. `failedEvents` and the index threads on a following node (4.4).
-6. The cost of publishing the partial state per bundle (section 5).
+6. Whether the published state leaves the history database out, so that
+   it can be published more often than four times a block (5.4).
 7. The bundle thread needs a signer usable off the block thread.
 8. The interface of section 11 is psibase-ea's proposal, not yet built on
    either side.
