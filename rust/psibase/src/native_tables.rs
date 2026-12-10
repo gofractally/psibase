@@ -509,6 +509,14 @@ pub struct StateChecksum {
     /// request signs the bytes it signed before. `events0` (`writeOnly`)
     /// is not covered: it is not the same on every node.
     pub eventsRoots: Option<EventsRoots>,
+    /// What names the state delta of the block this is the state of
+    /// (`doc/consensus/state-deltas.md`, section 6a): what the header of
+    /// the next block carries as `previousDelta`. A state does not hold
+    /// it, so a snapshot carries it here, under the producers'
+    /// signatures. Present on every chain whose headers carry
+    /// `previousDelta`, which is every chain a node runs; a node refuses
+    /// a snapshot without it.
+    pub headDelta: Option<crate::StateDeltaRef>,
 }
 
 /// The `KvMerkle` root of every row of each `events` database, as
@@ -526,7 +534,7 @@ pub struct EventsRoots {
 impl StateChecksum {
     /// The checksum of a state whose `events` databases are empty.
     pub fn without_events(serviceRoot: Checksum256, nativeRoot: Checksum256) -> StateChecksum {
-        StateChecksum { serviceRoot, nativeRoot, eventsRoots: None }
+        StateChecksum { serviceRoot, nativeRoot, eventsRoots: None, headDelta: None }
     }
 
     /// The checksum of a state whose `events` databases have these roots
@@ -543,7 +551,15 @@ impl StateChecksum {
             serviceRoot,
             nativeRoot,
             eventsRoots: (rows != [0, 0, 0]).then_some(EventsRoots { events1, events2, events3 }),
+            headDelta: None,
         }
+    }
+
+    /// This checksum, of the state of a block whose state delta
+    /// `headDelta` names.
+    pub fn with_head_delta(mut self, headDelta: Option<crate::StateDeltaRef>) -> StateChecksum {
+        self.headDelta = headDelta;
+        self
     }
 
     /// The one form of a state's checksum: `eventsRoots` is not there

@@ -454,6 +454,198 @@ fn a_producer_whose_heads_delta_has_no_file_makes_it_again_at_start() {
     drop(shared);
 }
 
+/// `block` with a header that names another delta of the block before:
+/// what a producer that lies would send.
+fn lying(block: &SignedBlock) -> SignedBlock {
+    let mut lying = block.clone();
+    let mut named = lying.block.header.previousDelta.expect("a header with the member");
+    named.id[0] ^= 1;
+    lying.block.header.previousDelta = Some(named);
+    lying
+}
+
+/// Opens the node's directory again, as a start of the node does.
+fn reopened(node: Node) -> Node {
+    let Node { scratch, shared, system_context, db } = node;
+    drop(db);
+    drop(system_context);
+    drop(shared);
+    let (shared, system_context) = context(&scratch, OpenMode::Resize);
+    let mut db = ForkDb::new(system_context.clone()).unwrap();
+    db.set_term(1);
+    Node { scratch, shared, system_context, db }
+}
+
+fn delta_file(node: &Node, id: &Checksum256) -> std::path::PathBuf {
+    state_deltas::directory_of(&node.shared.directory()).join(format!("{}.delta", psio::hex::to_hex(id)))
+}
+
+/// What names the delta of a block is a part of the block's entry in the
+/// store, not a property of the delta's file. A node whose file of its
+/// head's delta is gone still holds the next header to it, and still
+/// names it in the block it produces: no check is skipped.
+#[test]
+fn a_node_whose_delta_file_is_gone_still_checks_and_still_produces() {
+    let Produced { node: producer, blocks, .. } = produced("no-file-producer");
+    let mut validator = Node::new("no-file-validator");
+    for block in &blocks[..3] {
+        validator.receive(block).unwrap();
+    }
+    let head = id_of(&blocks[2]);
+    let expected = blocks[3].block.header.previousDelta.unwrap();
+    assert_eq!(validator.shared.get_delta_reference(&validator.shared.create_writer(), &head).unwrap(), Some(expected));
+    // The file goes, and the node starts again
+    std::fs::remove_file(delta_file(&validator, &head)).unwrap();
+    let mut validator = reopened(validator);
+    assert_eq!(validator.head(), head);
+    assert!(!validator.deltas().has(&head).unwrap());
+    assert_eq!(validator.deltas().made(&head).unwrap(), None, "this process did not run the block");
+
+    // A header that names another delta of the head is refused
+    let wrong = lying(&blocks[3]);
+    assert!(validator.receive(&wrong).is_err());
+    let (id, error) = validator.db.last_rejected.clone().expect("refused");
+    assert_eq!(id, id_of(&wrong));
+    assert!(error.contains("is not the one the header of block 5 names"), "{error}");
+    assert_eq!(validator.head(), head);
+    // and the block that names it is run
+    for block in &blocks[3..] {
+        validator.receive(block).unwrap();
+    }
+    assert_eq!(validator.state(), producer.state());
+
+    // The same node produces on a head whose file is gone: a head it was
+    // given, so there is no state before it to make the delta from
+    let head = id_of(blocks.last().unwrap());
+    let reference = producer.deltas().reference(&head).unwrap();
+    std::fs::remove_file(delta_file(&validator, &head)).unwrap();
+    let mut validator = reopened(validator);
+    assert!(!validator.deltas().has(&head).unwrap());
+    let next = validator.produce(Vec::new());
+    assert_eq!(next.block.header.previous, head);
+    assert_eq!(next.block.header.previousDelta, Some(reference));
+    // The producer takes that block: it names the delta as the producer made it
+    let mut producer = producer;
+    producer.receive(&next).unwrap();
+}
+
+/// A store as a snapshot of the state after `blocks[at]` leaves it: the
+/// rows of the state, the head, and in the head's entry what names the
+/// head's delta (`named`: what the snapshot's signed checksum carried),
+/// written in the publication that makes it the head. No block, no
+/// delta file, no state before the head. (Both ways of loading a
+/// snapshot end with this publication: `ForkDb::apply_snapshot`,
+/// `load_snapshot`. Their own checks are held by the node's tests on
+/// real nodes.)
+fn from_snapshot(name: &str, producer: &Produced, at: usize, named: Option<StateDeltaRef>) -> Node {
+    let scratch = Scratch::new(name);
+    {
+        let shared = SharedDatabase::open(&scratch.join("node"), &DatabaseConfig::with_sizes(1 << 28), OpenMode::CreateNew).unwrap();
+        let system_context = Rc::new(SystemContext::new(shared.clone(), WasmCache::new(16, None).unwrap()));
+        let writer = shared.create_writer();
+        let database = Database::new(shared.clone(), shared.get_head());
+        let session = database.start_write(writer.clone()).unwrap();
+        for ((db, key), value) in &producer.states[at] {
+            database.kv_put_raw(state_delta::database_of(*db).unwrap(), key, value).unwrap();
+        }
+        let status: psibase::StatusRow = database.kv_get(psibase::StatusRow::DB, &psibase::status_key()).unwrap().unwrap();
+        let head = status.head.unwrap();
+        assert_eq!(head.blockId, id_of(&producer.blocks[at]));
+        let revision = session.write_revision(&head.blockId).unwrap();
+        match &named {
+            Some(named) => shared.set_head_with_delta(&writer, revision, named).unwrap(),
+            None => shared.set_head(&writer, revision).unwrap(),
+        }
+        state_deltas::finish_join(&system_context, &writer, &head).unwrap();
+    }
+    let (shared, system_context) = context(&scratch, OpenMode::ReadWrite);
+    let mut db = ForkDb::new(system_context.clone()).unwrap();
+    db.set_term(1);
+    Node { scratch, shared, system_context, db }
+}
+
+/// A node whose state came from a snapshot of block N - 1 holds block N
+/// to the delta the snapshot named, like any other node: a header N that
+/// names another one is refused, and nothing of it is taken.
+#[test]
+fn a_node_loaded_from_a_snapshot_refuses_a_block_that_names_another_delta() {
+    let made = produced("snapshot-source");
+    let at = 3;
+    let named = made.blocks[at + 1].block.header.previousDelta;
+    let mut loaded = from_snapshot("snapshot-loaded", &made, at, named);
+    let head = id_of(&made.blocks[at]);
+    assert_eq!(loaded.head(), head);
+    assert_eq!(loaded.state(), made.states[at]);
+    assert!(!loaded.deltas().has(&head).unwrap(), "no bytes of the head's delta");
+
+    let wrong = lying(&made.blocks[at + 1]);
+    assert!(loaded.receive(&wrong).is_err());
+    let (id, error) = loaded.db.last_rejected.clone().expect("refused");
+    assert_eq!(id, id_of(&wrong));
+    assert!(
+        error.contains("the state delta of block 5 is not the one the header of block 6 names: this node made"),
+        "{error}"
+    );
+    assert_eq!(loaded.head(), head);
+    assert_eq!(loaded.state(), made.states[at]);
+    // The block that names it is run, and every block after it
+    for (block, state) in made.blocks[at + 1..].iter().zip(&made.states[at + 1..]) {
+        loaded.receive(block).unwrap();
+        assert_eq!(loaded.state(), *state);
+    }
+    // through a restart too
+    let loaded = reopened(loaded);
+    assert_eq!(loaded.state(), *made.states.last().unwrap());
+
+    // A snapshot whose word for the delta is wrong: the block the
+    // producers made is refused. Nothing is taken on a header's word.
+    let mut other = named.unwrap();
+    other.size += 1;
+    let mut misled = from_snapshot("snapshot-misled", &made, at, Some(other));
+    assert!(misled.receive(&made.blocks[at + 1]).is_err());
+    let (_, error) = misled.db.last_rejected.clone().expect("refused");
+    assert!(error.contains("is not the one the header of block 6 names"), "{error}");
+
+    // A store with a head and no reference of its delta (no load leaves
+    // one: a snapshot without the member is refused): the next block is
+    // not run on the header's word, and none is produced.
+    let mut without = from_snapshot("snapshot-without", &made, at, None);
+    assert!(without.receive(&made.blocks[at + 1]).is_err());
+    let (_, error) = without.db.last_rejected.clone().expect("refused");
+    assert!(error.contains("this node has no reference of the state delta of block"), "{error}");
+    let producer_name: AccountNumber = "prod".parse().unwrap();
+    let error = without.db.start_block(time(9), producer_name, 1, 5).map(|_| ()).unwrap_err();
+    assert!(error.to_string().contains("this node has no reference of the state delta of block"), "{error}");
+}
+
+/// A chain whose only producer starts from a snapshot goes on: the
+/// producer names the delta of the snapshot's head from the snapshot.
+#[test]
+fn a_producer_started_from_a_snapshot_produces_the_next_block() {
+    let made = produced("snapshot-chain");
+    let last = made.blocks.len() - 1;
+    let head = id_of(&made.blocks[last]);
+    let reference = made.node.deltas().reference(&head).unwrap();
+    let mut producer = from_snapshot("snapshot-producer", &made, last, Some(reference));
+    assert_eq!(producer.head(), head);
+    let next = producer.produce(vec![script(200, &[Op::Put(b"erin", vec![3; 40])])]);
+    assert_eq!(next.block.header.previous, head);
+    assert_eq!(next.block.header.blockNum, made.blocks[last].block.header.blockNum + 1);
+    assert_eq!(next.block.header.previousDelta, Some(reference));
+    // A node that ran every block takes it: the delta it made of the
+    // snapshot's head is the one the block names
+    let Produced { node: mut validator, .. } = made;
+    validator.receive(&next).unwrap();
+    assert_eq!(validator.state(), producer.state());
+    // and the chain goes on from there, through a restart of its producer
+    let after = producer.produce(Vec::new());
+    validator.receive(&after).unwrap();
+    let mut producer = reopened(producer);
+    let third = producer.produce(Vec::new());
+    assert_eq!(third.block.header.previous, id_of(&after));
+    validator.receive(&third).unwrap();
+}
+
 #[test]
 fn a_node_joins_by_applying_the_deltas_and_then_runs_blocks() {
     let Produced { node: mut producer, blocks, states } = produced("served");

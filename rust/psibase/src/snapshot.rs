@@ -91,6 +91,7 @@ mod tests {
             serviceRoot: [1; 32],
             nativeRoot: [2; 32],
             eventsRoots: None,
+            headDelta: None,
         };
         assert_eq!(state.key(), [0, 0, 0]);
         let account = AccountNumber::from(0x1234_5678_9abc_def0u64);
@@ -149,9 +150,60 @@ mod tests {
         // way, and not a checksum anyone takes
         let twice = StateChecksum {
             eventsRoots: Some(EventsRoots { events1: empty, events2: empty, events3: empty }),
+            headDelta: None,
             ..none.clone()
         };
         assert!(!twice.is_canonical());
         assert_ne!(psio::to_pssz(&twice), old);
+    }
+
+    /// `headDelta`: what names the state delta of the block the state is
+    /// of. It is under the producers' signatures.
+    #[test]
+    fn the_head_delta_is_signed() {
+        use crate::{KvMerkle, StateDeltaRef};
+        let empty = KvMerkle::new().root();
+        let named = StateDeltaRef { id: [3; 32], size: 0x0102_0304 };
+        let without = StateChecksum::without_events([1; 32], [2; 32]);
+        let with = without.clone().with_head_delta(Some(named));
+        assert!(with.is_canonical());
+        // 107 bytes: the size of the fixed part (66: the two roots and
+        // two offsets of one byte each), the two roots, the place of
+        // eventsRoots (66: it is empty, it ends where headDelta begins),
+        // the place of headDelta (66), then the id and the size
+        let mut packed = vec![66u8];
+        packed.extend_from_slice(&[1; 32]);
+        packed.extend_from_slice(&[2; 32]);
+        packed.extend_from_slice(&[66, 66]);
+        packed.extend_from_slice(&[3; 32]);
+        packed.extend_from_slice(&0x0102_0304u64.to_le_bytes());
+        assert_eq!(packed.len(), 107);
+        assert_eq!(psio::to_pssz(&with), packed);
+        assert_eq!(psio::from_pssz::<StateChecksum>(&packed).unwrap(), with);
+        // With rows in an events database: 203 bytes, the three roots
+        // before the id and the size
+        let both = StateChecksum::with_events([1; 32], [2; 32], [empty, [7; 32], empty], [0, 5, 0])
+            .with_head_delta(Some(named));
+        let mut packed = vec![66u8];
+        packed.extend_from_slice(&[1; 32]);
+        packed.extend_from_slice(&[2; 32]);
+        packed.extend_from_slice(&[66, 162]);
+        packed.extend_from_slice(&empty);
+        packed.extend_from_slice(&[7; 32]);
+        packed.extend_from_slice(&empty);
+        packed.extend_from_slice(&[3; 32]);
+        packed.extend_from_slice(&0x0102_0304u64.to_le_bytes());
+        assert_eq!(packed.len(), 203);
+        assert_eq!(psio::to_pssz(&both), packed);
+        assert_eq!(psio::from_pssz::<StateChecksum>(&packed).unwrap(), both);
+        // Another delta, another size, or none: other bytes to sign
+        let signed = |state: &StateChecksum| StateSignatureInfo::new(state).data;
+        let mut other = named;
+        other.size += 1;
+        assert_ne!(signed(&with), signed(&without));
+        assert_ne!(signed(&with), signed(&without.clone().with_head_delta(Some(other))));
+        other = named;
+        other.id[31] ^= 1;
+        assert_ne!(signed(&with), signed(&without.with_head_delta(Some(other))));
     }
 }

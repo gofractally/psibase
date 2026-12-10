@@ -485,6 +485,14 @@ fn link_entry(
     Ok(())
 }
 
+/// The value of `BlockPart::DeltaRef`: the id, then the size.
+fn delta_ref_bytes(delta: &psibase::StateDeltaRef) -> [u8; 40] {
+    let mut bytes = [0u8; 40];
+    bytes[..32].copy_from_slice(&delta.id);
+    bytes[32..].copy_from_slice(&delta.size.to_le_bytes());
+    bytes
+}
+
 /// State deltas: the state the head was produced on, kept in the fork
 /// database beside the head (`layout::BEFORE_HEAD_TAG`).
 fn link_before_head(session: &Writer, top_root: &mut SharedRoot, r: &Revision) -> Result<()> {
@@ -859,7 +867,17 @@ impl SharedDatabaseImpl {
     /// `before` (state deltas): the state the block was produced on, kept
     /// in the same publication until the head moves again; `None` removes
     /// what was kept.
-    fn set_head(&self, session: &Writer, r: ConstRevisionPtr, before: Option<&Revision>) -> Result<()> {
+    ///
+    /// `delta` (state deltas): what names the delta of the block, written
+    /// as a part of its entry in the same publication; `None` leaves what
+    /// the entry has.
+    fn set_head(
+        &self,
+        session: &Writer,
+        r: ConstRevisionPtr,
+        before: Option<&Revision>,
+        delta: Option<&psibase::StateDeltaRef>,
+    ) -> Result<()> {
         self.owns(session)?;
         let Some(block_id) = r.block_id else {
             return fail("setHead needs the revision of a block");
@@ -868,6 +886,9 @@ impl SharedDatabaseImpl {
         // edited from the tree that is committed when it opens.
         session.edit_top_root(true, |top| {
             link_entry(session, top, &block_id, &r)?;
+            if let Some(delta) = delta {
+                session.upsert(top, &layout::block_part_key(&block_id, BlockPart::DeltaRef), &delta_ref_bytes(delta))?;
+            }
             match before {
                 Some(before) => link_before_head(session, top, before)?,
                 None => {
@@ -889,6 +910,33 @@ impl SharedDatabaseImpl {
     fn write_revision(&self, session: &Writer, block_id: &Checksum256, r: &Revision) -> Result<()> {
         self.owns(session)?;
         session.edit_top_root(false, |top| link_entry(session, top, block_id, r))
+    }
+
+    /// State deltas: writes what names the delta of `block_id` to the
+    /// block's entry, if the fork database has that entry (a block whose
+    /// state is not stored has none, and nothing is written). Committed
+    /// without a flush, as [`Self::write_revision`].
+    fn set_delta_reference(&self, session: &Writer, block_id: &Checksum256, delta: &psibase::StateDeltaRef) -> Result<bool> {
+        self.owns(session)?;
+        if !session.get_into(&session.get_top_root()?, &layout::block_part_key(block_id, BlockPart::Objective), None, None)? {
+            return Ok(false);
+        }
+        session.edit_top_root(false, |top| {
+            Ok::<(), Error>(session.upsert(top, &layout::block_part_key(block_id, BlockPart::DeltaRef), &delta_ref_bytes(delta))?)
+        })?;
+        Ok(true)
+    }
+
+    /// What names the delta of `block_id`, from the block's entry.
+    fn get_delta_reference(&self, session: &Writer, block_id: &Checksum256) -> Result<Option<psibase::StateDeltaRef>> {
+        self.owns(session)?;
+        let Some(bytes) = session.get(&session.get_top_root()?, &layout::block_part_key(block_id, BlockPart::DeltaRef))? else {
+            return Ok(None);
+        };
+        let (Ok(id), Ok(size)) = (<[u8; 32]>::try_from(&bytes[..bytes.len().min(32)]), <[u8; 8]>::try_from(bytes.get(32..).unwrap_or(&[]))) else {
+            return fail("the reference of a block's state delta in the fork database is not 40 bytes");
+        };
+        Ok(Some(psibase::StateDeltaRef { id, size: u64::from_le_bytes(size) }))
     }
 
     /// Publishes the node-local databases and gives up the node-local
@@ -1350,14 +1398,30 @@ impl SharedDatabase {
         Ok(Rc::new(self.imp.trie.start_owned_writer()?))
     }
     pub fn set_head(&self, writer: &Writer, revision: ConstRevisionPtr) -> Result<()> {
-        self.imp.set_head(writer, revision, None)
+        self.imp.set_head(writer, revision, None, None)
+    }
+    /// State deltas: [`Self::set_head`], and what names the delta of the
+    /// block is written to its entry in the same publication.
+    pub fn set_head_with_delta(&self, writer: &Writer, revision: ConstRevisionPtr, delta: &psibase::StateDeltaRef) -> Result<()> {
+        self.imp.set_head(writer, revision, None, Some(delta))
+    }
+    /// State deltas: what names the delta of `block_id` is written to the
+    /// block's entry, if it has one (`false`: it has none). Not flushed:
+    /// it is durable with the next publication that is.
+    pub fn set_delta_reference(&self, writer: &Writer, block_id: &Checksum256, delta: &psibase::StateDeltaRef) -> Result<bool> {
+        self.imp.set_delta_reference(writer, block_id, delta)
+    }
+    /// State deltas: what names the delta of `block_id`, from the block's
+    /// entry in the fork database.
+    pub fn get_delta_reference(&self, writer: &Writer, block_id: &Checksum256) -> Result<Option<psibase::StateDeltaRef>> {
+        self.imp.get_delta_reference(writer, block_id)
     }
     /// State deltas: [`Self::set_head`] for a block this node produced on
     /// the state `before`, which is kept beside the head, in the same
     /// publication, until the head moves again
     /// ([`Self::get_before_head`]).
     pub fn set_head_produced(&self, writer: &Writer, revision: ConstRevisionPtr, before: &Revision) -> Result<()> {
-        self.imp.set_head(writer, revision, Some(before))
+        self.imp.set_head(writer, revision, Some(before), None)
     }
     /// The state the head was produced on, if the head is a block this
     /// node produced. `block_id`: the block it is the state of, which the

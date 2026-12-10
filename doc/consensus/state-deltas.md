@@ -38,20 +38,33 @@ StateDeltaRef {
    `authCode`, and `previousDelta` stays.
 3. The first block of a chain (block 2) has none. Every other block N
    carries the id and size of the delta of block N − 1.
-4. A producer takes the id and size from its own delta of the block it
-   builds on. Closing a block waits for nothing; the delta of block N must
-   be finished when the header of block N + 1 is made.
+4. A producer takes the id and size from the reference it keeps of the
+   delta of the block it builds on (section 6). Closing a block waits for
+   nothing; the delta of block N must be finished when the header of
+   block N + 1 is made.
 5. A node that runs a received block makes the delta of every block it
-   runs. Before it starts block N it compares the header's `previousDelta`
-   with its own delta of block N − 1: the same id and the same size, or
-   absent for the first block. If they differ the block is refused with
+   runs, and keeps what names it (section 6). Before it starts block N
+   it compares the header's `previousDelta` with the reference it keeps
+   of the delta of block N − 1: the same id and the same size, or absent
+   for the first block. If they differ the block is refused with
 
    `the state delta of block <N-1> is not the one the header of block <N> names: this node made <id> of <size> bytes, the header names <id> of <size> bytes`
 
    (`none` for an absent one). The design says a node that differs has a
    state fault and stops. This version refuses the block and goes on: it
    cannot tell its own fault from a producer that wrote a wrong id.
-6. The status row holds the header (`StatusRow::current`, `head`), so the
+6. **No check is skipped, not even once.** A node never takes a
+   header's word for the delta of the block before. Every node has the
+   reference of the delta of its head, whatever its state came from: a
+   block it ran, a block it produced, deltas it applied, a snapshot
+   (sections 6 and 6a). A node that has state deltas and no reference of
+   the delta of block N − 1 neither runs nor produces block N:
+
+   `this node has no reference of the state delta of block <id of N-1>`
+
+   No way of getting a state leaves a node there; it is a fault of the
+   node's store.
+7. The status row holds the header (`StatusRow::current`, `head`), so the
    member is in the state from the block that carries it.
 
 ## 2. The canonical bytes
@@ -273,50 +286,142 @@ itself joined by deltas serves only the blocks it has run since. Deltas
 are files (`state-deltas/<block id>.delta` in the database's directory),
 so any file host could serve them; nothing here does.
 
-## 6. Through a restart (not consensus)
+## 6. The reference a node keeps (not consensus, except 6a)
 
 A node must be able to name the delta of its head after any stop, or it
-could neither produce the next block nor check its header.
+could neither produce the next block nor check its header. What names a
+delta (`StateDeltaRef`: id and size, 40 bytes) is therefore kept apart
+from the delta's bytes:
 
-The delta thread writes a delta's file before it gives out what names
-it. So a delta that a header names is in its file on every node that
-made or checked that header.
+| | Where | Lost when |
+|---|---|---|
+| The reference | In the store, as a part of the block's entry in the fork database: key `01 <block id> 21`, value the id then the size as a little-endian `u64` (`BlockPart::DeltaRef`). It goes when the entry goes (a block below the last irreversible one, a fork that died) | Never apart from the block's state |
+| The bytes | One file a delta, outside the store (section 4) | The file is lost or short. A peer can send the bytes again; the node still names the delta |
 
-| The head is | Its delta's file |
-|---|---|
-| A block the node executed as it was given it (live or catching up) | Is written before the head is published: the node waits for the delta thread there (`fork_db.rs`, `set_head_executed`). It would wait for the same delta when the next block starts |
-| A block the node produced | May not be written when the head is published: closing a block waits for nothing. The state the block was produced on is kept in the fork database beside the head, in the same publication (keys `02 <part>` of the top root, `SharedDatabase::set_head_produced`), until the head moves again. A node that starts with a head that has no file runs the head block again on that state, from its block log, and keeps nothing of the run but the delta (`ForkDb::regenerate_head_delta`); the block id of the run must be the head's |
-| The last block of a group of deltas a joiner applied | Is written before the group's state is published |
+The reference is written in the storage transaction that writes the
+block's entry and moves the head to it:
+
+| The block is | Its reference is written | The bytes |
+|---|---|---|
+| A block the node ran as it was given it (live or catching up) | In the publication that makes the block the head: the entry, the reference and the head's key together. The node waits for the delta thread there (`fork_db.rs`, `set_head_executed`); it would wait for the same delta when the next block starts. A block of a catch-up that is stored without being the head (one with a scheduled snapshot) gets it when it is stored | In the file before that publication |
+| The last block of a group of deltas a joiner applied | In the publication of the group's state (`apply_block_deltas`): the reference is the id and size of the bytes it applied, which the next header named | In the file before that publication |
+| The last block of a delta set a joiner applied | When the delta of that block arrives, which the stream sends next (section 12) | Kept then |
+| The head of a snapshot | In the publication that makes the snapshot's state the head, from the snapshot (6a) | None. A peer has them |
+| A block the node produced | **Not** with the entry: closing a block waits for nothing (rule 4), and the delta thread may still be at the block. It is written when the node first reads it from the delta thread, which is when the next block starts, or at a clean stop (`fork_db.rs`, `delta_reference`), in a transaction of the fork database that is not flushed; the next publication of a head flushes it. Until then the state the block was produced on stands for it: it is kept in the fork database beside the head, in the head's own publication (keys `02 <part>` of the top root, `SharedDatabase::set_head_produced`), until the head moves again | May not be in the file when the head is published |
+
+**At start** (`ForkDb::regenerate_head_delta`):
+
+| The head's entry has | The file is | The state before the head is kept | The node |
+|---|---|---|---|
+| The reference | There | | Does nothing |
+| The reference | Gone | No | Goes on. It checks the next header and produces the next block from the reference. It has no bytes of that delta for a peer, and says so in its log |
+| The reference | Gone | Yes (its own block) | Runs the head block again on that state, from its block log, to write the file again. The delta it makes must be the one the entry names |
+| No reference | | Yes (its own block, stopped before the next one started) | Runs the head block again, writes the file and the reference. The block id of the run must be the head's; nothing else of the run is kept |
+| No reference | | No | Cannot be reached (rule 6 of section 1). The node logs it and neither runs nor produces the next block |
 
 A clean stop waits for the delta thread before it goes on stopping
 (`run.rs`, `StateDeltas::finish`).
 
-Why this and not the write log in the store: a delta needs the values
-before the block (for part records, and to tell a put of an equal value
-from a change), so a durable log of the writes would still need the
-state before the head; and with that state kept, the block log already
-holds everything else. Nothing is written for it on the thread that
-closes a block except three more keys in a publication it makes anyway.
+Why the produced head is the one exception: the owner's design says
+"Closing block N waits for nothing" (`doc/src/psibase/state-deltas.md`
+of the design pages, the table of threads). The reference of a block
+exists only when the delta thread has sorted and hashed the block's
+records, so writing it with the entry of a block the node closes would
+make the close wait for that. A block the node was given is published
+after its delta is made in any case. For its own block the node keeps
+the state before instead: with the block log that is everything the
+reference is made from, and it costs the closing thread three more keys
+in a publication it makes anyway.
 
-What it holds against: a process that ends at any point (SIGKILL), since
-the store and the files are then as the process left them. Against a
-loss of power it is as good as the store's sync mode for the store; the
-delta files are written without `fsync` in this version, so a node that
-loses power can find the file of its head missing or short. A producer
-then makes it again as above; a node whose head was not its own block
-cannot, and joins again.
+What it holds against: a process that ends at any point (SIGKILL), and
+a delta file that is lost or short for any reason (the files are written
+without `fsync` in this version). Against a loss of power the reference
+is as good as the store's sync mode is for the store.
 
-**After a snapshot.** A state loaded from a snapshot file has no delta
-of its head and not the state before it. Not built; the node logs that
-it cannot produce or check the next block. What is specified: the
-snapshot carries the `StateDeltaRef` of its head's delta beside the
-state (40 bytes; the node keeps it where it keeps deltas, as a
-reference without bytes), so the node names it in the next header or
-checks the next header against it like any other. The producers'
-signatures on a snapshot do not cover that reference; the header of the
-next block, which they sign, does, and a node that only checks is no
-worse off for taking it from the snapshot. It needs a member in the
-snapshot file, which both nodes read.
+### 6a. A snapshot carries the reference of its head (consensus)
+
+A state does not hold what names the delta of its head: the delta is
+made from the values before the block, which the state after it does
+not have. So a snapshot carries it, and the producers sign it.
+
+```
+StateChecksum {
+    serviceRoot: Checksum256
+    nativeRoot:  Checksum256
+    eventsRoots: optional<EventsRoots>      // section 14
+    headDelta:   optional<StateDeltaRef>    // new, last
+}
+```
+
+1. `headDelta` of the checksum of the state after block N is the id and
+   size of the delta of block N: what the header of block N + 1 carries
+   as `previousDelta`.
+2. It is there on every chain whose headers carry `previousDelta`. That
+   is every chain a node runs: a node makes a delta of every block from
+   the first one (block 2), so every checksum a node signs has the
+   member. The property "a chain with nothing new signs the bytes it
+   signed before" is not kept for this member: under header v2 no chain
+   of nodes is without it. It is kept for `eventsRoots`, which is absent
+   exactly when the three events databases are empty.
+3. The member is absent only for a chain whose headers carry no
+   `previousDelta`: one made by a tester or a tool that runs blocks
+   without the delta service (section 7). A node does not sign, send or
+   take such a checksum.
+4. What producers sign is unchanged in form: `00 ce a8 43` then
+   `sha256` of the packed `StateChecksum`. The member is in the packed
+   bytes, so every signature of a state covers it.
+5. The packed bytes (the checksum is an extensible struct; an offset is
+   one byte, counted from the byte after the first):
+
+   | `eventsRoots` | `headDelta` | Bytes |
+   |---|---|---|
+   | absent | absent | 65: `40`, the two roots |
+   | there | absent | 162: `41`, the two roots, `41`, the three roots |
+   | absent | there | 107: `42`, the two roots, `42 42` (the place of `eventsRoots`, which is empty: it ends where `headDelta` begins; the place of `headDelta`), the id, the size as a little-endian `u64` |
+   | there | there | 203: `42`, the two roots, `42 a2`, the three roots, the id, the size |
+
+   Vectors: `rust/node/psinode-native/tests/data/index-bytes-vectors.txt`,
+   lines `state-checksum`.
+6. **A producer** that computes the checksum of block N (when it commits
+   a block with a scheduled snapshot) takes `headDelta` from the
+   reference it keeps of block N. If the delta thread is still at that
+   block it waits for it there. Its signature goes out as before
+   (`StateSignatureMessage`, which carries the checksum that was
+   signed). A node counts the signatures of each checksum apart, as
+   before: a signature of a checksum with another `headDelta` is a
+   signature of another checksum and does not count for the node's own.
+7. **A snapshot file** has the checksum in its footer as before; the
+   member is in it. `psinode-rs-create-snapshot` reads the reference
+   from the block's entry and refuses to make a file of a block that has
+   none (`This database has no reference of the state delta of block
+   <id>`).
+8. **A snapshot sent by a peer** has the checksum in `SnapshotVerify`
+   (`hash`) as before; the member is in it.
+9. **A node that loads a snapshot** (either way) computes the roots from
+   the rows it was given, sets `headDelta` to what the snapshot's
+   checksum says, and holds the snapshot's signatures to that checksum
+   as before. The roots prove the rows; the signatures prove
+   `headDelta`. Then:
+
+   | The checksum | The node |
+   |---|---|
+   | Has no `headDelta` | Refuses the snapshot: `The snapshot does not name the state delta of its head` (a peer's), `Snapshot does not name the state delta of its head` (a file) |
+   | A file without a checksum | Refused: `Snapshot does not include a checksum`. (The C++ loader takes such a file with a warning; nothing in it names the delta) |
+   | Has it | Writes it as the reference of the head's entry, in the publication that makes the snapshot's state the head |
+
+   There is no form without the member that a node accepts, and no
+   migration: there are no chains to keep.
+10. A node loaded from a snapshot of block N − 1 then holds block N to
+    rule 5 like any other node, and a producer loaded from one names the
+    delta of block N − 1 in block N. A chain whose only producer starts
+    from a snapshot goes on.
+
+**What a lying header can do to a node loaded from a snapshot: nothing.**
+A header of block N that names another delta of block N − 1 than the
+snapshot's signed checksum names is refused by rule 5, with the same
+text as on any node. A snapshot whose `headDelta` is false cannot be
+made without the producers' signatures; a node loaded from one refuses
+the true block N, as a node with a false row in its state would.
 
 ## 7. Limits of this version
 
@@ -327,8 +432,8 @@ snapshot file, which both nodes read.
 | Compression of stored and sent deltas | None |
 | A delta of a block that a fork replaced | Its file stays |
 | The largest block delta | Not limited. The delta thread holds a block's rows in memory; a delta is one message of the stream |
-| A node whose state came from a snapshot file | Cannot name the delta of its head (section 6) |
-| A delta file lost to a loss of power | Section 6 |
+| A node whose state came from a snapshot | Has the reference of its head's delta and not the bytes: it runs and produces the next block, and a peer that asks it for that one delta gets none (section 6) |
+| A delta file that is lost | The node goes on (section 6). The bytes are not fetched again from a peer in this version |
 | Light validation of the headers a joiner is given | Not built |
 | A chain made by a tester (`psitest`) or run by a tool without the delta service | Its headers carry what they are given; no delta is made or checked |
 
@@ -339,6 +444,11 @@ snapshot file, which both nodes read.
 | `rust/node/psinode-native/src/state_delta.rs`, `tests::the_vectors` | `vectors/state-deltas.json`: for each case the changes, the canonical bytes, the kinds of the records, the size, the id, the content id; and that applying the bytes to the rows before gives the rows after |
 | the same file, `the_id_is_the_content_id_the_ipfs_tools_compute` | section 4 against the `ipfs` service's vectors |
 | `rust/node/psinode-native/tests/state_deltas.rs` | sections 1 and 5 on real blocks: a producer, a validating node, a node that joins |
+| the same file, `a_node_whose_delta_file_is_gone_still_checks_and_still_produces` | section 6: a node whose file of its head's delta is deleted refuses a header that names another delta, runs the one that names it, and produces the next block with the right `previousDelta` |
+| the same file, `a_node_loaded_from_a_snapshot_refuses_a_block_that_names_another_delta` | section 6a, rule 10, on a store left as a snapshot load leaves it (the rows, the head, the reference in the head's entry; no block, no file): block N with another `previousDelta` is refused and nothing of it is taken; the true block N and those after it are run; a store whose reference is false refuses the true block; a store without a reference neither runs nor produces (section 1, rule 6) |
+| the same file, `a_producer_started_from_a_snapshot_produces_the_next_block` | section 6a, rule 10: the only producer, started from such a store, produces block N naming the delta of N − 1; a node that ran every block takes it; the chain goes on through a restart |
+| `rust/psibase/src/snapshot.rs`, `the_head_delta_is_signed`; `rust/node/psinode-native/tests/index_vectors.rs` | section 6a, rules 4 and 5: the packed forms, and that another id, another size or no member are other bytes to sign |
+| `rust/node/psinode/live/index_requests_live.py` | section 6a on real nodes with real signatures: a node loaded from a snapshot file and a node sent a snapshot by a peer run the blocks after it; a file whose `headDelta` was changed is refused; a producer started from the file produces |
 | `rust/node/psinode/live/state_deltas_live.py` | On real nodes: a producer serves every delta; a peer that runs every block agrees with every header; for a reader of the stream that reads nothing the node reads 10 deltas or fewer (`GET /native/admin/rs/state-delta-streams`) and its thread ends when it leaves; the joiner, killed three times part way and run again, ends with the producer's state, then runs blocks as a peer |
 | `rust/node/psinode/live/state_deltas_restart_live.py` | Section 6 on real nodes, with the delta thread made late: a producer killed just after a block, and while transactions come in, makes its head's delta again and goes on producing, and a peer accepts its blocks; a peer killed just after a block has the file; a producer stopped cleanly has the file |
 | `rust/node/psinode/src/bin/psinode-rs-delta-bench.rs` | Not a test: the time to reach a chain's head by running every block and by applying every delta |

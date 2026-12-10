@@ -414,6 +414,12 @@ pub fn delta_sync_stream(
                     return Err(format!("block {expected}: not the delta of the delta set's last block"));
                 }
                 state_deltas::write_stored(&store, &head.blockId, delta.delta).map_err(|e| format!("{}: {e}", store.display()))?;
+                // What names it goes to the head's entry: the node holds
+                // the header of the next block to it.
+                system_context
+                    .shared_database
+                    .set_delta_reference(&writer, &head.blockId, &delta.reference)
+                    .map_err(|e| e.to_string())?;
                 last_header = Some(psibase::block_id(&delta.next_header));
                 found_trusted = trusted_head.is_some_and(|trusted| Some(trusted) == last_header);
                 expected += 1;

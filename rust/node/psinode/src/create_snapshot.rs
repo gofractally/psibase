@@ -322,6 +322,9 @@ struct Chosen {
     status: StatusRow,
     footer: SnapshotFooter,
     threshold: usize,
+    /// What names the state delta of the block, from its entry in the
+    /// fork database: a member of the checksum the producers signed.
+    head_delta: Option<psibase::StateDeltaRef>,
 }
 
 fn choose(shared: &SharedDatabase) -> Result<Chosen> {
@@ -350,7 +353,19 @@ fn choose(shared: &SharedDatabase) -> Result<Chosen> {
         let threshold = create_threshold(&status.consensus.current.data);
         if let Some(state) = snapshot.state {
             if state.signatures.len() >= threshold {
+                // A state does not hold what names the delta of its
+                // block; the store does, and the file carries it
+                // (doc/consensus/state-deltas.md, section 6a). A file
+                // without it is refused by every node.
+                let head_delta = native(shared.get_delta_reference(&writer, &snapshot.id))?;
+                if head_delta.is_none() && psibase::get_block_num(&snapshot.id) >= 2 {
+                    return fail(format!(
+                        "This database has no reference of the state delta of block {}",
+                        psio::hex::to_hex(&snapshot.id)
+                    ));
+                }
                 return Ok(Chosen {
+                    head_delta,
                     revision,
                     status,
                     footer: SnapshotFooter {
@@ -376,6 +391,7 @@ pub fn create_snapshot(shared: &SharedDatabase, options: Options, out: &mut dyn 
         status,
         mut footer,
         threshold,
+        head_delta,
     } = choose(shared)?;
     let head = status.head.clone().expect("checked by choose");
     let database = Database::new(shared.clone(), revision);
@@ -435,7 +451,7 @@ pub fn create_snapshot(shared: &SharedDatabase, options: Options, out: &mut dyn 
         }
         events_roots[i] = merkle.root();
     }
-    let state = StateChecksum::with_events(service_root, native_root, events_roots, events_rows);
+    let state = StateChecksum::with_events(service_root, native_root, events_roots, events_rows).with_head_delta(head_delta);
     write_block_data(shared, &need_commit, &mut out)?;
     // write_footer
     out.row(SNAPSHOT_FOOTER_ID, &state.key(), &psio::to_pssz(&state))?;
@@ -691,6 +707,7 @@ mod tests {
             serviceRoot: [1; 32],
             nativeRoot: [2; 32],
             eventsRoots: None,
+            headDelta: None,
         };
         let packed = psio::to_pssz(&state);
         out.row(SNAPSHOT_FOOTER_ID, &state.key(), &packed).unwrap();

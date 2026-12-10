@@ -80,9 +80,11 @@ fn index_bytes_vectors() {
         "# index-config-key <key>",
         "# index-config <maxCannotFailEventsPerTransaction> <maxCannotFailEventsPerBlock> <eventRootService> <value>",
         "#   The row IndexConfigRow of the native database. The first line is the row a chain without one is taken to have.",
-        "# state-checksum <serviceRoot> <nativeRoot> <events1 root> <events2 root> <events3 root> <rows in events1> <in events2> <in events3> <bytes>",
+        "# state-checksum <serviceRoot> <nativeRoot> <events1 root> <events2 root> <events3 root> <rows in events1> <in events2> <in events3> <headDelta: id/size, or \"-\"> <bytes>",
         "#   The packed StateChecksum (what producers sign is sha256 of it after 4 fixed bytes).",
         "#   With no row in the three databases the member eventsRoots is absent.",
+        "#   headDelta names the state delta of the block the state is of (doc/consensus/state-deltas.md, section 6a):",
+        "#   there on every chain a node runs; \"-\" is the checksum of a chain whose headers carry no previousDelta.",
         "# state-checksum-refused <bytes>",
         "#   A packed StateChecksum that is not in its one form.",
         "# events-root <rows: key=value, separated by commas, in key order> <root>",
@@ -283,25 +285,46 @@ fn index_bytes_vectors() {
         ([some, empty, empty], [5, 0, 0]),
         ([root_of(&rows[..1]), root_of(&rows[1..2]), some], [1, 1, 5]),
     ] {
-        let checksum = psibase::StateChecksum::with_events(service_root, native_root, roots, counts);
-        assert!(checksum.is_canonical());
-        let packed = psio::to_pssz(&checksum);
-        assert_eq!(packed.len(), if counts == [0; 3] { 65 } else { 162 });
-        lines.push(format!(
-            "state-checksum\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-            hex(&service_root),
-            hex(&native_root),
-            hex(&roots[0]),
-            hex(&roots[1]),
-            hex(&roots[2]),
-            counts[0],
-            counts[1],
-            counts[2],
-            hex(&packed)
-        ));
+        let head_delta = psibase::StateDeltaRef { id: [0x33; 32], size: 0x0102_0304 };
+        for head_delta in [None, Some(head_delta)] {
+            let checksum =
+                psibase::StateChecksum::with_events(service_root, native_root, roots, counts).with_head_delta(head_delta);
+            assert!(checksum.is_canonical());
+            let packed = psio::to_pssz(&checksum);
+            // The fixed part: its size, the two roots, then a place of
+            // one byte for eventsRoots when a member follows it or it is
+            // there, and one for headDelta when it is there.
+            assert_eq!(
+                packed.len(),
+                match (counts == [0; 3], head_delta.is_some()) {
+                    (true, false) => 65,
+                    (false, false) => 162,
+                    (true, true) => 107,
+                    (false, true) => 203,
+                }
+            );
+            assert_eq!(psio::from_pssz::<psibase::StateChecksum>(&packed).unwrap(), checksum);
+            lines.push(format!(
+                "state-checksum\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                hex(&service_root),
+                hex(&native_root),
+                hex(&roots[0]),
+                hex(&roots[1]),
+                hex(&roots[2]),
+                counts[0],
+                counts[1],
+                counts[2],
+                match &head_delta {
+                    Some(named) => format!("{}/{}", hex(&named.id), named.size),
+                    None => "-".to_string(),
+                },
+                hex(&packed)
+            ));
+        }
     }
     let twice = psibase::StateChecksum {
         eventsRoots: Some(psibase::EventsRoots { events1: empty, events2: empty, events3: empty }),
+        headDelta: None,
         ..psibase::StateChecksum::without_events(service_root, native_root)
     };
     assert!(!twice.is_canonical());

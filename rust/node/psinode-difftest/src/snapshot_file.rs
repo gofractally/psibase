@@ -182,6 +182,7 @@ mod tests {
                         serviceRoot: [1; 32],
                         nativeRoot: [2; 32],
                         eventsRoots: None,
+                        headDelta: None,
                     }),
                 },
             ],

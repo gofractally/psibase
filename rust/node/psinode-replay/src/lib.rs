@@ -398,7 +398,8 @@ pub struct Options {
     pub recorded: Vec<traces::Recorded>,
 }
 
-/// Every row of `db` at `revision`.
+/// Every row of `db` at `revision`. A row of the block log is given as a
+/// snapshot file has it (the packed block), not in the stored form.
 pub fn read_database(
     shared: &SharedDatabase,
     revision: &ConstRevisionPtr,
@@ -414,7 +415,14 @@ pub fn read_database(
     {
         key = kv.key.clone();
         key.push(0);
-        rows.insert(kv.key, kv.value);
+        let value = if db == DbId::BlockLog {
+            let block = psibase::from_stored(&kv.value)
+                .map_err(|e| format!("block log row {:02x?}: {e}", kv.key))?;
+            psio::to_pssz(&block)
+        } else {
+            kv.value
+        };
+        rows.insert(kv.key, value);
     }
     Ok(rows)
 }
@@ -971,8 +979,11 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
         // (b) The state root the C++ producers signed for this block.
         let mut checksum_differs = None;
         if let Some(expected) = chain.checksums.get(&expected_id) {
+            // (The roots are compared: this tool runs blocks without
+            // state deltas and cannot name the delta of a block.)
             let actual = build_state_checksum(&node.system_context, &revision)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| e.to_string())?
+                .with_head_delta(expected.headDelta);
             if actual == *expected {
                 report.checksums_equal += 1;
             } else {

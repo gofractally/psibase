@@ -811,6 +811,7 @@ tree): they feed every later root. So a snapshot carries `events1` to
 | Absent | When all three databases have no row. Then the checksum is the 65 bytes it was (one byte `40` hex = 64, the size of the fixed part; then the two roots). A chain that makes no index request signs what it signed before |
 | Present | When any of the three has a row. All three roots are then there; an empty database's root is 32 zero bytes. 162 bytes: one byte `41` hex = 65 (the fixed part: two roots and a one-byte offset), the two roots, the offset `41` hex = 65, the three roots |
 | One form only | Three empty roots written out is refused wherever a checksum is taken from outside ("State checksum is not in its one form", "Snapshot checksum is not in its one form"). `StateChecksum::is_canonical` |
+| With header v2 | The checksum has one more member after `eventsRoots`: `headDelta`, what names the state delta of the block (`doc/consensus/state-deltas.md`, section 6a, with the four packed forms). Every checksum a node signs has it, so the byte counts above are those of a checksum without it (a tester's chain): on a node's chain they are 107 and 203 |
 | `events0` (`writeOnly`) | **Not covered, and not in a snapshot.** It is not the same on every node (the history index is node-local) |
 | Rows of the table of failed events | Rows like any other. An erased row is state until the block that removes it ([the removal rule](#the-table-of-failed-events)), the same block on every node, so the root needs no special case. A node that joins has the erased rows the chain still holds, reads through the same filter, and removes them in the same blocks |
 | Vectors | `state-checksum`, `state-checksum-refused` and `events-root` in `tests/data/index-bytes-vectors.txt` |
@@ -2379,10 +2380,14 @@ the tests, not a leak in the node.
       and value written. Not measured apart.
     - `events0` keeps delta number 2 and is refused when a delta is
       applied.
-39. **Not built with header v2:** a snapshot does not carry the
-    `StateDeltaRef` of its head (state-deltas.md, section 6, "After a
-    snapshot"). A node loaded from a snapshot cannot name or check the
-    delta of its head, with or without index threads.
+39. **A snapshot names the state delta of its head.** The signed
+    `StateChecksum` has a fourth member, `headDelta`, beside
+    `eventsRoots` (`doc/consensus/state-deltas.md`, section 6a): both
+    ways of loading a snapshot carry and check it, and a node loaded
+    from a snapshot runs and produces the next block like any other
+    node. A checksum of a chain a node runs always has it, so the
+    checksum of a chain without index requests is 107 bytes, not the 65
+    it was (`eventsRoots` is still absent there).
 
 ### Settled for now: two events that count gas differently (PB-E13)
 

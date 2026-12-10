@@ -779,6 +779,13 @@ async fn event_loop(
         if let Err(e) = deltas.finish() {
             log::error!(target: "psinode", "Stopping: the state delta of a block was not written: {e}");
         }
+        // What names the head's delta is in the head's entry (a block
+        // this node produced gets it here if no block was started after
+        // it): the next start has nothing to make again.
+        let head = *node.chain.get_head_state().block_id();
+        if let Err(e) = node.chain.head_delta_of(&head) {
+            log::error!(target: "psinode", "Stopping: {e}");
+        }
     }
     // C++ `disconnect_all(false)`: close code `shutdown`. The link's tasks
     // report their end through the event queue, so it is drained while they

@@ -716,8 +716,20 @@ impl ForkDb {
         // verify hash
         let revision = loader.revision.clone();
         check(hash.is_canonical(), "State checksum is not in its one form")?;
-        let actual_hash = build_state_checksum(&self.system_context, &revision)?;
+        // (A state does not hold what names the delta of its head: the
+        // checksum's word for it is under the signatures verified above.)
+        let actual_hash = build_state_checksum(&self.system_context, &revision)?.with_head_delta(hash.headDelta);
         check(actual_hash == *hash, "State checksum does not match")?;
+        // A node that has state deltas holds the header of the next block
+        // to this, and names it in the next block it produces: without
+        // it the snapshot is refused.
+        let head_delta = match (self.system_context.state_deltas.borrow().is_some(), hash.headDelta) {
+            (true, None) if get_block_num(&loader.block_id) >= 2 => {
+                return Err(Error::msg("The snapshot does not name the state delta of its head").into());
+            }
+            (true, named) => named,
+            (false, _) => None,
+        };
         // Rust only: the node's light records. The first block the headers
         // gave must be the chain's, and a node must not end without it.
         let records = validator.records.clone();
@@ -775,9 +787,17 @@ impl ForkDb {
             let session = database.start_write(self.writer.clone())?;
             session.write_revision(&id)?
         };
-        self.system_context
-            .shared_database
-            .set_head(&self.writer, revision.clone())?;
+        // The reference is a part of the head's entry, written with it.
+        match &head_delta {
+            Some(reference) => self
+                .system_context
+                .shared_database
+                .set_head_with_delta(&self.writer, revision.clone(), reference)?,
+            None => self
+                .system_context
+                .shared_database
+                .set_head(&self.writer, revision.clone())?,
+        }
         self.states.get_mut(&id).expect("inserted").revision = Some(revision);
         self.head = id;
         // Do not call commit(). It tries to step forward over blocks that

@@ -315,6 +315,7 @@ fn corruptions() -> Vec<Corruption> {
                     serviceRoot: [0; 32],
                     nativeRoot: [0; 32],
                     eventsRoots: None,
+                    headDelta: None,
                 }
                 .key();
                 file.rows.retain(|r| r.db != FOOTER || r.key == checksum);

@@ -829,13 +829,40 @@ pub fn lost_reply() -> Vec<u8> {
     })
 }
 
+/// What names the state delta of the block `id`, on a node that has
+/// state deltas (doc/consensus/state-deltas.md, section 6): the
+/// reference in the block's entry in the fork database. If the entry has
+/// none and this process ran the block, what the delta thread made of it
+/// (waited for), which is then written to the entry (a block this node
+/// produced: closing it waited for nothing). `None`: the node has no
+/// reference of that delta.
+pub fn delta_reference(
+    system_context: &SystemContext,
+    writer: &WriterPtr,
+    deltas: &crate::state_deltas::StateDeltas,
+    id: &Checksum256,
+) -> Result<Option<psibase::StateDeltaRef>> {
+    let shared = &system_context.shared_database;
+    if let Some(reference) = shared.get_delta_reference(writer, id)? {
+        return Ok(Some(reference));
+    }
+    let Some(reference) = deltas.made(id)? else {
+        return Ok(None);
+    };
+    shared.set_delta_reference(writer, id, &reference)?;
+    Ok(Some(reference))
+}
+
 /// On a node that has state deltas (`SystemContext::state_deltas`): what
 /// the header of the block after `prev` names as the delta of `prev`.
 /// `Some(None)`: `prev` is no block (the block after it is the first of
 /// the chain). `None`: this context has no state deltas. Waits for the
-/// delta thread if it has not finished `prev`.
+/// delta thread if it has not finished `prev`. An error if the node has
+/// no reference of the delta of `prev`: no check is skipped, and the
+/// block after `prev` is neither run nor produced.
 fn previous_delta(
     system_context: &SystemContext,
+    writer: &WriterPtr,
     prev: &BlockHeaderState,
 ) -> Result<Option<Option<psibase::StateDeltaRef>>> {
     let Some(deltas) = system_context.state_deltas.borrow().clone() else {
@@ -844,18 +871,30 @@ fn previous_delta(
     if prev.block_num() < 2 {
         return Ok(Some(None));
     }
-    Ok(Some(Some(deltas.reference(prev.block_id())?)))
+    match delta_reference(system_context, writer, &deltas, prev.block_id())? {
+        Some(reference) => Ok(Some(Some(reference))),
+        None => Err(Error::msg(format!(
+            "this node has no reference of the state delta of block {}",
+            psio::hex::to_hex(prev.block_id())
+        ))),
+    }
 }
 
 /// Publishes as the head a block this node executed as it was given it.
 /// On a node that has state deltas the block's delta is in its file
 /// first (the delta thread is waited for here, as it would be when the
-/// next block starts): a node whose head is such a block has the head's
-/// delta after any stop.
+/// next block starts), and what names it is written to the block's entry
+/// in the same publication: a node whose head is such a block names the
+/// head's delta after any stop, whatever became of the file.
 fn set_head_executed(system_context: &SystemContext, writer: &WriterPtr, revision: ConstRevisionPtr) -> Result<()> {
     let deltas = system_context.state_deltas.borrow().clone();
     if let (Some(deltas), Some(id)) = (deltas, revision.block_id()) {
         deltas.stored(&id)?;
+        // (`None`: a block this process did not run, made the head again;
+        // its entry has what it had.)
+        if let Some(reference) = deltas.made(&id)? {
+            return Ok(system_context.shared_database.set_head_with_delta(writer, revision, &reference)?);
+        }
     }
     Ok(system_context.shared_database.set_head(writer, revision)?)
 }
@@ -939,7 +978,7 @@ fn execute_checked_block_state(
         // what it executes and writes to the block log, and the block as
         // it was received stays with the fork database for its peers.
         phase(0, &mut since);
-        match previous_delta(system_context, prev)? {
+        match previous_delta(system_context, writer, prev)? {
             // A node that has state deltas: the header names the delta of
             // the block before as this node made it, or the block is
             // refused.
@@ -1888,24 +1927,40 @@ impl ForkDb {
         }
     }
 
-    /// State deltas, at start: a head that this node produced and whose
-    /// delta has no file (the node was stopped before the delta thread
-    /// wrote it) is run again on the state it was produced on, which the
-    /// fork database kept beside it, to make that delta. Nothing of the
-    /// run is stored but the delta; its block id must be the head's.
+    /// State deltas, at start. A node names the delta of its head from
+    /// the head's entry in the fork database. A head that this node
+    /// produced may have no reference there, and no file, when the node
+    /// was stopped before the delta thread finished (closing a block
+    /// waits for nothing): the head is then run again on the state it
+    /// was produced on, which the fork database kept beside it, to make
+    /// the delta and what names it. Nothing of the run is stored but
+    /// those; its block id must be the head's, and what it makes must be
+    /// what the entry names if the entry names something.
     fn regenerate_head_delta(&mut self) -> Result<()> {
         let Some(deltas) = self.system_context.state_deltas.borrow().clone() else {
             return Ok(());
         };
         let head = self.head_state().clone();
-        if head.block_num() < 2 || deltas.has(head.block_id())? {
+        if head.block_num() < 2 {
+            return Ok(());
+        }
+        let sc = self.system_context.clone();
+        let stored = sc.shared_database.get_delta_reference(&self.writer, head.block_id())?;
+        let has_bytes = deltas.has(head.block_id())?;
+        if stored.is_some() && has_bytes {
             return Ok(());
         }
         let text = block_text(&head.info.header, head.block_id());
-        let sc = self.system_context.clone();
         let Some(before) = sc.shared_database.get_before_head(&self.writer, &head.info.header.previous)? else {
-            // A state from a snapshot (see "Limits" in the definition).
-            log::warn!(target: "chain", "{text}: this node has no state delta of its head and not the state before it; it cannot produce or check the next block");
+            match stored {
+                // The reference stands; the bytes are what a peer can
+                // send again.
+                Some(_) => log::warn!(target: "chain", "{text}: the bytes of the state delta of the head are not on this node (it names the delta from its store; a peer that asks for the bytes gets none)"),
+                // (Not a state of this version: a block's entry has the
+                // reference from the publication that made it the head,
+                // and a snapshot without one is refused.)
+                None => log::error!(target: "chain", "{text}: this node has no reference of the state delta of its head; it neither runs nor produces the next block"),
+            }
             return Ok(());
         };
         let started = std::time::Instant::now();
@@ -1931,7 +1986,17 @@ impl ForkDb {
         again.revision = None;
         execute_block_state(&sc, &self.writer, &prev, again, &block, false, false, false)
             .map_err(|failure| Error::msg(format!("{text}: making the state delta of the head again: {}", failure.error)))?;
-        let reference = deltas.reference(head.block_id())?;
+        deltas.stored(head.block_id())?;
+        let reference = deltas
+            .made(head.block_id())?
+            .ok_or_else(|| Error::msg(format!("{text}: the head was run again and no state delta was made")))?;
+        if let Some(stored) = stored {
+            check(
+                stored == reference,
+                "the state delta of the head, made again, is not the one the head's entry names",
+            )?;
+        }
+        sc.shared_database.set_delta_reference(&self.writer, head.block_id(), &reference)?;
         log::info!(
             target: "chain",
             "{text}: made the state delta of the head again ({} bytes, {:.3} ms)",
@@ -2164,7 +2229,13 @@ impl ForkDb {
                     let state = &self.states[id];
                     if self.should_make_snapshot(state).unwrap_or(true) {
                         let revision = state.revision.clone().expect("executed");
-                        if let Err(e) = self.system_context.shared_database.write_revision(&self.writer, id, &revision) {
+                        if let Err(e) = self
+                            .system_context
+                            .shared_database
+                            .write_revision(&self.writer, id, &revision)
+                            .map_err(Error::from)
+                            .and_then(|()| self.head_delta_of(id).map(|_| ()))
+                        {
                             log::error!(target: "chain", "{}: storing the state failed: {e}", id_text(id));
                             self.unstored.insert(*id);
                         }
@@ -2712,6 +2783,27 @@ impl ForkDb {
         Ok(result)
     }
 
+    /// What names the state delta of the block `id`, for the checksum of
+    /// its state ([`delta_reference`]: the block's entry, or the delta
+    /// thread, waited for and written to the entry). `None` in a context
+    /// without state deltas; with them, an error if the node has no
+    /// reference of that delta.
+    pub fn head_delta_of(&self, id: &Checksum256) -> Result<Option<psibase::StateDeltaRef>> {
+        let Some(deltas) = self.system_context.state_deltas.borrow().clone() else {
+            return Ok(None);
+        };
+        if get_block_num(id) < 2 {
+            return Ok(None);
+        }
+        match delta_reference(&self.system_context, &self.writer, &deltas, id)? {
+            Some(reference) => Ok(Some(reference)),
+            None => Err(Error::msg(format!(
+                "this node has no reference of the state delta of block {}",
+                psio::hex::to_hex(id)
+            ))),
+        }
+    }
+
     /// The `onCommit` callback `blocknet::load_producers` installs
     /// (`blocknet.hpp:603-617`): a block with a scheduled snapshot gets its
     /// state checksum computed and recorded. A producer also signs it; the
@@ -2728,7 +2820,11 @@ impl ForkDb {
                     .shared_database
                     .write_revision(&self.writer, state.block_id(), &revision)?;
             }
-            let checksum = build_state_checksum(&self.system_context, &revision)?;
+            // What producers sign names the block's state delta too: a
+            // node loaded from a snapshot of this state holds the next
+            // header to it (doc/consensus/state-deltas.md, section 6a).
+            let checksum = build_state_checksum(&self.system_context, &revision)?
+                .with_head_delta(self.head_delta_of(state.block_id())?);
             self.checksums_computed += 1;
             if let Some(sig) = self.on_state_checksum(state.block_id(), &checksum)? {
                 self.state_signatures_made.push((*state.block_id(), checksum, sig));
@@ -3238,7 +3334,7 @@ impl ForkDb {
         // without `finish_block` having handed it over), the hub is told:
         // `ui_event_stream::StreamedBlock`.
         bc.stream_ui_events.set(true);
-        if let Some(previous) = previous_delta(&self.system_context, self.head_state())? {
+        if let Some(previous) = previous_delta(&self.system_context, &self.writer, self.head_state())? {
             bc.make_state_delta(previous)?;
         }
         bc.start(Some(time), producer, term, irreversible)?;

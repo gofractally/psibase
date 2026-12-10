@@ -68,7 +68,11 @@ What it does and checks:
      producer's head (so they computed the same header roots, which
      depend on idxtree's rows in the snapshot) and the same rows in the
      three `events` databases. The file with one byte of an `events` row
-     changed is refused by `psinode-rs-load-snapshot`.
+     changed is refused by `psinode-rs-load-snapshot`, and so is a file
+     that names another state delta of its head.
+ 12. the only producer started from a snapshot: every node is stopped,
+     the file is loaded into an empty directory, the producer starts
+     there with no peer and produces blocks.
   9. a query over HTTP: on every node that is left running (the follower,
      the node loaded from the file, the node that was sent the snapshot),
      at the last head, GET http://idxquery.<host>/ gives the four counts,
@@ -320,6 +324,25 @@ def main():
         report['tampered'] = {'exit': code, 'said': text[-200:]}
         ok['a file with a changed events row is refused'] = code != 0 and 'Snapshot checksum failed' in text
 
+        # The file names the state delta of its head, in the checksum the
+        # producers signed (doc/consensus/state-deltas.md, section 6a):
+        # the last 40 bytes of the footer's checksum row. One byte of the
+        # id changed, the rows as they were: the checksum is not the one
+        # that was signed, and the file is refused.
+        footer_at, footer_len = next((value_at, value_len) for db, value_at, value_len in file_rows
+                                     if db == 0xffffffff and value_len in (107, 203))
+        report['head_delta_in_the_file'] = file_bytes[footer_at + footer_len - 40:footer_at + footer_len].hex()
+        ok['the file names the state delta of its head'] = footer_len in (107, 203)
+        changed = bytearray(file_bytes)
+        changed[footer_at + footer_len - 40] ^= 1
+        other_delta = os.path.join(bench.work, 'other-delta.snapshot')
+        with open(other_delta, 'wb') as f:
+            f.write(changed)
+        code, text = tool('psinode-rs-load-snapshot', artifacts + [os.path.join(bench.work, 'other-delta'), other_delta])
+        report['other_delta'] = {'exit': code, 'said': text[-200:]}
+        ok['a file that names another state delta of its head is refused'] = (
+            code != 0 and 'Snapshot checksum failed' not in text)
+
         # The file loaded into an empty directory; a node starts there.
         joined_dir = os.path.join(bench.work, 'joined')
         code, text = tool('psinode-rs-load-snapshot', artifacts + [joined_dir, snapshot])
@@ -484,6 +507,37 @@ def main():
             # (a row of its count, and a row for each event)
             ok['the service built with the library stored a row for every event'] = len(rows) == args.count + 2 * args.more + 1
         report['index_lines'] = [line[-230:] for line in log.splitlines() if 'index service idx' in line][-6:]
+        # ---- 12: the only producer, started from a snapshot -------------------
+        # Every node is stopped. The file is loaded into an empty directory
+        # and the producer (its name, its key) starts there, with no peer:
+        # it has no block, no state before its head and no delta file. It
+        # names the delta of the snapshot's head from the snapshot and the
+        # chain goes on.
+        producer.stop()
+        reborn_dir = os.path.join(bench.work, 'reborn')
+        code, text = tool('psinode-rs-load-snapshot', artifacts + [reborn_dir, snapshot])
+        report['reborn_load'] = {'exit': code, 'said': text[-300:]}
+        make = os.makedirs
+        try:
+            tps_bench.os.makedirs = lambda path, *a, **k: make(path, exist_ok=True)
+            reborn = tps_bench.Node(bench, 'rust', 'reborn', block_key=block_key)
+        finally:
+            tps_bench.os.makedirs = make
+        first = reborn.head()
+        deadline = time.time() + 60
+        while time.time() < deadline and (reborn.head() or 0) < (first or 0) + 3:
+            time.sleep(1)
+        last = reborn.head()
+        made = reborn.produced()
+        report['reborn'] = {'head_at_start': first, 'head_after': last, 'produced': [n for _, n in made][:4]}
+        ok['a producer started from the snapshot produces blocks'] = (
+            code == 0 and first is not None and last is not None and last >= first + 3 and len(made) >= 3)
+        errors = [line[-200:] for line in reborn.log().splitlines() if '[error]' in line]
+        report['reborn_errors'] = errors[-3:]
+        ok['reborn logged no error'] = not errors
+        reborn.stop()
+        code, text = tool('psinode-rs-verify-store', [reborn.dir], 600)
+        ok['verify-store reads the store of the reborn'] = code == 0 and 'The store is whole' in text
     finally:
         bench.cleanup()
     report['checks'] = ok

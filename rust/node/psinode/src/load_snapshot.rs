@@ -858,6 +858,7 @@ pub fn load_snapshot(system_context: &Rc<SystemContext>, bytes: &[u8], notes: &m
         serviceRoot: Checksum256::default(),
         nativeRoot: Checksum256::default(),
         eventsRoots: None,
+        headDelta: None,
     };
     let mut blocks = Vec::new();
     let mut rows = BTreeMap::new();
@@ -880,14 +881,16 @@ pub fn load_snapshot(system_context: &Rc<SystemContext>, bytes: &[u8], notes: &m
             if !footer_hash.is_canonical() {
                 return refuse("Snapshot checksum is not in its one form");
             }
-            if *footer_hash != hash {
+            // (The rows give the roots. What names the state delta of
+            // the head is not in the rows: the footer's word for it is
+            // under the signatures checked below.)
+            if *footer_hash != hash.clone().with_head_delta(footer_hash.headDelta) {
                 return refuse("Snapshot checksum failed");
             }
         }
-        None => {
-            notes.push("Warning: snapshot does not include a checksum".to_string());
-            footer.hash = Some(hash.clone());
-        }
+        // (The C++ takes such a file with a warning. Without a checksum
+        // nothing names the state delta of the head.)
+        None => return refuse("Snapshot does not include a checksum"),
     }
     let new_status: Option<StatusRow> = native(database.kv_get(StatusRow::DB, &nt::status_key()))?;
     let Some(new_status) = new_status else {
@@ -918,6 +921,12 @@ pub fn load_snapshot(system_context: &Rc<SystemContext>, bytes: &[u8], notes: &m
         return refuse("Snapshot is not signed");
     }
     let head = new_status.head.clone().expect("checked by verify_state");
+    // The node holds the header of the next block to this, and names it
+    // in the next block it produces (doc/consensus/state-deltas.md,
+    // section 6a): it is a part of the head's entry.
+    let Some(head_delta) = footer.hash.as_ref().and_then(|hash| hash.headDelta) else {
+        return refuse("Snapshot does not name the state delta of its head");
+    };
     if new_status.consensus.next.is_some() {
         // validator.writePrevAuthServices
         native(database.set_prev_auth_services(Some(&validator.auth_services)))?;
@@ -952,7 +961,7 @@ pub fn load_snapshot(system_context: &Rc<SystemContext>, bytes: &[u8], notes: &m
     native(shared.kv_write_subjective(&writer, DbId::NativeSubjective, &writes))
         .map_err(|e| Refused(format!("Failed to commit database changes: {e}")))?;
     let revision = native(session.write_revision(&head.blockId))?;
-    native(shared.set_head(&writer, revision))?;
+    native(shared.set_head_with_delta(&writer, revision, &head_delta))?;
     Ok(Loaded {
         chain_id: new_status.chainId,
         head,

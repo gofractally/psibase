@@ -73,6 +73,10 @@ pub enum BlockPart {
     EventIndex(u8),
     /// Reserved.
     BlockLog,
+    /// State deltas: what names the delta of this block (a value of 40
+    /// bytes, `StateDeltaRef`: the id, then the size as a little-endian
+    /// `u64`), not a tree. `doc/consensus/state-deltas.md`, section 6.
+    DeltaRef,
 }
 
 /// How many event indexes a block's entry has room for (`10` to `1f`).
@@ -92,6 +96,7 @@ impl BlockPart {
                 0x10 + n
             }
             BlockPart::BlockLog => 0x20,
+            BlockPart::DeltaRef => 0x21,
         }
     }
 }
@@ -227,6 +232,8 @@ mod tests {
             ("event index 0", hex(&block_part_key(&id, BlockPart::EventIndex(0))), format!("{block}10")),
             ("event index 3", hex(&block_part_key(&id, BlockPart::EventIndex(3))), format!("{block}13")),
             ("block log", hex(&block_part_key(&id, BlockPart::BlockLog)), format!("{block}20")),
+            // (Rust only: the C++ node has no state deltas)
+            ("delta reference", hex(&block_part_key(&id, BlockPart::DeltaRef)), format!("{block}21")),
             ("light: auth current", hex(&LightPart::AuthCurrent.prefix()), "00".to_string()),
             ("light: auth previous", hex(&LightPart::AuthPrevious.prefix()), "01".to_string()),
             ("light: consensus", hex(&LightPart::Consensus.prefix()), "02".to_string()),
@@ -262,6 +269,7 @@ mod tests {
             BlockPart::EventIndex(0),
             BlockPart::EventIndex(MAX_EVENT_INDEXES - 1),
             BlockPart::BlockLog,
+            BlockPart::DeltaRef,
         ];
         let keys: Vec<_> = parts.iter().map(|p| block_part_key(&id, *p)).collect();
         assert!(keys.windows(2).all(|w| w[0] < w[1]));

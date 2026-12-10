@@ -269,8 +269,10 @@ One list; the section named has the rule and its vectors.
   id, the file's of the profile `unixfs-v1-2025` (section 4). Vectors:
   `state-deltas.json`.
 - Making a block's delta, naming it in the next header, refusing a block
-  whose header names another (section 1); the head's delta after a stop
-  (section 6).
+  whose header names another, with no check skipped (section 1); the
+  reference of each block's delta kept in the store, apart from the
+  bytes (section 6); `headDelta` in the signed `StateChecksum`, carried
+  and checked by both ways of loading a snapshot (section 6a).
 - Joining by deltas (section 5).
 - Merging, which deltas are merged and when, the delta set (sections 10
   and 11). Vectors: `state-delta-merge.json`.
@@ -592,7 +594,10 @@ section.
    of the three databases as a whole (INDEX-THREADS.md, "Snapshots and
    the signed state checksum"). A delta holds one block's changes; a root
    holds the whole database. Neither can be computed from the other
-   alone, so both stay: nothing is redundant.
+   alone, so both stay: nothing is redundant. The checksum also names
+   the delta of the block itself (`StateChecksum.headDelta`,
+   `state-deltas.md`, section 6a): a node loaded from a snapshot holds
+   the next header to it, and no check is skipped.
 
 ### What was built and run
 

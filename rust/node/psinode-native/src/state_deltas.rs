@@ -24,21 +24,23 @@
 //! they are (this version compresses nothing). A delta of a block that a
 //! fork replaced is not removed in this version, and nothing is pruned.
 //!
-//! # Through a restart
+//! # What names a delta, through a restart
 //!
-//! The delta thread writes a delta's file before it publishes what names
-//! it, so the delta a header names is in its file on the node that made
-//! or checked that header. For the head:
+//! What names a block's delta is kept in the store, in the block's entry
+//! in the fork database (`layout::BlockPart::DeltaRef`), apart from the
+//! bytes in the file: a node holds the next header to it, and names it
+//! in the block it produces, whatever became of the file
+//! (`fork_db::delta_reference`; the definition, section 6).
 //!
-//! | The head is | Its delta's file |
-//! |---|---|
-//! | A block this node executed as it was given it | Is written before the head is published ([`StateDeltas::stored`]): the node waits for the delta thread there, as it would have at the next block |
-//! | A block this node produced | May not be written when the head is published: closing a block waits for nothing. The state the block was produced on is kept beside the head in the same publication (`SharedDatabase::set_head_produced`), and a node that starts with a head that has no file runs the head block again on that state to make it (`ForkDb::new`) |
-//! | The last block of a delta the node applied | Is written before the state is published ([`apply_block_deltas`]) |
+//! | The block is | Its reference is written | Its file |
+//! |---|---|---|
+//! | A block this node executed as it was given it | In the publication that makes it the head; the node waits for the delta thread there ([`StateDeltas::stored`], [`StateDeltas::made`]) | Before that publication |
+//! | A block this node produced | When the next block starts. Closing a block waits for nothing: until then the state the block was produced on is kept beside the head in the same publication (`SharedDatabase::set_head_produced`), and a node that starts with a head that has no reference, or no file, runs the head block again on that state (`ForkDb::new`) | May not be written when the head is published |
+//! | The last block of a delta the node applied | In the publication of the state ([`apply_block_deltas`]) | Before that publication |
+//! | The head of a snapshot | In the publication of the snapshot's state, from the snapshot's signed checksum | None |
 //!
 //! A clean stop waits for the thread ([`StateDeltas::finish`], and the
-//! handle's drop). A state that came from a snapshot has no delta of its
-//! head: see "Limits" in the definition.
+//! handle's drop).
 
 use crate::db::{ConstRevisionPtr, Database, SharedDatabaseRef};
 use crate::error::{check, Error, Result};
@@ -284,13 +286,23 @@ impl StateDeltas {
         Ok(())
     }
 
-    /// What names the delta of the block `block_id`: for the header of the
-    /// block after it. Waits for the delta thread if it has not finished
-    /// that block. An error if this node has no delta of that block.
-    pub fn reference(&self, block_id: &Checksum256) -> Result<StateDeltaRef> {
+    /// What the delta thread made of the block `block_id`, if this
+    /// process ran the block: what names its delta. Waits for the delta
+    /// thread if it has not finished that block. `None`: the block was
+    /// not run by this process (or too long ago). What a node holds a
+    /// header to is the reference in the block's entry
+    /// (`fork_db::delta_reference`), which is written from this.
+    pub fn made(&self, block_id: &Checksum256) -> Result<Option<StateDeltaRef>> {
         self.settle(block_id, false)?;
-        if let Some(reference) = self.shared.known.borrow().0.get(block_id) {
-            return Ok(*reference);
+        Ok(self.shared.known.borrow().0.get(block_id).copied())
+    }
+
+    /// What names the bytes this node has of the delta of `block_id`:
+    /// [`Self::made`], else the id and size of the bytes in its file.
+    /// An error if the node has neither.
+    pub fn reference(&self, block_id: &Checksum256) -> Result<StateDeltaRef> {
+        if let Some(reference) = self.made(block_id)? {
+            return Ok(reference);
         }
         let Some(bytes) = self.bytes(block_id)? else {
             return Err(Error::msg(format!(
@@ -298,9 +310,7 @@ impl StateDeltas {
                 psio::hex::to_hex(block_id)
             )));
         };
-        let reference = state_delta::reference(&bytes);
-        self.remember(block_id, reference);
-        Ok(reference)
+        Ok(state_delta::reference(&bytes))
     }
 
     /// The canonical bytes of the delta of `block_id`, if this node has it.
@@ -597,6 +607,7 @@ pub fn apply_block_deltas(
         let session = database.start_write_owned(writer.clone())?;
         let mut status: Option<StatusRow> = database.kv_get(StatusRow::DB, &status_key())?;
         let mut head: Option<psibase::BlockInfo> = None;
+        let mut head_delta: Option<StateDeltaRef> = None;
         while next < deltas.len() {
             let (bytes, next_header) = deltas[next];
             let reference = state_delta::reference(bytes);
@@ -665,6 +676,7 @@ pub fn apply_block_deltas(
             }
             status = Some(after);
             head = Some(new_head);
+            head_delta = Some(reference);
             next += 1;
             if changed {
                 break;
@@ -673,8 +685,10 @@ pub fn apply_block_deltas(
         let head = head.expect("a transaction has a delta");
         let revision = session.finish_revision(&head.blockId)?;
         lap(3);
-        // One publication: the block's entry and the head.
-        shared.set_head(writer, revision)?;
+        // One publication: the block's entry and the head. What names
+        // the delta of the new head is a part of its entry: the node
+        // holds the header of the next block to it.
+        shared.set_head_with_delta(writer, revision, &head_delta.expect("with the head"))?;
         // The state of the block before is not kept.
         shared.remove_revisions(writer, &head.blockId)?;
         lap(4);
