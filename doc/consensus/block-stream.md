@@ -31,8 +31,9 @@ does not get it, or cannot use it, takes the whole block as today.
 - **Open block**: the block a node is building, on the leader from its own
   queue, on every other node from the leader's bundles.
 - **Partial state**: the state of the open block after the last bundle
-  applied. It is named by `(previous, seq)`: the id of the block the open
-  block builds on and the number of the last bundle applied (`seq` 0 before
+  published (section 5). It is named by `(previous, count)`: the id of the
+  block the open block builds on and the number of its transactions the
+  published state holds (`count` 0: the state of `previous`, before
   any).
 - **Dry run**: the trial of a transaction (speculative mode) with the check
   of its claims.
@@ -60,7 +61,7 @@ What a hop does before it sends the transaction on depends on a setting of
 the connection it arrived on (owner). Two levels:
 
 - **Trusted**: the hop takes the sender's word that the claims were
-  checked. It reads the annotation `checkedAt = (previous, seq)` and dry-runs
+  checked. It reads the annotation `checkedAt = (previous, count)` and dry-runs
   the transaction (without the claim check) only if its own partial state is
   past `checkedAt`; if it is not, it sends the transaction on unchanged.
 - **Not trusted** (the default): the hop checks the claims and dry-runs
@@ -114,7 +115,7 @@ of the start members, and the producer's signature of
 Bounds: the transactions of all bundles of a block are held to the limits
 of a block; a bundle that takes the stream past them is refused. A bundle
 is not made more often than a least gap (a node setting; 10 ms proposed),
-which also bounds how often the partial state is published (section 5).
+so that a light load does not make a bundle of every transaction.
 
 ### 4.2 Who gets bundles
 
@@ -137,7 +138,7 @@ is the next one. It then:
 2. on the block thread, applies each transaction in order into its open
    block, with the recorded subjective data, as a received block is run
    (`BlockContext::replay_transaction`);
-3. publishes the partial state (section 5).
+3. when no further bundle waits, publishes the partial state (section 5).
 
 A bundle that cannot be applied (a claim that fails, a transaction that
 fails or does not consume its subjective data, a limit passed): the node
@@ -173,22 +174,94 @@ peers at once as `BlockSeal`, and does not wait for the next block's header
 to carry it. A node that verifies a seal commits the block and passes the
 seal on, once.
 
-## 5. The partial state
+## 5. The partial state, and the threads
 
-Today a trial reads the published head, and the open block's writes cannot
-be read from another thread. `Database::get_modified_revision` already
-folds the open block's pending writes into copy-on-write trees and returns
-a revision any thread can read; it may only be called on the block thread
-and costs an edit per database and per open frame.
+### 5.1 Why the leader does not publish as it goes
 
-The block thread calls it once after each bundle (on the leader: when the
-bundle thread takes the buffer; elsewhere: when a bundle has been applied)
-and publishes the result as the partial state beside the head. Trials and
-claim checks read the partial state when there is one for the head, else
-the head. Queries go on reading the head.
+A state other threads can read is a root of the copy-on-write tree that is
+shared. While the block thread alone holds the root it writes nodes where
+they are. Once a root is published, every node on the path of the next
+write to it is copied first, for each path, again after each publication. A
+leader that published after every transaction or bundle would pay that copy
+over and over on its hottest rows, on the one thread that bounds the
+chain's throughput. So (owner):
 
-To be measured before this is relied on: the cost of the fold at 100
-bundles a second under load.
+- A block has ONE open write transaction on the leader's block thread.
+- Each transaction is applied in a transient delta of its own over it. A
+  transaction that succeeds has its delta merged into the open transaction;
+  one that fails has its delta dropped, and has cost the tree nothing.
+- The open transaction is published, and a new one begun, only when the
+  block thread has no validated transaction waiting, and when the block is
+  closed.
+
+Under load the leader's dry runs therefore read a state that is behind, by
+at most a block as today. That is safe: the block thread is what decides,
+and a transaction that passes a stale dry run and conflicts is refused when
+it is applied. When the load is light the state is published often, at no
+cost to anything, because the block thread had nothing else to do.
+
+### 5.2 One rule for every node
+
+Every node publishes its open block's state **when its input is empty**:
+the leader when its queue of validated transactions is empty, any other
+node when it has applied a bundle and no further bundle waits. A following
+node applies a bundle as a batch and then lets readers on; under a backlog
+it applies several before it publishes.
+
+Dry runs and claim checks read the newest published state for the head,
+else the head. Queries read the head. The `PartialState` a dry run read is
+`(previous, count)` of what was published, and is what goes into
+`checkedAt`.
+
+### 5.3 The state machine
+
+The block thread of a node is in one of three states:
+
+```
+IDLE(head)
+  leader: the block's time has come        -> OPEN, source = own queue
+  other:  bundle 1 on head from the leader -> OPEN, source = bundles
+OPEN(previous, count)
+  input has a transaction -> apply it in a delta:
+                               ok   -> merge, count += 1, append to the log
+                               fail -> drop the delta (leader: refuse it;
+                                       other node: -> DROPPED)
+  input is empty          -> publish if count changed; wait
+  close (leader: the block's time is up; other: BlockClose and all bundles
+         through lastSeq applied, headers the same)
+                          -> the block is the head -> IDLE(new head)
+  leader or head changes, a bundle is missing or bad, headers differ
+                          -> drop the open transaction -> DROPPED
+DROPPED(previous)
+  takes no bundle of that block; the whole block or a new head -> IDLE
+```
+
+The leader and the others run the same code; they differ in where
+transactions come from and who closes. The leader is never in DROPPED for
+its own block: it goes from OPEN to IDLE by `abort_block` as today.
+
+### 5.4 What passes between threads
+
+Three things, each one way, none of which the block thread waits on:
+
+1. **Into the block thread**: one queue. On the leader the worker threads
+   put validated transactions in it; on other nodes the network thread puts
+   bundles in it. "Input is empty" is this queue being empty.
+2. **Out of the block thread**: one log of the open block, written only by
+   the block thread, to which it appends `Start`, each applied transaction,
+   and `Close` or `Abort`, and a counter of entries. On the leader the
+   stream thread reads from where it last stopped up to the counter, signs
+   that as a bundle and sends it; `Close` makes it send `BlockClose`. It is
+   the only thread that sends stream messages, so they leave in order. The
+   same reader makes the one `sequenced` notice to the service per bundle.
+3. **The published state**: one pointer, replaced by the block thread, read
+   by any thread without a lock.
+
+Nothing else is shared. The stream thread and the workers never touch the
+open transaction.
+
+To be measured: the cost of a publication when the open transaction is
+large, since an idle moment late in a full block publishes all of it.
 
 ## 6. Messages
 
@@ -207,7 +280,7 @@ Numbers 50 to 54 are free. Forms are PSSZ and are held to exact bytes as
                        auxConsensusData: optional<bytes>, failedEvents }
 54 BlockSeal         { blockId: Checksum256, proof: bytes }
 
-PartialState { previous: Checksum256, seq: u32 }
+PartialState { previous: Checksum256, count: u32 }
 BlockStart   { time, previousDelta, deltaCommits, deltaSet }
 ```
 
