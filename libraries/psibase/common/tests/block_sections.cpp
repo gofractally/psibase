@@ -1,7 +1,9 @@
 // A block's body in three sections and its hashes
 // (doc/consensus/block-sections.md, sections 1, 2, 3 and 9): the `blocks`
 // of doc/consensus/vectors/block-sections.json, which the Rust node makes
-// and reads.
+// and reads. And the section of failed events
+// (doc/consensus/header-v2.md, section 10): `failedEvents` of the same
+// file.
 
 #include <psibase/block.hpp>
 #include <psibase/blockStore.hpp>
@@ -55,6 +57,12 @@ namespace
       for (const auto& item : v.GetArray())
          result.push_back(unhex(item));
       return result;
+   }
+
+   void putLe32(std::vector<char>& out, std::size_t n)
+   {
+      for (int i = 0; i < 4; ++i)
+         out.push_back(static_cast<char>(n >> (8 * i)));
    }
 }  // namespace
 
@@ -280,5 +288,201 @@ TEST_CASE("block sections: the stored block", "[block][block-sections][stored]")
       const auto row = unhex(c["row"]);
       CHECK_THROWS_WITH(fromStored(row), StartsWith("block log row is not a stored block: "));
       CHECK_THROWS_WITH(storedParts(row), StartsWith("block log row is not a stored block: "));
+   }
+}
+
+// The record of failed events is a section of the block
+// (doc/consensus/header-v2.md, section 10: M2, M3 and M4), from the
+// file's bytes alone: the hash covers it after the last transaction, and
+// every form of the block carries it, with or without the proofs.
+TEST_CASE("block sections: the record of failed events", "[block][block-sections][failed-events]")
+{
+   using Catch::Matchers::Equals;
+   using Catch::Matchers::StartsWith;
+   auto        doc     = loadVectors();
+   const auto& section = doc["failedEvents"];
+   const auto  record  = unhex(section["failedEvents"]);
+   // The block of `blocks` the section was put on
+   const rapidjson::Value* found = nullptr;
+   for (const auto& c : doc["blocks"].GetArray())
+      if (std::string_view{c["name"].GetString()} == section["of"].GetString())
+         found = &c;
+   REQUIRE(found);
+   const auto& of = *found;
+
+   // M3: ff ff ff ff, the record's length and the record, after the last
+   // transaction
+   {
+      auto preimage = unhex(of["executionPreimage"]);
+      preimage.insert(preimage.end(), 4, '\xff');
+      putLe32(preimage, record.size());
+      preimage.insert(preimage.end(), record.begin(), record.end());
+      CHECK(preimage == unhex(section["executionPreimage"]));
+      CHECK(sha256(preimage.data(), preimage.size()) == checksum(section["executionHash"]));
+      CHECK(BlockHashes::trxHashOf(checksum(section["executionHash"]), checksum(of["proofHash"])) ==
+            checksum(section["trxHash"]));
+   }
+   // The hash is fed in order: each transaction as it joins the block,
+   // the section once, after the last
+   {
+      BlockHashes hashes;
+      for (const auto& t : of["transactions"].GetArray())
+      {
+         hashes.pushTransaction(unhex(t["transaction"]), list(t["subjectiveData"]));
+         hashes.pushProofs(list(t["proofs"]));
+      }
+      CHECK(hashes.executionHash() == checksum(of["executionHash"]));
+      auto withSection = hashes;
+      withSection.pushFailedEvents(record);
+      CHECK(withSection.executionHash() == checksum(section["executionHash"]));
+      CHECK(withSection.proofHash() == checksum(of["proofHash"]));
+      CHECK(withSection.trxHash() == checksum(section["trxHash"]));
+      // (the copy was fed, not what it was copied from)
+      CHECK(hashes.trxHash() == checksum(of["trxHash"]));
+   }
+
+   // The block, with and without its proofs section
+   const auto packed        = unhex(section["block"]);
+   const auto packedWithout = unhex(section["blockWithoutProofs"]);
+   REQUIRE(psio::validate_pssz<Block>(std::span<const char>{packed}).ok());
+   REQUIRE(psio::validate_pssz<Block>(std::span<const char>{packedWithout}).ok());
+   auto with     = psio::from_pssz<Block>(std::span<const char>{packed});
+   auto stripped = psio::from_pssz<Block>(std::span<const char>{packedWithout});
+   REQUIRE(with.failedEvents.has_value());
+   CHECK(*with.failedEvents == record);
+   CHECK(!with.deltaCommits.has_value());
+   CHECK(psio::to_pssz(with) == packed);
+   CHECK(psio::to_pssz(stripped) == packedWithout);
+   {
+      // M2, 5: the section travels without the proofs
+      auto bare = with;
+      bare.proofs.reset();
+      CHECK(psio::to_pssz(bare) == packedWithout);
+   }
+   CHECK(!stripped.proofs.has_value());
+   CHECK(stripped.failedEvents == with.failedEvents);
+   CHECK(psio::to_pssz(with.header) == unhex(section["header"]));
+   CHECK(with.header.trxHash == checksum(section["trxHash"]));
+   CHECK(with.executionHash() == checksum(section["executionHash"]));
+   CHECK(stripped.executionHash() == checksum(section["executionHash"]));
+   CHECK(with.bodyMatchesHeader());
+   CHECK(stripped.bodyMatchesHeader());
+   CHECK(BlockInfo{with.header}.blockId == checksum(section["blockId"]));
+
+   // Without the section the block is the block of `blocks`: its bytes,
+   // its header and its id
+   {
+      auto absent = with;
+      absent.failedEvents.reset();
+      // (the header commits to the section)
+      CHECK(!absent.bodyMatchesHeader());
+      absent.header.trxHash = checksum(of["trxHash"]);
+      CHECK(absent.bodyMatchesHeader());
+      CHECK(psio::to_pssz(absent) == unhex(of["block"]));
+      CHECK(BlockInfo{absent.header}.blockId == checksum(section["blockIdWithoutTheSection"]));
+      CHECK(checksum(section["blockIdWithoutTheSection"]) == checksum(of["blockId"]));
+      CHECK(checksum(section["blockId"]) != checksum(of["blockId"]));
+   }
+   // A record that is changed, or put on a block that has none, is not
+   // the header's
+   {
+      auto changed = with;
+      (*changed.failedEvents)[4] ^= 1;
+      CHECK(!changed.bodyMatchesHeader());
+      const auto ofPacked = unhex(of["block"]);
+      auto       added    = psio::from_pssz<Block>(std::span<const char>{ofPacked});
+      CHECK(added.bodyMatchesHeader());
+      added.failedEvents = record;
+      CHECK(!added.bodyMatchesHeader());
+      // (an empty record is a section too: it is hashed)
+      added.failedEvents.emplace();
+      CHECK(!added.bodyMatchesHeader());
+   }
+
+   // Signed
+   {
+      const auto signedBytes = unhex(section["signedBlock"]);
+      auto       signedBlock = psio::from_pssz<SignedBlock>(std::span<const char>{signedBytes});
+      CHECK(psio::to_pssz(signedBlock.block) == packed);
+      CHECK(psio::to_pssz(signedBlock) == signedBytes);
+      const auto signedWithout = unhex(section["signedBlockWithoutProofs"]);
+      auto strippedSigned      = psio::from_pssz<SignedBlock>(std::span<const char>{signedWithout});
+      CHECK(psio::to_pssz(strippedSigned.block) == packedWithout);
+      CHECK(psio::to_pssz(strippedSigned) == signedWithout);
+      CHECK(strippedSigned.signature == signedBlock.signature);
+   }
+
+   // M4, S8: the stored form has a fourth part, as it is
+   const auto        row        = unhex(section["storedPlain"]);
+   const auto        rowWithout = unhex(section["storedPlainWithoutProofs"]);
+   const auto        ofRow      = unhex(of["storedPlain"]);
+   std::vector<char> fourth{static_cast<char>(storedPartPlain)};
+   putLe32(fourth, record.size());
+   fourth.insert(fourth.end(), record.begin(), record.end());
+   {
+      // the row of the block of `blocks` with this header, and the part
+      const auto ofHeader = unhex(of["header"]);
+      const auto header   = unhex(section["header"]);
+      REQUIRE(ofHeader.size() == header.size());
+      auto byHand = ofRow;
+      std::copy(header.begin(), header.end(), byHand.begin() + 5);
+      byHand.insert(byHand.end(), fourth.begin(), fourth.end());
+      CHECK(row == byHand);
+   }
+   CHECK(toStored(with, std::nullopt) == row);
+   CHECK(toStored(stripped, std::nullopt) == rowWithout);
+   CHECK(psio::to_pssz(fromStored(row)) == packed);
+   CHECK(psio::to_pssz(fromStored(rowWithout)) == packedWithout);
+   CHECK(storedWithoutProofs(row) == rowWithout);
+   CHECK(storedWithoutProofs(rowWithout) == rowWithout);
+   {
+      auto parts = storedParts(row);
+      CHECK(parts[3] == StoredPart{storedPartPlain, record.size()});
+      CHECK(parts[4] == StoredPart{});
+      CHECK(storedParts(rowWithout)[2] == StoredPart{});
+      CHECK(storedParts(rowWithout)[3] == parts[3]);
+      CHECK(storedParts(ofRow)[3] == StoredPart{});
+      // W5, step 1: the fourth part's length is in the sum
+      std::size_t said = 0;
+      for (const auto& part : parts)
+         said += part.size;
+      CHECK(said == parts[0].size + parts[1].size + parts[2].size + record.size());
+      CHECK(psio::to_pssz(fromStoredWithin(row, said)) == packed);
+      CHECK_THROWS_WITH(
+          fromStoredWithin(row, said - 1),
+          Equals("block log row is not a stored block: its parts say they are longer than a "
+                 "block may be"));
+   }
+   // This library's own row, whatever it deflates, ends with the part as
+   // it is and reads back the same; so does the row compressed later
+   for (const auto& mine : {toStored(with), toStored(with, 9), toStored(stripped)})
+   {
+      REQUIRE(mine.size() > fourth.size());
+      CHECK(std::equal(fourth.begin(), fourth.end(), mine.end() - fourth.size()));
+      CHECK(fromStored(mine).failedEvents == with.failedEvents);
+   }
+   CHECK(psio::to_pssz(fromStored(toStored(with))) == packed);
+   if (auto compressed = compressStored(row))
+   {
+      CHECK(psio::to_pssz(fromStored(*compressed)) == packed);
+      CHECK(std::equal(fourth.begin(), fourth.end(), compressed->end() - fourth.size()));
+   }
+
+   // S8: 00 and 02 are not forms of a row's last part, and nothing
+   // follows it
+   const auto& refused = section["notStored"];
+   REQUIRE(refused.Size() == 3);
+   for (const auto& c : refused.GetArray())
+   {
+      INFO("not stored: " << c["why"].GetString());
+      const auto  bad = unhex(c["row"]);
+      const char* why = "block log row is not a stored block: it has bytes after its last part";
+      CHECK_THROWS_WITH(fromStored(bad), Equals(why));
+      CHECK_THROWS_WITH(storedParts(bad), Equals(why));
+      CHECK_THROWS_WITH(fromStoredWithin(bad, 16 * 1024 * 1024), Equals(why));
+      CHECK_THROWS_WITH(storedWithoutProofs(bad), Equals(why));
+      CHECK_THROWS_WITH(compressStored(bad), Equals(why));
+      // (the header is read from a row's first bytes whatever follows)
+      CHECK(psio::to_pssz(storedHeader(bad)) == unhex(section["header"]));
    }
 }
