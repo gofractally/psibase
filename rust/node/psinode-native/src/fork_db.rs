@@ -637,7 +637,7 @@ pub const CATCH_UP_SLICE: std::time::Duration = std::time::Duration::from_millis
 pub const LINK_AGE_MICROS: i64 = 10_000_000;
 
 fn of_the_past(info: &BlockInfo) -> bool {
-    let now = std::time::SystemTime::now()
+    let now = crate::clock::system_now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_micros() as i64);
     old_enough(info.header.time.ticks(), now)

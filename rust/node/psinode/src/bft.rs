@@ -1631,7 +1631,7 @@ impl Node {
     fn start_timer(&mut self) {
         if self.state == ProducerState::Follower || self.state == ProducerState::Leader {
             self.bft.new_term_timer =
-                Some((std::time::Instant::now() + self.bft.timeout, self.current_term));
+                Some((crate::clock::now() + self.bft.timeout, self.current_term));
         }
     }
 
@@ -1797,7 +1797,7 @@ impl Node {
             // announces its view when the wait is over:
             // `on_record_wait_over`.)
             if self.is_view_outdated() && self.cft.record.abstain_until.is_none() {
-                self.bft.sync_term_timer = Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+                self.bft.sync_term_timer = Some(crate::clock::now() + std::time::Duration::from_secs(30));
             }
             return Ok(());
         }
@@ -1829,7 +1829,7 @@ impl Node {
         }
         if self.is_view_outdated() {
             self.bft.sync_term_timer =
-                Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+                Some(crate::clock::now() + std::time::Duration::from_secs(30));
         }
         Ok(())
     }
@@ -2131,7 +2131,7 @@ impl Node {
     }
 
     pub(crate) fn bft_on_deadline(&mut self) -> ForkResult<()> {
-        let now = std::time::Instant::now();
+        let now = crate::clock::now();
         if let Some((at, old_term)) = self.bft.new_term_timer {
             if at <= now {
                 self.bft.new_term_timer = None;

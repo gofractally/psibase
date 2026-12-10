@@ -1201,7 +1201,7 @@ pub fn short_wait_warning(max_seconds: u64) -> Option<String> {
 fn draw_wait(min: std::time::Duration, max: std::time::Duration) -> std::time::Duration {
     let lo = min.as_millis() as u64;
     let hi = (max.as_millis() as u64).max(lo);
-    std::time::Duration::from_millis(rand::random_range(lo..=hi))
+    std::time::Duration::from_millis(crate::clock::random_range(lo, hi))
 }
 
 /// `2026-12-02T19:40:32Z` of seconds since 1970.
@@ -1236,8 +1236,8 @@ impl Default for RecordState {
             proof_prepares: Vec::new(),
             proof_next_prepares: None,
             restored_prepared: Checksum256::default(),
-            now: std::time::Instant::now,
-            name_taken: std::time::Instant::now(),
+            now: crate::clock::now,
+            name_taken: crate::clock::now(),
             name_from_start: true,
             wait: None,
             abstain_until: None,
@@ -1248,7 +1248,7 @@ impl Default for RecordState {
             skip_wait: SKIP_WAIT.load(std::sync::atomic::Ordering::Relaxed),
             booting_chain: false,
             notice: notice_on_stderr,
-            reminded: std::time::Instant::now(),
+            reminded: crate::clock::now(),
             failed: false,
             error_at: None,
             errors_held: 0,
@@ -1697,7 +1697,7 @@ impl Node {
                     record.abstain_until = Some(until);
                     record.wait_over_pending = true;
                     let left = until - now;
-                    let end = std::time::SystemTime::now() + left;
+                    let end = crate::clock::system_now() + left;
                     let end = end.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                     let text = format!(
                         "No consensus record for {} on this chain: what it signed before, if anything, is not known. It signs nothing for another {} s, until about {} ({} s after it took the name), and then starts a record. If this producer has signed nothing that is still undecided and the node was started with this name, restart it with {SKIP_WAIT_OPTION} to end the wait. (The wait is drawn between {} and {} s: {WAIT_MIN_OPTION}, {WAIT_MAX_OPTION})",
@@ -1744,11 +1744,11 @@ impl Node {
             // The end of the wait, or the next reminder if that is sooner
             Some(until) => {
                 let next = until.min(record.reminded + RECORD_REMINDER_INTERVAL);
-                std::time::Instant::now() + next.saturating_duration_since(now)
+                crate::clock::now() + next.saturating_duration_since(now)
             }
             None => match answers {
-                Some(at) => std::time::Instant::now() + at.saturating_duration_since(now),
-                None => std::time::Instant::now(),
+                Some(at) => crate::clock::now() + at.saturating_duration_since(now),
+                None => crate::clock::now(),
             },
         })
     }

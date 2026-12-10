@@ -594,7 +594,7 @@ impl Node {
         if state.info.header.previous == Checksum256::default() {
             return false;
         }
-        let now = std::time::SystemTime::now()
+        let now = crate::clock::system_now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_micros() as i64);
         if now - state.info.header.time.ticks() < CATCH_UP_AGE.as_micros() as i64 {
@@ -608,8 +608,8 @@ impl Node {
         if state.info.header.commitNum < self.chain.get_head().blockNum {
             return false;
         }
-        let (since, waiting) = self.catch_up_waiting.unwrap_or((std::time::Instant::now(), 0));
-        if waiting + 1 >= self.catch_up_run() || since.elapsed() >= CATCH_UP_WAIT {
+        let (since, waiting) = self.catch_up_waiting.unwrap_or((crate::clock::now(), 0));
+        if waiting + 1 >= self.catch_up_run() || crate::clock::now().saturating_duration_since(since) >= CATCH_UP_WAIT {
             return false;
         }
         self.catch_up_waiting = Some((since, waiting + 1));
@@ -685,7 +685,7 @@ impl Node {
         // after whatever else waits for this thread (a signal to stop
         // first of all).
         if std::mem::take(&mut self.chain.more_waits) && result.is_ok() {
-            let now = std::time::Instant::now();
+            let now = crate::clock::now();
             self.catch_up_waiting = Some((now.checked_sub(CATCH_UP_WAIT).unwrap_or(now), 0));
         }
         result
