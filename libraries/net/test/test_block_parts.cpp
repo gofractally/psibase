@@ -2,6 +2,9 @@
 // (doc/consensus/block-sections.md, sections 4 and 12), against the `init`,
 // `initBefore` and `blockParts` vectors of
 // doc/consensus/vectors/block-sections.json, which the Rust node makes.
+// And a block's record of failed events in either form
+// (doc/consensus/header-v2.md, section 10, M4): `failedEvents` of the
+// same file.
 
 #include <psibase/bft.hpp>
 #include <psibase/cft.hpp>
@@ -153,6 +156,151 @@ TEST_CASE("block parts: the BlockPartsMessage vectors", "[parts]")
    }
 }
 
+// header-v2.md, M4: the record of failed events is the fourth part of the
+// block a BlockPartsMessage carries, to a peer with the proofs sections
+// and to one without
+TEST_CASE("block parts: the record of failed events, the vectors", "[parts][failed-events]")
+{
+   auto        doc    = loadVectors();
+   const auto& c      = doc["failedEvents"];
+   const auto  record = unhex(c["failedEvents"]);
+
+   const auto signedBytes = unhex(c["signedBlock"]);
+   auto       block       = psio::from_pssz<SignedBlock>(std::span<const char>{signedBytes});
+   REQUIRE(block.block.failedEvents.has_value());
+   CHECK(*block.block.failedEvents == record);
+   // BlockMessage carries the member of the PSSZ: the frame ends with the
+   // signed block's bytes, and gives the block back
+   {
+      auto bytes = frame(BlockMessage{block});
+      REQUIRE(bytes.size() > signedBytes.size());
+      CHECK(std::equal(signedBytes.begin(), signedBytes.end(), bytes.end() - signedBytes.size()));
+      auto read = unframe<BlockMessage>(bytes).block->unpack();
+      CHECK(read.block.failedEvents == block.block.failedEvents);
+      CHECK(psio::to_pssz(read) == signedBytes);
+   }
+
+   for (const char* name : {"frame", "frameWithoutProofs"})
+   {
+      INFO(name);
+      const bool proofs = std::string_view{name} == "frame";
+      const auto bytes  = unhex(c[name]);
+      auto       msg    = unframe<BlockPartsMessage>(bytes);
+      CHECK(frame(msg) == bytes);
+      CHECK(msg.block == unhex(c[proofs ? "storedPlain" : "storedPlainWithoutProofs"]));
+      auto read = blockOfParts(msg);
+      CHECK(read.block.proofs.has_value() == proofs);
+      REQUIRE(read.block.failedEvents.has_value());
+      CHECK(*read.block.failedEvents == record);
+      CHECK(read.block.bodyMatchesHeader());
+      CHECK(psio::to_pssz(read) == unhex(c[proofs ? "signedBlock" : "signedBlockWithoutProofs"]));
+      CHECK(storedParts(msg.block)[3] == StoredPart{storedPartPlain, record.size()});
+   }
+   // The parts made here: the block's row with nothing deflated, and the
+   // same row with 00 for its proofs
+   {
+      BlockPartsMessage msg{.block     = toStored(block.block, std::nullopt),
+                            .signature = block.signature};
+      CHECK(frame(msg) == unhex(c["frame"]));
+      msg.block = storedWithoutProofs(msg.block);
+      CHECK(frame(msg) == unhex(c["frameWithoutProofs"]));
+      // This node's own parts of the block: sent, and read back
+      msg.block = toStored(block.block);
+      CHECK(psio::to_pssz(blockOfParts(unframe<BlockPartsMessage>(frame(msg)))) == signedBytes);
+   }
+   // W5, step 1: the fourth part's length is in the sum held to the limit
+   {
+      auto        msg   = unframe<BlockPartsMessage>(unhex(c["frame"]));
+      auto        parts = storedParts(msg.block);
+      std::size_t said  = parts[0].size + parts[1].size + parts[2].size + record.size();
+      CHECK(psio::to_pssz(blockOfParts(msg, said)) == signedBytes);
+      CHECK_THROWS_WITH(blockOfParts(msg, said - 1),
+                        "block parts are not a block: its parts say they are longer than a block "
+                        "may be");
+   }
+   // S8: the rows that are refused are refused as parts
+   REQUIRE(c["notStored"].Size() == 3);
+   for (const auto& r : c["notStored"].GetArray())
+   {
+      INFO(r["why"].GetString());
+      BlockPartsMessage msg{.block = unhex(r["row"]), .signature = block.signature};
+      CHECK_THROWS_WITH(blockOfParts(msg),
+                        "block parts are not a block: it has bytes after its last part");
+   }
+}
+
+// M4 on a node: a block with a record of failed events is held to its
+// header on arrival (R7) with the section, executed with it and kept with
+// it, in parts and whole
+TEST_CASE("block parts: a node takes a block with a record of failed events",
+          "[parts][failed-events]")
+{
+   TEST_START(logger);
+   const std::vector<char> record{0, 12, 0, 0b11, 0b0100'0100, 0b0100};
+   for (bool inParts : {true, false})
+   {
+      INFO((inParts ? "in parts" : "whole"));
+      SingleNode<bft_node> node({"a", "b", "c", "d"});
+      node.nodes[0].network().ask_compressed = inParts;
+      auto root                              = node.headState();
+      auto good                              = makeBlock(root, "b", 5);
+      auto rootId                            = node.head().blockId;
+      auto send                              = [&](const SignedBlock& block)
+      {
+         if (inParts)
+            node.send(BlockPartsMessage{.block            = toStored(block.block),
+                                        .signature        = block.signature,
+                                        .auxConsensusData = block.auxConsensusData});
+         else
+            node.send(BlockMessage{block});
+      };
+
+      // The section on a block whose header was made without it
+      auto block               = good.block.block->unpack();
+      block.block.failedEvents = record;
+      CHECK_THROWS_WITH(send(block), ContainsSubstring("block body does not match trxHash"));
+      CHECK(node.head().blockId == rootId);
+
+      // The block its producer made with the section: M3
+      block.block.header.trxHash =
+          BlockHashes::trxHashOf(block.block.executionHash(), block.block.proofHash);
+      REQUIRE(block.block.bodyMatchesHeader());
+      const auto id = BlockInfo{block.block.header}.blockId;
+      CHECK(id != good.id());
+      // and the same header with the record changed, or left off
+      {
+         auto changed = block;
+         (*changed.block.failedEvents)[4] ^= 1;
+         CHECK_THROWS_WITH(send(changed), ContainsSubstring("block body does not match trxHash"));
+         changed = block;
+         changed.block.failedEvents.reset();
+         CHECK_THROWS_WITH(send(changed), ContainsSubstring("block body does not match trxHash"));
+         CHECK(node.head().blockId == rootId);
+      }
+
+      send(block);
+      node.send(makeViewChange("b", 5));
+      node.send(makeViewChange("d", 5));
+      // It was executed: the header the node built from the sections has
+      // the block's id
+      CHECK(node.head().blockId == id);
+      // The block it holds and the row it keeps have the section
+      auto kept = node.nodes[0].chain().get(id);
+      REQUIRE(kept);
+      CHECK(psio::to_pssz((*kept)->block().unpack()) == psio::to_pssz(block.block));
+      auto row = node.nodes[0].chain().getStored(id);
+      REQUIRE(row);
+      CHECK(storedParts(*row)[3] == StoredPart{storedPartPlain, record.size()});
+      CHECK(psio::to_pssz(fromStored(*row)) == psio::to_pssz(block.block));
+      if (inParts)
+         CHECK(*row == toStored(block.block));
+      // W6: the block again, in either form, changes nothing
+      send(block);
+      node.send(BlockMessage{block});
+      CHECK(node.head().blockId == id);
+   }
+}
+
 // W2, W4 and W5 on a node: parts it did not ask for, parts that are not a
 // block, and parts taken
 TEST_CASE("block parts: a node takes a block in parts only if it asked", "[parts]")
@@ -193,6 +341,63 @@ TEST_CASE("block parts: a node takes a block in parts only if it asked", "[parts
    node.send(parts);
    node.send(good);
    CHECK(node.head().blockId == good.id());
+}
+
+// A block the node still has in memory goes to a peer that asked for parts
+// with the consensus data the block carries there, as a whole-block
+// message has it: the proof that the block it commits is irreversible.
+// (The Rust node sent such a block without it, rs-index-v2 51581971e; its
+// test is a_block_in_memory_is_sent_with_the_consensus_data_it_has in
+// rust/node/psinode/tests/bft_producer.rs. Here both forms take the
+// signature and the data from the one ForkDb::get.)
+TEST_CASE("block parts: a block in memory is sent with the consensus data it has", "[parts]")
+{
+   TEST_START(logger);
+   SingleNode<bft_node> node({"a", "b", "c", "d"});
+   // A peer that takes its blocks in parts
+   node.nodes.add(AccountNumber{"client"});
+   node.nodes[2].network().ask_compressed = true;
+   NodeSet<bft_node>::adjust_connection(node.nodes[0], node.nodes[2], true, {});
+
+   auto root = node.headState();
+   auto b1   = makeBlock(root, "b", 5);
+   // The next block commits b1 and carries the proof of it
+   std::vector<ProducerConfirm> commits;
+   for (std::string_view name : {"b", "c", "d"})
+      commits.push_back(ProducerConfirm{AccountNumber{name}});
+   auto b2 = makeBlock(b1, "b", 5, BlockConfirm{b1.info().header.blockNum, commits, std::nullopt});
+   auto sent = b2.block.block->unpack();
+   REQUIRE(sent.auxConsensusData.has_value());
+   REQUIRE(sent.block.header.commitNum == b1.info().header.blockNum);
+
+   node.send(makeViewChange("b", 5));
+   node.send(makeViewChange("c", 5));
+   node.send(b1);
+   REQUIRE(node.head().blockId == b1.id());
+   node.send(b2);
+   node.poll();
+   REQUIRE(node.head().blockId == b2.id());
+   CHECK(node.nodes[0].chain().commit_index() == b1.info().header.blockNum);
+
+   // The node's block, and the block the peer was sent
+   for (int i : {0, 2})
+   {
+      INFO("node " << i);
+      auto held = node.nodes[i].chain().get(b2.id());
+      REQUIRE(held);
+      auto block = (*held)->unpack();
+      REQUIRE(block.auxConsensusData.has_value());
+      CHECK(*block.auxConsensusData == *sent.auxConsensusData);
+      CHECK(block.signature == sent.signature);
+      CHECK(psio::to_pssz(block.block) == psio::to_pssz(sent.block));
+   }
+   // (it went in parts: the row the peer keeps is the row the node sent)
+   auto row0 = node.nodes[0].chain().getStored(b2.id());
+   auto row2 = node.nodes[2].chain().getStored(b2.id());
+   REQUIRE(row0);
+   REQUIRE(row2);
+   CHECK(*row0 == *row2);
+   CHECK(node.clientHead().blockId == b2.id());
 }
 
 // Nodes that ask for parts and nodes that do not, on one chain

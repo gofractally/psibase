@@ -241,6 +241,13 @@ namespace psibase
       current.subjectiveData = std::move(src.subjectiveData);
       current.proofHash      = src.proofHash;
       current.proofs         = std::move(src.proofs);
+      // The block's record of failed events and its commits to delta sets
+      // are sections of their own (doc/consensus/header-v2.md, section
+      // 10; delta-set-attestation.md, section 3): the block keeps them as
+      // it came, and trxHash is over them. They are no transaction's
+      // bytes and are not counted as such.
+      current.failedEvents = std::move(src.failedEvents);
+      current.deltaCommits = std::move(src.deltaCommits);
       for (const auto& trx : current.transactions)
          transactionBytes += trx.size();
       if (current.proofs)
@@ -1020,8 +1027,17 @@ namespace psibase
       {
          if (!current.proofs)
             current.proofs.emplace();
-         current.proofHash       = hashes.proofHash();
-         status->current.trxHash = current.header.trxHash = hashes.trxHash();
+         current.proofHash = hashes.proofHash();
+         // The record of failed events comes after the last transaction,
+         // and only here is it known: the index threads have finished the
+         // block (header-v2.md, M1 and M3). The commits to delta sets
+         // come after it. A block with neither feeds nothing more.
+         auto withSections = hashes;
+         if (current.failedEvents)
+            withSections.pushFailedEvents(*current.failedEvents);
+         if (current.deltaCommits)
+            withSections.pushDeltaCommits(psio::to_pssz(*current.deltaCommits));
+         status->current.trxHash = current.header.trxHash = withSections.trxHash();
       }
       current.header.eventMerkleRoot = status->current.eventMerkleRoot;
 
@@ -1071,14 +1087,17 @@ namespace psibase
       return {session.writeRevision(status->head->blockId), status->head->blockId};
    }
 
-   // The block's state delta: for every key the block wrote in `native`
-   // and `service` and did not undo, the row as the block before left it
-   // and as it is now (doc/consensus/state-deltas.md, sections 2 and 3).
+   // The block's state delta: for every key the block wrote in a database
+   // a delta covers (`native`, `service`, and the index threads' `events1`
+   // to `events3`, whose records were appended to this session's log
+   // after the join) and did not undo, the row as the block before left
+   // it and as it is now (doc/consensus/state-deltas.md, sections 2, 3
+   // and 14).
    void BlockContext::makeStateDelta()
    {
       auto written = db.takeWritten();
-      auto number  = [](DbId id)
-      { return id == DbId::native ? state_delta::dbNative : state_delta::dbService; };
+      // (the log holds writes to covered databases only)
+      auto number = [](DbId id) { return *state_delta::numberOf(id); };
       std::ranges::sort(written, [&](const auto& a, const auto& b)
                         {
                            if (number(a.first) != number(b.first))
