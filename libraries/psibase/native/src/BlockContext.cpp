@@ -93,20 +93,24 @@ namespace psibase
 
    // The attesting of delta sets in a block, before its first transaction
    // (doc/consensus/delta-set-attestation.md, section 9): C8 and C9's
-   // record, then the commits and the reveal of a block that was given.
-   // `status` is the state before the block with this block's promotion
-   // of a pending change of the producers made; `header` has the block's
-   // number and its commitNum as this node sets it. The twin of
+   // record, then the commits and the reveal of a block that was given,
+   // or, for a block this node makes, those of what it was offered that
+   // its state takes, which become the block's (`block`). `status` is
+   // the state before the block with this block's promotion of a pending
+   // change of the producers made; the header of `block` has the
+   // block's number and its commitNum as this node sets it. The twin of
    // apply_delta_attest in rust/node/psinode-native/src/block_context.rs.
-   static void applyDeltaAttest(Database&          db,
-                                const StatusRow&   status,
-                                const BlockHeader& header,
-                                bool               changePendingBefore,
-                                const Block*       received)
+   static void applyDeltaAttest(Database&                                      db,
+                                const StatusRow&                               status,
+                                Block&                                         block,
+                                bool                                           changePendingBefore,
+                                const Block*                                   received,
+                                std::optional<BlockContext::OfferedForAttest> offered)
    {
+      const auto&               header = block.header;
       deltaAttest::DatabaseRows rows{db};
       deltaAttest::noteBlock(rows, header.blockNum, header.commitNum, changePendingBefore);
-      if (!received || (!received->deltaCommits && !received->header.deltaSet))
+      if (received ? (!received->deltaCommits && !received->header.deltaSet) : !offered)
          return;
       auto names = [](const ConsensusData& data)
       {
@@ -127,10 +131,32 @@ namespace psibase
       deltaAttest::Producers producers{.current = current};
       if (next)
          producers.next = std::span<const AccountNumber>{*next};
-      deltaAttest::applyReceived(
-          rows, header.blockNum, header.commitNum, producers,
-          received->deltaCommits ? &*received->deltaCommits : nullptr,
-          received->header.deltaSet ? &*received->header.deltaSet : nullptr);
+      if (received)
+      {
+         deltaAttest::applyReceived(
+             rows, header.blockNum, header.commitNum, producers,
+             received->deltaCommits ? &*received->deltaCommits : nullptr,
+             received->header.deltaSet ? &*received->header.deltaSet : nullptr);
+         return;
+      }
+      // The leader's choice among valid blocks
+      auto taken = deltaAttest::takeCommits(rows, header.commitNum, producers,
+                                            std::move(offered->commits));
+      auto reveal = deltaAttest::newestRevealable(rows, producers, offered->known);
+      if (reveal)
+         deltaAttest::applyReveal(rows, header.blockNum, producers, *reveal);
+      if (taken.empty())
+         block.deltaCommits.reset();
+      else
+         block.deltaCommits = std::move(taken);
+      block.header.deltaSet = reveal;
+   }
+
+   void BlockContext::attestDeltaSets(std::vector<DeltaCommit> commits,
+                                      std::vector<DeltaSetRef> known)
+   {
+      check(!started, "block has already been started");
+      offeredForAttest.emplace(std::move(commits), std::move(known));
    }
 
    // TODO: (or elsewhere) graceful shutdown when db size hits threshold
@@ -193,8 +219,10 @@ namespace psibase
       if (!isReadOnly)
       {
          db.logWrites(makeDelta);
-         applyDeltaAttest(db, *status, current.header, changePendingBefore, receivedForAttest);
+         applyDeltaAttest(db, *status, current, changePendingBefore, receivedForAttest,
+                          std::exchange(offeredForAttest, std::nullopt));
       }
+      offeredForAttest.reset();
       if (receivedForAttest)
          current.header.deltaSet = receivedForAttest->header.deltaSet;
       if (!status->head)
