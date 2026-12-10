@@ -452,33 +452,12 @@ impl BlockContext {
         match input {
             None => {}
             Some(DeltaAttest::Receive { commits, reveal }) => {
-                if let Some(commits) = &commits {
-                    check(!commits.is_empty(), "deltaCommits is an empty list")?;
-                    for (i, commit) in commits.iter().enumerate() {
-                        check(
-                            !commits[..i].iter().any(|c| c.producer == commit.producer),
-                            "deltaCommits has two commits of one producer",
-                        )?;
-                        attest::apply_commit(rows, irreversible, &producers, commit)?;
-                    }
-                }
-                if let Some(set) = &reveal {
-                    attest::apply_reveal(rows, current.header.blockNum, &producers, set)?;
-                }
+                attest::apply_received(rows, current.header.blockNum, irreversible, &producers, commits.as_deref(), reveal.as_ref())?;
                 current.deltaCommits = commits;
                 current.header.deltaSet = reveal;
             }
-            Some(DeltaAttest::Produce { mut commits, known }) => {
-                commits.sort_by_key(|c| (c.through, c.producer.value));
-                let mut taken: Vec<psibase::DeltaCommit> = Vec::new();
-                for commit in commits {
-                    if taken.iter().any(|c| c.producer == commit.producer) {
-                        continue;
-                    }
-                    if attest::apply_commit(rows, irreversible, &producers, &commit).is_ok() {
-                        taken.push(commit);
-                    }
-                }
+            Some(DeltaAttest::Produce { commits, known }) => {
+                let taken = attest::take_commits(rows, irreversible, &producers, commits)?;
                 let reveal = attest::newest_revealable(rows, &producers, &known)?;
                 if let Some(set) = &reveal {
                     attest::apply_reveal(rows, current.header.blockNum, &producers, set)?;

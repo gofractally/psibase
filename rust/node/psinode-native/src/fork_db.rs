@@ -3392,7 +3392,17 @@ impl ForkDb {
         if self.delta_commits_held.iter().any(|c| c.producer == commit.producer && c.through == commit.through) {
             return false;
         }
+        // What a node holds of a producer is bounded as the rows are: the
+        // commits to its newest checkpoints. (While nothing is revealed
+        // every checkpoint adds one of each producer.)
+        let producer = commit.producer;
         self.delta_commits_held.push(commit);
+        let mut own: Vec<BlockNum> = self.delta_commits_held.iter().filter(|c| c.producer == producer).map(|c| c.through).collect();
+        if own.len() > crate::delta_attest::MAX_OPEN_COMMITS {
+            own.sort_unstable();
+            let lowest = own[0];
+            self.delta_commits_held.retain(|c| !(c.producer == producer && c.through == lowest));
+        }
         true
     }
 
