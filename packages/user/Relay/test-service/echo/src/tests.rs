@@ -1791,6 +1791,14 @@ fn a_chain_is_registered_and_named_in_one_transaction(_chain: psibase::Chain) ->
     let theirs = if low == channel { &second["rows"][0] } else { &first["rows"][0] };
     assert!(theirs["name"].is_null() && theirs["latestCheckpoint"].is_null(), "{theirs}");
 
+    // ONE CHAIN'S CHANNELS, AND ONE CHANNEL.
+    let of_a = b.query(relay::SERVICE, &format!("networksOf(chain: \"{}\") {{ channel name }}", hex(&a.id)))["networksOf"].clone();
+    assert_eq!((of_a.as_array().unwrap().len(), of_a[0]["channel"].as_str().unwrap(), of_a[0]["name"].as_str()), (1, hex(&channel).as_str(), Some("alphanet")));
+    assert!(b.query(relay::SERVICE, &format!("networksOf(chain: \"{}\") {{ channel }}", hex(&[9u8; 32])))["networksOf"].as_array().unwrap().is_empty());
+    let one = |channel: &ChannelId| b.query(relay::SERVICE, &format!("network(channel: \"{}\") {{ chain description }}", hex(channel)))["network"].clone();
+    assert_eq!((one(&channel)["chain"].as_str().unwrap(), one(&channel)["description"].as_str().unwrap()), (hex(&a.id).as_str(), "The first of the test networks"));
+    assert!(one(&[9u8; 32]).is_null());
+
     // WHO REGISTERED, AND THE ENDORSEMENT: history events, each with its block.
     b.as_producers(vec![relay::Wrapper::pack_from(services::producers::PRODUCER_ACCOUNT_STRONG).endorse(channel)]).ok()?;
     b.chain.finish_block();

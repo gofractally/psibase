@@ -539,6 +539,21 @@ mod service {
             networks(first, after.as_deref()).map_err(async_graphql::Error::new)
         }
 
+        /// THE CHANNELS HERE OF ONE CHAIN (hex), the endorsed one first:
+        /// at most 100.
+        async fn networks_of(&self, chain: String) -> async_graphql::Result<Vec<ChannelSeen>> {
+            let mut rows = channels_of(&chain_of(&chain)?);
+            rows.sort_by_key(|row| !row.endorsed);
+            rows.truncate(NETWORKS_PAGE);
+            Ok(rows.into_iter().map(seen).collect())
+        }
+
+        /// ONE CHANNEL (hex), or nothing.
+        async fn network(&self, channel: String) -> async_graphql::Result<Option<ChannelSeen>> {
+            let channel = unhex32(&channel).ok_or_else(|| async_graphql::Error::new("a channel is 32 bytes of hex"))?;
+            Ok(chains_table().get_index_pk().get(&channel).map(seen))
+        }
+
         /// The registered channels, all of them.
         async fn chains(&self) -> Vec<ChannelSeen> {
             channels().into_iter().map(seen).collect()

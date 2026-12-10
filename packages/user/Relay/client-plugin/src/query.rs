@@ -126,32 +126,52 @@ pub async fn own_claim() -> Result<Vec<u8>> {
     data["ownClaim"].as_str().and_then(relay_core::unhex).ok_or_else(|| left_out("this chain's claim of descent"))
 }
 
+/// The members of a channel's row the plugin asks `relay+1` for.
+const NETWORK_ROW: &str = "channel chain name description nameTime sameName endorsed anyOneProducer changes latestCheckpoint { number time }";
+
+/// A channel's row as `relay+1` gives it. (The service's answer is
+/// GraphQL: an id is hex text in it.)
+fn network_row(row: &Value) -> Result<crate::api::Network> {
+    let id = |value: &Value| value.as_str().and_then(relay_core::unhex32).map(|id| id.to_vec());
+    let seconds = |value: &Value| value.as_str().and_then(|n| n.parse::<i64>().ok()).unwrap_or(0);
+    Ok(crate::api::Network {
+        channel: id(&row["channel"]).ok_or_else(|| left_out("a channel's id"))?,
+        chain: id(&row["chain"]).ok_or_else(|| left_out("a channel's chain"))?,
+        name: row["name"].as_str().unwrap_or("").to_string(),
+        description: row["description"].as_str().unwrap_or("").to_string(),
+        name_time: seconds(&row["nameTime"]),
+        same_name: row["sameName"].as_array().map(|all| all.iter().filter_map(id).collect()).unwrap_or_default(),
+        endorsed: row["endorsed"].as_bool().unwrap_or(false),
+        any_one_producer: row["anyOneProducer"].as_bool().unwrap_or(false),
+        changes: row["changes"].as_u64().unwrap_or(0) as u32,
+        checkpoint: row["latestCheckpoint"]["number"].as_u64().unwrap_or(0) as u32,
+        checkpoint_time: seconds(&row["latestCheckpoint"]["time"]),
+    })
+}
+
 /// One page of the channels registered here, as this chain's relay
 /// gives them.
 pub async fn networks(first: u32, after: Option<&str>) -> Result<crate::api::Networks> {
     let after = after.map(|after| format!(r#", after: "{after}""#)).unwrap_or_default();
-    let data = data(format!("query {{ networks(first: {first}{after}) {{ rows {{ channel chain name description nameTime sameName endorsed anyOneProducer changes latestCheckpoint {{ number time }} }} more }} }}")).await?;
+    let data = data(format!("query {{ networks(first: {first}{after}) {{ rows {{ {NETWORK_ROW} }} more }} }}")).await?;
     let page = &data["networks"];
-    // (The service's answer is GraphQL: an id is hex text in it.)
-    let id = |value: &Value| value.as_str().and_then(relay_core::unhex32).map(|id| id.to_vec());
-    let seconds = |value: &Value| value.as_str().and_then(|n| n.parse::<i64>().ok()).unwrap_or(0);
-    let mut rows = Vec::new();
-    for row in page["rows"].as_array().ok_or_else(|| left_out("the channels"))? {
-        rows.push(crate::api::Network {
-            channel: id(&row["channel"]).ok_or_else(|| left_out("a channel's id"))?,
-            chain: id(&row["chain"]).ok_or_else(|| left_out("a channel's chain"))?,
-            name: row["name"].as_str().unwrap_or("").to_string(),
-            description: row["description"].as_str().unwrap_or("").to_string(),
-            name_time: seconds(&row["nameTime"]),
-            same_name: row["sameName"].as_array().map(|all| all.iter().filter_map(id).collect()).unwrap_or_default(),
-            endorsed: row["endorsed"].as_bool().unwrap_or(false),
-            any_one_producer: row["anyOneProducer"].as_bool().unwrap_or(false),
-            changes: row["changes"].as_u64().unwrap_or(0) as u32,
-            checkpoint: row["latestCheckpoint"]["number"].as_u64().unwrap_or(0) as u32,
-            checkpoint_time: seconds(&row["latestCheckpoint"]["time"]),
-        });
-    }
+    let rows = page["rows"].as_array().ok_or_else(|| left_out("the channels"))?.iter().map(network_row).collect::<Result<Vec<_>>>()?;
     Ok(crate::api::Networks { rows, more: page["more"].as_bool().unwrap_or(false) })
+}
+
+/// The channels here of one chain (hex), the endorsed one first.
+pub async fn networks_of(chain: &str) -> Result<Vec<crate::api::Network>> {
+    let data = data(format!(r#"query {{ networksOf(chain: "{chain}") {{ {NETWORK_ROW} }} }}"#)).await?;
+    data["networksOf"].as_array().ok_or_else(|| left_out("the channels"))?.iter().map(network_row).collect()
+}
+
+/// One channel (hex), if it is registered here.
+pub async fn network(channel: &str) -> Result<Option<crate::api::Network>> {
+    let data = data(format!(r#"query {{ network(channel: "{channel}") {{ {NETWORK_ROW} }} }}"#)).await?;
+    match &data["network"] {
+        Value::Null => Ok(None),
+        row => network_row(row).map(Some),
+    }
 }
 
 /// When a channel (hex) was registered and by whom, and when it was
