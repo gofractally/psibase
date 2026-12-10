@@ -11,6 +11,7 @@ import { type Bridge, useBridge } from "@/hooks/use-bridge";
 import { type NeedsUser, dock, needsUser } from "@psibase/common-lib";
 
 import { backToSend, backToTake, handedOver as handedOverForm, keepDraft, takeDraft } from "@/lib/ask";
+import { HISTORY as HISTORY_PATH, SEND as SEND_PATH } from "@/lib/routes";
 import { type Other, type Windows, browserWindows, dockWindows, otherWindow } from "@/lib/other";
 import { type BridgePlugin, OWN_BALANCE, type PaidFrom, type Progress, STATE, type UsedProvider, type Waiting } from "@/lib/plugin";
 import { type Ask, type Post, type Posted, newId, readMessage, receiverAt } from "@/lib/talk";
@@ -204,6 +205,7 @@ export const App = ({
     plugin,
     framed = window.top !== window,
     windows = framed ? underTheDock : browserWindows,
+    view = "send",
     openApp = (app: string, path: string) => dock.open(app, path),
     pause = (ms: number) => new Promise<void>((done) => window.setTimeout(done, ms)),
 }: {
@@ -214,6 +216,8 @@ export const App = ({
     plugin: BridgePlugin;
     /** The page is not the top window: it runs as a frame of the home page (the dock). */
     framed?: boolean;
+    /** WHICH PAGE: "send" (the form first, then everything of the person's transfers) or "history" (the transfers, without the form). */
+    view?: "send" | "history";
     /** Framed: asks the dock to show another app at a path of its own (the library's `dock.open`). */
     openApp?: (app: string, path: string) => void;
 }) => {
@@ -232,6 +236,8 @@ export const App = ({
         });
     }, []);
 
+    /** This page's own address, without what it was opened with (never the front page's: a reload stays here). */
+    const home = view === "history" ? HISTORY_PATH : SEND_PATH;
     /** The wallet answered no to the bridge reading the balances: it will not ask the person again by itself. */
     const [saidNo, setSaidNo] = useState(false);
     /** The wallet's own Settings, on its own host (in the dock the dock is asked instead). */
@@ -311,9 +317,9 @@ export const App = ({
         if (!parts) return;
         void open(parts).then((kept) => {
             // Kept: the address is the page's own again (a reload does not ask twice).
-            if (kept && plugin.state().user) window.history.replaceState(null, "", "/");
+            if (kept && plugin.state().user) window.history.replaceState(null, "", home);
         });
-    }, [user, open, plugin]);
+    }, [user, open, plugin, home]);
 
     // ---- the send form ----
 
@@ -460,19 +466,19 @@ export const App = ({
         // (The wallet asks twice for a token not held yet: to hold it, then to bring it home.)
         const taking = backToTake(window.location);
         if (taking !== null) {
-            window.history.replaceState(null, "", "/");
+            window.history.replaceState(null, "", home);
             void press("received", null, async () => (await plugin.call("take", { token: taking })).text);
             return;
         }
         // ANOTHER APP'S LINK (the wallet's "send it with the bridge"): the form is filled, and nothing more.
         const handed = handedOverForm(window.location);
         if (handed) {
-            window.history.replaceState(null, "", "/");
+            window.history.replaceState(null, "", home);
             setForm((was) => ({ ...was, to: handed.to || was.to, token: handed.token || was.token, amount: handed.amount || was.amount }));
             return;
         }
         if (!backToSend(window.location)) return;
-        window.history.replaceState(null, "", "/");
+        window.history.replaceState(null, "", home);
         const draft = takeDraft(user);
         if (!draft) return;
         setForm({ token: draft.token, amount: draft.amount, to: `${draft.receiver}@${draft.provider}`, days: draft.days || String(DEFAULT_DAYS), from: draft.from });
@@ -599,7 +605,19 @@ export const App = ({
     return (
         <div className="bg-background text-foreground min-h-dvh">
             <header className="flex h-14 shrink-0 items-center gap-3 border-b px-4">
-                <h1 className="text-base font-semibold">Bridge</h1>
+                <h1 className="text-base font-semibold">
+                    <a href="/" data-testid="to-front">
+                        Bridge
+                    </a>
+                </h1>
+                <nav className="flex gap-3 text-sm" aria-label="Bridge">
+                    <a href={SEND_PATH} aria-current={view === "send" ? "page" : undefined} className={view === "send" ? "font-semibold" : "text-muted-foreground"} data-testid="nav-send">
+                        Send
+                    </a>
+                    <a href={HISTORY_PATH} aria-current={view === "history" ? "page" : undefined} className={view === "history" ? "font-semibold" : "text-muted-foreground"} data-testid="nav-history">
+                        History
+                    </a>
+                </nav>
                 <span className="ml-auto" />
                 {/* (The dock draws the account itself: what is marked is hidden there, DOCK-APPS.md section 3.) */}
                 {user ? (
@@ -630,7 +648,7 @@ export const App = ({
                 {bridge.failure && <p role="alert" className="text-destructive text-sm" data-testid="failure">{bridge.failure}</p>}
 
                 {/* 3. Send. */}
-                {user && (
+                {user && view === "send" && (
                     <Section id="send" title={TITLES.send}>
                         <form className="space-y-3" onSubmit={send}>
                             {bridge.tokensNotGranted && (

@@ -7,12 +7,13 @@
 // (pure, tested); this file draws and calls this chain's own plugin.
 import { type ClientPluginState, account, clientPlugin } from "@psibase/common-lib";
 
-import { type Answer, type Fresh, type Heard, type Here, type Post, type Posted, type Want, askerOfSite, dockFrom, newId, providerOfSite, readMessage } from "@/lib/talk";
+import { type Answer, type Fresh, type Heard, type Here, type Offered, type Post, type Posted, type Want, askerOfSite, dockFrom, newId, providerOfSite, readMessage, toText } from "@/lib/talk";
 
 import {
     ALREADY,
     type Asked,
     NOTHING_ASKED,
+    TOLD_WHICH,
     NO_OPENER,
     POSTING,
     byItself,
@@ -39,6 +40,7 @@ type Methods = {
     know_site: { args: { site: string }; result: null };
     follows: { args: { from_chain: string }; result: number };
     receive_given: { args: { from_chain: string; seq: number; body: string; proof: string }; result: { text: string; taken: boolean } };
+    offer: { args: Record<string, never>; result: { chain: string; name: string; claim: ArrayLike<number>; name_proof: ArrayLike<number> } };
 };
 type Events = { transfers_changed: Record<string, never> };
 
@@ -73,10 +75,13 @@ let waitNote = false;
 let tried = "";
 /** Why this chain could not say where it is, for the proof to start from. */
 let wantFailed = "";
+/** What this window said of its own network to a page that asked which it is (shown where nothing else is). */
+let toldWhich = "";
+let pendingWhich: (() => Promise<void>) | null = null;
 const opener = (): Window | null => (window.opener && window.opener !== window ? (window.opener as Window) : null);
 
 /** A message to the page that opened this window: to the origin that asked, and no other. */
-const tell = (message: Heard | Answer | Want | Posted | Here | Fresh) => {
+const tell = (message: Heard | Answer | Want | Posted | Here | Fresh | Offered) => {
     if (held.site) opener()?.postMessage(message, held.site);
 };
 
@@ -106,7 +111,7 @@ const draw = () => {
     show("as-differs", !!who.differs);
     $("as-differs").textContent = who.differs;
     show("idle", nothing);
-    $("idle-text").textContent = opener() ? NOTHING_ASKED : NO_OPENER;
+    $("idle-text").textContent = toldWhich ? `${siteName()}: ${toldWhich}` : opener() ? NOTHING_ASKED : NO_OPENER;
     show("ask", !!held.ask && !held.post);
     show("post", !!held.post);
     if (held.ask && !held.post) {
@@ -295,6 +300,28 @@ window.addEventListener("message", (event: MessageEvent) => {
         held.site = event.origin;
         tell({ bridge: 1, type: "fresh", id: window_id });
     }
+    if (message.type === "network") {
+        // "WHICH NETWORK ARE YOU?", asked by a page that wants to connect this network there. What is answered is
+        // this network's own public word (its relay's): nobody need be signed in, and nothing is signed here.
+        held.site = event.origin;
+        keep();
+        tell({ bridge: 1, type: "heard", id: message.id });
+        const id = message.id;
+        const answer = async () => {
+            try {
+                const offer = await plugin.call("offer", {});
+                tell({ bridge: 1, type: "offered", id, chain: offer.chain, claim: toText(offer.claim), name: toText(offer.name_proof) });
+                toldWhich = TOLD_WHICH;
+            } catch (error) {
+                toldWhich = plainWords(error);
+            }
+            draw();
+        };
+        // (Asked of the plugin once it can be: a window still starting answers when it has.)
+        if (state.status === "starting") pendingWhich = answer;
+        else void answer();
+        return;
+    }
     if (message.type === "ask") {
         const fresh = !held.ask || held.ask.id !== message.id;
         held.site = event.origin;
@@ -352,6 +379,11 @@ plugin.onState((next) => {
     const user = state.user;
     const starting = state.status === "starting";
     state = next;
+    if (starting && next.status !== "starting" && pendingWhich) {
+        const answer = pendingWhich;
+        pendingWhich = null;
+        void answer();
+    }
     if ((starting && next.status !== "starting") || next.user !== user) void read();
     else draw();
 });

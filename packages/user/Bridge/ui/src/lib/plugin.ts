@@ -190,6 +190,12 @@ export type Methods = {
     this_chain: { args: Record<string, never>; result: string };
     /** Notes on this device that the other network's page reported the transfer arrived. */
     arrived: { args: { to_chain: string; seq: number; by: string }; result: null };
+    /** The other networks this one knows, as their cards show them: for anybody. */
+    networks: { args: Record<string, never>; result: Network[] };
+    /** What another network's page handed over says, before anything is signed. */
+    offered: { args: { claim: number[] }; result: Offered };
+    /** Connects it here: one transaction of the relay app's own actions. */
+    connect: { args: { claim: number[]; name_proof: number[]; provider: string }; result: Connected };
     /** What the bridge says of a token, named by its number or its symbol. Anyone may ask. */
     about: { args: { token: string }; result: About };
     /** The sending chain: the transfer with its whole proof, from where the other chain is (`changes`). */
@@ -229,6 +235,42 @@ export interface BridgePlugin {
     /** The person pressed the one button of a `needsUser` refusal: the library goes to that app's page (DOCK-APPS.md section 5). */
     proceed(need: { hop: string }): void;
 }
+
+/** One token that crossed between this network and another (the plugin's `NetworkToken`). */
+export type NetworkToken = {
+    token: number;
+    token_name: string;
+    received_here: boolean;
+    home_name: string;
+    home_issuer: string;
+    standing: string;
+    sent: string;
+    sent_amount: string;
+    received: string;
+    received_amount: string;
+    returned: string;
+    returned_amount: string;
+    sent_today: string;
+    sent_amount_today: string;
+    received_today: string;
+    received_amount_today: string;
+};
+/** Another network this one knows, as its card shows it (the plugin's `Network`). `status`: connected, one-producer, proposed. */
+export type Network = {
+    chain: string;
+    name: string;
+    name_time: number;
+    same_name: boolean;
+    provider: string;
+    status: string;
+    changes: number;
+    tokens: NetworkToken[];
+    sent: string;
+    received: string;
+};
+/** What an offer says before anything is signed (the plugin's `Offered`). */
+export type Offered = { chain: string; this_network: boolean; known: string; name_here: string; changes: number; any_one_producer: boolean };
+export type Connected = { chain: string; name: string; held: boolean; text: string };
 
 /** One screen's worth: the page lists no more (the terminal view asks for 20). */
 export const PAGE: Page = { first: 100, after: null, last: null, before: null };

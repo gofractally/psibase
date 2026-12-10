@@ -376,7 +376,7 @@ describe("a link", () => {
         await show(plugin, `/receive?from=${THERE}&n=9&body=${SAID}`);
         expect(plugin.acts()).toEqual([{ method: "add_link", args: { from_chain: THERE, seq: 9, body: SAID } }]);
         expect(all("waiting-row").map((row) => row.dataset.seq)).toEqual(["9"]);
-        expect(window.location.pathname + window.location.search).toBe("/");
+        expect(window.location.pathname + window.location.search).toBe("/send");
     });
     it("that opens the page, signed out, is shown and not kept", async () => {
         const plugin = new FakePlugin("");
@@ -555,7 +555,7 @@ describe("a link from another app", () => {
     it("fills the form with who receives it, the token and the amount, sends nothing, and leaves the page's own address", async () => {
         const plugin = new FakePlugin("alice");
         await show(plugin, `/?to=bob%40${PROVIDER}&token=cfe&amount=2.5`);
-        expect(`${window.location.pathname}${window.location.search}`).toBe("/");
+        expect(`${window.location.pathname}${window.location.search}`).toBe("/send");
         expect(["send-token", "send-amount", "send-to"].map((id) => (one(id) as HTMLInputElement).value)).toEqual(["cfe", "2.5", `bob@${PROVIDER}`]);
         expect(plugin.acts()).toEqual([]);
         expect(notes(section("send"))).toEqual([]);
@@ -1500,7 +1500,7 @@ describe("a send the wallet has to ask the person about", () => {
         // The wallet returned the person to the path it had on record (it may add a hint, which is not read).
         const plugin = new FakePlugin("alice");
         await show(plugin, "/?back=send&status=approved");
-        expect(`${window.location.pathname}${window.location.search}`).toBe("/");
+        expect(`${window.location.pathname}${window.location.search}`).toBe("/send");
         expect(form()).toEqual(["cfe", "10", `bob@${PROVIDER}`, "3"]);
         // ASKED AGAIN, THE SAME, with no press; and it went through.
         expect(plugin.acts()).toEqual([SEND]);
@@ -1573,7 +1573,7 @@ describe("a send the wallet has to ask the person about", () => {
         const plugin = new FakePlugin("alice");
         await show(plugin, "/?back=send");
         expect(plugin.acts()).toEqual([]);
-        expect(`${window.location.pathname}${window.location.search}`).toBe("/");
+        expect(`${window.location.pathname}${window.location.search}`).toBe("/send");
         expect(notes(section("send"))).toEqual([]);
         // Another account's draft is not read, and not removed.
         expect(window.sessionStorage.getItem("bridge:send-draft:bob")).toBeTruthy();
@@ -1624,7 +1624,7 @@ describe("out of what the bridge holds into the balance: the wallet is asked", (
     it("BACK FROM THE WALLET the take is asked again ONCE by itself, the address is the page's own, and a reload takes nothing", async () => {
         const plugin = full("alice");
         await show(plugin, "/?back=take-12&status=approved");
-        expect(`${window.location.pathname}${window.location.search}`).toBe("/");
+        expect(`${window.location.pathname}${window.location.search}`).toBe("/send");
         expect(plugin.acts()).toEqual([{ method: "take", args: { token: 12 } }]);
         expect(notes(section("received"))).toEqual([["2.00 CFE is in your balance.", false]]);
         await again();
