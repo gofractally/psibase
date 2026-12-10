@@ -3,8 +3,18 @@
 #include <psibase/db.hpp>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <limits>
+#include <system_error>
+#include <thread>
+
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace psibase::state_delta
 {
@@ -311,6 +321,15 @@ namespace psibase::state_delta
       return std::move(_out);
    }
 
+   void Writer::drain(Bytes& out)
+   {
+      if (out.empty())
+         out.swap(_out);
+      else
+         out.insert(out.end(), _out.begin(), _out.end());
+      _out.clear();
+   }
+
    Bytes blockDelta(std::uint32_t block, std::span<const Change> changes)
    {
       Writer out{block, block};
@@ -343,43 +362,76 @@ namespace psibase::state_delta
          auto n = std::min(site_files::chunkSize, delta.size() - at);
          chunks.push_back({sha256(delta.data() + at, n), static_cast<std::uint32_t>(n)});
       }
+      return fileIdOfChunks(chunks);
+   }
+
+   FileId fileIdOfChunks(std::span<const std::pair<Checksum256, std::uint32_t>> chunks)
+   {
+      if (chunks.empty())
+         fault("a file has a chunk at least");
+      std::uint64_t size = 0;
+      for (const auto& chunk : chunks)
+         size += chunk.second;
       auto [root, nodes] = site_files::buildTree(chunks);
       FileId result;
-      result.ref   = {root.digest, delta.size()};
+      result.ref   = {root.digest, size};
       result.cid   = root;
-      result.tsize = nodes.empty() ? delta.size() : nodes.back().tsize;
+      result.tsize = nodes.empty() ? size : nodes.back().tsize;
       return result;
+   }
+
+   site_files::Cid cidOf(const Ref& ref)
+   {
+      return {ref.size <= site_files::chunkSize ? site_files::codecRaw : site_files::codecDagPb,
+              ref.id};
+   }
+
+   FileId fileIdOf(const Ref& ref, std::uint64_t tsize)
+   {
+      return {ref, cidOf(ref), tsize};
    }
 
    // ---- the merge ----
 
-   Bytes merge(std::span<const View> inputs, bool toBase)
+   Merge::Merge(std::vector<View> inputs, bool toBase) : _toBase(toBase)
    {
       if (toBase && inputs.empty())
          fault("the merge is refused: the base is merged from one delta or more");
       if (!toBase && inputs.size() < 2)
          fault("the merge is refused: a merge has two inputs or more");
-      std::vector<Reader> readers;
+      _readers.reserve(inputs.size());
       for (auto input : inputs)
       {
-         readers.emplace_back(input);
-         if (readers.size() > 1 &&
-             (readers[readers.size() - 2].last() == 0xffffffffu ||
-              readers.back().first() != readers[readers.size() - 2].last() + 1))
-            fault("the merge is refused: the range " + entryName(readers.back().first(),
-                                                                  readers.back().last()) +
+         _readers.emplace_back(input);
+         if (_readers.size() > 1 &&
+             (_readers[_readers.size() - 2].last() == 0xffffffffu ||
+              _readers.back().first() != _readers[_readers.size() - 2].last() + 1))
+            fault("the merge is refused: the range " +
+                  entryName(_readers.back().first(), _readers.back().last()) +
                   " does not adjoin " +
-                  entryName(readers[readers.size() - 2].first(),
-                            readers[readers.size() - 2].last()));
+                  entryName(_readers[_readers.size() - 2].first(),
+                            _readers[_readers.size() - 2].last()));
       }
-      Writer                             out{readers.front().first(), readers.back().last()};
-      std::vector<std::optional<Record>> at;
-      for (auto& reader : readers)
-         at.push_back(reader.next());
-      auto less = [](const Record& a, const Record& b)
+      _first = _readers.front().first();
+      _last  = _readers.back().last();
+      _out.emplace(_first, _last);
+      for (auto& reader : _readers)
+         _at.push_back(reader.next());
+   }
+
+   bool Merge::step(Bytes& out, std::size_t atLeast)
+   {
+      if (_done)
+         return true;
+      const auto from = out.size();
+      auto&      at   = _at;
+      auto       less = [](const Record& a, const Record& b)
       { return a.database != b.database ? a.database < b.database : compare(a.key, b.key) < 0; };
       for (;;)
       {
+         _out->drain(out);
+         if (out.size() - from >= atLeast)
+            return false;
          const Record* low = nullptr;
          for (const auto& r : at)
             if (r && (!low || less(*r, *low)))
@@ -394,22 +446,22 @@ namespace psibase::state_delta
             if (at[i] && at[i]->database == database && compare(at[i]->key, key) == 0)
             {
                records.push_back(*at[i]);
-               at[i] = readers[i].next();
+               at[i] = _readers[i].next();
             }
          const auto& newest = records.front();
          if (newest.kind == Kind::put)
-            out.put(database, key, newest.body);  // older records are not looked at
+            _out->put(database, key, newest.body);  // older records are not looked at
          else if (newest.kind == Kind::remove)
          {
-            if (!toBase)
-               out.remove(database, key);
+            if (!_toBase)
+               _out->remove(database, key);
          }
          else if (records.size() == 1)
          {
             // A part that one input alone has: copied as it is
-            if (toBase)
+            if (_toBase)
                fault("the merge is refused: a part with no put beneath it in the base");
-            out.partAsRead(database, key, newest.valueLength, newest.body);
+            _out->partAsRead(database, key, newest.valueLength, newest.body);
          }
          else
          {
@@ -428,7 +480,7 @@ namespace psibase::state_delta
                {
                   for (std::size_t j = 0; j < n; ++j)
                      x[j] ^= r.body[j];
-                  out.put(database, key, x);
+                  _out->put(database, key, x);
                   done = true;
                   break;
                }
@@ -438,13 +490,26 @@ namespace psibase::state_delta
             }
             if (!done)
             {
-               if (toBase)
+               if (_toBase)
                   fault("the merge is refused: a part with no put beneath it in the base");
-               out.part(database, key, x);
+               _out->part(database, key, x);
             }
          }
       }
-      return out.finish();
+      auto rest = _out->finish();
+      out.insert(out.end(), rest.begin(), rest.end());
+      _done = true;
+      return true;
+   }
+
+   Bytes merge(std::span<const View> inputs, bool toBase)
+   {
+      Merge merge{std::vector<View>(inputs.begin(), inputs.end()), toBase};
+      Bytes out;
+      while (!merge.step(out, std::numeric_limits<std::size_t>::max()))
+      {
+      }
+      return out;
    }
 
    // ---- the delta set ----
@@ -473,166 +538,903 @@ namespace psibase::state_delta
 
    // ---- which ranges are merged ----
 
-   Schedule::Schedule(Parameters parameters, Load load, Store store)
-       : _p(parameters), _load(std::move(load)), _store(std::move(store))
+   void Parameters::check() const
    {
-      if (_p.fanOut < 2 || _p.lowestLevel < 1 || _p.rate == 0)
-         fault("the fan-out is at least 2, the lowest level at least 1, the rate more than 0");
+      if (fanOut < 2 || lowestLevel < 1 || rate < 1)
+         fault(
+             "merge: the fan-out is 2 or more, the lowest level and the rate 1 or more");
       // 3 <= F^L <= 2^30: the first range holds a block (block 2), and a
       // checkpoint's number fits
-      if (span(_p.lowestLevel) < 3 || span(_p.lowestLevel) > 0x40000000u)
-         fault("the lowest level's range is 3 blocks at least and 2^30 at most");
+      auto lowest = span(lowestLevel);
+      if (!lowest || *lowest < 3 || *lowest > (std::uint64_t(1) << 30))
+         fault("merge: a range of the lowest level has from 3 to 2^30 blocks");
    }
 
-   // The blocks of a range of a level; saturates.
-   std::uint64_t Schedule::span(std::uint32_t level) const
+   std::optional<std::uint64_t> Parameters::span(std::uint32_t level) const
    {
-      std::uint64_t s = 1;
+      const std::uint64_t most = std::uint64_t(1) << 32;
+      std::uint64_t       s    = 1;
       for (std::uint32_t i = 0; i < level; ++i)
       {
-         s *= _p.fanOut;
-         if (s > (std::uint64_t(1) << 40))
-            return std::uint64_t(1) << 40;
+         // (s <= 2^32 and the fan-out is below 2^32: no overflow)
+         s *= fanOut;
+         if (s > most || s == 0)
+            return std::nullopt;
+         if (fanOut == 1)
+            break;
       }
       return s;
    }
 
-   Schedule::Standing Schedule::run(std::span<const Standing> inputs,
-                                    std::uint32_t             level,
-                                    bool                      toBase)
+   std::uint64_t Parameters::lowestSpan() const
    {
-      // One delta alone in a range (a chain whose first range holds one
-      // block) is that range's delta as it is.
-      if (inputs.size() == 1 && !toBase)
-      {
-         Standing same = inputs.front();
-         same.level    = level;
-         same.reserved = false;
-         return same;
-      }
-      std::vector<Bytes> files;
-      for (const auto& input : inputs)
-         files.push_back(_load(input.file.ref.id));
-      std::vector<View> views(files.begin(), files.end());
-      auto              merged = merge(views, toBase);
-      Standing          result;
-      result.first = inputs.front().first;
-      result.last  = inputs.back().last;
-      result.level = level;
-      result.file  = fileId(merged);
-      _store(result.file.ref.id, merged);
+      auto s = span(lowestLevel);
+      if (!s || *s == 0)
+         fault("merge: a range of the lowest level has from 3 to 2^30 blocks");
+      return *s;
+   }
+
+   std::uint64_t Parameters::checkpointAtOrAfter(std::uint64_t block) const
+   {
+      const auto s = lowestSpan();
+      const auto n = std::max<std::uint64_t>(block + 1, std::uint64_t(firstBlock) + 1);
+      return (n / s + (n % s != 0)) * s - 1;
+   }
+
+   std::pair<std::uint32_t, std::uint32_t> Parameters::rangeAt(std::uint32_t checkpoint) const
+   {
+      const auto s   = lowestSpan();
+      const auto end = std::uint64_t(checkpoint) + 1;
+      const auto first = std::max<std::uint64_t>(end > s ? end - s : 0, firstBlock);
+      return {static_cast<std::uint32_t>(first), checkpoint};
+   }
+
+   std::uint64_t Schedule::nextCheckpoint() const
+   {
+      if (checkpoint)
+         return std::uint64_t(*checkpoint) + params.lowestSpan();
+      return params.checkpointAtOrAfter(firstBlock);
+   }
+
+   std::vector<Decided> Schedule::due(std::uint32_t at) const
+   {
+      std::vector<Decided> due;
+      for (const auto& d : decided)
+         if (d.place <= at)
+            due.push_back(d);
+      std::ranges::stable_sort(due, [](const Decided& a, const Decided& b)
+                               { return a.place != b.place ? a.place < b.place : a.first < b.first; });
+      return due;
+   }
+
+   std::vector<Standing> Schedule::inputsOf(const Decided& d) const
+   {
+      std::vector<Standing> inputs;
+      for (const auto& e : entries)
+         if (e.first >= d.first && e.last <= d.last)
+            inputs.push_back(e);
+      return inputs;
+   }
+
+   void Schedule::place(const Decided& d, const FileId& made)
+   {
+      auto from = std::ranges::find(entries, d.first, &Standing::first);
+      auto to   = std::ranges::find(entries, d.last, &Standing::last);
+      if (from == entries.end() || to == entries.end() || to < from)
+         fault("merge: the inputs of a decided merge do not stand");
+      *from = Standing{d.first, d.last, d.rank, made, false};
+      entries.erase(from + 1, to + 1);
+      std::erase(decided, d);
+   }
+
+   void Schedule::stand(std::uint32_t first, std::uint32_t last, const FileId& made)
+   {
+      if (!entries.empty() && std::uint64_t(entries.back().last) + 1 != first)
+         fault("merge: the ranges adjoin");
+      entries.push_back(Standing{first, last, Rank::of(params.lowestLevel), made, false});
+   }
+
+   Decided Schedule::decide(std::uint32_t at, std::size_t from, std::size_t to, Rank rank)
+   {
+      std::uint64_t bytes = 0;
+      for (std::size_t i = from; i < to; ++i)
+         bytes += entries[i].file.ref.size;
+      // PROVISIONAL: R. The result is never in the deciding checkpoint's set.
+      const auto delay =
+          std::max<std::uint64_t>(bytes / params.rate + (bytes % params.rate != 0), 1);
+      const auto place = params.checkpointAtOrAfter(std::uint64_t(at) + delay);
+      for (std::size_t i = from; i < to; ++i)
+         entries[i].reserved = true;
+      Decided result{entries[from].first, entries[to - 1].last, rank,
+                     place > 0xffffffffu ? 0xffffffffu : static_cast<std::uint32_t>(place), bytes};
+      decided.push_back(result);
       return result;
    }
 
-   void Schedule::decide(std::uint32_t         checkpoint,
-                         std::vector<Standing> inputs,
-                         std::uint32_t         level,
-                         bool                  toBase)
+   std::vector<Decided> Schedule::decideAt(std::uint32_t at)
    {
-      std::uint64_t bytes = 0;
-      for (const auto& input : inputs)
-         bytes += input.file.ref.size;
-      auto delay = std::max<std::uint64_t>((bytes + _p.rate - 1) / _p.rate, 1);
-      auto s     = span(_p.lowestLevel);
-      // The first checkpoint at or after checkpoint + delay
-      auto place = (checkpoint + delay + 1 + s - 1) / s * s - 1;
-      if (place > 0xffffffffu)
-         fault("a merge would take its place after the last block number");
-      for (const auto& input : inputs)
+      std::vector<Decided> out;
+      const std::size_t    fanOut = params.fanOut;
+      // Step 2. A level-k range: F deltas of level k - 1 that stand side
+      // by side, none reserved, the first at the range's first block.
+      for (std::uint32_t level = params.lowestLevel + 1;; ++level)
       {
-         if (_base && _base->first == input.first && _base->last == input.last)
-            _base->reserved = true;
-         for (auto& standing : _merged)
-            if (standing.first == input.first && standing.last == input.last)
-               standing.reserved = true;
+         const auto span = params.span(level);
+         if (!span)
+            break;
+         std::size_t i = 0;
+         while (i + fanOut <= entries.size())
+         {
+            const auto& first = entries[i];
+            // (the chain's first range begins at its first block)
+            const std::uint64_t nominal = first.first == firstBlock ? 0 : first.first;
+            bool                whole   = nominal % *span == 0;
+            for (std::size_t j = i; whole && j < i + fanOut; ++j)
+               whole = entries[j].rank == Rank::of(level - 1) && !entries[j].reserved;
+            if (whole)
+            {
+               out.push_back(decide(at, i, i + fanOut, Rank::of(level)));
+               i += fanOut;
+            }
+            else
+               ++i;
+         }
       }
-      _decided.push_back({static_cast<std::uint32_t>(place), inputs.front().first,
-                          inputs.back().last, level, toBase, std::move(inputs)});
+      // Step 3. The base: the merged deltas that adjoin it, up to the
+      // first that is reserved.
+      if (std::ranges::none_of(decided, [](const Decided& d) { return d.rank.base; }))
+      {
+         const bool        hasBase = !entries.empty() && entries.front().rank.base;
+         const std::size_t from    = hasBase ? 1 : 0;
+         std::size_t       run     = 0;
+         std::uint64_t     sum     = 0;
+         while (from + run < entries.size() && !entries[from + run].reserved)
+         {
+            sum += entries[from + run].file.ref.size;
+            ++run;
+         }
+         const std::uint64_t base = hasBase ? entries.front().file.ref.size : 0;
+         if (run > 0 && 2 * sum >= base)
+            out.push_back(decide(at, 0, from + run, Rank::theBase()));
+      }
+      return out;
    }
 
-   std::optional<std::vector<SetEntry>> Schedule::block(std::uint32_t number, const FileId& file)
+   namespace
    {
-      if (number != _next)
-         fault("the delta of block " + std::to_string(_next) + " is the next, not that of " +
-               std::to_string(number));
-      ++_next;
-      _tail.push_back({number, number, 0, file, false});
-      auto s = span(_p.lowestLevel);
-      if ((std::uint64_t(number) + 1) % s != 0)
+      std::string hexOf(const Checksum256& id)
+      {
+         static const char digits[] = "0123456789abcdef";
+         std::string       out;
+         for (auto b : id)
+         {
+            out += digits[static_cast<unsigned char>(b) >> 4];
+            out += digits[static_cast<unsigned char>(b) & 15];
+         }
+         return out;
+      }
+
+      std::string rankText(Rank rank)
+      {
+         return rank.base ? std::string("base") : std::to_string(rank.level);
+      }
+
+      [[noreturn]] void notAState()
+      {
+         throw Fault("not the state of a state delta merge");
+      }
+
+      // A number as the Rust node reads one: decimal digits, a `+` before
+      // them allowed, nothing else
+      template <typename T>
+      T number(std::string_view text)
+      {
+         if (text.starts_with('+'))
+            text.remove_prefix(1);
+         if (text.empty())
+            notAState();
+         std::uint64_t value = 0;
+         for (char ch : text)
+         {
+            if (ch < '0' || ch > '9')
+               notAState();
+            const std::uint64_t digit = ch - '0';
+            if (value > (std::numeric_limits<T>::max() - digit) / 10)
+               notAState();
+            value = value * 10 + digit;
+         }
+         return static_cast<T>(value);
+      }
+
+      Rank rankOf(std::string_view text)
+      {
+         return text == "base" ? Rank::theBase() : Rank::of(number<std::uint32_t>(text));
+      }
+
+      // 64 hexadecimal digits of either case
+      std::optional<Checksum256> digestOfHex(std::string_view text)
+      {
+         Checksum256 result;
+         if (text.size() != 2 * result.size())
+            return std::nullopt;
+         auto nibble = [](char ch) -> int
+         {
+            if (ch >= '0' && ch <= '9')
+               return ch - '0';
+            if (ch >= 'a' && ch <= 'f')
+               return ch - 'a' + 10;
+            if (ch >= 'A' && ch <= 'F')
+               return ch - 'A' + 10;
+            return -1;
+         };
+         for (std::size_t i = 0; i < result.size(); ++i)
+         {
+            int high = nibble(text[2 * i]), low = nibble(text[2 * i + 1]);
+            if (high < 0 || low < 0)
+               return std::nullopt;
+            result[i] = static_cast<Checksum256::value_type>(high * 16 + low);
+         }
+         return result;
+      }
+
+      // The lines of a text as the Rust node's `lines` gives them: ended
+      // by a line feed, a carriage return before it not part of the
+      // line; nothing after the last line feed is no line
+      std::vector<std::string_view> linesOf(std::string_view text)
+      {
+         std::vector<std::string_view> lines;
+         while (!text.empty())
+         {
+            auto end  = text.find('\n');
+            auto line = text.substr(0, end);
+            text      = end == std::string_view::npos ? std::string_view{} : text.substr(end + 1);
+            if (end != std::string_view::npos && line.ends_with('\r'))
+               line.remove_suffix(1);
+            lines.push_back(line);
+         }
+         return lines;
+      }
+
+      std::vector<std::string_view> wordsOf(std::string_view line)
+      {
+         std::vector<std::string_view> words;
+         for (;;)
+         {
+            auto end = line.find(' ');
+            words.push_back(line.substr(0, end));
+            if (end == std::string_view::npos)
+               return words;
+            line = line.substr(end + 1);
+         }
+      }
+
+      std::string pathText(const std::filesystem::path& path)
+      {
+         return path.string();
+      }
+
+      [[noreturn]] void fileFault(const std::filesystem::path& path, const std::string& why)
+      {
+         throw Fault(pathText(path) + ": " + why);
+      }
+
+      std::string errnoText()
+      {
+         return std::error_code{errno, std::generic_category()}.message();
+      }
+
+      void writeWhole(const std::filesystem::path& path, std::span<const char> bytes)
+      {
+         std::ofstream file{path, std::ios::binary | std::ios::trunc};
+         file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+         file.close();
+         if (!file)
+            fileFault(path, "cannot be written");
+      }
+
+      // Written under another name and renamed when whole
+      void writeThenName(const std::filesystem::path& partial,
+                         const std::filesystem::path& path,
+                         std::string_view             text)
+      {
+         writeWhole(partial, text);
+         std::error_code ec;
+         std::filesystem::rename(partial, path, ec);
+         if (ec)
+            fileFault(path, ec.message());
+      }
+
+      std::optional<std::string> readText(const std::filesystem::path& path)
+      {
+         std::ifstream file{path, std::ios::binary};
+         if (!file)
+            return std::nullopt;
+         std::string text{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
+         if (file.bad())
+            return std::nullopt;
+         return text;
+      }
+   }  // namespace
+
+   std::string Schedule::toText() const
+   {
+      std::string out = "state-delta-merge 1\nparams " + std::to_string(params.fanOut) + " " +
+                        std::to_string(params.lowestLevel) + " " + std::to_string(params.rate) +
+                        "\ncheckpoint " + (checkpoint ? std::to_string(*checkpoint) : "none") +
+                        "\n";
+      for (const auto& e : entries)
+         out += "entry " + std::to_string(e.first) + " " + std::to_string(e.last) + " " +
+                rankText(e.rank) + " " + hexOf(e.file.ref.id) + " " +
+                std::to_string(e.file.ref.size) + " " + std::to_string(e.file.tsize) + " " +
+                (e.reserved ? "1" : "0") + "\n";
+      for (const auto& d : decided)
+         out += "decided " + std::to_string(d.first) + " " + std::to_string(d.last) + " " +
+                rankText(d.rank) + " " + std::to_string(d.place) + " " + std::to_string(d.bytes) +
+                "\n";
+      return out;
+   }
+
+   Schedule Schedule::fromText(std::string_view text, const Other& other)
+   {
+      const auto lines = linesOf(text);
+      if (lines.empty() || lines.front() != "state-delta-merge 1")
+         notAState();
+      Schedule schedule{Parameters{}};
+      for (std::size_t i = 1; i < lines.size(); ++i)
+      {
+         const auto words = wordsOf(lines[i]);
+         const auto n     = words.size();
+         if (words[0] == "params" && n == 4)
+         {
+            schedule.params = Parameters{number<std::uint32_t>(words[1]),
+                                         number<std::uint32_t>(words[2]),
+                                         number<std::uint64_t>(words[3])};
+            schedule.params.check();
+         }
+         else if (words[0] == "checkpoint" && n == 2)
+         {
+            if (words[1] == "none")
+               schedule.checkpoint.reset();
+            else
+               schedule.checkpoint = number<std::uint32_t>(words[1]);
+         }
+         else if (words[0] == "entry" && n == 8)
+         {
+            Standing e;
+            e.first = number<std::uint32_t>(words[1]);
+            e.last  = number<std::uint32_t>(words[2]);
+            e.rank  = rankOf(words[3]);
+            auto id = digestOfHex(words[4]);
+            if (!id)
+               notAState();
+            const auto size  = number<std::uint64_t>(words[5]);
+            const auto tsize = number<std::uint64_t>(words[6]);
+            e.file           = fileIdOf(Ref{*id, size}, tsize);
+            e.reserved       = words[7] == "1";
+            schedule.entries.push_back(e);
+         }
+         else if (words[0] == "decided" && n == 6)
+         {
+            Decided d;
+            d.first = number<std::uint32_t>(words[1]);
+            d.last  = number<std::uint32_t>(words[2]);
+            d.rank  = rankOf(words[3]);
+            d.place = number<std::uint32_t>(words[4]);
+            d.bytes = number<std::uint64_t>(words[5]);
+            schedule.decided.push_back(d);
+         }
+         else if (!other || !other(words))
+            notAState();
+      }
+      return schedule;
+   }
+
+   Bytes setDirectory(std::span<const Standing> entries)
+   {
+      std::vector<site_files::Entry> links;
+      for (const auto& e : entries)
+         links.push_back({e.name(), e.file.cid, e.file.tsize});
+      return site_files::folderNode(links);
+   }
+
+   std::string SetAt::line() const
+   {
+      std::string line = "checkpoint " + std::to_string(checkpoint) + " set " + hexOf(id) + " :";
+      for (const auto& e : entries)
+         line += " " + e.name() + " " + hexOf(e.file.ref.id) + " " + std::to_string(e.file.ref.size);
+      return line;
+   }
+
+   // ---- the files ----
+
+   std::filesystem::path fileOf(const std::filesystem::path& directory, const Checksum256& id)
+   {
+      return directory / (hexOf(id) + ".delta");
+   }
+
+   std::filesystem::path scheduleFile(const std::filesystem::path& sets, std::uint32_t checkpoint)
+   {
+      char name[16];
+      std::snprintf(name, sizeof(name), "%08x.state", checkpoint);
+      return sets / name;
+   }
+
+   void keepSchedule(const std::filesystem::path& sets, const Schedule& schedule)
+   {
+      if (!schedule.checkpoint)
+         return;
+      auto path    = scheduleFile(sets, *schedule.checkpoint);
+      auto partial = path;
+      partial.replace_extension("state-partial");
+      writeThenName(partial, path, schedule.toText());
+   }
+
+   std::optional<Schedule> scheduleBefore(const std::filesystem::path& sets, std::uint32_t before)
+   {
+      std::optional<std::uint32_t> found;
+      std::error_code              ec;
+      for (std::filesystem::directory_iterator it{sets, ec}, end; !ec && it != end;
+           it.increment(ec))
+      {
+         const auto name = it->path().filename().string();
+         if (name.size() != 8 + 6 || !name.ends_with(".state"))
+            continue;
+         std::uint32_t checkpoint = 0;
+         bool          digits     = true;
+         for (std::size_t i = 0; i < 8 && digits; ++i)
+         {
+            const char ch = name[i];
+            int        v  = ch >= '0' && ch <= '9'   ? ch - '0'
+                            : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10
+                            : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10
+                                                     : -1;
+            digits        = v >= 0;
+            checkpoint    = checkpoint * 16 + static_cast<std::uint32_t>(v & 15);
+         }
+         if (!digits)
+            continue;
+         if (checkpoint < before && (!found || checkpoint > *found))
+            found = checkpoint;
+      }
+      if (!found)
          return std::nullopt;
-
-      // 0. Decided merges whose place has come
-      std::ranges::stable_sort(_decided, [](const Decided& a, const Decided& b)
-                               { return a.place != b.place ? a.place < b.place : a.first < b.first; });
-      while (!_decided.empty() && _decided.front().place <= number)
+      auto text = readText(scheduleFile(sets, *found));
+      if (!text)
+         return std::nullopt;
+      try
       {
-         auto decided = std::move(_decided.front());
-         _decided.erase(_decided.begin());
-         auto result = run(decided.inputs, decided.level, decided.toBase);
-         std::erase_if(_merged, [&](const Standing& standing)
-                       { return standing.first >= decided.first && standing.last <= decided.last; });
-         if (decided.toBase)
-            _base = result;
-         else
-            _merged.insert(std::ranges::lower_bound(_merged, result.first, {}, &Standing::first),
-                           result);
+         auto schedule = Schedule::fromText(*text);
+         if (schedule.checkpoint != found)
+            return std::nullopt;
+         return schedule;
       }
-
-      // 1. The level L delta of the range that ends here
-      _merged.push_back(run(_tail, _p.lowestLevel, false));
-      _tail.clear();
-
-      // 2. Upward: a range of level k of which all F deltas of level k - 1
-      //    stand and none is in a decided merge
-      std::uint32_t top = _p.lowestLevel;
-      for (const auto& standing : _merged)
-         top = std::max(top, standing.level);
-      for (std::uint32_t k = _p.lowestLevel + 1; k <= top + 1; ++k)
+      catch (Fault&)
       {
-         auto                                           wide = span(k);
-         std::map<std::uint64_t, std::vector<Standing>> groups;
-         for (const auto& standing : _merged)
-            if (standing.level == k - 1)
-               groups[standing.first / wide].push_back(standing);
-         for (auto& [m, group] : groups)
+         return std::nullopt;
+      }
+   }
+
+   Mapped::Mapped(const std::filesystem::path& path)
+   {
+      int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+      if (fd < 0)
+         fileFault(path, errnoText());
+      struct stat info;
+      if (::fstat(fd, &info) != 0)
+      {
+         auto why = errnoText();
+         ::close(fd);
+         fileFault(path, why);
+      }
+      _size = static_cast<std::size_t>(info.st_size);
+      if (_size != 0)
+      {
+         // A private read-only mapping of a file this process has open
+         void* at = ::mmap(nullptr, _size, PROT_READ, MAP_PRIVATE, fd, 0);
+         if (at == MAP_FAILED)
          {
-            if (group.size() != _p.fanOut ||
-                std::ranges::any_of(group, [](const Standing& x) { return x.reserved; }))
-               continue;
-            decide(number, std::move(group), k, false);
+            auto why = errnoText();
+            ::close(fd);
+            fileFault(path, why);
+         }
+         _at = static_cast<const unsigned char*>(at);
+      }
+      ::close(fd);
+   }
+
+   Mapped::Mapped(Mapped&& other) noexcept
+       : _at(std::exchange(other._at, nullptr)), _size(std::exchange(other._size, 0))
+   {
+   }
+
+   Mapped::~Mapped()
+   {
+      if (_size != 0)
+         ::munmap(const_cast<unsigned char*>(_at), _size);
+   }
+
+   namespace
+   {
+      // The file of a merged delta as it is written: cut every 1 MiB,
+      // each chunk hashed, then written. Named by its id when it is whole.
+      struct Output
+      {
+         Output(const std::filesystem::path& directory, std::uint32_t first, std::uint32_t last)
+             : directory(directory)
+         {
+            std::error_code ec;
+            std::filesystem::create_directories(directory, ec);
+            if (ec)
+               fileFault(directory, ec.message());
+            partial = directory / (entryName(first, last) + ".partial");
+            file.open(partial, std::ios::binary | std::ios::trunc);
+            if (!file)
+               fileFault(partial, "cannot be written");
+            buffer.reserve(2 * site_files::chunkSize);
+         }
+         // Hashes and writes the whole chunks of the buffer (all of it at
+         // the end)
+         void flush(bool end)
+         {
+            std::size_t at = 0;
+            while (buffer.size() - at >= site_files::chunkSize || (end && at < buffer.size()))
+            {
+               const auto n = std::min(site_files::chunkSize, buffer.size() - at);
+               chunks.push_back({sha256(buffer.data() + at, n), static_cast<std::uint32_t>(n)});
+               file.write(reinterpret_cast<const char*>(buffer.data() + at),
+                          static_cast<std::streamsize>(n));
+               if (!file)
+                  fileFault(partial, "cannot be written");
+               at += n;
+            }
+            buffer.erase(buffer.begin(), buffer.begin() + static_cast<std::ptrdiff_t>(at));
+         }
+         FileId finish()
+         {
+            flush(true);
+            auto made = fileIdOfChunks(chunks);
+            file.close();
+            if (!file)
+               fileFault(partial, "cannot be written");
+            std::error_code ec;
+            std::filesystem::rename(partial, fileOf(directory, made.ref.id), ec);
+            if (ec)
+               fileFault(partial, ec.message());
+            return made;
+         }
+         std::filesystem::path                              directory;
+         std::filesystem::path                              partial;
+         std::ofstream                                      file;
+         Bytes                                              buffer;
+         std::vector<std::pair<Checksum256, std::uint32_t>> chunks;
+      };
+   }  // namespace
+
+   // One merge into a file, a step at a time
+   struct Merger::Job
+   {
+      Job(std::vector<Mapped>          mapped,
+          std::vector<Bytes>           owned,
+          bool                         toBase,
+          const std::filesystem::path& directory,
+          std::uint32_t                first,
+          std::uint32_t                last)
+          : mapped(std::move(mapped)),
+            owned(std::move(owned)),
+            merge(views(), toBase),
+            output(directory, first, last)
+      {
+      }
+      std::vector<View> views() const
+      {
+         std::vector<View> result;
+         for (const auto& input : mapped)
+            result.push_back(input.view());
+         for (const auto& input : owned)
+            result.push_back(input);
+         return result;
+      }
+      bool step(std::size_t atLeast)
+      {
+         bool done = merge.step(output.buffer, atLeast);
+         output.flush(false);
+         return done;
+      }
+      // (the inputs: files, or bytes in memory; one kind in a job)
+      std::vector<Mapped> mapped;
+      std::vector<Bytes>  owned;
+      Merge               merge;
+      Output              output;
+   };
+
+   Merger::Merger(Parameters                           params,
+                  std::filesystem::path                merged,
+                  std::optional<std::filesystem::path> sets,
+                  std::optional<std::filesystem::path> state)
+       : schedule(params), _merged(std::move(merged)), _sets(std::move(sets)), _state(std::move(state))
+   {
+      params.check();
+      std::error_code ec;
+      std::filesystem::create_directories(_merged, ec);
+      if (ec)
+         fileFault(_merged, ec.message());
+      // What a merge that was under way left
+      for (std::filesystem::directory_iterator it{_merged, ec}, end; !ec && it != end;
+           it.increment(ec))
+      {
+         if (it->path().extension() == ".partial")
+         {
+            std::error_code ignored;
+            std::filesystem::remove(it->path(), ignored);
          }
       }
-
-      // 3. The base
-      if (std::ranges::none_of(_decided, [](const Decided& d) { return d.toBase; }))
+      if (_state)
       {
-         std::vector<Standing> inputs;
-         std::uint64_t         expected = _base ? std::uint64_t(_base->last) + 1 : firstBlock;
-         std::uint64_t         sum      = 0;
-         for (const auto& standing : _merged)
+         if (auto text = readText(*_state))
          {
-            if (standing.first != expected || standing.reserved)
-               break;
-            inputs.push_back(standing);
-            sum += standing.file.ref.size;
-            expected = std::uint64_t(standing.last) + 1;
-         }
-         if (!inputs.empty() && 2 * sum >= (_base ? _base->file.ref.size : 0))
-         {
-            if (_base)
-               inputs.insert(inputs.begin(), *_base);
-            decide(number, std::move(inputs), 0, true);
+            adopt(*text);
+            if (schedule.params != params)
+               throw Fault("state delta merge: this node's merged deltas were made with fan-out " +
+                           std::to_string(schedule.params.fanOut) + ", lowest level " +
+                           std::to_string(schedule.params.lowestLevel) + " and rate " +
+                           std::to_string(schedule.params.rate) + ", and it is started with " +
+                           std::to_string(params.fanOut) + ", " +
+                           std::to_string(params.lowestLevel) + " and " +
+                           std::to_string(params.rate));
          }
       }
+   }
 
-      // 4. The set
-      std::vector<SetEntry> set;
-      if (_base)
-         set.push_back({_base->first, _base->last, _base->file});
-      for (const auto& standing : _merged)
-         set.push_back({standing.first, standing.last, standing.file});
+   Merger::~Merger()                 = default;
+   Merger::Merger(Merger&&) noexcept = default;
+
+   void Merger::adopt(std::string_view text)
+   {
+      std::map<Range, FileId> ready;
+      schedule = Schedule::fromText(
+          text, [&](std::span<const std::string_view> words)
+          {
+             if (words[0] != "ready" || words.size() != 6)
+                return false;
+             try
+             {
+                auto id = digestOfHex(words[3]);
+                if (!id)
+                   return false;
+                const auto made = fileIdOf(Ref{*id, number<std::uint64_t>(words[4])},
+                                           number<std::uint64_t>(words[5]));
+                ready[{number<std::uint32_t>(words[1]), number<std::uint32_t>(words[2])}] = made;
+                return true;
+             }
+             catch (Fault&)
+             {
+                return false;
+             }
+          });
+      // (a result whose file is not there is made again)
+      std::erase_if(ready, [&](const auto& item)
+                    {
+                       std::error_code ec;
+                       return !std::filesystem::exists(fileOf(_merged, item.second.ref.id), ec);
+                    });
+      _ready = std::move(ready);
+      _jobs.clear();
+   }
+
+   std::string Merger::stateText() const
+   {
+      auto text = schedule.toText();
+      // (in the order of their ranges)
+      for (const auto& [range, made] : _ready)
+         text += "ready " + std::to_string(range.first) + " " + std::to_string(range.second) + " " +
+                 hexOf(made.ref.id) + " " + std::to_string(made.ref.size) + " " +
+                 std::to_string(made.tsize) + "\n";
+      return text;
+   }
+
+   void Merger::keepState() const
+   {
+      if (!_state)
+         return;
+      auto partial = *_state;
+      partial.replace_extension("partial");
+      writeThenName(partial, *_state, stateText());
+   }
+
+   std::set<Checksum256> Merger::names() const
+   {
+      std::set<Checksum256> result;
+      for (const auto& entry : schedule.entries)
+         result.insert(entry.file.ref.id);
+      for (const auto& [range, made] : _ready)
+         result.insert(made.ref.id);
+      return result;
+   }
+
+   std::set<std::filesystem::path> Merger::writing() const
+   {
+      std::set<std::filesystem::path> result;
+      for (const auto& [range, job] : _jobs)
+         result.insert(job->output.partial);
+      return result;
+   }
+
+   Merger::Job& Merger::jobOf(const Decided& decided)
+   {
+      const Range range{decided.first, decided.last};
+      auto        found = _jobs.find(range);
+      if (found == _jobs.end())
+      {
+         std::vector<Mapped> inputs;
+         for (const auto& entry : schedule.inputsOf(decided))
+         {
+            const auto path = fileOf(_merged, entry.file.ref.id);
+            inputs.emplace_back(path);
+            if (inputs.back().view().size() != entry.file.ref.size)
+               fileFault(path, "not the " + std::to_string(entry.file.ref.size) +
+                                   " bytes of the delta");
+         }
+         found = _jobs
+                     .emplace(range, std::make_unique<Job>(std::move(inputs), std::vector<Bytes>{},
+                                                           decided.rank.base, _merged,
+                                                           decided.first, decided.last))
+                     .first;
+      }
+      return *found->second;
+   }
+
+   bool Merger::step(const Decided& decided, std::size_t atLeast)
+   {
+      const Range range{decided.first, decided.last};
+      if (_ready.contains(range))
+         return true;
+      try
+      {
+         auto& job = jobOf(decided);
+         if (!job.step(atLeast))
+            return false;
+         if (pause)
+            std::this_thread::sleep_for(*pause);
+         auto made = job.output.finish();
+         _jobs.erase(range);
+         _ready[range] = made;
+         keepState();
+         return true;
+      }
+      catch (std::exception& e)
+      {
+         // A refused merge writes nothing
+         if (auto found = _jobs.find(range); found != _jobs.end())
+         {
+            auto partial = found->second->output.partial;
+            _jobs.erase(found);
+            std::error_code ignored;
+            std::filesystem::remove(partial, ignored);
+         }
+         throw Fault("blocks " + std::to_string(decided.first) + " to " +
+                     std::to_string(decided.last) + ": " + e.what());
+      }
+   }
+
+   bool Merger::work(std::size_t atLeast)
+   {
+      const Decided* next = nullptr;
+      for (const auto& d : schedule.decided)
+      {
+         if (_ready.contains({d.first, d.last}))
+            continue;
+         if (!next || d.place < next->place || (d.place == next->place && d.first < next->first))
+            next = &d;
+      }
+      if (!next)
+         return false;
+      const Decided decided = *next;
+      step(decided, atLeast);
+      return true;
+   }
+
+   SetAt Merger::checkpoint(std::uint32_t at, const BlockDelta& blockDelta)
+   {
+      if (at != schedule.nextCheckpoint())
+         fault("merge: checkpoints are done in order");
+      // The level-L merge first, into its file: nothing of the schedule
+      // is changed until every result of this checkpoint is at hand.
+      const auto [first, last] = schedule.params.rangeAt(at);
+      std::vector<Bytes> inputs;
+      for (std::uint64_t block = first; block <= last; ++block)
+         inputs.push_back(blockDelta(static_cast<std::uint32_t>(block)));
+      const std::size_t step8 = 8 * site_files::chunkSize;
+      FileId            level;
+      if (inputs.size() == 1)
+      {
+         // A range of one block: its delta is the block's
+         level           = fileId(inputs.front());
+         const auto path = fileOf(_merged, level.ref.id);
+         writeWhole(path, {reinterpret_cast<const char*>(inputs.front().data()),
+                           inputs.front().size()});
+      }
+      else
+      {
+         std::unique_ptr<Job> job;
+         try
+         {
+            job = std::make_unique<Job>(std::vector<Mapped>{}, std::move(inputs), false, _merged,
+                                        first, last);
+            while (!job->step(step8))
+            {
+            }
+            if (pause)
+               std::this_thread::sleep_for(*pause);
+            level = job->output.finish();
+         }
+         catch (std::exception& e)
+         {
+            if (job)
+            {
+               auto partial = job->output.partial;
+               job.reset();
+               std::error_code ignored;
+               std::filesystem::remove(partial, ignored);
+            }
+            throw Fault("blocks " + std::to_string(first) + " to " + std::to_string(last) + ": " +
+                        e.what());
+         }
+      }
+      // Step 0: what takes its place here is finished first
+      const auto due = schedule.due(at);
+      for (const auto& decided : due)
+         while (!step(decided, step8))
+         {
+         }
+      for (const auto& decided : due)
+      {
+         auto found = _ready.find({decided.first, decided.last});
+         auto made  = found->second;
+         _ready.erase(found);
+         schedule.place(decided, made);
+      }
+      // Step 1
+      schedule.stand(first, last, level);
+      // Steps 2 and 3
+      schedule.decideAt(at);
+      // Step 4
+      schedule.done(at);
+      SetAt set;
+      set.checkpoint = at;
+      set.directory  = setDirectory(schedule.entries);
+      set.id         = sha256(set.directory.data(), set.directory.size());
+      set.entries    = schedule.entries;
+      if (_sets)
+      {
+         std::error_code ec;
+         std::filesystem::create_directories(*_sets, ec);
+         if (ec)
+            fileFault(*_sets, ec.message());
+         char name[16];
+         std::snprintf(name, sizeof(name), "%08x.set", at);
+         writeWhole(*_sets / name, {reinterpret_cast<const char*>(set.directory.data()),
+                                    set.directory.size()});
+         // The schedule at this checkpoint, beside its set: what a node
+         // that joins from this set (and not from the newest) is given
+         // to go on merging from.
+         keepSchedule(*_sets, schedule);
+      }
+      keepState();
       return set;
    }
+
+   std::optional<SetAt> Merger::set() const
+   {
+      if (!schedule.checkpoint)
+         return std::nullopt;
+      SetAt set;
+      set.checkpoint = *schedule.checkpoint;
+      set.directory  = setDirectory(schedule.entries);
+      set.id         = sha256(set.directory.data(), set.directory.size());
+      set.entries    = schedule.entries;
+      return set;
+   }
+
    std::optional<std::uint32_t> numberOf(DbId db)
    {
       switch (db)
