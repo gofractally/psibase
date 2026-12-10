@@ -480,6 +480,58 @@ namespace psibase
                    finality)
    };
 
+   /// The record of a block whose header reveals a delta set: a row of
+   /// `DbId::deltaReveal`, under the key `reveal` (a block number, as in
+   /// `blockLog`). Rule L1 of doc/consensus/delta-set-attestation.md, and
+   /// its section 10; the Rust node's `DeltaRevealRecord`. Not consensus.
+   ///
+   /// - `reveal`: the block whose header has `deltaSet`; `through` and
+   ///   `id`: the set it names.
+   /// - `headers`: the headers of the blocks `reveal` to the proven one, in
+   ///   order, each `pssz(BlockHeader)` with `authCode` absent (the bytes a
+   ///   block's id is the hash of); each names the id of the one before it
+   ///   as `previous`. Empty until the node has the proof.
+   /// - `proofKind` `none`: the node has no proof yet (or the reveal is
+   ///   inside a change of the producers, of which none is kept).
+   ///   `endSignature`: the producers are CFT; the last header's
+   ///   `commitNum` is at least `reveal` and `proof` is that block's
+   ///   signature by its producer. `blockConfirm`: the producers are BFT;
+   ///   `proof` is the `BlockConfirm` of the last header's block.
+   struct DeltaRevealRecord
+   {
+      BlockNum                       reveal  = 0;
+      BlockNum                       through = 0;
+      Checksum256                    id{};
+      std::vector<std::vector<char>> headers;
+      std::uint8_t                   proofKind = 0;
+      std::vector<char>              proof;
+
+      static constexpr std::uint8_t none         = 0;
+      static constexpr std::uint8_t endSignature = 1;
+      static constexpr std::uint8_t blockConfirm = 2;
+      static constexpr auto         db           = psibase::DbId::deltaReveal;
+      friend bool operator==(const DeltaRevealRecord&, const DeltaRevealRecord&) = default;
+      PSIO_REFLECT(DeltaRevealRecord, reveal, through, id, headers, proofKind, proof)
+   };
+
+   /// What a node gives a node that joins by an attested delta set
+   /// (doc/consensus/delta-set-attestation.md, section 5, steps 1 and 2):
+   ///
+   /// - `changes`: every header that starts, commits or ends a change of
+   ///   the producers from the chain's first block to before the reveal, in
+   ///   order: each a `SignedBlock` without transactions, with the block's
+   ///   signature and the `BlockConfirm` the node holds for it, and with
+   ///   `authCode` where the header has it (the verify services of the
+   ///   producers it brings in).
+   /// - `reveal`: the record of the revealing block.
+   struct DeltaSetProof
+   {
+      std::vector<std::vector<char>> changes;
+      DeltaRevealRecord              reveal;
+      friend bool operator==(const DeltaSetProof&, const DeltaSetProof&) = default;
+      PSIO_REFLECT(DeltaSetProof, changes, reveal)
+   };
+
    struct SnapshotStateItem
    {
       snapshot::StateChecksum               state;

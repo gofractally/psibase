@@ -373,6 +373,7 @@ fn rust_and_cpp_declare_the_same_types() {
     same_schema_and_bytes::<SignedBlock>(&mut f, "SignedBlock");
     same_schema_and_bytes::<ProducerChangeFinality>(&mut f, "ProducerChangeFinality");
     same_schema_and_bytes::<ProducerChangeRecord>(&mut f, "ProducerChangeRecord");
+    same_schema_and_bytes::<DeltaRevealRecord>(&mut f, "DeltaRevealRecord");
     same_schema_and_bytes::<ScheduledSnapshotRow>(&mut f, "ScheduledSnapshotRow");
     same_schema_and_bytes::<LogTruncateRow>(&mut f, "LogTruncateRow");
     same_schema_and_bytes::<IPV4Address>(&mut f, "IPV4Address");
