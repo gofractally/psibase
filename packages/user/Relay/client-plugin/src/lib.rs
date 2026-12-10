@@ -182,7 +182,7 @@ async fn name_parts(given: &relay_core::NameProof, channel: &str) -> Result<Name
         evidence.push(piece(&given.root));
     }
     evidence.push(piece(&given.events));
-    let args = psio::to_pssz(&(channel_id, root, events, given.event.serial, given.event.time, given.event.name.clone(), given.event.description.clone()));
+    let args = psio::to_pssz(&(channel_id, root, events, given.event.serial, given.event.time, given.event.name.clone(), given.event.description.clone(), given.event.logo));
     Ok(NameParts { held: false, evidence, args })
 }
 
@@ -456,9 +456,9 @@ impl ApiHandler for Relay {
         let from = chain_of(&from_chain)?;
         let channel = channel.as_deref().map(channel_of).transpose()?;
         let (channel, _) = query::channel_for(&caller()?, &from, channel.as_deref()).await.map_err(|why| Error::of(failure::NO_CHANNEL, why))?;
-        let (name, name_time, _, same_name, description) = query::name_of(&channel).await?;
+        let (name, name_time, _, same_name, description, logo) = query::name_of(&channel).await?;
         let same_name = same_name.iter().map(|other| id_of(other)).collect::<Result<Vec<_>>>()?;
-        Ok(api::Described { channel: id_of(&channel)?, chain: from_chain, name, description, name_time, same_name, provider: provider_of(&from).await?.unwrap_or_default() })
+        Ok(api::Described { channel: id_of(&channel)?, chain: from_chain, name, description, logo, name_time, same_name, provider: provider_of(&from).await?.unwrap_or_default() })
     }
 
     async fn set_name(&self, from_chain: Vec<u8>, channel: Option<Vec<u8>>) -> Result<()> {
@@ -490,7 +490,7 @@ impl ApiHandler for Relay {
             tx.evidence(piece.verify_service, piece.claim, piece.proof);
         }
         tx.evidence(piece.verify_service, piece.claim, piece.proof);
-        tx.add("setName", psio::to_pssz(&(channel_id, checkpoint, events, event.serial, event.time, event.name, event.description)));
+        tx.add("setName", psio::to_pssz(&(channel_id, checkpoint, events, event.serial, event.time, event.name, event.description, event.logo)));
         tx.submit().await.map(|_| ())
     }
 
@@ -669,7 +669,7 @@ impl ApiHandler for Relay {
             return Err(Error::new("those bytes are not a chain's name with its proof"));
         };
         let parts = name_parts(&given, &channel_of(&channel)?).await?;
-        let answer = |held: bool| api::Named { held, serial: given.event.serial, time: given.event.time, name: given.event.name.clone(), description: given.event.description.clone() };
+        let answer = |held: bool| api::Named { held, serial: given.event.serial, time: given.event.time, name: given.event.name.clone(), description: given.event.description.clone(), logo: given.event.logo.map(|logo| logo.to_vec()).unwrap_or_default() };
         if parts.held {
             return Ok(answer(true));
         }
@@ -784,6 +784,7 @@ impl ApiHandler for Relay {
             }
             said.name = given.event.name;
             said.description = given.event.description;
+            said.logo = given.event.logo.map(|logo| logo.to_vec()).unwrap_or_default();
         }
         Ok(said)
     }
@@ -824,6 +825,7 @@ impl ApiHandler for Relay {
             let parts = name_parts(&given, &channel_hex).await?;
             linked.name = given.event.name.clone();
             linked.description = given.event.description.clone();
+            linked.logo = given.event.logo.map(|logo| logo.to_vec()).unwrap_or_default();
             if !parts.held {
                 for (service, claim, proof) in parts.evidence {
                     tx.evidence(service, claim, proof);

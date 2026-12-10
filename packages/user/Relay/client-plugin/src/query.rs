@@ -71,9 +71,9 @@ pub async fn channel_for(service: &str, chain: &str, given: Option<&str>) -> std
 
 /// What this chain holds of a channel's name: (name or empty, its
 /// time, its serial, the other channels with the same name, the
-/// description that came with it).
-pub async fn name_of(channel: &str) -> Result<(String, i64, u32, Vec<String>, String)> {
-    let data = data("query { chains { channel name description nameTime nameSerial sameName } }".to_string()).await?;
+/// description and the logo's hash that came with it).
+pub async fn name_of(channel: &str) -> Result<(String, i64, u32, Vec<String>, String, Vec<u8>)> {
+    let data = data("query { chains { channel name description logo nameTime nameSerial sameName } }".to_string()).await?;
     let row = data["chains"]
         .as_array()
         .and_then(|rows| rows.iter().find(|row| row["channel"].as_str().map(str::to_lowercase).as_deref() == Some(channel)))
@@ -84,6 +84,7 @@ pub async fn name_of(channel: &str) -> Result<(String, i64, u32, Vec<String>, St
         row["nameSerial"].as_u64().unwrap_or(0) as u32,
         row["sameName"].as_array().map(|all| all.iter().filter_map(|c| c.as_str().map(str::to_lowercase)).collect()).unwrap_or_default(),
         row["description"].as_str().unwrap_or("").to_string(),
+        row["logo"].as_str().and_then(relay_core::unhex32).map(|logo| logo.to_vec()).unwrap_or_default(),
     ))
 }
 
@@ -127,7 +128,7 @@ pub async fn own_claim() -> Result<Vec<u8>> {
 }
 
 /// The members of a channel's row the plugin asks `relay+1` for.
-const NETWORK_ROW: &str = "channel chain name description nameTime sameName endorsed anyOneProducer changes latestCheckpoint { number time }";
+const NETWORK_ROW: &str = "channel chain name description logo nameTime sameName endorsed anyOneProducer changes latestCheckpoint { number time }";
 
 /// A channel's row as `relay+1` gives it. (The service's answer is
 /// GraphQL: an id is hex text in it.)
@@ -139,6 +140,7 @@ fn network_row(row: &Value) -> Result<crate::api::Network> {
         chain: id(&row["chain"]).ok_or_else(|| left_out("a channel's chain"))?,
         name: row["name"].as_str().unwrap_or("").to_string(),
         description: row["description"].as_str().unwrap_or("").to_string(),
+        logo: id(&row["logo"]).unwrap_or_default(),
         name_time: seconds(&row["nameTime"]),
         same_name: row["sameName"].as_array().map(|all| all.iter().filter_map(id).collect()).unwrap_or_default(),
         endorsed: row["endorsed"].as_bool().unwrap_or(false),

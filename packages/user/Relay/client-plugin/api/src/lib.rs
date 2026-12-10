@@ -152,6 +152,11 @@ pub struct Described {
     /// plain text, at most 80 characters; empty: nothing. Its own
     /// producers' word, as the name is.
     pub description: String,
+    /// The SHA-256 of that chain's logo, 32 bytes, from the same name
+    /// event; empty: it has none. A page that fetches the image (from
+    /// `branding.<address>/network_logo`) shows it only if it hashes to
+    /// this.
+    pub logo: Vec<u8>,
     /// When the other chain emitted that name: seconds since 1970 by its
     /// own clock; 0 with no name. For "as of".
     pub name_time: i64,
@@ -181,6 +186,11 @@ pub struct Network {
     /// What the chain says of itself, proven with the name: one line of
     /// plain text, at most 80 characters; empty: nothing.
     pub description: String,
+    /// The SHA-256 of that chain's logo, 32 bytes, from the same name
+    /// event; empty: it has none. A page that fetches the image (from
+    /// `branding.<address>/network_logo`) shows it only if it hashes to
+    /// this.
+    pub logo: Vec<u8>,
     /// When the other chain emitted that name: seconds since 1970 by its
     /// own clock; 0 with no name.
     pub name_time: i64,
@@ -267,6 +277,11 @@ pub struct Offered {
     /// itself; empty where no name was given.
     pub name: String,
     pub description: String,
+    /// The SHA-256 of that chain's logo, 32 bytes, from the same name
+    /// event; empty: it has none. A page that fetches the image (from
+    /// `branding.<address>/network_logo`) shows it only if it hashes to
+    /// this.
+    pub logo: Vec<u8>,
     /// The changes of producers since that chain's first block.
     pub changes: u32,
     /// Its producers are crash-tolerant: a proof from it is the word of
@@ -291,6 +306,11 @@ pub struct Linked {
     /// them; empty where none was given.
     pub name: String,
     pub description: String,
+    /// The SHA-256 of that chain's logo, 32 bytes, from the same name
+    /// event; empty: it has none. A page that fetches the image (from
+    /// `branding.<address>/network_logo`) shows it only if it hashes to
+    /// this.
+    pub logo: Vec<u8>,
 }
 
 /// Where the person goes back to after a request ([`Api::finish`]):
@@ -328,6 +348,11 @@ pub struct Named {
     pub name: String,
     /// What the chain says of itself in that event; empty: nothing.
     pub description: String,
+    /// The SHA-256 of that chain's logo, 32 bytes, from the same name
+    /// event; empty: it has none. A page that fetches the image (from
+    /// `branding.<address>/network_logo`) shows it only if it hashes to
+    /// this.
+    pub logo: Vec<u8>,
 }
 
 interface! {

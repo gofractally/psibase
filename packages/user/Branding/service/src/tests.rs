@@ -134,4 +134,56 @@ mod tests {
         assert_eq!((events[3].serial, events[3].name.as_str(), events[3].description.as_str(), said().as_str()), (4, "renamed2", "", ""));
         Ok(())
     }
+
+    // THE NETWORK'S LOGO IS PROVEN BY ITS HASH: the branding account sets
+    // an image of at most 32 KiB (PNG, JPEG or WebP), which this service
+    // stores on its own site, and the name event carries the image's
+    // SHA-256. A change is emitted at once; the same image again emits
+    // nothing; removing it emits an event with no logo.
+    #[psibase::test_case(packages("Branding", "Merkle"))]
+    fn the_logos_hash_is_emitted_with_the_name(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        chain.new_account(account!("alice"))?;
+        let set = |who: AccountNumber, kind: &str, image: &[u8]| Wrapper::push_from(&chain, who).setLogo(kind.to_string(), image.to_vec()).get();
+        let said = || -> Option<String> {
+            let reply: serde_json::Value = chain.graphql(Wrapper::SERVICE, "query { networkLogo }").unwrap();
+            reply["data"]["networkLogo"].as_str().map(str::to_string)
+        };
+        let hex = |hash: &psibase::Checksum256| -> String { hash.iter().map(|b| format!("{b:02x}")).collect() };
+        Wrapper::push_from(&chain, Wrapper::SERVICE).setNetworkName("renamed1".to_string()).get()?;
+        chain.finish_block();
+        assert_eq!((name_events(&chain)[0].logo, said()), (None, None), "none is the default");
+
+        // Refused: another account; not an image of the three kinds; none; more than 32 KiB.
+        let image = b"\x89PNG a small picture".to_vec();
+        assert!(set(account!("alice"), "image/png", &image).unwrap_err().to_string().contains("Only the 'branding' account"));
+        assert!(set(Wrapper::SERVICE, "image/gif", &image).unwrap_err().to_string().contains("a PNG, JPEG or WebP image"));
+        assert!(set(Wrapper::SERVICE, "text/html", &image).unwrap_err().to_string().contains("a PNG, JPEG or WebP image"));
+        assert!(set(Wrapper::SERVICE, "image/png", &[]).unwrap_err().to_string().contains("at most 32 KiB"));
+        assert!(set(Wrapper::SERVICE, "image/png", &vec![7u8; crate::MAX_LOGO + 1]).unwrap_err().to_string().contains("at most 32 KiB"));
+        assert_eq!(said(), None);
+
+        set(Wrapper::SERVICE, "image/png", &image)?;
+        chain.finish_block();
+        let events = name_events(&chain);
+        assert_eq!((events.len(), events[1].serial, events[1].name.as_str(), events[1].logo), (2, 2, "renamed1", Some(psibase::sha256(&image))));
+        assert_eq!(said(), Some(hex(&psibase::sha256(&image))));
+        // The same image again: nothing is emitted. Exactly 32 KiB: taken.
+        set(Wrapper::SERVICE, "image/png", &image)?;
+        chain.finish_block();
+        assert_eq!(name_events(&chain).len(), 2);
+        let largest = vec![7u8; crate::MAX_LOGO];
+        set(Wrapper::SERVICE, "image/webp", &largest)?;
+        chain.finish_block();
+        assert_eq!(name_events(&chain)[2].logo, Some(psibase::sha256(&largest)));
+        // Removed: an event with no logo; removed again: nothing.
+        Wrapper::push_from(&chain, Wrapper::SERVICE).removeLogo().get()?;
+        chain.finish_block();
+        let events = name_events(&chain);
+        assert_eq!((events.len(), events[3].logo, said()), (4, None, None));
+        Wrapper::push_from(&chain, Wrapper::SERVICE).removeLogo().get()?;
+        chain.finish_block();
+        assert_eq!(name_events(&chain).len(), 4);
+        assert!(Wrapper::push_from(&chain, account!("alice")).removeLogo().get().unwrap_err().to_string().contains("Only the 'branding' account"));
+        Ok(())
+    }
 }
