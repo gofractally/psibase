@@ -488,6 +488,23 @@ snapshot, and is written by the node alone.
 | The node's record of that revealing block | It never gets a proof: the headers from it to the proven block do not all have one `consensusState`. The same for a reveal of which the node held no confirm within 256 blocks |
 | A joiner | Is given the newest record that has a proof: the reveal before the change. It takes that older set, a longer tail (the block deltas up to that revealing block), and then runs the blocks from there, through the change, as any node does. Once a reveal after the change is proven it is given that one, with the change's headers. `light_records.rs`, `a_joiner_is_given_the_reveal_before_a_change_until_one_after_it_is_proven` |
 
+**A set whose checkpoint is within a change of the producers** cannot
+be joined from (`state-deltas.md`, section 12: a set does not carry the
+auth services of the outgoing producers). By C9 such a checkpoint is
+never attested, so the attested set a proof names is not one. A joiner
+does not rely on that: given a set that is refused for it, it applies
+nothing, asks the node for the proof of the newest attested set before
+that checkpoint (`delta-set-proof/before/<N>`, below), checks that proof
+from the chain's first block as it checked the first, and joins from
+that set. It fails only when the node has no older attested set it can
+prove and give the blocks after: "the attested delta set at block C is
+within a change of the producers and cannot be joined from, and the
+node has no older attested set it can prove and give the blocks after.
+Nothing was applied". With `--trusted-head` the same fallback takes the
+node's newest older set, unattested (live: `delta_join_live.py`, phase
+g). The attested fallback has no test on real nodes: no chain that
+follows C9 makes the case.
+
 With checkpoints far apart and a change of the producers under way at
 every reveal a chain would have no new reveal a joiner can use, and
 its tail would grow; proving a reveal inside a change (both sets'
@@ -504,6 +521,11 @@ DeltaSetProof {
   reveal:  DeltaRevealRecord  // the newest one that has its proof
 }
 ```
+
+`GET /native/admin/rs/delta-set-proof/before/<N>` (N a block number in
+decimal, no leading zero): the same, of the newest record that has its
+proof and whose set has its checkpoint before block N. 404 if there is
+none.
 
 `changes`: for every change of the producers that ended before the
 revealing block (the node's `producerChange` records), the headers of

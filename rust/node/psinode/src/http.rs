@@ -436,10 +436,13 @@ fn hub_config(args: &HubArgs, system: &Rc<SystemContext>, events: &mpsc::Unbound
     http.extra_get_under.push((
         DELTA_SET_PROOF_TARGET,
         Box::new(|node: &HttpNode, rest: &[u8]| {
-            if rest != b"newest" {
-                return None;
-            }
-            match crate::delta_proof::build(&node.system.shared_database) {
+            // `newest`, or `before/<N>`: the newest whose set has its
+            // checkpoint before block N.
+            let before = match rest {
+                b"newest" => None,
+                _ => Some(std::str::from_utf8(rest).ok()?.strip_prefix("before/")?.parse::<u32>().ok().filter(|n| n.to_string().as_bytes() == &rest[7..])?),
+            };
+            match crate::delta_proof::build_before(&node.system.shared_database, before) {
                 Ok(proof) => proof.map(|proof| match std::env::var("PSINODE_RS_TEST_DELTA_PROOF") {
                     Ok(how) => psio::to_pssz(&crate::delta_proof::forged(proof, &how)),
                     Err(_) => psio::to_pssz(&proof),

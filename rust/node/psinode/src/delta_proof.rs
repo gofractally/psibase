@@ -29,6 +29,13 @@ use psinode_net::BlockConfirm;
 /// after a change of the producers and has not that part of the block
 /// log).
 pub fn build(shared: &SharedDatabase) -> Result<Option<DeltaSetProof>, String> {
+    build_before(shared, None)
+}
+
+/// [`build`], of the newest such revealing block whose set has its
+/// checkpoint before the block `before`: for a joiner that cannot join
+/// from a newer set (its checkpoint is within a change of consensus).
+pub fn build_before(shared: &SharedDatabase, before: Option<BlockNum>) -> Result<Option<DeltaSetProof>, String> {
     let database = Database::new(shared.clone(), shared.get_head());
     let _reading = database.start_read().map_err(|e| e.to_string())?;
     // The newest record that has its proof.
@@ -49,7 +56,7 @@ pub fn build(shared: &SharedDatabase) -> Result<Option<DeltaSetProof>, String> {
             .kv_get_raw(DbId::BlockLog, &psio::to_key(&(record.through + 1)))
             .map_err(|e| e.to_string())?
             .is_some();
-        if record.proofKind != DeltaRevealRecord::NONE && has_tail {
+        if record.proofKind != DeltaRevealRecord::NONE && has_tail && before.is_none_or(|before| record.through < before) {
             reveal = Some(record);
             break;
         }
@@ -129,6 +136,21 @@ pub fn inherited_key() -> Vec<u8> {
 /// later its own newer records on top of these headers.
 pub fn keep(shared: &SharedDatabase, proof: &DeltaSetProof) -> Result<(), String> {
     let writer = shared.create_writer();
+    // A joiner keeps one proof: the one it joins by. (It took a newer
+    // one first if that one's set could not be joined from; the database
+    // has no state, so no record here is its own.)
+    let mut from = Vec::new();
+    loop {
+        let found = {
+            let database = Database::new(shared.clone(), shared.get_head());
+            let _reading = database.start_read().map_err(|e| e.to_string())?;
+            database.kv_greater_equal_raw(DbId::DeltaReveal, &from, 0).map_err(|e| e.to_string())?
+        };
+        let Some(row) = found else { break };
+        shared.kv_remove_subjective(&writer, DbId::DeltaReveal, &row.key).map_err(|e| e.to_string())?;
+        from = row.key;
+        from.push(0);
+    }
     shared
         .kv_put_subjective(&writer, DbId::DeltaReveal, &inherited_key(), &psio::to_pssz(&proof.changes))
         .and_then(|()| {

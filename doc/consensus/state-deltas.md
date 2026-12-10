@@ -864,7 +864,16 @@ The joiner (`psinode-rs-delta-sync`, which asks for a set unless
    head's entry (section 6); its bytes are kept, not applied. The set
    is refused if the checkpoint is within a change of consensus (the
    light tree's record of the outgoing producers' auth services is not
-   in a delta: not built);
+   in a delta), with "delta set: the checkpoint is within a change of
+   consensus: such a set cannot be joined from, an older one can", and
+   nothing of it is applied. The joiner then falls back by itself: it
+   asks the same node for the newest set before that checkpoint (and
+   again, if that one is within a change too), says so in its log
+   ("Delta join: the delta set at block C is within a change of the
+   producers and cannot be joined from: nothing of it was applied. The
+   newest set before it is asked for"), and takes the block deltas from
+   that older checkpoint on, through the change. It fails only when the
+   node has no older set, or not the block deltas after it;
 7. goes on with the block deltas after the checkpoint as in section 5.
 
 A joiner that is stopped before step 6 is published has no state and
@@ -889,7 +898,8 @@ the operator trusts, and only the join opens the database:
 | A node with `--delta-sync-from` and `--trusted-genesis` | Continues to the block that revealed the attested set, from the proof the database kept when the join began, checked again from the chain's first block as the option names it now (in an empty database beside the mark, `join-unfinished.proof-check`, removed again). A proof that does not check is refused with the same text as above |
 | A join that finds the database at or past its block (it ended, and was stopped before the mark went) | Removes the mark |
 
-A file and not a row: it is there before the first
+A set that is refused when it is applied leaves no mark on a database
+that had no state. A file and not a row: it is there before the first
 transaction of the store and gone after the last, and it is no state of
 the chain.
 

@@ -60,6 +60,14 @@ pub fn directory_of(database: &Path) -> PathBuf {
     database.join("state-deltas")
 }
 
+/// What a set whose checkpoint is within a change of consensus is refused
+/// with: a set does not carry the auth services of the outgoing
+/// producers as they were when the change began, which the light tree of
+/// such a block holds. Nothing of the set is applied; a joiner takes the
+/// newest set before it (`psinode::delta_join`).
+pub const SET_WITHIN_CHANGE: &str =
+    "delta set: the checkpoint is within a change of consensus: such a set cannot be joined from, an older one can";
+
 /// What a database that holds a join by deltas that did not finish is
 /// refused with by everything that opens it but the join
 /// ([`join_mark`]).
@@ -903,10 +911,7 @@ fn apply_set_naming(
     // The light tree of a block within a change of consensus holds the
     // auth services of the outgoing producers as they were when the
     // change began: a set does not carry them.
-    check(
-        after.expect("checked").consensus.next.is_none(),
-        "delta set: the checkpoint is within a change of consensus; joining from such a set is not built",
-    )?;
+    check(after.expect("checked").consensus.next.is_none(), SET_WITHIN_CHANGE)?;
     database.set_prev_auth_services(None)?;
     let named = match head_delta {
         Some(head_delta) => {

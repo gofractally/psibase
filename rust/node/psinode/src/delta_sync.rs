@@ -194,6 +194,10 @@ pub struct JoinOptions {
     /// this id, which a header of an irreversible block names
     /// (`crate::delta_proof`). Then `trusted_head` is that block.
     pub attested: Option<(BlockNum, Checksum256)>,
+    /// A set is asked for from before this block, where that is lower
+    /// than what the trusted head asks: the set at this checkpoint was
+    /// refused (`state_deltas::SET_WITHIN_CHANGE`).
+    pub set_before: Option<BlockNum>,
 }
 
 /// What a [`Join`] has just done, for whoever watches it.
@@ -254,6 +258,9 @@ pub struct Join {
     /// there (`state_deltas::join_mark`).
     database: std::path::PathBuf,
     marked: bool,
+    /// The checkpoint of the set this join was given and refused because
+    /// it is within a change of consensus: nothing was applied.
+    pub within_change: Option<BlockNum>,
     system_context: Rc<SystemContext>,
     writer: psinode_native::db::WriterPtr,
     store: std::path::PathBuf,
@@ -302,6 +309,7 @@ impl Join {
         Ok(Join {
             database,
             marked: false,
+            within_change: None,
             system_context,
             writer,
             merged: psinode_native::state_delta_merger::merged_directory(&store),
@@ -378,7 +386,10 @@ impl Join {
                 before: match self.options.attested {
                     // (the newest set before the block after the checkpoint)
                     Some((through, _)) => Some(through + 1),
-                    None => self.trusted_num(),
+                    None => match (self.trusted_num(), self.options.set_before) {
+                        (Some(trusted), Some(before)) => Some(trusted.min(before)),
+                        (trusted, before) => trusted.or(before),
+                    },
                 }
                 .filter(|_| self.options.from_set),
             },
@@ -614,7 +625,18 @@ impl Join {
                     expected,
                     &state_deltas::HeadDelta { bytes: delta.delta, next_header: &delta.next_header, store: Some(&self.store) },
                 )
-                .map_err(|e| format!("the delta set at block {expected}: {e}"))?;
+                .map_err(|e| {
+                    let e = e.to_string();
+                    if e.contains(state_deltas::SET_WITHIN_CHANGE) {
+                        self.within_change = Some(expected);
+                    }
+                    // Nothing of the set is applied: the database is as
+                    // it was, and has no join in it.
+                    if self.local_head.is_none() {
+                        let _ = self.unmark();
+                    }
+                    format!("the delta set at block {expected}: {e}")
+                })?;
                 state_deltas::finish_join(&self.system_context, &self.writer, &joined.head).map_err(|e| e.to_string())?;
                 let set = self.result.set.as_mut().expect("with the set");
                 set.records = joined.applied.records;
@@ -775,7 +797,7 @@ pub fn delta_sync_stream(
     progress: &mut dyn FnMut(BlockNum, u64),
 ) -> Result<Synced, String> {
     let config = DatabaseConfig::with_sizes(32 * 1024 * 1024);
-    let mut join = Join::open(database, &config, JoinOptions { from_set, trusted_head, batch, attested: None })?;
+    let mut join = Join::open(database, &config, JoinOptions { from_set, trusted_head, batch, attested: None, set_before: None })?;
     run_stream(&mut join, address, host, None, &mut |event| {
         if let Progress::Group { head, deltas } = event {
             progress(head, deltas);
