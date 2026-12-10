@@ -711,6 +711,117 @@ TEST_CASE("A service neither puts nor removes a row of a native table the node a
    }
 }
 
+// The same as the cases both nodes run say it: `serviceWrites` of
+// doc/consensus/vectors/delta-attest-rules.json (the Rust node:
+// a_services_writes_to_the_rows_of_attesting_are_as_the_vectors_say in
+// rust/node/psinode-native/tests/native_functions.rs). For each case: the
+// row before, one put or remove of a privileged service that holds a
+// write handle to `native`, how it ends, and the row after. The outcomes
+// are the file's, written by hand in its model; this holds the node to
+// them.
+TEST_CASE("A service's writes to the rows of attesting are as the vectors say",
+          "[delta-attest][service-writes]")
+{
+   std::ifstream in(PSIBASE_DELTA_ATTEST_RULES_VECTORS, std::ios::binary);
+   REQUIRE(in.good());
+   const std::string   text{std::istreambuf_iterator<char>{in}, {}};
+   rapidjson::Document doc;
+   doc.Parse(text.data(), text.size());
+   REQUIRE(!doc.HasParseError());
+   REQUIRE(doc.HasMember("serviceWrites"));
+   const auto& cases = doc["serviceWrites"];
+   REQUIRE(cases.Size() >= 9);
+
+   NativeService               fixture;
+   auto                        mode = psibase::DbMode::transaction();
+   psibase::TransactionContext transaction{fixture.block, fixture.signedTransaction, fixture.trace,
+                                           mode};
+   auto                        action = fixture.action();
+   psibase::ActionTrace        trace;
+   psibase::ActionContext      context{transaction, action, trace};
+   psibase::NativeFunctions    host{
+       fixture.block.db,
+       transaction,
+       mode,
+          {.codeNum = fixture.service, .flags = psibase::CodeRow::isPrivileged},
+       &context};
+   auto handle = host.kvOpen(static_cast<uint32_t>(psibase::DbId::native), {},
+                             static_cast<uint32_t>(psibase::KvMode::write));
+   // (lower-case hex, or null)
+   const auto unhex = [](const rapidjson::Value& v) -> std::optional<std::vector<char>>
+   {
+      if (!v.IsString())
+         return std::nullopt;
+      const auto digit = [](char c) -> unsigned { return c <= '9' ? c - '0' : c - 'a' + 10; };
+      const std::string_view hex{v.GetString(), v.GetStringLength()};
+      std::vector<char>      out;
+      for (std::size_t i = 0; i + 1 < hex.size(); i += 2)
+         out.push_back(static_cast<char>(digit(hex[i]) << 4 | digit(hex[i + 1])));
+      return out;
+   };
+   const auto stored = [&](const std::vector<char>& key) -> std::optional<std::vector<char>>
+   {
+      auto row = fixture.block.db.kvGetRaw(psibase::DbId::native, key);
+      if (!row)
+         return std::nullopt;
+      return std::vector<char>(row->begin(), row->end());
+   };
+   std::size_t refused = 0, nothing = 0;
+   for (const auto& c : cases.GetArray())
+   {
+      INFO(c["name"].GetString());
+      const auto key    = unhex(c["key"]);
+      const auto before = unhex(c["rowBefore"]);
+      REQUIRE(key.has_value());
+      // The state before: the row as the node wrote it, or none
+      if (before)
+         fixture.block.db.kvPutRaw(psibase::DbId::native, *key, *before);
+      else
+         fixture.block.db.kvRemoveRaw(psibase::DbId::native, *key);
+      REQUIRE(stored(*key) == before);
+      // The one call
+      std::optional<std::string> error;
+      const std::string          op = c["op"].GetString();
+      try
+      {
+         if (op == "put")
+         {
+            const auto value = unhex(c["value"]);
+            REQUIRE(value.has_value());
+            host.kvPut(handle, *key, *value);
+         }
+         else
+         {
+            REQUIRE(op == "remove");
+            REQUIRE(c["value"].IsNull());
+            host.kvRemove(handle, *key);
+         }
+      }
+      catch (std::exception& e)
+      {
+         error = e.what();
+      }
+      const std::string outcome = c["outcome"].GetString();
+      if (outcome == "refused")
+      {
+         ++refused;
+         CHECK(error == std::optional<std::string>{c["why"].GetString()});
+      }
+      else
+      {
+         REQUIRE(outcome == "nothing");
+         REQUIRE(c["why"].IsNull());
+         ++nothing;
+         CHECK(error == std::optional<std::string>{});
+      }
+      CHECK(stored(*key) == unhex(c["rowAfter"]));
+   }
+   // (7 refused and 2 that change nothing when this was written)
+   CHECK(refused >= 7);
+   CHECK(nothing >= 2);
+   CHECK(refused + nothing == cases.Size());
+}
+
 // A service's ordinary write does not check what a row declares
 // (psio::to_pssz is the fast write, gofractally/psio#14): the node is the
 // reader that validates a row it will itself read. HostConfigRow declares its
