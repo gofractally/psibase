@@ -690,7 +690,17 @@ impl Join {
 
     /// After the last message ([`Self::frame`] gave `true`): what the join
     /// did, or why it is not where it was to end.
+    /// The join is over. `Ok`: it ended as it should (with a trusted head:
+    /// at the block before it, every header after what was applied
+    /// having led to it), and the mark of an unfinished join is removed.
     pub fn finish(mut self, notes: &mut Vec<String>) -> Result<Synced, String> {
+        let database = self.database.clone();
+        let synced = self.finish_checked(notes)?;
+        state_deltas::unmark_join(&database).map_err(|e| format!("{}: {e}", state_deltas::join_mark(&database).display()))?;
+        Ok(synced)
+    }
+
+    fn finish_checked(&mut self, notes: &mut Vec<String>) -> Result<Synced, String> {
         if self.taking.is_some() {
             return Err(self.failed.take().unwrap_or_else(|| "the stream ended before the delta set was whole".to_string()));
         }
@@ -713,7 +723,7 @@ impl Join {
                 "the database was at block {} already, at or past the block before the trusted block: nothing was taken",
                 self.result.from.unwrap_or(0)
             ));
-            return Ok(self.result);
+            return Ok(self.result.clone());
         }
         match self.options.trusted_head {
             Some(id) if !self.found_trusted && self.result.head.is_none_or(|(_, head)| head != id) => Err(format!(
@@ -721,10 +731,10 @@ impl Join {
                 psio::hex::to_hex(&id),
                 self.result.head.map_or(0, |(n, _)| n)
             )),
-            Some(_) => Ok(self.result),
+            Some(_) => Ok(self.result.clone()),
             None => {
                 notes.push("no trusted head was given: the headers are linked to each other and taken on the peer's word".to_string());
-                Ok(self.result)
+                Ok(self.result.clone())
             }
         }
     }

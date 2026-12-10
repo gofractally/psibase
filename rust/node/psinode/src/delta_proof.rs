@@ -136,9 +136,20 @@ pub fn inherited_key() -> Vec<u8> {
 /// later its own newer records on top of these headers.
 pub fn keep(shared: &SharedDatabase, proof: &DeltaSetProof) -> Result<(), String> {
     let writer = shared.create_writer();
-    // A joiner keeps one proof: the one it joins by. (It took a newer
-    // one first if that one's set could not be joined from; the database
-    // has no state, so no record here is its own.)
+    shared
+        .kv_put_subjective(&writer, DbId::DeltaReveal, &inherited_key(), &psio::to_pssz(&proof.changes))
+        .and_then(|()| {
+            shared.kv_put_subjective(&writer, DbId::DeltaReveal, &psio::to_key(&proof.reveal.reveal), &psio::to_pssz(&proof.reveal))
+        })
+        .map_err(|e| e.to_string())
+}
+
+/// A joiner whose database has no state forgets the proof it kept: the
+/// set of that proof could not be joined from, and it takes an older
+/// one. A joiner keeps one proof, the one it joins by ([`kept`]). (With
+/// no state no record here is the node's own.)
+pub fn forget_kept(shared: &SharedDatabase) -> Result<(), String> {
+    let writer = shared.create_writer();
     let mut from = Vec::new();
     loop {
         let found = {
@@ -151,12 +162,7 @@ pub fn keep(shared: &SharedDatabase, proof: &DeltaSetProof) -> Result<(), String
         from = row.key;
         from.push(0);
     }
-    shared
-        .kv_put_subjective(&writer, DbId::DeltaReveal, &inherited_key(), &psio::to_pssz(&proof.changes))
-        .and_then(|()| {
-            shared.kv_put_subjective(&writer, DbId::DeltaReveal, &psio::to_key(&proof.reveal.reveal), &psio::to_pssz(&proof.reveal))
-        })
-        .map_err(|e| e.to_string())
+    Ok(())
 }
 
 /// The proof a node that joined keeps ([`keep`]), as it was given: for a

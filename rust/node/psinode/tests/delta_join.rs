@@ -370,7 +370,9 @@ fn feed(join: &mut Join, frames: &[Vec<u8>], stop_after: usize, events: &mut Vec
 /// The state and the head of the database at `directory`, which nothing
 /// has open.
 fn stored(directory: &Path) -> (Option<(u32, Checksum256)>, State) {
-    let shared = SharedDatabase::open(directory, &config(), OpenMode::ReadWrite).unwrap();
+    // (as the join opens it: a join that was stopped part way has left
+    // its mark, and nothing else opens such a database)
+    let shared = SharedDatabase::open_to_join(directory, &config(), OpenMode::ReadWrite).unwrap();
     let head = shared.get_head();
     let state = state_of(&shared, &head);
     let database = Database::new(shared.clone(), head);

@@ -135,6 +135,9 @@ fn attested(settings: &Settings, address: &str, host: &str, genesis: &Checksum25
     let found = crate::delta_proof::verify(&chain, genesis, &proof)
         .map_err(|e| format!("{address}: the proof of the attested delta set is refused: {e}. Nothing was applied"))?;
     // Kept, for the node that joins from this one.
+    if older_than.is_some() {
+        crate::delta_proof::forget_kept(&shared)?;
+    }
     crate::delta_proof::keep(&shared, &proof)?;
     // (for tests: the node this joins from goes on meanwhile)
     pause_for("proof");
