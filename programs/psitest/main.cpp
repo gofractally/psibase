@@ -3,6 +3,7 @@
 #include <psibase/ActionContext.hpp>
 #include <psibase/EventIndexer.hpp>
 #include <psibase/FileStore.hpp>
+#include <psibase/ForkDb.hpp>
 #include <psibase/LogSocket.hpp>
 #include <psibase/NativeAotCache.hpp>
 #include <psibase/NativeFunctions.hpp>
@@ -10,10 +11,12 @@
 #include <psibase/PsizamPolicy.hpp>
 #include <psibase/Socket.hpp>
 #include <psibase/UiEvents.hpp>
+#include <psibase/VerifyProver.hpp>
 #include <psibase/VmEngine.hpp>
 #include <psibase/WasmtimeHost.hpp>
 #include <psibase/Watchdog.hpp>
 #include <psibase/api.hpp>
+#include <psibase/blockStore.hpp>
 #include <psibase/crypto.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/log.hpp>
@@ -627,6 +630,135 @@ struct test_chain
          blockContext.reset();
          revisionAtBlockStart.reset();
       }
+   }
+
+   // The header state of the chain's head, as a node that starts reads it:
+   // the producers and the services that verify for them
+   psibase::BlockHeaderState headState()
+   {
+      std::optional<psibase::StatusRow> status;
+      {
+         psibase::Database read{sys->sharedDatabase, head};
+         auto              session = read.startRead();
+         status = read.kvGet<psibase::StatusRow>(psibase::StatusRow::db, psibase::statusKey());
+      }
+      if (status && status->head)
+      {
+         psibase::BlockHeaderState result{*status->head, sys.get(), head};
+         result.loadAuthState(sys.get(), writer);
+         return result;
+      }
+      psibase::BlockHeaderState initial;
+      initial.revision = head;
+      initial.loadAuthState(sys.get(), writer);
+      return initial;
+   }
+
+   // Pushes a block given as the row a block log stores it in
+   // (doc/consensus/block-sections.md, section 11): what a test read from
+   // a chain's block log with kvGetRaw. The row goes the way a row of a
+   // node's block log does: it is refused unless its header and every part
+   // are exactly their packing (L3 of doc/consensus/header-v2.md), the
+   // block's id is the hash of the header's bytes as they lie in the row
+   // (L2), and the block is run on the chain's head as a node runs a block
+   // it was given (ForkDb::execute_block): it must follow the head, its
+   // commits to delta sets must be signed by its producers, its
+   // transactions' proofs must verify, and running it must give its id,
+   // which the body is part of through trxHash. The block becomes the head
+   // and is irreversible, as a block the test finishes is.
+   //
+   // A row has no signature of the producer, so none is checked: a stored
+   // block is one a node accepted.
+   //
+   // A block being built is finished first. Returns the block's id. The
+   // twin of TestChain::push_stored_block in rust/node/psitest/src/chain.rs.
+   psibase::Checksum256 pushStoredBlock(std::span<const char> row)
+   {
+      finishBlock();
+      BOOST_LOG_SCOPED_THREAD_TAG("TimeStamp", getTimestamp());
+      BOOST_LOG_SCOPED_THREAD_TAG("Host", getName());
+      nativeFunctions.reset();
+      nativeFunctionsActionContext.reset();
+      nativeFunctionsTransactionContext.reset();
+      altBlockContext.reset();
+      revisionAtBlockStart.reset();
+
+      // L3, then L2
+      auto               block = psibase::fromStored(row);
+      psibase::BlockInfo info;
+      info.blockId = psibase::storedBlockId(row);
+      info.header  = block.header;
+
+      auto prev = headState();
+      psibase::check(info.header.previous == prev.blockId() || prev.blockNum() == 1,
+                     "block does not follow the block before");
+      psibase::BlockHeaderState next{sys.get(), writer, prev, info};
+      auto                      claim = prev.getNextProducerClaim(info.header.producer);
+      psibase::check(!!claim, "Invalid producer for block");
+
+      // C1 (doc/consensus/delta-set-attestation.md, section 9): the
+      // block's commits to delta sets, by the keys of its producers
+      if (block.deltaCommits)
+      {
+         for (const auto& commit : *block.deltaCommits)
+         {
+            auto key = psibase::ForkDb::deltaCommitClaim(prev, commit.producer);
+            if (!key)
+               throw std::runtime_error("delta commit of " + commit.producer.str() +
+                                        ": not a producer of this block");
+            psibase::BlockContext verifyBc{*sys, prev.getNextAuthRevision()};
+            psibase::VerifyProver prover{verifyBc, commit.proof};
+            try
+            {
+               prover.prove(
+                   psibase::deltaCommitSigned(commit.producer, commit.through, commit.commit),
+                   *key);
+            }
+            catch (std::exception& e)
+            {
+               throw std::runtime_error("delta commit of " + commit.producer.str() +
+                                        " for block " + std::to_string(commit.through) +
+                                        ": its signature does not verify: " + e.what());
+            }
+         }
+      }
+
+      psibase::BlockContext ctx{*sys, head, writer, false};
+      ctx.start(std::move(block));
+      // The row that is written is the one that was given
+      ctx.storedRow = std::make_shared<const std::vector<char>>(row.begin(), row.end());
+      // The proofs of its transactions, as a node that verifies proofs
+      // holds them (ForkDb::validateTransactionSignatures)
+      {
+         psibase::BlockContext verifyBc{*sys, head};
+         verifyBc.start(ctx.current.header.time);
+         psibase::check(!!ctx.current.proofs, "block has no proofs section");
+         for (std::size_t i = 0; i < ctx.current.transactions.size(); ++i)
+         {
+            const auto trx = ctx.current.signedTransaction(i);
+            psibase::check(trx.proofs.size() == trx.transaction->claims().size(),
+                           "proofs and claims must have same size");
+            if (!trx.proofs.empty())
+            {
+               auto verifyTokens = ctx.callPreverify(trx);
+               for (std::size_t j = 0; j < trx.proofs.size(); ++j)
+               {
+                  psibase::TransactionTrace trace;
+                  verifyBc.verifyProof(trx, trace, j, std::nullopt, nullptr, verifyTokens[j]);
+               }
+            }
+         }
+      }
+      ctx.execAllInBlock();
+      auto [revision, id] =
+          ctx.writeRevision(psibase::FixedProver{{}}, *claim, next.getProdsAuthRevision());
+      psibase::check(id == info.blockId, "the block run has another id than the row's header");
+      head = revision;
+      db.setHead(*writer, revision);
+      db.removeRevisions(*writer, id);  // as finishBlock: the head is irreversible
+      PSIBASE_LOG_CONTEXT_BLOCK(logger, ctx.current.header, id);
+      PSIBASE_LOG(logger, info) << "Pushed stored block";
+      return id;
    }
 
    psibase::BlockContext* readBlockContext()
@@ -1583,6 +1715,21 @@ struct callbacks
 
    void testerFinishBlock(uint32_t chain_index) { assert_chain(chain_index).finishBlock(); }
 
+   // A block given as its stored row (a block log's row): run on the
+   // chain's head and made the head. A row that is not exactly a stored
+   // block, or a block that is not the head's next, ends the test, as any
+   // call a chain cannot do. The block's id (32 bytes) is left for
+   // getResult; returns 32.
+   uint32_t testerPushStoredBlock(uint32_t chain_index, span<const char> row)
+   {
+      auto& chain = assert_chain(chain_index);
+      auto  id    = chain.pushStoredBlock({row.data(), row.size()});
+      state.result_key.clear();
+      state.result_value.assign(reinterpret_cast<const char*>(id.data()),
+                                reinterpret_cast<const char*>(id.data()) + id.size());
+      return state.result_value.size();
+   }
+
    // The events of the blocks finished since the last call, in the order
    // emitted: a packed std::vector<EmittedEvent>, for getResult.
    uint32_t testerTakeEvents(uint32_t chain_index)
@@ -2057,6 +2204,7 @@ void register_callbacks(wt::runtime<callbacks>& rt)
    rt.add<&callbacks::testerDestroyChain>("psibase", "destroyChain");
    rt.add<&callbacks::testerStartBlock>("psibase", "startBlock");
    rt.add<&callbacks::testerFinishBlock>("psibase", "finishBlock");
+   rt.add<&callbacks::testerPushStoredBlock>("psibase", "pushStoredBlock");
    rt.add<&callbacks::testerTakeEvents>("psibase", "takeEvents");
    rt.add<&callbacks::checkoutSubjective>("psibase", "checkoutSubjective");
    rt.add<&callbacks::commitSubjective>("psibase", "commitSubjective");
