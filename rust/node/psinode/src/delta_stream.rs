@@ -27,10 +27,13 @@
 //! own on the database: it reads the block log and the delta files and
 //! puts messages on a queue of [`QUEUE`] messages, and waits while the
 //! queue is full. The reader's connection takes a message from the queue
-//! only when fewer than [`OUTBOX`] wait to be written to its socket
-//! (`psinode_http::websocket::LogStream`). A joiner that does not read
-//! holds at most `QUEUE + OUTBOX + 1` messages of the node's memory and
-//! one thread that sleeps; nothing else of the node waits for it.
+//! only when fewer than [`OUTBOX`] wait to be written to its socket, the
+//! one being written among them (`psinode_http::websocket::LogStream`).
+//! A joiner that does not read holds at most `QUEUE + OUTBOX + 2`
+//! messages of the node's memory (10: the queue, the outbox, the message
+//! the thread waits to put on the queue, and one the connection took
+//! from the queue when its outbox was full) and one thread that sleeps;
+//! nothing else of the node waits for it.
 
 use psibase::{BlockHeader, Checksum256};
 use psinode_http::websocket::LogStream;

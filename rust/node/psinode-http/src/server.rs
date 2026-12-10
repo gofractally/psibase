@@ -2051,10 +2051,14 @@ pub(crate) async fn websocket_session(
     }
     loop {
         if let (Some((log, id)), true, false) = (&link.log, pump, draining) {
-            if outbox.len() < log.outbox {
+            // (The message being written counts: it is not written yet.
+            // Without it a reader that does not read held one more than
+            // `LogStream::outbox` says.)
+            let in_write = usize::from(writing.is_some());
+            if outbox.len() + in_write < log.outbox {
                 let mut full = false;
                 (log.deliver)(*id, &mut |record| {
-                    if outbox.len() >= log.outbox {
+                    if outbox.len() + in_write >= log.outbox {
                         full = true;
                         return false;
                     }
