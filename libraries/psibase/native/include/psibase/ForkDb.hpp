@@ -964,11 +964,15 @@ namespace psibase
                // but the block (doc/consensus/block-sections.md, R7). A
                // block that fails is not kept, so the same id with its
                // right body is still taken.
+               //
+               // The block is read where its bytes lie: it is not
+               // unpacked for this check, and the check allocates
+               // nothing.
                {
-                  auto body = b->block().unpack();
+                  auto body = b->block();
                   // This node verifies proofs
-                  check(body.proofs.has_value(), "block has no proofs section");
-                  check(body.bodyMatchesHeader(), "block body does not match trxHash");
+                  check(!!body.proofs(), "block has no proofs section");
+                  check(Block::bodyMatchesHeader(body), "block body does not match trxHash");
                }
                validateBlockSignature(prev, info, b->signature());
             }
