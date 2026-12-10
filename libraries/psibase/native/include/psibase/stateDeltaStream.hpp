@@ -121,14 +121,29 @@ namespace psibase::state_delta
    // a handle of the calling thread on the node's database. `deltas`:
    // where the node keeps its block deltas. `headWait`: how long the
    // delta of a set's last block is waited for when that block is the
-   // node's head. What the stream gives is not removed while it gives it
-   // (stateDeltaPrune.hpp: a lease).
+   // node's head; `alive`, if given, is asked ten times a second while
+   // that wait lasts, and false ends the stream (the joiner is gone, or
+   // the node is stopping). What the stream gives is not removed while it
+   // gives it (stateDeltaPrune.hpp: a lease).
    using Put = std::function<bool(Bytes)>;
    void serve(SharedDatabase&              shared,
               const std::filesystem::path& deltas,
               const Request&               request,
               const Put&                   put,
-              std::chrono::milliseconds    headWait);
+              std::chrono::milliseconds    headWait,
+              const std::function<bool()>& alive = {});
+
+   // What the node answers GET <admin>/state-delta/<rest> with, by block
+   // number on this node's chain (state-deltas.md, "The stream"): `<N>`
+   // the canonical bytes of the delta of block N; `<N>/next-header` the
+   // header of block N + 1, which names it (PSSZ, without authCode: the
+   // bytes of the block log's row, cut, not packed again); `<N>/block`
+   // block N as PSSZ. Nothing (404): no such block, no block after it,
+   // or no delta. The twin of serve_state_delta in
+   // rust/node/psinode/src/http.rs.
+   std::optional<std::vector<char>> adminRead(SharedDatabase&              shared,
+                                              const std::filesystem::path& deltas,
+                                              std::string_view             rest);
 
    // Delta messages read from the files for all readers so far
    std::uint64_t streamMessagesRead();
