@@ -494,6 +494,72 @@ front; the app draws none of it):
   3. Accept it: the dock is the careful door, the app's own address is as it
      always was.
 
+### (E) A record of what was signed, and where the person reads it
+
+The owner's addition of 12-09. Not built.
+
+- **The record.** Kept by the supervisor's frame under the dock, in the
+  supervisor's own store on the device, one entry for every transaction it
+  signs there: the time, the account, the app whose page proposed it, each
+  action by service and method, which app's plugin added each (the page's
+  app for its own; for a joined action, that action's own app:
+  `host/consent.ts:26-41`), whether it went out on a one-time yes or on kept
+  trust, and what came back (the block it was applied in, or the refusal's
+  words). Written before the transaction is handed to the key and completed
+  when the answer comes, so that a crash leaves "signed, outcome not known",
+  never nothing. Bounded: the last 500 entries or 90 days for an account,
+  whichever is less (a proposal). Never leaves the device; removed with the
+  account's other data there. Not on chain.
+- **CANNOT AS STATED: the transaction's id.** The supervisor's frame is not
+  told it: "The key store does not say the transaction's id; the node said
+  its block" (`host/frame.ts:200-201`). The entry can hold the block. The id
+  needs the signing path to hand it back; that path is the legacy
+  supervisor's (`legacy.submit`, `host/frame.ts:193`), and I did not read
+  whether it has the id to give.
+- **CANNOT AS STATED: the cost, joined by transaction id.** The billing
+  history the chain keeps for an account that opted in is by BLOCK and time
+  and has no transaction id
+  (`packages/system/VirtualServer/client-plugin/src/disk.rs:689-712`). So the
+  join would be by block: exact when the account had one transaction in that
+  block, "one of N in this block" otherwise. Where the account keeps no
+  history: "cost not recorded".
+- **Who may read it.** One app: Resources (`vserver`), and only in the dock.
+  The rule: the supervisor answers the question only to a host call the
+  broker stamps as made by `vserver`'s own plugin, on a channel the dock
+  opened for `vserver`'s page. Why that app: it is the network's own
+  (`packages/system/VirtualServer`, installed in every default set,
+  `CMakeLists.txt:1894`, `:1904`), as the Terminal is. Why no other: the list
+  says which apps a person uses and what each did. It is again a trust in a
+  NAME (Part D, 15 applies to `vserver` as to `home`). The alternative that
+  trusts no app: the dock's own page shows the list, and Resources links to
+  it.
+- **No app reads another's entries, or its own.** An app learns of its own
+  transactions only from its own calls' results, as now.
+- **What the page must say.** The list is of this device's dock only.
+  Transactions signed on another device, at an app's own address, or in a
+  terminal are not in it. The chain's own history, where the account keeps
+  one, lists every transaction that cost something, from anywhere, but not
+  which app proposed it; shown beside the device's list, a row with no app
+  beside it is one of those.
+- **The terminal client.** I found no such record in `rust/clpsi` (searched
+  its sources for a log, journal or history of what it signed; read, not
+  exhaustively). It would keep its own or none: to decide.
+
+**The Resources page, as a text mock** (a new section under what is there):
+
+    Transactions from this device                       i
+    Signed in the dock on this device. Not from other devices,
+    an app's own tab, or a terminal.
+
+    Symbols      3 transactions    Trusted: asks nothing   [Ask me again]
+      today 14:02   buy "GOLD"          block 8,112   -1.2500 PSI disk
+      today 13:58   create symbol       block 8,090   cost not recorded
+      Dec 8         buy "ABC"           refused: not enough balance
+    Wallet       12 transactions   Asked each time
+      today 14:01   send 5 PSI to bob   block 8,104   no disk cost
+      ...                                              [Show older]
+    Bridge       0 transactions    Never allowed to publish
+
 ### What each party can do
 
 | | Before any press | After the press in the list (A) | After "Allow this one" | After "Don't ask again" |
