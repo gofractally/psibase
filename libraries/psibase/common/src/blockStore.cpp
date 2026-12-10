@@ -146,6 +146,16 @@ namespace psibase
             putPlain(out, psio::to_pssz(*block.proofs));
          else
             out.push_back(static_cast<char>(storedPartAbsent));
+         // The record of failed events: a fourth part, as it is, where the
+         // block has one. The commits to delta sets: a fifth, as it is,
+         // where the block has them, after 00 for a record that is not
+         // there. A row with neither ends with the proofs.
+         if (block.failedEvents)
+            putPlain(out, *block.failedEvents);
+         else if (block.deltaCommits)
+            out.push_back(static_cast<char>(storedPartAbsent));
+         if (block.deltaCommits)
+            putPlain(out, psio::to_pssz(*block.deltaCommits));
       }
 
       struct RawPart
@@ -212,6 +222,42 @@ namespace psibase
             if (!rest.empty())
                refuse("it has bytes after its last part");
          }
+         // What follows the proofs part: nothing; or the record of failed
+         // events as it is (01); or that record (or 00 for none) and the
+         // commits to delta sets as they are (01). Nothing after.
+         struct Tail
+         {
+            std::optional<std::span<const char>> failedEvents;
+            std::optional<std::span<const char>> deltaCommits;
+         };
+         Tail tail()
+         {
+            Tail result;
+            if (rest.empty())
+               return result;
+            switch (static_cast<std::uint8_t>(rest[0]))
+            {
+               case storedPartPlain:
+                  result.failedEvents = rawPart().bytes;
+                  break;
+               case storedPartAbsent:
+                  rest = rest.subspan(1);
+                  // (00 there says that a part follows)
+                  if (rest.empty())
+                     refuse("it has bytes after its last part");
+                  break;
+               default:
+                  // (anything else there is not a part of the row)
+                  refuse("it has bytes after its last part");
+            }
+            if (rest.empty())
+               return result;
+            if (static_cast<std::uint8_t>(rest[0]) != storedPartPlain)
+               refuse("it has bytes after its last part");
+            result.deltaCommits = rawPart().bytes;
+            end();
+            return result;
+         }
       };
 
       // The bytes of a part: the row's own, or `storage` once inflated
@@ -265,18 +311,22 @@ namespace psibase
       return unpackPart<BlockHeader>(storedHeaderBytes(row), "its header is not a header");
    }
 
-   std::array<StoredPart, 3> storedParts(std::span<const char> row)
+   std::array<StoredPart, 5> storedParts(std::span<const char> row)
    {
       Reader reader{row};
       reader.header();
       reader.take(32, "it ends in proofHash");
-      std::array<StoredPart, 3> parts;
-      for (auto& part : parts)
+      std::array<StoredPart, 5> parts;
+      for (int i = 0; i < 3; ++i)
       {
          auto raw = reader.rawPart();
-         part     = {raw.kind, raw.size};
+         parts[i] = {raw.kind, raw.size};
       }
-      reader.end();
+      auto tail = reader.tail();
+      if (tail.failedEvents)
+         parts[3] = {storedPartPlain, tail.failedEvents->size()};
+      if (tail.deltaCommits)
+         parts[4] = {storedPartPlain, tail.deltaCommits->size()};
       return parts;
    }
 
@@ -296,10 +346,11 @@ namespace psibase
             out.insert(out.end(), before.begin(),
                        before.begin() + (before.size() - reader.rest.size()));
       }
-      // The proofs, and nothing after them
+      // The proofs, the failed events and the commits, as they are, and
+      // nothing after them
       auto before = reader.rest;
       reader.rawPart();
-      reader.end();
+      reader.tail();
       out.insert(out.end(), before.begin(), before.end());
       if (out.size() < row.size())
          return out;
@@ -315,9 +366,13 @@ namespace psibase
       reader.rawPart();
       auto kept = row.size() - reader.rest.size();
       reader.rawPart();
-      reader.end();
+      // (the failed events and the commits stay: a node needs them to
+      // execute the block)
+      auto after = reader.rest;
+      reader.tail();
       std::vector<char> out(row.begin(), row.begin() + kept);
       out.push_back(static_cast<char>(storedPartAbsent));
+      out.insert(out.end(), after.begin(), after.end());
       return out;
    }
 
@@ -335,7 +390,16 @@ namespace psibase
       if (subjective.kind == storedPartAbsent)
          refuse("it has no subjective data part");
       auto proofs = reader.rawPart();
-      reader.end();
+      auto tail   = reader.tail();
+      if (tail.failedEvents)
+         block.failedEvents.emplace(tail.failedEvents->begin(), tail.failedEvents->end());
+      if (tail.deltaCommits)
+      {
+         block.deltaCommits = unpackPart<std::vector<DeltaCommit>>(
+             *tail.deltaCommits, "its part of commits to delta sets is not a list of commits");
+         if (block.deltaCommits->empty())
+            refuse("its part of commits to delta sets is an empty list");
+      }
 
       std::vector<char> storage;
       block.transactions = unpackPart<decltype(block.transactions)>(
@@ -355,7 +419,7 @@ namespace psibase
    {
       std::size_t said = 0;
       for (const auto& part : storedParts(row))
-         said += part.size;  // three numbers below 2^32 each
+         said += part.size;  // five numbers below 2^32 each
       if (said > limit)
          refuse("its parts say they are longer than a block may be");
       return fromStored(row);

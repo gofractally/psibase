@@ -154,6 +154,20 @@ namespace psibase
       feedList(execution, subjectiveData);
    }
 
+   void BlockHashes::pushFailedEvents(std::span<const char> record)
+   {
+      static const char mark[4] = {'\xff', '\xff', '\xff', '\xff'};
+      execution.update(mark);
+      feed(execution, record);
+   }
+
+   void BlockHashes::pushDeltaCommits(std::span<const char> packed)
+   {
+      static const char mark[4] = {'\xfe', '\xff', '\xff', '\xff'};
+      execution.update(mark);
+      feed(execution, packed);
+   }
+
    void BlockHashes::pushProofs(const std::vector<std::vector<char>>& p)
    {
       feedList(proofs, p);
@@ -196,6 +210,10 @@ namespace psibase
       for (std::size_t i = 0; i < transactions.size(); ++i)
          hashes.pushTransaction({transactions[i].data(), transactions[i].size()},
                                 subjectiveData[i]);
+      if (failedEvents)
+         hashes.pushFailedEvents(*failedEvents);
+      if (deltaCommits)
+         hashes.pushDeltaCommits(psio::to_pssz(*deltaCommits));
       return hashes.executionHash();
    }
 

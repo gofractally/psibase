@@ -361,6 +361,7 @@ fn rust_and_cpp_declare_the_same_types() {
     same_schema_and_bytes::<ConsensusChangeRow>(&mut f, "ConsensusChangeRow");
     // The block header and the records that hold one (doc/consensus/header-v2.md)
     same_schema_and_bytes::<StateDeltaRef>(&mut f, "StateDeltaRef");
+    same_schema_and_bytes::<DeltaCommit>(&mut f, "DeltaCommit");
     same_schema_and_bytes::<BlockHeader>(&mut f, "BlockHeader");
     same_schema_and_bytes::<BlockInfo>(&mut f, "BlockInfo");
     same_schema_and_bytes::<StatusRow>(&mut f, "StatusRow");
