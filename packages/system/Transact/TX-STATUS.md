@@ -171,15 +171,31 @@ for that reason; the last entry is the one that stands.
   The trial's index figures (thread, service, key, gas stated, gas used,
   time, failed) can come to `onSpecTrx` as a third argument. Nothing new on
   chain: no row, event or call per transaction beyond what is emitted now.
-- **CANNOT AS STATED for some accounts (node side's fact, corrected).**
-  `BILLING_QUIET` drops the UI event only; an account with
-  `BILLING_HISTORY` still gets a history event with the same figures
-  (`VS/events.rs:60-80`). There are NO figures at all where billing or
-  resource monitoring is off, and no time where authorization is not
-  enforced. And the record goes to the PAYER (`VS/events.rs:68`): where the
-  payer is not the submitter, whether the submitter sees the costs is a
-  decision. (The amounts, from the trace, are there in every case that
-  billing runs.)
+- **THE RULE FOR EVENTS (the owner, 12-09): "the only events that a user
+  gets to see beside the trace are the ones where they are in the UI
+  audience."** So:
+  - the node hands `onSpecTrx` / `onTrx` only the run's UI events, each with
+    its audience. Index, history and merkle events are not handed over at
+    all;
+  - the transaction service gives a reader only the events whose audience
+    includes that reader: the rule `x-events` applies to a subscriber. A
+    submitter sees nothing addressed to somebody else;
+  - the transaction service needs no other kind of event for its own use:
+    what it records of a run it reads from the trace (the amounts, above)
+    and from the UI events (the payer's `Billed`). No objection.
+- **CONSEQUENCE: when the payer is not the submitter, the submitter's status
+  shows no charge.** `Billed` is addressed to the PAYER
+  (`VS/events.rs:68`). The submitter's record then holds only what is its
+  own: the outcome, the block and the state. The payer sees the figures
+  (through its own subscription, as today; it has no status record unless it
+  pushed). The amounts the service reads from the trace are the payer's bill
+  too and are withheld from a submitter who is not the payer, by the same
+  rule. This settles the decision that was open.
+- **Accounts with no figures (node side's fact).** `BILLING_QUIET` drops the
+  UI event only, so such a payer's status has the amounts and no costs (the
+  history event, where the account keeps one, is not handed over: the rule
+  above). There are no figures at all where billing or resource monitoring
+  is off, and no time where authorization is not enforced.
 - **A RULE (node side's view, 2): a trial's subjective writes are discarded,
   always, as its objective ones are. A service must not be able to tell from
   any state that a trial ran.** This holds for the trial at submission and
@@ -306,7 +322,6 @@ block, a transaction's id or what a transaction is charged.
 1. (Settled: a trace is gated by `XAdmin.isAdmin`. Decided: the record is in
    the Session tables and does not survive a restart.) Whether the applied
    record stays as an id index without its trace (c).
-2. Whether a submitter who is not the payer sees the payer's figures (b).
 3. The caps per connection and in total (c).
 4. Status by asking, or pushed on the socket (d).
 5. Whether an estimate before approval is wanted (f).
