@@ -528,11 +528,19 @@ pub fn apply(database: &Database, bytes: &[u8]) -> Result<Applied> {
     while let Some(record) = reader.next().map_err(malformed)? {
         match record {
             Record::Put { database: db, key, value } => {
-                database.kv_put_raw(covered(db)?, key, value)?;
+                let db = covered(db)?;
+                if db == DbId::Native {
+                    crate::native_functions::verify_native_row_of_delta(key, Some(value))?;
+                }
+                database.kv_put_raw(db, key, value)?;
                 applied.records[0] += 1;
             }
             Record::Remove { database: db, key } => {
-                database.kv_remove_raw(covered(db)?, key)?;
+                let db = covered(db)?;
+                if db == DbId::Native {
+                    crate::native_functions::verify_native_row_of_delta(key, None)?;
+                }
+                database.kv_remove_raw(db, key)?;
                 applied.records[1] += 1;
             }
             Record::Part { database: db, key, len, runs } => {
@@ -542,6 +550,9 @@ pub fn apply(database: &Database, bytes: &[u8]) -> Result<Applied> {
                 };
                 check(before.len() == len, "state delta: a part record of a row whose value has another length")?;
                 let after = state_delta::apply_part(&before, len, runs).map_err(malformed)?;
+                if db == DbId::Native {
+                    crate::native_functions::verify_native_row_of_delta(key, Some(&after))?;
+                }
                 database.kv_put_raw(db, key, &after)?;
                 applied.records[2] += 1;
             }

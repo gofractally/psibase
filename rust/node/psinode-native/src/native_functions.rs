@@ -332,6 +332,68 @@ fn verify_write_constrained(
     }
 }
 
+/// The texts of [`verify_native_row_of_delta`] for the two tables the node
+/// alone writes.
+pub const DELTA_COMMIT_ROW_FORMAT: &str = "DeltaCommitRow has invalid format";
+pub const DELTA_COMMIT_ROW_KEY: &str = "DeltaCommitRow has incorrect key";
+pub const DELTA_ATTEST_ROW_FORMAT: &str = "DeltaAttestRow has invalid format";
+pub const DELTA_ATTEST_ROW_KEY: &str = "DeltaAttestRow has incorrect key";
+
+/// A row of `native` in a state delta or a delta set a joiner applies
+/// (`value`: the row as it is after the record; `None`: a removal). It is
+/// held to what a write in a block gets ([`verify_write_constrained`]),
+/// without what needs the block (the row before, the sender), and for
+/// the tables the node alone writes (25, 26) to the row's own form and
+/// key: no block could have left any other row in `native`. Code is not
+/// admitted or compiled here: a node that joined admits a code when it
+/// first runs it, as a node that was started on a snapshot does.
+///
+/// The refusal is `state delta: native table N: ` and the write check's
+/// own text.
+pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()> {
+    if key.len() < 2 {
+        return Err(Error::msg("state delta: native table none: Unrecognized key in nativeConstrained"));
+    }
+    let table = native_table_of(key);
+    let checked = (|| {
+        let Some(value) = value else {
+            return check(
+                service_written_native_table(table) || table == nt::DELTA_COMMIT_TABLE || table == nt::DELTA_ATTEST_TABLE,
+                "Unrecognized key in nativeConstrained",
+            );
+        };
+        if table == nt::STATUS_TABLE {
+            verify_status_row(key, value)
+        } else if table == nt::CODE_TABLE {
+            check(strict::<CodeRow>(value), "CodeRow has invalid format")?;
+            let code: CodeRow = psio::from_pssz_trusted(value);
+            check(key == psio::to_key(&nt::code_key(code.codeNum)).as_slice(), "CodeRow has incorrect key")
+        } else if table == nt::CODE_BY_HASH_TABLE {
+            verify_code_by_hash_row(key, value)
+        } else if table == nt::CONFIG_TABLE {
+            verify_config_row(key, value)
+        } else if table == nt::TRANSACTION_WASM_CONFIG_TABLE || table == nt::PROOF_WASM_CONFIG_TABLE {
+            verify_wasm_config_row(table, key, value)
+        } else if table == nt::NOTIFY_TABLE {
+            Ok(())
+        } else if table == nt::SCHEDULED_SNAPSHOT_TABLE {
+            verify_scheduled_snapshot_row(key, value)
+        } else if table == nt::INDEX_CONFIG_TABLE {
+            verify_index_config_row(key, value)
+        } else if table == nt::DELTA_COMMIT_TABLE {
+            check(strict::<nt::DeltaCommitRow>(value), DELTA_COMMIT_ROW_FORMAT)?;
+            let row: nt::DeltaCommitRow = psio::from_pssz_trusted(value);
+            check(key == psio::to_key(&nt::delta_commit_key(row.through, row.producer)).as_slice(), DELTA_COMMIT_ROW_KEY)
+        } else if table == nt::DELTA_ATTEST_TABLE {
+            check(strict::<nt::DeltaAttestRow>(value), DELTA_ATTEST_ROW_FORMAT)?;
+            check(key == psio::to_key(&nt::delta_attest_key()).as_slice(), DELTA_ATTEST_ROW_KEY)
+        } else {
+            Err(Error::msg("Unrecognized key in nativeConstrained"))
+        }
+    })();
+    checked.map_err(|e| Error::msg(format!("state delta: native table {table}: {e}")))
+}
+
 /// `verifyWriteSubjective`: a write to `nativeSubjective`.
 fn verify_write_subjective(db: &Database, key: &[u8], value: &[u8]) -> Result<()> {
     check(key.len() >= 2, "Unrecognized key in nativeSubjective")?;

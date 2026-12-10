@@ -1109,3 +1109,97 @@ fn a_merge_thread_is_not_started_with_other_parameters_than_its_files_were_made_
         "{error}"
     );
 }
+
+/// A row of `native` in a delta a joiner applies is held to what a write
+/// in a block gets: no block could have left any other row there. The
+/// refusal names the table and gives the write check's own text.
+#[test]
+fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
+    use psibase as nt;
+    let mut node = Node::new("native-rows");
+    node.produce(Vec::new());
+    let before = node.state();
+    let key_of = |table: u16| vec![(table >> 8) as u8, table as u8, 0];
+    let apply = |records: &dyn Fn(&mut state_delta::Writer)| -> Result<[u64; 3], String> {
+        let mut delta = state_delta::Writer::new(3, 3);
+        records(&mut delta);
+        let bytes = delta.finish();
+        let writer = node.shared.create_writer();
+        let database = Database::new(node.shared.clone(), node.shared.get_head());
+        let _session = database.start_write(writer.clone()).unwrap();
+        state_deltas::apply(&database, &bytes).map(|applied| applied.records).map_err(|e| e.to_string())
+    };
+    let put = |key: Vec<u8>, value: Vec<u8>| apply(&move |delta| delta.put(state_delta::NATIVE, &key, &value));
+    let refused = |key: Vec<u8>, value: Vec<u8>| put(key.clone(), value).err().unwrap_or_else(|| panic!("not refused: key {key:?}"));
+
+    // The form of each table's row.
+    for (table, what) in [
+        (nt::STATUS_TABLE, "StatusRow"),
+        (nt::CODE_TABLE, "CodeRow"),
+        (nt::CODE_BY_HASH_TABLE, "CodeByHashRow"),
+        (nt::TRANSACTION_WASM_CONFIG_TABLE, "WasmConfigRow"),
+        (nt::PROOF_WASM_CONFIG_TABLE, "WasmConfigRow"),
+        (nt::CONFIG_TABLE, "ConfigRow"),
+        (nt::SCHEDULED_SNAPSHOT_TABLE, "ScheduledSnapshotRow"),
+        (nt::INDEX_CONFIG_TABLE, "IndexConfigRow"),
+        (nt::DELTA_COMMIT_TABLE, "DeltaCommitRow"),
+        (nt::DELTA_ATTEST_TABLE, "DeltaAttestRow"),
+    ] {
+        assert_eq!(refused(key_of(table), b"junk".to_vec()), format!("state delta: native table {table}: {what} has invalid format"));
+    }
+    // A row of the right form under another key.
+    let mut config = nt::ConfigRow::default();
+    let wrong = vec![0, nt::CONFIG_TABLE as u8, 1];
+    assert_eq!(refused(wrong, psio::to_pssz(&config)), "state delta: native table 7: ConfigRow has incorrect key");
+    let commit = nt::DeltaCommitRow { producer: AccountNumber::from(11u64), through: 7, commit: [1u8; 32].into() };
+    let other = psio::to_key(&nt::delta_commit_key(8, commit.producer));
+    assert_eq!(refused(other, psio::to_pssz(&commit)), "state delta: native table 25: DeltaCommitRow has incorrect key");
+    assert_eq!(
+        refused(vec![0, nt::DELTA_ATTEST_TABLE as u8, 1], psio::to_pssz(&nt::DeltaAttestRow::default())),
+        "state delta: native table 26: DeltaAttestRow has incorrect key"
+    );
+    // A limit of the write check.
+    config.maxKeySize = 129;
+    assert_eq!(
+        refused(psio::to_key(&config.key()), psio::to_pssz(&config)),
+        "state delta: native table 7: maxKeySize too big for the storage engine"
+    );
+    // A code whose hash is another.
+    let code = nt::CodeByHashRow { codeHash: [9u8; 32].into(), vmType: 0, vmVersion: 0, code: b"not this".to_vec() };
+    assert_eq!(
+        refused(psio::to_key(&code.key()), psio::to_pssz(&code)),
+        "state delta: native table 3: CodeByHashRow has incorrect codeHash"
+    );
+    // A table that is no table of `native`, written or removed; a key too short to name one.
+    assert_eq!(refused(key_of(nt::SNAPSHOT_TABLE), b"row".to_vec()), "state delta: native table 11: Unrecognized key in nativeConstrained");
+    assert_eq!(
+        apply(&|delta| delta.remove(state_delta::NATIVE, &[0, nt::SNAPSHOT_TABLE as u8, 0])).unwrap_err(),
+        "state delta: native table 11: Unrecognized key in nativeConstrained"
+    );
+    assert_eq!(refused(vec![7], b"row".to_vec()), "state delta: native table none: Unrecognized key in nativeConstrained");
+    assert_eq!(node.state(), before, "nothing of a refused delta is kept");
+
+    // What a block could have written is applied: rows of the right
+    // form under their keys, the notify table unchecked, a removal.
+    config.maxKeySize = 64;
+    let commit_key = psio::to_key(&nt::delta_commit_key(commit.through, commit.producer));
+    let hashed = nt::CodeByHashRow { codeHash: psibase::sha256(b"not this"), ..code.clone() };
+    let mut records: Vec<(Vec<u8>, Option<Vec<u8>>)> = vec![
+        (psio::to_key(&config.key()), Some(psio::to_pssz(&config))),
+        (commit_key, Some(psio::to_pssz(&commit))),
+        (psio::to_key(&nt::delta_attest_key()), Some(psio::to_pssz(&nt::DeltaAttestRow::default()))),
+        (psio::to_key(&hashed.key()), Some(psio::to_pssz(&hashed))),
+        (key_of(nt::NOTIFY_TABLE), Some(b"anything".to_vec())),
+        (psio::to_key(&nt::delta_commit_key(3, commit.producer)), None),
+    ];
+    records.sort();
+    let applied = apply(&|delta| {
+        for (key, value) in &records {
+            match value {
+                Some(value) => delta.put(state_delta::NATIVE, key, value),
+                None => delta.remove(state_delta::NATIVE, key),
+            }
+        }
+    });
+    assert_eq!(applied, Ok([5, 1, 0]));
+}

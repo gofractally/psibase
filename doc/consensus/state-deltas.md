@@ -200,6 +200,23 @@ block N and the header of block N + 1.
    record removes it if it is there, a part record reads the row, changes
    it and writes it. A part record of a row that is not there, or of
    another length, refuses the delta.
+3a. A row of `native` (database 0) is held, before it is written, to
+   what a write by a service gets in a block, without what needs the
+   block (the row before, the sender): no block could have left any
+   other row there. By the table in the key: 1 `StatusRow`, 2 `CodeRow`,
+   3 `CodeByHashRow` (its `codeHash` is the hash of its code), 5 and 6
+   `WasmConfigRow` (with the limits of the write check), 7 `ConfigRow`
+   (with its limits), 12 `ScheduledSnapshotRow`, 24 `IndexConfigRow`
+   (with its limit), 25 `DeltaCommitRow`, 26 `DeltaAttestRow`: the bytes
+   are exactly a packing of the row (the strict reader) and the key is
+   the row's. 8 (notify): nothing, as in a block. Any other table is
+   refused; a remove record's key must be of one of these tables. A part
+   record is held to this with the row as it is after the change. The
+   refusal is `state delta: native table N: ` and the write check's own
+   text, for example `state delta: native table 7: ConfigRow has invalid
+   format`. The same for every delta of a set. Code is not admitted or
+   compiled when a delta is applied: a node that joined admits a code
+   when it first runs it.
 4. The state after it must say its head is block N, with the id the
    header of block N + 1 has as `previous`, and that id must be the id of
    the header the status row holds.
