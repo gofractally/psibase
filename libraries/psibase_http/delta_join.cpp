@@ -313,7 +313,43 @@ namespace psibase::http
             batch.deltas = deltas;
       state_delta::Join join{std::move(shared),
                              {.fromSet = true, .trustedHead = trusted, .batch = batch}};
-      const auto        from = join.head();
+      const auto        from   = join.head();
+      const bool        marked = join.isMarked();
+      if (marked && from)
+      {
+         // The state of an unfinished join is of the chain the options
+         // name, as far as the node the deltas come from can say: its
+         // block of the head's number is the head. (Past the trusted
+         // block the database's own block is held to it below.)
+         const auto& [head, own] = *from;
+         if (head >= 3 && head < number)
+         {
+            const auto bytes = deltaHttpGet(
+                address, host,
+                std::string(stateDeltaTarget) + std::to_string(head - 1) + "/next-header");
+            std::optional<Checksum256> theirs;
+            if (bytes)
+            {
+               try
+               {
+                  theirs = packedHeaderBlockId(*bytes);
+               }
+               catch (std::exception& e)
+               {
+                  throw Failed(address + ": the header of block " + std::to_string(head) + ": " +
+                               e.what());
+               }
+            }
+            if (theirs != std::optional{own})
+               throw Failed(std::string(joinUnfinishedOther) + ": block " + std::to_string(head) +
+                            " of it is " + upperHex(own) + ", and " + address + " has " +
+                            (theirs ? upperHex(*theirs) : std::string("no such block")) +
+                            ". Nothing was applied");
+         }
+         PSIBASE_LOG(logger(), info)
+             << "Delta join: this database holds a join that did not finish, at block " << head
+             << ": it is continued";
+      }
       if (from)
       {
          const auto head = from->first;
@@ -331,10 +367,20 @@ namespace psibase::http
                 << "Delta join: the database is at block " << head
                 << ", at or past the block before the trusted block " << number
                 << ": nothing to take";
+            if (marked)
+            {
+               // (a join that ended and was stopped before its mark went)
+               join.unmark();
+               PSIBASE_LOG(logger(), info)
+                   << "Delta join: the mark of a join that did not finish is removed: the "
+                      "database is at the block the join was for";
+            }
             return {.kind = DeltaJoined::atTrusted, .head = head};
          }
          const auto behind = target - head;
-         if (behind <= options.threshold)
+         // (an unfinished join is continued by deltas however near it is:
+         // what it applied is not yet tied to the trusted block)
+         if (behind <= options.threshold && !marked)
          {
             PSIBASE_LOG(logger(), info)
                 << "Delta join: the database is at block " << head << ", " << behind
@@ -435,6 +481,11 @@ namespace psibase::http
          throw Failed(address + ": the stream ended at block " + std::to_string(head) +
                       ", before block " + std::to_string(target) +
                       ", the block before the trusted block");
+      // The join is at the block it was for, and every header after what
+      // it applied led to the trusted block: the state is one a node
+      // starts on.
+      pauseFor("unmark");
+      join.unmark();
       {
          char seconds[32];
          std::snprintf(seconds, sizeof(seconds), "%.1f",

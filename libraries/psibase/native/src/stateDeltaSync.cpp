@@ -118,10 +118,32 @@ namespace psibase::state_delta
       return request;
    }
 
+   void Join::mark()
+   {
+      if (!_marked)
+      {
+         markJoin(_shared.root(), _options.trustedHead);
+         _marked = true;
+      }
+   }
+
+   bool Join::isMarked() const
+   {
+      return joinIsUnfinished(_shared.root());
+   }
+
+   void Join::unmark()
+   {
+      _marked = false;
+      unmarkJoin(_shared.root());
+   }
+
    void Join::apply(const OnProgress& progress)
    {
       if (_waiting.empty())
          return;
+      // (before the first thing of this join is applied)
+      mark();
       std::vector<DeltaWithNext> group;
       group.reserve(_waiting.size());
       for (const auto& waiting : _waiting)
@@ -351,6 +373,8 @@ namespace psibase::state_delta
                   maps.emplace_back(fileOf(_merged, entry.file.ref.id));
                   slices.push_back(maps.back().view());
                }
+               // (before the first thing of this join is applied)
+               mark();
                // The node that starts on this database goes on merging
                // from here: the schedule is its own before the state is
                // (a join stopped between the two has no state and takes

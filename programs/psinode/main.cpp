@@ -1820,12 +1820,18 @@ void run(const std::string&              db_path,
           << "The database is still locked after 2 s; another process may be using it";
    }
 
+   // A database that holds a join by deltas that did not finish is not
+   // one a node starts on: the open refuses it (state_delta::joinMark),
+   // unless the node is started to join, and then the join continues it
+   // before anything else of the node uses the database.
+   const psibase::storage::database_config storeConfig{
+       db_conf.hot_bytes,  db_conf.warm_bytes, db_conf.cool_bytes,    db_conf.cold_bytes,
+       db_conf.sync,       db_conf.max_bytes,  db_conf.min_free_bytes};
    // TODO: configurable WasmCache size
-   SharedDatabase database{
-       db_path,
-       {db_conf.hot_bytes, db_conf.warm_bytes, db_conf.cool_bytes, db_conf.cold_bytes,
-        db_conf.sync, db_conf.max_bytes, db_conf.min_free_bytes},
-       psibase::storage::open_mode::resize};
+   SharedDatabase database =
+       delta_sync.from ? SharedDatabase{db_path, storeConfig, psibase::storage::open_mode::resize,
+                                        SharedDatabase::ToJoin{}}
+                       : SharedDatabase{db_path, storeConfig, psibase::storage::open_mode::resize};
    // A node that joins by state deltas itself (--delta-sync-from,
    // --trusted-head; psibase/deltaJoin.hpp): its database is brought to
    // the block before the trusted one before anything else of the node

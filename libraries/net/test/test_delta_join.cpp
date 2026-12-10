@@ -326,7 +326,11 @@ namespace
       // the join ends at the trusted block
       REQUIRE(feed(join, frames, ~std::size_t{0}, events));
       std::vector<std::string> notes;
-      return join.finish(notes);
+      const auto               synced = join.finish(notes);
+      // (it ended as it should: whoever runs a join removes its mark
+      // then, as psinode's does)
+      join.unmark();
+      return synced;
    }
 
    // The error of a join that must refuse, which says `what`
@@ -725,6 +729,12 @@ TEST_CASE("delta join: a join stopped after any message is taken up and ends the
          // (destroyed here: the join is not finished, as a process that ends)
       }
       const auto [before, state] = stored(db);
+      // The mark of a join that did not finish is there from before the
+      // first thing was applied, and a join that stops does not remove
+      // it: a database with a state the join made has it, however far
+      // the join came (to its last block too: who runs it removes it).
+      const auto root = sharedOf(db).root();
+      CHECK(sd::joinIsUnfinished(root) == before.has_value());
       if (!before)
       {
          // nothing of a set is applied before all of it and the delta of
@@ -746,6 +756,7 @@ TEST_CASE("delta join: a join stopped after any message is taken up and ends the
       const auto [after, joined] = stored(db);
       CHECK(after == std::optional{std::pair{trusted - 1, chain.id(trusted - 1)}});
       CHECK(joined == chain.state(trusted - 1));
+      CHECK(!sd::joinIsUnfinished(root));
    }
    CHECK(stoppedIn["the set"] >= 3);
    CHECK(stoppedIn.contains("after the set"));
@@ -1558,6 +1569,65 @@ TEST_CASE("delta join: a node joins over a socket as psinode does at its start",
       other[20] ^= 1;
       CHECK(http::deltaJoin(sharedOf(db), {.from = address, .trustedHead = other}).kind ==
             http::DeltaJoined::atTrusted);
+   }
+
+   // The mark of a join that did not finish
+   // (doc/consensus/state-deltas.md, section 12). The joins above ended
+   // at their blocks and left none. A database with the mark is
+   // continued by deltas however near the trusted block is; a join that
+   // finds it at its block removes a mark that was left; and one whose
+   // head is not the node's block of that number is of another chain:
+   // nothing is applied to it.
+   {
+      CHECK(!sd::joinIsUnfinished(sharedOf(db).root()));
+      TempDatabase marked;
+      const auto   root = sharedOf(marked).root();
+      CHECK(http::deltaJoin(sharedOf(marked), {.from = address, .trustedHead = chain.id(trusted)})
+                .kind == http::DeltaJoined::joined);
+      CHECK(!sd::joinIsUnfinished(root));
+      // (as a join to the block before 35 that was stopped at block 29:
+      // without the mark this is within the threshold and left to the
+      // blocks, as above)
+      sd::markJoin(root, chain.id(35));
+      const auto continued =
+          http::deltaJoin(sharedOf(marked), {.from = address, .trustedHead = chain.id(35)});
+      CHECK(continued.kind == http::DeltaJoined::joined);
+      CHECK(continued.head == 34);
+      CHECK(continued.deltas == 5);
+      CHECK(!sd::joinIsUnfinished(root));
+      CHECK(stored(marked).second == chain.state(34));
+      // (it ended, and was stopped before its mark went)
+      sd::markJoin(root, chain.id(35));
+      CHECK(http::deltaJoin(sharedOf(marked), {.from = address, .trustedHead = chain.id(35)})
+                .kind == http::DeltaJoined::atTrusted);
+      CHECK(!sd::joinIsUnfinished(root));
+
+      // A database a join of another chain did not finish on
+      Chain        other{30};
+      DeltaServer  otherServer{other.shared(), other.deltas()};
+      TempDatabase foreign;
+      const auto   foreignRoot = sharedOf(foreign).root();
+      CHECK(http::deltaJoin(sharedOf(foreign),
+                            {.from = otherServer.address, .trustedHead = other.id(30)})
+                .kind == http::DeltaJoined::joined);
+      REQUIRE(other.id(29) != chain.id(29));
+      sd::markJoin(foreignRoot, other.id(30));
+      auto hex = [](const Checksum256& id) { return psio::to_hex(id.begin(), id.end()); };
+      const auto refusal = failed(
+          [&] { http::deltaJoin(sharedOf(foreign), {.from = address, .trustedHead = chain.id(35)}); });
+      CHECK(refusal ==
+            "this database holds a join by deltas that did not finish, and it is not of the "
+            "chain the options name: block 29 of it is " +
+                hex(other.id(29)) + ", and " + address + " has " + hex(chain.id(29)) +
+                ". Nothing was applied");
+      CHECK(sd::joinIsUnfinished(foreignRoot));
+      CHECK(stored(foreign).first == std::optional{std::pair{BlockNum{29}, other.id(29)}});
+      CHECK(stored(foreign).second == other.state(29));
+      // (the node the join was from continues it)
+      CHECK(http::deltaJoin(sharedOf(foreign),
+                            {.from = otherServer.address, .trustedHead = other.id(30)})
+                .kind == http::DeltaJoined::atTrusted);
+      CHECK(!sd::joinIsUnfinished(foreignRoot));
    }
 
    // What is not a request closes the connection with the reason, and so

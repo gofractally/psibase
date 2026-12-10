@@ -1501,6 +1501,99 @@ namespace psibase::state_delta
              db == DbId::events2 || db == DbId::events3;
    }
 
+   std::filesystem::path joinMark(const std::filesystem::path& database)
+   {
+      return database / "join-unfinished";
+   }
+
+   bool joinIsUnfinished(const std::filesystem::path& database)
+   {
+      std::error_code ec;
+      return std::filesystem::exists(joinMark(database), ec);
+   }
+
+   void refuseUnfinishedJoin(const std::filesystem::path& database)
+   {
+      if (joinIsUnfinished(database))
+         throw Fault(joinUnfinished);
+   }
+
+   namespace
+   {
+      // The directory's own record of a file made or removed in it
+      void syncDirectory(const std::filesystem::path& directory, const std::filesystem::path& mark)
+      {
+         const int fd = ::open(directory.c_str(), O_RDONLY | O_CLOEXEC);
+         if (fd < 0)
+            throw Fault(mark.string() + ": " + std::strerror(errno));
+         const bool synced = ::fsync(fd) == 0;
+         const int  error  = errno;
+         ::close(fd);
+         if (!synced)
+            throw Fault(mark.string() + ": " + std::strerror(error));
+      }
+   }  // namespace
+
+   void markJoin(const std::filesystem::path&      database,
+                 const std::optional<Checksum256>& trustedHead)
+   {
+      const auto      mark = joinMark(database);
+      std::error_code ec;
+      std::filesystem::create_directories(database, ec);
+      std::string line = "-";
+      if (trustedHead)
+      {
+         static const char digits[] = "0123456789ABCDEF";
+         line.clear();
+         for (auto b : *trustedHead)
+         {
+            line += digits[static_cast<unsigned char>(b) >> 4];
+            line += digits[static_cast<unsigned char>(b) & 15];
+         }
+      }
+      line += '\n';
+      const int fd = ::open(mark.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+      if (fd < 0)
+         throw Fault(mark.string() + ": " + std::strerror(errno));
+      std::size_t written = 0;
+      bool        good    = true;
+      int         error   = 0;
+      while (good && written < line.size())
+      {
+         const auto n = ::write(fd, line.data() + written, line.size() - written);
+         if (n < 0 && errno == EINTR)
+            continue;
+         if (n <= 0)
+         {
+            good  = false;
+            error = n < 0 ? errno : EIO;
+         }
+         else
+            written += static_cast<std::size_t>(n);
+      }
+      if (good && ::fsync(fd) != 0)
+      {
+         good  = false;
+         error = errno;
+      }
+      ::close(fd);
+      if (!good)
+         throw Fault(mark.string() + ": " + std::strerror(error));
+      syncDirectory(database, mark);
+   }
+
+   void unmarkJoin(const std::filesystem::path& database)
+   {
+      const auto mark = joinMark(database);
+      if (::unlink(mark.c_str()) != 0)
+      {
+         if (errno == ENOENT)
+            return;
+         throw Fault(mark.string() + ": " + std::strerror(errno));
+      }
+      syncDirectory(database, mark);
+   }
+
    Applied apply(Database& database, View delta)
    {
       Reader  reader{delta};

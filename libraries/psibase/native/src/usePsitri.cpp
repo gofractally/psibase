@@ -190,6 +190,8 @@ namespace psibase
    struct SharedDatabaseImpl
    {
       std::shared_ptr<storage::database> trie;
+      // The directory the database was opened at (SharedDatabase::root)
+      std::filesystem::path root;
 
       DatabaseCallbacks* callbacks = nullptr;
 
@@ -296,6 +298,7 @@ namespace psibase
             nativeDirectory /= "state";
          }
          trie = std::make_shared<storage::database>(nativeDirectory, config, targetMode);
+         root = targetMode == storage::open_mode::temporary ? trie->directory() : dir;
          auto s  = trie->start_write_session();
          topRoot = s->get_top_root();
          // The head is a key of the fork database: the id of the head block,
@@ -327,6 +330,7 @@ namespace psibase
       {
          std::scoped_lock lock(other.topMutex, other.headMutex, other.subjectiveMutex);
          trie       = other.trie->clone();
+         root       = other.root;
          topRoot    = other.topRoot;
          head       = other.head;
          subjective = other.subjective;
@@ -429,9 +433,39 @@ namespace psibase
       std::span<DbPtr> session() { return std::span{subjective}.subspan(numPersistentDatabases); }
    };  // SharedDatabaseImpl
 
+   namespace
+   {
+      // A database that holds a join by deltas that did not finish is
+      // opened by the join alone (state_delta::joinMark). A temporary
+      // database is made new, in a directory of its own below `dir`:
+      // there is nothing of it to look at yet.
+      void refuseUnfinishedJoinAt(const std::filesystem::path& dir, storage::open_mode mode)
+      {
+         if (mode == storage::open_mode::temporary)
+            return;
+         try
+         {
+            state_delta::refuseUnfinishedJoin(dir);
+         }
+         catch (state_delta::Fault& e)
+         {
+            throw std::runtime_error(e.what());
+         }
+      }
+   }  // namespace
+
    SharedDatabase::SharedDatabase(const std::filesystem::path&    dir,
                                   const storage::database_config& config,
                                   storage::open_mode              mode)
+       : impl{(refuseUnfinishedJoinAt(dir, mode),
+               std::make_shared<SharedDatabaseImpl>(dir, config, mode))}
+   {
+   }
+
+   SharedDatabase::SharedDatabase(const std::filesystem::path&    dir,
+                                  const storage::database_config& config,
+                                  storage::open_mode              mode,
+                                  ToJoin)
        : impl{std::make_shared<SharedDatabaseImpl>(dir, config, mode)}
    {
    }
@@ -816,6 +850,11 @@ namespace psibase
    std::filesystem::path SharedDatabase::directory() const
    {
       return impl->trie->directory();
+   }
+
+   std::filesystem::path SharedDatabase::root() const
+   {
+      return impl->root;
    }
 
    void SharedDatabase::setCallbacks(DatabaseCallbacks* callbacks)
