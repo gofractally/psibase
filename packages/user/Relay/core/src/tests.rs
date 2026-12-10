@@ -205,6 +205,43 @@ fn unhex_json(value: &serde_json::Value) -> Vec<u8> {
     unhex(value.as_str().unwrap()).unwrap()
 }
 
+/// A packed header with ONE MORE PLACE at its end, which holds nothing:
+/// the size of its fixed part four more, each place it has moved by four,
+/// and the new place pointing at the end. Not what packing writes.
+fn with_an_empty_place(exact: &[u8]) -> Vec<u8> {
+    let word = |at: usize| u32::from_le_bytes(exact[at..at + 4].try_into().unwrap());
+    let fixed = word(0) as usize;
+    let region = &exact[4..];
+    let mut out = ((fixed + 4) as u32).to_le_bytes().to_vec();
+    // The members that are not places: the 156 bytes every header has.
+    out.extend_from_slice(&region[..156]);
+    for place in (156..fixed).step_by(4) {
+        out.extend_from_slice(&(word(4 + place) + 4).to_le_bytes());
+    }
+    out.extend_from_slice(&((region.len() + 4) as u32).to_le_bytes());
+    out.extend_from_slice(&region[fixed..]);
+    out
+}
+
+/// THE NODE'S OWN HEADERS THAT ARE NOT HEADERS
+/// (`doc/consensus/vectors/block-header-v2.json`, `refused`: a header with
+/// places added). relay refuses each, as a node does. And the way these
+/// tests add a place is the node's: it makes the vector `onePlaceEmpty`
+/// from the header that vector was made of.
+#[test]
+fn a_header_that_is_not_exactly_its_packing_is_refused() {
+    let vectors: serde_json::Value = serde_json::from_str(include_str!("../../../../../doc/consensus/vectors/block-header-v2.json")).unwrap();
+    let refused = vectors["refused"].as_array().unwrap();
+    assert!(refused.len() >= 10);
+    for case in refused {
+        let name = case["name"].as_str().unwrap();
+        assert!(read_header(&unhex(case["of"].as_str().unwrap()).unwrap()).is_some(), "{name}: the header it was made of is read");
+        assert_eq!(read_header(&unhex(case["bytes"].as_str().unwrap()).unwrap()), None, "{name}");
+    }
+    let one = refused.iter().find(|case| case["name"] == "onePlaceEmpty").unwrap();
+    assert_eq!(hex(&with_an_empty_place(&unhex(one["of"].as_str().unwrap()).unwrap())), one["bytes"].as_str().unwrap());
+}
+
 /// THE NODE'S OWN BYTES (`doc/consensus/vectors/peer-messages.json`,
 /// `bft-proof`: the confirm a live BFT network of four producers carried
 /// for one of its blocks, captured from the wire; the capture is made again when the node's forms change, so the block's number is read, not pinned). This crate reads that
@@ -656,6 +693,62 @@ mod line {
         assert!(refused(&|_, p| p.path.partition = 1));
         // A block that is not a checkpoint with a leaf: block 15 has no event.
         assert!(refused(&|c, p| { c.checkpoint = 15; p.headers = vec![chain.bytes(15), chain.bytes(16), chain.bytes(17)]; }));
+    }
+
+    /// A HEADER THAT IS NOT EXACTLY ITS PACKING IS NO HEADER, wherever a
+    /// proof carries one: the first block of a descent, a header of a
+    /// change of producers, a header of a checkpoint's or a block's proof.
+    /// (The same header with one more place at its end that holds
+    /// nothing: a reader that skips places reads the same members from
+    /// it, and its bytes hash to another id.) The other chain's nodes
+    /// refuse such bytes, so no producer signed an id made from them.
+    #[test]
+    fn a_header_with_a_place_after_its_last_is_refused_in_every_proof() {
+        let chain = Chain::new();
+        // Read as it is, refused with the place added.
+        for number in [2u32, 5, 9, 16, 17] {
+            let exact = chain.bytes(number);
+            assert!(read_header(&exact).is_some(), "block {number}");
+            assert_eq!(read_header(&super::with_an_empty_place(&exact)), None, "block {number}");
+        }
+        // A descent: its first header; a header of one of its changes.
+        let (claim, proof) = chain.descent();
+        assert!(descends(&claim, &proof));
+        let mut first = proof.clone();
+        first.first = super::with_an_empty_place(&first.first);
+        assert!(check_descent(&claim, &first).is_err());
+        for part in 0..3 {
+            let mut changed = proof.clone();
+            let change = &mut changed.changes[1];
+            let header = match part {
+                0 => &mut change.started,
+                1 => &mut change.committed,
+                _ => &mut change.ended,
+            };
+            *header = super::with_an_empty_place(header);
+            assert!(check_descent(&claim, &changed).is_err(), "a change's header {part}");
+        }
+        // A checkpoint's proof, with a change before it: the change's
+        // header; the checkpoint block's header; the confirmed one.
+        let (claim, proof) = chain.checkpoint(1);
+        assert!(checkpoints(&claim, &proof));
+        let mut changed = proof.clone();
+        changed.changes[0].started = super::with_an_empty_place(&changed.changes[0].started);
+        assert!(check_checkpoint(&claim, &changed).is_err());
+        for at in 0..2 {
+            let mut altered = proof.clone();
+            altered.headers[at] = super::with_an_empty_place(&altered.headers[at]);
+            assert_eq!(check_checkpoint(&claim, &altered), Err("a header of the proof is not a block header"), "header {at}");
+        }
+        // A block's proof (the block's own event root, shown final).
+        let block_claim = CheckpointClaim { rangeRoot: chain.headers[&16].eventMerkleRoot, ..claim.clone() };
+        let block = BlockProof { changes: proof.changes.clone(), from: proof.from.clone(), consensus: proof.consensus.clone(), headers: proof.headers.clone(), confirm: proof.confirm.clone() };
+        assert!(check_block(&block_claim, &block).is_ok_and(|checks| all_verify(&checks)));
+        for at in 0..2 {
+            let mut altered = block.clone();
+            altered.headers[at] = super::with_an_empty_place(&altered.headers[at]);
+            assert_eq!(check_block(&block_claim, &altered), Err("a header of the proof is not a block header"), "header {at}");
+        }
     }
 
     fn claim_of(consensus: &Consensus, name: &str) -> Claim {
