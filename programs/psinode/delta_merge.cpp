@@ -24,7 +24,22 @@
 // `<block, 8 hex digits>.state`. Nothing in DIR is written.
 //
 // Defaults: 16, 2 and 100,000,000 (the rate is provisional).
+//
+//   psibase-delta-merge --check DELTAS
+//
+// DELTAS is a node's directory of deltas (`state-deltas` in its
+// database). Every file the sets it keeps name is read and held to its
+// name (state_delta::prune::check). One line a set,
+//
+//   set <block> <set id> <deltas> <bytes>
+//
+// then `unnamed <n>`: the merged deltas no kept set and not the merge
+// state names (a node that removes replaced files has none for long).
+// Status 1 with the reason if a file is missing or is not what its name
+// says. The Rust node's tool prints the same lines for the same
+// directory.
 #include <psibase/stateDelta.hpp>
+#include <psibase/stateDeltaPrune.hpp>
 
 #include <cstdio>
 #include <cstdlib>
@@ -91,6 +106,15 @@ int main(int argc, char** argv)
             params.lowestLevel = static_cast<std::uint32_t>(number(arg, next("a number")));
          else if (arg == "--rate")
             params.rate = number(arg, next("a number"));
+         else if (arg == "--check")
+         {
+            const auto [sets, unnamed] = prune::check(next("a directory"));
+            for (const auto& set : sets)
+               std::cout << "set " << set.checkpoint << " " << hexOf(set.id) << " " << set.deltas
+                         << " " << set.bytes << "\n";
+            std::cout << "unnamed " << unnamed.size() << "\n";
+            return 0;
+         }
          else if (arg.starts_with("--"))
             throw std::runtime_error(arg + ": not an option");
          else
@@ -99,7 +123,8 @@ int main(int argc, char** argv)
       if (directory.empty())
       {
          std::cerr << "usage: psibase-delta-merge DIR [--fan-out F] [--lowest-level L] "
-                      "[--rate R] [--out DIR]\n";
+                      "[--rate R] [--out DIR]\n"
+                      "       psibase-delta-merge --check DELTAS\n";
          return 1;
       }
       if (out.empty())
