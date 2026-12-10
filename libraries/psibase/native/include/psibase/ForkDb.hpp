@@ -1412,6 +1412,46 @@ namespace psibase
          prover.prove(BlockSignatureInfo(info), *claim);
          return std::move(*claim);
       }
+      // The key a commit to a delta set is signed with, in a block that
+      // follows `prev` (doc/consensus/delta-set-attestation.md, C1): the
+      // producer's key in the set the block is made under, and in the
+      // next set if it is in that one only. The twin of
+      // delta_commit_claim in rust/node/psinode-native/src/fork_db.rs.
+      static std::optional<Claim> deltaCommitClaim(const BlockHeaderState& prev,
+                                                   AccountNumber           producer)
+      {
+         std::optional<Claim> next;
+         if (prev.nextProducers)
+            next = prev.nextProducers->getClaim(producer);
+         if (prev.endsJointConsensus())
+            return next;
+         if (auto claim = prev.producers->getClaim(producer))
+            return claim;
+         return next;
+      }
+      // C1: the signature of a commit to a delta set, by the verify
+      // service of the producer's claim, in the auth revision of the
+      // block before
+      void validateDeltaCommitSignature(BlockHeaderState* prev, const DeltaCommit& commit)
+      {
+         auto claim = deltaCommitClaim(*prev, commit.producer);
+         if (!claim)
+            throw std::runtime_error("delta commit of " + commit.producer.str() +
+                                     ": not a producer of this block");
+         BlockContext verifyBc(*systemContext, prev->getNextAuthRevision());
+         VerifyProver prover{verifyBc, commit.proof};
+         try
+         {
+            prover.prove(deltaCommitSigned(commit.producer, commit.through, commit.commit),
+                         *claim);
+         }
+         catch (std::exception& e)
+         {
+            throw std::runtime_error("delta commit of " + commit.producer.str() + " for block " +
+                                     std::to_string(commit.through) +
+                                     ": its signature does not verify: " + e.what());
+         }
+      }
       // TODO: this can run concurrently.
       void validateTransactionSignatures(BlockContext&           bc,
                                          const Block&            b,
@@ -1460,7 +1500,15 @@ namespace psibase
                   ctx.makeDelta     = true;
                   ctx.previousDelta = deltaOf(prev);
                }
-               ctx.start(blockPtr->block().unpack());
+               auto block = blockPtr->block().unpack();
+               // C1 (doc/consensus/delta-set-attestation.md, section 9),
+               // by every node that runs the block: the block's own
+               // signature does not cover how its commits are signed.
+               // They are few: at most one a producer.
+               if (block.deltaCommits)
+                  for (const auto& commit : *block.deltaCommits)
+                     validateDeltaCommitSignature(prev, commit);
+               ctx.start(std::move(block));
                // A block that came in parts is written in those parts
                if (auto row = storedRows.find(state->blockId()); row != storedRows.end())
                   ctx.storedRow = row->second;
