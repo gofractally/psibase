@@ -33,7 +33,7 @@ add_test(NAME LightRecordsTests COMMAND LightRecordsTests)
 
 # State deltas: the canonical form, the merge, the delta set, the schedule
 # (doc/consensus/state-deltas.md and its vectors, which the Rust node reads too).
-add_executable(StateDeltaTests StateDeltaTests.cpp)
+add_executable(StateDeltaTests StateDeltaTests.cpp StateDeltaPruneTests.cpp)
 target_compile_definitions(StateDeltaTests PRIVATE
     PSIBASE_STATE_DELTA_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/state-deltas.json"
     PSIBASE_STATE_DELTA_MERGE_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/state-delta-merge.json")
