@@ -42,6 +42,28 @@ pub fn relay_host(root: &str) -> String {
 pub fn merkle_host(root: &str) -> String {
     format!("merkle.{root}")
 }
+/// The host a network's logo is fetched from: its `branding` site.
+pub fn branding_host(root: &str) -> String {
+    format!("branding.{root}")
+}
+
+/// THE IMAGE A NETWORK SERVES AS ITS LOGO: the bytes at `/network_logo`
+/// on its branding site, at most `most` of them. UNTRUSTED: the caller
+/// checks them against the hash this chain holds. A host that is not on
+/// the person's list is `not-allowed`, in words that name it. Nothing:
+/// that site has no such file, or it is longer than `most`.
+pub async fn logo(root: &str, most: usize) -> Result<Option<Vec<u8>>> {
+    let at = branding_host(root);
+    let request = OutsideRequest { method: "GET".to_string(), path: "/network_logo".to_string(), content_type: String::new(), body: Vec::new() };
+    let answer = match host::outside(&at, request).await {
+        Ok(answer) => answer,
+        Err(why) if why.kind() == kind::NOT_ALLOWED => {
+            return Err(Error::of(kind::NOT_ALLOWED, format!("{at} is not on your list of outside hosts for {} through relay. It is where that network's logo is fetched from", host::origin())));
+        }
+        Err(why) => return Err(why),
+    };
+    Ok((answer.status == 200 && !answer.body.is_empty() && answer.body.len() <= most).then_some(answer.body))
+}
 
 fn short(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(200).collect()

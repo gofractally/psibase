@@ -289,6 +289,20 @@ pub struct Offered {
     pub any_one_producer: bool,
 }
 
+/// A NETWORK'S LOGO, FETCHED AND CHECKED ([`Api::logo`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Logo {
+    /// The image, whose SHA-256 is the hash this chain holds for the
+    /// channel. Empty: there is nothing to show (no logo is proven, no
+    /// address is known for that network, or what its site served is
+    /// not the image proven).
+    pub image: Vec<u8>,
+    /// `image/png`, `image/jpeg` or `image/webp`, read from the image's
+    /// own first bytes (never from what the site said); empty with no
+    /// image, or where the bytes are none of the three.
+    pub content_type: String,
+}
+
 /// WHAT [`Api::connect`] DID.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Linked {
@@ -494,6 +508,18 @@ interface! {
         /// (connected or not): it is closed, and the person is returned
         /// to the app that asked, at the path it gave.
         fn finish(request: String) -> Back;
+        /// THE LOGO OF THE NETWORK ON `channel` (32 bytes), FETCHED FROM
+        /// THAT NETWORK AND CHECKED AGAINST THE HASH PROVEN HERE. The hash
+        /// is the channel's (`Network::logo`); the image is asked of the
+        /// network's own branding site, `branding.<address>` with the
+        /// address this device has for that chain (the calling app's
+        /// entry, else relay's own), through the host's `outside` call:
+        /// that host must be on the person's list for the app whose page
+        /// asks, else the call fails `not-allowed`, naming it. At most
+        /// 32 KiB; bytes that do not hash to what is proven are not
+        /// answered. NOTHING IS KEPT: every call fetches. No hash, or no
+        /// address: nothing is answered and nobody is asked.
+        fn logo(channel: Vec<u8>) -> Logo;
         /// WHEN THE CHANNEL `channel` (32 bytes) WAS CONNECTED HERE AND BY
         /// WHOM: one read of this chain's history, for one network's own
         /// page. This chain's word; nobody outside is asked.
