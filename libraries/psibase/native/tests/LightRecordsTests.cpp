@@ -31,14 +31,18 @@ TEST_CASE("the node record databases: numbers and names")
    CHECK(static_cast<std::uint32_t>(DbId::blockConfirm) == 96);
    CHECK(static_cast<std::uint32_t>(DbId::producerChange) == 97);
    CHECK(static_cast<std::uint32_t>(DbId::firstBlock) == 98);
-   CHECK(static_cast<std::uint32_t>(DbId::endNodeRecords) == 99);
+   // (doc/consensus/delta-set-attestation.md, rule L1)
+   CHECK(static_cast<std::uint32_t>(DbId::deltaReveal) == 99);
+   CHECK(static_cast<std::uint32_t>(DbId::endNodeRecords) == 100);
    CHECK(to_string(DbId::blockConfirm) == "blockConfirm");
    CHECK(to_string(DbId::producerChange) == "producerChange");
    CHECK(to_string(DbId::firstBlock) == "firstBlock");
+   CHECK(to_string(DbId::deltaReveal) == "deltaReveal");
    CHECK(!isNodeRecord(DbId{95}));
    CHECK(isNodeRecord(DbId::blockConfirm));
    CHECK(isNodeRecord(DbId::firstBlock));
-   CHECK(!isNodeRecord(DbId{99}));
+   CHECK(isNodeRecord(DbId::deltaReveal));
+   CHECK(!isNodeRecord(DbId{100}));
    CHECK(!isNodeRecord(DbId::blockProof));
    CHECK(ProducerChangeRecord::db == DbId::producerChange);
 }
@@ -131,7 +135,8 @@ TEST_CASE("the node record databases: the access rule")
    using Catch::Matchers::Message;
    const char* nodeOnly = "database is written by the node only";
    const char* noRead   = "service may not read this db, or must use another intrinsic";
-   for (DbId db : {DbId::blockProof, DbId::blockConfirm, DbId::producerChange, DbId::firstBlock})
+   for (DbId db : {DbId::blockProof, DbId::blockConfirm, DbId::producerChange, DbId::firstBlock,
+                   DbId::deltaReveal})
    {
       INFO(to_string(db));
       for (DbMode mode : {DbMode::rpc(), DbMode::callback()})
@@ -149,7 +154,7 @@ TEST_CASE("the node record databases: the access rule")
       }
    }
    // the numbers beside them are no database
-   for (std::uint32_t db : {95u, 99u})
+   for (std::uint32_t db : {95u, 100u})
       CHECK_THROWS_MATCHES(checkDbAccess(DbMode::rpc(), DbId{db}, true, false), std::exception,
                            Message(noRead));
    // the block log is read where they are
