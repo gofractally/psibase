@@ -385,6 +385,10 @@ pub struct Network {
     pub status: String,
     /// How many changes of its block producers this network has followed.
     pub changes: u32,
+    /// When this network last took in something new from it (seconds
+    /// since 1970 by THIS network's clock); 0: nothing held (it is kept
+    /// 30 days).
+    pub last_update: i64,
     pub tokens: Vec<NetworkToken>,
     /// All its tokens together: transfers sent there and received from
     /// it, since the first (decimal text).

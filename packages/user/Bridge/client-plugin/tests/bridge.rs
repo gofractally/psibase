@@ -203,8 +203,10 @@ struct Host {
     same_name: BTreeMap<u32, u32>,
     /// The memo of each take the wallet was asked for.
     take_memos: Vec<String>,
-    /// The bridge's `networks` query, played: its rows as JSON.
+    /// The bridge's `network` query, played: its rows as JSON (the tokens that crossed).
     networks_json: String,
+    /// What relay's plugin lists of the networks this one knows.
+    relay_networks: Vec<relay_client_api::Network>,
     /// What this network's relay says of itself for another to connect it, and the name it can prove (none: not yet).
     own_claim: Vec<u8>,
     own_name: Option<String>,
@@ -307,6 +309,7 @@ impl Host {
             same_name: BTreeMap::new(),
             take_memos: Vec::new(),
             networks_json: "[]".to_string(),
+            relay_networks: Vec::new(),
             own_claim: b"claim-of-this-network".to_vec(),
             own_name: Some("alphanet".to_string()),
             relay_added: Vec::new(),
@@ -852,26 +855,33 @@ impl Host {
                 };
                 (OK, Vec::new())
             }
-            // CONNECTING A NETWORK (relay's builder's calls, asked by name). Played: a claim's bytes are the pssz of
-            // (chain, held); a name's bytes are the name. Relay's plugin adds ITS actions to the open transaction.
+            // CONNECTING A NETWORK, AND THE NETWORKS RELAY KNOWS. Played: a claim's bytes are the pssz of (chain, held);
+            // a name's bytes are the name. Relay's plugin adds ITS actions to the open transaction.
             "own_claim" => (OK, psio::to_pssz(&self.own_claim)),
             "export_name" => match &self.own_name {
                 Some(name) => (OK, psio::to_pssz(&name.as_bytes().to_vec())),
                 None => fail("not-ready: this network has no name it can prove yet"),
             },
+            "networks" => {
+                let a: c::networks = psio::from_pssz(&envelope.body).unwrap();
+                assert!(a.first <= 100, "at most a hundred are asked for at a time");
+                (OK, psio::to_pssz(&relay_client_api::Networks { rows: self.relay_networks.clone(), more: false }))
+            }
             "register_from" => {
-                let (tx, claim): (u64, Vec<u8>) = psio::from_pssz(&envelope.body).unwrap();
-                assert!(self.open.contains_key(&tx), "relay is asked to register in a transaction the plugin opened");
-                let Ok((chain, held)) = psio::from_pssz::<(String, bool)>(&claim) else { return fail("those bytes are not a network's claim") };
-                self.relay_added.push((tx, format!("register {chain}")));
-                (OK, psio::to_pssz(&(format!("c0{}", &chain[2..]), chain, claim.clone(), held)))
+                let a: c::register_from = psio::from_pssz(&envelope.body).unwrap();
+                assert!(self.open.contains_key(&a.tx), "relay is asked to register in a transaction the plugin opened");
+                let Ok((chain, held)) = psio::from_pssz::<(String, bool)>(&a.claim) else { return fail("those bytes are not a network's claim") };
+                self.relay_added.push((a.tx, format!("register {chain}")));
+                let id = logic::chain_id(&chain).unwrap().to_vec();
+                (OK, psio::to_pssz(&relay_client_api::Registered { channel: vec![0xc0; 32], chain: id, held }))
             }
             "set_name_from" => {
-                let (tx, name, channel): (u64, Vec<u8>, String) = psio::from_pssz(&envelope.body).unwrap();
-                assert!(self.open.contains_key(&tx), "relay is asked to name in a transaction the plugin opened");
-                let name = String::from_utf8(name).unwrap();
-                self.relay_added.push((tx, format!("setName {channel} {name}")));
-                (OK, psio::to_pssz(&(false, None::<Vec<u8>>, Vec::<u8>::new(), 1u32, 1_797_000_000i64, name)))
+                let a: c::set_name_from = psio::from_pssz(&envelope.body).unwrap();
+                assert!(self.open.contains_key(&a.tx), "relay is asked to name in a transaction the plugin opened");
+                assert_eq!(a.channel, vec![0xc0; 32], "named on the channel the same transaction registers");
+                let name = String::from_utf8(a.name).unwrap();
+                self.relay_added.push((a.tx, format!("setName {name}")));
+                (OK, psio::to_pssz(&relay_client_api::Named { held: false, serial: 1, time: 1_797_000_000, name }))
             }
             other => panic!("the plugin asked the relay app for {other}"),
         }
@@ -2926,28 +2936,40 @@ fn totals_json(sent: (u64, u128), received: (u64, u128), day: u32, sent_day: (u6
 #[test]
 fn the_networks_are_listed_as_their_cards_show_them_for_anybody() {
     use bridge_client_plugin::api::{link, Network};
-    let mut host = Host::start_as("alice");
+    // NOBODY SIGNED IN: the same list as for anybody.
+    let mut host = Host::start_as("");
     host.providers.insert(there(), "closed.example:8843".to_string());
-    // (The second network was connected from this device and nothing has crossed yet: the device's own record lists it.)
-    host.view("connect", psio::to_pssz(&(psio::to_pssz(&(third(), false)), Vec::<u8>::new(), "third.example".to_string()))).unwrap();
-    let signed = host.applied.len();
-    // Connected (accepted here), with a token of this network sent there and one received from it; and one only proposed.
+    let id = |hex: &str| logic::chain_id(hex).unwrap().to_vec();
+    // WHAT RELAY KNOWS: one connected (accepted here), with a later update; a second channel of the same network
+    // that was not accepted (not a card of its own); and one only proposed.
+    let relay = |chain: &str, channel: u8, name: &str, endorsed: bool| relay_client_api::Network {
+        channel: vec![channel; 32],
+        chain: id(chain),
+        name: name.to_string(),
+        name_time: if name.is_empty() { 0 } else { 1_797_000_000 },
+        endorsed,
+        changes: if endorsed { 2 } else { 0 },
+        checkpoint_time: if endorsed { 1_797_000_600 } else { 0 },
+        ..Default::default()
+    };
+    host.relay_networks = vec![relay(&there(), 0xa1, "", false), relay(&there(), 0xa2, "closed-net", true), relay(&third(), 0xa3, "", false)];
+    // WHAT THE BRIDGE COUNTED of the first: a token of this network sent there and one received from it.
     host.networks_json = format!(
-        r#"[{{"chain":"{there}","channel":"{channel_there}","name":"closed-net","nameTime":"1797000000","endorsed":true,"anyOneProducer":false,"changes":2,"tokens":[
+        r#"[{{"chain":"{there}","channel":"{channel}","name":"closed-net","nameTime":"1797000000","endorsed":true,"anyOneProducer":false,"changes":2,"tokens":[
               {{"token":7,"wrapped":false,"homeName":"","homeIssuer":"","standing":"60000","totals":{sent}}},
-              {{"token":12,"wrapped":true,"homeName":"GOLD","homeIssuer":"issuer","standing":"250","totals":{received}}}]}},
-            {{"chain":"{third}","channel":"{channel}","name":"","nameTime":"0","endorsed":false,"anyOneProducer":false,"changes":0,"tokens":[]}}]"#,
+              {{"token":12,"wrapped":true,"homeName":"GOLD","homeIssuer":"issuer","standing":"250","totals":{received}}}]}}]"#,
         there = there(),
-        channel = "c0".repeat(32),
-        channel_there = channel_of(&there()),
-        third = third(),
+        channel = "a2".repeat(32),
         sent = totals_json((3, 155_000), (1, 40_000), 1, (2, 1000)),
         received = totals_json((0, 0), (2, 300_000_000_000_000_000_000_000u128), 1, (0, 0)),
     );
+    let signed = host.applied.len();
     let networks: Vec<Network> = psio::from_pssz(&host.view("networks", psio::to_pssz(&())).unwrap()).unwrap();
     assert_eq!(networks.len(), 2);
     let closed = &networks[0];
-    assert_eq!((closed.name.as_str(), closed.provider.as_str(), closed.status.as_str(), closed.changes), ("closed-net", "closed.example:8843", link::CONNECTED, 2));
+    assert_eq!((closed.name.as_str(), closed.provider.as_str(), closed.status.as_str(), closed.changes, closed.last_update), ("closed-net", "closed.example:8843", link::CONNECTED, 2, 1_797_000_600));
+    // (The bridge was asked about the accepted channel, not the other one.)
+    assert!(host.queries.last().unwrap().contains(&"a2".repeat(32)));
     // All its tokens together.
     assert_eq!((closed.sent.as_str(), closed.received.as_str()), ("3", "3"));
     // A token of this network: held here for that one, written in the token's places (CFE has 2).
@@ -2962,7 +2984,7 @@ fn the_networks_are_listed_as_their_cards_show_them_for_anybody() {
     assert_eq!(gold.received_amount, "3000000000000000000000.00");
     // Only proposed: no name yet, no address on this device, nothing crossed.
     let proposed = &networks[1];
-    assert_eq!((proposed.name.as_str(), proposed.provider.as_str(), proposed.status.as_str(), proposed.tokens.len()), ("", "third.example", link::PROPOSED, 0));
+    assert_eq!((proposed.name.as_str(), proposed.provider.as_str(), proposed.status.as_str(), proposed.tokens.len(), proposed.last_update), ("", "", link::PROPOSED, 0, 0));
     // Reading signs nothing, and another app's page gets nothing.
     assert_eq!(host.applied.len(), signed);
     assert_eq!(host.call_on("shop", "shop/view", "networks", psio::to_pssz(&())), Err("this is for the Bridge app's own view".to_string()));
@@ -2995,7 +3017,7 @@ fn connecting_a_network_is_one_transaction_of_the_relay_apps_own_actions_and_the
     assert!(host.applied.last().unwrap().is_empty(), "the bridge adds no action to connect a network: {:?}", host.applied.last());
     assert_eq!(host.relay_added.len(), 2);
     assert_eq!(host.relay_added[0].0, host.relay_added[1].0);
-    assert!(host.relay_added[0].1.starts_with("register ") && host.relay_added[1].1.ends_with(" closed-net"));
+    assert!(host.relay_added[0].1.starts_with("register ") && host.relay_added[1].1 == "setName closed-net");
     // Where this device reaches it is kept, for the relay app too.
     assert_eq!(host.providers.get(&there()).map(String::as_str), Some("closed.example:8843"));
     // KNOWN ALREADY and nothing to name: nothing is signed, and it is said.

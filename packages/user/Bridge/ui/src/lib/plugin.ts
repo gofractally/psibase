@@ -279,6 +279,8 @@ export type Network = {
     provider: string;
     status: string;
     changes: number;
+    /** When this network last took in something new from it (seconds since 1970, this network's clock); 0: nothing held. */
+    last_update: number;
     tokens: NetworkToken[];
     sent: string;
     received: string;

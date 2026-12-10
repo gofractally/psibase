@@ -65,6 +65,9 @@ export const todayLine = (token: NetworkToken) => {
 export const SAME_NAME_WARNING = `Another ${NETWORK} known here calls itself the same. Check the address before you send: a name alone does not tell them apart.`;
 export const confirmedOn = (network: Pick<Network, "name" | "name_time">) =>
     network.name && network.name_time ? `It confirmed its name on ${new Date(network.name_time * 1000).toISOString().slice(0, 10)}.` : "";
+/** When this network last heard from it, to the minute, in the reader's own time zone as their device writes dates. */
+export const lastUpdate = (network: Pick<Network, "name" | "provider" | "last_update">, write: (seconds: number) => string = (seconds) => new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })) =>
+    network.last_update ? `Last update from ${network.name || network.provider || `that ${NETWORK}`}: ${write(network.last_update)}.` : "";
 export const followed = (changes: number) =>
     changes === 0 ? "Its block producers have not changed since it started." : `This ${NETWORK} has followed ${changes} change${changes === 1 ? "" : "s"} of its block producers.`;
 /** Of a network not connected yet: what it says of itself. */

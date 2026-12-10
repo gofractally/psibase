@@ -11,7 +11,7 @@ import { type Bridge, useBridge } from "@/hooks/use-bridge";
 import { type NeedsUser, dock, needsUser } from "@psibase/common-lib";
 
 import { backToSend, backToTake, handedOver as handedOverForm, keepDraft, takeDraft } from "@/lib/ask";
-import { HISTORY as HISTORY_PATH, SEND as SEND_PATH } from "@/lib/routes";
+import { HISTORY as HISTORY_PATH, SEND as SEND_PATH, leaving, leftFor } from "@/lib/routes";
 import { type Other, type Windows, browserWindows, dockWindows, otherWindow } from "@/lib/other";
 import { type BridgePlugin, OWN_BALANCE, fromPlugin, type PaidFrom, type Progress, STATE, type UsedProvider, type Waiting } from "@/lib/plugin";
 import { type Ask, type Post, type Posted, newId, readMessage, receiverAt } from "@/lib/talk";
@@ -241,6 +241,8 @@ export const App = ({
 
     /** This page's own address, without what it was opened with (never the front page's: a reload stays here). */
     const home = view === "history" ? HISTORY_PATH : SEND_PATH;
+    // (Arrived on one of the two pages: whatever was kept for a way back is spent.)
+    useEffect(() => void leftFor(), []);
     /** The wallet answered no to the bridge reading the balances: it will not ask the person again by itself. */
     const [saidNo, setSaidNo] = useState(false);
     /** The wallet's own Settings, on its own host (in the dock the dock is asked instead). */
@@ -254,7 +256,14 @@ export const App = ({
      * back). In the dock no call ends this way: the dock shows that app's
      * page on top and the call waits.
      */
-    const decide = useCallback((need: NeedsUser) => plugin.proceed(need), [plugin]);
+    const decide = useCallback(
+        (need: NeedsUser) => {
+            // (Kept for the way back: where the wallet has no path of its own to return to, it links the front page.)
+            leaving(home);
+            plugin.proceed(need);
+        },
+        [plugin, home],
+    );
 
     /**
      * A press: one call of the plugin. What it answers is said in green
@@ -479,6 +488,14 @@ export const App = ({
         if (handed) {
             window.history.replaceState(null, "", home);
             setForm((was) => ({ ...was, to: handed.to || was.to, token: handed.token || was.token, amount: handed.amount || was.amount }));
+            // (A network's card hands over "@<its address>": the cursor waits in front of it, for the account's name.)
+            if (handed.to.startsWith("@")) {
+                window.setTimeout(() => {
+                    const to = document.querySelector<HTMLInputElement>('[data-testid="send-to"]');
+                    to?.focus();
+                    to?.setSelectionRange(0, 0);
+                }, 0);
+            }
             return;
         }
         if (!backToSend(window.location)) return;

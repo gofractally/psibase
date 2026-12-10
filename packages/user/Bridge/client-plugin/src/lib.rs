@@ -31,7 +31,6 @@
 pub use bridge_client_api as api;
 
 pub mod logic;
-mod portal;
 mod query;
 
 use api::{events, state, About, ApiHandler, Asked, ChainSeen, Deposit, Sendable, UsedProvider, Holdings, Locked, Progress, Receipt, Received, SendReceipt, Waiting, WrappedToken};
@@ -201,37 +200,51 @@ fn emit() -> events::api::Proxy<Notify> {
     events::api::Proxy(Notify::views())
 }
 
-/// A NETWORK CONNECTED FROM THIS DEVICE: its id and where relay holds it.
-/// Kept so that it shows on the front page while it waits for this
-/// network's block producers. (Relay's plugin has no call that lists what
-/// relay knows; when it has, this goes.)
-#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Known {
-    pub chain: String,
-    pub channel: String,
-}
-table!(Known, persistent, String, |row| row.chain.clone());
-
-/// THE NETWORKS THIS PAGE SHOWS, as this network holds each: those
-/// something crossed to or from (the bridge's record, for anybody), and
-/// those this device sent to or connected.
+/// THE NETWORKS THIS ONE KNOWS, for every visitor the same: what the relay
+/// app's plugin lists (one for a network id: the connection this network's
+/// block producers accepted where there is one, else the first known),
+/// each with the tokens that crossed, as the bridge counted them.
 async fn known_networks() -> Result<Vec<query::NetworkRow>> {
-    let mut asked: Vec<(String, Option<String>)> = query::crossed().await?.into_iter().map(|chain| (chain, None)).collect();
-    if !host::user().is_empty() {
-        for row in Table::<Known>::new().range(Page::first(pcp::page::MAX_PAGE)).await?.nodes() {
-            match asked.iter_mut().find(|(chain, _)| *chain == row.chain) {
-                Some(found) => found.1 = Some(row.channel.clone()),
-                None => asked.push((row.chain.clone(), Some(row.channel.clone()))),
+    let mut rows: Vec<carrier::Network> = Vec::new();
+    let mut after: Option<Vec<u8>> = None;
+    // (Pages of relay's list: at most three hundred channels are read for a page of cards.)
+    for _ in 0..3 {
+        let page = the_carrier().networks(100, after.clone()).await?;
+        after = page.rows.last().map(|row| row.channel.clone());
+        let more = page.more;
+        for row in page.rows {
+            match rows.iter_mut().find(|other| other.chain == row.chain) {
+                Some(other) => {
+                    if row.endorsed && !other.endorsed {
+                        *other = row;
+                    }
+                }
+                None => rows.push(row),
             }
         }
-        for row in Table::<Used>::new().range(Page::first(pcp::page::MAX_PAGE)).await?.nodes() {
-            if !asked.iter().any(|(chain, _)| *chain == row.chain) {
-                asked.push((row.chain.clone(), None));
-            }
+        if !more || after.is_none() {
+            break;
         }
     }
-    asked.truncate(MAX_ASKED);
-    Ok(query::networks(&asked).await?.into_iter().flatten().collect())
+    rows.truncate(MAX_ASKED);
+    let asked: Vec<(String, Option<String>)> = rows.iter().map(|row| (logic::hex(&row.chain), Some(logic::hex(&row.channel)))).collect();
+    let counted = query::networks(&asked).await?;
+    Ok(rows
+        .into_iter()
+        .zip(counted)
+        .map(|(row, counted)| query::NetworkRow {
+            chain: logic::hex(&row.chain),
+            channel: logic::hex(&row.channel),
+            name: row.name,
+            name_time: row.name_time,
+            same_name: !row.same_name.is_empty(),
+            endorsed: row.endorsed,
+            any_one_producer: row.any_one_producer,
+            changes: row.changes,
+            checkpoint_time: row.checkpoint_time,
+            tokens: counted.map(|counted| counted.tokens).unwrap_or_default(),
+        })
+        .collect())
 }
 
 struct Bridge;
@@ -1281,13 +1294,9 @@ impl ApiHandler for Bridge {
         let today = (pcp::now_ms() / 86_400_000) as u32;
         let mut networks = Vec::new();
         for row in known_networks().await? {
-            // Where this device reaches it: the relay app's record (set when the person entered it); and whether
-            // another network here holds the same name, which is relay's to say.
-            let provider = the_carrier().provider(row.chain.clone()).await.unwrap_or_default();
-            let same_name = match row.name.is_empty() {
-                true => false,
-                false => the_carrier().described(row.chain.clone(), Some(row.channel.clone())).await.map(|said| !said.same_name.is_empty()).unwrap_or(false),
-            };
+            // Where this device reaches it: the relay app's record (set when the person entered it).
+            let provider = the_carrier().provider(id_bytes(&row.chain)).await.unwrap_or_default();
+            let same_name = row.same_name;
             let mut tokens = Vec::with_capacity(row.tokens.len());
             let (mut sent, mut received) = (0u64, 0u64);
             for token in &row.tokens {
@@ -1328,6 +1337,7 @@ impl ApiHandler for Bridge {
                 provider,
                 status: logic::link_status(row.endorsed, row.any_one_producer).to_string(),
                 changes: row.changes,
+                last_update: row.checkpoint_time,
                 tokens,
                 sent: sent.to_string(),
                 received: received.to_string(),
@@ -1341,7 +1351,7 @@ impl ApiHandler for Bridge {
         // This network's own word, through the relay app's plugin: that its block producers are its own, and
         // its name where it can prove one (none yet: the network is connected unnamed, and named later).
         let claim = the_carrier().own_claim().await?;
-        let name_proof = portal::export_name().await.unwrap_or_default();
+        let name_proof = the_carrier().export_name(None).await.unwrap_or_default();
         Ok(api::Offer { chain: here_hex()?, name: String::new(), claim, name_proof })
     }
 
@@ -1368,7 +1378,7 @@ impl ApiHandler for Bridge {
         // ONE TRANSACTION, and every action in it is the relay app's own: its plugin is asked through the host,
         // attaches its proof and adds its `register` and `setName`. The bridge adds nothing of its own here.
         let tx = host::open_transaction().await?;
-        let registered = match portal::register_from(tx.handle(), claim).await {
+        let registered = match the_carrier().register_from(tx.handle(), claim).await {
             Ok(registered) => registered,
             Err(error) => {
                 tx.drop().await?;
@@ -1376,9 +1386,13 @@ impl ApiHandler for Bridge {
             }
         };
         let mut name = String::new();
+        let mut named = false;
         if !name_proof.is_empty() {
-            match portal::set_name_from(tx.handle(), name_proof, registered.channel.clone()).await {
-                Ok(named) => name = named.name,
+            match the_carrier().set_name_from(tx.handle(), name_proof, registered.channel.clone()).await {
+                Ok(said) => {
+                    named = !said.held;
+                    name = said.name;
+                }
                 // (A network whose name cannot be proven yet is connected without one; its name is confirmed later.)
                 Err(error) if error.kind() == "not-ready" => {}
                 Err(error) => {
@@ -1387,18 +1401,16 @@ impl ApiHandler for Bridge {
                 }
             }
         }
-        let chain = registered.chain.to_lowercase();
-        if registered.held && name.is_empty() {
+        let chain = logic::hex(&registered.chain);
+        // (Nothing to register and nothing to name: nothing to sign.)
+        if registered.held && !named {
             tx.drop().await?;
         } else {
             tx.submit().await.map_err(plain)?;
         }
-        // Kept on this device: which network was connected from here and where relay holds it, so that it shows
-        // while it waits (the bridge's own record lists a network only once something crossed).
-        Table::<Known>::new().put(&Known { chain: chain.clone(), channel: registered.channel.to_lowercase() }).await?;
         // Where this device reaches it: kept as the person typed it, for the relay app too.
         if Table::<Used>::new().get(&provider).await?.is_none() {
-            the_carrier().set_provider(chain.clone(), provider.clone()).await?;
+            the_carrier().set_provider(registered.chain.clone(), provider.clone()).await?;
             Table::<Used>::new().put(&Used { provider: provider.clone(), chain: chain.clone(), since: pcp::now_ms() / 1000 }).await?;
         }
         emit().transfers_changed();
@@ -1501,7 +1513,7 @@ impl ApiHandler for Bridge {
 
 psibase_client_plugin::export! {
     interfaces: [api::api::Tag, api::events::api::Tag],
-    tables: [Sent, Given, Used, Site, Known],
+    tables: [Sent, Given, Used, Site],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Bridge, &m.method, &m.body).await
     },
