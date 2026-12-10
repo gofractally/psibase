@@ -346,10 +346,12 @@ namespace
       // the join ends at the trusted block
       REQUIRE(feed(join, frames, ~std::size_t{0}, events));
       std::vector<std::string> notes;
-      const auto               synced = join.finish(notes);
-      // (it ended as it should: whoever runs a join removes its mark
-      // then, as psinode's does)
-      join.unmark();
+      // (it ended as it should: finish removes the mark, and anything
+      // that uses a Join leaves a database that opens)
+      const bool marked = join.isMarked();
+      const auto synced = join.finish(notes);
+      CHECK((marked || synced.deltas == 0));
+      CHECK(!join.isMarked());
       return synced;
    }
 
@@ -841,6 +843,9 @@ TEST_CASE("delta join: a wrong trusted block is refused", "[deltas][delta-join]"
       CHECK(feed(join, frames));
       std::vector<std::string> notes;
       refused([&] { join.finish(notes); }, "did not reach the trusted block");
+      // (what it applied is not tied to a block the operator trusts: the
+      // mark stays)
+      CHECK(sd::joinIsUnfinished(sharedOf(db).root()));
    }
    // A set that is not from before the trusted block (a peer that does
    // not heed `before`) is refused before a chunk of it is taken.
@@ -1795,11 +1800,11 @@ TEST_CASE("delta join: a joiner given a set within a change of consensus takes t
             done = join.frame(step.frames[step.taken]);
             ++step.taken;
          }
+         // (the mark is there until the join has ended as it should)
+         CHECK(sd::joinIsUnfinished(root));
          std::vector<std::string> notes;
          synced = join.finish(notes);
-         // (the mark is there until whoever runs the join removes it)
-         CHECK(sd::joinIsUnfinished(root));
-         join.unmark();
+         CHECK(!sd::joinIsUnfinished(root));
          joined = true;
       }
       catch (sd::Fault& e)

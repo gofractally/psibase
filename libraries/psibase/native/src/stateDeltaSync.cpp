@@ -481,6 +481,15 @@ namespace psibase::state_delta
 
    Synced Join::finish(std::vector<std::string>& notes)
    {
+      auto synced = finishChecked(notes);
+      // The join ended as it should: the database is one a node starts
+      // on, and whatever opens databases opens it.
+      unmark();
+      return synced;
+   }
+
+   Synced Join::finishChecked(std::vector<std::string>& notes)
+   {
       if (_taking)
          throw Fault(_failed ? *_failed : "the stream ended before the delta set was whole");
       if (_whole)
