@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <optional>
+#include <string>
 #include <vector>
 
 #include <psibase/KvMerkle.hpp>
@@ -233,12 +235,27 @@ int verifySignatures(std::uint32_t                  authServices,
    std::vector<psibase::Producer> producerSignatures;
    for (const auto& sig : footer.signatures)
    {
-      psibase::VerifyArgs args{hash, sig.claim, sig.rawData};
-      psibase::Action     act{.service = sig.claim.service,
-                              .method  = psibase::MethodNumber{"verifySys"},
-                              .rawData = psio::to_pssz(args)};
-      auto trace = tester::runAction(authServices, psibase::RunMode::verify, false, act);
-      if (!trace.error || trace.error->empty())
+      // What the signature fails with, if it does. A claim that names no
+      // service has exactly the empty proof (L4 of
+      // doc/consensus/header-v2.md): a producer without a key signs a
+      // state as it signs a block, and there is no service to ask.
+      std::optional<std::string> error;
+      if (sig.claim.service == psibase::AccountNumber{})
+      {
+         if (!sig.rawData.empty())
+            error = std::string{psibase::noServiceProof};
+      }
+      else
+      {
+         psibase::VerifyArgs args{hash, sig.claim, sig.rawData};
+         psibase::Action     act{.service = sig.claim.service,
+                                 .method  = psibase::MethodNumber{"verifySys"},
+                                 .rawData = psio::to_pssz(args)};
+         auto trace = tester::runAction(authServices, psibase::RunMode::verify, false, act);
+         if (trace.error && !trace.error->empty())
+            error = *trace.error;
+      }
+      if (!error)
       {
          if (isProducer(consensus.current, sig))
          {
@@ -251,7 +268,7 @@ int verifySignatures(std::uint32_t                  authServices,
       }
       else
       {
-         std::cerr << "Signature verification failed: " << *trace.error << std::endl;
+         std::cerr << "Signature verification failed: " << *error << std::endl;
          result = 1;
       }
    }
