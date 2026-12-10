@@ -2,7 +2,7 @@
   "definition": "doc/consensus/state-deltas.md",
   "magic": "50535344",
   "version": 1,
-  "note": "bytes are lower-case hex; database is the number in the delta: 0 native, 1 service, 2 to 5 events0 to events3; a row with before null was not there before the block, with after null it was removed; changes are in the order of the delta",
+  "note": "bytes are lower-case hex; database is the number in the delta: 0 native, 1 service, 2 to 5 events0 to events3; a row with before null was not there before the block, with after null it was removed; changes are in the order of the delta. refusedWhenApplied: deltas whose form is right (a reader reads them to the end; a merge takes them as any other) and that a node refuses to apply to its state, at the first record of database 2: events0 is each node's own history index and no part of the chain's state (section 14)",
   "vectors": [
     {
       "name": "empty",
@@ -151,6 +151,54 @@
       "size": 80,
       "id": "aabb3ffa825fcbf9190570ab6c1b658163549d2f5454b4abb37ea7781e32cb11",
       "cid": "bafkreifkxm77vas7zp4rsblqvnwbwzmbmnkj2l2uks2kxm36u54b4mwlce"
+    }
+  ],
+  "refusedWhenApplied": [
+    {
+      "name": "refused when applied: a put to events0 (2)",
+      "block": 20,
+      "changes": [
+        {"database": 2, "key": "65", "before": null, "after": "6576656e74"}
+      ],
+      "delta": "505353440114000000140000000102000000020165056576656e7400",
+      "size": 28,
+      "id": "02036a3de070a90f62eedc04e8a5f3caffff5838514664238fe75f451438ed8b",
+      "applied": "refused"
+    },
+    {
+      "name": "refused when applied: a remove from events0 (2)",
+      "block": 21,
+      "changes": [
+        {"database": 2, "key": "65", "before": "6576656e74", "after": null}
+      ],
+      "delta": "50535344011500000015000000010200000003016500",
+      "size": 22,
+      "id": "4c59e5563dfcb41c24dbb0717a23f11a771554f6e14df76350fc597b6386ffe2",
+      "applied": "refused"
+    },
+    {
+      "name": "refused when applied: a part of a row of events0 (2)",
+      "block": 22,
+      "changes": [
+        {"database": 2, "key": "65", "before": "40420f00000000000102030405060708", "after": "3f420f00000000000102030405060708"}
+      ],
+      "delta": "5053534401160000001600000001020000000401651000017f0f0000",
+      "size": 28,
+      "id": "53c8e7d28d60d82104f49b1909e02c4122cde4fee5d0407f3ebaa0754e52d962",
+      "applied": "refused"
+    },
+    {
+      "name": "refused when applied: service (1), then events0 (2), then events1 (3)",
+      "block": 23,
+      "changes": [
+        {"database": 1, "key": "6b", "before": null, "after": "76"},
+        {"database": 2, "key": "65", "before": null, "after": "6576656e74"},
+        {"database": 3, "key": "78", "before": null, "after": "79"}
+      ],
+      "delta": "50535344011700000017000000010100000002016b01760102000000020165056576656e740103000000020178017900",
+      "size": 48,
+      "id": "5bdce36a98a7f8ea5cea29b88a3f9003ebe1ed1696a2f1f2c09f3e1d47f926ee",
+      "applied": "refused"
     }
   ]
 }

@@ -23,7 +23,7 @@
 //! fork database's private members.
 
 use super::*;
-use psibase::{ProducerChangeFinality, ProducerChangeRecord};
+use psibase::{DeltaRevealRecord, ProducerChangeFinality, ProducerChangeRecord};
 
 /// How long a `BlockConfirm` that no producer change rests on is kept,
 /// unless the node is told otherwise (`confirm-retention`): 30 days.
@@ -279,6 +279,11 @@ impl ForkDb {
         if let Some(confirm) = &own_confirm {
             earlier = self.record_finality(state, confirm);
         }
+        // (rule L1 of delta-set-attestation.md)
+        let reveals = self.record_delta_reveal(state, own_confirm.as_deref());
+        if earlier.is_ok() {
+            earlier = reveals;
+        }
         if state.ends_joint_consensus() {
             let Some(verify) = self.light_verify else {
                 log::debug!(target: "chain", "{}: no producer change record: no light check", block_text(&state.info.header, &id));
@@ -305,6 +310,139 @@ impl ForkDb {
             }
         }
         earlier
+    }
+
+    /// The revealing blocks from `from` on whose record has no proof.
+    fn awaiting_reveal(&mut self, from: BlockNum) -> Result<&mut BTreeSet<BlockNum>> {
+        if self.awaiting_reveal.is_none() {
+            let mut waiting = BTreeSet::new();
+            let mut at = from;
+            while let Some(num) = self.next_light_record(DbId::DeltaReveal, at)? {
+                let unproven = self
+                    .light_record(DbId::DeltaReveal, num)?
+                    .and_then(|bytes| psio::from_pssz::<DeltaRevealRecord>(&bytes).ok())
+                    .is_some_and(|record| record.proofKind == DeltaRevealRecord::NONE);
+                if unproven {
+                    waiting.insert(num);
+                }
+                at = num + 1;
+            }
+            self.awaiting_reveal = Some(waiting);
+        }
+        Ok(self.awaiting_reveal.as_mut().expect("set above"))
+    }
+
+    /// Rule L1 (`doc/consensus/delta-set-attestation.md`): the block of
+    /// `state` is irreversible. If its header reveals a delta set it gets
+    /// a record; and every revealing block that has no proof yet gets
+    /// this block's, if this block proves it: no change of the producers
+    /// is pending from the revealing block to this one, and the node
+    /// holds a `BlockConfirm` of this block that passes the check (BFT;
+    /// `own_confirm`), or this block's header commits the revealing block
+    /// (CFT: the proof is this block's signature).
+    fn record_delta_reveal(&mut self, state: &BlockHeaderState, own_confirm: Option<&[u8]>) -> Result<()> {
+        let num = state.block_num();
+        // (key 0 is not a record: `psinode::delta_proof::inherited_key`)
+        let from = num.saturating_sub(MAX_FINALITY_DISTANCE).max(1);
+        if let Some(set) = &state.info.header.deltaSet {
+            let record = DeltaRevealRecord {
+                reveal: num,
+                through: set.through,
+                id: set.id,
+                headers: Vec::new(),
+                proofKind: DeltaRevealRecord::NONE,
+                proof: Vec::new(),
+            };
+            self.put_light_record(DbId::DeltaReveal, num, &psio::to_pssz(&record))?;
+            self.awaiting_reveal(from)?.insert(num);
+        }
+        let due: Vec<BlockNum> = self.awaiting_reveal(from)?.iter().copied().collect();
+        let mut result = Ok(());
+        for reveal in due {
+            if reveal > num {
+                continue;
+            }
+            if num - reveal > MAX_FINALITY_DISTANCE {
+                // (a reveal inside a change of the producers, or a node
+                // that never held a confirm: no proof is kept for it)
+                self.awaiting_reveal(from)?.remove(&reveal);
+                continue;
+            }
+            match self.delta_reveal_proof(reveal, state, own_confirm) {
+                Ok(Some(record)) => {
+                    self.put_light_record(DbId::DeltaReveal, reveal, &psio::to_pssz(&record))?;
+                    self.awaiting_reveal(from)?.remove(&reveal);
+                    self.delta_reveals_recorded += 1;
+                }
+                Ok(None) => {}
+                Err(e) => result = Err(e),
+            }
+        }
+        result
+    }
+
+    /// The record of the revealing block `reveal` with the proof the
+    /// irreversible block of `state` gives, if it gives one.
+    fn delta_reveal_proof(
+        &self,
+        reveal: BlockNum,
+        state: &BlockHeaderState,
+        own_confirm: Option<&[u8]>,
+    ) -> Result<Option<DeltaRevealRecord>> {
+        let num = state.block_num();
+        if state.next_producers.is_some() {
+            return Ok(None);
+        }
+        let Some(bytes) = self.light_record(DbId::DeltaReveal, reveal)? else {
+            return Ok(None);
+        };
+        let mut record: DeltaRevealRecord =
+            psio::from_pssz(&bytes).map_err(|e| Error::msg(format!("DeltaRevealRecord: {e}")))?;
+        if record.proofKind != DeltaRevealRecord::NONE {
+            return Ok(None);
+        }
+        let mut headers = Vec::new();
+        let mut previous: Option<Checksum256> = None;
+        for between in reveal..=num {
+            let header = if between == num {
+                state.info.header.clone()
+            } else {
+                match self.get_block_by_num(between)? {
+                    Some(block) => block.block.block.header.clone(),
+                    None => return Ok(None),
+                }
+            };
+            // (a change of the producers between the two: no proof)
+            if header.consensusState != state.info.header.consensusState
+                || previous.is_some_and(|id| id != header.previous)
+            {
+                return Ok(None);
+            }
+            previous = Some(BlockInfo::new(header.clone()).blockId);
+            headers.push(light_header_bytes(&header));
+        }
+        match state.producers.algorithm {
+            ConsensusAlgorithm::Bft => {
+                let (Some(confirm), Some(verify)) = (own_confirm, self.confirm_verify) else {
+                    return Ok(None);
+                };
+                verify(self, state, confirm)?;
+                record.proofKind = DeltaRevealRecord::BLOCK_CONFIRM;
+                record.proof = confirm.to_vec();
+            }
+            ConsensusAlgorithm::Cft => {
+                if state.info.header.commitNum < reveal {
+                    return Ok(None);
+                }
+                let Some(block) = self.get(state.block_id())? else {
+                    return Ok(None);
+                };
+                record.proofKind = DeltaRevealRecord::END_SIGNATURE;
+                record.proof = block.block.signature.clone();
+            }
+        }
+        record.headers = headers;
+        Ok(Some(record))
     }
 
     /// The changes whose record has no `finality` part: end block ->
@@ -569,6 +707,7 @@ impl ForkDb {
         }
         self.change_commits = None;
         self.awaiting_finality = None;
+        self.awaiting_reveal = None;
         self.confirm_prune_from = 0;
         Ok(())
     }

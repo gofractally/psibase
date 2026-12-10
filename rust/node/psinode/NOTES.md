@@ -370,6 +370,10 @@ meaning.
 | `--artifacts <dir>` | compiled services; default `<database>/native-aot-rs`; `none`: not kept. (The C++ keeps them under a root of the database, and reads `PSIBASE_NATIVE_AOT_CACHE`) |
 | `--reconnect-seconds <n>` | base and step of the reconnect delay (default 30, as `x-peers`) |
 | `--stop-at-block <n>` | for tests: stop cleanly when the head reaches the block |
+| `--delta-sync-from <address>`, `--trusted-head <block id>` | before the node starts, its database is brought to the block before the trusted one by state deltas from the node at the address (`host:port` of its HTTP listener or the path of its unix socket; that node must allow this one its admin targets). `src/delta_join.rs`; `doc/consensus/state-deltas.md`, section 12, "In the node" |
+| `--trusted-genesis <block id>` | with `--delta-sync-from`: the id of the chain's first block; an empty database takes only a delta set the producers attested, proven from that block (`doc/consensus/delta-set-attestation.md`, section 10) |
+| `--delta-sync-threshold <blocks>` | a database that has a state takes deltas only if it is more than this many blocks behind (default 256); otherwise it catches up by blocks |
+| `--delta-sync-host <name>` | x-admin's host name on that node (default `x-admin.<address>`, or `x-admin.psibase.localhost` for a unix socket) |
 
 And four environment variables: `PSINODE_RS_PREFIX` names the installation
 (the directory that has `share/psibase`) when the binary is not in one, as

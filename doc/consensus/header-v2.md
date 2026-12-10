@@ -544,6 +544,12 @@ row  = 01
        [ 01 le32(n) bytes ] failedEvents: the record's bytes
 ```
 
+- **S8a (the fifth part; `delta-set-attestation.md`, section 9).** S8
+  below is as it was written for the fourth part alone. Since
+  `Block::deltaCommits` a row may also have a fifth part and the fourth
+  may be `00`: section 9 of that file has the whole rule, and it
+  replaces "Nothing follows the fourth part" and "Any other first byte
+  there is refused".
 - **S8.** A row without the section ends after the proofs part: the
   bytes it had. A row with the section has a fourth part after the
   proofs part. The fourth part is always `01` (as it is). Any other
@@ -604,36 +610,75 @@ section.
 `rust/node/psinode-native/INDEX-THREADS.md`, "With header v2", has the
 list of tests and the live runs.
 
-## 11. Tests that are red until the services follow
+## 11. Tests that were red until the services followed, and what is still red
 
-These tests fail on this branch and are known. They read captures of a
-C++ node in the block form before header v2. Each fixture can be made
-again by the Rust node (`capture_chain.py --psinode-rs`); the tests then
-pin what the Rust node writes, and those whose names say "cpp" are
-renamed. No test is disabled for this, and none is to be added to this
-list without a line here.
+The services have the header since 2026-12-09 (`claude/header-v2-services-2`:
+`Db`, `Explorer`, `Merkle`, `Relay`, and the C++ header mirror). The
+Python node harness boots a chain on the Rust node again (Explorer's
+`blocks` query answers).
 
-**What unblocks all of them:** the header-v2 edits of the `Db` and
-`Explorer` services (section 8, items 1 to 4). The Python node harness
-(`programs/psinode/tests/psinode.py`, `get_block_header`) reads every
-head through Explorer's `blocks` query, which aborts on this branch
-(`view: the bytes are not a frame of the type`), on any node, loaded
-from a snapshot or not. So a capture cannot boot a chain until the
-services are in. It also needs a build tree of this branch (the capture
-installs packages of the build).
+### 11.1 Made again by the Rust node (14 of the 16)
 
-| Test (crate, file, tests) | Fixture | Why it is red |
+The fixtures below were captures of a C++ node in the old block form. They
+are now captures of the **Rust node** of this branch (2026-12-09). They pin
+what the Rust node writes, sends and signs. They do not compare it with
+another node. Tests and files whose names said "cpp" are renamed.
+
+| Test (crate, file, tests) | Fixture | Made with |
 |---|---|---|
-| `psinode-difftest`, `tests/chain.rs`: `status_row_matches_the_chain`, `signatures_verify_over_rust_preimages`, `blocks_decode_link_and_hash` | `psinode-difftest/fixtures/cluster/*.snapshot.gz` | The blocks in the files are in the old form: `pssz: required record field missing` |
-| `psinode-difftest`, `tests/p2p.rs`: `a_tap_receives_the_chain_in_order`, `every_frame_round_trips`, `block_ids_are_the_ids_cpp_logged`, `message_type_coverage`, `signatures_verify_over_rust_bytes` | `psinode-difftest/fixtures/cluster/*.p2pcap.gz`, `block-ids.txt`, `messages-logged.txt` | The recorded frames carry old blocks and headers (message type 1 and those that hold a header) |
-| `psinode-difftest`, `tests/peer_vectors.rs`: `peer_vectors_are_current` | the same capture; it writes `doc/consensus/vectors/peer-messages.json` | No block of the capture decodes |
-| `psinode-net`, `tests/golden.rs`: `simplest_frames_by_hand`, `golden_frames_round_trip` | `doc/consensus/vectors/peer-messages.json` | The frames are the captured ones: `InitMessage` without its two new members, headers in the old form |
-| `psinode`, `tests/snapshot.rs`: `a_file_whose_rows_do_not_match_its_checksum_is_refused` | `psinode-difftest/fixtures/single/a.light.reduced.snapshot.gz` | The file's block log rows do not decode, so the load is refused before the checksum (`blockLog: pssz: required record field missing`). A file made by the Rust node also has `headDelta` (`state-deltas.md`, section 6a) |
-| `psinode-prover`, `tests/cpp_signatures.rs`: `blocks_signed_with_every_kind_of_key`, `difftest_fixtures_verify` | `psinode-prover/fixtures/tap-a.reduced.p2pcap.gz`, `keys.json`; the cluster capture | The signed blocks are in the old form, so what was signed is not what this node hashes |
-| `psinode-config`, `tests/cpp_log_lines.rs`: `every_format_gives_the_line_the_cpp_node_wrote`, `every_filter_passes_the_records_the_cpp_node_passed` | `psinode-config/fixtures/log` (`psinode-config/capture/log_capture.py`) | A record holds a block header as JSON without `trxHash` |
+| `psinode-difftest`, `tests/chain.rs`: `status_row_matches_the_chain`, `signatures_verify_over_rust_preimages`, `blocks_decode_link_and_hash` | `psinode-difftest/fixtures/{single,cluster}` | `capture_chain.py --psinode-rs`, then `--reduce` |
+| `psinode-difftest`, `tests/p2p.rs`: `a_tap_receives_the_chain_in_order`, `every_frame_round_trips`, `block_ids_are_the_ids_the_nodes_logged` (was `..._cpp_logged`), `message_type_coverage`, `signatures_verify_over_rust_bytes` | the same | the same |
+| `psinode-difftest`, `tests/peer_vectors.rs`: `peer_vectors_are_current` | `doc/consensus/vectors/peer-messages.json` | the 23 `captured` frames taken from the new recordings (the first frame of each message type), then `PSIBASE_WRITE_PEER_VECTORS=1` |
+| `psinode-net`, `tests/golden.rs`: `simplest_frames_by_hand`, `golden_frames_round_trip` | the same file | the same |
+| `psinode`, `tests/snapshot.rs`: `a_file_whose_rows_do_not_match_its_checksum_is_refused` | `psinode-difftest/fixtures/single/a.light.reduced.snapshot.gz` | the capture |
+| `psinode-prover`, `tests/node_signatures.rs` (was `cpp_signatures.rs`): `blocks_signed_with_every_kind_of_key`, `difftest_fixtures_verify` | `psinode-prover/fixtures/tap-a.reduced.p2pcap.gz`, `keys.json` | `prover_check.py --psinode-rs --scenario main` (143 checks passed, 0 failed), then `p2p-dump reduce` |
 
-Sixteen tests. Not in this list, and red for another reason:
-`psibase/tests/psio_twins.rs` (`StateChecksum: schema`, until the C++
-type has the members), and the `verify_schema` tests of the `psibase`
-crate, which need `PSIBASE_DATADIR` to name the packages of a build of
-this branch (ctest's `rs-tests` sets it).
+What changed in the vector file `peer-messages.json`, for its second reader
+(`libraries/net/test/test_vectors.cpp`):
+
+1. Every `captured` frame is a frame of the new form. `InitMessage` has
+   version 2 and its two members `proofs` and `compressed`.
+2. A state checksum has two more members, in the `fields` of
+   `StateChecksumMessage` and `SnapshotVerifyMessage` and in the
+   `state-signature` vector: `eventsRoots` (`null`, or `events1`,
+   `events2`, `events3`) and `headDelta` (`null`, or `id` and `size`).
+3. The C++ reader does not pass on this file until the C++ node has the
+   header and `StateChecksum` has the two members.
+
+What the capture found in the node, fixed in the same commit: a BFT
+producer sent the block it had just produced without its
+`auxConsensusData` when the peer asked for compressed parts
+(`ForkDb::get_stored` read the data stored under the block's own id, which
+is of its own commits and does not exist yet). Four Rust producers going
+from BFT to CFT stopped at the block that ends the joint consensus
+("Missing irreversibility proof"). Test:
+`psinode/tests/bft_producer.rs`,
+`a_block_in_memory_is_sent_with_the_consensus_data_it_has`.
+
+### 11.2 Still red
+
+| Test | Why | What unblocks it |
+|---|---|---|
+| `psinode-config`, `tests/cpp_log_lines.rs`: `every_format_gives_the_line_the_cpp_node_wrote`, `every_filter_passes_the_records_the_cpp_node_passed` | The fixture (`psinode-config/fixtures/log`) is the log of a C++ node. Some of its records hold a block header as JSON without `trxHash`. It was **not** made again by the Rust node: `log_capture.py --psinode-rs` runs, but the Rust node writes no record with `TransactionId` in that workload (the C++ node logs `Transaction succeeded` on the `transaction` channel; the Rust node logs only failures, on `chain`) and no record with console output (`flt-console`), so the test's "every attribute is in some record" fails. Passing it would take removing checks. | Either a C++ node with the header (then the capture is made again as it was), or the owner's word that the Rust node's log is the reference, with the two kinds of record either added to the node or taken out of the test. |
+| `psibase`, `tests/psio_twins.rs`: `rust_and_cpp_declare_the_same_types` | Stops at `StateChecksum: schema`: the C++ type has two members, the Rust type four (`eventsRoots`, `headDelta`). `DbId` passes since the C++ header has `events1` to `events3`. 3 of 4 tests pass. ctest's `rs-tests` fails with it and does not run the test files after it. | The C++ `StateChecksum` twin (C++ node work). |
+
+Not red any more: the `verify_schema` tests of the `psibase` crate (43 of
+43 with `PSIBASE_DATADIR` naming the packages of a build of this branch).
+
+### 11.3 `ctest -L rust-node` entries that are red because the C++ side does not have the header
+
+Run on 2026-12-10 with the services of `claude/header-v2-services-2`
+(84a15b375). 40 entries ran; 27 passed (28 with the storage-full script's fix, below). Each red one below has a C++
+program in it that reads or writes a form this branch changed.
+
+| Entry | What fails | What unblocks it |
+|---|---|---|
+| `rust-node-capture-corpus`, `-capture-kept`, `-capture-logs`, `rust-node-live-p2p`; `rust-node-crates` and `rust-node-admission-live` (not run: they need the captures) | The scripts boot a **C++ node** through the Python harness. The harness waits for Explorer's `blocks` query. On the C++ node the `db` service answers `block log row is not a block`: the C++ node writes a block's PSSZ in the block log, the services read a stored block (`packages/system/Db/include/services/system/BlockLogRow.hpp`). Boot times out. | A C++ node that writes the stored block and the header, or these entries moved to Rust-only nodes. |
+| `rust-node-live-single`, `-live-produce`, `-live-snapshot`, `-live-snapshot-make`, `-live-run-pool` (two of its checks) | `psibase create-snapshot` (the C++ snapshot program, run by the C++ `psitest`) on a directory of this branch. Without `--blocks` it stops: `view: the bytes are not a frame of the type`. With `--blocks` it writes a file, but each block row is the stored row copied as it is (first byte `01`), not the block; `psinode-rs-create-snapshot` writes the block. So the byte-for-byte comparisons fail, `psinode-replay` cannot read the C++ file (`block row: pssz: record fixed region truncated`), and the checks that look for a pushed transaction's bytes in the C++ file's block rows find none ("in 0 blocks"). | The C++ snapshot program on the stored block and the new status row, or the scripts reading the Rust program's file where they only need a block log. |
+| `rust-node-psitest-compare` | 248 cases, 232 equal, 16 different. 9 are `Db` and `Explorer` cases that pass on `psitest-rs` and stop on the C++ `psitest` (no stored block there). 6 are `push_transaction` cases that pass on both with other transaction and block ids (the header differs). 1 is `replay subjective` (`packages/psibase_tests/test/test_subjective.cpp`): it reads a row of the block log as a `Block` (`t.kvGet<Block>(DbId::blockLog, i)`), which it is not on `psitest-rs` (`pssz: partial unknown optional slot`). | The C++ tester with the header for the 15. For `replay subjective`: the test taking the block another way than decoding the block log's row. |
+
+`rust-node-live-storage-full` is not red any more. Its script worked the
+limit out from every file under a follower's `state/` (386 MiB). The
+engine holds `database-max-size` against the segment file alone
+(`state/segs`, 224 MiB), so no node reached the limit. The script now
+takes the segment file's size (`sync_live.py`, `segment_bytes`).

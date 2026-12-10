@@ -11,6 +11,11 @@
 //! The stream ends at the head; it does not follow. The joiner closes the
 //! socket.
 //!
+//! A joiner with no state may ask for a delta set first (`"set": true`,
+//! [`FRAME_SET`]): the newest the node has, or with `"before": N` the
+//! newest whose checkpoint is below block N (a joiner that stops at a
+//! block the operator named needs a set from before it).
+//!
 //! A delta message, integers little-endian:
 //!
 //! | Bytes | Is |
@@ -27,10 +32,13 @@
 //! own on the database: it reads the block log and the delta files and
 //! puts messages on a queue of [`QUEUE`] messages, and waits while the
 //! queue is full. The reader's connection takes a message from the queue
-//! only when fewer than [`OUTBOX`] wait to be written to its socket
-//! (`psinode_http::websocket::LogStream`). A joiner that does not read
-//! holds at most `QUEUE + OUTBOX + 1` messages of the node's memory and
-//! one thread that sleeps; nothing else of the node waits for it.
+//! only when fewer than [`OUTBOX`] wait to be written to its socket, the
+//! one being written among them (`psinode_http::websocket::LogStream`).
+//! A joiner that does not read holds at most `QUEUE + OUTBOX + 2`
+//! messages of the node's memory (10: the queue, the outbox, the message
+//! the thread waits to put on the queue, and one the connection took
+//! from the queue when its outbox was full) and one thread that sleeps;
+//! nothing else of the node waits for it.
 
 use psibase::{BlockHeader, Checksum256};
 use psinode_http::websocket::LogStream;
@@ -127,6 +135,71 @@ pub fn read_delta_frame(frame: &[u8]) -> Result<DeltaFrame<'_>, String> {
     })
 }
 
+/// What a joiner asks for: its one text message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Request {
+    /// The last block whose state the joiner has; 1 with no state.
+    pub after: u32,
+    /// That block's id.
+    pub id: Option<Checksum256>,
+    /// A delta set first, if the node has one. Only with no state.
+    pub set: bool,
+    /// With `set`: the newest set whose checkpoint is below this block,
+    /// not the newest of all.
+    pub before: Option<u32>,
+}
+
+impl Request {
+    pub fn from_text(text: &str) -> Result<Request, String> {
+        use psio::json::{IJson, JsonValue};
+        let json = psio::json::decode::<IJson, JsonValue>(text).map_err(|_| "not JSON".to_string())?;
+        let number = |name: &str| -> Result<Option<u32>, String> {
+            match json.find(name) {
+                Some(value) => value
+                    .as_number()
+                    .and_then(|n| n.as_u64())
+                    .and_then(|n| u32::try_from(n).ok())
+                    .map(Some)
+                    .ok_or(format!("{name}: not a block number")),
+                None => Ok(None),
+            }
+        };
+        let after = number("after")?.ok_or("after: not a block number")?;
+        let id = match json.find("id") {
+            Some(text) => Some(
+                text.as_str()
+                    .and_then(|text| psio::hex::from_hex(text).ok())
+                    .and_then(|bytes| Checksum256::try_from(bytes).ok())
+                    .ok_or("id: not a block id")?,
+            ),
+            None => None,
+        };
+        let set = json.find("set").and_then(JsonValue::as_bool).unwrap_or(false);
+        if set && after != 1 {
+            return Err("set: only a joiner with no state is given a set".to_string());
+        }
+        let before = number("before")?;
+        if before.is_some() && !set {
+            return Err("before: only with set".to_string());
+        }
+        Ok(Request { after, id, set, before })
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut text = format!("{{\"after\":{}", self.after);
+        if let Some(id) = &self.id {
+            text += &format!(",\"id\":\"{}\"", psio::hex::to_hex(id));
+        }
+        if self.set {
+            text += ",\"set\":true";
+        }
+        if let Some(before) = self.before {
+            text += &format!(",\"before\":{before}");
+        }
+        text + "}"
+    }
+}
+
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
 struct Reader {
@@ -149,27 +222,7 @@ pub fn http_delta_stream(database: SharedDatabaseRef, directory: PathBuf) -> Arc
             locked(&open).insert(id, Reader { wake: Arc::from(wake), frames: None, held: None });
         }),
         configure: Box::new(move |id, text| {
-            use psio::json::{IJson, JsonValue};
-            let json = psio::json::decode::<IJson, JsonValue>(text).map_err(|_| "not JSON".to_string())?;
-            let after = json
-                .find("after")
-                .and_then(JsonValue::as_number)
-                .and_then(|n| n.as_u64())
-                .and_then(|n| u32::try_from(n).ok())
-                .ok_or("after: not a block number")?;
-            let block_id = match json.find("id") {
-                Some(text) => Some(
-                    text.as_str()
-                        .and_then(|text| psio::hex::from_hex(text).ok())
-                        .and_then(|bytes| Checksum256::try_from(bytes).ok())
-                        .ok_or("id: not a block id")?,
-                ),
-                None => None,
-            };
-            let from_set = json.find("set").and_then(JsonValue::as_bool).unwrap_or(false);
-            if from_set && after != 1 {
-                return Err("set: only a joiner with no state is given a set".to_string());
-            }
+            let request = Request::from_text(text)?;
             let mut readers = locked(&configure);
             let Some(reader) = readers.get_mut(&id) else {
                 return Err("no such reader".to_string());
@@ -182,7 +235,7 @@ pub fn http_delta_stream(database: SharedDatabaseRef, directory: PathBuf) -> Arc
             let (database, directory, wake) = (database.clone(), directory.clone(), reader.wake.clone());
             std::thread::Builder::new()
                 .name("state-delta-stream".to_string())
-                .spawn(move || source(database, directory, after, block_id, from_set, sender, wake))
+                .spawn(move || source(database, directory, request, sender, wake))
                 .map_err(|e| e.to_string())?;
             Ok(())
         }),
@@ -225,15 +278,7 @@ pub fn streams_status() -> Vec<u8> {
 }
 
 /// A reader's thread: the messages of the blocks after `after`.
-fn source(
-    database: SharedDatabaseRef,
-    directory: PathBuf,
-    after: u32,
-    id: Option<Checksum256>,
-    from_set: bool,
-    frames: SyncSender<Vec<u8>>,
-    wake: Wake,
-) {
+fn source(database: SharedDatabaseRef, directory: PathBuf, request: Request, frames: SyncSender<Vec<u8>>, wake: Wake) {
     struct Counted;
     impl Drop for Counted {
         fn drop(&mut self) {
@@ -242,37 +287,49 @@ fn source(
     }
     THREADS.fetch_add(1, Ordering::Relaxed);
     let _counted = Counted;
-    read_for(database, directory, after, id, from_set, frames, wake)
-}
-
-fn read_for(
-    database: SharedDatabaseRef,
-    directory: PathBuf,
-    after: u32,
-    id: Option<Checksum256>,
-    from_set: bool,
-    frames: SyncSender<Vec<u8>>,
-    wake: Wake,
-) {
     // (waits while the queue is full; false: the reader is gone)
     let put = |frame: Vec<u8>| {
         let sent = frames.send(frame).is_ok();
         wake();
         sent
     };
+    match database.attach() {
+        Ok(shared) => serve(&shared, &directory, &request, &put, std::time::Duration::from_secs(30)),
+        Err(e) => {
+            let mut frame = vec![FRAME_ERROR];
+            frame.extend_from_slice(e.to_string().as_bytes());
+            put(frame);
+        }
+    }
+}
+
+/// Every message of the stream a joiner that sent `request` is given, in
+/// order, each handed to `put` (`false`: the joiner is gone). `shared`:
+/// a handle of the calling thread on the node's database. `directory`:
+/// where the node keeps its deltas. `head_wait`: how long the delta of a
+/// set's last block is waited for when that block is the node's head.
+pub fn serve(
+    shared: &psinode_native::db::SharedDatabase,
+    directory: &std::path::Path,
+    request: &Request,
+    put: &dyn Fn(Vec<u8>) -> bool,
+    head_wait: std::time::Duration,
+) {
+    let Request { after, id, set: from_set, before } = *request;
     let fail = |reason: String| {
         let mut frame = vec![FRAME_ERROR];
         frame.extend_from_slice(reason.as_bytes());
         put(frame);
     };
-    let shared = match database.attach() {
-        Ok(shared) => shared,
-        Err(e) => return fail(e.to_string()),
-    };
     let mut number = match after.checked_add(1) {
         Some(number) if number >= 2 => number,
         _ => return fail("after: not a block number".to_string()),
     };
+    // What this stream gives is not removed while it gives it
+    // (`state_delta_prune.rs`): the blocks' deltas from here on, and the
+    // set, which `send_set` holds for itself.
+    use psinode_native::state_delta_prune::{lease, Lease};
+    let held = lease(directory, Lease { set: None, from_block: number });
     let mut first = true;
     // The set first, if it is asked for and there is one: its block, then
     // every delta it names, a chunk a message, read from the files. The
@@ -285,11 +342,13 @@ fn read_for(
     let mut keep: Option<u32> = None;
     let mut waited = 0;
     if from_set {
-        match send_set(&directory, &put) {
-            Ok(Some(checkpoint)) => {
+        match send_set(directory, before, put) {
+            Ok(Some((checkpoint, set_held))) => {
                 number = checkpoint;
                 first = false;
                 keep = Some(checkpoint);
+                held.moved_to(Lease { set: None, from_block: checkpoint });
+                drop(set_held);
             }
             Ok(None) => {}
             Err(Some(reason)) => return fail(reason),
@@ -325,7 +384,7 @@ fn read_for(
                 _ => break,
             };
             // (the id of the block is what the next header builds on)
-            let delta = match state_deltas::read_stored(&directory, &next.previous) {
+            let delta = match state_deltas::read_stored(directory, &next.previous) {
                 Ok(Some(delta)) => delta,
                 Ok(None) => return fail(format!("this node does not have the state delta of block {number}")),
                 Err(e) => return fail(e.to_string()),
@@ -343,7 +402,7 @@ fn read_for(
             sent += 1;
         }
         drop(session);
-        if sent == 0 && keep == Some(number) && waited < 300 {
+        if sent == 0 && keep == Some(number) && waited < head_wait.as_millis() / 100 {
             waited += 1;
             std::thread::sleep(std::time::Duration::from_millis(100));
             continue;
@@ -361,17 +420,58 @@ fn read_for(
 /// thread's files (they are whole when they are named, and nothing here
 /// waits for that thread). `Ok(None)`: the node has no set yet.
 /// `Err(None)`: the reader is gone.
-fn send_set(directory: &std::path::Path, put: &dyn Fn(Vec<u8>) -> bool) -> Result<Option<u32>, Option<String>> {
-    use psinode_native::state_delta_merger::{merged_directory, state_file};
-    use psinode_native::state_delta_set::{file_of, set_directory, set_id, Schedule};
+///
+/// `before`: the newest set whose checkpoint is below that block, from the
+/// schedules kept beside the sets (`state_delta_set::keep_schedule`);
+/// a set an attested one has replaced is there for its grace time, and
+/// for as long as a stream holds it: the stream holds the set it has
+/// chosen and then looks whether it is still there (a removal takes the
+/// schedule first), and chooses again if not. With the checkpoint, what
+/// holds the set: the caller lets go of it when it holds the blocks'
+/// deltas from the checkpoint on.
+fn send_set(
+    directory: &std::path::Path,
+    before: Option<u32>,
+    put: &dyn Fn(Vec<u8>) -> bool,
+) -> Result<Option<(u32, psinode_native::state_delta_prune::LeaseGuard)>, Option<String>> {
+    use psinode_native::state_delta_merger::{merged_directory, sets_directory, state_file};
+    use psinode_native::state_delta_set::{file_of, schedule_before, set_directory, set_id, Schedule};
+    use psinode_native::state_delta_prune::{lease, Lease};
+    use psinode_native::state_delta_set::schedule_file;
     use std::io::Read;
-    let Ok(text) = std::fs::read_to_string(state_file(directory)) else {
-        return Ok(None);
-    };
-    // (the lines about merges that are done before their place are the node's own)
-    let schedule = Schedule::from_text(&text, |_| Some(())).map_err(Some)?;
-    let Some(checkpoint) = schedule.checkpoint else {
-        return Ok(None);
+    let sets = sets_directory(directory);
+    let mut tries = 0;
+    let (schedule, checkpoint, held) = loop {
+        let schedule = match before {
+            Some(before) => match schedule_before(&sets, before) {
+                Some(schedule) => schedule,
+                // (a node that has made no set yet gives the blocks' deltas alone)
+                None if schedule_before(&sets, u32::MAX).is_none() => return Ok(None),
+                None => {
+                    return Err(Some(format!(
+                        "this node's delta sets below block {before} have been removed: a newer set is attested and has replaced them"
+                    )))
+                }
+            },
+            None => {
+                let Ok(text) = std::fs::read_to_string(state_file(directory)) else {
+                    return Ok(None);
+                };
+                // (the lines about merges that are done before their place are the node's own)
+                Schedule::from_text(&text, |_| Some(())).map_err(Some)?
+            }
+        };
+        let Some(checkpoint) = schedule.checkpoint else {
+            return Ok(None);
+        };
+        let held = lease(directory, Lease { set: Some(checkpoint), from_block: checkpoint });
+        if schedule_file(&sets, checkpoint).exists() {
+            break (schedule, checkpoint, held);
+        }
+        tries += 1;
+        if tries == 8 {
+            return Err(Some(format!("the delta set at block {checkpoint} has been removed")));
+        }
     };
     let block = set_directory(&schedule.entries);
     let mut frame = vec![FRAME_SET];
@@ -408,5 +508,5 @@ fn send_set(directory: &std::path::Path, put: &dyn Fn(Vec<u8>) -> bool) -> Resul
             }
         }
     }
-    Ok(Some(checkpoint))
+    Ok(Some((checkpoint, held)))
 }

@@ -50,11 +50,17 @@ pub const IMPLEMENTED: [&str; 20] = [
 ];
 
 /// The options of `psinode-rs` only (`options::rust_only_options`).
-const RUST_ONLY: [&str; 9] = [
+const RUST_ONLY: [&str; 14] = [
     "artifacts",
     "block-compression",
     "block-log-compression",
     "block-proofs",
+    // A node that joins by state deltas itself (`delta_join.rs`).
+    "delta-sync-from",
+    "delta-sync-host",
+    "delta-sync-threshold",
+    "trusted-head",
+    "trusted-genesis",
     "dump-dbs",
     "dump-state",
     "reconnect-seconds",

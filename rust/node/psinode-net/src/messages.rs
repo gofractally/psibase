@@ -355,6 +355,35 @@ net_message!(StateChecksumMessage, 42, |self| format!(
     checksum_to_string(&self.state.nativeRoot)
 ));
 
+/// A producer's commit to the delta set it has at a checkpoint, for the
+/// leaders to put in a block (doc/consensus/delta-set-attestation.md,
+/// section 3). It is not signed as a message: the commit carries the
+/// producer's signature, which the block it is put in is held to.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct DeltaCommitMessage {
+    pub commit: psibase::DeltaCommit,
+}
+net_message!(DeltaCommitMessage, 48, |self| format!(
+    "delta commit: producer={} through={} commit={}",
+    self.commit.producer,
+    self.commit.through,
+    checksum_to_string(&self.commit.commit)
+));
+
+/// `DeltaReveal`: the id of the set at a checkpoint, from a producer that
+/// holds it, when two thirds have committed (C7). Unsigned: whoever uses
+/// it checks it against the commits in the chain by hashing.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct DeltaRevealMessage {
+    pub through: psibase::BlockNum,
+    pub id: Checksum256,
+}
+net_message!(DeltaRevealMessage, 49, |self| format!(
+    "delta reveal: through={} id={}",
+    self.through,
+    checksum_to_string(&self.id)
+));
+
 /// A row of a snapshot part (C++ `SnapshotItem`, `ForkDb.hpp`).
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
 pub struct SnapshotItem {

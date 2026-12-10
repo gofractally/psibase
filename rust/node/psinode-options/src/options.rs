@@ -650,7 +650,77 @@ pub fn rust_only_options() -> OptionsDescription {
         value("n", validate_u32),
         "For tests: stop cleanly when the head reaches this block",
     );
+    add(
+        DELTA_SYNC_FROM,
+        value("address", any),
+        "Before the node starts, bring its database to the block before --trusted-head by state deltas taken from the node at this address (host:port of its HTTP listener, or the path of its unix socket; this node must be allowed that node's admin targets): a database with no state takes that node's delta set and the block deltas after it, one with a state the block deltas after its head if it is more than --delta-sync-threshold blocks behind. No service runs. The node then runs blocks from its peers. Needs --trusted-head",
+    );
+    add(
+        TRUSTED_HEAD,
+        value("block id", validate_block_id),
+        "With --delta-sync-from: the id of a block of the chain that the operator vouches for, 64 hexadecimal digits. The headers that come with the deltas must lead to it, and no delta of that block or a later one is applied",
+    );
+    add(
+        TRUSTED_GENESIS,
+        value("block id", validate_block_id),
+        "With --delta-sync-from: the id of the chain's first block (the chain id), 64 hexadecimal digits. A database with no state then takes only a delta set that the chain's producers attested: the node at --delta-sync-from must show, from that first block on, every change of the producers and an irreversible block whose header names the set. Nothing else is trusted. If that node has no attested set, --trusted-head is used when it is given too",
+    );
+    add(
+        DELTA_SYNC_THRESHOLD,
+        with_default(value("blocks", validate_u32), "256", "256"),
+        "With --delta-sync-from: a database that has a state takes deltas only if its head is more than this many blocks before the block before --trusted-head; otherwise it catches up by running blocks",
+    );
+    add(
+        DELTA_SYNC_HOST,
+        value("name", any),
+        "With --delta-sync-from: the host name of x-admin on that node. Default: x-admin.<address> for host:port, x-admin.psibase.localhost for a unix socket",
+    );
     d
+}
+
+/// `delta-sync-from`, `trusted-head`, `delta-sync-threshold`,
+/// `delta-sync-host`: a node that joins by state deltas itself
+/// (`doc/consensus/state-deltas.md`, section 12, "In the node").
+pub const DELTA_SYNC_FROM: &str = "delta-sync-from";
+pub const TRUSTED_HEAD: &str = "trusted-head";
+pub const TRUSTED_GENESIS: &str = "trusted-genesis";
+pub const DELTA_SYNC_THRESHOLD: &str = "delta-sync-threshold";
+pub const DELTA_SYNC_HOST: &str = "delta-sync-host";
+
+fn parse_block_id(s: &str) -> Option<[u8; 32]> {
+    if s.len() != 64 {
+        return None;
+    }
+    let mut id = [0u8; 32];
+    for (i, byte) in id.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(id)
+}
+
+fn validate_block_id(s: &str) -> Result<(), Invalid> {
+    parse_block_id(s).map(|_| ()).ok_or_else(|| value_error(s))
+}
+
+/// The values of the `delta-sync-*` options and `trusted-head`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeltaSync {
+    /// `--delta-sync-from`
+    pub from: Option<String>,
+    /// `--trusted-head`
+    pub trusted_head: Option<[u8; 32]>,
+    /// `--trusted-genesis`
+    pub trusted_genesis: Option<[u8; 32]>,
+    /// `--delta-sync-threshold`
+    pub threshold: u32,
+    /// `--delta-sync-host`
+    pub host: Option<String>,
+}
+
+impl Default for DeltaSync {
+    fn default() -> Self {
+        DeltaSync { from: None, trusted_head: None, trusted_genesis: None, threshold: 256, host: None }
+    }
 }
 
 /// `block-proofs`: whether the node takes blocks with the proofs of their
@@ -939,6 +1009,8 @@ pub struct RustOnly {
     pub artifacts: Option<String>,
     pub reconnect_seconds: u64,
     pub stop_at_block: Option<u32>,
+    /// `delta-sync-from` and what goes with it
+    pub delta_sync: DeltaSync,
     /// `confirm-retention`, seconds; 0: for good. Command line and config
     /// file.
     pub confirm_retention: u64,
@@ -990,6 +1062,7 @@ impl Default for RustOnly {
             artifacts: None,
             reconnect_seconds: 30,
             stop_at_block: None,
+            delta_sync: DeltaSync::default(),
             confirm_retention: 30 * 24 * 60 * 60,
             without_proofs: false,
             block_log_plain: false,
@@ -1257,6 +1330,11 @@ fn notify(vm: &VariablesMap, env: &Environment, out: &mut Options) -> Result<(),
             "reconnect-seconds" => out.rust.reconnect_seconds = cast(name, 64),
             "status-interval" => out.rust.status_interval = cast(name, 64),
             "stop-at-block" => out.rust.stop_at_block = Some(cast(name, 32) as u32),
+            "delta-sync-from" => out.rust.delta_sync.from = Some(text(name)),
+            "trusted-head" => out.rust.delta_sync.trusted_head = parse_block_id(&text(name)),
+            "trusted-genesis" => out.rust.delta_sync.trusted_genesis = parse_block_id(&text(name)),
+            "delta-sync-threshold" => out.rust.delta_sync.threshold = cast(name, 32) as u32,
+            "delta-sync-host" => out.rust.delta_sync.host = Some(text(name)),
             "confirm-retention" => out.rust.confirm_retention = cast(name, 64),
             "block-proofs" => out.rust.without_proofs = text(name) == "none",
             "block-log-compression" => out.rust.block_log_plain = text(name) == "off",

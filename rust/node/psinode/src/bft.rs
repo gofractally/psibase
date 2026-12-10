@@ -1451,7 +1451,10 @@ impl Node {
 
     /// C++ `validate_aux_consensus_data`: the irreversibility proof a block
     /// carries for the block named by its `commitNum`.
-    fn validate_aux_consensus_data(&mut self, state: &BlockHeaderState, aux: &[u8]) -> ForkResult<()> {
+    ///
+    /// True if the commits were verified; false if they could not be (the
+    /// block they commit is irreversible here and its state is gone).
+    pub(crate) fn validate_aux_consensus_data(&mut self, state: &BlockHeaderState, aux: &[u8]) -> ForkResult<bool> {
         let data: BlockConfirm = psio::from_pssz(aux).map_err(|e| other(e.to_string()))?;
         let header = &state.info.header;
         if !(data.blockNum >= header.commitNum && data.blockNum <= header.blockNum) {
@@ -1465,7 +1468,7 @@ impl Node {
                 // okay because they're proving something that we already
                 // know. We just need to remove or replace them for outgoing
                 // blocks.
-                None => return Ok(()),
+                None => return Ok(false),
             }
         }
         self.verify_irreversible_signature(&data, &committed)?;
@@ -1477,6 +1480,25 @@ impl Node {
         self.set_view(committed.info.header.term)?;
         if !self.chain.in_best_chain(&committed.xid()) {
             self.verify_commit(&committed)?;
+            // gofractally/psibase#2468.
+            // The commits of a quorum have the effect they have when they
+            // arrive as messages (`on_commit`): fork choice is confined to
+            // the descendants of the block they commit. Without this the
+            // block is irreversible in the node's books and never its
+            // head, where the last `set_subtree` named a block that it
+            // does not descend from (a block the node holds as prepared on
+            // a fork that the producers left): the blocks on it are stored
+            // "outside current tree", none is a candidate, none is
+            // executed, and `on_accept_block` below never commits. A node
+            // that is sent no commit messages (they go to the producers)
+            // stayed on its fork for good. The proof was verified above
+            // against the producers in force at the committed block, both
+            // sets of a joint consensus.
+            // (The C++ has this line commented out since 5f828dc71,
+            // "Rework consensus to ensure convergence", with no reason
+            // given: `validate_aux_consensus_data`, bft.hpp.)
+            self.chain
+                .set_subtree(committed.block_id(), "made irreversible by a subsequent block")?;
             // fork switch will be handled by the caller
             let entry = self
                 .bft
@@ -1492,7 +1514,7 @@ impl Node {
         if committed.order() > self.bft.best_prepared {
             self.bft.best_prepared = committed.order();
         }
-        Ok(())
+        Ok(true)
     }
 
     /// C++ `consensus().on_accept_block_header`: `bft`, then `cft`.
@@ -1509,7 +1531,12 @@ impl Node {
                 .get(id)?
                 .ok_or_else(|| other("the block of a state is missing"))?;
             if let Some(aux) = &block.block.auxConsensusData {
-                self.validate_aux_consensus_data(&state, aux)?;
+                if self.validate_aux_consensus_data(&state, aux)? {
+                    // A proof that this node has verified stays with the
+                    // block from here on, across a restart too: what it
+                    // has sent with a proof it never sends without.
+                    self.chain.keep_block_proof(id)?;
+                }
             } else if !(state.single_producer() || !state.needs_irreversible_signature()) {
                 // Allow most signatures to be pruned, but don't advance
                 // irreversibility until we receive a valid set of signatures
@@ -1631,7 +1658,7 @@ impl Node {
     fn start_timer(&mut self) {
         if self.state == ProducerState::Follower || self.state == ProducerState::Leader {
             self.bft.new_term_timer =
-                Some((std::time::Instant::now() + self.bft.timeout, self.current_term));
+                Some((crate::clock::now() + self.bft.timeout, self.current_term));
         }
     }
 
@@ -1797,7 +1824,7 @@ impl Node {
             // announces its view when the wait is over:
             // `on_record_wait_over`.)
             if self.is_view_outdated() && self.cft.record.abstain_until.is_none() {
-                self.bft.sync_term_timer = Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+                self.bft.sync_term_timer = Some(crate::clock::now() + std::time::Duration::from_secs(30));
             }
             return Ok(());
         }
@@ -1829,7 +1856,7 @@ impl Node {
         }
         if self.is_view_outdated() {
             self.bft.sync_term_timer =
-                Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+                Some(crate::clock::now() + std::time::Duration::from_secs(30));
         }
         Ok(())
     }
@@ -2131,7 +2158,7 @@ impl Node {
     }
 
     pub(crate) fn bft_on_deadline(&mut self) -> ForkResult<()> {
-        let now = std::time::Instant::now();
+        let now = crate::clock::now();
         if let Some((at, old_term)) = self.bft.new_term_timer {
             if at <= now {
                 self.bft.new_term_timer = None;

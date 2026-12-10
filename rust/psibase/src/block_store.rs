@@ -15,10 +15,18 @@
 //! part: transactions                  the PSSZ of vector<nested<Transaction>>
 //! part: subjectiveData                the PSSZ of vector<vector<bytes>>
 //! part: proofs                        the PSSZ of vector<vector<bytes>>
-//! [part: failedEvents]                the record of failed events, always `01`; only
-//!                                     where the block has one (header-v2.md, section 10)
+//! [part: failedEvents                 the record of failed events, `01`, where the block
+//!                                     has one (header-v2.md, section 10); `00` where it
+//!                                     has none and the next part follows
+//!  [part: deltaCommits]]              the PSSZ of vector<DeltaCommit>, always `01`; only
+//!                                     where the block has commits
+//!                                     (delta-set-attestation.md, section 3)
 //!
-//! part = 00                           absent (the proofs only)
+//! Nothing follows the last part. A row ends after the proofs, after the
+//! failed events (`01`), or after the commits; a row that ends with `00`
+//! for the failed events is refused, and so is an empty list of commits.
+//!
+//! part = 00                           absent (the proofs; the failed events before commits)
 //!      | 01 le32(n) bytes             as it is, n bytes
 //!      | 02 le32(n) le32(m) bytes     deflate (RFC 1951): n bytes when inflated, m bytes here
 //! ```
@@ -149,10 +157,17 @@ fn put_proofs(out: &mut Vec<u8>, block: &Block) {
         Some(proofs) => put_plain(out, &psio::to_pssz(proofs)),
         None => out.push(PART_ABSENT),
     }
-    // The record of failed events: a fourth part, as it is, and only
-    // where the block has one. A row without it ends with the proofs.
-    if let Some(record) = &block.failedEvents {
-        put_plain(out, record);
+    // The record of failed events: a fourth part, as it is, where the
+    // block has one. The commits to delta sets: a fifth, as it is, where
+    // the block has them, after `00` for a record that is not there. A
+    // row with neither ends with the proofs.
+    match (&block.failedEvents, &block.deltaCommits) {
+        (Some(record), _) => put_plain(out, record),
+        (None, Some(_)) => out.push(PART_ABSENT),
+        (None, None) => {}
+    }
+    if let Some(commits) = &block.deltaCommits {
+        put_plain(out, &psio::to_pssz(commits));
     }
 }
 
@@ -230,21 +245,37 @@ impl<'a> Reader<'a> {
             _ => Err(StoredBlockError("a part of an unknown kind")),
         }
     }
-    /// What follows the proofs part: nothing, or the record of failed
-    /// events as it is (`01`), and nothing after it.
-    fn failed_events(&mut self) -> Result<Option<&'a [u8]>, StoredBlockError> {
+    /// What follows the proofs part: nothing; or the record of failed
+    /// events as it is (`01`); or that record (or `00` for none) and the
+    /// commits to delta sets as they are (`01`). Nothing after.
+    fn tail(&mut self) -> Result<(Option<&'a [u8]>, Option<&'a [u8]>), StoredBlockError> {
         if self.0.is_empty() {
-            return Ok(None);
+            return Ok((None, None));
         }
-        // (anything but `01` there is not a part of the row)
+        let record = match self.0[0] {
+            PART_PLAIN => Some(self.raw_part()?.2),
+            PART_ABSENT => {
+                self.0 = &self.0[1..];
+                // (`00` there says that a part follows)
+                if self.0.is_empty() {
+                    return Err(StoredBlockError("it has bytes after its last part"));
+                }
+                None
+            }
+            // (anything else there is not a part of the row)
+            _ => return Err(StoredBlockError("it has bytes after its last part")),
+        };
+        if self.0.is_empty() {
+            return Ok((record, None));
+        }
         if self.0[0] != PART_PLAIN {
             return Err(StoredBlockError("it has bytes after its last part"));
         }
-        let (_, _, record) = self.raw_part()?;
+        let (_, _, commits) = self.raw_part()?;
         if !self.0.is_empty() {
             return Err(StoredBlockError("it has bytes after its last part"));
         }
-        Ok(Some(record))
+        Ok((record, Some(commits)))
     }
     fn header(&mut self) -> Result<&'a [u8], StoredBlockError> {
         match self.take(1, "it is empty")?[0] {
@@ -268,20 +299,25 @@ pub fn stored_header(row: &[u8]) -> Result<BlockHeader, StoredBlockError> {
 }
 
 /// The kinds of the parts of a row (transactions, subjective data,
-/// proofs, failed events) and the length each has when inflated. Nothing
-/// is inflated, and the parts are not looked into. A row without a failed
-/// events part has `PART_ABSENT` and 0 for it.
-pub fn stored_parts(row: &[u8]) -> Result<[(u8, usize); 4], StoredBlockError> {
+/// proofs, failed events, commits to delta sets) and the length each has
+/// when inflated. Nothing is inflated, and the parts are not looked into.
+/// A row without a part of failed events or of commits has `PART_ABSENT`
+/// and 0 for it.
+pub fn stored_parts(row: &[u8]) -> Result<[(u8, usize); 5], StoredBlockError> {
     let mut reader = Reader(row);
     reader.header()?;
     reader.take(32, "it ends in proofHash")?;
-    let mut parts = [(PART_ABSENT, 0); 4];
+    let mut parts = [(PART_ABSENT, 0); 5];
     for part in &mut parts[..3] {
         let (kind, n, _) = reader.raw_part()?;
         *part = (kind, n);
     }
-    if let Some(record) = reader.failed_events()? {
+    let (record, commits) = reader.tail()?;
+    if let Some(record) = record {
         parts[3] = (PART_PLAIN, record.len());
+    }
+    if let Some(commits) = commits {
+        parts[4] = (PART_PLAIN, commits.len());
     }
     Ok(parts)
 }
@@ -308,7 +344,7 @@ pub fn compress_stored(row: &[u8]) -> Result<Option<Vec<u8>>, StoredBlockError> 
     // The proofs and the failed events, as they are, and nothing after.
     let before = reader.0;
     reader.raw_part()?;
-    reader.failed_events()?;
+    reader.tail()?;
     out.extend_from_slice(before);
     Ok((out.len() < row.len()).then_some(out))
 }
@@ -326,7 +362,7 @@ pub fn stored_without_proofs(row: &[u8]) -> Result<Vec<u8>, StoredBlockError> {
     reader.raw_part()?;
     // (the failed events stay: a node needs them to execute the block)
     let after = reader.0;
-    reader.failed_events()?;
+    reader.tail()?;
     let mut out = Vec::with_capacity(kept + 1 + after.len());
     out.extend_from_slice(&row[..kept]);
     out.push(PART_ABSENT);
@@ -356,7 +392,14 @@ pub fn from_stored(row: &[u8]) -> Result<Block, StoredBlockError> {
     let transactions = reader.part()?.ok_or(StoredBlockError("it has no transactions part"))?;
     let subjective = reader.part()?.ok_or(StoredBlockError("it has no subjective data part"))?;
     let proofs = reader.part()?;
-    let failed_events = reader.failed_events()?.map(<[u8]>::to_vec);
+    let (failed_events, commits) = reader.tail()?;
+    let failed_events = failed_events.map(<[u8]>::to_vec);
+    let commits: Option<Vec<crate::DeltaCommit>> = commits
+        .map(|c| psio::from_pssz(c).map_err(|_| StoredBlockError("its part of commits to delta sets is not a list of commits")))
+        .transpose()?;
+    if commits.as_ref().is_some_and(Vec::is_empty) {
+        return Err(StoredBlockError("its part of commits to delta sets is an empty list"));
+    }
     let block = Block {
         header,
         transactions: psio::from_pssz(&transactions).map_err(|_| StoredBlockError("its transactions part is not a list of transactions"))?,
@@ -366,6 +409,7 @@ pub fn from_stored(row: &[u8]) -> Result<Block, StoredBlockError> {
             .map(|p| psio::from_pssz(&p).map_err(|_| StoredBlockError("its proofs part is not a list of lists")))
             .transpose()?,
         failedEvents: failed_events,
+        deltaCommits: commits,
     };
     block.check_sections().map_err(|_| StoredBlockError("its parts differ in length"))?;
     Ok(block)

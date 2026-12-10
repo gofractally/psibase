@@ -124,6 +124,8 @@ impl ProducerSet {
     pub fn threshold(&self) -> usize {
         match self.algorithm {
             ConsensusAlgorithm::Cft => self.active_producers.len() / 2 + 1,
+            #[cfg(feature = "consensus-mutations")]
+            ConsensusAlgorithm::Bft if crate::clock::mutation::weak_quorum() => self.active_producers.len() / 3 + 1,
             ConsensusAlgorithm::Bft => self.active_producers.len() * 2 / 3 + 1,
         }
     }
@@ -641,6 +643,31 @@ pub fn validate_block_signature(
     Ok(claim)
 }
 
+/// The claim a commit to a delta set of `producer` is signed with, in a
+/// block that follows `prev` (C1): the producer's key in the set the
+/// block is made under, and in the next set if it is in that one only.
+pub fn delta_commit_claim(prev: &BlockHeaderState, producer: AccountNumber) -> Option<Claim> {
+    let next = prev.next_producers.as_ref().and_then(|next| next.active_producers.get(&producer));
+    if prev.ends_joint_consensus() {
+        return next.cloned();
+    }
+    prev.producers.active_producers.get(&producer).or(next).cloned()
+}
+
+/// C1: the signature of a commit to a delta set, by the verify service
+/// of the producer's claim, in the auth revision of the block before.
+pub fn validate_delta_commit_signature(system_context: &Rc<SystemContext>, prev: &BlockHeaderState, commit: &psibase::DeltaCommit) -> Result<()> {
+    let Some(claim) = delta_commit_claim(prev, commit.producer) else {
+        return Err(Error::msg(format!("delta commit of {}: not a producer of this block", commit.producer)));
+    };
+    let verify_bc = BlockContext::new_read_only(system_context, prev.get_next_auth_revision()?)?;
+    let prover = VerifyProver::new(verify_bc, commit.proof.clone());
+    prover
+        .prove(&psibase::delta_commit_signed(commit.producer, commit.through, &commit.commit), &claim)
+        .map_err(|e| Error::msg(format!("delta commit of {} for block {}: its signature does not verify: {e}", commit.producer, commit.through)))?;
+    Ok(())
+}
+
 /// C++ `ForkDb::validateTransactionSignatures`: every proof of every
 /// transaction of the block, against the state at the start of the block.
 /// Returns the traces of the verifications that ran: none in a node that
@@ -709,7 +736,7 @@ pub const CATCH_UP_SLICE: std::time::Duration = std::time::Duration::from_millis
 pub const LINK_AGE_MICROS: i64 = 10_000_000;
 
 fn of_the_past(info: &BlockInfo) -> bool {
-    let now = std::time::SystemTime::now()
+    let now = crate::clock::system_now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_micros() as i64);
     old_enough(info.header.time.ticks(), now)
@@ -1001,6 +1028,13 @@ fn execute_checked_block_state(
             }
             None => ctx.previous_delta.set(block.block.header.previousDelta),
         }
+        // C1, always: `verify_signature` is false for a block whose own
+        // signature was verified when it was inserted (every block a
+        // node that follows takes), and that check does not cover the
+        // commits. They are few: at most one a producer a checkpoint.
+        for commit in block.block.deltaCommits.iter().flatten() {
+            validate_delta_commit_signature(system_context, prev, commit)?;
+        }
         ctx.start_block(block.block.clone())?;
         phase(1, &mut since);
         if body_checked {
@@ -1200,6 +1234,18 @@ pub struct ForkDb {
     /// snapshot became irreversible (`blocknet::load_producers`' commit
     /// callback multicasts each; here the node takes them after `commit`).
     pub state_signatures_made: Vec<(Checksum256, StateChecksum, nt::StateSignature)>,
+    /// Attesting delta sets (doc/consensus/delta-set-attestation.md).
+    /// The commits this node holds for the blocks it makes: its own and
+    /// those other producers sent it, until a set at or after their
+    /// checkpoint is revealed.
+    pub delta_commits_held: Vec<psibase::DeltaCommit>,
+    /// The sets this node knows the id of: those its merge thread made,
+    /// and those a producer told it (`DeltaReveal`; held to the commits
+    /// in the state by hashing before it is used).
+    pub delta_sets_known: Vec<psibase::DeltaSetRef>,
+    /// Sets that became attested (the block that reveals them became
+    /// irreversible), with that block's number, for the node to report.
+    pub delta_sets_attested: Vec<(BlockNum, psibase::DeltaSetRef)>,
     pub blocks_produced: u64,
     // ---- end T23 ----
     /// C++ `executedUiEvents`: the events of the block `execute_block` ran
@@ -1300,6 +1346,11 @@ pub struct ForkDb {
     light_verify: Option<LightVerifyFn>,
     confirm_verify: Option<ConfirmVerifyFn>,
     awaiting_finality: Option<BTreeMap<BlockNum, BlockNum>>,
+    /// The revealing blocks whose record has no proof yet
+    /// (`fork_db_light_records`). Read once, then kept up to date.
+    pub(crate) awaiting_reveal: Option<BTreeSet<BlockNum>>,
+    /// How many records of a revealing block got their proof.
+    pub delta_reveals_recorded: u64,
     pub producer_change_finalities_recorded: u64,
     /// `confirm-retention`; `None`: confirms are kept for good.
     confirm_retention: Option<std::time::Duration>,
@@ -1343,6 +1394,9 @@ impl ForkDb {
             block_context: None,
             proof_watchdog_limit: None,
             state_signatures_made: Vec::new(),
+            delta_commits_held: Vec::new(),
+            delta_sets_known: Vec::new(),
+            delta_sets_attested: Vec::new(),
             blocks_produced: 0,
             executed_ui_events: None,
             stream_executed: false,
@@ -1378,6 +1432,8 @@ impl ForkDb {
             light_verify: None,
             confirm_verify: None,
             awaiting_finality: None,
+            awaiting_reveal: None,
+            delta_reveals_recorded: 0,
             producer_change_finalities_recorded: 0,
             confirm_retention: Some(std::time::Duration::from_secs(DEFAULT_CONFIRM_RETENTION_SECS)),
             confirm_prune_from: 0,
@@ -1432,11 +1488,15 @@ impl ForkDb {
                     let proof = db
                         .kv_get::<Vec<u8>, _>(DbId::BlockProof, &num)?
                         .unwrap_or_default();
+                    // With the proof that was kept for it
+                    // (`keep_block_proof`): the block is sent from this
+                    // copy until it is irreversible.
+                    let aux = this.get_block_data(&id)?;
                     this.blocks.entry(id).or_insert_with(|| {
                         StoredBlock::from_block(SignedBlock {
                             block,
                             signature: proof,
-                            auxConsensusData: None,
+                            auxConsensusData: aux,
                         })
                     });
                     // Find the previous block
@@ -1693,6 +1753,15 @@ impl ForkDb {
         match psibase::stored_header(&row) {
             Ok(header) if psibase::block_id(&header) == *id => {}
             _ => return Ok(None),
+        }
+        // A block still in memory goes out with the signature and the
+        // consensus data it has there, as `get` gives them: a block this
+        // node produced carries the commits of the block it commits
+        // (`set_produced_block_data`), which no row holds. Without them a
+        // BFT block that ends a joint consensus is refused by every peer
+        // ("Missing irreversibility proof").
+        if let Some(block) = self.blocks.get(id) {
+            return Ok(Some((row, block.block.signature.clone(), block.block.auxConsensusData.clone())));
         }
         let proof = db.kv_get::<Vec<u8>, _>(DbId::BlockProof, &block_num)?.unwrap_or_default();
         Ok(Some((row, proof, self.get_block_data(id)?)))
@@ -2810,6 +2879,11 @@ impl ForkDb {
     /// signature is left in `state_signatures_made` for the node to
     /// multicast (T23).
     fn on_commit(&mut self, state: &BlockHeaderState) -> ForkResult<()> {
+        // C8: the set a block reveals is attested when the block is
+        // irreversible.
+        if let Some(set) = state.info.header.deltaSet {
+            self.delta_sets_attested.push((state.block_num(), set));
+        }
         if self.should_make_snapshot(state)? {
             log::info!(target: "chain", "{}: Calculating state checksum", block_text(&state.info.header, state.block_id()));
             let revision = state.revision.clone().ok_or_else(|| Error::msg("no state"))?;
@@ -3311,6 +3385,125 @@ impl ForkDb {
         self.prover.prove(data, claim)
     }
 
+    /// A commit for the blocks this node makes (its own, or one a
+    /// producer sent). Nothing is checked here: a block takes a commit
+    /// only if it is valid in it.
+    pub fn hold_delta_commit(&mut self, commit: psibase::DeltaCommit) -> bool {
+        if self.delta_commits_held.iter().any(|c| c.producer == commit.producer && c.through == commit.through) {
+            return false;
+        }
+        self.delta_commits_held.push(commit);
+        true
+    }
+
+    /// A set this node knows the id of. One id a checkpoint: the first.
+    pub fn know_delta_set(&mut self, set: psibase::DeltaSetRef) -> bool {
+        if self.delta_sets_known.iter().any(|s| s.through == set.through) {
+            return false;
+        }
+        self.delta_sets_known.push(set);
+        true
+    }
+
+    /// This node's commit to the set `id` at `through`, as `producer`,
+    /// signed with its key for `claim`.
+    pub fn make_delta_commit(&self, producer: AccountNumber, claim: &Claim, through: BlockNum, id: &Checksum256) -> Result<psibase::DeltaCommit> {
+        let commit = psibase::delta_commit_hash(id, producer, through);
+        let proof = self.sign(&psibase::delta_commit_signed(producer, through, &commit), claim)?;
+        Ok(psibase::DeltaCommit {
+            producer,
+            through,
+            commit,
+            proof,
+        })
+    }
+
+    /// The row of attested delta sets in the state at the head: the set
+    /// revealed last, the set attested last, and the blocks that revealed
+    /// them.
+    pub fn delta_attest_row_at_head(&self) -> Result<psibase::DeltaAttestRow> {
+        let bc = BlockContext::new_read_only(&self.system_context, self.get_head_revision())?;
+        crate::delta_attest::state(&*bc.db)
+    }
+
+    /// What the state at the head holds of attesting delta sets: the set
+    /// revealed last, and the commits.
+    pub fn delta_attest_at_head(&self) -> Result<(Option<psibase::DeltaSetRef>, Vec<psibase::DeltaCommitRow>)> {
+        self.delta_attest_at(self.get_head_revision())
+    }
+
+    /// The same at any revision (the irreversible one: the set attested
+    /// last).
+    pub fn delta_attest_at(&self, revision: ConstRevisionPtr) -> Result<(Option<psibase::DeltaSetRef>, Vec<psibase::DeltaCommitRow>)> {
+        let bc = BlockContext::new_read_only(&self.system_context, revision)?;
+        let rows: &dyn crate::delta_attest::Rows = &*bc.db;
+        Ok((crate::delta_attest::revealed(rows)?, crate::delta_attest::commits(rows)?))
+    }
+
+    /// Whether the head leaves a change of the producers pending.
+    pub fn head_state_pending_producers(&self) -> bool {
+        self.head_state().next_producers.is_some()
+    }
+
+    /// [`delta_commit_claim`] for a block that follows the head.
+    pub fn delta_commit_claim_at_head(&self, producer: AccountNumber) -> Option<Claim> {
+        delta_commit_claim(self.head_state(), producer)
+    }
+
+    /// Whether the commits in the state at the head let a block reveal
+    /// `set` (C5).
+    pub fn delta_set_revealable(&self, set: &psibase::DeltaSetRef) -> Result<bool> {
+        let bc = BlockContext::new_read_only(&self.system_context, self.get_head_revision())?;
+        let rows: &dyn crate::delta_attest::Rows = &*bc.db;
+        let head = self.head_state();
+        let current: Vec<AccountNumber> = head.producers.active_producers.keys().copied().collect();
+        let next: Option<Vec<AccountNumber>> = head.next_producers.as_ref().map(|next| next.active_producers.keys().copied().collect());
+        let producers = crate::delta_attest::Producers {
+            current: &current,
+            next: next.as_deref(),
+        };
+        Ok(crate::delta_attest::check_reveal(rows, &producers, set).is_ok())
+    }
+
+    /// What the block this node is about to make is offered: the held
+    /// commits whose signature verifies with the producer's key as the
+    /// head has it (C1), and the known sets. What a reveal has closed is
+    /// forgotten here.
+    fn delta_attest_for_block(&mut self, bc: &BlockContext) -> Result<(Vec<psibase::DeltaCommit>, Vec<psibase::DeltaSetRef>)> {
+        if self.delta_commits_held.is_empty() && self.delta_sets_known.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let rows: &dyn crate::delta_attest::Rows = &*bc.db;
+        if let Some(revealed) = crate::delta_attest::revealed(rows)? {
+            self.delta_commits_held.retain(|c| c.through > revealed.through);
+            self.delta_sets_known.retain(|s| s.through > revealed.through);
+        }
+        let head = self.head_state().clone();
+        let mut commits = Vec::new();
+        let mut refused = Vec::new();
+        for commit in &self.delta_commits_held {
+            // (one the chain has already: kept until a reveal closes it,
+            // for another fork, and not verified again for this block)
+            if rows.get(&psio::to_key(&nt::delta_commit_key(commit.through, commit.producer)))?.is_some() {
+                continue;
+            }
+            // (for tests: a leader that includes what it was not to)
+            if crate::delta_attest::test_misbehaviour() == "bad-signature-in-block" {
+                commits.push(commit.clone());
+                continue;
+            }
+            match validate_delta_commit_signature(&self.system_context, &head, commit) {
+                Ok(()) => commits.push(commit.clone()),
+                Err(e) => {
+                    log::warn!(target: "consensus", "A delta commit of {} for block {} is dropped: {e}", commit.producer, commit.through);
+                    refused.push((commit.producer, commit.through));
+                }
+            }
+        }
+        self.delta_commits_held.retain(|c| !refused.contains(&(c.producer, c.through)));
+        Ok((commits, self.delta_sets_known.clone()))
+    }
+
     /// C++ `start_block`.
     /// \pre no pending block
     pub fn start_block(
@@ -3337,6 +3530,8 @@ impl ForkDb {
         if let Some(previous) = previous_delta(&self.system_context, &self.writer, self.head_state())? {
             bc.make_state_delta(previous)?;
         }
+        let (commits, known) = self.delta_attest_for_block(&bc)?;
+        bc.attest_delta_sets(commits, known)?;
         bc.start(Some(time), producer, term, irreversible)?;
         bc.call_start_block()?;
         self.block_context = Some(bc);
@@ -3478,16 +3673,60 @@ impl ForkDb {
     }
 
     /// The `makeData(head)` of C++ `finish_block`: the `auxConsensusData`
-    /// of the block this node just produced.
-    pub fn set_produced_block_data(&mut self, id: &Checksum256, data: Option<Vec<u8>>) {
+    /// of the block this node just produced. (Also: the proof that came
+    /// with a later copy of a block that the node holds without one.)
+    pub fn set_produced_block_data(&mut self, id: &Checksum256, data: Option<Vec<u8>>) -> Result<()> {
         if data.is_none() {
-            return;
+            return Ok(());
         }
         if let Some(stored) = self.blocks.get(id) {
             let mut block = (*stored.block).clone();
             block.auxConsensusData = data;
             self.blocks.insert(*id, StoredBlock::from_block(block));
         }
+        self.keep_block_proof(id)
+    }
+
+    /// Whether the node holds the block in memory, and if so whether with
+    /// an `auxConsensusData`.
+    pub fn held_block_has_proof(&self, id: &Checksum256) -> Option<bool> {
+        self.blocks.get(id).map(|stored| stored.block.auxConsensusData.is_some())
+    }
+
+    /// Writes the `auxConsensusData` of a block that must carry one (the
+    /// block that ends a change of the producers,
+    /// `needs_irreversible_signature`) to the database, with the block's
+    /// id, as soon as the node has the block and has verified the proof,
+    /// or has made it.
+    ///
+    /// Before, it was written when the block became irreversible
+    /// ([`ForkDb::commit`]) from the copy in memory, and a node that was
+    /// stopped in between started with the block and without the proof
+    /// ([`ForkDb::new`] read the block log only): it wrote nothing at the
+    /// commit and sent the block without its proof ever after, which every
+    /// node refuses ("Missing irreversibility proof"). When every node
+    /// that had the block was restarted in that moment, nobody could take
+    /// the chain past it. (The C++ `ForkDb` reads and writes in the same
+    /// places.)
+    ///
+    /// gofractally/psibase#2469.
+    ///
+    /// A row that is there is left: it is this proof, or the proof that
+    /// the block itself is irreversible, which serves as well.
+    pub fn keep_block_proof(&mut self, id: &Checksum256) -> Result<()> {
+        let Some(state) = self.states.get(id) else {
+            return Ok(());
+        };
+        if !state.needs_irreversible_signature() {
+            return Ok(());
+        }
+        let Some(aux) = self.blocks.get(id).and_then(|stored| stored.block.auxConsensusData.clone()) else {
+            return Ok(());
+        };
+        if self.get_block_data(id)?.is_none() {
+            self.set_block_data(id, aux)?;
+        }
+        Ok(())
     }
 
     /// Whether the block being produced may take this transaction as well

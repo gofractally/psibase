@@ -50,7 +50,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -161,6 +162,9 @@ struct Shared {
 pub struct StateDeltas {
     shared: Rc<Shared>,
     jobs: Option<Sender<Job>>,
+    /// Set when this is dropped: the thread gives up a block that is not
+    /// complete by then (see `Drop`).
+    stopping: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -172,9 +176,11 @@ impl StateDeltas {
     pub fn new(database: SharedDatabaseRef, directory: Option<PathBuf>) -> Result<StateDeltas> {
         let (jobs, queue) = channel::<Job>();
         let thread_directory = directory.clone();
+        let stopping = Arc::new(AtomicBool::new(false));
+        let thread_stopping = stopping.clone();
         let thread = std::thread::Builder::new()
             .name("state-delta".to_string())
-            .spawn(move || delta_thread(database, thread_directory, queue))
+            .spawn(move || delta_thread(database, thread_directory, queue, thread_stopping))
             .map_err(|e| Error::msg(format!("state delta thread: {e}")))?;
         Ok(StateDeltas {
             shared: Rc::new(Shared {
@@ -186,6 +192,7 @@ impl StateDeltas {
                 totals: RefCell::default(),
             }),
             jobs: Some(jobs),
+            stopping,
             thread: Some(thread),
         })
     }
@@ -257,7 +264,7 @@ impl StateDeltas {
             totals.written_bytes += made.written_bytes;
             totals.thread_time += made.thread_time;
             log::debug!(
-                target: "state-delta",
+                target: "psinode",
                 "block {}: delta {} bytes ({} put, {} remove, {} part) of {} writes, {} bytes; {:?}",
                 psibase::get_block_num(block_id),
                 made.reference.size,
@@ -358,9 +365,13 @@ impl StateDeltas {
 
 impl Drop for StateDeltas {
     /// The thread finishes the blocks it has (their files are written)
-    /// and ends.
+    /// and ends. A block that is not complete is given up: its session or
+    /// its `PendingDelta` may be dropped only after this (a block context
+    /// that is open when the node thread panics is), and the thread would
+    /// wait for it for ever while this waits for the thread.
     fn drop(&mut self) {
         self.jobs = None;
+        self.stopping.store(true, Ordering::SeqCst);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -372,7 +383,20 @@ struct Row {
     after: Option<Vec<u8>>,
 }
 
-fn delta_thread(database: SharedDatabaseRef, directory: Option<PathBuf>, queue: Receiver<Job>) {
+/// The next message of a block's channel. `None`: the sender is gone, or
+/// the `StateDeltas` is being dropped and nothing has come since.
+fn next_of<T>(channel: &Receiver<T>, stopping: &AtomicBool) -> Option<T> {
+    loop {
+        match channel.recv_timeout(Duration::from_millis(50)) {
+            Ok(message) => return Some(message),
+            Err(RecvTimeoutError::Disconnected) => return None,
+            Err(RecvTimeoutError::Timeout) if stopping.load(Ordering::SeqCst) => return None,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
+fn delta_thread(database: SharedDatabaseRef, directory: Option<PathBuf>, queue: Receiver<Job>, stopping: Arc<AtomicBool>) {
     let shared = match database.attach() {
         Ok(shared) => shared,
         Err(e) => {
@@ -391,7 +415,7 @@ fn delta_thread(database: SharedDatabaseRef, directory: Option<PathBuf>, queue: 
         .map(Duration::from_millis);
     for job in queue {
         let slot = job.slot.clone();
-        let made = make(&shared, job);
+        let made = make(&shared, job, &stopping);
         if let (Some(late), Ok(Some(_))) = (late, &made) {
             std::thread::sleep(late);
         }
@@ -422,7 +446,7 @@ fn publish(slot: &Slot, result: std::result::Result<(Made, Option<Arc<Vec<u8>>>)
 /// One block: the records behind the mark as they come, the value before
 /// each row once, and at the close the canonical bytes and what names
 /// them.
-fn make(shared: &crate::db::SharedDatabase, job: Job) -> Result<Option<(Made, Vec<u8>, Checksum256)>> {
+fn make(shared: &crate::db::SharedDatabase, job: Job, stopping: &AtomicBool) -> Result<Option<(Made, Vec<u8>, Checksum256)>> {
     let before = Database::new(shared.clone(), job.base);
     let _reading = before.start_read()?;
     let mut rows: BTreeMap<(u32, Vec<u8>), Row> = BTreeMap::new();
@@ -430,7 +454,7 @@ fn make(shared: &crate::db::SharedDatabase, job: Job) -> Result<Option<(Made, Ve
     let (mut writes, mut written_bytes) = (0u64, 0u64);
     let mut failed: Option<Error> = None;
     // (ends when the session has ended: the log's sender is gone)
-    while let Ok(segment) = job.records.recv() {
+    while let Some(segment) = next_of(&job.records, stopping) {
         let started = Instant::now();
         crate::db::read_write_log(&segment, |database, key, value| {
             writes += 1;
@@ -453,7 +477,7 @@ fn make(shared: &crate::db::SharedDatabase, job: Job) -> Result<Option<(Made, Ve
         });
         time += started.elapsed();
     }
-    let Ok(block_id) = job.closed.recv() else {
+    let Some(block_id) = next_of(&job.closed, stopping) else {
         return Ok(None);
     };
     if let Some(e) = failed {
@@ -568,7 +592,9 @@ pub fn apply_block_delta(
 ///    first block of a chain if the store has none);
 /// 3. the state after it says its head is that block, with the id the
 ///    header has as `previous`, and that id is the id of the header the
-///    state holds.
+///    state holds;
+/// 4. that block builds on the block the state was the state of before
+///    (the store's head, or the delta before it).
 ///
 /// All of them are applied in one transaction of the store with the move
 /// of the head (but a delta that changes the consensus begins and ends a
@@ -632,6 +658,15 @@ pub fn apply_block_deltas(
                 return Err(Error::msg("state delta: the state has no head block"));
             };
             check(new_head.header.blockNum == block_num, "state delta: the state is not the state of the delta's block")?;
+            // The block must build on the one whose state this is: a delta
+            // of another fork's block of the same number is named by that
+            // fork's header as well as this one is by its own.
+            if let Some(before) = status.as_ref().and_then(|status| status.head.as_ref()) {
+                check(
+                    new_head.header.previous == before.blockId,
+                    "state delta: the delta's block does not build on this node's head",
+                )?;
+            }
             check(
                 new_head.blockId == next_header.previous,
                 "state delta: the state is not the state of the block the next header builds on",
@@ -725,6 +760,43 @@ pub fn apply_set(
     deltas: &[&[u8]],
     checkpoint: u32,
 ) -> Result<Joined> {
+    apply_set_naming(system_context, writer, deltas, checkpoint, None)
+}
+
+/// The delta of a set's last block, which the set's state does not hold
+/// (`doc/consensus/state-deltas.md`, section 6): its canonical bytes, the
+/// header of the block after it, and where this node keeps its deltas.
+pub struct HeadDelta<'a> {
+    pub bytes: &'a [u8],
+    pub next_header: &'a psibase::BlockHeader,
+    pub store: Option<&'a Path>,
+}
+
+/// [`apply_set`], and in the same publication what names the delta of the
+/// checkpoint's own block is written to the head's entry: a node that
+/// stops at any point has either no state or a head whose delta it can
+/// name. Checked before anything is kept: the bytes are a delta of the
+/// checkpoint's block alone and the ones the next header names; that
+/// header is of the block after the checkpoint and builds on the head the
+/// set's state names. The bytes are kept in `store` and not applied (the
+/// set's state has them).
+pub fn apply_set_with_head_delta(
+    system_context: &crate::system_context::SystemContext,
+    writer: &crate::db::WriterPtr,
+    deltas: &[&[u8]],
+    checkpoint: u32,
+    head_delta: &HeadDelta<'_>,
+) -> Result<Joined> {
+    apply_set_naming(system_context, writer, deltas, checkpoint, Some(head_delta))
+}
+
+fn apply_set_naming(
+    system_context: &crate::system_context::SystemContext,
+    writer: &crate::db::WriterPtr,
+    deltas: &[&[u8]],
+    checkpoint: u32,
+    head_delta: Option<&HeadDelta<'_>>,
+) -> Result<Joined> {
     use psibase::{status_key, StatusRow};
     let shared = &system_context.shared_database;
     let mut times = [Duration::ZERO; 5];
@@ -760,12 +832,39 @@ pub fn apply_set(
         "delta set: the checkpoint is within a change of consensus; joining from such a set is not built",
     )?;
     database.set_prev_auth_services(None)?;
+    let named = match head_delta {
+        Some(head_delta) => {
+            let reference = state_delta::reference(head_delta.bytes);
+            let range = Reader::new(head_delta.bytes).map_err(|e| Error::msg(e.to_string()))?;
+            check(
+                range.first_block == checkpoint && range.last_block == checkpoint,
+                "delta set: not the delta of the checkpoint's own block",
+            )?;
+            check(
+                head_delta.next_header.previousDelta == Some(reference),
+                "delta set: the delta of the checkpoint's block is not the one the header of the next block names",
+            )?;
+            check(
+                head_delta.next_header.blockNum == checkpoint.wrapping_add(1) && head_delta.next_header.previous == head.blockId,
+                "delta set: the state is not the state of the block the next header builds on",
+            )?;
+            if let Some(directory) = head_delta.store {
+                write_stored(directory, &head.blockId, head_delta.bytes)
+                    .map_err(|e| Error::msg(format!("{}: {e}", directory.display())))?;
+            }
+            Some(reference)
+        }
+        None => None,
+    };
     times[1] = started.elapsed();
     let at = Instant::now();
     let revision = session.finish_revision(&head.blockId)?;
     times[3] = at.elapsed();
     let at = Instant::now();
-    shared.set_head(writer, revision)?;
+    match &named {
+        Some(reference) => shared.set_head_with_delta(writer, revision, reference)?,
+        None => shared.set_head(writer, revision)?,
+    }
     shared.remove_revisions(writer, &head.blockId)?;
     times[4] = at.elapsed();
     Ok(Joined { head, applied: total, times })

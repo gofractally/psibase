@@ -386,7 +386,7 @@ impl Node {
         // - The last block interval boundary before the current time
         // - The head block time + the block interval
         let head_time = floor2(self.chain.get_head().time.ticks(), 1_000_000);
-        let now = micros_since_epoch(SystemTime::now());
+        let now = micros_since_epoch(crate::clock::system_now());
         let block_start = (head_time + interval).max(floor2(now, interval));
         self.production.block_timer =
             Some(UNIX_EPOCH + Duration::from_micros((block_start + interval).max(0) as u64));
@@ -448,7 +448,7 @@ impl Node {
             Some(b) => {
                 self.production.blocks_produced += 1;
                 let data = self.make_block_data(&b)?;
-                self.chain.set_produced_block_data(b.block_id(), data);
+                self.chain.set_produced_block_data(b.block_id(), data)?;
                 // Calling start_leader first allows the other functions
                 // to rely on the invariant that there is an active block
                 // iff state == leader.
@@ -532,7 +532,7 @@ impl Node {
             return Ok(trace);
         }
         let interval = self.production.block_interval.as_micros() as i64;
-        let block_start = floor2(micros_since_epoch(SystemTime::now()), interval);
+        let block_start = floor2(micros_since_epoch(crate::clock::system_now()), interval);
         let commit_index = self.chain.commit_index();
         self.chain
             .start_block(
@@ -577,7 +577,7 @@ impl Node {
                 self.production.blocks_produced += 1;
                 let result = (|| -> ForkResult<()> {
                     let data = self.make_block_data(&b)?;
-                    self.chain.set_produced_block_data(b.block_id(), data);
+                    self.chain.set_produced_block_data(b.block_id(), data)?;
                     // This process has made the chain: its first block was
                     // produced here, on an empty database, a moment ago.
                     // Nothing was signed on this chain before, by this name
@@ -905,8 +905,8 @@ impl Node {
             }
         };
         take(self.production.block_timer.map(|at| {
-            let wait = at.duration_since(SystemTime::now()).unwrap_or(Duration::ZERO);
-            Instant::now() + wait
+            let wait = at.duration_since(crate::clock::system_now()).unwrap_or(Duration::ZERO);
+            crate::clock::now() + wait
         }));
         take(self.cft.election_timer.deadline());
         take(self.bft_next_deadline());
@@ -919,17 +919,17 @@ impl Node {
 
     /// Runs every timer that is due.
     pub fn on_deadline(&mut self) -> ForkResult<()> {
-        if self.catch_up_deadline().is_some_and(|at| at <= Instant::now()) {
+        if self.catch_up_deadline().is_some_and(|at| at <= crate::clock::now()) {
             self.execute_what_waits()?;
         }
         if self
             .production
             .block_timer
-            .is_some_and(|at| at <= SystemTime::now())
+            .is_some_and(|at| at <= crate::clock::system_now())
         {
             self.on_block_timer()?;
         }
-        if self.cft.election_timer.take_expired(Instant::now()) {
+        if self.cft.election_timer.take_expired(crate::clock::now()) {
             self.on_election_timer()?;
         }
         self.record_on_deadline()?;

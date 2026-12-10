@@ -429,7 +429,7 @@ fn the_record_databases_are_written_by_native_code_and_read_through_a_database()
     let shared =
         SharedDatabase::open(&scratch.join("node"), &config(), OpenMode::CreateNew).unwrap();
     let writer = shared.create_writer();
-    let records = [DbId::BlockConfirm, DbId::ProducerChange, DbId::FirstBlock];
+    let records = [DbId::BlockConfirm, DbId::ProducerChange, DbId::FirstBlock, DbId::DeltaReveal];
     let key = |num: u32| psio::to_key(&num);
     for (i, db) in records.iter().enumerate() {
         for num in [7u32, 300, 2] {

@@ -25,6 +25,19 @@
 //! each level-L delta beside the sum of its block deltas.
 //!
 //! Defaults: 16, 2 and 100,000,000 (the rate is provisional).
+//!
+//!   psinode-rs-delta-merge --check DELTAS
+//!
+//! `DELTAS` is a node's directory of deltas (`state/state-deltas` in
+//! its database). Every file the sets it keeps name is read and held
+//! to its name (`state_delta_prune::check`). One line a set,
+//!
+//!   set <block> <set id> <deltas> <bytes>
+//!
+//! then `unnamed <n>`: the merged deltas no kept set and not the merge
+//! state names (a node that removes replaced files has none for long).
+//! Status 1 with the reason if a file is missing or is not what its
+//! name says.
 
 use psinode_native::state_delta_merge::range_of;
 use psinode_native::state_delta_set::{Merger, Params};
@@ -53,6 +66,15 @@ fn main() {
             "--rate" => params.rate = number("--rate"),
             "--out" => out = Some(PathBuf::from(args.next().unwrap_or_else(|| fail("--out: a directory is missing")))),
             "--report" => report = true,
+            "--check" => {
+                let deltas = PathBuf::from(args.next().unwrap_or_else(|| fail("--check: a directory is missing")));
+                let (sets, unnamed) = psinode_native::state_delta_prune::check(&deltas).unwrap_or_else(|e| fail(e));
+                for set in sets {
+                    println!("set {} {} {} {}", set.checkpoint, psibase::files_format::hex(&set.id), set.deltas, set.bytes);
+                }
+                println!("unnamed {}", unnamed.len());
+                return;
+            }
             other if other.starts_with("--") => fail(format!("{other}: not an option")),
             other => directory = Some(PathBuf::from(other)),
         }

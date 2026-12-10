@@ -4,8 +4,9 @@
 //!
 //! What the file holds comes from two places:
 //!
-//! * the `frame` entries marked `captured`: frames a C++ psinode 0.29.0
-//!   sent. Their `message`, `enveloped`, `frame` and `log` members are the
+//! * the `frame` entries marked `captured`: frames a node sent (the Rust
+//!   node, 2026-12-09; a C++ psinode 0.29.0 before the block header
+//!   changed). Their `message`, `enveloped`, `frame` and `log` members are the
 //!   input and are never rewritten; everything else of the file is derived
 //!   from them here;
 //! * the stored cluster capture of this crate (`fixtures/cluster`), for the
@@ -194,6 +195,8 @@ fn state_signature_vector(seeds: &[serde_json::Value], out: &mut Vec<J>) {
         ("blockId", J::hex(&m.blockId)),
         ("serviceRoot", J::hex(&m.state.serviceRoot)),
         ("nativeRoot", J::hex(&m.state.nativeRoot)),
+        vectors::state_checksum_extras(&m.state)[0].clone(),
+        vectors::state_checksum_extras(&m.state)[1].clone(),
         ("state", J::hex(&state)),
         ("stateSha256", J::hex(&sha256(&state))),
         ("preimage", J::hex(preimage.as_ref())),

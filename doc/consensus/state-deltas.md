@@ -218,15 +218,33 @@ from a block it trusts).
 ### How a node gets them (not consensus)
 
 A node serves its deltas over its own HTTP listener, to whoever may use
-its admin targets, as one stream; a joining database is filled by a tool
-before the node is started on it.
+its admin targets, as one stream. A node started with `--delta-sync-from`
+takes them itself before anything else of it starts (section 12, "In the
+node"); the tool `psinode-rs-delta-sync` fills a database offline.
+
+**Who can fetch.** Every request under `/native/` is given to `x-admin`
+first (`XAdmin::checkAuth`), and the stream is such a request. It is
+answered for:
+
+| Who | |
+|---|---|
+| A connection over the node's unix socket | Always |
+| A connection from a loopback address, or from an address in the serving node's `PSIBASE_ADMIN_IP`, every forwarded-for address being one of those too | Unless the node is administered by passkey: then the unix socket alone |
+| A request with credentials `x-admin` accepts: the token of an account in its table of admin accounts, a password of `x-basic`, the admin page's session or token | The joiner sends none of these |
+
+So a node joins from a node on its own machine, or from one whose
+operator has put the joiner's address in `PSIBASE_ADMIN_IP`, which gives
+that address every admin target of the serving node and not the deltas
+alone. NOT BUILT: a target or a listener for deltas only, and serving
+them over the peer connection (below). No new rule of trust was made
+for this.
 
 **The stream.** A WebSocket at `/native/admin/rs/state-delta-stream`
 (`rust/node/psinode/src/delta_stream.rs`).
 
 | Who | Sends |
 |---|---|
-| The joiner, once | A text message `{"after": N, "id": "<hex>"}`: the last block whose state it has, and that block's id. `{"after": 1}` with no state |
+| The joiner, once | A text message `{"after": N, "id": "<hex>"}`: the last block whose state it has, and that block's id. `{"after": 1}` with no state (and what section 12 adds to it) |
 | The node | One binary message for each block after N, in order, up to the block below its head as the head is when the stream gets there. Then one end message. Or one error message and nothing after it (the joiner's block is not of this chain; a delta's file is missing) |
 
 A delta's message, integers little-endian:
@@ -266,11 +284,21 @@ builds on the header before; then rules 1 to 5 above. It applies the
 deltas in groups (64 deltas, or 8 MiB of them), each group one
 transaction of the store with the move of the head, so a joiner that is
 killed at any point has applied a group whole or not at all and goes on
-from its head when it is run again. With `--trusted-head` it stops at
-that block and fails if the stream does not reach it. The headers come
-with the deltas, so a stream of another chain is found out only at its
-end: the database then holds a state nobody vouched for, and the error
-says so.
+from its head when it is run again. The first delta it is given must be
+of a block that builds on its head (rule 4 of
+`state_deltas::apply_block_deltas`): a peer on another fork is refused
+there. With `--trusted-head` it stops at the block before that block
+(the delta of the trusted block is named only by the header after it)
+and fails if the stream does not reach it; a header of the trusted
+block's number that is another block is refused when it comes, and the
+delta it came with is not applied. The headers come with the deltas, so
+what was applied before such a header is a state nobody vouched for,
+and the error says so. (The node asks for that one header before it
+applies anything: section 12, "In the node".)
+
+The same code is the joiner of the tool and of the node
+(`delta_sync.rs`, `Join`: one message of the stream at a time, no
+connection in it).
 
 For looking at single blocks, and for measuring against the stream
 (`--fetch-each`):
@@ -298,6 +326,49 @@ from the delta's bytes:
 | The reference | In the store, as a part of the block's entry in the fork database: key `01 <block id> 21`, value the id then the size as a little-endian `u64` (`BlockPart::DeltaRef`). It goes when the entry goes (a block below the last irreversible one, a fork that died) | Never apart from the block's state |
 | The bytes | One file a delta, outside the store (section 4) | The file is lost or short. A peer can send the bytes again; the node still names the delta |
 
+**The keys.** The fork database is the tree under top root 0 of the
+store (`rust/node/psinode-storage/src/layout.rs`). Its keys, all of them:
+
+| Key | Value |
+|---|---|
+| `00` | The id of the head block, 32 bytes |
+| `01 <block id> 00` | A tree: the block's light state |
+| `01 <block id> 01` | A tree: the block's objective state |
+| `01 <block id> 10` | A tree: `events0` after the block. Always written, empty or not |
+| `01 <block id> 11`, `12`, `13` | A tree: `events1`, `events2`, `events3`. Written only once the thread has stored something |
+| `01 <block id> 20` | Reserved. Never written |
+| `01 <block id> 21` | 40 bytes: the id of the block's delta (32), then its size as a little-endian `u64`. Not a tree |
+| `02 <part>` | Trees: the state the head was produced on, parts as in a block's entry. Only on a node that produced its head, until the head moves |
+| `ff` then the text `psibase-storage-format` | The store's identity string and a line feed |
+
+**A store after a snapshot load of block N** has, in the fork database,
+exactly:
+
+1. `00`, with the id of block N;
+2. `01 <id of N> 00`, `01`, `10` (and `11` to `13` for an events
+   database that has rows): the trees of the state the snapshot gave;
+3. `01 <id of N> 21`, with `headDelta` of the snapshot's checksum (6a);
+4. the store's format key.
+
+It does not have: an entry of any other block; the keys `02`; a file of
+any delta (a peer has the bytes of block N's); a row of the block log
+for block N or any block below it.
+
+Sample: `doc/consensus/vectors/state-delta-reference.json`, every key
+and the two byte values of such a store for a block 5, and the same
+entry on the node that produced the block. The Rust test
+`a_node_loaded_from_a_snapshot_refuses_a_block_that_names_another_delta`
+holds the node to it:
+
+```
+00                        -> 0000000535d7df64...7bab6d13
+01 0000000535d7...6d13 00 -> tree
+01 0000000535d7...6d13 01 -> tree
+01 0000000535d7...6d13 10 -> tree
+01 0000000535d7...6d13 21 -> adcd304a3843f1a0...6d26eaeb 2701000000000000   (size 295)
+ff "psibase-storage-format" -> "psibase.psitri.big.manifest.v2\n"
+```
+
 The reference is written in the storage transaction that writes the
 block's entry and moves the head to it:
 
@@ -305,7 +376,7 @@ block's entry and moves the head to it:
 |---|---|---|
 | A block the node ran as it was given it (live or catching up) | In the publication that makes the block the head: the entry, the reference and the head's key together. The node waits for the delta thread there (`fork_db.rs`, `set_head_executed`); it would wait for the same delta when the next block starts. A block of a catch-up that is stored without being the head (one with a scheduled snapshot) gets it when it is stored | In the file before that publication |
 | The last block of a group of deltas a joiner applied | In the publication of the group's state (`apply_block_deltas`): the reference is the id and size of the bytes it applied, which the next header named | In the file before that publication |
-| The last block of a delta set a joiner applied | When the delta of that block arrives, which the stream sends next (section 12) | Kept then |
+| The last block of a delta set a joiner applied | In the publication that makes the set's state the head (`state_deltas::apply_set_with_head_delta`): a joiner applies a set only when the delta of its last block has come, which the stream sends after the set (section 12) | In the file before that publication |
 | The head of a snapshot | In the publication that makes the snapshot's state the head, from the snapshot (6a) | None. A peer has them |
 | A block the node produced | **Not** with the entry: closing a block waits for nothing (rule 4), and the delta thread may still be at the block. It is written when the node first reads it from the delta thread, which is when the next block starts, or at a clean stop (`fork_db.rs`, `delta_reference`), in a transaction of the fork database that is not flushed; the next publication of a head flushes it. Until then the state the block was produced on stands for it: it is kept in the fork database beside the head, in the head's own publication (keys `02 <part>` of the top root, `SharedDatabase::set_head_produced`), until the head moves again | May not be in the file when the head is published |
 
@@ -399,8 +470,12 @@ StateChecksum {
    | absent | there | 107: `42`, the two roots, `42 42` (the place of `eventsRoots`, which is empty: it ends where `headDelta` begins; the place of `headDelta`), the id, the size as a little-endian `u64` |
    | there | there | 203: `42`, the two roots, `42 a2`, the three roots, the id, the size |
 
-   Vectors: `rust/node/psinode-native/tests/data/index-bytes-vectors.txt`,
-   lines `state-checksum`.
+   Vectors: `doc/consensus/vectors/state-checksum.json` (eight
+   checksums, two of each form, each with its members, its packed bytes
+   and the 36 bytes a producer signs; one packed form that is refused).
+   The same bytes are the lines `state-checksum` of
+   `rust/node/psinode-native/tests/data/index-bytes-vectors.txt`. The
+   test `index_bytes_vectors` makes both files and reads the JSON back.
 6. **A producer** that computes the checksum of block N (when it commits
    a block with a scheduled snapshot) takes `headDelta` from the
    reference it keeps of block N. If the delta thread is still at that
@@ -471,6 +546,7 @@ the true block N, as a node with a false row in its state would.
 | `rust/node/psinode/live/state_deltas_live.py` | On real nodes: a producer serves every delta; a peer that runs every block agrees with every header; for a reader of the stream that reads nothing the node reads 10 deltas or fewer (`GET /native/admin/rs/state-delta-streams`) and its thread ends when it leaves; the joiner, killed three times part way and run again, ends with the producer's state, then runs blocks as a peer |
 | `rust/node/psinode/live/state_deltas_restart_live.py` | Section 6 on real nodes, with the delta thread made late: a producer killed just after a block, and while transactions come in, makes its head's delta again and goes on producing, and a peer accepts its blocks; a peer killed just after a block has the file; a producer stopped cleanly has the file |
 | `rust/node/psinode/src/bin/psinode-rs-delta-bench.rs` | Not a test: the time to reach a chain's head by running every block and by applying every delta |
+| `rust/node/psinode/tests/delta_join.rs`, `rust/node/psinode/live/delta_join_live.py` | A node that joins by itself: section 12, "In the node" |
 
 The tests of merging, of the delta set and of joining from one are in section 12.
 
@@ -699,6 +775,7 @@ parameters than its files were made with refuses to start.
 | `<block id, upper-case hex>.delta` | A block's delta (section 5) |
 | `merged/<delta id, lower-case hex>.delta` | A merged delta or a base: its canonical bytes. Written as `merged/<first>-<last>.partial` and renamed when whole |
 | `sets/<checkpoint, 8 hex digits>.set` | The directory block of the set at that checkpoint |
+| `sets/<checkpoint, 8 hex digits>.state` | The schedule at that checkpoint as text (as in `merge-state.txt`, without the results made ahead): what a joiner that takes this set, and not the newest, is given to go on merging from |
 | `merge-state.txt` | The schedule after the last finished checkpoint, as text: the parameters, the checkpoint, each standing delta (range, kind, id, size, `Tsize`, reserved), each decided merge (range, kind, place, bytes), and each decided merge whose result is already made. Replaced whole, after the files it names are there |
 
 Nothing is removed yet: not a replaced delta, not a block's delta (the
@@ -714,8 +791,13 @@ finished checkpoint, its set id, the parameters, the standing deltas and
 the decided merges, as JSON, read from `merge-state.txt`.
 
 **Joining from a set.** The stream of section 5 has two more messages.
-A joiner with no state sends `{"after": 1, "set": true}`. If the node
-has finished a checkpoint it answers with:
+A joiner with no state sends `{"after": 1, "set": true}`, or
+`{"after": 1, "set": true, "before": N}` for the newest set whose
+checkpoint is below block N (the schedules kept beside the sets; every
+delta an older set names is still there, since nothing is removed yet).
+A joiner that stops at a trusted block asks so, with that block's
+number: the headers after the set must lead to the trusted block. If
+the node has such a set it answers with:
 
 | First byte | Then |
 |---|---|
@@ -723,7 +805,7 @@ has finished a checkpoint it answers with:
 | `04`, for each delta of the set in order, for each 1 MiB of its file in order | 4 bytes: the delta's place in the set. 4: the chunk's place in the file. The rest: the chunk |
 | `01`, as before | From the delta of the checkpoint's own block on |
 
-and if it has no set, with the block deltas from block 2 as before.
+and if it has no such set, with the block deltas from block 2 as before.
 
 The joiner (`psinode-rs-delta-sync`, which asks for a set unless
 `--block-deltas` is given):
@@ -734,32 +816,103 @@ The joiner (`psinode-rs-delta-sync`, which asks for a set unless
 2. hashes each chunk as it comes, writes it to the delta's file, and
    when a file is whole builds its tree and compares the id, the size
    and `Tsize` with the set's link;
-3. applies the deltas in range order in one transaction of the store
-   (`state_deltas::apply_set`), which must begin with no state: each
-   begins after the one before, the first at block 2, the last ends at
-   the checkpoint; the state after them must say its head is the
-   checkpoint, with the id of its own header; it is refused if the
-   checkpoint is within a change of consensus (the light tree's record
-   of the outgoing producers' auth services is not in a delta: not
-   built);
-4. keeps the schedule as its own `merge-state.txt`, so the node that
-   starts on the database goes on merging from there;
-5. takes the delta of the checkpoint's own block, checks it against the
-   header after it and that header against its head, and keeps it
-   without applying it (the node must name it when it runs the next
-   block);
-6. goes on with the block deltas after the checkpoint as in section 5.
+3. refuses a set whose checkpoint is not below the trusted block, if
+   one is named, before it takes a chunk;
+4. when every delta of the set is in its file, waits for the delta of
+   the checkpoint's own block, which the stream sends next. Nothing is
+   applied before it has come;
+5. keeps the schedule as its own `merge-state.txt` (and the set's block
+   and schedule under `sets/`), so the node that starts on the database
+   goes on merging from there;
+6. applies the deltas in range order in one transaction of the store
+   (`state_deltas::apply_set_with_head_delta`), which must begin with no
+   state: each begins after the one before, the first at block 2, the
+   last ends at the checkpoint; the state after them must say its head
+   is the checkpoint, with the id of its own header; the delta of the
+   checkpoint's own block must be of that block alone and the one the
+   header after it names, and that header must build on the state's
+   head. The same publication writes what names that delta to the
+   head's entry (section 6); its bytes are kept, not applied. The set
+   is refused if the checkpoint is within a change of consensus (the
+   light tree's record of the outgoing producers' auth services is not
+   in a delta: not built);
+7. goes on with the block deltas after the checkpoint as in section 5.
 
-UNATTESTED: the set id is the word of the node the joiner syncs from.
-`DeltaCommit` and `deltaSet` in a header are not built. What ties the
-state to the chain is what tied it before: the headers of the tail link
-to each other and, with `--trusted-head`, to a block the operator names.
+A joiner that is stopped before step 6 is published has no state and
+takes a set again from its first chunk; one stopped after it has the
+checkpoint as its head, can name that block's delta, and goes on with
+the block deltas.
+
+UNATTESTED: the set id is the word of the node the joiner syncs from,
+and stays so until a set is attested
+(`doc/consensus/delta-set-attestation.md`; `DeltaCommit` and `deltaSet`
+in a header are not built). What ties the state to the chain is what
+tied it before: the headers of the tail link to each other and, with a
+trusted head, to a block the operator names; the state of the set's
+checkpoint says its head is the block the first of those headers builds
+on. Every other row of that state is as the serving node gave it: a
+serving node that lies about a row is not found out by the join.
 
 Not as the design has it: one peer, in order, over one WebSocket (not
-by hash from any peer); the base is applied in one transaction, so a
-joiner stopped inside it begins again; a joiner that stops after the
-set is applied and before the checkpoint block's own delta is kept has
-a head whose delta it cannot name if no block follows.
+by hash from any peer); the set is applied in one transaction, so a
+joiner stopped inside it, or while it takes the set's files, begins the
+set again.
+
+**In the node.** `psinode-rs DATABASE --delta-sync-from ADDRESS
+--trusted-head BLOCK-ID` (`rust/node/psinode/src/delta_join.rs`;
+`delta-set-attestation.md`, rule L4 without its steps 1 and 2). Before
+it opens its database as a node, the node brings it to the block before
+the trusted one by deltas from the node at `ADDRESS` (`host:port` of
+its HTTP listener, or the path of its unix socket), with the joiner
+above. Then it starts as on any database: its merge thread goes on from
+the schedule it was given, it connects to its peers, runs the trusted
+block and those after it, and produces if it is a producer (section 6:
+it names the delta of its head).
+
+| Option | |
+|---|---|
+| `--delta-sync-from ADDRESS` | The node to take deltas from. It must answer this node's requests for its admin targets (section 5, "Who can fetch") |
+| `--trusted-head BLOCK-ID` | Required with it: a block of the chain that the operator vouches for, 64 hexadecimal digits. No delta of that block or a later one is applied; those blocks are run |
+| `--trusted-genesis BLOCK-ID` | Instead of `--trusted-head`, or with it: the id of the chain's first block. An empty database then takes only a set the producers attested, proven from that block (`delta-set-attestation.md`, section 10) |
+| `--delta-sync-threshold BLOCKS` | Default 256. A database that has a state takes deltas only if its head is more than this many blocks before the block before the trusted one |
+| `--delta-sync-host NAME` | The host name of `x-admin` on that node. Default: `x-admin.` and the address, or `x-admin.psibase.localhost` for a unix socket |
+
+| The database has | The node |
+|---|---|
+| No state | Takes the newest set from before the trusted block, then the block deltas up to the block before the trusted one |
+| A state more than the threshold before that block | Takes the block deltas after its head (no set: a merged delta is not applied to a state) |
+| A state within the threshold, or at or past that block | Takes nothing and catches up by running blocks. If it is past the trusted block's number its own block of that number must be the trusted block, or it does not start |
+
+The threshold is one level-L range of the default parameters (256
+blocks): below it a connection for deltas saves little over running the
+blocks, which also checks the producers' signatures; above it applying
+is some hundred times faster than running (section 9). The choice is
+made once, when the node starts: a node that falls behind while it runs
+catches up by blocks.
+
+1. Before anything is written the node asks the peer for the header of
+   the trusted block's number (`GET /native/admin/rs/state-delta/<N-1>/next-header`).
+   A peer that does not have the block, or has another block there, is
+   refused: `... the node is on another chain or another fork. Nothing
+   was applied`.
+2. Any failure of the join stops the node before it starts, with the
+   reason, exit status 1. The database holds what was applied before
+   it, each group whole; nothing past the last good delta.
+3. Started again with the same options, the node goes on from its
+   head: every request names it, and a delta is applied only to the
+   block before its own, so none is applied twice. A node that was
+   stopped while it took a set has no state and takes a set again; one
+   that is already at the block before the trusted one takes nothing.
+4. While the join runs the node serves nothing: no HTTP listener, no
+   peer.
+5. A node that joined this way serves joiners in turn: the set it was
+   given, the sets it makes, and the block deltas of the blocks it has
+   run (it finds a block by its block log, which begins at its join).
+
+Not built: several peers; taking a set again from where it stopped; an
+older set when the newest below the trusted block is within a change of
+consensus (the operator names a later block); a choice by deltas while
+the node runs.
 
 **Tests.**
 
@@ -768,6 +921,8 @@ a head whose delta it cannot name if no block follows.
 | `state_delta_merge.rs`, `tests` | Section 10: the vectors; the worked examples by their bytes; every grouping gives the same bytes; the merged delta is the range's; into the base it is the state as puts |
 | `state_delta_set.rs`, `tests` | Section 11 with made-up sizes: the sets at the first thirteen checkpoints with F = 4, L = 1; places under a small rate; the directory block byte for byte |
 | `rust/node/psinode/live/state_delta_merge_live.py` | On real nodes with F = 4, L = 1 and a small rate, under load: a producer's sets come to hold a base that moved and two levels; a peer that ran every block has the same set at every checkpoint; a node joined from the set has the producer's state, and goes on to the same sets; the producer killed while a merge's file is half written starts again and still agrees at every checkpoint; a node joins from a set made after that |
+| `rust/node/psinode/tests/delta_join.rs` | The joiner a message at a time, against the messages a producer's stream gives (a producer whose sets have a base that moved): a join from the set below the trusted block and the tail, after which the node runs blocks and merges on to the producer's sets; a join stopped after each message in turn and taken up, with no state before the set and its head's delta are published; a wrong trusted block (at the set, in the tail, beyond the peer's head) and a set not below it; one byte changed in the set's block, in a chunk of the base, in a chunk of the last delta, in the delta of the set's last block, in a block delta of the tail (the database stays at the block before it); a node that ran blocks and is far behind takes the block deltas after its head, also when stopped part way, and merges on over blocks it never ran; a node on another fork is refused by the peer, and by the store if the peer sends deltas all the same |
+| `rust/node/psinode/live/delta_join_live.py` (ctest `rust-node-live-delta-join`) | "In the node" on real nodes with F = 4, L = 1 under a load of transfers: a node started on an empty database with the options joins, follows by p2p, has the producer's state, merges on to its sets, and serves a joiner itself; joiners killed (SIGKILL) while the base is written, while a later delta is, with the set whole, with the set applied, and inside the tail, each started again with the same options; a node that ran every block, stopped: near the head by blocks, far behind by block deltas, also killed part way; a wrong trusted block refused with nothing written; a peer whose file of the base, and of a block delta, has one byte changed is refused, the database not past the last good delta, and joined from once the file is put right; a producer of three (CFT) that never ran joins on an empty database, the chain goes on with it when another producer stops, and as the only producer it makes blocks the others take; three, then seven producers (BFT): a node joins each by deltas under load and follows, and every node has the same set at every checkpoint it has made |
 | `psinode-rs-delta-merge` | Not a test: section 11's tool |
 | `psinode-rs-delta-bench --mode set` | Not a test: the time to join from a set and the tail |
 
@@ -881,6 +1036,26 @@ of it that is about deltas.
    from two roots. Nothing was removed.
 9. **Merging.** A merged delta (section 10) holds the records of
    databases 3 to 5 merged by the same rules as those of 0 and 1.
+10. **Database 2 (`events0`).** No block's delta has a record of it.
+    A delta that has one is still a delta of the right form:
+    - **Reading** takes it. The form defines the numbers 0 to 5.
+    - **Merging** takes it and merges its records by the same rules as
+      any database's: nothing is refused for the number. Vector: `events
+      databases: events0 (2) and events3 (5) are merged as any database`
+      in `vectors/state-delta-merge.json`.
+    - **Applying** refuses it. A node that applies a delta to its state
+      refuses the delta at the first record of database 2, of any kind
+      (put, remove, part), with `state delta: database 2 (events0) is in
+      the delta and is no part of the chain's state`. What it wrote for
+      the records before that one is not kept: the group of deltas is
+      not published. So a merged delta that holds database 2 is refused
+      when a joiner applies it, not when it is made.
+    Vectors: `refusedWhenApplied` in `vectors/state-deltas.json` (four
+    deltas, `applied: refused`). Tests: `the_vectors` in
+    `state_delta.rs` (the form is right, the record is there) and
+    `a_delta_with_events0_is_refused_when_applied` in
+    `rust/node/psinode-native/tests/state_deltas.rs` (each is applied to
+    a store and refused; the store is as it was).
 
 Tests: `rust/node/psinode-native/tests/index_threads.rs`,
 `a_node_built_from_deltas_has_the_same_events_databases` (a producer on

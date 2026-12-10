@@ -310,6 +310,25 @@ set_tests_properties(rust-node-psizam-no-dependencies PROPERTIES
     TIMEOUT 3600
 )
 
+# The consensus simulation (psinode/tests/consensus_sim): several nodes on
+# one thread over a network and a clock that the test owns; the cases of the
+# C++ libraries/net/test suites, and the fuzzer with its fixed seeds (the
+# long run, fuzz_many_seeds, is ignored and is not run here). Part of
+# rust-node-crates too; an entry of its own so that it has a name. It uses
+# the build's MockTransact.wasm (PSINODE_CPP_BUILD) rather than the copy
+# beside the tests.
+add_test(
+    NAME rust-node-consensus-sim
+    COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env}
+            cargo test -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target}
+            -p psinode --features psinode/crash-points --test consensus_sim
+)
+set_tests_properties(rust-node-consensus-sim PROPERTIES
+    RESOURCE_LOCK rust-node-target
+    LABELS rust-node
+    TIMEOUT 3600
+)
+
 # The ignored tests named live_* of psizam's admission: the C++ admission run
 # on every input, line against line.
 add_test(
@@ -585,6 +604,46 @@ set_tests_properties(rust-node-live-mounts PROPERTIES
     RUN_SERIAL TRUE
     LABELS rust-node
     TIMEOUT 1800
+)
+
+# A node that joins by state deltas itself (doc/consensus/state-deltas.md,
+# section 12, "In the node"): psinode-rs nodes only, each reached through
+# the unix socket in its directory, nothing on TCP.
+# psinode/live/delta_join_live.py: one producer and joiners (killed part
+# way, far behind, a wrong trusted block, a changed byte), a producer that
+# joins, three and seven BFT producers. Its scratch directory is in /tmp
+# and removed when it ends; the nodes' logs are kept in
+# ${CMAKE_BINARY_DIR}/rust-node-live/delta-join when it fails.
+add_test(
+    NAME rust-node-live-delta-join
+    COMMAND ${rust_node_ci} delta-join --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
+            --psinode-rs ${rust_node_tools}/psinode-rs --pythonpath ${PSIBASE_PSIO_SOURCE_DIR}/python/src
+            --out ${CMAKE_BINARY_DIR}/rust-node-live/delta-join --time-limit 3000
+)
+set_tests_properties(rust-node-live-delta-join PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 3300
+)
+
+# Attesting delta sets (doc/consensus/delta-set-attestation.md, section 9):
+# psinode/live/delta_attest_live.py, psinode-rs nodes only, nothing on TCP.
+# One producer and a follower, then three and seven BFT producers under
+# transfers: every checkpoint is attested on every node with the id of the
+# node's own set; six of seven still attest. With the attested join: an
+# eighth node that trusts the chain's first block alone.
+add_test(
+    NAME rust-node-live-delta-attest
+    COMMAND ${rust_node_ci} delta-attest --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
+            --psinode-rs ${rust_node_tools}/psinode-rs --pythonpath ${PSIBASE_PSIO_SOURCE_DIR}/python/src
+            --out ${CMAKE_BINARY_DIR}/rust-node-live/delta-attest --time-limit 3000
+)
+set_tests_properties(rust-node-live-delta-attest PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 3300
 )
 
 # Configuration changes, restart and shutdown through x-admin

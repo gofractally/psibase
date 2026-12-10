@@ -1,46 +1,46 @@
 {
- "build": "/Users/dlarimer/psibase-tokens-build",
- "captured_at": "2026-12-02T08:00:35Z",
+ "build": "/Users/dlarimer/agents/rust/psibase-index-v2-build",
+ "captured_at": "2026-12-10T04:42:35Z",
  "heads": {
   "a": {
-   "blockNum": 61,
-   "commitNum": 59,
-   "previous": "0000003C8567D3420D9C6416C073C15CE8E526C1C4AA6B6EA93ED47A504F8529",
-   "producer": "c",
+   "blockNum": 82,
+   "commitNum": 80,
+   "previous": "0000005150E6B448F4BB3CAC5E122B1E4C9B58766EBB7760344DF3E6C8AFCF64",
+   "producer": "a",
    "term": 2,
-   "time": "2026-12-02T08:00:22.000000Z"
+   "time": "2026-12-10T04:42:26.000000Z"
   },
   "c": {
-   "blockNum": 61,
-   "commitNum": 59,
-   "previous": "0000003C8567D3420D9C6416C073C15CE8E526C1C4AA6B6EA93ED47A504F8529",
-   "producer": "c",
+   "blockNum": 82,
+   "commitNum": 80,
+   "previous": "0000005150E6B448F4BB3CAC5E122B1E4C9B58766EBB7760344DF3E6C8AFCF64",
+   "producer": "a",
    "term": 2,
-   "time": "2026-12-02T08:00:22.000000Z"
+   "time": "2026-12-10T04:42:26.000000Z"
   },
   "d": {
-   "blockNum": 61,
-   "commitNum": 59,
-   "previous": "0000003C8567D3420D9C6416C073C15CE8E526C1C4AA6B6EA93ED47A504F8529",
-   "producer": "c",
+   "blockNum": 82,
+   "commitNum": 80,
+   "previous": "0000005150E6B448F4BB3CAC5E122B1E4C9B58766EBB7760344DF3E6C8AFCF64",
+   "producer": "a",
    "term": 2,
-   "time": "2026-12-02T08:00:22.000000Z"
+   "time": "2026-12-10T04:42:26.000000Z"
   },
   "e": {
-   "blockNum": 43,
-   "commitNum": 41,
-   "previous": "0000002A2CF5EE43D472A469AB9D7AE23D351CB96E57AEC2C8F0D0B62A46C3F8",
+   "blockNum": 63,
+   "commitNum": 61,
+   "previous": "0000003EAD1D24E9FC688E98C771F361784659DD82CB9DBC10A0E7828F88EBE8",
    "producer": "b",
    "term": 1,
-   "time": "2026-12-02T08:00:01.000000Z"
+   "time": "2026-12-10T04:42:05.000000Z"
   },
   "g": {
-   "blockNum": 43,
-   "commitNum": 41,
-   "previous": "0000002A2CF5EE43D472A469AB9D7AE23D351CB96E57AEC2C8F0D0B62A46C3F8",
+   "blockNum": 63,
+   "commitNum": 61,
+   "previous": "0000003EAD1D24E9FC688E98C771F361784659DD82CB9DBC10A0E7828F88EBE8",
    "producer": "b",
    "term": 1,
-   "time": "2026-12-02T08:00:01.000000Z"
+   "time": "2026-12-10T04:42:05.000000Z"
   }
  },
  "psinode_version": "psinode 0.29.0",
@@ -48,192 +48,192 @@
  "steps": [
   {
    "ok": true,
-   "seconds": 9.374,
+   "seconds": 33.166,
    "step": "boot"
   },
   {
    "ok": true,
-   "seconds": 0.012,
+   "seconds": 0.803,
    "step": "root uses auth-any"
   },
   {
    "ok": true,
-   "seconds": 0.027,
+   "seconds": 0.006,
    "step": "b connects to a"
   },
   {
    "ok": true,
-   "seconds": 0.022,
+   "seconds": 0.018,
    "step": "c connects to b"
   },
   {
    "ok": true,
-   "seconds": 0.015,
+   "seconds": 0.026,
    "step": "d connects to c"
   },
   {
    "ok": true,
-   "seconds": 1.015,
+   "seconds": 2.252,
    "step": "b syncs"
   },
   {
    "ok": true,
-   "seconds": 0.007,
+   "seconds": 1.214,
    "step": "c syncs"
   },
   {
    "ok": true,
-   "seconds": 0.007,
+   "seconds": 1.07,
    "step": "d syncs"
   },
   {
    "ok": true,
-   "seconds": 3.035,
+   "seconds": 2.248,
    "step": "cft with a, b, c"
   },
   {
    "ok": true,
-   "seconds": 2.039,
+   "seconds": 3.041,
    "step": "blocks"
   },
   {
    "ok": true,
-   "seconds": 3.036,
+   "seconds": 2.96,
    "step": "bft with a, b, c, d"
   },
   {
    "ok": true,
-   "seconds": 0.949,
+   "seconds": 0.991,
    "step": "setSnapTime 2"
   },
   {
    "ok": true,
-   "seconds": 3.054,
+   "seconds": 4.047,
    "step": "blocks"
   },
   {
    "ok": true,
-   "seconds": 0.948,
+   "seconds": 0.953,
    "step": "new account alicecap"
   },
   {
    "ok": true,
-   "seconds": 0.998,
+   "seconds": 0.996,
    "step": "new account bobbycap"
   },
   {
    "ok": true,
-   "seconds": 9.12,
+   "seconds": 0.178,
    "step": "stop d"
   },
   {
    "ok": true,
-   "seconds": 4.059,
+   "seconds": 4.047,
    "step": "blocks without d"
   },
   {
    "ok": true,
-   "seconds": 0.638,
+   "seconds": 0.632,
    "step": "restart d"
   },
   {
    "ok": true,
-   "seconds": 0.18,
+   "seconds": 0.141,
    "step": "new account carolcap"
   },
   {
    "ok": true,
-   "seconds": 3.019,
+   "seconds": 3.013,
    "step": "cft with a, b, c again"
   },
   {
    "ok": true,
-   "seconds": 4.058,
+   "seconds": 4.051,
    "step": "blocks"
   },
   {
    "ok": true,
-   "seconds": 0.021,
+   "seconds": 0.022,
    "step": "c connects to a"
   },
   {
    "ok": true,
-   "seconds": 3.046,
+   "seconds": 3.041,
    "step": "blocks"
   },
   {
    "ok": true,
-   "seconds": 4.517,
+   "seconds": 0.239,
    "step": "stop the cft leader b"
   },
   {
    "ok": true,
-   "seconds": 3.551,
+   "seconds": 6.576,
    "step": "blocks after the election"
   },
   {
    "ok": true,
-   "seconds": 0.727,
+   "seconds": 0.995,
    "step": "setSnapTime off"
   },
   {
    "ok": true,
-   "seconds": 5.081,
+   "seconds": 6.061,
    "step": "blocks"
   },
   {
    "ok": true,
-   "seconds": 0.293,
+   "seconds": 0.125,
    "step": "create-snapshot c (no block log)"
   },
   {
    "ok": true,
-   "seconds": 0.339,
+   "seconds": 0.121,
    "step": "create-snapshot --blocks c"
   },
   {
    "ok": true,
-   "seconds": 0.55,
+   "seconds": 0.235,
    "step": "load-snapshot into e"
   },
   {
    "ok": true,
-   "seconds": 0.109,
+   "seconds": 1.158,
    "step": "start e"
   },
   {
    "ok": true,
-   "seconds": 0.016,
+   "seconds": 0.024,
    "step": "g connects to e through a relay"
   },
   {
    "ok": true,
-   "seconds": 0.508,
+   "seconds": 0.868,
    "step": "g receives the snapshot"
   },
   {
    "ok": true,
-   "seconds": 0.341,
+   "seconds": 0.118,
    "step": "create-snapshot --blocks a"
   },
   {
    "ok": true,
-   "seconds": 0.287,
+   "seconds": 0.072,
    "step": "create-snapshot g"
   },
   {
    "ok": true,
-   "seconds": 0.182,
+   "seconds": 0.073,
    "step": "state-dump a"
   },
   {
    "ok": true,
-   "seconds": 0.129,
+   "seconds": 0.079,
    "step": "state-dump e"
   },
   {
    "ok": true,
-   "seconds": 0.128,
+   "seconds": 0.13,
    "step": "state-dump 1"
   }
  ]

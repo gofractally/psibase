@@ -1,0 +1,151 @@
+//! `libraries/net/test/test_cft_consensus.cpp`.
+
+use crate::harness::*;
+
+fn names(n: usize) -> Vec<&'static str> {
+    ["a", "b", "c", "d", "e", "f", "g"][..n].to_vec()
+}
+
+/// What the C++ cases check of the chain at their end: one head, of now,
+/// with irreversibility two blocks behind (or closer).
+fn assert_final(sim: &Sim, exact: bool) {
+    sim.assert_one_head();
+    sim.assert_head_is_current(0, secs(0));
+    let head = sim.nodes[0].head().header;
+    if exact {
+        assert_eq!(head.commitNum, head.blockNum - 2, "{}", sim.describe());
+    } else {
+        assert!(head.commitNum >= head.blockNum - 2, "{}", sim.describe());
+    }
+}
+
+/// C++ "cft crash".
+#[test]
+fn cft_crash() {
+    let mut sim = Sim::new(seed_or(11));
+    sim.setup(&cft(&["a", "b", "c"]));
+    // This should result in a steady stream of empty blocks
+    for _ in 0..30 {
+        sim.run_for(secs(10));
+        sim.partition_subset(0.5);
+    }
+    note("Final sync");
+    sim.connect_all();
+    sim.run_for(secs(30));
+    assert_final(&sim, true);
+}
+
+/// C++ "cft quorum", every row of its table.
+#[test]
+fn cft_quorum() {
+    for (producers, count) in [(1, 1), (2, 2), (3, 2), (4, 3), (5, 3), (6, 4), (7, 4)] {
+        let all = names(producers);
+        let mut sim = Sim::new(seed_or(12));
+        sim.setup(&cft(&all));
+        sim.partition_names(&all[..count]);
+        sim.run_for(secs(20));
+        let expected = sim.nodes[0].head_id();
+        for i in 0..sim.nodes.len() {
+            if count == 1 || sim.has_peers(i) {
+                assert_eq!(sim.nodes[i].head_id(), expected, "{producers} producers\n{}", sim.describe());
+            } else {
+                assert_eq!(sim.nodes[i].head_id(), psibase::Checksum256::default(), "{producers} producers\n{}", sim.describe());
+            }
+        }
+        sim.assert_head_is_current(0, secs(0));
+        let head = sim.nodes[0].head().header;
+        assert!(head.commitNum >= head.blockNum - 2, "{producers} producers\n{}", sim.describe());
+    }
+}
+
+/// C++ "cft partition".
+#[test]
+fn cft_partition() {
+    let mut sim = Sim::new(seed_or(13));
+    sim.setup(&cft(&["a", "b", "c", "d"]));
+    // This may advance the chain, because some information is propagated
+    // between nodes as the network is repartitioned, but since a quorum is
+    // never simultaneously connected, the chain should not be expected
+    // to advance.
+    for _ in 0..30 {
+        sim.run_for(secs(20));
+        sim.partition_split();
+    }
+    note("Final sync");
+    sim.connect_all();
+    sim.run_for(secs(20));
+    assert_final(&sim, false);
+}
+
+/// C++ "cft sole producer survives a stall": a node that is the only
+/// producer cannot be replaced, so however long its thread is kept busy it
+/// goes on with the block it is building instead of standing down for an
+/// election that only it can win.
+#[test]
+fn cft_sole_producer_survives_a_stall() {
+    let mut sim = Sim::new(seed_or(14));
+    sim.setup(&cft(&["a"]));
+    sim.run_for(secs(20));
+    let before = sim.nodes[0].head().header;
+    for _ in 0..200 {
+        // What is due next runs behind something that takes longer than
+        // any election timeout
+        sim.stall_at_next_due(secs(3600), secs(15));
+    }
+    sim.run_for(secs(5));
+    let after = sim.nodes[0].head().header;
+    assert_eq!(after.term, before.term);
+    assert!(after.blockNum > before.blockNum + 20, "{} -> {}", before.blockNum, after.blockNum);
+    assert!(after.time.ticks() >= sim.now_micros() - 2_000_000);
+}
+
+/// C++ "cft a leader that leaves is replaced at once"
+/// (doc/consensus/leaving.md): a leader that stops cleanly says so, and
+/// the others choose the next leader then, not when their timers end.
+#[test]
+fn cft_a_leader_that_leaves_is_replaced_at_once() {
+    let mut sim = Sim::new(seed_or(15));
+    sim.setup(&cft(&["a", "b", "c"]));
+    sim.run_for(secs(30));
+    let head = sim.nodes[0].head().header;
+    let leaving = sim.index_of(head.producer).unwrap();
+    let staying = (0..3).find(|&i| i != leaving).unwrap();
+    assert!(sim.is_leader(leaving));
+    sim.shutdown(leaving);
+    // Less than any timeout that would notice a leader that is gone
+    sim.run_for(secs(2));
+    let after = sim.nodes[staying].head().header;
+    assert!(after.term > head.term, "{}", sim.describe());
+    assert_ne!(after.producer, head.producer);
+    assert!(after.blockNum > head.blockNum);
+}
+
+/// Not in the C++ suite: the leader is killed and started again on its
+/// database: with its consensus record; without it, when it waits as a
+/// producer without a record does and signs nothing until the wait is over;
+/// and without it and without the wait (a forgetful producer, the one
+/// fault a set of three tolerates). The chain goes on each time and
+/// nothing irreversible is undone.
+#[test]
+fn cft_the_leader_is_killed_and_restarted() {
+    let mut sim = Sim::new(seed_or(16));
+    sim.setup(&cft(&["a", "b", "c"]));
+    sim.run_for(secs(10));
+    for record in [Record::Kept, Record::LostWaits, Record::LostSkipsWait] {
+        let leader = (0..3).find(|&i| sim.is_leader(i)).expect("a leader");
+        sim.crash(leader);
+        // the two others are a quorum
+        sim.assert_progress(secs(30), 3);
+        sim.restart(leader, record);
+        sim.connect_all();
+        assert_eq!(sim.node(leader).record_waiting(), record == Record::LostWaits);
+        sim.assert_progress(secs(30), 3);
+        if record == Record::LostWaits {
+            // Until its wait is over it is no voter: the next leader is
+            // killed only after that.
+            assert!(sim.run_until(secs(700), secs(1), |sim| !sim.node(leader).record_waiting()), "{}", sim.describe());
+        }
+        sim.run_for(secs(5));
+        sim.assert_one_head();
+    }
+}

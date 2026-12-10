@@ -514,8 +514,12 @@ namespace
          patch("PSIZAM_THROW_ACTION", 7);
          for (auto account : {service, peer})
          {
+            // The alt-context probes call the peer in callback and subjective
+            // mode, which a code row has to allow (gofractally/psibase#2416).
             psibase::CodeRow row{.codeNum = account,
-                                 .flags = account == service ? psibase::CodeRow::isPrivileged : 0};
+                                 .flags = (account == service ? psibase::CodeRow::isPrivileged : 0) |
+                                          psibase::CodeRow::allowCallbackMode |
+                                          psibase::CodeRow::allowSubjectiveMode};
             block.db.kvPut(row.db, row.key(), row);
             psibase::setCode(
                 block.db, account, 0, 0,

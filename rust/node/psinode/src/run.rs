@@ -1031,6 +1031,11 @@ fn run_with(
     if keys != 0 {
         log::info!(target: "psinode", "Checked {keys} keys");
     }
+    // A node that joins by state deltas itself (`delta_join.rs`): its
+    // database is brought to the block before the trusted one before
+    // anything of the node is on it. The join has the store to itself and
+    // closes it again.
+    crate::delta_join::join(settings, &options.rust.delta_sync)?;
     let (system_context, shared) = open_database(settings)?;
     // The merge thread (doc/consensus/state-deltas.md, section 12): it
     // merges block deltas as their blocks become irreversible and writes
@@ -1039,7 +1044,7 @@ fn run_with(
     // them in chain state), and the rate's default is not approved.
     // `PSINODE_RS_STATE_DELTA_MERGE=F,L,R` gives others (tests: small
     // ranges, so that levels and a move of the base come within minutes).
-    let _merge_thread = {
+    let merge_thread = {
         let mut params = psinode_native::state_delta_set::Params::default();
         if let Ok(text) = std::env::var("PSINODE_RS_STATE_DELTA_MERGE") {
             let numbers: Vec<u64> = text.split(',').filter_map(|n| n.trim().parse().ok()).collect();
@@ -1048,12 +1053,26 @@ fn run_with(
             };
             params = psinode_native::state_delta_set::Params { fan_out: fan_out as u32, lowest_level: lowest_level as u32, rate };
         }
+        // PROVISIONAL: the slowest supported rate, bits a second, is the
+        // node's until the chain has the parameter (PB-N-O22). A file an
+        // attested set has replaced is kept for the size of that set at
+        // this rate, so that a joiner that began to fetch it can finish.
+        // 0: no wait.
+        let slowest_rate = match std::env::var("PSINODE_RS_STATE_DELTA_SLOWEST_RATE") {
+            Ok(text) => text.trim().parse::<u64>().map_err(|_| format!("PSINODE_RS_STATE_DELTA_SLOWEST_RATE={text}: not bits a second"))?,
+            Err(_) => psinode_native::state_delta_prune::DEFAULT_RATE,
+        };
         psinode_native::state_delta_merger::MergeThread::start(
             shared.share(),
             psinode_native::state_deltas::directory_of(&shared.directory()),
             params,
+            slowest_rate,
         )?
     };
+    // What it finished last is read by the node after each block: a
+    // producer commits to it (doc/consensus/delta-set-attestation.md).
+    *system_context.delta_set_slot.borrow_mut() = Some(merge_thread.slot.clone());
+    let _merge_thread = merge_thread;
     // From here a write the store has no room for stops the node
     // (`storage_full.rs`).
     let storage_full = crate::storage_full::Watch::install(&shared);

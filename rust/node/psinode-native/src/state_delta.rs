@@ -711,9 +711,9 @@ mod tests {
         assert_eq!(read_all(&with(&[1, 0, 0, 0, 0, 2, 1, b'a', 0, 1, 1, 0, 0, 0, 2, 1, b'a', 0, 1, 5, 0, 0, 0, 3, 1, b'a', 0])), Ok(3));
         assert_eq!((number_of(DbId::Native), number_of(DbId::Service), number_of(DbId::WriteOnly), number_of(DbId::BlockLog)), (Some(0), Some(1), Some(2), None));
         assert_eq!([DbId::Events1, DbId::Events2, DbId::Events3].map(number_of), [Some(3), Some(4), Some(5)]);
-        // The node's record databases (96 to 98, LIGHT-RECORDS.md) are
+        // The node's record databases (96 to 99, LIGHT-RECORDS.md) are
         // in no delta, and no number of the form is theirs.
-        for db in [DbId::BlockConfirm, DbId::ProducerChange, DbId::FirstBlock] {
+        for db in [DbId::BlockConfirm, DbId::ProducerChange, DbId::FirstBlock, DbId::DeltaReveal] {
             assert_eq!(number_of(db), None);
             assert!(!is_covered(db));
             assert!(!is_defined(db as u32) && database_of(db as u32).is_none());
@@ -797,6 +797,37 @@ mod tests {
                 assert_eq!(state.get(&(database, key)).cloned(), change["after"].as_str().map(unhex), "{name}");
             }
         }
+        // Deltas a node refuses to apply (`state_deltas::apply`; the test
+        // `a_delta_with_events0_is_refused_when_applied` of
+        // `tests/state_deltas.rs` applies each to a store). Here: their
+        // form is right, a reader reads them to the end, and they hold a
+        // record of a database that is defined and not covered.
+        let refused = file["refusedWhenApplied"].as_array().unwrap();
+        assert!(refused.len() >= 4);
+        for case in refused {
+            let name = case["name"].as_str().unwrap();
+            assert_eq!(case["applied"].as_str().unwrap(), "refused", "{name}");
+            let bytes = unhex(case["delta"].as_str().unwrap());
+            let mut reader = Reader::new(&bytes).unwrap();
+            let mut not_covered = 0;
+            while let Some(record) = reader.next().unwrap() {
+                let database = match record {
+                    Record::Put { database, .. } | Record::Remove { database, .. } | Record::Part { database, .. } => database,
+                };
+                assert!(is_defined(database), "{name}");
+                if !database_of(database).is_some_and(is_covered) {
+                    assert_eq!(database, EVENTS0, "{name}");
+                    not_covered += 1;
+                }
+            }
+            assert!(not_covered > 0, "{name}");
+        }
+        // No case of the other list has such a record.
+        for case in cases {
+            for change in case["changes"].as_array().unwrap() {
+                assert_ne!(change["database"].as_u64().unwrap() as u32, EVENTS0);
+            }
+        }
     }
 
     type Row = (u32, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
@@ -846,7 +877,7 @@ mod tests {
         out.push_str("  \"definition\": \"doc/consensus/state-deltas.md\",\n");
         out.push_str(&format!("  \"magic\": \"{}\",\n", hex(&MAGIC)));
         out.push_str(&format!("  \"version\": {VERSION},\n"));
-        out.push_str("  \"note\": \"bytes are lower-case hex; database is the number in the delta: 0 native, 1 service, 2 to 5 events0 to events3; a row with before null was not there before the block, with after null it was removed; changes are in the order of the delta\",\n");
+        out.push_str("  \"note\": \"bytes are lower-case hex; database is the number in the delta: 0 native, 1 service, 2 to 5 events0 to events3; a row with before null was not there before the block, with after null it was removed; changes are in the order of the delta. refusedWhenApplied: deltas whose form is right (a reader reads them to the end; a merge takes them as any other) and that a node refuses to apply to its state, at the first record of database 2: events0 is each node's own history index and no part of the chain's state (section 14)\",\n");
         out.push_str("  \"vectors\": [\n");
         let opt = |v: &Option<Vec<u8>>| v.as_ref().map_or("null".to_string(), |v| format!("\"{}\"", hex(v)));
         for (i, (name, block, rows)) in cases.iter().enumerate() {
@@ -885,6 +916,48 @@ mod tests {
             out.push_str(&format!("      \"id\": \"{}\",\n", hex(&reference.id)));
             out.push_str(&format!("      \"cid\": \"{}\"\n", cid_text(&reference)));
             out.push_str(if i + 1 == cases.len() { "    }\n" } else { "    },\n" });
+        }
+        out.push_str("  ],\n");
+        // Deltas whose form is right and that a node refuses to apply:
+        // database 2 (`events0`) is defined by the form and is no part of
+        // the chain's state (section 14, rule 1).
+        let refused: Vec<(&str, u32, Vec<Row>)> = vec![
+            ("refused when applied: a put to events0 (2)", 20, vec![row(EVENTS0, b"e", None, Some(b"event"))]),
+            ("refused when applied: a remove from events0 (2)", 21, vec![row(EVENTS0, b"e", Some(b"event"), None)]),
+            ("refused when applied: a part of a row of events0 (2)", 22, vec![row(EVENTS0, b"e", Some(&balance_before), Some(&balance_after))]),
+            (
+                "refused when applied: service (1), then events0 (2), then events1 (3)",
+                23,
+                vec![row(SERVICE, b"k", None, Some(b"v")), row(EVENTS0, b"e", None, Some(b"event")), row(EVENTS0 + 1, b"x", None, Some(b"y"))],
+            ),
+        ];
+        out.push_str("  \"refusedWhenApplied\": [\n");
+        for (i, (name, block, rows)) in refused.iter().enumerate() {
+            let mut writer = Writer::new(*block, *block);
+            for (database, key, before, after) in rows {
+                writer.change(*database, &Change { key, before: before.as_deref(), after: after.as_deref() });
+            }
+            let bytes = writer.finish();
+            let reference = reference(&bytes);
+            out.push_str("    {\n");
+            out.push_str(&format!("      \"name\": \"{name}\",\n"));
+            out.push_str(&format!("      \"block\": {block},\n"));
+            out.push_str("      \"changes\": [");
+            for (j, (database, key, before, after)) in rows.iter().enumerate() {
+                out.push_str(if j == 0 { "\n" } else { ",\n" });
+                out.push_str(&format!(
+                    "        {{\"database\": {database}, \"key\": \"{}\", \"before\": {}, \"after\": {}}}",
+                    hex(key),
+                    opt(before),
+                    opt(after)
+                ));
+            }
+            out.push_str("\n      ],\n");
+            out.push_str(&format!("      \"delta\": \"{}\",\n", hex(&bytes)));
+            out.push_str(&format!("      \"size\": {},\n", reference.size));
+            out.push_str(&format!("      \"id\": \"{}\",\n", hex(&reference.id)));
+            out.push_str("      \"applied\": \"refused\"\n");
+            out.push_str(if i + 1 == refused.len() { "    }\n" } else { "    },\n" });
         }
         out.push_str("  ]\n}\n");
         out

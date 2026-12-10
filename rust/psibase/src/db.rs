@@ -140,6 +140,15 @@ pub enum DbId {
     /// without `authCode`; its id is the chain id. Written and read as
     /// `BlockConfirm` is.
     FirstBlock,
+
+    /// Node records: one row for each block that reveals a delta set
+    ///
+    /// Key: the number of the block whose header has `deltaSet`. Value:
+    /// [`crate::DeltaRevealRecord`]: the headers from that block to one
+    /// the node holds a proof of finality of, and the proof. Kept for
+    /// good (`doc/consensus/delta-set-attestation.md`, rule L1). Written
+    /// and read as `BlockConfirm` is.
+    DeltaReveal,
 }
 
 const BEGIN_INDEPENDENT: u32 = 64;
@@ -167,7 +176,7 @@ impl DbId {
     /// alone, read by privileged services outside blocks.
     pub const BEGIN_NODE_RECORDS: u32 = BEGIN_NODE_RECORDS;
     /// One past the last of the node's record databases.
-    pub const END_NODE_RECORDS: u32 = BEGIN_NODE_RECORDS + 3;
+    pub const END_NODE_RECORDS: u32 = BEGIN_NODE_RECORDS + 4;
 
     /// The database with this number, if there is one.
     pub fn from_u32(value: u32) -> Option<DbId> {
@@ -189,6 +198,7 @@ impl DbId {
             96 => DbId::BlockConfirm,
             97 => DbId::ProducerChange,
             98 => DbId::FirstBlock,
+            99 => DbId::DeltaReveal,
             _ => return None,
         })
     }

@@ -118,6 +118,7 @@ fn header_of(name: &str, consensus: bool, code: bool, delta: bool) -> BlockHeade
         newConsensus: consensus.then(new_consensus),
         authCode: code.then(auth_code),
         previousDelta: delta.then(previous_delta),
+        deltaSet: None,
     }
 }
 

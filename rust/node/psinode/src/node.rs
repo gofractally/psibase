@@ -105,6 +105,8 @@ pub struct Node {
     /// producer's name, a key or a producer's state. Always false in
     /// `psinode` (it is set under the feature `embedding` only).
     pub(crate) embedded_follower: bool,
+    /// Attesting delta sets (`delta_attest.rs`).
+    pub delta_attest: crate::delta_attest::DeltaAttestState,
     /// What each peer's `InitMessage` said of the proofs sections of
     /// blocks (doc/consensus/block-sections.md, section 4).
     pub(crate) peer_proofs: std::collections::BTreeMap<PeerId, bool>,
@@ -214,6 +216,7 @@ impl Node {
             snapshot: Default::default(),
             production: Default::default(),
             embedded_follower: false,
+            delta_attest: Default::default(),
             peer_proofs: Default::default(),
             proofs: true,
             peer_compressed: Default::default(),
@@ -458,6 +461,18 @@ impl Node {
             }
             Message::RequestView(_) => {
                 self.send_all_view_changes(peer);
+                Ok(())
+            }
+            // attesting delta sets
+            Message::DeltaCommit(msg) => {
+                self.recv_delta_commit(msg.commit);
+                Ok(())
+            }
+            Message::DeltaReveal(msg) => {
+                self.recv_delta_reveal(psibase::DeltaSetRef {
+                    through: msg.through,
+                    id: msg.id,
+                });
                 Ok(())
             }
             // leaving

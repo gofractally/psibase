@@ -192,7 +192,7 @@ pub fn check_db_access(
         // records (`LIGHT-RECORDS.md`). Read where the block log is read,
         // outside blocks; never written by a service.
         Some(
-            DbId::BlockProof | DbId::BlockConfirm | DbId::ProducerChange | DbId::FirstBlock,
+            DbId::BlockProof | DbId::BlockConfirm | DbId::ProducerChange | DbId::FirstBlock | DbId::DeltaReveal,
         ) => {
             check(!is_write, NODE_WRITES_ONLY)?;
             check(

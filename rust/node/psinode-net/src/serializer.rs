@@ -88,13 +88,15 @@ pub enum Message {
     SnapshotVerify(SnapshotVerifyMessage),
     /// Type 46 (`doc/consensus/leaving.md`).
     Leave(SignedMessage<LeaveMessage>),
+    DeltaCommit(DeltaCommitMessage),
+    DeltaReveal(DeltaRevealMessage),
     /// Type 64. Reached only through a [`RoutingEnvelope`].
     WasmProducer(SignedMessage<WasmProducerMessage>),
 }
 
 /// The types of the native dispatch table, in ascending order.
-pub const NATIVE_MESSAGE_TYPES: [u8; 21] = [
-    1, 3, 4, 5, 6, 32, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 64,
+pub const NATIVE_MESSAGE_TYPES: [u8; 23] = [
+    1, 3, 4, 5, 6, 32, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 64,
 ];
 
 /// A message of the `x-peers` service.
@@ -183,6 +185,8 @@ pub fn decode_native(frame: &[u8]) -> Result<Option<Message>, DecodeError> {
         44 => Message::BlockHeader(body(type_, rest)?),
         45 => Message::SnapshotVerify(body(type_, rest)?),
         46 => Message::Leave(body(type_, rest)?),
+        48 => Message::DeltaCommit(body(type_, rest)?),
+        49 => Message::DeltaReveal(body(type_, rest)?),
         47 => Message::BlockParts(body(type_, rest)?),
         64 => Message::WasmProducer(body(type_, rest)?),
         _ => return Ok(None),
@@ -239,6 +243,8 @@ impl Message {
             Message::BlockHeader(_) => 44,
             Message::SnapshotVerify(_) => 45,
             Message::Leave(_) => 46,
+            Message::DeltaCommit(_) => 48,
+            Message::DeltaReveal(_) => 49,
             Message::BlockParts(_) => 47,
             Message::WasmProducer(_) => 64,
         }
@@ -282,6 +288,8 @@ impl Message {
             Message::BlockHeader(_) => "BlockHeaderMessage",
             Message::SnapshotVerify(_) => "SnapshotVerifyMessage",
             Message::Leave(_) => "LeaveMessage",
+            Message::DeltaCommit(_) => "DeltaCommitMessage",
+            Message::DeltaReveal(_) => "DeltaRevealMessage",
             Message::WasmProducer(_) => "WasmProducerMessage",
         }
     }
@@ -309,6 +317,8 @@ impl Message {
             Message::BlockHeader(m) => serialize_unsigned_message(m),
             Message::SnapshotVerify(m) => serialize_unsigned_message(m),
             Message::Leave(m) => serialize_signed_message(m),
+            Message::DeltaCommit(m) => serialize_unsigned_message(m),
+            Message::DeltaReveal(m) => serialize_unsigned_message(m),
             Message::WasmProducer(m) => serialize_signed_message(m),
         }
     }
@@ -337,6 +347,8 @@ impl Message {
             Message::BlockHeader(m) => m.log_string(),
             Message::SnapshotVerify(m) => m.log_string(),
             Message::Leave(m) => m.log_string(),
+            Message::DeltaCommit(m) => m.log_string(),
+            Message::DeltaReveal(m) => m.log_string(),
             Message::WasmProducer(m) => m.log_string(),
         }
     }

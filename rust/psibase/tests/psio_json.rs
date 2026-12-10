@@ -240,6 +240,7 @@ fn a_reflected_enum_is_its_cpp_name() {
         (DbId::BlockConfirm, "blockConfirm", 96),
         (DbId::ProducerChange, "producerChange", 97),
         (DbId::FirstBlock, "firstBlock", 98),
+        (DbId::DeltaReveal, "deltaReveal", 99),
     ];
     for (db, name, number) in names {
         pinned(&db, &format!("\"{name}\""));

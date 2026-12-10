@@ -18,6 +18,11 @@ license = "MIT"
 # No crate of the node workspace turns it on: the psinode binary is built
 # without it, so the code behind it is not in a node.
 embedding = []
+# A switch that weakens one safety rule of the consensus, for the test that
+# shows that the simulation's fuzzer notices (psinode/tests/consensus_sim,
+# `fuzz::the_default_seeds_see_a_weakened_quorum`). No crate of the node
+# workspace turns it on: the code behind it is not in a node.
+consensus-mutations = []
 
 [dependencies]
 psibase = { path = "../../psibase" }

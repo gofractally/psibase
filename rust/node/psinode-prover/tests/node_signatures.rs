@@ -1,7 +1,11 @@
-//! Signatures made by C++ nodes verify with this crate's key code, over the
+//! Signatures a node made verify with this crate's key code, over the
 //! preimages Rust builds.
 //!
-//! Two sources, both recorded from the reference `psinode` (0.29.0):
+//! Two sources, both recorded from the Rust node on 2026-12-09 (the block
+//! header with `trxHash` and `previousDelta`; before that the recordings
+//! were of the C++ `psinode` 0.29.0, and this file was `cpp_signatures.rs`).
+//! They pin what the Rust node signs; they do not compare it with another
+//! node:
 //!
 //! * the fixtures of `psinode-difftest` (secp256k1 only): signed blocks,
 //!   state checksums and snapshot signatures of a single node and of a
@@ -32,6 +36,20 @@ fn flatten(message: Message, out: &mut Vec<Message>) {
         }
     }
     out.push(message);
+}
+
+/// The header and the signature of a block a node sent, in any of the
+/// three messages that carry one: whole, header only, or in compressed
+/// parts (doc/consensus/block-sections.md, section 12).
+fn signed_header(message: &Message) -> Option<(BlockHeader, Vec<u8>)> {
+    match message {
+        Message::Block(BlockMessage { block }) | Message::BlockHeader(BlockHeaderMessage { block }) => {
+            let signed = block.decode().unwrap();
+            Some((signed.block.header, signed.signature))
+        }
+        Message::BlockParts(m) => Some((psibase::stored_header(&m.block).unwrap(), m.signature.clone())),
+        _ => None,
+    }
 }
 
 fn messages(records: Vec<Record>) -> Vec<Message> {
@@ -93,18 +111,18 @@ fn blocks_signed_with_every_kind_of_key() {
     let (mut signed, mut unsigned) = (0, 0);
     for message in messages(records) {
         match &message {
-            Message::Block(BlockMessage { block }) => {
-                let block = block.decode().unwrap();
-                if block.signature.is_empty() {
+            Message::Block(_) | Message::BlockParts(_) => {
+                let (header, block_signature) = signed_header(&message).unwrap();
+                if block_signature.is_empty() {
                     unsigned += 1;
                     continue;
                 }
                 signed += 1;
-                let preimage = BlockSignatureInfo::new(&block_id(&block.block.header));
+                let preimage = BlockSignatureInfo::new(&block_id(&header));
                 let matching: Vec<&String> = claims
                     .iter()
                     .filter(|(_, claim)| {
-                        psinode_prover::verify(&claim.rawData, preimage.as_ref(), &block.signature).is_ok()
+                        psinode_prover::verify(&claim.rawData, preimage.as_ref(), &block_signature).is_ok()
                     })
                     .map(|(label, _)| label)
                     .collect();
@@ -112,11 +130,11 @@ fn blocks_signed_with_every_kind_of_key() {
                     matching.len(),
                     1,
                     "block {}: its signature verifies under exactly one of the node's keys",
-                    block.block.header.blockNum
+                    header.blockNum
                 );
                 *blocks_by_key.entry(matching[0].clone()).or_default() += 1;
                 // The signature is in the only form the verifiers take.
-                let signature: &[u8; 64] = block.signature.as_slice().try_into().unwrap();
+                let signature: &[u8; 64] = block_signature.as_slice().try_into().unwrap();
                 let claim = &claims.iter().find(|(l, _)| l == matching[0]).unwrap().1;
                 assert!(psinode_prover::is_low_s(
                     signature,
@@ -178,11 +196,10 @@ fn difftest_fixtures_verify() {
                     Message::SnapshotVerify(m) => {
                         claims.extend(m.signatures.iter().map(|s| s.claim.clone()))
                     }
-                    Message::Block(BlockMessage { block })
-                    | Message::BlockHeader(BlockHeaderMessage { block }) => {
+                    Message::Block(_) | Message::BlockHeader(_) | Message::BlockParts(_) => {
                         // The producers' keys are in the headers that set them.
-                        let signed = block.decode().unwrap();
-                        if let Some(consensus) = &signed.block.header.newConsensus {
+                        let (header, _) = signed_header(message).unwrap();
+                        if let Some(consensus) = &header.newConsensus {
                             let producers = match &consensus.data {
                                 ConsensusData::CftConsensus(c) => &c.producers,
                                 ConsensusData::BftConsensus(c) => &c.producers,
@@ -222,15 +239,14 @@ fn difftest_fixtures_verify() {
                             *counts.entry("snapshot verify").or_default() += 1;
                         }
                     }
-                    Message::Block(BlockMessage { block })
-                    | Message::BlockHeader(BlockHeaderMessage { block }) => {
-                        let signed = block.decode().unwrap();
-                        if signed.signature.is_empty() {
+                    Message::Block(_) | Message::BlockHeader(_) | Message::BlockParts(_) => {
+                        let (header, signature) = signed_header(message).unwrap();
+                        if signature.is_empty() {
                             continue;
                         }
-                        let preimage = BlockSignatureInfo::new(&block_id(&signed.block.header));
+                        let preimage = BlockSignatureInfo::new(&block_id(&header));
                         if claims.iter().any(|claim| {
-                            psinode_prover::verify(&claim.rawData, preimage.as_ref(), &signed.signature).is_ok()
+                            psinode_prover::verify(&claim.rawData, preimage.as_ref(), &signature).is_ok()
                         }) {
                             *counts.entry("block").or_default() += 1;
                         } else {

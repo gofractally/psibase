@@ -89,6 +89,21 @@ fn producers_of_mut(data: &mut ConsensusData) -> &mut Vec<Producer> {
     }
 }
 
+/// What a block does about attesting delta sets
+/// (doc/consensus/delta-set-attestation.md, section 3).
+enum DeltaAttest {
+    /// A block this node makes: see [`BlockContext::attest_delta_sets`].
+    Produce {
+        commits: Vec<psibase::DeltaCommit>,
+        known: Vec<psibase::DeltaSetRef>,
+    },
+    /// A block as it came: every commit and the reveal must be valid.
+    Receive {
+        commits: Option<Vec<psibase::DeltaCommit>>,
+        reveal: Option<psibase::DeltaSetRef>,
+    },
+}
+
 /// C++ `singleProducer(status, producer)`.
 fn single_producer(status: &StatusRow) -> bool {
     let prods = producers_of(&status.consensus.current.data);
@@ -204,6 +219,9 @@ pub struct BlockContext {
     /// What names the state delta of the block before this one: the
     /// header's `previousDelta` ([`BlockContext::make_state_delta`]).
     pub previous_delta: Cell<Option<psibase::StateDeltaRef>>,
+    /// What this block does about attesting delta sets
+    /// ([`BlockContext::attest_delta_sets`]), taken by `start`.
+    delta_attest: RefCell<Option<DeltaAttest>>,
     /// This block's own delta, while the block is executed.
     pending_delta: RefCell<Option<crate::state_deltas::PendingDelta>>,
     /// Index requests (`indexEvent`; `index_threads.rs`,
@@ -375,6 +393,7 @@ impl BlockContext {
             store_revision: Cell::new(true),
             indexer_finished: Cell::new(false),
             previous_delta: Cell::new(None),
+            delta_attest: RefCell::new(None),
             pending_delta: RefCell::new(None),
             index_event_count: Cell::new(0),
             index_tx_start: Cell::new(0),
@@ -396,6 +415,79 @@ impl BlockContext {
             index_cannot_fail: Cell::new(false),
             this: this.clone(),
         })
+    }
+
+    /// What the block this node makes may include of attesting delta
+    /// sets (doc/consensus/delta-set-attestation.md): the commits the node
+    /// holds, of which the block takes those that are valid in it (at
+    /// most one of a producer), and the sets the node knows the id of,
+    /// of which the block reveals the newest that its state lets it (C6).
+    /// Before `start`. A block made without this includes nothing.
+    pub fn attest_delta_sets(&self, commits: Vec<psibase::DeltaCommit>, known: Vec<psibase::DeltaSetRef>) -> Result<()> {
+        check(!self.started.get(), "block has already been started")?;
+        *self.delta_attest.borrow_mut() = Some(DeltaAttest::Produce { commits, known });
+        Ok(())
+    }
+
+    /// The attesting of delta sets in this block, in `start`, before its
+    /// first transaction: C9's record, the commits, the reveal
+    /// (`crate::delta_attest`). `pending_before`: the state before this
+    /// block has a change of the producers pending.
+    fn apply_delta_attest(&self, status: &StatusRow, current: &mut Block, pending_before: bool) -> Result<()> {
+        use crate::delta_attest as attest;
+        let input = self.delta_attest.borrow_mut().take();
+        if self.is_read_only {
+            return Ok(());
+        }
+        let rows: &dyn attest::Rows = &*self.db;
+        attest::note_block(rows, current.header.blockNum, current.header.commitNum, pending_before)?;
+        let names = |data: &ConsensusData| producers_of(data).iter().map(|p| p.name).collect::<Vec<_>>();
+        let current_producers = names(&status.consensus.current.data);
+        let next_producers = status.consensus.next.as_ref().map(|next| names(&next.consensus.data));
+        let producers = attest::Producers {
+            current: &current_producers,
+            next: next_producers.as_deref(),
+        };
+        let irreversible = current.header.commitNum;
+        match input {
+            None => {}
+            Some(DeltaAttest::Receive { commits, reveal }) => {
+                if let Some(commits) = &commits {
+                    check(!commits.is_empty(), "deltaCommits is an empty list")?;
+                    for (i, commit) in commits.iter().enumerate() {
+                        check(
+                            !commits[..i].iter().any(|c| c.producer == commit.producer),
+                            "deltaCommits has two commits of one producer",
+                        )?;
+                        attest::apply_commit(rows, irreversible, &producers, commit)?;
+                    }
+                }
+                if let Some(set) = &reveal {
+                    attest::apply_reveal(rows, current.header.blockNum, &producers, set)?;
+                }
+                current.deltaCommits = commits;
+                current.header.deltaSet = reveal;
+            }
+            Some(DeltaAttest::Produce { mut commits, known }) => {
+                commits.sort_by_key(|c| (c.through, c.producer.value));
+                let mut taken: Vec<psibase::DeltaCommit> = Vec::new();
+                for commit in commits {
+                    if taken.iter().any(|c| c.producer == commit.producer) {
+                        continue;
+                    }
+                    if attest::apply_commit(rows, irreversible, &producers, &commit).is_ok() {
+                        taken.push(commit);
+                    }
+                }
+                let reveal = attest::newest_revealable(rows, &producers, &known)?;
+                if let Some(set) = &reveal {
+                    attest::apply_reveal(rows, current.header.blockNum, &producers, set)?;
+                }
+                current.deltaCommits = (!taken.is_empty()).then_some(taken);
+                current.header.deltaSet = reveal;
+            }
+        }
+        Ok(())
     }
 
     /// This is a block of the chain on a node that has state deltas
@@ -481,6 +573,7 @@ impl BlockContext {
         }
         // (The C++ reads `status->head` here without a check; `next` is
         // never set without a head, plan R10.)
+        let pending_before = status.head.is_some() && status.consensus.next.is_some();
         let promote = match (&status.consensus.next, &status.head) {
             (Some(next), Some(head)) => next.blockNum <= head.header.commitNum,
             _ => false,
@@ -499,6 +592,7 @@ impl BlockContext {
         } else {
             current.header.commitNum = irreversible;
         }
+        self.apply_delta_attest(&status, &mut current, pending_before)?;
         if status.head.is_none() {
             status.consensus.next = Some(PendingConsensus {
                 consensus: Consensus::default(),
@@ -575,6 +669,12 @@ impl BlockContext {
 
     /// C++ `start(Block&&)`: a received block.
     pub fn start_block(&self, src: Block) -> Result<()> {
+        // What the block says of attesting delta sets is held to the
+        // rules in `start`, before anything else of the block is applied.
+        *self.delta_attest.borrow_mut() = Some(DeltaAttest::Receive {
+            commits: src.deltaCommits.clone(),
+            reveal: src.header.deltaSet,
+        });
         let status = self.start(
             Some(src.header.time),
             src.header.producer,
@@ -1120,13 +1220,18 @@ impl BlockContext {
             // with, the id below is not the block's.)
             // The section of failed events comes after the last
             // transaction, and only now is it known (the join is above).
-            let execution_hash = match &current.failedEvents {
-                Some(record) => {
-                    let mut with_record = hashes.clone();
-                    with_record.push_failed_events(record);
-                    with_record.execution_hash()
+            // The commits to delta sets come after it.
+            let execution_hash = if current.failedEvents.is_some() || current.deltaCommits.is_some() {
+                let mut with_sections = hashes.clone();
+                if let Some(record) = &current.failedEvents {
+                    with_sections.push_failed_events(record);
                 }
-                None => hashes.execution_hash(),
+                if let Some(commits) = &current.deltaCommits {
+                    with_sections.push_delta_commits(&psio::to_pssz(commits));
+                }
+                with_sections.execution_hash()
+            } else {
+                hashes.execution_hash()
             };
             psibase::trx_hash_of(&execution_hash, &current.proofHash)
         };
@@ -1860,6 +1965,19 @@ impl BlockContext {
     #[doc(hidden)]
     pub fn max_cannot_fail_for_test(&self, per_block: u32, per_transaction: u32) {
         self.max_cannot_fail.set([per_block, per_transaction]);
+    }
+
+    /// For the test of `tests/data/index-refusal-vectors.txt`: the block
+    /// is taken to hold `events` index requests, `events_by_transaction`
+    /// of them made by the transaction being executed, and of those
+    /// `cannot_fail` and `cannot_fail_by_transaction` to the thread of the
+    /// services that cannot fail.
+    #[doc(hidden)]
+    pub fn index_counts_for_test(&self, events: u32, events_by_transaction: u32, cannot_fail: u32, cannot_fail_by_transaction: u32) {
+        self.index_event_count.set(events);
+        self.index_tx_start.set(events - events_by_transaction);
+        self.cannot_fail_count.set(cannot_fail);
+        self.cannot_fail_tx_start.set(cannot_fail - cannot_fail_by_transaction);
     }
 
     /// An index request of the transaction being executed (`indexEvent`):

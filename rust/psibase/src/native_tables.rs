@@ -2,7 +2,7 @@
 
 use crate::{
     AccountNumber, Action, BlockHeader, BlockHeaderAuthAccount, BlockInfo, BlockNum, Checksum256,
-    Claim, DbId, JointConsensus, MethodNumber, MicroSeconds,
+    Claim, DbId, DeltaSetRef, JointConsensus, MethodNumber, MicroSeconds,
 };
 use async_graphql::{InputObject, SimpleObject};
 
@@ -45,7 +45,76 @@ pub const RUN_ORIGIN_TABLE: NativeTable = 23;
 /// [`IndexConfigRow`]: objective, in the `native` database.
 pub const INDEX_CONFIG_TABLE: NativeTable = 24;
 
+/// [`DeltaCommitRow`]: objective, in the `native` database
+/// (doc/consensus/delta-set-attestation.md, C3).
+pub const DELTA_COMMIT_TABLE: NativeTable = 25;
+/// [`DeltaAttestRow`]: objective, in the `native` database.
+pub const DELTA_ATTEST_TABLE: NativeTable = 26;
+
 pub const NATIVE_TABLE_PRIMARY_INDEX: NativeIndex = 0;
+
+/// The key of a producer's commit to the delta set at a checkpoint: the
+/// table (2 bytes), the index (1 byte), the checkpoint (4 bytes) and the
+/// producer (8 bytes), every number big-endian as keys are: 15 bytes. The
+/// rows of one checkpoint are together, in the order of the producers'
+/// numbers, and the checkpoints are in order.
+pub fn delta_commit_key(through: BlockNum, producer: AccountNumber) -> (NativeTable, NativeIndex, BlockNum, AccountNumber) {
+    (DELTA_COMMIT_TABLE, NATIVE_TABLE_PRIMARY_INDEX, through, producer)
+}
+
+/// What every key of a commit begins with (3 bytes).
+pub fn delta_commit_prefix() -> (NativeTable, NativeIndex) {
+    (DELTA_COMMIT_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
+
+pub fn delta_attest_key() -> (NativeTable, NativeIndex) {
+    (DELTA_ATTEST_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
+
+/// A commit a block included (`Block::deltaCommits`), without its proof:
+/// what a reveal is counted against. Written by the node when it applies
+/// the block, never by a service; removed by the block that reveals a set
+/// at or after `through`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[psio(definition_will_not_change)]
+pub struct DeltaCommitRow {
+    pub producer: AccountNumber,
+    pub through: BlockNum,
+    pub commit: Checksum256,
+}
+
+/// Blocks `first` to `last`, each of which left a change of the producers
+/// pending (the state after it has `consensus.next`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[psio(definition_will_not_change)]
+pub struct ProducerChangeBlocks {
+    pub first: BlockNum,
+    pub last: BlockNum,
+}
+
+/// What the chain knows of attested delta sets besides the commits: the
+/// set revealed last and the block that revealed it, the set attested
+/// last (C8) and the block that revealed that one, and the blocks that
+/// are within a change of the producers (C9: no commit for such a block
+/// is valid). Written by the node, never by a service. Absent until a
+/// block is within a change or reveals a set.
+///
+/// `attested` follows `revealed` in the first block whose `commitNum`,
+/// as the node sets it when it starts the block, is at least
+/// `revealedAt`: so the state of any block names the newest set that is
+/// attested in that block's chain, at most one block late.
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct DeltaAttestRow {
+    pub revealed: Option<DeltaSetRef>,
+    /// The block whose header revealed `revealed` (0 with none).
+    pub revealedAt: BlockNum,
+    pub attested: Option<DeltaSetRef>,
+    /// The block whose header revealed `attested` (0 with none).
+    pub attestedAt: BlockNum,
+    /// In order, none touching the next. Those that end at or before a
+    /// revealed checkpoint are dropped by the block that reveals it.
+    pub changes: Vec<ProducerChangeBlocks>,
+}
 
 pub fn status_key() -> (NativeTable, NativeIndex) {
     (STATUS_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
@@ -488,6 +557,60 @@ pub struct ProducerChangeFinality {
     pub blockNum: BlockNum,
     pub headers: Vec<Vec<u8>>,
     pub confirm: Vec<u8>,
+}
+
+/// A block that reveals a delta set, with what proves it irreversible to
+/// someone who knows the producers of that block: a row of
+/// [`DbId::DeltaReveal`], under the key `reveal`
+/// (`doc/consensus/delta-set-attestation.md`, rule L1 and section 10).
+///
+/// * `reveal`: the block whose header has `deltaSet`; `through` and `id`
+///   are that member's.
+/// * `headers`: the headers of the blocks `reveal ..= proven`, in order,
+///   each `pssz(BlockHeader)` with `authCode` absent (the bytes a block's
+///   id is the hash of); each names the id of the one before it as
+///   `previous`. Empty until the node has the proof.
+/// * `proofKind` [`DeltaRevealRecord::NONE`]: the node has no proof yet
+///   (or the reveal is inside a change of the producers, of which none is
+///   kept). [`DeltaRevealRecord::END_SIGNATURE`]: the producers are CFT;
+///   the last header's `commitNum` is at least `reveal` and `proof` is
+///   that block's signature by its producer.
+///   [`DeltaRevealRecord::BLOCK_CONFIRM`]: the producers are BFT; `proof`
+///   is the `BlockConfirm` of the last header's block.
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct DeltaRevealRecord {
+    pub reveal: BlockNum,
+    pub through: BlockNum,
+    pub id: Checksum256,
+    pub headers: Vec<Vec<u8>>,
+    pub proofKind: u8,
+    pub proof: Vec<u8>,
+}
+
+impl DeltaRevealRecord {
+    pub const DB: DbId = DbId::DeltaReveal;
+    /// No proof is held.
+    pub const NONE: u8 = 0;
+    /// `proof` is the signature of the last header's block.
+    pub const END_SIGNATURE: u8 = 1;
+    /// `proof` is the `BlockConfirm` of the last header's block.
+    pub const BLOCK_CONFIRM: u8 = 2;
+}
+
+/// What a node gives a node that joins by an attested delta set
+/// (`doc/consensus/delta-set-attestation.md`, section 5, steps 1 and 2):
+///
+/// * `changes`: every header that starts, commits or ends a change of
+///   the producers from the chain's first block to before the reveal, in
+///   order: each a `SignedBlock` without transactions, with the block's
+///   signature and the `BlockConfirm` the node holds for it, and with
+///   `authCode` where the header has it (the verify services of the
+///   producers it brings in).
+/// * `reveal`: the record of the revealing block.
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct DeltaSetProof {
+    pub changes: Vec<Vec<u8>>,
+    pub reveal: DeltaRevealRecord,
 }
 
 impl ProducerChangeRecord {

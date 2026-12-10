@@ -167,6 +167,7 @@ fn block_of(name: &str, parts: &Parts) -> SignedBlock {
         newConsensus: None,
         authCode: None,
             previousDelta: None,
+            deltaSet: None,
     };
     SignedBlock {
         block: Block {
@@ -179,6 +180,7 @@ fn block_of(name: &str, parts: &Parts) -> SignedBlock {
             proofHash: sha256(&proof),
             proofs: Some(parts.iter().map(|p| p.2.clone()).collect()),
             failedEvents: None,
+            deltaCommits: None,
         },
         signature: vec![0x5b; 6],
         auxConsensusData: None,
@@ -431,6 +433,7 @@ fn blocks_and_their_hashes_are_as_the_vectors_say() {
             newConsensus: None,
             authCode: None,
             previousDelta: None,
+            deltaSet: None,
         };
         assert_eq!(hex(&psio::to_pssz(&header)), text(&case["header"]), "{name}");
         let id = block_id(&header);
@@ -505,6 +508,7 @@ fn blocks_and_their_hashes_are_as_the_vectors_say() {
             proofHash: sha256(&proof),
             proofs: Some(Vec::new()),
             failedEvents: None,
+            deltaCommits: None,
             ..Default::default()
         };
         for trx in transactions {

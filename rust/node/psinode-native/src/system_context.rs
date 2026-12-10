@@ -70,6 +70,11 @@ pub struct SystemContext {
     /// behind the block thread (`block_compressor`). `None`: rows stay as
     /// they are written.
     pub block_compressor: RefCell<Option<crate::block_compressor::BlockCompressor>>,
+    /// The merge thread's slot: the delta set of the checkpoint it
+    /// finished last (`state_delta_merger`). The node reads it after a
+    /// block and waits for nothing
+    /// (doc/consensus/delta-set-attestation.md). `None`: no merge thread.
+    pub delta_set_slot: RefCell<Option<crate::state_delta_merger::Slot>>,
     /// The node's state deltas (`state_deltas.rs`). With it, every block
     /// the fork database builds or applies has its delta made, a block
     /// this node builds names the delta of the block before it in its
@@ -120,6 +125,7 @@ impl SystemContext {
             files: RefCell::new(None),
             event_indexer: RefCell::new(None),
             block_compressor: RefCell::new(None),
+            delta_set_slot: RefCell::new(None),
             state_deltas: RefCell::new(None),
             index_threads: RefCell::new(None),
             ui_events: RefCell::new(None),
