@@ -311,7 +311,7 @@ const until = async (p, what, done, timeout = 90000) => {
  */
 const signUp = async (p) => {
     const page = p.page;
-    await page.goto(`${p.app}/`);
+    await page.goto(`${p.app}/send`);
     await drawn(page);
     await part(page, "sign-in").click();
     const visible = (sel) => page.locator(sel).isVisible().catch(() => false);
@@ -366,7 +366,7 @@ const signUp = async (p) => {
  */
 const measureLoad = async (p) => {
     const page = p.page;
-    await page.goto(`${p.app}/`, { waitUntil: "commit" });
+    await page.goto(`${p.app}/send`, { waitUntil: "commit" });
     await page.locator('[data-testid="whoami"]').waitFor({ timeout: 60000 }).catch(() => {
         throw new Error(`nobody is signed in on ${p.label}'s page: the load of a signed-in page cannot be measured`);
     });
@@ -702,7 +702,7 @@ const deposits = async (page) => {
 const arrives = async (p) => {
     const end = Date.now() + WAIT;
     for (;;) {
-        await p.page.goto(`${p.app}/`);
+        await p.page.goto(`${p.app}/send`);
         await drawnFor(p);
         const rows = await deposits(p.page);
         if (rows.length) return rows;
@@ -828,7 +828,7 @@ if (process.env.CLAIM !== "0") {
             await page.waitForTimeout(400);
         }
         const out = await claimWelcome(page, { root: rootA, psi: PSI_A });
-        await page.goto(`${a.app}/`);
+        await page.goto(`${a.app}/send`);
         await drawnFor(a);
         return out;
     });
@@ -852,7 +852,7 @@ if (process.env.CLAIM !== "0") {
 //      answered "granted": the line goes and the person's tokens are
 //      listed, each with what they have of it.
 await step("1e", "A lets the bridge see their balances: the wallet's own sentence and “Decide in your wallet”, the wallet's approval page in THIS tab; back on the bridge's page the tokens are a list to choose from, each with what A has of it", a, async (page) => {
-    await page.goto(`${a.app}/`);
+    await page.goto(`${a.app}/send`);
     await drawnFor(a);
     const send = part(page, "send");
     const line = send.locator('[data-testid="balances-not-seen"]');
@@ -872,7 +872,7 @@ await step("1e", "A lets the bridge see their balances: the wallet's own sentenc
     // A read grant has no path back on record: the wallet offers the bridge's site as a link, which the person follows.
     const home = page.locator(`#other a[href^="${a.app}"]`).first();
     if (await home.isVisible().catch(() => false)) await home.click();
-    else await page.goto(`${a.app}/`);
+    else await page.goto(`${a.app}/send`);
     await until(a, "the person did not get back to the bridge's page", async () => onBridge(a), 60000);
     await drawnFor(a);
     const allow = asked.allow;
@@ -904,7 +904,7 @@ if (TOKEN === String(PSI_A))
 
 let linkNoAccount = "";
 await step("2n", `WITHOUT AN ACCOUNT ON CHAIN B, A sends 1 of token ${TOKEN} to ${NAME.B}@${rootB}: the second step says an account there is needed to post the receipt and that the tokens can still be sent; chain B's window offers “Sign in” and “Answer without an account” and answers on that press; sent, the transfer is listed as sent, and chain B's window says an account is needed to post the receipt`, a, async (page) => {
-    await page.goto(`${a.app}/`);
+    await page.goto(`${a.app}/send`);
     await drawnFor(a);
     const send = part(page, "send");
     const choice = send.locator(`[data-testid="token-choice"][data-token="${TOKEN}"] input`);
@@ -967,7 +967,7 @@ await step("1f", `A also has an account on chain B (${NAME.A}), and B on chain A
 });
 
 await step("2", `A sends ${AMOUNT} of token ${TOKEN} to ${NAME.B}@${rootB} from the page: where it goes is shown before anything opens; chain B's window says who asks and what, and answers yes on a press; the chain it named is shown and “Send to it” pressed; the wallet asks (its approval page, in this tab), A approves, is returned, and the page asks again by itself`, a, async (page) => {
-    await page.goto(`${a.app}/`);
+    await page.goto(`${a.app}/send`);
     await drawnFor(a);
     const send = part(page, "send");
     // Chosen from the list where the page has one; named, where it does not.
@@ -1112,7 +1112,7 @@ if (sentFromPage)
 
 if (sentFromPage)
     await step("2b", "A's page with a transfer on its way: each section on a desk and at 390 px", a, async () => {
-        await a.page.goto(`${a.app}/`);
+        await a.page.goto(`${a.app}/send`);
         await drawnFor(a);
         await part(a.page, "sent-row").first().waitFor({ timeout: T });
         return sections(a, "on-its-way");
@@ -1181,7 +1181,7 @@ if (!postedThere) await step("3", "BEFORE IT IS CARRIED, B opens the page by the
     await until(b, "the transfer the link names is not under “Waiting for you”", () => row.isVisible(), 60000);
     const what = await flat(row);
     if (!what.includes(`for ${NAME.B}`)) throw new Error(`the row does not say who it is for: ${what.slice(0, 200)}`);
-    if (new URL(page.url()).pathname !== "/") throw new Error(`a link that was kept leaves the address as it was: ${page.url()}`);
+    if (new URL(page.url()).pathname !== "/history") throw new Error(`a link that was kept leaves the address as it was: ${page.url()}`);
     const shot = await snap(b, "waiting");
     const receive = row.locator('[data-testid="receive"]');
     if (!(await receive.count())) return `no Receive is offered (state ${await row.getAttribute("data-state")}): ${await flat(row.locator('[data-testid="waiting-note"]'))} (the stated limit); ${shot}`;
@@ -1277,7 +1277,7 @@ await step("6", "carried to chain A, it shows on A's page under “Received, not
 } else console.log("NOT RUN 5, 6 (B sends part of it back; A takes it): the send from A's page or B's take did not go through (steps 2 and 4 say why)");
 
 await step("6b", "a chain is shown by what it calls itself and its provider, never by its id; “Confirm its name” where no name is proven, which a browser cannot carry out yet (the stated limit: the relay app reaches the other chain's host)", b, async (page) => {
-    await page.goto(`${b.app}/`);
+    await page.goto(`${b.app}/send`);
     await drawnFor(b);
     await openMore(page);
     const row = part(page, "chain-row").first();
@@ -1313,7 +1313,7 @@ await step("6b", "a chain is shown by what it calls itself and its provider, nev
 await step("7", "each section, on a desk and at 390 px: nothing is wider than the screen and no button is off it", null, async () => {
     const out = [];
     for (const p of [a, b]) {
-        await p.page.goto(`${p.app}/`);
+        await p.page.goto(`${p.app}/send`);
         await drawnFor(p);
         out.push(await sections(p, "end"));
     }
@@ -1418,7 +1418,20 @@ const approvingInDock = async (p, what, done, timeout = 180000) => {
     }, timeout);
     return asked;
 };
+// (The Bridge opens on its FRONT PAGE; the page with the send form and the person's transfers is one press from it.)
+const bridgeFront = () => !!document.querySelector('[data-testid="portal"] [data-testid="to-send"]') || document.querySelector('main[data-testid="bridge"]')?.getAttribute("data-loaded") === "true";
 const bridgeUp = () => document.querySelector('main[data-testid="bridge"]')?.getAttribute("data-loaded") === "true";
+/** From the Bridge's front page in the dock to its Send page (already there: nothing). */
+const toSendInDock = async (p) => {
+    await until(p, "the Bridge's Send page did not come up in the dock", async () => {
+        const f = dockFrame(p, "bridge");
+        if (!f) return false;
+        if (await f.evaluate(bridgeUp).catch(() => false)) return true;
+        const send = f.locator('[data-testid="portal"] [data-testid="to-send"]');
+        if (await send.isVisible().catch(() => false)) await send.click().catch(() => {});
+        return false;
+    }, 90000);
+};
 const DOCK_AMOUNT = process.env.DOCK_AMOUNT ?? "3";
 
 if (process.env.DOCK !== "0") {
@@ -1435,7 +1448,11 @@ if (process.env.DOCK !== "0") {
     });
 
     await step("D2", "the Bridge, opened from the dock: its page runs in a frame, signed in as the dock's account, without an account menu of its own (the dock shows the account), with the send form and the tokens to pay with", a, async (page) => {
-        const asked = await openInDock(a, "bridge", bridgeUp);
+        const asked = await openInDock(a, "bridge", bridgeFront);
+        const front = dockFrame(a, "bridge");
+        const welcome = await flat(front.locator('[data-testid="welcome"]')).catch(() => "");
+        if (welcome !== "Welcome to Psibase Bridge") throw new Error(`the Bridge opened in the dock on: ${welcome || "(not its front page)"}`);
+        await toSendInDock(a);
         const f = dockFrame(a, "bridge");
         const who = f.locator('[data-testid="whoami"]');
         await until(a, "the bridge's page in the dock does not know who is signed in", async () => (await who.count()) === 1 && (await who.innerText()).trim() === NAME.A, 60000);
@@ -1577,7 +1594,8 @@ if (process.env.DOCK !== "0") {
         const went = watchTab(b);
         await enterDock(b);
         const from = went.length;
-        await openInDock(b, "bridge", bridgeUp);
+        await openInDock(b, "bridge", bridgeFront);
+        await toSendInDock(b);
         const f = dockFrame(b, "bridge");
         const received = f.locator('main [data-testid="received"]');
         const rows = f.locator('main [data-testid="deposit"]');
@@ -1599,7 +1617,8 @@ if (process.env.DOCK !== "0") {
         const went = watchTab(p);
         await enterDock(p);
         const from = went.length;
-        await openInDock(p, "bridge", bridgeUp);
+        await openInDock(p, "bridge", bridgeFront);
+        await toSendInDock(p);
         const f = dockFrame(p, "bridge");
         const let_ = f.locator('main [data-testid="ask-balances"]');
         await let_.waitFor({ timeout: 60000 }).catch(() => {
@@ -1745,7 +1764,9 @@ if (process.env.DOCK !== "0") {
         await w.getByRole("button", { name: "Accept token and claim", exact: true }).click({ timeout: 30000 });
         await w.locator('main [data-testid="token-balance"]').getByText("100.0000", { exact: true }).waitFor({ timeout: 90000 });
         // The Bridge: the balances grant, then the send.
-        const f = await firstOpen(ca, "bridge", bridgeUp);
+        await firstOpen(ca, "bridge", bridgeFront);
+        await toSendInDock(ca);
+        const f = dockFrame(ca, "bridge");
         const send = f.locator('main [data-testid="send"]');
         const let_ = f.locator('main [data-testid="ask-balances"]');
         await f.locator('main [data-testid="token-choice"], main [data-testid="send-token"], main [data-testid="ask-balances"]').first().waitFor({ timeout: 60000 });
@@ -1839,7 +1860,8 @@ if (process.env.DOCK !== "0") {
     await step("D8", `DECLINED ON THE WALLET'S PAGE, IN THE DOCK, AND ASKED AGAIN: (a) a payment: ${NEW.A} sends 1 more to ${NEW.B}@${rootB} and declines the wallet's question: nothing is sent and the page says so; Send again brings the wallet's page up AGAIN (a payment is asked anew each time), approved, delivered; (b) holding a token: on chain B's dock ${NEW.B} presses “Take into balance” for the token never held, declines: nothing is taken and the page says so; pressed again the wallet asks AGAIN, approved, and it is in the balance`, c, async (page) => {
         // (a) THE PAYMENT, on chain A's dock; chain B's window from the step before is still open and known.
         if (!(await inDock(ca))) await enterDock(ca);
-        await openInDock(ca, "bridge", bridgeUp);
+        await openInDock(ca, "bridge", bridgeFront);
+        await toSendInDock(ca);
         const f = dockFrame(ca, "bridge");
         const send = f.locator('main [data-testid="send"]');
         const choice = send.locator(`[data-testid="token-choice"][data-token="${PSI_A}"] input`);
@@ -1873,7 +1895,9 @@ if (process.env.DOCK !== "0") {
         await until(ca, "the second send was not delivered", async () => (await send.locator('[data-testid="note"] p[role]').allInnerTexts().catch(() => [])).some((t) => t.replace(/\s+/g, " ").trim() === `Delivered on ${rootB} by ${NEW.B}.`), WAIT);
 
         // (b) HOLDING A TOKEN, on chain B's dock: what arrived for the account that never held it.
-        const fb = await firstOpen(cb, "bridge", bridgeUp);
+        await firstOpen(cb, "bridge", bridgeFront);
+        await toSendInDock(cb);
+        const fb = dockFrame(cb, "bridge");
         const received = fb.locator('main [data-testid="received"]');
         const take = fb.locator('main [data-testid="take"]').first();
         await until(cb, `nothing arrived for ${NEW.B}`, async () => (await fb.locator('main [data-testid="deposit"]').count()) > 0, 120000);

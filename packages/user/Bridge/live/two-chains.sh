@@ -180,7 +180,9 @@ done
 echo "one-time admin password (both nodes): $PSIBASE_ADMIN_ENROLL_PASSWORD"
 
 # ---- each chain registered on the other ----
-if [ "$CHAINS" = "a b" ]; then
+# (REGISTER=0: not registered: two networks that do not know each other,
+# for connecting them from the bridge's page, "Add a network".)
+if [ "$CHAINS" = "a b" ] && [ "${REGISTER:-1}" != 0 ]; then
     export RELAY_CARRIER_CA=$CA/ca.pem
     A=https://$HOST_A:$PORT_A/; B=https://$HOST_B:$PORT_B/
     holds() { # root: how many channels that chain's relay holds
