@@ -113,6 +113,10 @@ namespace psibase
       std::shared_ptr<storage::owned_writer> createOwnedWriter();
       void             setHead(Writer& writer, ConstRevisionPtr revision);
       ConstRevisionPtr getRevision(Writer& writer, const Checksum256& blockId);
+      // What names the state delta of a block, as the block's entry in the
+      // fork database holds it (doc/consensus/state-deltas.md, section 6).
+      // None: no entry, or an entry without one.
+      std::optional<StateDeltaRef> getDeltaRef(Writer& writer, const Checksum256& blockId);
       void             removeRevisions(Writer& writer, const Checksum256& irreversible);
 
       void kvPutSubjective(Writer&               writer,
@@ -234,12 +238,15 @@ namespace psibase
             db = nullptr;
          }
 
-         ConstRevisionPtr writeRevision(const Checksum256& blockId)
+         // `deltaRef`: what names the block's state delta. It is written
+         // with the block's entry, in the same publication.
+         ConstRevisionPtr writeRevision(const Checksum256&                  blockId,
+                                        const std::optional<StateDeltaRef>& deltaRef = {})
          {
             if (!db)
                throw std::runtime_error("Session ended; can not create revision");
             ConstRevisionPtr result;
-            result = db->writeRevision(*this, blockId);
+            result = db->writeRevision(*this, blockId, deltaRef);
             db     = nullptr;
             return result;
          }
@@ -271,7 +278,9 @@ namespace psibase
       Session          startRead();
       Session          startWrite(WriterPtr writer);
       void             commit(Session& session);
-      ConstRevisionPtr writeRevision(Session& session, const Checksum256& blockId);
+      ConstRevisionPtr writeRevision(Session&                            session,
+                                     const Checksum256&                  blockId,
+                                     const std::optional<StateDeltaRef>& deltaRef = {});
       void             abort(Session&);
 
       // The auth services of the outgoing producers (the block's light
