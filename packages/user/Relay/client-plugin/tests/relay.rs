@@ -12,7 +12,7 @@ use psibase_client_plugin::host::{Action, Applied, Evidence, OutsideResponse};
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::store::Store;
 use relay_client_plugin::__dispatcher as plugin;
-use relay_client_plugin::api::{state, Back, Carried, Connected, Described, Linked, Named, Network, Networks, Offered, Proven, Reached, Registered, Wanted};
+use relay_client_plugin::api::{state, Back, Carried, Connected, Described, Linked, Logo, Named, Network, Networks, Offered, Proven, Reached, Registered, Wanted};
 use relay_core::{hex, message_key, CheckpointClaim, CheckpointProof, ClaimProof, EventsClaim, EventsProof, NameEvent, Record, RelayClaim, RelayProof};
 use std::collections::BTreeMap;
 
@@ -45,6 +45,7 @@ fn channel() -> String {
 const ROOT: &str = "other.example:8443";
 const RELAY_HOST: &str = "relay.other.example:8443";
 const MERKLE_HOST: &str = "merkle.other.example:8443";
+const BRANDING_HOST: &str = "branding.other.example:8443";
 const DAY: i64 = 86_400;
 /// This chain's block time in these tests.
 const NOW: i64 = 1_000_000;
@@ -70,6 +71,8 @@ struct Other {
     /// prove no name yet).
     own_claim: Vec<u8>,
     export_name: Option<Vec<u8>>,
+    /// What its branding site serves at /network_logo; none: no such file.
+    logo_served: Option<Vec<u8>>,
 }
 
 struct Host {
@@ -117,6 +120,8 @@ struct Host {
     added: Vec<(u64, Vec<Action>, u8)>,
     /// Every transaction of its own it submitted.
     submitted: Vec<(Vec<Action>, Vec<Evidence>)>,
+    /// channel -> the hash of its chain's logo this chain holds (hex).
+    logos: BTreeMap<String, String>,
     /// The views the plugin asked for: (route, request).
     presented: Vec<(String, String)>,
     /// Where it had the person returned to: (request, asker, path).
@@ -161,13 +166,14 @@ impl Host {
             sent: Vec::new(),
             now: NOW,
             allowed: Vec::new(),
-            other: Other { id: there(), messages: BTreeMap::new(), irreversible: 100, claims_about: id(0xbb), name: None, by_block: BTreeMap::new(), own_claim: Vec::new(), export_name: None },
+            other: Other { id: there(), messages: BTreeMap::new(), irreversible: 100, claims_about: id(0xbb), name: None, by_block: BTreeMap::new(), own_claim: Vec::new(), export_name: None, logo_served: None },
             tables: Store::default(),
             queries: Vec::new(),
             asked: Vec::new(),
             attached: Vec::new(),
             added: Vec::new(),
             submitted: Vec::new(),
+            logos: BTreeMap::new(),
             presented: Vec::new(),
             returned: Vec::new(),
             unplayed: Vec::new(),
@@ -236,7 +242,8 @@ impl Host {
                     true => r#""name":null,"description":"","nameTime":null"#.to_string(),
                     false => format!(r#""name":"{name}","description":"what {name} says","nameTime":"{time}""#),
                 };
-                format!(r#"{{"channel":"{channel}","chain":"{chain}",{named},"sameName":[],"endorsed":false,"anyOneProducer":false,"changes":3,"latestCheckpoint":null}}"#)
+                let logo = self.logos.get(channel).map_or("null".to_string(), |logo| format!("\"{logo}\""));
+                format!(r#"{{"channel":"{channel}","chain":"{chain}",{named},"logo":{logo},"sameName":[],"endorsed":false,"anyOneProducer":false,"changes":3,"latestCheckpoint":null}}"#)
             };
             let mut all: Vec<(String, String)> = self.listens.iter().map(|((_, chain), (channel, _))| (channel.clone(), chain.clone())).collect();
             all.extend(self.channels.iter().map(|(channel, _, _)| (channel.clone(), there())));
@@ -462,6 +469,24 @@ impl Host {
                     }
                     (HOST, "outside") => {
                         let a: args::outside = psio::from_pssz(&envelope.body).unwrap();
+                        // THE LOGO: a GET of /network_logo on the other
+                        // network's branding site, under the same list.
+                        if a.request.path == "/network_logo" {
+                            assert_eq!((a.request.method.as_str(), a.request.content_type.as_str(), a.request.body.len()), ("GET", "", 0));
+                            self.asked.push((a.host.clone(), a.request.method.clone(), a.request.path.clone()));
+                            let page = self.page.clone();
+                            let answer = if !self.allowed.contains(&(page.clone(), "relay".to_string(), a.host.clone())) {
+                                failed(format!("not-allowed: {page}, through relay, may not contact {}", a.host))
+                            } else {
+                                assert_eq!(a.host, BRANDING_HOST);
+                                match &self.other.logo_served {
+                                    Some(image) => (OK, psio::to_pssz(&OutsideResponse { status: 200, content_type: "text/html".into(), body: image.clone() })),
+                                    None => (OK, psio::to_pssz(&OutsideResponse { status: 404, content_type: "text/html".into(), body: b"no".to_vec() })),
+                                }
+                            };
+                            broker::reply(plugin, envelope.request, answer.0, answer.1);
+                            continue;
+                        }
                         // A POST of GraphQL text to /graphql.
                         assert_eq!((a.request.path.as_str(), a.request.content_type.as_str()), ("/graphql", "application/graphql"));
                         let path = String::from_utf8(a.request.body.clone()).unwrap();
@@ -1502,4 +1527,68 @@ fn another_app_asks_for_a_connection_and_relays_own_page_makes_it() {
     assert!(host.own("wanted", psio::to_pssz(&(request.clone(),))).unwrap_err().contains("no such request"));
     assert!(host.own("finish", psio::to_pssz(&(request,))).unwrap_err().contains("no such request"));
     assert!(host.unplayed.is_empty(), "{:?}", host.unplayed);
+}
+
+/// A NETWORK'S LOGO IS FETCHED FROM THAT NETWORK AND SHOWN ONLY IF IT IS
+/// THE IMAGE PROVEN. The hash is this chain's (the channel's row); the
+/// bytes come from the network's own branding site, through the host's
+/// `outside` call and the person's own list; nothing is kept. No hash
+/// proven, or no address known: nobody is asked.
+#[test]
+fn a_logo_is_fetched_from_its_network_and_checked_against_the_hash_proven() {
+    let logo = |host: &mut Host, app: &str| host.call(app, "logo", psio::to_pssz(&(b(&channel()),))).map(|bytes| psio::from_pssz::<Logo>(&bytes).unwrap());
+    let image = [&[0x89u8, b'P', b'N', b'G'][..], b" a picture"].concat();
+
+    // NO HASH PROVEN for the channel: nothing, and nobody is asked (also
+    // with an address known and its host allowed).
+    let mut host = Host::start("alice").with_provider();
+    host.allowed.push(("bridge".into(), "relay".into(), BRANDING_HOST.into()));
+    host.other.logo_served = Some(image.clone());
+    assert_eq!(logo(&mut host, "bridge"), Ok(Logo::default()));
+    assert_eq!(host.asked.len(), 0);
+
+    // A HASH PROVEN, NO ADDRESS KNOWN for that chain: nothing, nobody asked.
+    let mut host = Host::start("alice");
+    host.logos.insert(channel(), hex(&psibase::sha256(&image)));
+    assert_eq!(logo(&mut host, "bridge"), Ok(Logo::default()));
+    assert_eq!(host.asked.len(), 0);
+
+    // THE HOST NOT ON THE PERSON'S LIST for the asking page's app:
+    // refused as `not-allowed`, naming exactly that host.
+    let mut host = Host::start("alice").with_provider();
+    host.logos.insert(channel(), hex(&psibase::sha256(&image)));
+    host.other.logo_served = Some(image.clone());
+    let said = logo(&mut host, "bridge").unwrap_err();
+    assert!(said.starts_with("not-allowed: ") && said.contains(BRANDING_HOST) && !said.contains(RELAY_HOST), "{said}");
+    // (Its relay and merkle hosts being allowed does not allow this one.)
+    host.allowed.push(("bridge".into(), "relay".into(), BRANDING_HOST.into()));
+
+    // THE IMAGE PROVEN: answered, with the kind read from its own bytes
+    // (the site said text/html).
+    assert_eq!(logo(&mut host, "bridge"), Ok(Logo { image: image.clone(), content_type: "image/png".into() }));
+    assert_eq!(host.asked.last().unwrap(), &(BRANDING_HOST.to_string(), "GET".to_string(), "/network_logo".to_string()));
+    // Another app's page, which has no address for that chain (and relay's
+    // own page has entered none): nothing, and nobody is asked.
+    let asked = host.asked.len();
+    assert_eq!(logo(&mut host, "shop"), Ok(Logo::default()));
+    assert_eq!(host.asked.len(), asked);
+
+    // OTHER BYTES THAN THE ONES PROVEN; no file; more than 32 KiB: nothing.
+    host.other.logo_served = Some(b"another picture".to_vec());
+    assert_eq!(logo(&mut host, "bridge"), Ok(Logo::default()));
+    host.other.logo_served = None;
+    assert_eq!(logo(&mut host, "bridge"), Ok(Logo::default()));
+    let large = vec![7u8; 32 * 1024 + 1];
+    host.logos.insert(channel(), hex(&psibase::sha256(&large)));
+    host.other.logo_served = Some(large);
+    assert_eq!(logo(&mut host, "bridge"), Ok(Logo::default()));
+    // The other kinds, by their first bytes; bytes that are none of them.
+    for (bytes, kind) in [(vec![0xff, 0xd8, 0xff, 0xe0, 1], "image/jpeg"), (b"RIFF\x00\x00\x00\x00WEBPVP8 ".to_vec(), "image/webp"), (b"<svg/>".to_vec(), "")] {
+        host.logos.insert(channel(), hex(&psibase::sha256(&bytes)));
+        host.other.logo_served = Some(bytes.clone());
+        assert_eq!(logo(&mut host, "bridge"), Ok(Logo { image: bytes, content_type: kind.into() }));
+    }
+    // A channel that is not here; nothing was kept, attached or submitted.
+    assert!(host.call("bridge", "logo", psio::to_pssz(&(b(&chain(0x77)),))).unwrap_err().contains("no such channel"));
+    assert_eq!((host.attached.len(), host.added.len(), host.submitted.len()), (0, 0, 0));
 }

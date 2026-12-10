@@ -627,6 +627,37 @@ impl ApiHandler for Relay {
         query::networks(first.clamp(1, 100), after.as_deref()).await
     }
 
+    async fn logo(&self, channel: Vec<u8>) -> Result<api::Logo> {
+        // The most a logo is (Branding's own bound).
+        const MOST: usize = 32 * 1024;
+        let none = api::Logo::default();
+        // WHAT IS PROVEN: the hash in the channel's row. None: nobody is asked.
+        let Some(network) = query::network(&channel_of(&channel)?).await? else {
+            return Err(Error::new("there is no such channel here"));
+        };
+        if network.logo.len() != 32 {
+            return Ok(none);
+        }
+        // WHERE THAT NETWORK IS REACHED: this device's entry. None: nobody is asked.
+        let Some(root) = provider_of(&relay_core::hex(&network.chain)).await? else {
+            return Ok(none);
+        };
+        // What its site serves, checked against what is proven. Nothing is kept.
+        let Some(image) = other::logo(&root, MOST).await? else {
+            return Ok(none);
+        };
+        if psibase::sha256(&image)[..] != network.logo[..] {
+            return Ok(none);
+        }
+        let content_type = match &image[..] {
+            [0x89, b'P', b'N', b'G', ..] => "image/png",
+            [0xff, 0xd8, 0xff, ..] => "image/jpeg",
+            [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
+            _ => "",
+        };
+        Ok(api::Logo { image, content_type: content_type.to_string() })
+    }
+
     async fn connected(&self, channel: Vec<u8>) -> Result<api::Connected> {
         query::connected(&channel_of(&channel)?).await
     }
