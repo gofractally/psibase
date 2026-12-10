@@ -84,6 +84,9 @@ pub enum Exit {
     LinkGone,
     /// A write was refused because the store is full (`storage_full.rs`).
     StorageFull,
+    /// The merge thread ended by itself: without it the node makes no
+    /// delta set, commits to none and removes no file.
+    MergeThreadStopped,
 }
 
 /// Something the node thread runs between two events.
@@ -625,6 +628,19 @@ async fn event_loop(
             // Nothing more is handled: whatever it is would write too.
             break Exit::StorageFull;
         }
+        // The merge thread ended by itself (an error of a file or of the
+        // database): the node does not run on without it.
+        let merge_failure = node
+            .chain
+            .system_context()
+            .merge_thread_failed
+            .borrow()
+            .as_ref()
+            .and_then(|failed| failed.lock().unwrap_or_else(|e| e.into_inner()).clone());
+        if let Some(e) = merge_failure {
+            log::error!(target: "psinode", "Stopping: the merge thread has stopped, and a node does not run without it: {e}");
+            break Exit::MergeThreadStopped;
+        }
         publish_health(node);
         if let Some(http) = &http {
             http.set_status(Status::of(node).json());
@@ -1072,6 +1088,7 @@ fn run_with(
     // What it finished last is read by the node after each block: a
     // producer commits to it (doc/consensus/delta-set-attestation.md).
     *system_context.delta_set_slot.borrow_mut() = Some(merge_thread.slot.clone());
+    *system_context.merge_thread_failed.borrow_mut() = Some(merge_thread.failed());
     let _merge_thread = merge_thread;
     // From here a write the store has no room for stops the node
     // (`storage_full.rs`).
@@ -1293,6 +1310,7 @@ fn run_node(
         Exit::LinkGone => 1,
         // (the line is `Watch::finish`'s, after the store's last writes)
         Exit::StorageFull => 1,
+        Exit::MergeThreadStopped => 1,
     };
     // C++ `reportModules`
     let stats = node.chain.system_context().wasm_cache.stats();

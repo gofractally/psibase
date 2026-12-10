@@ -80,6 +80,9 @@ pub struct SystemContext {
     /// block and waits for nothing
     /// (doc/consensus/delta-set-attestation.md). `None`: no merge thread.
     pub delta_set_slot: RefCell<Option<crate::state_delta_merger::Slot>>,
+    /// Why the merge thread ended by itself, if it did
+    /// (`MergeThread::failed`). The node's loop reads it and stops.
+    pub merge_thread_failed: RefCell<Option<crate::state_delta_merger::Failed>>,
     /// The node's state deltas (`state_deltas.rs`). With it, every block
     /// the fork database builds or applies has its delta made, a block
     /// this node builds names the delta of the block before it in its
@@ -132,6 +135,7 @@ impl SystemContext {
             block_compressor: RefCell::new(None),
             received_row: RefCell::new(None),
             delta_set_slot: RefCell::new(None),
+            merge_thread_failed: RefCell::new(None),
             state_deltas: RefCell::new(None),
             index_threads: RefCell::new(None),
             ui_events: RefCell::new(None),

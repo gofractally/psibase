@@ -334,6 +334,15 @@ class Live(delta_join_live.Live):
         except Exception as e:
             self.check(False, 'keys: attesting under a flood of made-up commits and ids: %r' % e)
         z.stop()
+        # state-deltas.md, section 12: a node started with other merge
+        # parameters than its files were made with refuses to start; and a
+        # node whose merge thread ends by itself stops.
+        z.env.pop('PSINODE_RS_TEST_DELTA_COMMIT')
+        self.refused(z, [], ['this node\'s merged deltas were made with fan-out %d' % delta_join_live.FAN_OUT],
+                     env={'PSINODE_RS_STATE_DELTA_MERGE': '%d,%d,%d' % (delta_join_live.FAN_OUT + 1, delta_join_live.LOWEST_LEVEL, self.args.rate)})
+        self.check('The merge thread has stopped' not in z.log_text(), 'keys: (the refusal is the start\'s own, not a line of a thread)')
+        self.refused(z, [], ['Stopping: the merge thread has stopped, and a node does not run without it'],
+                     env={'PSINODE_RS_TEST_STATE_DELTA_MERGE_FAILS': '1'})
         self.follows(i, a, 'keys, at the end', blocks=4)
         self.end_load()
         self.stop_all()

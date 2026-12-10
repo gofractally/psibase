@@ -80,28 +80,52 @@ pub fn block_delta_by_number(directory: &Path, number: u32) -> Option<PathBuf> {
 
 pub struct MergeThread {
     pub slot: Slot,
+    failed: Failed,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+/// Why the merge thread ended by itself, if it did.
+pub type Failed = Arc<Mutex<Option<String>>>;
+
 impl MergeThread {
+    /// Why the thread ended by itself, if it did (an error of a file or
+    /// of the database). The node stops on it: a node without its merge
+    /// thread makes no set, commits to none and removes no file.
+    pub fn failure(&self) -> Option<String> {
+        self.failed.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The same for the node's loop, which does not hold the thread.
+    pub fn failed(&self) -> Failed {
+        self.failed.clone()
+    }
+
     /// `deltas`: the directory of the node's block deltas.
     /// `slowest_rate`: bits a second, for the grace time of a replaced
     /// file (`state_delta_prune.rs`).
     pub fn start(database: SharedDatabaseRef, deltas: PathBuf, params: Params, slowest_rate: u64) -> Result<MergeThread, String> {
         params.check()?;
+        // The files are opened, and the parameters held against those the
+        // files were made with, before there is a thread: a node started
+        // with other parameters refuses to start (state-deltas.md,
+        // section 12), with this error as its own.
+        let merger = Merger::open(params, &merged_directory(&deltas), Some(&sets_directory(&deltas)), Some(&state_file(&deltas)))?;
         let slot: Slot = Arc::default();
+        let failed = Failed::default();
         let stop = Arc::new(AtomicBool::new(false));
-        let (thread_slot, thread_stop) = (slot.clone(), stop.clone());
+        let (thread_slot, thread_stop, thread_failed) = (slot.clone(), stop.clone(), failed.clone());
         let thread = std::thread::Builder::new()
             .name("state-delta-merge".to_string())
             .spawn(move || {
-                if let Err(e) = run(database, &deltas, params, slowest_rate, &thread_slot, &thread_stop) {
+                if let Err(e) = run(database, &deltas, merger, slowest_rate, &thread_slot, &thread_stop) {
+                    // The node's loop reads this and stops the node.
                     log::error!(target: "psinode", "The merge thread has stopped: {e}");
+                    *thread_failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
                 }
             })
             .map_err(|e| format!("state delta merge thread: {e}"))?;
-        Ok(MergeThread { slot, stop, thread: Some(thread) })
+        Ok(MergeThread { slot, failed, stop, thread: Some(thread) })
     }
 }
 
@@ -126,10 +150,13 @@ fn publish(slot: &Slot, merger: &Merger) {
     }
 }
 
-fn run(database: SharedDatabaseRef, deltas: &Path, params: Params, slowest_rate: u64, slot: &Slot, stop: &AtomicBool) -> Result<(), String> {
+fn run(database: SharedDatabaseRef, deltas: &Path, mut merger: Merger, slowest_rate: u64, slot: &Slot, stop: &AtomicBool) -> Result<(), String> {
     let shared = database.attach().map_err(|e| e.to_string())?;
-    let mut merger = Merger::open(params, &merged_directory(deltas), Some(&sets_directory(deltas)), Some(&state_file(deltas)))?;
     publish(slot, &merger);
+    // For the tests of a merge thread that ends by itself.
+    if std::env::var("PSINODE_RS_TEST_STATE_DELTA_MERGE_FAILS").is_ok() {
+        return Err("PSINODE_RS_TEST_STATE_DELTA_MERGE_FAILS is set".to_string());
+    }
     // For the tests of a stop in the middle of a merge: every merge
     // waits this long with its file written and not yet named.
     merger.pause = std::env::var("PSINODE_RS_TEST_STATE_DELTA_MERGE_LATE_MS")

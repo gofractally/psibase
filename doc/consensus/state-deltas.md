@@ -770,7 +770,13 @@ found by their names (a block's id begins with its number).
 defaults (16, 2, 100,000,000), or `PSINODE_RS_STATE_DELTA_MERGE=F,L,R`
 in the node's environment. PROVISIONAL: the design reads them from
 chain state, and R is not approved. A node started with other
-parameters than its files were made with refuses to start.
+parameters than its files were made with refuses to start. (The files
+are opened and the parameters held against them before the merge
+thread exists: the refusal is the start's own error, exit status 1.) A
+node whose merge thread ends by itself later, on an error of a file or
+of the database, stops too (`Stopping: the merge thread has stopped,
+and a node does not run without it: ...`, exit status 1): without the
+thread it would make no set, commit to none and remove no file.
 
 **The files**, under `state-deltas/` beside the database:
 

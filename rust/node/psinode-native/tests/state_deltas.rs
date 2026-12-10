@@ -1076,3 +1076,36 @@ fn a_block_of_a_producer_without_a_key_has_the_empty_signature() {
     // the block as it was made becomes the head
     validator.receive(&made.blocks[last]).unwrap();
 }
+
+/// state-deltas.md, section 12: a node started with other parameters
+/// than its files were made with refuses to start. The merge thread is
+/// not started at all, and the error is the start's own (it was only a
+/// line the thread logged before it ended, with the node running on).
+#[test]
+fn a_merge_thread_is_not_started_with_other_parameters_than_its_files_were_made_with() {
+    use psinode_native::state_delta_merger::{merged_directory, sets_directory, state_file, MergeThread};
+    use psinode_native::state_delta_set::{Merger, Params};
+    let scratch = Scratch::new("merge-thread-parameters");
+    let shared = SharedDatabase::open(&scratch.join("node"), &DatabaseConfig::with_sizes(1 << 28), OpenMode::CreateNew).unwrap();
+    let deltas = state_deltas::directory_of(&shared.directory());
+    std::fs::create_dir_all(&deltas).unwrap();
+    let made_with = Params { fan_out: 2, lowest_level: 2, rate: 100_000_000 };
+    let merger = Merger::open(made_with, &merged_directory(&deltas), Some(&sets_directory(&deltas)), Some(&state_file(&deltas))).unwrap();
+    std::fs::write(state_file(&deltas), merger.state_text()).unwrap();
+    drop(merger);
+
+    // the same parameters: it starts, and stops when dropped
+    let thread = MergeThread::start(shared.share(), deltas.clone(), made_with, 0).expect("the parameters of the files");
+    assert_eq!(thread.failure(), None);
+    drop(thread);
+
+    let other = Params { fan_out: 4, lowest_level: 2, rate: 100_000_000 };
+    let error = match MergeThread::start(shared.share(), deltas.clone(), other, 0) {
+        Ok(_) => panic!("started with other parameters"),
+        Err(error) => error,
+    };
+    assert!(
+        error.contains("this node's merged deltas were made with fan-out 2, lowest level 2 and rate 100000000, and it is started with 4, 2 and 100000000"),
+        "{error}"
+    );
+}
