@@ -214,14 +214,14 @@ class Chain:
             env['PSINODE_RS_STATE_DELTA_MERGE'] = merge
         return env
 
-    def spawn_node(self, directory, argv, env):
+    def spawn_node(self, directory, argv, env, limit=180):
         """Starts a psinode-rs detached from this script; waits until it
         answers on its socket. Returns its pid."""
         log = open(os.path.join(directory, 'log'), 'a')
         child = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=log, env=env, start_new_session=True,
                                  preexec_fn=raise_files)
         sock = os.path.join(directory, 'socket')
-        deadline = time.time() + 180
+        deadline = time.time() + limit
         while time.time() < deadline:
             if child.poll() is not None:
                 raise Exception('the node stopped (%s): %s' % (child.returncode, open(log.name, errors='replace').read()[-1500:]))
@@ -361,31 +361,63 @@ class Chain:
                 secret = f.read().strip()
             peers = [self.socket] + [os.path.join(o['dir'], 'socket') for o in others[:i]]
             extra = ['-p', node['name'], '--key', secret] + self.state.get('extra', [])
+            # a producer on a directory with no database has signed nothing
+            if not os.path.exists(os.path.join(node['dir'], 'state')):
+                extra += ['--skip-consensus-record-wait']
             for peer in peers:
                 extra += ['--peer', peer]
             node['pid'] = self.spawn_node(node['dir'], self.node_argv(node['dir'], node['port'], extra), self.node_env())
             self.save()
-        if new and a.producers > 1:
-            def claim(name, key):
-                r = subprocess.run([self.psibase, 'key', 'show', '--pem', key], capture_output=True, text=True, check=True)
-                body = ''.join(line for line in r.stdout.splitlines() if line and not line.startswith('-----'))
-                return {'name': name, 'auth': {'service': 'verify-k1', 'rawData': base64.b64decode(body).hex()}}
-            producers = [claim('prod', self.state['block_key'])] + [claim(o['name'], o['key']) for o in others]
-            # every node at the producer's head before the set changes
-            for o in others:
-                self.wait_head(os.path.join(o['dir'], 'socket'), o['pid'], self.head() - 1, 300)
-            mode = 'BftConsensus' if a.consensus == 'bft' else 'CftConsensus'
-            self.push([{'sender': 'producers', 'service': 'producers', 'method': 'setConsensus',
-                        'data': {'consensus': {mode: {'producers': producers}}}}], sign=self.state['block_key'], name='consensus')
-            self.state['consensus'] = '%s, %d producers' % (a.consensus, a.producers)
-            self.save()
-            time.sleep(8)
-            out['consensus'] = self.state['consensus']
-            out['log_consensus'] = re.findall(r'Active producers: [^\n]*', open(self.log, errors='replace').read())[-2:]
+        if new and a.producers > 1 and not a.defer_consensus:
+            self.consensus(out)
         if others:
             out['others'] = [{'name': o['name'], 'pid': o['pid'], 'port': o['port']} for o in others]
         out['head'] = self.head()
         self.result(out)
+
+    def consensus(self, out=None):
+        """Makes every node of the chain a producer (start does this for a new chain)."""
+        a = self.args
+        others = self.state['others']
+        out = {'command': 'consensus'} if out is None else out
+        report = 'command' in out and out['command'] == 'consensus'
+        def claim(name, key):
+            r = subprocess.run([self.psibase, 'key', 'show', key], capture_output=True, text=True, check=True)
+            body = ''.join(line for line in r.stdout.splitlines() if line and not line.startswith('-----'))
+            return {'name': name, 'auth': {'service': 'verify-k1', 'rawData': base64.b64decode(body).hex()}}
+        producers = [claim('prod', self.state['block_key'])] + [claim(o['name'], o['key']) for o in others]
+        # every node at the producer's head before the set changes
+        for o in others:
+            self.wait_head(os.path.join(o['dir'], 'socket'), o['pid'], self.head() - 1, 300)
+        mode = 'BftConsensus' if a.consensus == 'bft' else 'CftConsensus'
+        # (the sender of a transaction pays for it: `producers` needs fuel)
+        def address(trustee, beneficiary, kind):
+            return {'trustee': trustee, 'beneficiary': beneficiary, 'kind': kind, 'tag': ''}
+        self.push([{'sender': 'prod', 'service': 'tokens', 'method': 'transfer',
+                    'data': {'token_id': 1, 'from': address('prod', 'prod', 0), 'to': address('vserver', 'producers', 31),
+                             'amount': {'value': 10 ** 8}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}], name='fuel-producers')
+        self.push([{'sender': 'producers', 'service': 'producers', 'method': 'setConsensus',
+                    'data': {'consensus': {mode: {'producers': producers}}}}], sign=self.state['block_key'], name='consensus')
+        self.state['consensus'] = '%s, %d producers' % (a.consensus, len(producers))
+        self.save()
+        time.sleep(8)
+        out['consensus'] = self.state['consensus']
+        out['log_consensus'] = re.findall(r'Active producers: [^\n]*', open(self.log, errors='replace').read())[-2:]
+        if report:
+            out['head'] = self.head()
+            self.result(out)
+
+    def leader(self):
+        """The producer that made the newest block (by the nodes' logs)."""
+        best = (0, 'prod')
+        for n in self.nodes():
+            path = self.log if n[1] == self.dir else os.path.join(n[1], 'log')
+            with open(path, 'rb') as f:
+                f.seek(max(0, os.path.getsize(path) - 400000))
+                found = PRODUCED.findall(f.read().decode(errors='replace'))
+            if found:
+                best = max(best, (int(found[-1][1][:8], 16), n[0]))
+        return best[1]
 
     def nodes(self):
         """(name, directory, port, pid) of every producer, the one that booted first."""
@@ -514,6 +546,7 @@ class Chain:
         node's CPU, the files of the deltas."""
         pid = self.state['pid']
         deltas = os.path.join(self.dir, 'state', 'state-deltas')
+        self.set_ids = {}
         while not stop.wait(every):
             try:
                 row = {'t': time.time(), 'head': self.head(), 'cpu': cpu_seconds(pid), 'load': load_average()[0],
@@ -538,6 +571,24 @@ class Chain:
                     names = os.listdir(merged)
                     row['merged_files'] = len(names)
                     row['partial'] = len([n for n in names if n.endswith('.partial')])
+                    row['merged_bytes'] = du(merged)['bytes']
+                    row['sets_bytes'] = du(os.path.join(deltas, 'sets'))['bytes']
+                    row['block_delta_files'] = len([n for n in os.listdir(deltas) if n.endswith('.delta')])
+                try:
+                    row['attest'] = admin_get(self.socket, '/native/admin/rs/delta-set-attested', timeout=10)
+                except Exception:
+                    pass
+                # the id of every set every node has made (a set that an
+                # attested one replaced is removed later: seen here first)
+                for name, directory, _, _ in self.nodes():
+                    d = os.path.join(directory, 'state', 'state-deltas', 'sets')
+                    seen = self.set_ids.setdefault(name, {})
+                    for f in (os.listdir(d) if os.path.isdir(d) else []):
+                        if f.endswith('.set') and f[:8] not in seen:
+                            try:
+                                seen[f[:8]] = hashlib.sha256(open(os.path.join(d, f), 'rb').read()).hexdigest()
+                            except OSError:
+                                pass
                 rows.append(row)
             except Exception as e:
                 rows.append({'t': time.time(), 'error': str(e)[:200]})
@@ -557,8 +608,19 @@ class Chain:
         children = []
         nodes = self.nodes()
         out['producers'] = [n[0] for n in nodes]
+        out['leader'] = self.leader()
+        # which nodes the clients push to: all of them in turn, the one
+        # that makes the blocks now, all but that one, or those named
+        targets = nodes
+        if a.target == 'leader':
+            targets = [n for n in nodes if n[0] == out['leader']]
+        elif a.target == 'others':
+            targets = [n for n in nodes if n[0] != out['leader']]
+        elif a.target != 'all':
+            targets = [n for n in nodes if n[0] in a.target.split(',')]
+        out['targets'] = [n[0] for n in targets]
         for i in range(a.clients):
-            port = nodes[i % len(nodes)][2]
+            port = targets[i % len(targets)][2]
             argv = [self.bank, 'client', '-a', 'http://psibase.localhost:%d/' % port, '--connect', '127.0.0.1:%d' % port,
                     '--accounts', str(s['accounts']), '--existing', str(s.get('existing', 0)),
                     '--token-id', str(s['token']), '--sign', s['account_pem'],
@@ -566,6 +628,10 @@ class Chain:
                     '--skew', str(a.skew), '-c', str(a.connections), '--rate', str(a.rate / a.clients if a.rate else 0),
                     '--duration', str(total), '--wait-for', a.wait_for, '--signers', str(a.signers),
                     '--expire-seconds', str(a.expire_seconds)]
+            if a.rate:
+                # A signed transfer must not wait in the client's queue for
+                # longer than it is valid: at most 4 s of the client's rate
+                argv += ['--queue', str(int(max(32, min(2048, 4 * a.rate / a.clients))))]
             err = open(os.path.join(self.work, 'client%d.err' % i), 'w')
             children.append(subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=err, text=True, preexec_fn=raise_files))
         rows, stop = [], threading.Event()
@@ -631,7 +697,11 @@ class Chain:
         out['blocks'] = [head0 + 1, head1]
         out['included'] = whole['transfers']
         out['included_note'] = 'transfers of this run in the blocks of the run, counted from the blocks'
-        produced = {n: t for (t, n) in ((parse_time(m.group(1)), int(m.group(2)[:8], 16)) for m in PRODUCED.finditer(open(self.log, errors='replace').read()))}
+        produced = {}
+        for n in nodes:
+            path = self.log if n[1] == self.dir else os.path.join(n[1], 'log')
+            for m in PRODUCED.finditer(open(path, errors='replace').read()):
+                produced[int(m.group(2)[:8], 16)] = parse_time(m.group(1))
         window = [b for b in blocks if b['block'] in produced and wall0 < produced[b['block']] <= wall1]
         if window:
             before = [produced[n] for n in produced if produced[n] <= wall0]
@@ -668,6 +738,14 @@ class Chain:
                 out['merge']['delta_thread_cpu_seconds'] = ok[-1]['threads'].get('state-delta', 0) - ok[0]['threads'].get('state-delta', 0)
             with open(os.path.join(self.work, 'monitor-%08x.json' % run_id), 'w') as f:
                 json.dump(rows, f)
+            if len(nodes) > 1:
+                ids = self.set_ids
+                every = sorted(set().union(*[set(v) for v in ids.values()]))
+                out['set_ids'] = {'checkpoints_seen': len(every), 'on_every_node': len([c for c in every if all(c in ids[n] for n in ids)]),
+                                  'differing': [int(c, 16) for c in every if len({ids[n][c] for n in ids if c in ids[n]}) > 1],
+                                  'note': 'the sha256 of each sets/<checkpoint>.set of each node, read every %g s while the load ran' % a.monitor}
+                with open(os.path.join(self.work, 'set-ids-%08x.json' % run_id), 'w') as f:
+                    json.dump(ids, f)
         self.result(out)
 
     def checkpoint_blocks(self):
@@ -716,6 +794,40 @@ class Chain:
                      'set_ids': {c: hashlib.sha256(found[names[0]][c]).hexdigest() for c in common[-3:]},
                      'missing_somewhere': [c for c in every if c not in common][:20]})
 
+    def attest(self):
+        """What every node logged as attested: whether they agree, how many
+        blocks after a checkpoint its set was revealed, and how long after
+        the checkpoint's block it was attested (its revealing block
+        irreversible on that node)."""
+        line = re.compile(r'^\[(\S+?)Z?\] [^\n]*Delta set attested: the set at block (\d+) is ([0-9A-Fa-f]{64}) \(revealed by block (\d+)', re.M)
+        nodes = self.nodes()
+        produced, found = {}, {}
+        for n in nodes:
+            text = open(self.log if n[1] == self.dir else os.path.join(n[1], 'log'), errors='replace').read()
+            for m in PRODUCED.finditer(text):
+                produced[int(m.group(2)[:8], 16)] = parse_time(m.group(1))
+            found[n[0]] = {int(m.group(2)): (m.group(3).lower(), int(m.group(4)), parse_time(m.group(1))) for m in line.finditer(text)}
+        per = self.checkpoint_blocks()
+        every = sorted(set().union(*[set(v) for v in found.values()]))
+        first = self.args.first or (every[0] if every else 0)
+        every = [c for c in every if c >= first]
+        on_all = [c for c in every if all(c in found[n] for n in found)]
+        expected = list(range(every[0], every[-1] + 1, per)) if every else []
+        reveal = [found[nodes[0][0]][c][1] - c for c in on_all]
+        lag = [max(found[n][c][2] for n in found) - produced[c] for c in on_all if c in produced]
+        def summary(v):
+            return {'min': min(v), 'median': statistics.median(v), 'max': max(v)} if v else None
+        self.result({'command': 'attest', 'nodes': [n[0] for n in nodes], 'blocks_a_checkpoint': per,
+                     'first': every[0] if every else None, 'last': every[-1] if every else None,
+                     'checkpoints_in_range': len(expected), 'attested_on_every_node': len(on_all),
+                     'not_attested': [c for c in expected if c not in on_all][:40],
+                     'differing_ids': [c for c in on_all if len({found[n][c][0] for n in found}) > 1],
+                     'differing_revealing_block': [c for c in on_all if len({found[n][c][1] for n in found}) > 1],
+                     'reveal_lag_blocks': summary(reveal),
+                     'attested_seconds_after_checkpoint_block': summary(lag),
+                     'attested_note': 'the last of the nodes to log it, after the checkpoint block was produced',
+                     'attested_per_node': {n: len([c for c in found[n] if c >= first]) for n in found}})
+
     # ---- a fresh node to the producer's head ---------------------------------
 
     def same_state(self, sock, pid=None, limit=900):
@@ -752,10 +864,14 @@ class Chain:
                 return seen[0][block] == seen[1][block], block
         return False, None
 
-    def follower(self, directory, extra):
+    def follower(self, directory, extra, limit=180):
         self.write_config(directory)
         argv = self.node_argv(directory, free_port(), ['--peer', self.socket] + extra)
-        return self.spawn_node(directory, argv, self.node_env()), argv
+        return self.spawn_node(directory, argv, self.node_env(), limit), argv
+
+    def genesis(self):
+        """The id of the chain's first block (block 2), from the log of the node that booted it."""
+        return re.search(r'Produced block[^0-9A-F\n]*(00000002[0-9A-F]{56})', open(self.log, errors='replace').read()).group(1)
 
     def wait_head(self, sock, pid, target, limit, marks=()):
         """Polls a node's head until it is `target`: (seconds from now,
@@ -836,6 +952,40 @@ class Chain:
                             time.sleep(1)
                             behind.append(self.head() - admin_get(os.path.join(directory, 'socket'), '/native/admin/rs/status', timeout=10)['head']['blockNum'])
                         out['following'] = {'seconds': a.follow, 'blocks_behind': {'max': max(behind), 'median': statistics.median(behind), 'last': behind[-1]}}
+                elif way == 'join':
+                    # The node's own option: an empty database, the id of
+                    # the chain's first block and nothing else. It takes
+                    # the set the producers attested and the block deltas
+                    # after it from one node, then runs blocks.
+                    nodes = self.nodes()
+                    source = os.path.join(nodes[a.source % len(nodes)][1], 'socket')
+                    extra = ['--delta-sync-from', source, '--trusted-genesis', self.genesis()]
+                    t = time.time()
+                    pid, argv = self.follower(directory, extra, limit=a.limit)
+                    out['seconds'] = out['node_start_seconds'] = time.time() - t
+                    out['seconds_note'] = 'from starting the node on an empty directory to its answering on its socket: the join is done before it listens'
+                    out['source'] = nodes[a.source % len(nodes)][0]
+                    out['argv'] = argv[1:]
+                    text = open(os.path.join(directory, 'log'), errors='replace').read()
+                    out['join_lines'] = [line[-420:] for line in text.splitlines() if 'Delta join' in line][-6:]
+                    m = re.search(r'Delta join: at block (\d+) in ([0-9.]+) s(?:; the delta set at block (\d+) \((\d+) deltas, (\d+) bytes\))?; (\d+) block deltas, (\d+) bytes', text)
+                    if m:
+                        out['synced_to'] = int(m.group(1))
+                        out['join_seconds_by_the_node'] = float(m.group(2))
+                        if m.group(3):
+                            out['set'] = {'checkpoint': int(m.group(3)), 'deltas': int(m.group(4)), 'bytes': int(m.group(5))}
+                        out['block_deltas'] = {'deltas': int(m.group(6)), 'bytes': int(m.group(7))}
+                        out['bytes_fetched'] = int(m.group(5) or 0) + int(m.group(7))
+                    out['attested'] = 'ATTESTED' in text and 'UNATTESTED' not in text
+                    out['cpu_seconds'] = sum(cpu_seconds(pid) or (0, 0))
+                    took, _ = self.wait_head(os.path.join(directory, 'socket'), pid, self.head() - 1, 900)
+                    out['then_to_the_head_seconds'] = took
+                    if a.follow:
+                        behind = []
+                        for _ in range(a.follow):
+                            time.sleep(1)
+                            behind.append(self.head() - admin_get(os.path.join(directory, 'socket'), '/native/admin/rs/status', timeout=10)['head']['blockNum'])
+                        out['following'] = {'seconds': a.follow, 'blocks_behind': {'max': max(behind), 'median': statistics.median(behind), 'last': behind[-1]}}
                 else:
                     extra = ['--block-proofs', 'none'] if way == 'replay-noproofs' else []
                     t = time.time()
@@ -910,6 +1060,8 @@ def main():
     p.add_argument('--node-option', action='append', default=[], help='one more word of the node\'s command line (repeatable)')
     p.add_argument('--producers', type=int, default=1, help='a new chain: this many producers on this machine')
     p.add_argument('--consensus', default='bft', help='with more than one producer: bft or cft')
+    p.add_argument('--defer-consensus', action='store_true',
+                   help='with more than one producer: the first stays the only producer until the command consensus (the accounts are made by one producer\'s word: with seven, creating an account needs the keys of five)')
     p.add_argument('--congestion-pricing', action='store_true',
                    help='leave the billing service\'s thresholds as the dev chain has them (prices rise while blocks are full)')
     sub.add_parser('stop')
@@ -928,6 +1080,7 @@ def main():
     p.add_argument('--rate', type=float, default=0, help='offered transfers a second, all clients together; 0: closed loop')
     p.add_argument('--seconds', type=int, default=60)
     p.add_argument('--warmup', type=int, default=10)
+    p.add_argument('--target', default='all', help='with several producers, the clients push to: all (in turn), leader, others (all but the leader), or names')
     p.add_argument('--wait-for', default='block')
     p.add_argument('--dist', default='zipf')
     p.add_argument('--skew', type=float, default=0.861)
@@ -937,14 +1090,19 @@ def main():
     p.add_argument('--sample', type=int, default=0, help='seconds of `sample` of the node inside the window')
     p.add_argument('--monitor', type=float, default=0, help='watch the head and the merge thread every this many seconds')
     sub.add_parser('sizes')
+    p = sub.add_parser('attest', help='what every node logged as attested, compared; the lags')
+    p.add_argument('--first', type=int, default=0, help='from this checkpoint on')
+    p = sub.add_parser('consensus', help='make every node of the chain a producer (if start stopped before it did)')
+    p.add_argument('--consensus', default='bft', help='bft or cft')
     p = sub.add_parser('sets', help='the delta sets of every producer, compared')
     p.add_argument('--also', action='append', default=[], help='one more node directory to compare (repeatable)')
     p = sub.add_parser('sync', help='a fresh node to the head of the running producer')
-    p.add_argument('--ways', default='set,deltas,replay-noproofs,replay')
+    p.add_argument('--ways', default='set,deltas,replay-noproofs,replay', help='also: join (the node\'s own --delta-sync-from with --trusted-genesis)')
     p.add_argument('--limit', type=int, default=7200)
     p.add_argument('--from-block', type=int, default=0, help='replay: also time the blocks from this one ...')
     p.add_argument('--to-block', type=int, default=0, help='... to this one')
-    p.add_argument('--follow', type=int, default=0, help='set, deltas: then follow as a peer for this many seconds')
+    p.add_argument('--follow', type=int, default=0, help='set, deltas, join: then follow as a peer for this many seconds')
+    p.add_argument('--source', type=int, default=1, help='join: the deltas are taken from this producer (0: the one that booted)')
     p.add_argument('--keep', action='store_true')
     p = sub.add_parser('offline', help='psinode-rs-delta-bench on the stopped producer\'s directory')
     p.add_argument('--ways', default='set,deltas,replay-noproofs,replay')
