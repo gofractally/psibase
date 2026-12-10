@@ -192,6 +192,15 @@ namespace psibase::state_delta
    // Applies a delta to the open write session of `database`, in native
    // code: a put record writes the row, a remove record removes it if it
    // is there, a part record reads the row, changes it and writes it.
+   //
+   // A record of `native` is held to the write check of the table its
+   // key names, as a put or a removal by a service is in a block
+   // (verifyNativeRowOfDelta, NativeFunctions.hpp): the row a put or a
+   // part record leaves, and the table of a removal. Fault: "state delta:
+   // native table N: " and the write check's own text ("native table
+   // none: " for a key too short to name a table). The rows of the other
+   // databases are the services' and are not looked at.
+   //
    // Nothing is kept unless the caller makes a revision of the session;
    // a delta that is refused part way (Fault) leaves a session the
    // caller must abandon.
