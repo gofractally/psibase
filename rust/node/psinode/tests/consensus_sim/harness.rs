@@ -744,7 +744,22 @@ impl Sim {
     // ---- nodes ----
 
     fn open_node(&self, name: AccountNumber, dir: &std::path::Path, mode: OpenMode, skip_wait: bool) -> Node {
-        let shared = SharedDatabase::open(dir, &DatabaseConfig::with_sizes(1 << 27), mode).expect("open");
+        // The store maps and pins memory, and the machine may have none to
+        // give for a moment when many tests (or other builds) open stores
+        // at once: "Cannot allocate memory". That is tried again; it is
+        // the one place where a test waits on the real clock, and nothing
+        // of a run depends on it.
+        let mut tries = 0;
+        let shared = loop {
+            match SharedDatabase::open(dir, &DatabaseConfig::with_sizes(1 << 27), mode) {
+                Ok(shared) => break shared,
+                Err(e) if tries < 200 && format!("{e:?}").contains("OutOfMemory") => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(e) => panic!("open {}: {e:?}", dir.display()),
+            }
+        };
         let system_context = Rc::new(SystemContext::new(shared, self.wasm_cache.clone()));
         let mut chain = ForkDb::new(system_context).expect("fork database");
         // A run of blocks is never cut by the wall clock (`may_slice`).
