@@ -1851,3 +1851,63 @@ TEST_CASE("push_transaction: the largest transactions a chain accepts")
       CHECK(firstReply.get<PushReply>().outcome == "ok");
    }
 }
+
+// A TRANSACTION THAT COMES FROM ANOTHER PRODUCER (gofractally/psibase#2478).
+// On seven producers every transaction arrived six more times at every
+// node, and each copy was validated in wasm (transact, accounts and the
+// auth service) before the node noticed that it had it.
+namespace
+{
+   bool callsIn(const ActionTrace& at, AccountNumber service, MethodNumber method)
+   {
+      if (at.action.service == service && at.action.method == method)
+         return true;
+      for (const auto& inner : at.innerTraces)
+         if (auto* action = std::get_if<ActionTrace>(&inner.inner))
+            if (callsIn(*action, service, method))
+               return true;
+      return false;
+   }
+   bool calls(const TransactionTrace& trace, AccountNumber service, std::string_view method)
+   {
+      for (const auto& at : trace.actionTraces)
+         if (callsIn(at, service, MethodNumber{method}))
+            return true;
+      return false;
+   }
+   // As the node hands a producer's message to the service: `recv`, sent
+   // by the HTTP service, outside any block.
+   TransactionTrace recvFromProducer(TestChain& t, const SignedTransaction& trx)
+   {
+      auto                    packed = psio::to_pssz(trx);
+      transactor<RTransact>   rtransact{HttpServer::service, RTransact::service};
+      Action act = rtransact.recv(psio::pssz_view<SignedTransaction>{packed});
+      return psibase::tester::runAction(t.nativeHandle(), RunMode::rpc, true, act);
+   }
+}  // namespace
+
+TEST_CASE("RTransact: a producer's transaction that is known already is not validated again")
+{
+   DefaultTestChain t;
+   auto             alice = t.addAccount("alice");
+   // (A producer's message is looked at in the state of the head block.)
+   t.startBlock();
+   Action nop{.sender = alice, .service = AccountNumber{"nop"}};
+   auto   trx = t.signTransaction(t.makeTransaction({nop}, 30));
+
+   // The first time it is validated, as any transaction is.
+   auto first = recvFromProducer(t, trx);
+   INFO(first.error.value_or(""));
+   REQUIRE(!first.error);
+   CHECK(calls(first, Transact::service, "checkFirstAuth"));
+
+   // The same one again, from another producer: known, and nothing is run for it.
+   auto again = recvFromProducer(t, trx);
+   REQUIRE(!again.error);
+   CHECK(!calls(again, Transact::service, "checkFirstAuth"));
+
+   // A NODE THAT WAS SENT A TRANSACTION BY A PRODUCER DOES NOT SEND IT TO
+   // THE PRODUCERS: whoever a client gave it to has sent it to all of them.
+   CHECK(!calls(first, HttpServer::service, "sendProds"));
+   CHECK(!calls(again, HttpServer::service, "sendProds"));
+}

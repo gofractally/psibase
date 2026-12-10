@@ -1104,7 +1104,10 @@ export class Supervisor implements AppInterface {
     // `level` is "block" or "final" (`checkOutgoing` asks for `block`: the
     // reply comes when the block is published, so a read at that floor has
     // the write). Any other reply names NO block and no floor: a block is
-    // never guessed, and a trial that passed (`speculative`) is not a block.
+    // never guessed, and a trial that passed (`speculative`) is not a block:
+    // it is a provisional accepted (it looks good to that node; forwarded;
+    // waiting to hear from the producers): in no block, and that node may
+    // be the only holder (packages/system/Transact/PUSH-LEVELS.md).
     // Like `checkOutgoing`, with no host
     // transaction open this is one comparison and a return, and must stay
     // so: it is on the path of every legacy plugin's request.
