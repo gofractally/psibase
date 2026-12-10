@@ -14,7 +14,10 @@
 #include <psibase/cft.hpp>
 
 #include <psibase/OpenSSLProver.hpp>
+#include <psibase/blockStore.hpp>
 #include <psibase/deltaAttest.hpp>
+#include <psibase/deltaJoin.hpp>
+#include <psibase/deltaProof.hpp>
 #include <psibase/log.hpp>
 #include <psibase/message_serializer.hpp>
 #include <psibase/mock_routing.hpp>
@@ -93,6 +96,8 @@ namespace
 
    using cft_node = node<null_link, mock_routing, cft_consensus, ForkDb>;
    using bft_node = node<null_link, mock_routing, bft_consensus, ForkDb>;
+   // (a chain that changes from one consensus to the other)
+   using any_node = node<null_link, mock_routing, any_consensus, ForkDb>;
 
    // The rows of attesting delta sets that a state has
    struct AttestRows
@@ -314,6 +319,82 @@ namespace
       }
       CHECK(chain.lightRecordErrors() == 0);
       return record;
+   }
+
+   // What a node gives a joiner (psibase/deltaProof.hpp): the record of
+   // its newest revealing block that is proven, `record`, with the header
+   // of every block that starts, commits or ends a change of the
+   // producers before it, from the chain's first block: each a block of
+   // the node's chain without its transactions, in the bytes its id is
+   // the hash of.
+   template <typename Node>
+   DeltaSetProof proofOf(TestNode<Node>& n, const DeltaRevealRecord& record)
+   {
+      auto&      shared = n.system->sharedDatabase;
+      const auto proof  = delta_proof::build(shared);
+      REQUIRE(proof.has_value());
+      CHECK(proof->reveal == record);
+      REQUIRE(!proof->changes.empty());
+      BlockNum previous = 1;
+      for (const auto& bytes : proof->changes)
+      {
+         REQUIRE(isExactPssz<SignedBlock>(std::span<const char>{bytes}));
+         const auto block = psio::from_pssz<SignedBlock>(bytes);
+         const auto num   = block.block.header.blockNum;
+         INFO("header of block " << num);
+         CHECK(num > previous);
+         previous = num;
+         CHECK(num < record.reveal);
+         CHECK(block.block.transactions.empty());
+         CHECK(packedHeaderBlockId(packedSignedBlockHeaderBytes(bytes)) ==
+               n.chain().get_block_id(num));
+      }
+      CHECK(psio::from_pssz<SignedBlock>(proof->changes.front()).block.header.blockNum == 2);
+      // The node's reads of it
+      const auto packed = psio::to_pssz(*proof);
+      CHECK(delta_proof::adminRead(shared, "newest") == std::optional{packed});
+      return *proof;
+   }
+
+   // A database of the test's own, with no state
+   SharedDatabase emptyDatabase()
+   {
+      return SharedDatabase{std::filesystem::temp_directory_path(),
+                            {1ull << 27, 1ull << 27, 1ull << 27, 1ull << 27},
+                            storage::open_mode::temporary};
+   }
+   std::size_t revealRows(SharedDatabase& shared)
+   {
+      std::size_t rows   = 0;
+      auto        writer = shared.createWriter();
+      shared.kvScanSubjective(*writer, DbId::deltaReveal, {},
+                              [&](std::span<const char>, std::span<const char>) { ++rows; });
+      return rows;
+   }
+   // The block `num` is in the database's block log, with nothing but a
+   // header, and is the database's head
+   void logBlock(SharedDatabase& shared, BlockNum num)
+   {
+      auto        writer = shared.createWriter();
+      Database    database{shared, shared.getHead()};
+      auto        session = database.startWrite(writer);
+      BlockHeader header;
+      header.blockNum = num;
+      database.kvPutRaw(DbId::blockLog, psio::to_key(num),
+                        storedFromPacked(psio::to_pssz(Block{header})));
+      shared.setHead(*writer, session.writeRevision(BlockInfo{header}.blockId));
+   }
+   std::string refusal(const auto& f)
+   {
+      try
+      {
+         f();
+      }
+      catch (std::exception& e)
+      {
+         return e.what();
+      }
+      return {};
    }
 }  // namespace
 
@@ -1177,6 +1258,258 @@ TEST_CASE("delta attest: made-up commits of every producer do not stop four prod
       const auto last = ForkDb::readLightHeader(record.headers.back());
       CHECK(ForkDb::confirmBlockNum(record.proof) == std::optional{last.header.blockNum});
       CHECK(node.chain().deltaRevealsRecorded() == 1);
+   }
+}
+
+// What a node gives a node that joins by the attested set
+// (delta-set-attestation.md, section 5, steps 1 and 2; section 10): on a
+// chain whose producers changed once before the set was revealed, from
+// each consensus to the other. The proof has the header of the chain's
+// first block, then those of the change, the last with the proof the
+// outgoing producers give of it; then the record of the revealing block.
+// The twin of the proof's part of rust/node/psinode/src/delta_proof.rs
+// (build, build_before, keep, kept, forget_kept).
+TEST_CASE("delta attest: the proof a node gives a joiner", "[delta-attest][node][delta-proof]")
+{
+   TEST_START(logger);
+   const bool bftFirst = GENERATE(false, true);
+   INFO((bftFirst ? "BFT, then CFT" : "CFT, then BFT"));
+   const ConsensusData     start  = bftFirst ? bft("a", "b", "c", "d") : cft("a", "b", "c");
+   const ConsensusData     change = bftFirst ? cft("a", "b", "c") : bft("a", "b", "c", "d");
+   boost::asio::io_context ctx;
+   NodeSet<any_node>       nodes(ctx);
+   for (std::string_view name : {"a", "b", "c", "d"})
+      nodes.add(AccountNumber{name});
+   nodes.connect_all();
+   boot(nodes[0], start);
+   runFor(ctx, 15s);
+   // (nothing is attested: there is nothing to give)
+   for (auto& n : nodes.nodes)
+   {
+      CHECK(!delta_proof::build(n->system->sharedDatabase).has_value());
+      CHECK(!delta_proof::adminRead(n->system->sharedDatabase, "newest").has_value());
+   }
+   setProducers(nodes.getBlockContext(), change);
+   runFor(ctx, 15s);
+   REQUIRE(!nodes[0].chain().get_head_state()->nextProducers);
+
+   // The change, as the node's record of it has it
+   ProducerChangeRecord changed;
+   {
+      const auto records = nodes[0].chain().lightRecords(DbId::producerChange);
+      REQUIRE(records.size() == 2);
+      changed = psio::from_pssz<ProducerChangeRecord>(records[1].second);
+      REQUIRE(changed.start > 2);
+   }
+   const auto through = irreversibleOnAll(nodes);
+   REQUIRE(through > changed.end);
+   const Checksum256 set{7, 7, 7};
+   const DeltaSetRef ref{.through = through, .id = set};
+   for (auto& n : nodes.nodes)
+      n->node.delta_set_finished(through, set);
+   REQUIRE(waitAttested(ctx, nodes, through, 30s));
+   runFor(ctx, 5s);
+
+   std::optional<DeltaSetProof> first;
+   for (auto& n : nodes.nodes)
+   {
+      INFO("node " << n->node.producer_name().str());
+      auto& node   = n->node;
+      auto& shared = n->system->sharedDatabase;
+      REQUIRE(node.delta_set_attested().has_value());
+      const auto revealedAt = node.delta_set_attested()->first;
+      const auto record     = provenReveal(node, revealedAt, ref);
+      CHECK(record.proofKind ==
+            (bftFirst ? DeltaRevealRecord::endSignature : DeltaRevealRecord::blockConfirm));
+      const auto proof = proofOf(*n, record);
+
+      // Step 1's headers: the first block, then the start, the commit
+      // and the end of the change (one block may be two of them)
+      std::vector<BlockNum> expected{2};
+      for (BlockNum num : {changed.start, changed.commit, changed.end})
+         if (num > expected.back())
+            expected.push_back(num);
+      REQUIRE(proof.changes.size() == expected.size());
+      for (std::size_t i = 0; i < expected.size(); ++i)
+      {
+         const auto block = psio::from_pssz<SignedBlock>(proof.changes[i]);
+         INFO("header " << i << ", of block " << expected[i]);
+         CHECK(block.block.header.blockNum == expected[i]);
+         if (expected[i] == changed.start)
+         {
+            // (with the verify services of the producers it brings in,
+            // where the header has them: not the bytes of a light record)
+            CHECK(block.block.header.newConsensus.has_value());
+            const auto whole = node.chain().get_block_by_num(changed.start);
+            REQUIRE(whole.has_value());
+            CHECK(psio::to_pssz(block.block.header) ==
+                  psio::to_pssz((*whole)->block().header().unpack()));
+         }
+         if (expected[i] != changed.end)
+         {
+            // (the first block ends its own change, and is proven by
+            // nothing: the operator names it)
+            if (expected[i] != 2)
+               CHECK(block.signature.empty());
+            CHECK(!block.auxConsensusData.has_value());
+         }
+         else if (bftFirst)
+         {
+            // The end, with what proves it: under BFT a BlockConfirm of
+            // the block that commits the change
+            CHECK(block.signature.empty());
+            REQUIRE(block.auxConsensusData.has_value());
+            CHECK(*block.auxConsensusData == changed.proof);
+            CHECK(ForkDb::confirmBlockNum(*block.auxConsensusData) ==
+                  std::optional{changed.commit});
+         }
+         else
+         {
+            // under CFT the signature of the end block's producer
+            CHECK(!block.auxConsensusData.has_value());
+            CHECK(block.signature == changed.proof);
+            const auto whole = node.chain().get_block_by_num(changed.end);
+            REQUIRE(whole.has_value());
+            CHECK(block.signature == (*whole)->signature().unpack());
+         }
+      }
+
+      // Of the newest set from before a block: this one, or none
+      CHECK(delta_proof::build(shared, through + 1) == std::optional{proof});
+      CHECK(!delta_proof::build(shared, through).has_value());
+      const auto packed = psio::to_pssz(proof);
+      CHECK(delta_proof::adminRead(shared, "before/" + std::to_string(through + 1)) ==
+            std::optional{packed});
+      CHECK(!delta_proof::adminRead(shared, "before/" + std::to_string(through)).has_value());
+      CHECK(delta_proof::adminRead(shared, "before/4294967295") == std::optional{packed});
+      // (a number as it is written, and nothing else)
+      const auto number = std::to_string(through + 1);
+      for (const std::string& rest : std::vector<std::string>{
+               "", "newer", "newest/", "before", "before/", "before/+" + number,
+               "before/0" + number, "before/" + number + "/", "before/4294967296", "before/-1",
+               "Before/" + number})
+      {
+         INFO("rest: " << rest);
+         CHECK(!delta_proof::adminRead(shared, rest).has_value());
+      }
+      // What psinode's server answers the two targets with
+      // (http::deltaStreamConfig, handle_request.cpp)
+      {
+         const auto config = http::deltaStreamConfig(shared, std::filesystem::path{}, 0ms);
+         REQUIRE(static_cast<bool>(config->proof));
+         CHECK(config->proof("newest") == std::optional{packed});
+         CHECK(config->proof("before/" + std::to_string(through + 1)) == std::optional{packed});
+         CHECK(!config->proof("before/" + std::to_string(through)).has_value());
+         CHECK(http::deltaSetProofTarget == "/native/admin/rs/delta-set-proof/");
+      }
+      // Every node gives the same headers of the changes
+      if (!first)
+         first = proof;
+      else
+         CHECK(proof.changes == first->changes);
+   }
+   REQUIRE(first.has_value());
+   const auto& proof = *first;
+
+   // A node that joined by it keeps it: the headers it was given under
+   // the key of block 0, the record under its block. It has it again as
+   // it was given, for a join that is continued; it gives none on, having
+   // no block after the set's checkpoint.
+   {
+      auto joiner = emptyDatabase();
+      CHECK(!delta_proof::kept(joiner).has_value());
+      CHECK(!delta_proof::build(joiner).has_value());
+      delta_proof::keep(joiner, proof);
+      CHECK(revealRows(joiner) == 2);
+      {
+         auto writer = joiner.createWriter();
+         CHECK(joiner.kvGetSubjective(*writer, DbId::deltaReveal, delta_proof::inheritedKey()) ==
+               std::optional{psio::to_pssz(proof.changes)});
+         CHECK(joiner.kvGetSubjective(*writer, DbId::deltaReveal,
+                                      psio::to_key(proof.reveal.reveal)) ==
+               std::optional{psio::to_pssz(proof.reveal)});
+         CHECK(delta_proof::inheritedKey() == std::vector<char>{0, 0, 0, 0});
+      }
+      CHECK(delta_proof::kept(joiner) == std::optional{proof});
+      CHECK(!delta_proof::build(joiner).has_value());
+      // Once it has the block after the checkpoint, it gives what it was
+      // given: the record, on the headers it holds no block log of
+      logBlock(joiner, through + 1);
+      CHECK(delta_proof::build(joiner) == std::optional{proof});
+      CHECK(delta_proof::kept(joiner) == std::optional{proof});
+      // A joiner that takes an older set forgets the one it kept
+      delta_proof::forgetKept(joiner);
+      CHECK(revealRows(joiner) == 0);
+      CHECK(!delta_proof::kept(joiner).has_value());
+      CHECK(!delta_proof::build(joiner).has_value());
+   }
+   // A node that holds the record and not the headers before it: it
+   // joined after the chain's first producers, and says so
+   {
+      auto joiner = emptyDatabase();
+      auto writer = joiner.createWriter();
+      joiner.kvPutSubjective(*writer, DbId::deltaReveal, psio::to_key(proof.reveal.reveal),
+                             psio::to_pssz(proof.reveal));
+      CHECK(!delta_proof::build(joiner).has_value());
+      logBlock(joiner, through + 1);
+      CHECK(refusal([&] { delta_proof::build(joiner); }) ==
+            "this node has no record of the chain's first producers (it joined after them)");
+      // (and gives a joiner nothing)
+      CHECK(!delta_proof::adminRead(joiner, "newest").has_value());
+      // With the record of a change it has no block of
+      joiner.kvPutSubjective(*writer, DbId::producerChange, psio::to_key(changed.start),
+                             psio::to_pssz(changed));
+      CHECK(refusal([&] { delta_proof::build(joiner); }) ==
+            "block " + std::to_string(changed.start) +
+                ", of the change of the producers that began at block " +
+                std::to_string(changed.start) + ", is not in this node's block log");
+   }
+   // Proofs that are made wrong, for the tests of the check
+   {
+      // (the producers of this chain sign nothing, and where there is no
+      // signature there is none to change: one is put where it would be)
+      CHECK(delta_proof::forged(proof, "bad-signature") == proof);
+      auto with = proof;
+      if (with.reveal.proofKind == DeltaRevealRecord::blockConfirm)
+      {
+         auto confirm = psio::from_pssz<LightBlockConfirm>(with.reveal.proof);
+         REQUIRE(!confirm.commits.empty());
+         confirm.commits.front().signature = {1, 2, 3};
+         with.reveal.proof                 = psio::to_pssz(confirm);
+      }
+      else
+         with.reveal.proof = {1, 2, 3};
+      const auto bad = delta_proof::forged(with, "bad-signature");
+      CHECK(bad.changes == with.changes);
+      CHECK(bad.reveal.headers == with.reveal.headers);
+      CHECK(bad.reveal.proofKind == with.reveal.proofKind);
+      // One bit of it is another: the last byte of the signature
+      REQUIRE(bad.reveal.proof.size() == with.reveal.proof.size());
+      std::size_t differing = 0;
+      for (std::size_t i = 0; i < bad.reveal.proof.size(); ++i)
+         if (bad.reveal.proof[i] != with.reveal.proof[i])
+         {
+            ++differing;
+            CHECK(with.reveal.proof[i] == 3);
+            CHECK(bad.reveal.proof[i] == 2);
+         }
+      CHECK(differing == 1);
+      const auto other = delta_proof::forged(proof, "other-set");
+      CHECK(other.reveal.id != proof.reveal.id);
+      CHECK(other.reveal.proof == proof.reveal.proof);
+      REQUIRE(other.reveal.headers.size() == proof.reveal.headers.size());
+      std::optional<BlockInfo> before;
+      for (const auto& header : other.reveal.headers)
+      {
+         const auto info = ForkDb::readLightHeader(header);
+         if (before)
+            CHECK(info.header.previous == before->blockId);
+         else
+            CHECK(info.header.deltaSet ==
+                  std::optional{DeltaSetRef{.through = through, .id = other.reveal.id}});
+         before = info;
+      }
+      CHECK(delta_proof::forged(proof, "nothing") == proof);
    }
 }
 
