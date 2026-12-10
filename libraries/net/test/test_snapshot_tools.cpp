@@ -15,6 +15,10 @@
 // tools are then run on the directory as `psibase` runs them: wasm
 // programs in a psitest process.
 //
+// The last case is of a chain whose producer has no key: its state
+// signature is the empty one and no other (doc/consensus/header-v2.md,
+// L4), by the cases of doc/consensus/vectors/claim-without-service.json.
+//
 // The tools are built by the wasm part of the build
 // (share/psibase/wasm/psibase-*-snapshot.wasm under the build directory),
 // like the services this program's chains run.
@@ -30,6 +34,8 @@
 #include <psio/to_hex.hpp>
 
 #include <boost/asio/io_context.hpp>
+
+#include <rapidjson/document.h>
 
 #include <catch2/catch_all.hpp>
 
@@ -81,9 +87,9 @@ namespace
       BlockNum head = 0;
    };
 
-   // A chain of one producer with a key, in `dir`. One block has a
-   // snapshot scheduled; the chain goes on after it, and the node is
-   // stopped.
+   // A chain of one producer, with `key` or without a key, in `dir`. One
+   // block has a snapshot scheduled; the chain goes on after it, and the
+   // node is stopped.
    Made makeChain(const std::filesystem::path&          dir,
                   const std::shared_ptr<OpenSSLProver>& key,
                   bool                                  deltas)
@@ -91,7 +97,9 @@ namespace
       Made                    result;
       boost::asio::io_context ctx;
       auto                    prover = std::make_shared<CompoundProver>();
-      prover->add(key);
+      if (key)
+         prover->add(key);
+      const Claim claim = key ? key->get() : Claim{};
       {
          TestNode<cft_node> a{ctx,
                               AccountNumber{"a"},
@@ -100,8 +108,7 @@ namespace
                               std::filesystem::path{},
                               [&](cft_node& node) { node.chain().stateDeltas = deltas; }};
          auto&              chain = a.node.chain();
-         boot(a.node, ConsensusData{CftConsensus{{Producer{AccountNumber{"a"}, key->get()}}}},
-              true);
+         boot(a.node, ConsensusData{CftConsensus{{Producer{AccountNumber{"a"}, claim}}}}, !!key);
          runFor(ctx, 5s);
          REQUIRE(chain.commit_index() >= 3);
          // The block being built has a snapshot scheduled. (On a chain of
@@ -133,7 +140,9 @@ namespace
          REQUIRE(signed_);
          REQUIRE(result.signatures.size() == 1);
          CHECK(result.signatures[0].account == AccountNumber{"a"});
-         CHECK(result.signatures[0].claim == key->get());
+         CHECK(result.signatures[0].claim == claim);
+         // (a producer without a key signs with the empty signature)
+         CHECK(result.signatures[0].rawData.empty() == !key);
          CHECK(result.checksum.headDelta.has_value() == deltas);
          // The snapshot is not of the head: the chain goes on
          const auto at = chain.commit_index();
@@ -548,4 +557,104 @@ TEST_CASE("no snapshot file is made of a block whose delta the directory does no
                                 hexOf(made.id)));
    // (the tool opens its file after it has chosen the snapshot)
    CHECK(!std::filesystem::exists(file));
+}
+
+// doc/consensus/header-v2.md, L4, in a snapshot file: the state signature
+// of a producer without a key is the empty one, and no other bytes. The
+// file of such a chain loads; the same file with bytes where the signature
+// is does not.
+TEST_CASE("a snapshot file of a chain whose producer has no key", "[snapshot-tools][no-service]")
+{
+   using Catch::Matchers::ContainsSubstring;
+   TEST_START(logger);
+   // The cases
+   rapidjson::Document doc;
+   {
+      std::ifstream in{PSIBASE_CLAIM_WITHOUT_SERVICE_VECTORS, std::ios::binary};
+      REQUIRE(in.good());
+      std::string text{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+      doc.Parse(text.data(), text.size());
+      REQUIRE(!doc.HasParseError());
+   }
+   const std::string why{doc["why"].GetString()};
+   CHECK(why == noServiceProof);
+   struct Case
+   {
+      std::vector<char> proof;
+      bool              accepted;
+   };
+   std::vector<Case> cases;
+   for (const auto& c : doc["cases"].GetArray())
+   {
+      if (std::string_view{c["where"].GetString()} != "a state signature of a snapshot")
+         continue;
+      std::string_view text{c["proof"].GetString(), c["proof"].GetStringLength()};
+      std::string_view outcome{c["outcome"].GetString()};
+      REQUIRE((outcome == "accepted" || outcome == "refused"));
+      auto nibble = [](char ch) -> unsigned
+      { return ch <= '9' ? ch - '0' : (ch | 0x20) - 'a' + 10; };
+      std::vector<char> proof;
+      for (std::size_t i = 0; i + 1 < text.size(); i += 2)
+         proof.push_back(static_cast<char>(nibble(text[i]) * 16 + nibble(text[i + 1])));
+      cases.push_back({std::move(proof), outcome == "accepted"});
+   }
+   REQUIRE(cases.size() == 3);
+
+   TempDir dir{"snapshot-tools"};
+   std::filesystem::create_directories(dir.path);
+   const auto made = makeChain(dir.path / "a", nullptr, true);
+   REQUIRE(made.checksum.headDelta.has_value());
+   const auto file = (dir.path / "a.snapshot").string();
+   {
+      auto [status, said] = tool(dir.path, "create-snapshot", {(dir.path / "a").string(), file});
+      INFO(said);
+      REQUIRE(status == 0);
+   }
+   const auto bytes  = bytesOf(file);
+   const auto footer = footerOf(bytes);
+   REQUIRE(footer.checksum.has_value());
+   CHECK(*footer.checksum == made.checksum);
+   REQUIRE(footer.signatures.size() == 1);
+   CHECK(footer.signatures[0].account == AccountNumber{"a"});
+   CHECK(footer.signatures[0].claim == Claim{});
+   CHECK(footer.signatures[0].rawData.empty());
+
+   int accepted = 0, refused = 0;
+   for (const auto& c : cases)
+   {
+      INFO("a proof of " << c.proof.size() << " bytes");
+      const auto name       = "proof-" + std::to_string(accepted + refused);
+      const auto target     = dir.path / name;
+      const auto other      = (dir.path / (name + ".snapshot")).string();
+      auto       signatures = footer.signatures;
+      signatures[0].rawData = c.proof;
+      const auto changed    = withFooter(bytes, footer.checksum, signatures);
+      // (the case that is accepted is the file as the tool made it)
+      CHECK((changed == bytes) == c.proof.empty());
+      write(other, changed);
+      auto [status, said] = load(dir.path, target, other);
+      INFO(said);
+      if (c.accepted)
+      {
+         ++accepted;
+         CHECK(c.proof.empty());
+         CHECK(status == 0);
+         CHECK_THAT(said, ContainsSubstring("Verified signature"));
+         CHECK_THAT(said, ContainsSubstring("Snapshot successfully loaded"));
+         CHECK(said.find("Signature verification failed") == std::string::npos);
+         CHECK(storedReference(target, made.id) == made.checksum.headDelta);
+      }
+      else
+      {
+         ++refused;
+         CHECK(status == 1);
+         CHECK_THAT(said, ContainsSubstring("Signature verification failed: " + why));
+         CHECK_THAT(said, ContainsSubstring("Snapshot is not signed by the block producers"));
+         CHECK(said.find("Snapshot successfully loaded") == std::string::npos);
+         SharedDatabase database{target, sizes, storage::open_mode::read_only};
+         CHECK(database.headBlockNum() == 0);
+      }
+   }
+   CHECK(accepted == 1);
+   CHECK(refused == 2);
 }
