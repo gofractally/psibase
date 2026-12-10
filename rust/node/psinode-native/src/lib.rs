@@ -64,3 +64,67 @@ pub mod vm_engine;
 pub mod watchdog;
 
 pub use error::{Error, Result};
+
+/// SHA-256 as the node computes it (`psibase::sha256`, the hash of block ids,
+/// merkle nodes and signed digests): the answers are fixed, and the speed is
+/// the processor's SHA instructions where it has them (Cargo.toml, `sha2`).
+#[cfg(test)]
+mod sha256_tests {
+    fn hex(data: &[u8]) -> String {
+        data.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn pattern(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i * 31 + (i >> 8) * 7) as u8).collect()
+    }
+
+    /// FIPS 180-4 answers, and inputs around the block and padding edges (the
+    /// last two digests are what the portable code gave before the feature).
+    #[test]
+    fn known_answers() {
+        let cases: [(&[u8], &str); 3] = [
+            (b"", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+            (b"abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+            (
+                b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+                "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(hex(&psibase::sha256(input)[..]), expected);
+        }
+        let million_a = vec![b'a'; 1_000_000];
+        assert_eq!(
+            hex(&psibase::sha256(&million_a)[..]),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+        );
+        // One digest over the digests of every length from 0 to 300 bytes:
+        // each position of the padding in a block, and several blocks.
+        let mut all = Vec::new();
+        for len in 0..=300 {
+            all.extend_from_slice(&psibase::sha256(&pattern(len))[..]);
+        }
+        assert_eq!(
+            hex(&psibase::sha256(&all)[..]),
+            "3ce773973a475c54363cfa63a018f93f9e497aa7d00f5e20a233b79d4b3a1507"
+        );
+        assert_eq!(
+            hex(&psibase::sha256(&pattern(1 << 20))[..]),
+            "e98c46781adca31c1f87ee1bcf87ffb51b868a43ad473cbc1a12486caf9b7ed9"
+        );
+    }
+
+    /// `cargo test -r -p psinode-native --lib sha256_tests::speed -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a measurement: prints ns per byte over 1 MiB"]
+    fn speed() {
+        let data = pattern(1 << 20);
+        let mut best = f64::MAX;
+        for _ in 0..50 {
+            let start = std::time::Instant::now();
+            std::hint::black_box(psibase::sha256(std::hint::black_box(&data)));
+            best = best.min(start.elapsed().as_nanos() as f64 / data.len() as f64);
+        }
+        println!("sha256 over 1 MiB: {best:.3} ns/byte (best of 50)");
+    }
+}
