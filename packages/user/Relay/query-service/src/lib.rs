@@ -148,22 +148,38 @@ pub struct Times {
 /// store does not hold it.
 pub const CONTENT_REQUEST: &str = "application/x-relay-content";
 
+/// `ipfs+1`, this chain's content store's query service, as this service
+/// calls it: the one action that serves its requests.
+mod ipfs_queries {
+    #[psibase::service(name = "ipfs+1", dispatch = false)]
+    #[allow(non_snake_case, unused_variables)]
+    pub mod service {
+        #[action]
+        fn serveSys(request: psibase::HttpRequest, socket: Option<i32>, user: Option<psibase::AccountNumber>) -> Option<psibase::HttpReply> {
+            unimplemented!()
+        }
+    }
+}
+
 /// CONTENT OF THIS CHAIN'S OWN CONTENT STORE (`ipfs`), by the content id
 /// of one raw chunk (36 bytes), at most `most` bytes: a profile document
-/// or an icon somebody stored here. Nothing: the store does not hold it,
-/// it is larger, or its bytes are where a query of this service cannot
-/// read them. The bytes are checked against the id.
+/// or an icon somebody stored here. ASKED OF THE STORE'S OWN QUERY
+/// SERVICE, on chain (its door for one chunk's bytes): a service does not
+/// read another service's rows. Nothing: the store does not hold it, or
+/// it is larger. The bytes are checked against the id.
 pub fn stored(id: &[u8], most: usize) -> Option<Vec<u8>> {
-    if !relay_core::is_content_id(id) {
-        return None;
-    }
-    let digest: psibase::Checksum256 = id[4..].try_into().ok()?;
-    let (db, key, size) = ipfs::store::chunk_row(ipfs::Wrapper::SERVICE, &digest)?;
-    if size as usize > most {
-        return None;
-    }
-    let bytes = psibase::kv_get_bytes(&psibase::KvHandle::new(db, &key, psibase::KvMode::Read), &())?;
-    (psibase::sha256(&bytes) == digest).then_some(bytes)
+    let content = ipfs_core::Cid::from_bytes(id).filter(|id| id.is_raw())?;
+    let request = psibase::HttpRequest {
+        host: String::new(),
+        method: "POST".into(),
+        target: "/graphql".to_string().into(),
+        contentType: "application/x-ipfs-chunk".into(),
+        headers: Vec::new(),
+        body: content.to_string().into_bytes().into(),
+    };
+    let reply = <ipfs_queries::Wrapper as psibase::ServiceWrapper>::call().serveSys(request, None, None)?;
+    let bytes: Vec<u8> = reply.body.into();
+    (reply.status == 200 && bytes.len() <= most && psibase::sha256(&bytes) == content.digest).then_some(bytes)
 }
 
 /// The display members of a profile document kept here: (`name`,
