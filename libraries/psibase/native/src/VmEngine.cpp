@@ -658,6 +658,21 @@ namespace psibase
        : impl{std::make_shared<WasmCacheImpl>(&engine, std::move(cache))}
    {
    }
+   WasmCache WasmCache::metered(uint32_t cacheSize, std::shared_ptr<NativeAotCache> artifacts)
+   {
+      auto& engine = vm::selected();
+      if (!engine.makeMeteredCache)
+         throw std::runtime_error("execution engine " + std::string(engine.name) +
+                                  " cannot count gas");
+      if (vm::serviceDebugging() && !engine.serviceDebugging)
+         throw std::runtime_error("execution engine " + std::string(engine.name) +
+                                  " cannot debug services");
+      return WasmCache{engine, engine.makeMeteredCache(cacheSize, std::move(artifacts))};
+   }
+   bool WasmCache::isMetered() const
+   {
+      return impl->cache->isMetered();
+   }
    WasmCache::WasmCache(const WasmCache& src) : impl{src.impl} {}
    WasmCache::WasmCache(WasmCache&& src) : impl{std::move(src.impl)} {}
    WasmCache::~WasmCache() {}
