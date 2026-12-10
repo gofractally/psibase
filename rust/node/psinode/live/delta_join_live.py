@@ -429,7 +429,17 @@ class Live:
             files = os.listdir(os.path.join(k.dir, merged)) if os.path.isdir(os.path.join(k.dir, merged)) else []
             self.check(killed, 'k%s killed (SIGKILL) %s; its merged directory: %d files, %d partial'
                        % (stage, what, len(files), len([f for f in files if f.endswith('.partial')])))
+            # The mark of a join that did not finish: there once something
+            # was applied, and then only the join opens the database.
+            mark = os.path.join(k.dir, 'join-unfinished')
+            if stage in ('applied', 'tail'):
+                line = open(mark).read() if os.path.exists(mark) else None
+                self.check(line == trusted[1].upper() + '\n', 'its database has the mark of a join that did not finish, with the trusted head: %s' % mark)
+                self.refused(k, [], [JOIN_UNFINISHED])
+            else:
+                self.check(not os.path.exists(mark), 'nothing was applied: its database has no mark')
             k.start(extra=options, env=env)
+            self.check(not os.path.exists(mark), 'started again with the options the join ends and the mark is gone')
             text = k.log_text()
             line = self.joined_line(k)
             again = 'an empty database' in text
@@ -684,6 +694,9 @@ class Live:
         self.same_sets(producers + [j, h], 'the seven producers, j and h, since h joined', least=5, since=trusted[0])
         self.end_load()
         self.stop_all()
+
+
+JOIN_UNFINISHED = 'this database holds a join by deltas that did not finish: start with --delta-sync-from to continue it'
 
 
 def main():

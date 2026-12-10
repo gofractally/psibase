@@ -69,7 +69,7 @@ pub fn delta_sync(
 ) -> Result<Synced, String> {
     std::fs::create_dir_all(database).map_err(|e| format!("{}: {e}", database.display()))?;
     let config = DatabaseConfig::with_sizes(32 * 1024 * 1024);
-    let shared = SharedDatabase::open(database, &config, OpenMode::Resize)
+    let shared = SharedDatabase::open_to_join(database, &config, OpenMode::Resize)
         .map_err(|e| format!("{}: {e}", database.display()))?;
     // (a system context to name the store; nothing is ever executed in it)
     let wasm_cache = WasmCache::new(1, None).map_err(|e| e.to_string())?;
@@ -132,6 +132,9 @@ pub fn delta_sync(
     result.fetching += started.elapsed();
 
     let mut head = None;
+    if !headers.is_empty() {
+        state_deltas::mark_join(database, trusted_head.as_ref()).map_err(|e| format!("{}: {e}", state_deltas::join_mark(database).display()))?;
+    }
     for (i, next) in headers.iter().enumerate() {
         let number = first + i as u32;
         let started = Instant::now();
@@ -154,6 +157,7 @@ pub fn delta_sync(
         state_deltas::finish_join(&system_context, &writer, head).map_err(|e| e.to_string())?;
     }
     result.head = head.or(local_head).map(|head| (head.header.blockNum, head.blockId));
+    state_deltas::unmark_join(database).map_err(|e| format!("{}: {e}", state_deltas::join_mark(database).display()))?;
     Ok(result)
 }
 
@@ -246,6 +250,10 @@ struct Taking {
 /// says so). The caller that can should ask the peer for that header
 /// first (`crate::delta_join`).
 pub struct Join {
+    /// The database's directory, and whether this join has put its mark
+    /// there (`state_deltas::join_mark`).
+    database: std::path::PathBuf,
+    marked: bool,
     system_context: Rc<SystemContext>,
     writer: psinode_native::db::WriterPtr,
     store: std::path::PathBuf,
@@ -275,13 +283,14 @@ impl Join {
     /// anywhere else.
     pub fn open(database: &Path, config: &DatabaseConfig, options: JoinOptions) -> Result<Join, String> {
         std::fs::create_dir_all(database).map_err(|e| format!("{}: {e}", database.display()))?;
-        let shared = SharedDatabase::open(database, config, OpenMode::Resize)
+        let shared = SharedDatabase::open_to_join(database, config, OpenMode::Resize)
             .map_err(|e| format!("{}: {e}", database.display()))?;
         // (a system context to name the store; nothing is ever executed in it)
         let wasm_cache = WasmCache::new(1, None).map_err(|e| e.to_string())?;
         let system_context = Rc::new(SystemContext::new(shared.clone(), wasm_cache));
         let writer = shared.create_writer();
         let store = state_deltas::directory_of(&shared.directory());
+        let database = database.to_path_buf();
         let local_head = {
             let db = Database::new(shared.clone(), shared.get_head());
             let _reading = db.start_read().map_err(|e| e.to_string())?;
@@ -291,6 +300,8 @@ impl Join {
         };
         let from = local_head.as_ref().map(|head| head.header.blockNum);
         Ok(Join {
+            database,
+            marked: false,
             system_context,
             writer,
             merged: psinode_native::state_delta_merger::merged_directory(&store),
@@ -309,6 +320,28 @@ impl Join {
             whole: None,
             since: Instant::now(),
         })
+    }
+
+    /// The mark of an unfinished join is put, and synced, before the
+    /// first thing of this join is applied.
+    fn mark(&mut self) -> Result<(), String> {
+        if !self.marked {
+            state_deltas::mark_join(&self.database, self.options.trusted_head.as_ref())
+                .map_err(|e| format!("{}: {e}", state_deltas::join_mark(&self.database).display()))?;
+            self.marked = true;
+        }
+        Ok(())
+    }
+
+    /// Whether the database held an unfinished join, or holds this one.
+    pub fn is_marked(&self) -> bool {
+        state_deltas::join_is_unfinished(&self.database)
+    }
+
+    /// The join has ended at the block it was for: the mark is removed.
+    pub fn unmark(&mut self) -> Result<(), String> {
+        self.marked = false;
+        state_deltas::unmark_join(&self.database).map_err(|e| format!("{}: {e}", state_deltas::join_mark(&self.database).display()))
     }
 
     /// The head of the database as it is now.
@@ -356,6 +389,7 @@ impl Join {
         if self.waiting.is_empty() {
             return Ok(());
         }
+        self.mark()?;
         let started = Instant::now();
         let group: Vec<(&[u8], &BlockHeader)> = self.waiting.iter().map(|(bytes, header)| (&bytes[..], header)).collect();
         let first = group[0].1.blockNum - 1;
@@ -558,6 +592,7 @@ impl Join {
                     maps.push(Mapped::open(&path).map_err(|e| format!("{}: {e}", path.display()))?);
                 }
                 let slices: Vec<&[u8]> = maps.iter().map(|m| m.as_ref()).collect();
+                self.mark()?;
                 // The node that starts on this database goes on merging
                 // from here: the schedule is its own before the state is
                 // (a join stopped between the two has no state and takes
@@ -746,7 +781,14 @@ pub fn delta_sync_stream(
             progress(head, deltas);
         }
     })?;
-    join.finish(notes).map_err(|e| format!("{address}: {e}"))
+    // (a tool: it takes what the node has. The mark of this join goes
+    // when the stream ended as it should)
+    let marked = state_deltas::join_is_unfinished(database);
+    let synced = join.finish(notes).map_err(|e| format!("{address}: {e}"))?;
+    if marked {
+        state_deltas::unmark_join(database).map_err(|e| format!("{}: {e}", state_deltas::join_mark(database).display()))?;
+    }
+    Ok(synced)
 }
 
 /// One `GET` of `target` from the HTTP listener at `address` (`host:port`,

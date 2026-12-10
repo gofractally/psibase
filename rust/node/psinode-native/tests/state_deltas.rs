@@ -1203,3 +1203,35 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
     });
     assert_eq!(applied, Ok([5, 1, 0]));
 }
+
+/// A database that holds a join by deltas that did not finish is opened
+/// by the join alone: everything else that opens a database, and the
+/// check of the files of the deltas, is refused with one text.
+#[test]
+fn a_database_with_an_unfinished_join_is_opened_only_by_the_join() {
+    let scratch = Scratch::new("join-mark");
+    let database = scratch.join("node");
+    let config = DatabaseConfig::with_sizes(1 << 28);
+    drop(SharedDatabase::open(&database, &config, OpenMode::CreateNew).unwrap());
+    let trusted: Checksum256 = [0xAB; 32].into();
+    state_deltas::mark_join(&database, Some(&trusted)).unwrap();
+    let mark = database.join("join-unfinished");
+    assert_eq!(state_deltas::join_mark(&database), mark);
+    assert_eq!(std::fs::read_to_string(&mark).unwrap(), format!("{}\n", "AB".repeat(32)));
+    const TEXT: &str = "this database holds a join by deltas that did not finish: start with --delta-sync-from to continue it";
+    for mode in [OpenMode::ReadOnly, OpenMode::ReadWrite, OpenMode::Resize] {
+        let refused = SharedDatabase::open(&database, &config, mode).map(|_| ()).unwrap_err().to_string();
+        assert_eq!(refused, TEXT);
+    }
+    let deltas = state_deltas::directory_of(&database);
+    assert_eq!(psinode_native::state_delta_prune::check(&deltas).map(|_| ()).unwrap_err(), TEXT);
+    drop(SharedDatabase::open_to_join(&database, &config, OpenMode::Resize).unwrap());
+    // With no trusted head the line is `-`; putting the mark again is no error.
+    state_deltas::mark_join(&database, None).unwrap();
+    assert_eq!(std::fs::read_to_string(&mark).unwrap(), "-\n");
+    state_deltas::unmark_join(&database).unwrap();
+    state_deltas::unmark_join(&database).unwrap();
+    assert!(!state_deltas::join_is_unfinished(&database));
+    drop(SharedDatabase::open(&database, &config, OpenMode::Resize).unwrap());
+    assert!(psinode_native::state_delta_prune::check(&deltas).is_ok());
+}

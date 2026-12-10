@@ -87,6 +87,9 @@ enum Found {
     HasState,
     /// The peer has no attested set it can prove.
     Nothing,
+    /// The database holds an unfinished join and a state, and no proof
+    /// of an attested set: the join was begun with `--trusted-head`.
+    NoProofKept,
 }
 
 /// Steps 1 and 2 of `doc/consensus/delta-set-attestation.md`, section 5:
@@ -101,7 +104,7 @@ fn attested(settings: &Settings, address: &str, host: &str, genesis: &Checksum25
         let _ = psinode_storage::wait_unlocked(&state, Duration::from_secs(2));
     }
     std::fs::create_dir_all(&settings.database).map_err(|e| format!("{}: {e}", settings.database.display()))?;
-    let shared = SharedDatabase::open(&settings.database, &settings.db, psinode_storage::OpenMode::Resize)
+    let shared = SharedDatabase::open_to_join(&settings.database, &settings.db, psinode_storage::OpenMode::Resize)
         .map_err(|e| format!("{}: {e}", settings.database.display()))?;
     let has_state = {
         let db = Database::new(shared.clone(), shared.get_head());
@@ -110,6 +113,9 @@ fn attested(settings: &Settings, address: &str, host: &str, genesis: &Checksum25
             .map_err(|e| e.to_string())?
             .is_some_and(|status| status.head.is_some())
     };
+    if has_state && psinode_native::state_deltas::join_is_unfinished(&settings.database) {
+        return unfinished(settings, &shared, genesis);
+    }
     if has_state {
         return Ok(Found::HasState);
     }
@@ -138,6 +144,53 @@ fn attested(settings: &Settings, address: &str, host: &str, genesis: &Checksum25
         found.changes,
         psio::hex::to_hex(genesis).to_lowercase());
     Ok(Found::Attested(found))
+}
+
+/// A database that holds a join from an attested set that did not
+/// finish, and has a state: the join is continued to the block the set
+/// was proven by. The proof is the one the store kept when the join
+/// began ([`crate::delta_proof::keep`]); it is checked again from the
+/// chain's first block as `--trusted-genesis` names it now, so that a
+/// store whose join was of another chain is refused and nothing more is
+/// applied to it. (The check needs a database with no state: an empty
+/// one beside the mark, `join-unfinished.proof-check`, removed again.)
+fn unfinished(settings: &Settings, shared: &psinode_native::db::SharedDatabase, genesis: &Checksum256) -> Result<Found, String> {
+    use psinode_native::db::SharedDatabase;
+    let Some(proof) = crate::delta_proof::kept(shared).map_err(|e| format!("{UNFINISHED_OTHER}: {e}"))? else {
+        return Ok(Found::NoProofKept);
+    };
+    let scratch = settings.database.join("join-unfinished.proof-check");
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
+    let checked = (|| {
+        let config = psinode_storage::DatabaseConfig::with_sizes(32 * 1024 * 1024);
+        let empty = SharedDatabase::open(&scratch, &config, psinode_storage::OpenMode::Resize).map_err(|e| e.to_string())?;
+        let wasm_cache = psinode_native::vm_engine::WasmCache::new(16, None).map_err(|e| e.to_string())?;
+        let system_context = std::rc::Rc::new(psinode_native::system_context::SystemContext::new(empty, wasm_cache));
+        let chain = psinode_native::fork_db::ForkDb::new(system_context).map_err(|e| e.to_string())?;
+        crate::delta_proof::verify(&chain, genesis, &proof)
+    })();
+    let _ = std::fs::remove_dir_all(&scratch);
+    let found = checked.map_err(|e| format!("{UNFINISHED_OTHER}: {e}. Nothing was applied"))?;
+    log::info!(target: "psinode",
+        "Delta join: this database holds a join that did not finish: it is continued. ATTESTED: the delta set at block {} is {}; block {} {} names it (the proof the join began with, checked again from the chain's first block {})",
+        found.set.through,
+        psio::hex::to_hex(&found.set.id).to_lowercase(),
+        found.reveal,
+        psio::hex::to_hex(&found.reveal_id).to_lowercase(),
+        psio::hex::to_hex(genesis).to_lowercase());
+    Ok(Found::Attested(found))
+}
+
+/// What a database with an unfinished join of another chain is refused
+/// with (before the reason).
+pub const UNFINISHED_OTHER: &str =
+    "this database holds a join by deltas that did not finish, and it is not of the chain the options name";
+
+fn state_deltas_unmark(settings: &Settings) -> Result<(), String> {
+    use psinode_native::state_deltas::{join_mark, unmark_join};
+    pause_for("unmark");
+    unmark_join(&settings.database).map_err(|e| format!("{}: {e}", join_mark(&settings.database).display()))
 }
 
 fn pause_for(stage: &str) {
@@ -182,6 +235,10 @@ pub fn join(settings: &Settings, options: &DeltaSync) -> Result<Outcome, String>
                 return Ok(Outcome::HasState);
             }
             Found::HasState => {}
+            Found::NoProofKept if options.trusted_head.is_none() => {
+                return Err("this database holds a join by deltas that did not finish, begun with --trusted-head and not from an attested set: give the --trusted-head again to continue it".to_string());
+            }
+            Found::NoProofKept => {}
             Found::Nothing if options.trusted_head.is_none() => {
                 return Err(format!(
                     "{address}: the node has no attested delta set it can prove from the chain's first block (none is attested yet; or it joined by --trusted-head; or it joined by an attested set and no later set is proven yet). Nothing was applied. With --trusted-head the node's newest set before that block is taken, unattested"
@@ -232,6 +289,26 @@ fn join_from(
         JoinOptions { from_set: true, trusted_head: Some(trusted), batch, attested },
     )?;
     let from = join.head();
+    let marked = join.is_marked();
+    if let (true, Some((head, own))) = (marked, from) {
+        // The state of an unfinished join is of the chain the options
+        // name, as far as the node the deltas come from can say: its
+        // block of the head's number is the head. (Past the trusted
+        // block the database's own block is held to it below.)
+        if head >= 3 && head < number {
+            let theirs = http_get(address, host, &format!("{}{}/next-header", crate::http::STATE_DELTA_TARGET, head - 1))?
+                .map(|bytes| psibase::packed_header_block_id(&bytes).map_err(|e| format!("{address}: the header of block {head}: {e}")))
+                .transpose()?;
+            if theirs != Some(own) {
+                return Err(format!(
+                    "{UNFINISHED_OTHER}: block {head} of it is {}, and {address} has {}. Nothing was applied",
+                    hex(&own),
+                    theirs.map_or_else(|| "no such block".to_string(), |id| hex(&id))
+                ));
+            }
+        }
+        log::info!(target: "psinode", "Delta join: this database holds a join that did not finish, at block {head}: it is continued");
+    }
     if let Some((head, _)) = from {
         if head >= number {
             // The database is past the trusted block: it must have it.
@@ -245,10 +322,17 @@ fn join_from(
         }
         if head >= target {
             log::info!(target: "psinode", "Delta join: the database is at block {head}, at or past the block before the trusted block {number}: nothing to take");
+            if marked {
+                // (a join that ended and was stopped before its mark went)
+                join.unmark()?;
+                log::info!(target: "psinode", "Delta join: the mark of a join that did not finish is removed: the database is at the block the join was for");
+            }
             return Ok(Outcome::AtTrusted);
         }
         let behind = target - head;
-        if behind <= threshold {
+        // (an unfinished join is continued by deltas however near it is:
+        // what it applied is not yet tied to the trusted block)
+        if behind <= threshold && !marked {
             log::info!(target: "psinode", "Delta join: the database is at block {head}, {behind} blocks before block {target}: within delta-sync-threshold ({threshold}), it catches up by blocks");
             return Ok(Outcome::Near { behind });
         }
@@ -312,6 +396,10 @@ fn join_from(
             "{address}: the stream ended at block {head}, before block {target}, the block before the trusted block"
         ));
     }
+    // The join is at the block it was for, and every header after what
+    // it applied led to the trusted block: the state is one a node
+    // starts on.
+    state_deltas_unmark(settings)?;
     log::info!(target: "psinode",
         "Delta join: at block {head} in {:.1} s{}; {} block deltas, {} bytes. The trusted block {} is run next, from a peer",
         started.elapsed().as_secs_f64(),

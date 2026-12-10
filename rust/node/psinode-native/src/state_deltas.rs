@@ -60,6 +60,60 @@ pub fn directory_of(database: &Path) -> PathBuf {
     database.join("state-deltas")
 }
 
+/// What a database that holds a join by deltas that did not finish is
+/// refused with by everything that opens it but the join
+/// ([`join_mark`]).
+pub const JOIN_UNFINISHED: &str =
+    "this database holds a join by deltas that did not finish: start with --delta-sync-from to continue it";
+
+/// The mark of a join by deltas that has not finished: the file
+/// `<database>/join-unfinished`, at the root of the database's directory
+/// wherever a node keeps its deltas. It is there, and synced, before
+/// the first delta of a join is applied, and is removed when the join has
+/// ended at the block it was for ([`mark_join`], [`unmark_join`]). While
+/// it is there the state is not one a node starts on: what was applied is
+/// the word of the node it came from until the headers after it have led
+/// to the block the operator trusts. A file and not a row: it is there
+/// before the first transaction of the store and gone after the last,
+/// and it is no state of the chain.
+pub fn join_mark(database: &Path) -> PathBuf {
+    database.join("join-unfinished")
+}
+
+/// Whether `database` holds a join that did not finish.
+pub fn join_is_unfinished(database: &Path) -> bool {
+    join_mark(database).exists()
+}
+
+/// [`JOIN_UNFINISHED`] if `database` holds a join that did not finish.
+pub fn refuse_unfinished_join(database: &Path) -> Result<()> {
+    check(!join_is_unfinished(database), JOIN_UNFINISHED)
+}
+
+/// Puts the mark ([`join_mark`]) and syncs it. One line, for the
+/// operator: the trusted head in upper-case hex, or `-`. It is not read
+/// back.
+pub fn mark_join(database: &Path, trusted_head: Option<&Checksum256>) -> std::io::Result<()> {
+    use std::io::Write;
+    let mark = join_mark(database);
+    std::fs::create_dir_all(database)?;
+    let mut file = std::fs::File::create(&mark)?;
+    let line = trusted_head.map_or_else(|| "-".to_string(), |id| psio::hex::to_hex(id));
+    file.write_all(format!("{line}\n").as_bytes())?;
+    file.sync_all()?;
+    std::fs::File::open(database)?.sync_all()
+}
+
+/// Removes the mark ([`join_mark`]); nothing if there is none.
+pub fn unmark_join(database: &Path) -> std::io::Result<()> {
+    let mark = join_mark(database);
+    match std::fs::remove_file(&mark) {
+        Ok(()) => std::fs::File::open(database)?.sync_all(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 fn file_of(directory: &Path, block_id: &Checksum256) -> PathBuf {
     directory.join(format!("{}.delta", psio::hex::to_hex(block_id)))
 }

@@ -137,6 +137,32 @@ class Live(delta_join_live.Live):
         self.follows(node, follow, what, blocks=8)
         return node
 
+    def unfinished_attested_join(self, name, source, follow, what):
+        """A join from the attested set that is killed inside the block
+        deltas after the set: the database is refused without the option,
+        refused with the id of another chain's first block, and continued
+        with the options it began with."""
+        genesis = follow.api().get_block_header(3)['previous']
+        node = self.node(name, peers=[source.socket])
+        options = ['--delta-sync-from', source.socket, '--trusted-genesis', genesis]
+        env = {'PSINODE_RS_TEST_DELTA_JOIN_BATCH': '1'}
+        killed = self.kill_at(node, 'tail', options, env=env)
+        mark = os.path.join(node.dir, 'join-unfinished')
+        self.check(killed and os.path.exists(mark), '%s: %s is killed (SIGKILL) inside the block deltas after the attested set; its database has the mark %s'
+                   % (what, name, mark))
+        self.refused(node, [], [delta_join_live.JOIN_UNFINISHED])
+        other = genesis[:-2] + ('00' if genesis[-2:] != '00' else '01')
+        self.refused(node, ['--delta-sync-from', source.socket, '--trusted-genesis', other],
+                     ['this database holds a join by deltas that did not finish, and it is not of the chain the options name'])
+        self.check(os.path.exists(mark), '%s: the mark is still there after the two refusals' % what)
+        node.start(extra=options, env=env)
+        text = node.log_text()
+        self.check('this database holds a join that did not finish: it is continued. ATTESTED' in text and not os.path.exists(mark),
+                   '%s: started again with the options it began with, the join is continued from the proof it kept and the mark is gone: %s'
+                   % (what, ' | '.join(l.split('Delta join: ')[1][:110] for l in text.splitlines() if 'Delta join' in l)[-460:]))
+        self.follows(node, follow, what, blocks=6)
+        return node
+
     def new_key(self, node):
         """A secp256k1 key the node makes and keeps: its claim. The key
         itself is read from the node's config file, where the node wrote
@@ -389,6 +415,9 @@ class Live(delta_join_live.Live):
         # a chain of joins: m from k alone, which joined from b
         self.can_give(k, attested_of(k)[0])
         m = self.attested_join('m', k, [k], a, 'one producer, from the node that joined')
+        q = self.unfinished_attested_join('q', a, a, 'one producer, a join that did not finish')
+        q.stop()
+        self.nodes.remove(q)
         # the fallback: u joined by --trusted-head and has no proof to give
         u = self.node('u', peers=[a.socket])
         u.start(extra=self.join_options(a, self.trusted_of(a, back=3)))

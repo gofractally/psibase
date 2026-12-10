@@ -1052,6 +1052,10 @@ fn run_with(
     // anything of the node is on it. The join has the store to itself and
     // closes it again.
     crate::delta_join::join(settings, &options.rust.delta_sync)?;
+    // A database a join by deltas did not finish on is not one a node
+    // starts on (`state_deltas::join_mark`). (A join that was asked for
+    // and is within the threshold of its block leaves no mark.)
+    psinode_native::state_deltas::refuse_unfinished_join(&settings.database).map_err(|e| e.to_string())?;
     let (system_context, shared) = open_database(settings)?;
     // The merge thread (doc/consensus/state-deltas.md, section 12): it
     // merges block deltas as their blocks become irreversible and writes

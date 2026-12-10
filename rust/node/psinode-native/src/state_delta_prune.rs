@@ -282,6 +282,10 @@ pub struct Checked {
 /// for `psinode-rs-delta-merge --check`; the node does not call it.
 pub fn check(deltas: &Path) -> Result<(Vec<Checked>, Vec<PathBuf>), String> {
     use crate::state_delta_set::{file_of, made_of_bytes, set_directory};
+    // (the deltas are in a directory of the database's)
+    if deltas.ancestors().skip(1).take(2).any(crate::state_deltas::join_is_unfinished) {
+        return Err(crate::state_deltas::JOIN_UNFINISHED.to_string());
+    }
     let (sets, merged) = (sets_directory(deltas), merged_directory(deltas));
     let mut named = BTreeSet::new();
     let mut checked = Vec::new();

@@ -872,6 +872,27 @@ takes a set again from its first chunk; one stopped after it has the
 checkpoint as its head, can name that block's delta, and goes on with
 the block deltas.
 
+**The mark of a join that did not finish.** The file
+`<database>/join-unfinished`, at the root of the database's directory
+(wherever a node keeps its deltas), is created and synced before the
+first thing of a join is applied (the set, or the first group of block
+deltas) and removed when the join has ended at the block before the
+trusted one. Its content is one line for the operator, the trusted head
+in upper-case hex or `-`; it is not read back. While it is there the
+state is the word of the node it came from, not yet tied to the block
+the operator trusts, and only the join opens the database:
+
+| Who opens a database with the mark | What happens |
+|---|---|
+| A node without `--delta-sync-from`; replay, the snapshot tools, the check of a store, the tester on a directory; `psinode-rs-delta-merge --check` | Refused: `this database holds a join by deltas that did not finish: start with --delta-sync-from to continue it` |
+| A node with `--delta-sync-from` and `--trusted-head` | Continues from the head it finds, by block deltas however near the trusted block is (the threshold is for a database with no mark). First the peer's block of the head's number must be the head; if not: `this database holds a join by deltas that did not finish, and it is not of the chain the options name: ...`, and nothing is applied |
+| A node with `--delta-sync-from` and `--trusted-genesis` | Continues to the block that revealed the attested set, from the proof the database kept when the join began, checked again from the chain's first block as the option names it now (in an empty database beside the mark, `join-unfinished.proof-check`, removed again). A proof that does not check is refused with the same text as above |
+| A join that finds the database at or past its block (it ended, and was stopped before the mark went) | Removes the mark |
+
+A file and not a row: it is there before the first
+transaction of the store and gone after the last, and it is no state of
+the chain.
+
 UNATTESTED: the set id is the word of the node the joiner syncs from,
 and stays so until a set is attested
 (`doc/consensus/delta-set-attestation.md`; `DeltaCommit` and `deltaSet`

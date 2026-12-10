@@ -137,6 +137,26 @@ pub fn keep(shared: &SharedDatabase, proof: &DeltaSetProof) -> Result<(), String
         .map_err(|e| e.to_string())
 }
 
+/// The proof a node that joined keeps ([`keep`]), as it was given: for a
+/// join that did not finish and is continued, on a database no node has
+/// run on since (its newest record is the one it was given). `None`: it
+/// kept none.
+pub fn kept(shared: &SharedDatabase) -> Result<Option<DeltaSetProof>, String> {
+    let database = Database::new(shared.clone(), shared.get_head());
+    let _reading = database.start_read().map_err(|e| e.to_string())?;
+    let Some(changes) = database.kv_get_raw(DbId::DeltaReveal, &inherited_key()).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let changes: Vec<Vec<u8>> = psio::from_pssz(&changes).map_err(|e| format!("the headers this node was given when it joined: {e}"))?;
+    match database.kv_max_raw(DbId::DeltaReveal, &[]).map_err(|e| e.to_string())? {
+        Some(row) if row.key != inherited_key() => {
+            let reveal: DeltaRevealRecord = psio::from_pssz(&row.value).map_err(|e| format!("DeltaRevealRecord: {e}"))?;
+            Ok(Some(DeltaSetProof { changes, reveal }))
+        }
+        _ => Ok(None),
+    }
+}
+
 /// For tests (`PSINODE_RS_TEST_DELTA_PROOF`): the proof this node gives
 /// is forged. `bad-signature`: one byte of a signature in the proof of
 /// finality is changed. `other-set`: the revealing header and the record
