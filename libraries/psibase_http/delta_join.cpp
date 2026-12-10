@@ -4,6 +4,8 @@
 #include <psibase/exactPssz.hpp>
 #include <psibase/http_types.hpp>
 #include <psibase/log.hpp>
+#include <psibase/nativeTables.hpp>
+#include <psibase/stateDelta.hpp>
 
 #include <boost/asio/connect.hpp>
 #include <boost/asio/io_context.hpp>
@@ -16,6 +18,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <stdexcept>
 #include <thread>
 #include <variant>
@@ -291,44 +294,268 @@ namespace psibase::http
       };
    }  // namespace
 
-   // One join to the block before `trusted`. `setBefore`: a database with
-   // no state takes the newest set from before this block (the set at it
-   // was refused).
+   // One join to the block before `trusted`. `attested`: the only set
+   // that is taken, the one of this checkpoint with this id, which the
+   // header of `trusted` names. `setBefore`: a database with no state
+   // takes the newest set from before this block (the set at it was
+   // refused).
+   using AttestedSet = std::optional<std::pair<BlockNum, Checksum256>>;
    static std::variant<DeltaJoined, WithinChange> joinFrom(SharedDatabase          shared,
                                                            const DeltaSync&        options,
                                                            const std::string&      address,
                                                            const std::string&      host,
                                                            const Checksum256&      trusted,
+                                                           const AttestedSet&      attested,
                                                            std::optional<BlockNum> setBefore);
+
+   namespace
+   {
+      // What `attested` found, when it is no attested set
+      enum class NotFound
+      {
+         // The database has a state: the attested path is for an empty
+         // one
+         hasState,
+         // The node has no attested set it can prove
+         nothing,
+         // The database holds an unfinished join and a state, and no
+         // proof of an attested set: the join was begun with
+         // `trusted-head`
+         noProofKept,
+      };
+      using Found = std::variant<delta_proof::Attested, NotFound>;
+
+      bool hasState(SharedDatabase& shared)
+      {
+         Database   database{shared, shared.getHead()};
+         auto       reading = database.startRead();
+         const auto status  = database.kvGet<StatusRow>(StatusRow::db, statusKey());
+         return status && status->head;
+      }
+
+      delta_proof::Attested verified(const DeltaSync&     options,
+                                     SharedDatabase       empty,
+                                     const Checksum256&   genesis,
+                                     const DeltaSetProof& proof)
+      {
+         if (!options.verifyProof)
+            throw Failed("trusted-genesis is given and nothing to check a proof with");
+         return options.verifyProof(std::move(empty), genesis, proof);
+      }
+
+      // A database that holds a join from an attested set that did not
+      // finish, and has a state: the join is continued to the block the
+      // set was proven by. The proof is the one the database kept when
+      // the join began (delta_proof::keep); it is checked again from the
+      // chain's first block as `trusted-genesis` names it now, so that a
+      // database whose join was of another chain is refused and nothing
+      // more is applied to it. (The check needs a database with no
+      // state: an empty one beside the mark,
+      // `join-unfinished.proof-check`, removed again.)
+      Found unfinished(SharedDatabase& shared, const DeltaSync& options, const Checksum256& genesis)
+      {
+         std::optional<DeltaSetProof> proof;
+         try
+         {
+            proof = delta_proof::kept(shared);
+         }
+         catch (std::exception& e)
+         {
+            throw Failed(std::string(joinUnfinishedOther) + ": " + e.what());
+         }
+         if (!proof)
+            return NotFound::noProofKept;
+         const auto      scratch = shared.root() / "join-unfinished.proof-check";
+         std::error_code ignored;
+         std::filesystem::remove_all(scratch, ignored);
+         std::error_code ec;
+         std::filesystem::create_directories(scratch, ec);
+         if (ec)
+            throw Failed(scratch.string() + ": " + ec.message());
+         delta_proof::Attested      found;
+         std::optional<std::string> refused;
+         try
+         {
+            const std::uint64_t size = 32 * 1024 * 1024;
+            SharedDatabase      empty{scratch, storage::database_config{size, size, size, size},
+                                 storage::open_mode::resize};
+            found = verified(options, std::move(empty), genesis, *proof);
+         }
+         catch (std::exception& e)
+         {
+            refused = e.what();
+         }
+         std::filesystem::remove_all(scratch, ignored);
+         if (refused)
+            throw Failed(std::string(joinUnfinishedOther) + ": " + *refused +
+                         ". Nothing was applied");
+         PSIBASE_LOG(logger(), info)
+             << "Delta join: this database holds a join that did not finish: it is continued. "
+                "ATTESTED: the delta set at block "
+             << found.set.through << " is " << state_delta::hexOf(found.set.id) << "; block "
+             << found.reveal << " " << state_delta::hexOf(found.revealId)
+             << " names it (the proof the join began with, checked again from the chain's first "
+                "block "
+             << state_delta::hexOf(genesis) << ")";
+         return found;
+      }
+
+      // Steps 1 and 2 of doc/consensus/delta-set-attestation.md, section
+      // 5: asks the node for its proof of an attested delta set and
+      // checks it from the chain's first block, on the joiner's own
+      // database, which has no state then (the verify services of the
+      // producers run in it; no state is written).
+      //
+      // `olderThan`: the newest the node can prove whose checkpoint is
+      // before this block, not the newest of all.
+      Found attested(SharedDatabase&         shared,
+                     const DeltaSync&        options,
+                     const std::string&      address,
+                     const std::string&      host,
+                     const Checksum256&      genesis,
+                     std::optional<BlockNum> olderThan)
+      {
+         const bool state = hasState(shared);
+         if (state && state_delta::joinIsUnfinished(shared.root()))
+            return unfinished(shared, options, genesis);
+         if (state)
+            return NotFound::hasState;
+         const auto which =
+             olderThan ? "before/" + std::to_string(*olderThan) : std::string("newest");
+         const auto bytes = deltaHttpGet(address, host, std::string(deltaSetProofTarget) + which);
+         if (!bytes)
+            return NotFound::nothing;
+         DeltaSetProof proof;
+         try
+         {
+            proof = exactPssz<DeltaSetProof>(std::span<const char>{*bytes});
+         }
+         catch (std::exception& e)
+         {
+            throw Failed(address + ": the proof of the attested delta set: " + e.what());
+         }
+         delta_proof::Attested found;
+         try
+         {
+            found = verified(options, shared, genesis, proof);
+         }
+         catch (std::exception& e)
+         {
+            throw Failed(address + ": the proof of the attested delta set is refused: " + e.what() +
+                         ". Nothing was applied");
+         }
+         // Kept, for the node that joins from this one.
+         if (olderThan)
+            delta_proof::forgetKept(shared);
+         delta_proof::keep(shared, proof);
+         // (for tests: the node this joins from goes on meanwhile)
+         pauseFor("proof");
+         PSIBASE_LOG(logger(), info)
+             << "Delta join: ATTESTED: the delta set at block " << found.set.through << " is "
+             << state_delta::hexOf(found.set.id) << "; block " << found.reveal << " "
+             << state_delta::hexOf(found.revealId)
+             << " names it and is irreversible (proven at block " << found.proven << ", "
+             << found.changes << " changes of the producers from the chain's first block "
+             << state_delta::hexOf(genesis) << ")";
+         return found;
+      }
+   }  // namespace
 
    DeltaJoined deltaJoin(SharedDatabase shared, const DeltaSync& options)
    {
       if (!options.from)
       {
-         if (options.trustedHead)
+         if (options.trustedHead || options.trustedGenesis)
             throw Failed(
-                "trusted-head is given without delta-sync-from: there is nothing to hold to it");
+                "trusted-head or trusted-genesis is given without delta-sync-from: "
+                "there is nothing to hold to it");
          return {};
       }
       const auto& address = *options.from;
       const auto  host    = deltaAdminHost(address, options.host);
-      if (!options.trustedHead)
-         throw Failed(
-             "delta-sync-from needs trusted-head: the id of a block of the chain that the "
-             "operator vouches for. Without one the chain would be the word of the node the "
-             "deltas come from");
-      const auto& trusted = *options.trustedHead;
       // A set whose checkpoint is within a change of consensus cannot be
       // joined from. The join falls back by itself to the newest set
-      // before it, and fails only when the node has none (or not the
+      // before it (on the attested path: the newest before it the node
+      // can prove), and fails only when the node has none (or not the
       // deltas after it). Each set that is taken is below the one that
       // was refused (state_delta::Join holds it to that), and there are
       // at most deltaMaxFallbacks of them in turn: this ends.
-      std::optional<BlockNum> setBefore;
+      std::optional<BlockNum> olderThan;
       std::uint32_t           fallbacks = 0;
+      while (options.trustedGenesis)
+      {
+         const auto& genesis = *options.trustedGenesis;
+         auto        found   = attested(shared, options, address, host, genesis, olderThan);
+         if (const auto* set = std::get_if<delta_proof::Attested>(&found))
+         {
+            // The revealing block is the trusted block: the set is the
+            // one its header names, and the headers after the set must
+            // lead to it.
+            auto result = joinFrom(shared, options, address, host, set->revealId,
+                                   std::pair{set->set.through, set->set.id}, std::nullopt);
+            if (auto* joined = std::get_if<DeltaJoined>(&result))
+               return *joined;
+            const auto checkpoint = std::get<WithinChange>(result).checkpoint;
+            PSIBASE_LOG(logger(), warning)
+                << "Delta join: the attested delta set at block " << checkpoint
+                << " is within a change of the producers and cannot be joined from: nothing of "
+                   "it was applied. The newest attested set before it is asked for";
+            deltaFallBack(address, fallbacks, olderThan, checkpoint);
+            olderThan = checkpoint;
+            continue;
+         }
+         switch (std::get<NotFound>(found))
+         {
+            case NotFound::nothing:
+               if (olderThan && !options.trustedHead)
+                  throw Failed(
+                      address + ": the attested delta set at block " + std::to_string(*olderThan) +
+                      " is within a change of the producers and cannot be joined from, and the "
+                      "node has no older attested set it can prove and give the blocks after. "
+                      "Nothing was applied. A set attested after the change will do; with "
+                      "--trusted-head the node's newest set that can be joined from is taken, "
+                      "unattested");
+               if (!options.trustedHead)
+                  throw Failed(
+                      address +
+                      ": the node has no attested delta set it can prove from the chain's first "
+                      "block (none is attested yet; or it joined by --trusted-head; or it joined "
+                      "by an attested set and no later set is proven yet). Nothing was applied. "
+                      "With --trusted-head the node's newest set before that block is taken, "
+                      "unattested");
+               PSIBASE_LOG(logger(), warning)
+                   << "Delta join: " << address
+                   << " has no attested delta set it can prove: trusted-head is used";
+               break;
+            case NotFound::hasState:
+               if (!options.trustedHead)
+               {
+                  PSIBASE_LOG(logger(), info)
+                      << "Delta join: the database has a state: an attested delta set is for an "
+                         "empty database. It catches up by running blocks";
+                  return DeltaJoined{.kind = DeltaJoined::hasState};
+               }
+               break;
+            case NotFound::noProofKept:
+               if (!options.trustedHead)
+                  throw Failed(
+                      "this database holds a join by deltas that did not finish, begun with "
+                      "--trusted-head and not from an attested set: give the --trusted-head again "
+                      "to continue it");
+               break;
+         }
+         break;
+      }
+      if (!options.trustedHead)
+         throw Failed(
+             "delta-sync-from needs trusted-genesis or trusted-head: the id of the chain's first "
+             "block, or of a block of the chain that the operator vouches for. Without one the "
+             "chain would be the word of the node the deltas come from");
+      const auto&             trusted = *options.trustedHead;
+      std::optional<BlockNum> setBefore;
       for (;;)
       {
-         auto result = joinFrom(shared, options, address, host, trusted, setBefore);
+         auto result = joinFrom(shared, options, address, host, trusted, std::nullopt, setBefore);
          if (auto* joined = std::get_if<DeltaJoined>(&result))
             return *joined;
          const auto checkpoint = std::get<WithinChange>(result).checkpoint;
@@ -364,6 +591,7 @@ namespace psibase::http
                                                            const std::string&      address,
                                                            const std::string&      host,
                                                            const Checksum256&      trusted,
+                                                           const AttestedSet&      attested,
                                                            std::optional<BlockNum> setBefore)
    {
       using state_delta::Progress;
@@ -377,9 +605,12 @@ namespace psibase::http
       if (const char* text = std::getenv("PSINODE_TEST_DELTA_JOIN_BATCH"))
          if (const auto deltas = std::strtoull(text, nullptr, 10); deltas > 0)
             batch.deltas = deltas;
-      state_delta::Join join{
-          std::move(shared),
-          {.fromSet = true, .trustedHead = trusted, .batch = batch, .setBefore = setBefore}};
+      state_delta::Join join{std::move(shared),
+                             {.fromSet     = true,
+                              .trustedHead = trusted,
+                              .batch       = batch,
+                              .attested    = attested,
+                              .setBefore   = setBefore}};
       const auto        from   = join.head();
       const bool        marked = join.isMarked();
       if (marked && from)
@@ -485,6 +716,10 @@ namespace psibase::http
       if (from)
          PSIBASE_LOG(logger(), info) << "Delta join: from block " << from->first << " to block "
                                      << target << " by the block deltas of " << address;
+      else if (attested)
+         PSIBASE_LOG(logger(), info)
+             << "Delta join: an empty database; to block " << target
+             << " by the attested delta set and the block deltas after it, from " << address;
       else
          PSIBASE_LOG(logger(), info)
              << "Delta join: an empty database; to block " << target << " by a delta set"

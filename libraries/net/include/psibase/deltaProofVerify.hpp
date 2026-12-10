@@ -28,6 +28,7 @@
 // A proof that is refused throws std::runtime_error with the Rust node's
 // text.
 
+#include <psibase/SystemContext.hpp>
 #include <psibase/bft.hpp>
 #include <psibase/cft.hpp>
 #include <psibase/deltaProof.hpp>
@@ -214,5 +215,21 @@ namespace psibase::net
           .proven   = last.header.blockNum,
           .changes  = state.records.changes.size(),
       };
+   }
+
+   // The check as a node that joins makes it before it has started
+   // (http::DeltaSync::verifyProof): on a fork database of its own over
+   // `empty`, a database with no state that nothing else uses meanwhile.
+   // The verify services of the producers run in it; no state is
+   // written. What rust/node/psinode/src/delta_join.rs does in `attested`
+   // and `unfinished` around its call of verify.
+   inline delta_proof::Attested verifyDeltaProofOn(SharedDatabase       empty,
+                                                   const Checksum256&   genesis,
+                                                   const DeltaSetProof& proof)
+   {
+      SharedState shared{std::move(empty), WasmCache{16}};
+      auto        system = shared.getSystemContext();
+      ForkDb      chain{system.get()};
+      return verifyDeltaProof(chain, genesis, proof);
    }
 }  // namespace psibase::net
