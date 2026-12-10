@@ -45,7 +45,7 @@ by gas, so "anyone, any time" would let anyone spend a block's budget.
 | | |
 |---|---|
 | `register(chainId, claim)` | Loses its free `name`. A channel begins UNNAMED |
-| `setName(channel, checkpoint: Option<CheckpointClaim>, events: EventsClaim, serial, time, name, description)` | Anyone. relay recomputes the leaf itself: emitter `branding`, key `name`, value the pssz of the three; requires it among the claim's leaves, the claim under a checkpoint of THAT channel (as `accept` does) and its digest a claim of the transaction. Refused if the channel holds a name with the same or a higher serial; a `name` longer than an account name (10 bytes) is refused |
+| `setName(channel, checkpoint: Option<CheckpointClaim>, events: EventsClaim, serial, time, name, description, logo)` | Anyone. relay recomputes the leaf itself: emitter `branding`, key `name`, value the pssz of the three; requires it among the claim's leaves, the claim under a checkpoint of THAT channel (as `accept` does) and its digest a claim of the transaction. Refused if the channel holds a name with the same or a higher serial; a `name` longer than an account name (10 bytes) is refused |
 | What the channel row holds | `name`, `nameSerial`, `nameTime`: from the event's value, nothing of the proof |
 | relay+1 `chains` | `name` (or null), `nameTime`, and `sameName`: the other channels here that hold the same name |
 
@@ -69,7 +69,7 @@ by gas, so "anyone, any time" would let anyone spend a block's budget.
 ## Decided
 
 1. Seven days between emissions on request, and one emission allowed after a change of producers.
-2. The value is `{ serial, time, name, description }` (the description: what the chain says of itself, at most 80 characters of plain text, proven with the name and kept with it); relay orders by serial; `time` is shown as "as of".
+2. The value is `{ serial, time, name, description, logo }` (the logo: the SHA-256 of the image the chain's `branding` site serves at `/network_logo`, or none) (the description: what the chain says of itself, at most 80 characters of plain text, proven with the name and kept with it); relay orders by serial; `time` is shown as "as of".
 3. The Branding service is a STATED REQUIREMENT, a system service under the account `branding`. It is in DevDefault, ProdDefault and PrivDefault today; it was added to no boot set here. A chain without it proves no name.
 4. A `setName` with the same or a lower serial is a no-op, not a failure.
 5. The Branding package depends on the Merkle package. Merkle is in every boot set today (Tokens depends on it), so this adds it nowhere.

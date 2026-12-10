@@ -216,8 +216,8 @@ impl Host {
                 .take(first.min(2))
                 .map(|(channel, name, endorsed, checkpoint)| {
                     let name_part = match name.is_empty() {
-                        true => r#""name":null,"description":"","nameTime":null,"sameName":[]"#.to_string(),
-                        false => format!(r#""name":"{name}","description":"what {name} says","nameTime":"{}","sameName":["{}"]"#, NOW - 50, if *channel == chain(0x11) { chain(0x13) } else { chain(0x11) }),
+                        true => r#""name":null,"description":"","logo":null,"nameTime":null,"sameName":[]"#.to_string(),
+                        false => format!(r#""name":"{name}","description":"what {name} says","logo":"{}","nameTime":"{}","sameName":["{}"]"#, hex(&id(0x2d)), NOW - 50, if *channel == chain(0x11) { chain(0x13) } else { chain(0x11) }),
                     };
                     let latest = match checkpoint {
                         0 => "null".to_string(),
@@ -263,8 +263,8 @@ impl Host {
                 let (name, time, serial) = self.names.get(channel).cloned().unwrap_or_default();
                 let same: Vec<String> = self.names.iter().filter(|(other, held)| *other != channel && !name.is_empty() && held.0 == name).map(|(other, _)| format!("\"{other}\"")).collect();
                 match name.is_empty() {
-                    true => r#""name":null,"description":"","nameTime":null,"nameSerial":0,"sameName":[]"#.to_string(),
-                    false => format!(r#""name":"{name}","description":"what {name} says","nameTime":"{time}","nameSerial":{serial},"sameName":[{}]"#, same.join(",")),
+                    true => r#""name":null,"description":"","logo":null,"nameTime":null,"nameSerial":0,"sameName":[]"#.to_string(),
+                    false => format!(r#""name":"{name}","description":"what {name} says","logo":"{}","nameTime":"{time}","nameSerial":{serial},"sameName":[{}]"#, hex(&id(0x2d)), same.join(",")),
                 }
             };
             let mut rows: Vec<String> = self.listens.iter().map(|((_, chain), (channel, changes))| format!(r#"{{"channel":"{channel}","chain":"{chain}","consensus":"{}","changes":{changes},{}}}"#, hex(&id(0x55)), named(channel))).collect();
@@ -1137,12 +1137,12 @@ fn a_first_receive_needs_no_declaration() {
 #[test]
 fn a_channel_is_described_by_its_proven_name_and_the_users_provider() {
     let mut host = Host::start("alice");
-    let unnamed = Described { channel: b(&channel()), chain: b(&there()), name: String::new(), description: String::new(), name_time: 0, same_name: vec![], provider: String::new() };
+    let unnamed = Described { channel: b(&channel()), chain: b(&there()), name: String::new(), description: String::new(), logo: Vec::new(), name_time: 0, same_name: vec![], provider: String::new() };
     assert_eq!(host.described("bridge", &there()), Ok(unnamed.clone()));
 
     host.names.insert(channel(), ("alpha".into(), 1_700_000_000, 2));
     host.set_provider("bridge", &there(), ROOT).unwrap();
-    let named = Described { name: "alpha".into(), description: "what alpha says".into(), name_time: 1_700_000_000, provider: ROOT.into(), ..unnamed };
+    let named = Described { name: "alpha".into(), description: "what alpha says".into(), logo: id(0x2d).to_vec(), name_time: 1_700_000_000, provider: ROOT.into(), ..unnamed };
     assert_eq!(host.described("bridge", &there()), Ok(named.clone()));
 
     // ANOTHER CHANNEL HERE HOLDS THE SAME NAME: the page is told, so that
@@ -1164,7 +1164,7 @@ fn a_channel_is_described_by_its_proven_name_and_the_users_provider() {
 fn set_name_submits_relays_own_proof_of_the_name() {
     let mut host = Host::start("alice").with_provider();
     assert!(host.set_name("bridge", &there()).unwrap_err().starts_with("not-ready: no name of that chain can be proven"));
-    let said = NameEvent { serial: 3, time: 1_700_000_000, name: "alpha".into(), description: "the first of them".into() };
+    let said = NameEvent { serial: 3, time: 1_700_000_000, name: "alpha".into(), description: "the first of them".into(), logo: Some(id(0x1c)) };
     host.other.name = Some((said.clone(), 128));
     // Proven, and its checkpoint not final yet.
     host.other.irreversible = 127;
@@ -1207,7 +1207,7 @@ fn descent_of(of: [u8; 32], consensus: [u8; 32]) -> ClaimProof {
 /// What a chain calls itself with its whole proof, as its page hands it
 /// over: by a checkpoint, from the consensus `from`.
 fn name_handed(of: [u8; 32], from: [u8; 32], serial: u32, name: &str) -> relay_core::NameProof {
-    let event = NameEvent { serial, time: NOW - 50, name: name.to_string(), description: format!("{name}, described") };
+    let event = NameEvent { serial, time: NOW - 50, name: name.to_string(), description: format!("{name}, described"), logo: Some(id(0x1c)) };
     let events = EventsClaim { chain: of, checkpoint: 208, rangeRoot: id(0x67), leaves: vec![relay_core::name_leaf(&event)] };
     let of_root = CheckpointClaim { chain: of, fromConsensus: from, toConsensus: from, changes: 0, checkpoint: 208, rangeRoot: id(0x67) };
     relay_core::NameProof {
@@ -1237,7 +1237,7 @@ fn a_chain_is_registered_and_named_from_bytes_in_the_callers_transaction() {
     assert_eq!(registered, Registered { channel: b(&new), chain: of.to_vec(), held: false });
     let name = name_handed(of, consensus, 2, "gammanet");
     let named = host.set_name_from("bridge", &psio::to_pssz(&name), &hex(&registered.channel)).unwrap();
-    assert_eq!(named, Named { held: false, serial: 2, time: NOW - 50, name: "gammanet".into(), description: "gammanet, described".into() });
+    assert_eq!(named, Named { held: false, serial: 2, time: NOW - 50, name: "gammanet".into(), description: "gammanet, described".into(), logo: id(0x1c).to_vec() });
 
     // THE EVIDENCE: the descent, then the name's root and its leaf, all on
     // the caller's transaction, each for relay's own verifier.
@@ -1253,7 +1253,7 @@ fn a_chain_is_registered_and_named_from_bytes_in_the_callers_transaction() {
         added,
         vec![
             (Host::TX, "register".to_string(), psio::to_pssz(&(of, descent.clone())), 1),
-            (Host::TX, "setName".to_string(), psio::to_pssz(&(relay_core::unhex32(&new).unwrap(), Some(root.clone()), events.clone(), 2u32, NOW - 50, "gammanet".to_string(), "gammanet, described".to_string())), 1),
+            (Host::TX, "setName".to_string(), psio::to_pssz(&(relay_core::unhex32(&new).unwrap(), Some(root.clone()), events.clone(), 2u32, NOW - 50, "gammanet".to_string(), "gammanet, described".to_string(), Some(id(0x1c)))), 1),
         ]
     );
     assert_eq!((host.asked.len(), host.submitted.len(), host.unplayed.len()), (0, 0, 0), "nobody outside, nothing submitted, no question: {:?}", host.unplayed);
@@ -1276,7 +1276,7 @@ fn a_chain_is_registered_and_named_from_bytes_in_the_callers_transaction() {
     assert!(!host.set_name_from("bridge", &psio::to_pssz(&theirs), &on).unwrap().held);
     assert_eq!((host.attached.len(), host.added.len()), (attached + 3, added + 2));
     let (RelayClaim::Events(their_events), last) = (&theirs.events.claim, host.added.last().unwrap()) else { unreachable!() };
-    assert_eq!(last.1[0].data, psio::to_pssz(&(relay_core::unhex32(&on).unwrap(), None::<CheckpointClaim>, their_events.clone(), 3u32, NOW - 50, "betanet".to_string(), "betanet, described".to_string())));
+    assert_eq!(last.1[0].data, psio::to_pssz(&(relay_core::unhex32(&on).unwrap(), None::<CheckpointClaim>, their_events.clone(), 3u32, NOW - 50, "betanet".to_string(), "betanet, described".to_string(), Some(id(0x1c)))));
     host.checkpoints.clear();
     // That name event held, or a later one: nothing is added.
     host.names.insert(on.clone(), ("betanet".into(), NOW - 50, 3));
@@ -1345,7 +1345,7 @@ fn the_networks_known_are_read_from_this_chain_a_page_at_a_time() {
     assert!(first.more);
     assert_eq!(
         first.rows[0],
-        Network { channel: b(&chain(0x11)), chain: b(&there()), name: "betanet".into(), description: "what betanet says".into(), name_time: NOW - 50, same_name: vec![b(&chain(0x13))], endorsed: true, any_one_producer: false, changes: 3, checkpoint: 208, checkpoint_time: NOW - 7 }
+        Network { channel: b(&chain(0x11)), chain: b(&there()), name: "betanet".into(), description: "what betanet says".into(), logo: id(0x2d).to_vec(), name_time: NOW - 50, same_name: vec![b(&chain(0x13))], endorsed: true, any_one_producer: false, changes: 3, checkpoint: 208, checkpoint_time: NOW - 7 }
     );
     // A channel with no name proven and no checkpoint held.
     assert_eq!(first.rows[1], Network { channel: b(&chain(0x12)), chain: b(&there()), changes: 3, ..Network::default() });
@@ -1443,7 +1443,7 @@ fn another_app_asks_for_a_connection_and_relays_own_page_makes_it() {
     // WHAT THE BYTES SAY, shown before anything is signed: read only.
     let look = |claim: &relay_core::ClaimProof, name: Option<&relay_core::NameProof>| psio::to_pssz(&(psio::to_pssz(claim), name.map(|name| psio::to_pssz(name))));
     let said: Offered = psio::from_pssz(&host.own("offered", look(&claim, Some(&name))).unwrap()).unwrap();
-    assert_eq!(said, Offered { chain: of.to_vec(), this_network: false, channel: None, name: "gammanet".into(), description: "gammanet, described".into(), changes: 4, any_one_producer: false });
+    assert_eq!(said, Offered { chain: of.to_vec(), this_network: false, channel: None, name: "gammanet".into(), description: "gammanet, described".into(), logo: id(0x1c).to_vec(), changes: 4, any_one_producer: false });
     let said: Offered = psio::from_pssz(&host.own("offered", look(&descent_of(id(0xbb), id(0x55)), None)).unwrap()).unwrap();
     assert_eq!((said.channel, said.name.as_str()), (None, ""), "no name given; the played chain has no channel of that id yet");
     let said: Offered = psio::from_pssz(&host.own("offered", look(&descent_of(id(0xaa), id(0x71)), None)).unwrap()).unwrap();
@@ -1455,7 +1455,7 @@ fn another_app_asks_for_a_connection_and_relays_own_page_makes_it() {
     let outside = host.asked.len();
     let linked: Linked = psio::from_pssz(&host.own("connect", with(Some(&name), ROOT)).unwrap()).unwrap();
     let new = relay_core::channel_id(&of, &consensus);
-    assert_eq!(linked, Linked { channel: new.to_vec(), chain: of.to_vec(), held: false, named: true, name: "gammanet".into(), description: "gammanet, described".into() });
+    assert_eq!(linked, Linked { channel: new.to_vec(), chain: of.to_vec(), held: false, named: true, name: "gammanet".into(), description: "gammanet, described".into(), logo: id(0x1c).to_vec() });
     assert_eq!(host.submitted.len(), 1);
     let (actions, evidence) = &host.submitted[0];
     let RelayClaim::Descent(descent) = &claim.claim else { unreachable!() };

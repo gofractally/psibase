@@ -543,9 +543,12 @@ fn a_message_counts_only_for_its_service_on_its_declared_channel(_chain: psibase
     assert_eq!(listening(ECHO), None);
     let zero = sent_and_provable(&a, &b, b"before the change");
 
-    // NO CHANNEL DECLARED: nothing is accepted for the service.
+    // NO CHANNEL DECLARED: nothing is accepted for the service. (By the
+    // action of rly-echo that declares nothing itself: its `receive`
+    // would declare the channel this chain uses for that chain.)
     let proven = got(&a, &b, x, zero);
-    refused(b.post(&proven.proofs, vec![receiving(&a, x, &proven)]), "has declared no channel for that chain");
+    let undeclared = crate::Wrapper::pack_from(ALICE).receiveUnchecked(x, proven.checkpoint.clone(), proven.events.clone(), proven.record.clone(), body_of(&a, &b.id, zero));
+    refused(b.post(&proven.proofs, vec![undeclared]), "has declared no channel for that chain");
 
     // A second channel of the same chain: registered after its producers
     // changed.
@@ -976,14 +979,9 @@ fn a_first_message_is_received_with_no_declaration_before_it(_chain: psibase::Ch
     // Proven for the channel, with nothing declared: what a carrier
     // fetches does not depend on a declaration.
     let first = got(&a, &b, channel, seq);
-    // Not endorsed, not declared: the service declares nothing, and relay
-    // refuses the accept.
-    refused(b.post(&first.proofs, vec![receiving(&a, channel, &first)]), "has declared no channel for that chain");
-    assert_eq!(listening(), None);
-
-    // The chain's producers endorse the channel. The same proof, the same
-    // one action: the service declares and accepts in it.
-    b.as_producers(vec![relay::Wrapper::pack_from(services::producers::PRODUCER_ACCOUNT_STRONG).endorse(channel)]).ok()?;
+    // THE FIRST CONNECTION TO A NETWORK IS THE ONE USED (interim): no
+    // producers' action. One action: the service declares and accepts.
+    assert_eq!(relay::Wrapper::push_from(&b.chain, ALICE).endorsed(a.id).get().unwrap(), Some(channel));
     b.post(&first.proofs, vec![receiving(&a, channel, &first)]).ok()?;
     assert_eq!(listening(), Some(channel));
     assert_eq!(held(&b, channel, seq), (true, false));
@@ -1129,17 +1127,26 @@ fn a_registration_is_proven(_chain: psibase::Chain) -> Result<(), psibase::Error
     assert_eq!(channel, relay_core::channel_id(&a.id, &claim.consensus));
     assert_eq!(b.channel_of(&a.id), Some(channel));
     let row = relay::Wrapper::push_from(&b.chain, ALICE).channel(channel).get().unwrap().unwrap();
-    assert!(row.descentProven && !row.endorsed && !row.anyOneProducer);
+    // THE FIRST CONNECTION TO A NETWORK IS THE ONE USED, at once (interim).
+    assert!(row.descentProven && row.endorsed && !row.anyOneProducer);
     assert_eq!((row.chain, row.consensus, row.changes), (a.id, claim.consensus, claim.changes));
     // The same registration again.
     assert!(register(&b, &a, ALICE).unwrap_err().to_string().contains("already registered"));
 
-    // ENDORSING: this chain's producers, once.
+    // ENDORSING is this chain's producers' alone. The one in use again:
+    // nothing, and not a failure.
+    let producers_endorse = |channel: ChannelId| b.as_producers(vec![relay::Wrapper::pack_from(services::producers::PRODUCER_ACCOUNT_STRONG).endorse(channel)]).ok();
     assert!(relay::Wrapper::push_from(&b.chain, ALICE).endorse(channel).get().unwrap_err().to_string().contains("only this chain's producers"));
-    assert_eq!(relay::Wrapper::push_from(&b.chain, ALICE).endorsed(a.id).get().unwrap(), None);
-    b.as_producers(vec![relay::Wrapper::pack_from(services::producers::PRODUCER_ACCOUNT_STRONG).endorse(channel)]).ok().unwrap();
     assert_eq!(relay::Wrapper::push_from(&b.chain, ALICE).endorsed(a.id).get().unwrap(), Some(channel));
-    assert!(b.as_producers(vec![relay::Wrapper::pack_from(services::producers::PRODUCER_ACCOUNT_STRONG).endorse(channel)]).ok().unwrap_err().to_string().contains("already endorsed"));
+    producers_endorse(channel).unwrap();
+    // A SECOND CONNECTION TO THE SAME NETWORK (its producers have changed)
+    // is not used, and cannot be chosen in the first one's place.
+    a.change_producers(7);
+    let second = register(&b, &a, ALICE)?;
+    assert_ne!(second, channel);
+    assert!(!relay::Wrapper::push_from(&b.chain, ALICE).channel(second).get().unwrap().unwrap().endorsed);
+    assert_eq!(relay::Wrapper::push_from(&b.chain, ALICE).endorsed(a.id).get().unwrap(), Some(channel));
+    assert!(producers_endorse(second).unwrap_err().to_string().contains("already endorsed"));
     assert_eq!(b.query(relay::SERVICE, &format!("endorsed(chain: \"{}\")", relay_core::hex(&a.id)))["endorsed"], relay_core::hex(&channel));
     Ok(())
 }
@@ -1324,7 +1331,7 @@ fn named(on: &TestChain, channel: ChannelId) -> (Option<String>, Option<String>,
 }
 
 fn naming(channel: ChannelId, proof: &relay_testing::NameProof) -> Action {
-    relay::Wrapper::pack_from(ALICE).setName(channel, proof.checkpoint.clone(), proof.events.clone(), proof.event.serial, proof.event.time, proof.event.name.clone(), proof.event.description.clone())
+    relay::Wrapper::pack_from(ALICE).setName(channel, proof.checkpoint.clone(), proof.events.clone(), proof.event.serial, proof.event.time, proof.event.name.clone(), proof.event.description.clone(), proof.event.logo)
 }
 
 /// A CHANNEL IS NAMED BY WHAT ITS CHAIN CALLS ITSELF, ON A PROOF. A
@@ -1353,7 +1360,7 @@ fn a_channel_is_named_by_the_other_chains_proven_name(_chain: psibase::Chain) ->
     // NOTHING BUT THE PROVEN EVENT. No proof; another name, serial or
     // time beside the true proof; a name longer than an account name.
     refused(b.post(&[], vec![naming(channel, &first)]), "carries no checkpoint claim");
-    let with = |serial: u32, time: i64, name: &str| relay::Wrapper::pack_from(ALICE).setName(channel, first.checkpoint.clone(), first.events.clone(), serial, time, name.to_string(), String::new());
+    let with = |serial: u32, time: i64, name: &str| relay::Wrapper::pack_from(ALICE).setName(channel, first.checkpoint.clone(), first.events.clone(), serial, time, name.to_string(), String::new(), None);
     refused(b.post(&first.proofs, vec![with(1, first.event.time, "omega")]), "that name is not among the leaves proven");
     refused(b.post(&first.proofs, vec![with(9, first.event.time, "alphanet")]), "that name is not among the leaves proven");
     refused(b.post(&first.proofs, vec![with(1, first.event.time + 1, "alphanet")]), "that name is not among the leaves proven");
@@ -1392,7 +1399,7 @@ fn a_channel_is_named_by_the_other_chains_proven_name(_chain: psibase::Chain) ->
 fn a_name_from_another_emitter_is_refused(_chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (a, b) = two_chains();
     let channel = register(&b, &a, ALICE)?;
-    let forged = relay_core::NameEvent { serial: 1, time: a.now(), name: "alphanet".to_string(), description: String::new() };
+    let forged = relay_core::NameEvent { serial: 1, time: a.now(), name: "alphanet".to_string(), description: String::new(), logo: None };
     crate::Wrapper::push_from(&a.chain, ALICE).emitRaw(relay_core::NAME_KEY.to_vec(), psio::to_pssz(&forged)).get().unwrap();
     a.produce_to(a.checkpoint_after(a.head()));
 
@@ -1734,6 +1741,9 @@ fn a_chain_is_registered_and_named_in_one_transaction(_chain: psibase::Chain) ->
     call_it(&a, "alphanet");
     // What it says of itself goes out with the name, in a later event.
     a.as_producers(vec![Action { sender: BRANDING, service: BRANDING, method: MethodNumber::from("setDescription"), rawData: psio::to_pssz(&("The first of the test networks".to_string(),)).into() }]).ok()?;
+    // And the hash of its logo.
+    let logo = b"\x89PNG the first network's picture".to_vec();
+    a.as_producers(vec![Action { sender: BRANDING, service: BRANDING, method: MethodNumber::from("setLogo"), rawData: psio::to_pssz(&("image/png".to_string(), logo.clone())).into() }]).ok()?;
     assert!(ask().starts_with("not-ready: the name's block "), "{}", ask());
     a.produce_to(a.checkpoint_after(a.head()));
 
@@ -1757,12 +1767,14 @@ fn a_chain_is_registered_and_named_in_one_transaction(_chain: psibase::Chain) ->
     b.post(&proofs, vec![relay::Wrapper::pack_from(ALICE).register(a.id, descent), naming(channel, &name)]).ok()?;
     assert_eq!(b.channel_of(&a.id), Some(channel));
     assert_eq!(named(&b, channel).0.as_deref(), Some("alphanet"));
-    assert_eq!((name.event.serial, name.event.description.as_str()), (2, "The first of the test networks"));
+    assert_eq!((name.event.serial, name.event.description.as_str(), name.event.logo), (3, "The first of the test networks", Some(psibase::sha256(&logo))));
+    let logo_held = b.query(relay::SERVICE, "chains { channel logo }")["chains"].as_array().unwrap().iter().find(|row| row["channel"] == hex(&channel)).unwrap()["logo"].as_str().map(str::to_string);
+    assert_eq!(logo_held, Some(hex(&psibase::sha256(&logo))), "the logo's hash is kept with the name");
     let described = |on: &TestChain, channel: &ChannelId| on.query(relay::SERVICE, "chains { channel description }")["chains"].as_array().unwrap().iter().find(|row| row["channel"] == hex(channel)).unwrap()["description"].as_str().unwrap().to_string();
     assert_eq!(described(&b, &channel), "The first of the test networks");
     // ANOTHER DESCRIPTION THAN THE ONE PROVEN, and one that is no
     // description, are refused (on c, which holds no name yet).
-    let with = |description: &str| relay::Wrapper::pack_from(ALICE).setName(on_c, name.checkpoint.clone(), name.events.clone(), name.event.serial, name.event.time, name.event.name.clone(), description.to_string());
+    let with = |description: &str| relay::Wrapper::pack_from(ALICE).setName(on_c, name.checkpoint.clone(), name.events.clone(), name.event.serial, name.event.time, name.event.name.clone(), description.to_string(), name.event.logo);
     refused(c.post(&name.proofs, vec![with("Another thing")]), "that name is not among the leaves proven");
     refused(c.post(&name.proofs, vec![with(&"x".repeat(81))]), "a description is one line of plain text, at most 80 characters");
     assert_eq!(described(&c, &on_c), "");
@@ -1800,7 +1812,6 @@ fn a_chain_is_registered_and_named_in_one_transaction(_chain: psibase::Chain) ->
     assert!(one(&[9u8; 32]).is_null());
 
     // WHO REGISTERED, AND THE ENDORSEMENT: history events, each with its block.
-    b.as_producers(vec![relay::Wrapper::pack_from(services::producers::PRODUCER_ACCOUNT_STRONG).endorse(channel)]).ok()?;
     b.chain.finish_block();
     let events = b.query(relay::SERVICE, "registrations(first: 10) { edges { node { chain channel by block { blockNum } } } } endorsements(first: 10) { edges { node { chain channel block { blockNum } } } }");
     let registered = events["registrations"]["edges"].as_array().unwrap();
@@ -1808,9 +1819,11 @@ fn a_chain_is_registered_and_named_in_one_transaction(_chain: psibase::Chain) ->
     let row = &registered[0]["node"];
     assert_eq!((row["chain"].as_str().unwrap(), row["channel"].as_str().unwrap(), row["by"].as_str().unwrap()), (hex(&a.id).as_str(), hex(&channel).as_str(), "alice"));
     let endorsed = events["endorsements"]["edges"].as_array().unwrap();
-    assert_eq!(endorsed.len(), 1, "{events}");
+    // (Interim: each was the first connection to its network, so each is
+    // the one used from the block of its registration.)
+    assert_eq!(endorsed.len(), 2, "{events}");
     assert_eq!(endorsed[0]["node"]["channel"].as_str().unwrap(), hex(&channel));
-    assert!(endorsed[0]["node"]["block"]["blockNum"].as_u64().unwrap() > row["block"]["blockNum"].as_u64().unwrap());
+    assert_eq!(endorsed[0]["node"]["block"]["blockNum"], row["block"]["blockNum"]);
     // ONE CHANNEL'S OWN: who registered it and when, and when it was endorsed.
     let of = |channel: &ChannelId| b.query(relay::SERVICE, &format!("connected(channel: \"{}\") {{ registeredBy registeredBlock registeredTime endorsedBlock endorsedTime }}", hex(channel)))["connected"].clone();
     let ours = of(&channel);
@@ -1818,7 +1831,7 @@ fn a_chain_is_registered_and_named_in_one_transaction(_chain: psibase::Chain) ->
     let (at, endorsed_at): (i64, i64) = (ours["registeredTime"].as_str().unwrap().parse().unwrap(), ours["endorsedTime"].as_str().unwrap().parse().unwrap());
     assert!(at >= before && at <= endorsed_at && endorsed_at <= b.now(), "{ours}");
     let theirs = of(&other);
-    assert!(theirs["registeredBy"] == "alice" && theirs["endorsedBlock"].is_null() && theirs["endorsedTime"].is_null(), "{theirs}");
+    assert!(theirs["registeredBy"] == "alice" && theirs["endorsedBlock"] == theirs["registeredBlock"] && !theirs["endorsedTime"].is_null(), "{theirs}");
     assert!(of(&[7u8; 32])["registeredBy"].is_null());
     Ok(())
 }

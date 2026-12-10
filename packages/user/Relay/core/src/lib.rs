@@ -188,6 +188,10 @@ pub struct NameEvent {
     /// What the chain says of itself: one line of plain text, at most
     /// [`MAX_DESCRIPTION`] characters; empty: nothing.
     pub description: String,
+    /// The SHA-256 of the chain's logo, an image its `branding` site
+    /// serves at `/network_logo`; none: it has no logo. Whoever fetches
+    /// that image checks it against this.
+    pub logo: Option<Checksum256>,
 }
 
 /// The most characters a network's description has (the Branding

@@ -68,6 +68,10 @@ pub mod tables {
         /// `name`: one line of plain text, at most 80 characters; empty:
         /// nothing. Its own producers' word, as the name is.
         pub description: String,
+        /// THE SHA-256 OF THE CHAIN'S LOGO, from the same name event; none:
+        /// it has no logo. The image is not here: it is fetched from that
+        /// chain and checked against this.
+        pub logo: Option<Checksum256>,
         /// The serial of the name event it is from; 0: none.
         pub nameSerial: u32,
         /// That event's time, seconds since 1970, by the other chain's
@@ -337,6 +341,14 @@ pub mod service {
         if table.get_index_pk().get(&channel).is_some() {
             abort_message("that chain is already registered with these producers");
         }
+        // INTERIM, UNTIL THE CHANNELS ARE REBUILT (`ENDORSE.md`): THE FIRST
+        // CONNECTION TO A NETWORK IS THE ONE USED. The first channel of a
+        // chain id, when its producers are not crash-tolerant, is marked
+        // as the one this chain uses for that chain (`endorsed`), in the
+        // block of its registration and with no producers' action. A
+        // later channel of the same chain id is not; `endorse` remains
+        // for a chain whose first channel did not qualify.
+        let used = !proven.anyOneProducer && channels_of(&proven.chain).is_empty();
         table
             .put(&Channel {
                 channel,
@@ -344,17 +356,21 @@ pub mod service {
                 start: proven.consensus,
                 name: String::new(),
                 description: String::new(),
+                logo: None,
                 nameSerial: 0,
                 nameTime: 0,
                 consensus: proven.consensus,
                 changes: proven.changes,
-                endorsed: false,
+                endorsed: used,
                 anyOneProducer: proven.anyOneProducer,
                 descentProven: true,
                 verifiers: proven.verifiers,
             })
             .unwrap();
         Wrapper::emit().history().chainRegistered(proven.chain, channel, get_sender());
+        if used {
+            Wrapper::emit().history().channelEndorsed(proven.chain, channel);
+        }
         channel
     }
 
@@ -364,13 +380,16 @@ pub mod service {
     #[event(history)]
     pub fn chainRegistered(chain: ChainId, channel: ChannelId, by: AccountNumber) {}
 
-    /// THIS CHAIN'S PRODUCERS ENDORSED A CHANNEL for its chain. When: the
-    /// event's block.
+    /// A CHANNEL BECAME THE ONE THIS CHAIN USES for its chain: as the
+    /// first connection to it (interim, at its registration), or by this
+    /// chain's producers' `endorse`. When: the event's block.
     #[event(history)]
     pub fn channelEndorsed(chain: ChainId, channel: ChannelId) {}
 
     /// MARKS THE CHANNEL SERVICES USE BY DEFAULT for its chain id. Only
-    /// this chain's producers may. Once for a chain id: a second is
+    /// this chain's producers may. (INTERIM: `register` marks the first
+    /// connection to a chain itself, so this is needed only where that
+    /// one did not qualify.) Once for a chain id: a second is
     /// refused, and an endorsement is not withdrawn (a move would let
     /// every message delivered on the first channel be delivered again on
     /// the second to every service that follows the endorsement). A
@@ -386,6 +405,11 @@ pub mod service {
         };
         if row.anyOneProducer {
             abort_message("a channel that trusts any one producer of the other chain is never endorsed");
+        }
+        // The one already used (by an earlier endorsement, or as the first
+        // connection): nothing to do, and not a failure.
+        if row.endorsed {
+            return;
         }
         if channels_of(&row.chain).iter().any(|other| other.endorsed) {
             abort_message("a channel of that chain is already endorsed");
@@ -601,9 +625,10 @@ pub mod service {
     }
 
     /// SETS WHAT A CHANNEL'S CHAIN CALLS ITSELF, on a proof. Anyone may
-    /// call. `serial`, `time`, `name`, `description`: the value of the
-    /// name event the other chain's Branding service emitted (the
-    /// description is what it says of itself, and may be empty). relay computes that
+    /// call. `serial`, `time`, `name`, `description`, `logo`: the value
+    /// of the name event the other chain's Branding service emitted (the
+    /// description is what it says of itself, and may be empty; the logo
+    /// is the SHA-256 of its logo image, or none). relay computes that
     /// event's leaf itself (emitter `branding`, the key `name`, the pssz
     /// of the three) and requires it among the leaves `events` proves
     /// under a checkpoint of THIS channel, as `accept` requires a
@@ -618,7 +643,7 @@ pub mod service {
     /// one), and not that it still is (nothing removes a name the chain
     /// has since changed: `nameTime` says how old it is).
     #[action]
-    fn setName(channel: ChannelId, checkpoint: Option<CheckpointClaim>, events: EventsClaim, serial: u32, time: i64, name: String, description: String) {
+    fn setName(channel: ChannelId, checkpoint: Option<CheckpointClaim>, events: EventsClaim, serial: u32, time: i64, name: String, description: String, logo: Option<Checksum256>) {
         if name.len() > relay_core::MAX_NAME || serial == 0 {
             abort_message("that is not a name event: a name is an account name, and its serial is at least 1");
         }
@@ -630,7 +655,7 @@ pub mod service {
             abort_message("there is no such channel");
         };
         let leaves = leaves_proven(&row, checkpoint, events, now());
-        let event = relay_core::NameEvent { serial, time, name, description };
+        let event = relay_core::NameEvent { serial, time, name, description, logo };
         if !leaves.contains(&relay_core::name_leaf(&event)) {
             abort_message("that name is not among the leaves proven: only what the chain's branding service emitted names it");
         }
@@ -641,6 +666,7 @@ pub mod service {
         }
         row.name = event.name;
         row.description = event.description;
+        row.logo = event.logo;
         row.nameSerial = serial;
         row.nameTime = time;
         table.put(&row).unwrap();

@@ -21,6 +21,10 @@ pub struct ChannelSeen {
     /// plain text, at most 80 characters; empty: nothing. Its own
     /// producers' word, as the name is.
     pub description: String,
+    /// THE SHA-256 OF THE CHAIN'S LOGO (hex), proven with the name; null:
+    /// it has none. The image is fetched from that chain
+    /// (`branding.<its address>/network_logo`) and checked against this.
+    pub logo: Option<String>,
     /// When the other chain emitted that name: seconds since 1970 by ITS
     /// clock, as decimal text. For "as of"; with no name, nothing.
     pub name_time: Option<String>,
@@ -139,6 +143,7 @@ fn seen(channel: Channel) -> ChannelSeen {
         start: hex(&channel.start),
         name: named.then(|| channel.name.clone()),
         description: channel.description.clone(),
+        logo: channel.logo.as_ref().map(|logo| hex(logo)),
         name_time: named.then(|| channel.nameTime.to_string()),
         name_serial: channel.nameSerial,
         same_name,
