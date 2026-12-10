@@ -20,6 +20,13 @@ pub const DATABASE_CALL: u64 = 5_000;
 /// For each byte of a key or a value that a database call is given or
 /// finds, and for each byte any other call copies in or out.
 pub const HOST_BYTE: u64 = 1;
+/// For each byte `sha256` is given, in place of [`HOST_BYTE`]: a byte
+/// hashed takes far longer than a byte copied (measured, 2026-12-09:
+/// 0.31 ns with the processor's SHA instructions, 1.7 ns without, on an
+/// Apple M5 Max). At 20 a gas is 0.016 ns with the instructions and
+/// 0.083 ns without: both inside what a gas is worth in the other host
+/// calls (0.010 to 0.083 ns).
+pub const SHA256_BYTE: u64 = 20;
 
 /// What an index service's call of a host function is held to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +62,9 @@ pub const RULES: &[(&str, Rule)] = &[
     ("kvMax", Rule::Charged(DATABASE_CALL)),
     // The root, for a service that cannot fail (nothing is counted there)
     ("indexSetRoot", Rule::Charged(HOST_CALL)),
+    // A hash: [`SHA256_BYTE`] for each byte of its input, not
+    // [`HOST_BYTE`], and nothing for the 32 bytes it writes
+    ("sha256", Rule::Charged(HOST_CALL)),
     // Everything else: other services, the clock, chance, this node's own
     // limits and stores, the network, and the events a transaction makes
     // (no database by its number, whatever the service's flags)

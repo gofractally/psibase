@@ -1588,6 +1588,29 @@ impl Host for NativeFunctions {
         Ok(tc.block_context.index_gas_stated.get())
     }
 
+    /// In every kind of run (a transaction, a trial, a query, a callback,
+    /// proof verification, an index thread): nothing is read but the
+    /// caller's memory, and nothing of the node changes. On an index
+    /// thread that counts gas: `HOST_CALL` (taken on entry) and
+    /// `SHA256_BYTE` for each byte of `data`.
+    fn sha256(cx: &mut HostContext<'_, Self>, data: Span, out: Ptr<[u8; 32]>) -> HostResult<()> {
+        if cx.host().index_service {
+            check(
+                cx.charge_gas(u64::from(data.len).saturating_mul(crate::index_gas::SHA256_BYTE)),
+                "the event is out of gas",
+            )?;
+        }
+        let mut memory = cx.memory();
+        // (the two ranges may overlap: the digest is complete before it
+        // is written)
+        let digest: [u8; 32] = {
+            use sha2_11::Digest;
+            sha2_11::Sha256::digest(memory.slice(data)?).into()
+        };
+        memory.slice_mut(Span { ptr: out.ptr, len: 32 })?.copy_from_slice(&digest);
+        Ok(())
+    }
+
     fn index_set_root(cx: &mut HostContext<'_, Self>, root: Span) -> HostResult<()> {
         let tc = tc_of(cx);
         check(

@@ -319,6 +319,10 @@ host_functions! {
     /// services that cannot fail state none). For the service that bills
     /// it, where it reads the transaction's CPU time.
     chain fn index_gas_stated = "indexGasStated" () -> u64;
+    /// The SHA-256 of `data`, written to the 32 bytes at `out`. A function
+    /// of its input alone: the same in every kind of run, and no state is
+    /// kept between calls (the whole input is given in one call).
+    chain fn sha256 = "sha256" (data: Span, out: Ptr<[u8; 32]>) -> ();
 }
 
 /// The host functions of `T` as an engine registers them, after checking

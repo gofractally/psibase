@@ -247,6 +247,11 @@ extern "C" {
     /// transaction's index requests have stated so far.
     pub fn indexGasStated() -> u64;
 
+    /// Writes the SHA-256 of the `len` bytes at `data` to the 32 bytes at
+    /// `out`. In every kind of run. A module that imports it is admitted
+    /// only by a node that has it (the Rust node, from 2026-12-09).
+    pub fn sha256(data: *const u8, len: u32, out: *mut u8);
+
     /// For node-local services: sets which UI events a WebSocket is sent.
     /// `subscription` is a packed `UiSubscription`. Returns 0 or a negative
     /// error number.

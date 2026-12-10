@@ -150,11 +150,19 @@ enum Load {
     /// with an action also writes the row of the configuration that
     /// names `idxtree` as the root service (`transact` is privileged).
     Recorded,
+    /// `transact` hashes with the host function `sha256` in every
+    /// transaction ([`hashing`]) and makes a request to `idxsha` on thread
+    /// 3, which hashes too, and one to `idxshabad` on thread 2, which
+    /// expects a digest that is not the hash and so fails.
+    Sha,
 }
 
 /// A `transact` that, for every transaction, reads the count row of
 /// `events3` and makes the index requests of `load`.
 fn transact(load: Load) -> Vec<u8> {
+    if load == Load::Sha {
+        return hashing(false, &[(1_000_000_000, 3, "idxsha"), (1_000_000_000, 2, "idxshabad")]);
+    }
     let request = |gas: u64, thread: u32, service: &str, key: (u32, u32), value: (u32, u32)| {
         format!(
             "(call $indexEvent (i64.const {gas}) (i32.const {thread}) (i64.const {}) (i32.const {}) (i32.const {}) (i32.const {}) (i32.const {}) (i32.const 0))",
@@ -415,14 +423,25 @@ const BENCH: &[(&str, u32, &str, &str)] = &[
         "",
         "(call $kvPut (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 65536) (i32.const 8)) (call $kvRemove (local.get $h) (i32.const 1024) (i32.const 8))",
     ),
+    // The hash, of zeros at 65536, written at 2048
+    ("sha256, no bytes", 20_000, "", "(call $sha256 (i32.const 65536) (i32.const 0) (i32.const 2048))"),
+    ("sha256, 65 bytes", 20_000, "", "(call $sha256 (i32.const 65536) (i32.const 65) (i32.const 2048))"),
+    ("sha256, 170 bytes", 20_000, "", "(call $sha256 (i32.const 65536) (i32.const 170) (i32.const 2048))"),
+    ("sha256, 1,100 bytes", 20_000, "", "(call $sha256 (i32.const 65536) (i32.const 1100) (i32.const 2048))"),
+    ("sha256, 4,096 bytes", 5_000, "", "(call $sha256 (i32.const 65536) (i32.const 4096) (i32.const 2048))"),
+    ("sha256, 1 MiB", 50, "", "(call $sha256 (i32.const 65536) (i32.const 1048576) (i32.const 2048))"),
 ];
 
 fn bench(_db: DbId, case: usize) -> Vec<u8> {
     let (_, turns, before, each) = BENCH[case];
+    // (only a case that hashes imports the hash: the others, and the
+    // genesis of every other test, are what they were)
+    let more = if each.contains("$sha256") { SHA256_IMPORT } else { "" };
     assemble(format!(
         r#"
 (module
   {IMPORTS}
+  {more}
   (memory (export "memory") 32)
   (data (i32.const 1024) "k")
   (func (export "start") (param i64))
@@ -907,6 +926,11 @@ fn genesis(load: Load) -> SignedTransaction {
         ],
     };
     let mut data = data;
+    if load == Load::Sha {
+        // (the flag of a verify service: proof verification runs no other)
+        data.services.push(service("idxsha", CodeRow::IS_VERIFY, hashing(false, &[])));
+        data.services.push(service("idxshabad", CodeRow::IS_VERIFY, hashing(true, &[])));
+    }
     if load == Load::Library {
         // A service built with the service library and not by this test
         data.services.push(service("idxlib", 0, std::fs::read(std::env::var("PSINODE_TEST_INDEXER_WASM").expect("PSINODE_TEST_INDEXER_WASM")).unwrap()));
@@ -2551,6 +2575,80 @@ fn joined_from(name: &str, source: &Node) -> Node {
     drop(session);
     node.next = source.next;
     node
+}
+
+/// The host function `sha256` gives SHA-256 in every kind of run (the
+/// owner, 2026-12-09: "sha256 host call for all contexts is approved"): in
+/// a transaction of a block (the chain's `transact` hashes), on index
+/// threads 2 and 3, and for a service called in a transaction, in a trial
+/// run, in a query, in a callback and in proof verification. In each a
+/// service that expects another digest fails, so the comparison is made.
+/// A node that follows reaches the same block.
+#[test]
+fn sha256_is_the_same_in_every_kind_of_run() {
+    use psinode_native::db_mode::DbMode;
+    use psinode_native::transaction_context::TransactionContext;
+    let mut node = Node::new("sha", Mode::Threads);
+    let mut follower = Node::new("sha-follower", Mode::Inline);
+    let (genesis_block, _) = node.produce_genesis(Load::Sha);
+    follower.apply(&genesis_block).unwrap();
+    // A block: `transact` hashed in each transaction (or the transaction
+    // would have failed); `idxsha` on thread 3 did not fail, `idxshabad`
+    // on thread 2 did
+    let (block, id) = node.produce(2);
+    assert_eq!(record_of(&block), Some((4, vec![1, 3])));
+    assert_eq!(follower.apply(&block).unwrap(), id);
+    assert_eq!(failed_events(&node.rows(DbId::Events2)).len(), 2);
+    assert!(failed_events(&node.rows(DbId::Events3)).is_empty());
+
+    // A service that is called, in each mode a call can be in
+    let run_in = |mode: DbMode, service: &str| -> Option<String> {
+        let bc = node.begin();
+        let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), mode);
+        let _session = bc.db.start_write(node.writer.clone()).unwrap();
+        tc.exec_non_trx_action(
+            0,
+            Action {
+                sender: account(service),
+                service: account(service),
+                method: psibase::MethodNumber::from("run"),
+                rawData: Vec::new(),
+            },
+        )
+        .err()
+        .map(|e| e.to_string())
+    };
+    for (name, mode) in [
+        ("transaction", DbMode::transaction()),
+        ("trial run", DbMode::speculative()),
+        ("query", DbMode::rpc()),
+        ("callback", DbMode::callback()),
+        ("proof verification", DbMode::verify()),
+    ] {
+        assert_eq!(run_in(mode, "idxsha"), None, "{name}");
+        let error = run_in(mode, "idxshabad").unwrap_or_else(|| panic!("{name}: a wrong digest was taken"));
+        assert!(error.contains("unreachable"), "{name}: {error}");
+    }
+
+    // Proof verification as the node does it for a transaction's claim:
+    // the service named by the claim is run in verify mode
+    let verify = |service: &str| {
+        let bc = node.begin();
+        let transaction = Transaction {
+            tapos: Default::default(),
+            actions: Vec::new(),
+            claims: vec![Claim { service: account(service), rawData: Vec::new() }],
+        };
+        let trx = Rc::new(SignedTransaction {
+            transaction: psio::pssz::Nested::new(&transaction).unwrap(),
+            proofs: vec![Vec::new()],
+            subjectiveData: None,
+        });
+        bc.verify_proof_limited(&trx, 0, None, None, &Checksum256::default()).1.map_err(|e| e.to_string())
+    };
+    assert_eq!(verify("idxsha"), Ok(()));
+    let error = verify("idxshabad").unwrap_err();
+    assert!(error.contains("unreachable"), "{error}");
 }
 
 /// What `recorded_blocks_vectors` states of a node after a block: the

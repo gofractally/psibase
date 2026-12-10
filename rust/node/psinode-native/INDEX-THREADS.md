@@ -31,8 +31,8 @@ node that follows).
 |---|---|
 | A block that makes no index request | Has the same bytes, the same header and the same id as before. Nothing an existing service does is changed |
 | Order of closing a block | Changed in the node, with no effect on bytes: the index threads are joined first, then the header is computed |
-| New, in the Rust node only | The three host functions (`indexEvent`, `indexSetRoot`, `indexGasStated`), the three databases, the record of failed events inside a block, one code row flag, one native row (`IndexConfigRow`, table 24), one member of the signed state checksum (`eventsRoots`, absent on a chain without index requests), the gas rules of an index event, and the removal of erased rows of the table of failed events by blocks. `ConfigRow` is exactly as on head. A block that uses any of them is not understood by the C++ node. Listed under [The native surface](#the-native-surface) |
-| Consensus constants | `NUM_INDEX_THREADS` 4. `MAX_BLOCK_INDEX_EVENTS` 65,535. `MAX_INDEX_KEY` 64. `MAX_CANNOT_FAIL_EVENT_VALUE` 1,024. `FAILED_INDEX_EVENT_LIFETIME` 3,600,000,000 us. `FAILED_INDEX_EVENT_REMOVALS` 64 and `FAILED_INDEX_EVENT_REMOVALS_PER_FAILURE` 2. `HOST_CALL` 500, `DATABASE_CALL` 5,000, `HOST_BYTE` 1 (gas). Defaults of `IndexConfigRow`: 7, 1,000, no root service |
+| New, in the Rust node only | The three host functions of index requests (`indexEvent`, `indexSetRoot`, `indexGasStated`), the host function `sha256` (for every service, in every kind of run), the three databases, the record of failed events inside a block, one code row flag, one native row (`IndexConfigRow`, table 24), one member of the signed state checksum (`eventsRoots`, absent on a chain without index requests), the gas rules of an index event, and the removal of erased rows of the table of failed events by blocks. `ConfigRow` is exactly as on head. A block that uses any of them is not understood by the C++ node. Listed under [The native surface](#the-native-surface) |
+| Consensus constants | `NUM_INDEX_THREADS` 4. `MAX_BLOCK_INDEX_EVENTS` 65,535. `MAX_INDEX_KEY` 64. `MAX_CANNOT_FAIL_EVENT_VALUE` 1,024. `FAILED_INDEX_EVENT_LIFETIME` 3,600,000,000 us. `FAILED_INDEX_EVENT_REMOVALS` 64 and `FAILED_INDEX_EVENT_REMOVALS_PER_FAILURE` 2. `HOST_CALL` 500, `DATABASE_CALL` 5,000, `HOST_BYTE` 1, `SHA256_BYTE` 20 (gas). Defaults of `IndexConfigRow`: 7, 1,000, no root service |
 | On a chain whose `IndexConfigRow` names a root service (`eventRootService`) | The header's `eventMerkleRoot` is that service's root, and the service's `endBlock` runs in every block. A chain that names none is as before: the root is what `transact` wrote to the status row |
 
 ## The databases
@@ -978,6 +978,7 @@ writes the service macros on top.
 | `indexEvent(gas: u64, thread: u32, service: u64, key: ptr, keyLen: u32, value: ptr, valueLen: u32, flags: u32) -> u32` | Wasm type `(i64 i32 i64 i32 i32 i32 i32 i32) -> i32`. Transaction and trial run only |
 | `indexSetRoot(root: ptr, len: u32)` | Wasm type `(i32 i32) -> ()`. Succeeds only for a service running on thread 1 with `len` 32; kept only when the caller is the chain's root service. Every case: [The root in the header](#the-root-in-the-header) |
 | `indexGasStated() -> u64` | Wasm type `() -> i64`. In a transaction, by a privileged service. The gas the transaction's `indexEvent` calls have stated so far |
+| `sha256(data: ptr, len: u32, out: ptr)` | Wasm type `(i32 i32 i32) -> ()`. In every kind of run, by any service. The SHA-256 of the input, 32 bytes at `out` ([The sha256 host call](#the-sha256-host-call-built)) |
 | `kvOpen(17 \| 18 \| 19, prefix, read)` | Outside an index thread, by a privileged service, anywhere but a proof. `16 + thread`. A write mode is refused. On an index thread `kvOpen` is refused for everyone |
 | `call` of `db::open(service, prefix, mode)`, then `importHandles` | On an index thread: answered by the node with the thread's `events` database ([The standard database](#the-standard-database-of-an-index-service-built)) |
 | Action `endBlock(blockNum, blockTime)` on the root service | Sender 0, every block |
@@ -987,7 +988,7 @@ writes the service macros on top.
 | `FailedIndexEventRow`, under account 0 in each `events` database | Written and removed by the node only ([the table](#the-table-of-failed-events)) |
 | `StateChecksum::eventsRoots` | [Snapshots](#snapshots-and-the-signed-state-checksum-built) |
 | The record of failed events | The last entry of the subjective data of the block's first transaction ([the form](#the-records-form)) |
-| Admission | A module that imports `indexEvent`, `indexSetRoot` or `indexGasStated` is admitted (`psizam::admission::INDEX_HOST_FUNCTIONS`, a table of its own after the two the C++ derives) |
+| Admission | A module that imports `indexEvent`, `indexSetRoot`, `indexGasStated` or `sha256` is admitted (`psizam::admission::INDEX_HOST_FUNCTIONS`, a table of its own after the two the C++ derives) |
 
 ## Vectors
 
@@ -999,8 +1000,8 @@ node differ. Paths are under `rust/node/`.
 | File | What it pins | Test (and how it is written again) |
 |---|---|---|
 | `psizam/tests/engine-data/gas-vectors.txt` | The engine's gas: one gas an operator, one a byte of `memory.fill` and `memory.copy`, `memory.grow` granted and refused, `call_indirect`, nested calls, a loop; where the engine looks at the gas left (every amount within 24 of what a call uses); one module for each kind of trap, a recursion without end among them. **The stack:** for a function with a small frame and one with a large frame, the deepest recursion that ends on a stack of 1,048,576 bytes and the first that fails (37,448 and 37,449; 11,396 and 11,397), with ample gas: these lines pin how many bytes of stack a frame counts. 326 lines, 19 modules. A line: name, module, export (one i32 parameter), argument, gas given, `ends` or `fails`, gas left | `gas_vectors` in `psizam/src/engine/config.rs` (`cargo test -p psizam --features engine --lib gas_vectors`; `PSIZAM_WRITE_GAS_VECTORS=1`) |
-| `psinode-native/tests/data/index-event-vectors.txt` | Index events as an index thread runs them: a case is the events of one block for one service. For each event: thread, the code under the service's account, key, value, gas stated, `ends` / `fails` / `node`, gas used. 177 lines: the gas of each allowed host function with its bytes; the least gas each case ends with and one less; who pays for `start`; data segments; every way an event fails ([the closed list](#how-an-event-fails-the-closed-list)); thread 1, where nothing is counted. Its head says what is fixed (accounts, block number, block time, empty databases) | `index_event_vectors` in `psinode-native/tests/index_vectors.rs` (`PSINODE_WRITE_INDEX_VECTORS=1`) |
-| `psinode-native/tests/data/index-bytes-vectors.txt` | Bytes. `record`: the block's record for (count, failed set), with none, one, all but one, all, every other, and 65,535 events; `record-refused`: 15 records a node refuses. `failed-key`, `failed-row` (with a value, an empty value, a tombstone). `index-config-key`, `index-config` (the default row first). `state-checksum` (member absent and present), `state-checksum-refused`, `events-root` (the root of a small fixed set of rows, and of none). `method`, `index-action`, `end-block-action` (the packed actions the node makes). Its head gives each line's fields | `index_bytes_vectors`, the same file and variable |
+| `psinode-native/tests/data/index-event-vectors.txt` | Index events as an index thread runs them: a case is the events of one block for one service. For each event: thread, the code under the service's account, key, value, gas stated, `ends` / `fails` / `node`, gas used. 205 lines: the gas of each allowed host function with its bytes; the least gas each case ends with and one less; who pays for `start`; data segments; every way an event fails ([the closed list](#how-an-event-fails-the-closed-list)); thread 1, where nothing is counted. Its head says what is fixed (accounts, block number, block time, empty databases) | `index_event_vectors` in `psinode-native/tests/index_vectors.rs` (`PSINODE_WRITE_INDEX_VECTORS=1`) |
+| `psinode-native/tests/data/index-bytes-vectors.txt` | Bytes. `record`: the block's record for (count, failed set), with none, one, all but one, all, every other, and 65,535 events; `record-refused`: 15 records a node refuses. `failed-key`, `failed-row` (with a value, an empty value, a tombstone). `index-config-key`, `index-config` (the default row first). `state-checksum` (member absent and present), `state-checksum-refused`, `events-root` (the root of a small fixed set of rows, and of none). `method`, `index-action`, `end-block-action` (the packed actions the node makes). `sha256`, `sha256-repeat`: known answers of the host function `sha256` (13 inputs). Its head gives each line's fields | `index_bytes_vectors`, the same file and variable |
 | `psinode-native/tests/data/index-block-vectors.txt` | **A chain of five whole blocks with index requests.** For each block: its id and its bytes (`psibase::Block`, packed); the header's time, `previous`, `trxMerkleRoot` and `eventMerkleRoot`; the record (count, failed events); every row of databases 17, 18 and 19 after it; the packed state checksum after it. Block 2 is the genesis block and carries every service's code, so a node that starts empty and applies the five blocks needs nothing else. Block 3: three transactions, twelve requests, three fail; the first transaction names the root service. Block 4: the header has the root service's root. Block 5: no transaction, the root service still ends the block. Block 6: 61 minutes later; the five rows of failed events of blocks 3 and 4 are erased and the block removes them, and adds its own. The services are the test's (hand-written modules; `transact` is the test's own and does only this), not the chain's packages. Its head says the rest | `recorded_blocks_vectors` in `psinode-native/tests/index_threads.rs` (`PSINODE_WRITE_INDEX_VECTORS=1`). It produces the blocks, compares them with the file, then applies the file's own bytes to a node on threads and a node on the chain thread and compares every line |
 | `psinode-native/tests/data/standard-open-vectors.txt` | The rule of the standard open: caller, prefix, mode, allowed or refused. 25 cases. The same lines hold `Db::open` in `packages/` | `standard_open_vectors` in `psinode-native/src/db_mode.rs` (written by hand) |
 
@@ -1234,7 +1235,7 @@ instance; the state read is the block before's):
 | # | Way | Node's text | Vector |
 |---|---|---|---|
 | 15 | `abortMessage` | the service's own text | `fails-abortMessage` |
-| 16 | **Out of gas in a host call** (threads 2 and 3): the event has less gas left than the call's fixed charge or than its bytes. All its gas is gone | "the event is out of gas" | `fails-out-of-gas-in-a-host-call`, cases named `/short` |
+| 16 | **Out of gas in a host call** (threads 2 and 3): the event has less gas left than the call's fixed charge or than its bytes. All its gas is gone | "the event is out of gas" | `fails-out-of-gas-in-a-host-call`, `fails-out-of-gas-in-sha256`, cases named `/short` |
 | 17 | A host function an index service may not call ([the table](#host-calls-what-an-index-service-may-call-and-what-it-costs)) | "an index service cannot call NAME" | `fails-refused-NAME`, one for each of the 16 a chain service can import |
 | 18 | `call` of anything but the standard open: another service, itself, another action of `db`, with flags | "an index service cannot call another service" | `fails-call-another-service`, `fails-call-itself`, `fails-call-another-action-of-db`, `fails-open-with-call-flags` |
 | 19 | `call` with bytes that are not a packed action; `db::open` with arguments that do not unpack | "call: invalid data format", "invalid argument encoding for open" | `fails-call-that-is-not-an-action`, `fails-open-with-arguments-that-do-not-unpack` |
@@ -1244,7 +1245,7 @@ instance; the state read is the block before's):
 | 23 | A database call with a handle that does not exist, or a write through a handle opened to read | the database's text | `fails-host-no-such-handle`, `fails-write-through-a-handle-to-read` |
 | 24 | A key longer than the chain's `maxKeySize`, or a value longer than its `maxValueSize` | "key is too big", "value is too big" | `fails-host-key-too-long`, `fails-host-value-too-big` (8 MiB and a byte; `kvPut-value-of-maxValueSize`, 8 MiB exactly, ends) |
 | 25 | A put or a remove under the prefix of the table of failed events | "the table of failed events is written by the node only" | test `a_service_cannot_write_the_table_of_failed_events` (it cannot be reached through the standard open, whose prefix is never account 0) |
-| 26 | A pointer or a length a host function is given that is not inside the service's memory | the engine's text | `fails-host-pointer-out-of-memory`, `fails-host-getResult-out-of-memory` |
+| 26 | A pointer or a length a host function is given that is not inside the service's memory | the engine's text | `fails-host-pointer-out-of-memory`, `fails-host-getResult-out-of-memory`, the four `fails-host-sha256-...-out-of-memory` |
 | 27 | More handles than `WasmConfigRow::MAX_HANDLES` (64) open at once | the database's text | `fails-host-65-handles` (`kvOpenAt-to-64-handles` ends; so does `kvOpenAt-65-opens-one-closed`: a closed handle is free again) |
 | 28 | `indexSetRoot` on thread 2 or 3, or on thread 1 with a length other than 32 | [The root in the header](#the-root-in-the-header) | `fails-indexSetRoot-on-a-thread-that-counts-gas`, `thread-1-fails-indexSetRoot-31-bytes` |
 
@@ -1507,6 +1508,7 @@ For any other execution nothing is checked or charged.
 | `kvOpenAt`, `kvClose`, `importHandles` | 500 |
 | `call` | 500 + the length of the bytes given. Allowed for one thing: the standard open, `db::open(service, own prefix, mode)`. Anything else fails the event, after the charge |
 | `indexSetRoot` | 500 on threads 2 and 3, and then it fails there ([who may call it](#the-root-in-the-header)). Nothing on thread 1 |
+| `sha256(data, len, out)` | 500 + 20 (`SHA256_BYTE`) for each byte of `len`. Nothing for the digest written ([The sha256 host call](#the-sha256-host-call-built)) |
 | `kvPut(handle, key, value)` | 5,000 (`DATABASE_CALL`) + the length of the key + the length of the value |
 | `kvRemove(handle, key)` | 5,000 + the length of the key, whether or not there was a row |
 | `kvGet(handle, key)` | 5,000 + the length of the key + the length of the value found (0 when none) |
@@ -1536,8 +1538,8 @@ For any other execution nothing is checked or charged.
 - A refused call fails the event ("an index service cannot call NAME").
 - A call the event cannot pay for fails it ("the event is out of gas"),
   with all its gas gone.
-- There is no hashing native
-  ([what one would take](#a-sha256-host-call-for-index-threads-not-built)) and
+- One hashing native, `sha256`
+  ([The sha256 host call](#the-sha256-host-call-built)), and
   no other host function. The list above
   is every host function the engine links; a test
   (`every_host_function_has_a_rule`) fails if one is added without a rule.
@@ -1794,45 +1796,175 @@ service; one is needed before a real chain can.
 **Not done.** `indexSetRoot` is still a host call. The fixed-key form was
 not built: with `endBlock` in every block the service can always report.
 
-### A sha256 host call for index threads (NOT BUILT)
+### The sha256 host call (BUILT)
 
-An index service has no hash host function. A merkle service would hash
-in wasm. The coordinator asked what a host call would take (2026-12-09);
-it is not built until asked.
+The owner, 2026-12-09: "sha256 host call for all contexts is approved".
 
-1. **The call.** `sha256(data: ptr, len: u32, out: ptr)`, 32 bytes
-   written to `out`. Wasm type `(i32 i32 i32) -> ()`. It is a function of
-   its input only, so it is deterministic and safe for consensus.
-2. **Gas on threads 2 and 3:** `HOST_CALL` (500) and `HOST_BYTE` (1) a
-   byte of input. **Free on thread 1**, where nothing is counted. One
-   line in `RULES` in `src/index_gas.rs`; the test
-   `every_host_function_has_a_rule` fails until it is there.
-3. **The price needs one measurement.** A gas has to stay in the band of
-   the other host calls (0.010 to 0.083 ns a gas, the dear end of the
-   engine 0.3). sha256 with the processor's instructions is about 0.3 to
-   0.5 ns a byte, without them about 2 to 3. At 1 gas a byte the second
-   case is outside the band. So either more than 1 gas a byte for this
-   call, or a rule that producers have the instructions. Measure before
-   the number is final (`measure_host_calls` has the harness).
-4. **Where it may be called.** To decide: index threads only (then it is
-   refused elsewhere, as `indexSetRoot` is), or everywhere. Everywhere
-   changes what a transaction costs to run and is a larger decision.
-5. **The engine.** One line in each of `psizam/src/engine/host.rs` (the
-   function) and `psizam/src/admission/host.rs` (so a module that imports
-   it is admitted, in the table of index host functions). `sha2` is
-   already a dependency of the engine.
-6. **The node.** The function in `src/native_functions.rs`: check the
-   two ranges of memory, hash, write.
-7. **Consensus.** A new host function: a C++ twin with the same name,
-   type, gas and admission. A module that imports it is refused by a node
-   without it.
-8. **The library and the tester.** A wrapper in `rust/psibase`
-   (`native_raw`), and the tester's own copy so service tests link.
-9. **What it saves.** Not measured. sha256 in wasm on this engine costs
-   its operators in gas (one gas an operator); a block of 64 bytes is a
-   few thousand operators, so about 3,000 gas and 0.2 to 0.3 us in wasm
-   against about 560 gas and under 0.1 us by host call. These are
-   estimates, not measurements.
+**What existed before.** No host function hashed, in any kind of run.
+A service that needs SHA-256 computes it in wasm: `psibase::sha256` of
+the Rust service library (the `sha2` crate compiled into the service),
+or the service's own code. Verify services hash the same way: they had
+no other.
+
+**The call.**
+
+| | |
+|---|---|
+| Name | `sha256`, import `env.sha256`. The existing names are short and lower camel case (`kvGet`, `getRandom`); a hash has one word |
+| Signature | `sha256(data: ptr, len: u32, out: ptr)`. Wasm type `(i32 i32 i32) -> ()` |
+| What it does | Writes the SHA-256 (FIPS 180-4) of the `len` bytes at `data` to the 32 bytes at `out` |
+| One shot | The whole input is given in one call. The node keeps nothing between calls: no streaming state, no handle |
+| The two ranges | Both are checked against the caller's memory before anything runs; either outside fails the call. They may overlap: the digest is complete before it is written. `len` 0 is allowed, with `data` anywhere up to the end of memory |
+| The current result and key | Not touched: `getResult` and `getKey` return what they returned before the call. By the code; no test of it |
+
+**Where it may be called: everywhere.** A transaction in a block, a
+trial run, a query or RPC run, a callback, proof verification, index
+threads 1 to 3, the tester. It reads the caller's memory and nothing
+else, so it is the same on every node and in every kind of run. The
+function has no check of the run's mode.
+
+- **Proof verification** was looked at on its own, because verify
+  services hash most and that mode refuses most: there a service may
+  open no database, read no clock, emit no event. None of these is
+  involved. The mode's own rules are untouched: only a service with the
+  verify flag runs, under the proof's wasm limits (`PROOF_WASM_CONFIG_TABLE`).
+- Test `sha256_is_the_same_in_every_kind_of_run`
+  (`tests/index_threads.rs`). One module hashes `abc`, no bytes and 1,100
+  bytes and fails by a trap on a digest that is not SHA-256's. It is the
+  chain's `transact` (every transaction of a block hashes), an index
+  service on thread 3, and a service called in each of the five modes a
+  call can be in; for proof verification also through the node's own
+  entry (`verify_proof_limited`, a transaction's claim). A second module
+  that expects another digest fails in every one of these, so the
+  comparison is made everywhere. A node that follows takes the block.
+- Thread 1: the vector `thread-1-sha256-1100-bytes`, and every
+  known-answer line is run on thread 1 and on thread 3.
+
+**What it costs.**
+
+| Where | Cost |
+|---|---|
+| Index threads 2 and 3 | `HOST_CALL` (500) and `SHA256_BYTE` (**20**) for each byte of input. Nothing for the 32 bytes written. Plus what the engine counts for any call (1 gas and the operators that push the arguments). `HOST_BYTE` is not used: a byte hashed takes far longer than a byte copied |
+| Thread 1 | Free, like everything there |
+| The chain thread (transactions, trial runs), queries, callbacks, proofs | No gas exists there. The time is in what is already measured: a transaction's billed CPU time is the time its watchdog ran (`TransactionContext::get_billable_time`), and that clock runs through host calls. The proof's and the query's time limits are the same clock. Confirmed by reading the code, not by a test of a bill |
+| Order | 500 on entry; then both ranges are checked against the memory; then the bytes are charged; then the input is hashed. An event that cannot pay loses all its gas and fails ("the event is out of gas"). Either way the event fails, so the order shows only in the node's text |
+
+So `sha256` of N bytes is 526 + 20 N gas as the vectors make the call
+(500, 20 N, and 26 for the call and the comparison of the digest):
+65 bytes 1,826; 1,100 bytes 22,526.
+
+**Why 20 a byte: the measurement** (2026-12-09, Apple M5 Max, release;
+load average 5 to 6 for the first table and 8 to 10 for the second: not
+clean, the second more so).
+
+SHA-256 alone, no engine (a scratch program; best of 7 runs):
+
+| Input | With the processor's SHA instructions | Without (software) |
+|---|---|---|
+| 0 to 55 bytes (one block) | 16 ns | 104 to 117 ns |
+| 64 or 65 bytes (two blocks) | 31 ns | 208 to 222 ns |
+| 170 bytes | 49 ns | 311 to 334 ns |
+| 1,100 bytes | 340 ns | 1,890 to 1,970 ns |
+| 4,096 bytes | 1,248 ns | 6,700 to 7,200 ns |
+| 1 MiB | 0.331 ms, **0.31 ns a byte** | 1.70 to 1.79 ms, **1.6 to 1.7 ns a byte** |
+
+The host call from an index service on a metered thread
+(`measure_host_calls`; with the instructions):
+
+| Input | Time a call | Gas | ns a gas |
+|---|---|---|---|
+| No bytes | 51 ns | 504 | 0.102 |
+| 65 bytes | 66 ns | 1,804 | 0.036 |
+| 170 bytes | 76 ns | 3,904 | 0.020 |
+| 1,100 bytes | 388 ns | 22,504 | 0.017 |
+| 4,096 bytes | 1.35 us | 82,424 | 0.016 |
+| 1 MiB | 0.350 ms | 20,972,056 | 0.017 |
+
+- With the instructions a gas of this call is 0.016 to 0.036 ns once
+  there are bytes: inside the band of the other host calls (in the same
+  run 0.011 to 0.118). The call with no bytes is the price of any host
+  call (`getCurrentAction` in the same run: 54 ns, 0.093).
+- **On a processor without SHA instructions** the same call is the
+  software column plus about 35 ns for the call: about 245 ns for 65
+  bytes (0.14 ns a gas), 1.93 us for 1,100 (0.086), 1.7 ms for 1 MiB
+  (0.083). A slower core at 3 ns a byte gives 0.15. All are under the
+  dear end that bounds an event's time (0.3 ns a gas, an empty loop).
+  At 1 gas a byte (`HOST_BYTE`) the software case would have been 1.7 ns
+  a gas, far outside; that is why the byte has its own price.
+- The software figures were not measured through the engine: the
+  node's build takes the instructions when the processor has them, and
+  the software path is chosen at build time (`--cfg sha2_backend="soft"`).
+
+**Against hashing in wasm** (for psibase-ea, whose figures for the
+merkle service's hashes in wasm are 540, 807 and 4,384 ns):
+
+| Input | In wasm (psibase-ea) | Host call, with SHA instructions | Host call, software (computed: the software column and 35 ns) |
+|---|---|---|---|
+| 65 bytes | 540 ns | 66 ns (8 times less) | about 245 ns (2.2 times less) |
+| 170 bytes | 807 ns | 76 ns (11 times less) | about 345 ns (2.3 times less) |
+| 1,100 bytes | 4,384 ns | 388 ns (11 times less) | about 1.93 us (2.3 times less) |
+
+**The implementation.**
+
+- `sha256` in `src/native_functions.rs`: charge on an index thread, hash,
+  write. The engine's declaration is one line in
+  `psizam/src/engine/host.rs`; admission's is one line in
+  `psizam/src/admission/host.rs`, in the table of functions the C++ node
+  does not have yet (`INDEX_HOST_FUNCTIONS`, whose name is now too
+  narrow). The rule is in `RULES` in `src/index_gas.rs`.
+- **A new dependency:** `sha2` 0.11 for this function alone, beside the
+  0.10 the rest of the node uses (six crates more in `Cargo.lock`).
+  **0.10 does not use the SHA instructions on aarch64** without its `asm`
+  feature; 0.11 does on aarch64 and x86. I measured it: on this machine
+  0.10 hashes at 1.7 ns a byte, the software speed. **So everything else
+  the node hashes on Apple silicon today (block ids, merkle roots,
+  `psibase::sha256`) is hashed in software, about 5 times slower than
+  the processor can.** Not changed here: it is not this task's.
+- **Consensus.** A module that imports `sha256` is refused by a node
+  without it. The C++ twin needs the same name, type, admission and gas.
+
+**The library** (`rust/psibase/src/sha256.rs`, `src/native_raw.rs`).
+
+- `native_raw::sha256(data, len, out)`: the import.
+- `psibase::host_sha256(data: &[u8]) -> Checksum256`: the host call in a
+  service, the library's own hash anywhere else (a tool, a test on the
+  build machine).
+- **`psibase::sha256` is not changed, on purpose.** If it called the
+  host function, every service built with the library that hashes
+  anything would import `sha256`, and the C++ node (and any Rust node
+  before this commit) would refuse its code. That is a breaking choice
+  and not mine to make. When every node of a chain has the host
+  function, `psibase::sha256` can become `host_sha256` in one line.
+
+**The tester.** Nothing to add: `psitest-rs` runs services with the
+node's host functions. Test `a_test_chain_has_the_sha256_host_function`
+(`../psitest/tests/index.rs`).
+
+**Vectors.**
+
+- `index-bytes-vectors.txt`, lines `sha256 <input> <digest>` and
+  `sha256-repeat <byte> <count> <digest>`: no bytes, `abc`, the
+  standard's 56-byte example, a million `a`, and inputs of 1, 55, 56, 63,
+  64, 65, 119, 120 and 1,100 bytes (around the end of a 64-byte block,
+  and over many). The digests are computed by another implementation
+  than the host function's; four are held to the standard's own values;
+  the test then runs the host function on every input, on thread 1 and
+  thread 3.
+- `index-event-vectors.txt`: `sha256-N-bytes` for 0, 55, 64, 65, 170 and
+  1,100 bytes with the gas used, the least gas each ends with and one
+  less (`/least`, `/short`); `fails-out-of-gas-in-sha256`;
+  `fails-host-sha256-data-out-of-memory`, `-length-out-of-memory`,
+  `-digest-out-of-memory`, `-digest-pointer-out-of-memory`; and the
+  edges that end: `sha256-digest-at-the-end-of-memory`,
+  `sha256-data-to-the-end-of-memory`,
+  `sha256-no-bytes-at-the-end-of-memory`,
+  `sha256-digest-over-its-input`; `thread-1-sha256-1100-bytes`. A case
+  that ends also compares the digest in the service and would fail on
+  another.
+
+**Recorded for psibase-ea, not built here.** The owner, 2026-12-09:
+"fixed 30 day for merkle is fine". It is the merkle service's (how long
+it keeps what it keeps); nothing in the node depends on it.
 
 ## Measurements
 
@@ -2140,9 +2272,16 @@ the tests, not a leak in the node.
     pages do not say how long a handle lives on an index thread. A service
     may open once and keep it until the block ends or an event of it
     fails.
-28. **A sha256 host call is not built**
-    ([what it would take](#a-sha256-host-call-for-index-threads-not-built)).
-    A merkle service hashes in wasm today.
+28. **The sha256 host call** (built 2026-12-09, the owner: "sha256 host
+    call for all contexts is approved";
+    [The sha256 host call](#the-sha256-host-call-built)). What I chose:
+    the name `sha256`; the form (pointer, length, pointer to 32 bytes;
+    one shot); 20 gas a byte on threads 2 and 3, from a measurement; a
+    second version of the `sha2` crate for it, because the node's own
+    does not use the SHA instructions on aarch64; `psibase::sha256` of
+    the library left as it is and `host_sha256` added beside it, because
+    changing the first would make every service that hashes unloadable
+    on a node without the host function.
 29. **`events` databases are in snapshots and in the signed state
     checksum** (owner, 2026-12-09;
     [Snapshots](#snapshots-and-the-signed-state-checksum-built)). Mine in
