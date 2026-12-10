@@ -35,6 +35,8 @@
 #include <boost/beast/http/vector_body.hpp>
 #include <boost/beast/websocket.hpp>
 
+#include <rapidjson/document.h>
+
 #include <chrono>
 #include <fstream>
 #include <map>
@@ -1990,6 +1992,133 @@ TEST_CASE("delta join: a joiner given a set within a change of consensus takes t
    // go on from the schedule of the set it joined from (what the two
    // refused sets left in its files is replaced by its own).
    runsOn(chain, std::move(db), trusted, 47);
+}
+
+// The same case from the file of doc/consensus/vectors, join-fallback.json:
+// a joiner that is given the trusted block's id and nothing else asks
+// what the file says a joiner asks, is answered with the file's
+// messages, refuses the sets the file says are refused at the message
+// the file says and with its words, and ends at the file's head with the
+// file's state. The Rust node's joiner is run through the same file
+// (rust-d9, 2026-12-10: no difference).
+//
+// The file is what the case above wrote on one build
+// (PSIBASE_TEST_JOIN_FALLBACK_VECTOR): its messages hold the services of
+// that build, so another build writes other bytes, and nothing here
+// holds the two to each other.
+TEST_CASE("delta join: the fallback vector", "[deltas][delta-join][fallback][vector]")
+{
+   TEST_START(logger);
+   const char* path = std::getenv("PSIBASE_JOIN_FALLBACK_VECTOR");
+   if (!path)
+      path = PSIBASE_JOIN_FALLBACK_VECTOR;
+   rapidjson::Document doc;
+   {
+      std::ifstream in{path, std::ios::binary};
+      REQUIRE(in.good());
+      std::string text{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+      doc.Parse(text.data(), text.size());
+      REQUIRE(!doc.HasParseError());
+   }
+   const auto bytesOf = [](const rapidjson::Value& v)
+   {
+      const std::string_view text{v.GetString(), v.GetStringLength()};
+      REQUIRE(text.size() % 2 == 0);
+      // (lower-case hex, as the vectors have bytes and ids)
+      bool       hex    = true;
+      const auto nibble = [&](char ch) -> unsigned
+      {
+         hex = hex && ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'));
+         return ch <= '9' ? ch - '0' : ch - 'a' + 10;
+      };
+      sd::Bytes result;
+      result.reserve(text.size() / 2);
+      for (std::size_t i = 0; i < text.size(); i += 2)
+         result.push_back(static_cast<unsigned char>(nibble(text[i]) * 16 + nibble(text[i + 1])));
+      REQUIRE(hex);
+      return result;
+   };
+   const auto idOf = [&](const rapidjson::Value& v)
+   {
+      const auto  bytes = bytesOf(v);
+      Checksum256 id;
+      REQUIRE(bytes.size() == id.size());
+      std::copy(bytes.begin(), bytes.end(), id.begin());
+      return id;
+   };
+   const auto textOf = [](const rapidjson::Value& v)
+   { return std::string{v.GetString(), v.GetStringLength()}; };
+
+   const auto  trusted = idOf(doc["trusted"]);
+   const auto& steps   = doc["steps"];
+   REQUIRE(steps.IsArray());
+   REQUIRE(steps.Size() >= 2);
+   TempDatabase            db;
+   const auto              root = sharedOf(db).root();
+   std::optional<BlockNum> setBefore;
+   for (rapidjson::SizeType i = 0; i < steps.Size(); ++i)
+   {
+      INFO("step " << i);
+      const auto& step        = steps[i];
+      auto        joinOptions = options(trusted, 4);
+      joinOptions.setBefore   = setBefore;
+      sd::Join join{sharedOf(db), joinOptions};
+      // What the joiner asks
+      CHECK(join.request().toText() == textOf(step["request"]));
+      std::vector<sd::Bytes> frames;
+      for (const auto& frame : step["frames"].GetArray())
+         frames.push_back(bytesOf(frame));
+      // `taken`: the messages a join that ended took (it needs no more;
+      // the node sends on to its head); or those before the one that is
+      // refused, which is the file's message `taken` + 1
+      const std::size_t taken   = step["taken"].GetUint64();
+      const bool        refusal = !step["refused"].IsNull();
+      if (refusal)
+      {
+         REQUIRE(taken < frames.size());
+         REQUIRE(i + 1 < steps.Size());
+      }
+      else
+      {
+         REQUIRE(taken >= 1);
+         REQUIRE(taken <= frames.size());
+         REQUIRE(i + 1 == steps.Size());
+      }
+      for (std::size_t f = 0; f < taken; ++f)
+      {
+         INFO("message " << f + 1);
+         const bool done = join.frame(frames[f]);
+         CHECK(done == (!refusal && f + 1 == taken));
+      }
+      if (refusal)
+      {
+         const auto words = textOf(step["refused"]);
+         CHECK(refused([&] { join.frame(frames[taken]); }, words) == words);
+         // Nothing of the set is applied; the joiner asks next for the
+         // newest set before the one it refused
+         REQUIRE(join.withinChange().has_value());
+         CHECK(!join.head().has_value());
+         CHECK(!sd::joinIsUnfinished(root));
+         CHECK(!stored(db).first.has_value());
+         setBefore = join.withinChange();
+      }
+      else
+      {
+         CHECK(sd::joinIsUnfinished(root));
+         std::vector<std::string> notes;
+         join.finish(notes);
+         CHECK(!sd::joinIsUnfinished(root));
+      }
+   }
+   const auto [head, state] = stored(db);
+   CHECK(getBlockNum(trusted) == doc["head"]["number"].GetUint() + 1);
+   CHECK(head == std::optional{std::pair{BlockNum{doc["head"]["number"].GetUint()},
+                                         idOf(doc["head"]["id"])}});
+   // (every row of native, then of service, in key order: the database's
+   // number, the length of the key, the key, the length of the value,
+   // the value; the numbers as eight bytes, low byte first)
+   CHECK(state.rows == doc["state"]["rows"].GetUint64());
+   CHECK(state.hash == idOf(doc["state"]["sha256"]));
 }
 
 // What a joiner asks, as text
