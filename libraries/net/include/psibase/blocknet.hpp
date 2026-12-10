@@ -2473,6 +2473,12 @@ namespace psibase::net
          std::vector<std::pair<DeltaSetRef, typename Timer::clock_type::time_point>> told;
          // The checkpoints this node has committed to
          std::vector<BlockNum> committed;
+         // The id this node was first told of its own set at each of the
+         // newest checkpoints (delta_set_finished)
+         std::vector<std::pair<BlockNum, Checksum256>> ownSets;
+         // How many times this node was told of its own set at a
+         // checkpoint again with another id
+         std::uint64_t ownSetsChanged = 0;
          // What the merge thread's slot held when it was read last
          std::optional<std::pair<std::uint32_t, Checksum256>> slotSeen;
          // This node's own commits that no irreversible block has yet,
@@ -2505,9 +2511,36 @@ namespace psibase::net
       const DeltaAttestState& delta_attest_state() const { return deltaAttestState; }
 
       // This node has the set `id` at the checkpoint `through`
+      // How many of its own sets' ids a node keeps to tell a changed one by
+      static constexpr std::size_t ownDeltaSetsKept = 64;
+
       void delta_set_finished(BlockNum through, const Checksum256& id)
       {
          chain().knowDeltaSet(DeltaSetRef{.through = through, .id = id});
+         // The node's own set at a checkpoint has one id. Told another
+         // (its merge made other bytes from the same blocks: a fault of
+         // the node, or its files were changed), it stays committed to
+         // the first: a producer commits once to a checkpoint. It says
+         // so, and does not stop.
+         {
+            auto& ownSets = deltaAttestState.ownSets;
+            auto  known   = std::ranges::find(ownSets, through, &std::pair<BlockNum, Checksum256>::first);
+            if (known == ownSets.end())
+            {
+               ownSets.emplace_back(through, id);
+               if (ownSets.size() > ownDeltaSetsKept)
+                  ownSets.erase(ownSets.begin(), ownSets.end() - ownDeltaSetsKept);
+            }
+            else if (known->second != id)
+            {
+               ++deltaAttestState.ownSetsChanged;
+               PSIBASE_LOG(logger, error)
+                   << "Delta set: this node made its set at block " << through
+                   << " twice with different ids: " << state_delta::hexOf(known->second)
+                   << " first, " << state_delta::hexOf(id)
+                   << " now. It stays committed to the first";
+            }
+         }
          if (std::ranges::find(deltaAttestState.committed, through) !=
              deltaAttestState.committed.end())
             return;
