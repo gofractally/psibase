@@ -664,6 +664,51 @@ enum Event {
     Sent { node: usize, peer: PeerId, epoch: u64, ok: bool },
 }
 
+/// How many simulations run at once in this process (`SIM_PARALLEL`).
+///
+/// An open store keeps about 145 MB resident whatever sizes it is given
+/// (`DatabaseConfig`: "they do not reserve memory"; measured here: one node
+/// 185 MB for the process, three 460, four 608, the ten of a row of
+/// `joint_consensus` 1.5 GB). The test runner starts one thread for each
+/// processor, and each test here has up to ten nodes: without a limit the
+/// suite asked for tens of GB at its peak, and on a machine that others
+/// were loading too an open failed with "Cannot allocate memory" in
+/// whichever test came then (3 of 6 runs of the whole suite). Four at once
+/// is at most 6 GB, and the suite is no slower: one test takes most of its
+/// time.
+const SIM_PARALLEL_DEFAULT: usize = 4;
+
+struct Permit;
+
+static PERMITS: (std::sync::Mutex<usize>, std::sync::Condvar) = (std::sync::Mutex::new(0), std::sync::Condvar::new());
+
+impl Permit {
+    fn take() -> Permit {
+        let limit = std::env::var("SIM_PARALLEL")
+            .ok()
+            .and_then(|text| text.parse().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(SIM_PARALLEL_DEFAULT);
+        let (count, freed) = &PERMITS;
+        // (a test that panicked while it held the lock has released its
+        // permit all the same: the count is right)
+        let mut running = count.lock().unwrap_or_else(|e| e.into_inner());
+        while *running >= limit {
+            running = freed.wait(running).unwrap_or_else(|e| e.into_inner());
+        }
+        *running += 1;
+        Permit
+    }
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        let (count, freed) = &PERMITS;
+        *count.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        freed.notify_one();
+    }
+}
+
 pub struct Sim {
     pub seed: u64,
     pub rng: Rng,
@@ -688,6 +733,7 @@ pub struct Sim {
     pub steps: u64,
     // Declared last: the nodes are dropped before the clock is.
     _clock: clock::mock::Guard,
+    _permit: Permit,
 }
 
 /// The mock clock starts here, as the C++ `mock_clock` does: "The fake
@@ -697,6 +743,7 @@ const START: Duration = Duration::from_secs(1);
 
 impl Sim {
     pub fn new(seed: u64) -> Sim {
+        let permit = Permit::take();
         let clock = clock::mock::install(START, seed);
         install_log();
         note(format!("seed {seed}"));
@@ -717,6 +764,7 @@ impl Sim {
             dirty: VecDeque::new(),
             steps: 0,
             _clock: clock,
+            _permit: permit,
         }
     }
 
@@ -744,17 +792,19 @@ impl Sim {
     // ---- nodes ----
 
     fn open_node(&self, name: AccountNumber, dir: &std::path::Path, mode: OpenMode, skip_wait: bool) -> Node {
-        // The store maps and pins memory, and the machine may have none to
-        // give for a moment when many tests (or other builds) open stores
-        // at once: "Cannot allocate memory". That is tried again; it is
-        // the one place where a test waits on the real clock, and nothing
-        // of a run depends on it.
+        // With the limit on simulations ([`Permit`]) this suite no longer
+        // asks for more memory than a machine has. Another build or test
+        // run on the machine still can: an open that the system refuses
+        // for want of memory is tried again, and says so. It is the one
+        // place where a test waits on the real clock, and nothing of a run
+        // depends on it.
         let mut tries = 0;
         let shared = loop {
             match SharedDatabase::open(dir, &DatabaseConfig::with_sizes(1 << 27), mode) {
                 Ok(shared) => break shared,
                 Err(e) if tries < 200 && format!("{e:?}").contains("OutOfMemory") => {
                     tries += 1;
+                    eprintln!("consensus_sim: no memory to open a store ({}), try {tries}", dir.display());
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 Err(e) => panic!("open {}: {e:?}", dir.display()),
