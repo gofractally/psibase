@@ -2,7 +2,9 @@
 
 A design note. No code. For the owner, the Rust node session and whoever
 changes RTransact. Read from head `bytemaster/head`; nothing was run. What I
-could not establish is marked **NOT ESTABLISHED**.
+could not establish is marked **NOT ESTABLISHED**. Corrected on 12-09 from
+the Rust node session's check against the node (read, not run): what it
+established is marked **node side's fact**.
 
 The owner's words (12-09): "I thought traces were a debug only feature, not
 something to be returned... when a client submits a transaction, the
@@ -18,22 +20,52 @@ Short names: `RT.hpp` = `include/services/system/RTransact.hpp`, `RT.cpp` =
 ## What exists today
 
 - **The reply.** `PushReply { level, outcome, id, head?, block?, trace?,
-  error? }` (`RT.hpp:185-210`; `PUSH-LEVELS.md`, "Reply"). `events` is in the
-  contract but not sent: "`events` waits for (5)" (`PUSH-LEVELS.md:236`).
-- **What the node already keeps for a transaction, all node-local:**
+  error? }` (`RT.hpp:186-210`; `PUSH-LEVELS.md:27-45`). `events` is in the
+  contract (`PUSH-LEVELS.md:45`) but not in the type and not sent: "`events`
+  waits for (5)" (`PUSH-LEVELS.md:236`). **Node side's fact:** that "node
+  change (5)" does not exist in the node.
+- **What the node already keeps for a transaction:**
   - who waits on which socket, the trial's packed trace and the head it ran
-    on, until the signatures are checked (`TraceClientRow`, `RT.hpp:225-236`);
-  - one that was applied: its id, block number and trace, in the write-only
-    database (`TxSuccessRecord`, `RT.hpp:357-366`; opened `RT.cpp:894`);
-  - one that failed: its id, expiration and trace, in the session database
-    (`TxFailedRecord`, `RT.hpp:379-388`; opened `RT.cpp:895`).
-  So a status record is a reshaping of rows that are there, not a new kind
-  of thing. They hold TRACES today.
+    on, until the signatures are checked (`TraceClientRow`, `RT.hpp:225-238`),
+    in the SESSION tables (`RT.hpp:510`);
+  - one that failed: its id, expiration and trace (`TxFailedRecord`,
+    `RT.hpp:379-390`), in the SESSION tables (`RT.hpp:516`);
+  - one that was applied: its id, block number and trace (`TxSuccessRecord`,
+    `RT.hpp:357-369`), in the WRITE-ONLY tables (`RT.hpp:522-524`).
+  So a status record is a reshaping of rows that are there. They hold TRACES
+  today.
+- **The three kinds of table (node side's fact, Rust node):** Subjective
+  survives a restart; Session is a map in the process, empty at every start;
+  WriteOnly is on disk and follows forks. A service without privilege reads
+  these only through `x-db` under its own account's prefix; there is no scan
+  over HTTP.
+- **What the push records of who pushed (node side's fact): nothing.** It
+  stores `{socket, json, waitFor}` (`RT.hpp:214-223`); the user is kept only
+  for a held transaction (`after=N`, `HeldTransactionRecord`,
+  `RT.hpp:249-268`); `wait_for=none` records no client; a proxied request
+  reaches `serveSys` with no user.
+- **The callbacks the transaction service gets (node side's fact):**
+  `onTrx(id, trace)`, `onBlock()` with no arguments, `onSpecTrx(id, trace)`,
+  `onVerify(id, trace, token)`. There is NO undo, fork or irreversible
+  callback: `lost` is sent by the node, and finality is worked out inside
+  `onBlock`.
+- **An admin gate exists (node side's fact):** `/jwt_key` and `/stats` ask
+  `XAdmin.isAdmin` (`RT.cpp:2925`, `:2939`).
 - **The charge.** The resource service emits one `Billed` record to the
   payer at the settlement of every transaction (`VS/billing.rs:210-213`,
   `VS/events.rs:60-72`): size, time and storage, each one's cost, the total
   and the fuel left. Time is charged before the settlement in the same run
   (`VS/lib.rs:79-89`), so the record includes it.
+- **The time figure (node side's fact).** In a BLOCK it is the same on every
+  node: only the producer measures (`getCpuTime`), the value is recorded in
+  the block, and every other node uses the recorded value; so the pricing in
+  `useCpuSys`, the settlement and `Billed` are objective once in a block. A
+  TRIAL measures on the node that received it and will differ. The clock is
+  the watchdog's elapsed wall time less pauses, not the process's CPU time.
+- **A trial never has proofs (node side's fact).** It runs the transaction
+  without them; the signatures are separate verify runs; a transaction is
+  queued only after both. The only refusal before a trial is that there are
+  as many proofs as claims.
 - **The browser** pushes at `block` and keeps only the block number
   (`packages/user/Supervisor/ui/src/supervisor.ts:90-100`, `:1116`). clpsi
   pushes at `block` and parses the whole reply
@@ -42,11 +74,9 @@ Short names: `RT.hpp` = `include/services/system/RTransact.hpp`, `RT.cpp` =
 ## (a) No trace in what a client gets
 
 - `PushReply` loses `trace`. A failure is told as now, in words (`error`).
-- A trace is returned only to a request that asks for it AND is allowed to:
-  proposed, `?debug=trace` honoured only for a session the node's own
-  configuration lists as an operator, or on a node started with tracing on.
-  **NOT ESTABLISHED:** what marks an operator's session today; I found no
-  such gate in `RT.cpp`.
+- A trace is returned only to a request that asks for it (`?debug=trace`)
+  AND passes the gate that exists: `XAdmin.isAdmin`, as `/jwt_key` and
+  `/stats` do (`RT.cpp:2925`, `:2939`; node side's fact).
 - What reads the trace today and would have to change: clpsi's reply type
   (`rust/clpsi/src/node.rs:77-79`); **NOT ESTABLISHED** what else (the
   packages installer, tests, the legacy `transact` plugin).
@@ -96,44 +126,59 @@ trial ──passed──▶ queued ──▶ in_block (number AND id) ──▶ 
 applied in another block after a fork**: it can differ. `applied` is a list
 for that reason; the last entry is the one that stands.
 
-- **Which database.** Node-local (the service's subjective tables, where
-  `TraceClientRow` is), not the write-only one: it is about one node's
-  handling of one client's push, must survive a fork without being rolled
-  back, and must not be something other nodes hold. **Node side's view (4):
-  in node-local memory or subjective storage only, never in a table another
-  service or a query can scan.** It does not follow
-  forks by itself; the service updates it when a block is undone
-  (`block_state: undone`, `state: queued`), which it already notices for the
-  held replies (`PUSH-LEVELS.md`, N1 and `lost`). **NOT ESTABLISHED:**
-  whether the subjective database survives a node restart on both nodes;
-  the session database does not.
+- **Which tables.** SUBJECTIVE, if a record is to outlive a restart;
+  SESSION (where the two rows it replaces are today) if it need not. The
+  node side's view (6) is that it need not: then Session, and after a
+  restart the node says "unknown", or "in block N" from an id index if one
+  is kept. Not WriteOnly: that follows forks and is on disk for every node
+  that applies the block. **Node side's view (4):** in node-local memory or
+  subjective storage only, never where another service or a query can scan
+  it (which the facts above say holds for these tables).
+- **Across forks, with the callbacks there are.** No undo callback exists
+  and none is asked for (the node side's recommendation): the record is
+  keyed by id and holds the block's id AND number; the pass the service
+  already makes in `onBlock` (where it works out finality) checks whether
+  that block is still the one at its number, and corrects the record:
+  `lost`, then queued again or expired. If a case turns up that this pass
+  cannot see, the node side adds an undo notification. **NOT ESTABLISHED:**
+  that every lost block is visible to that pass before the client asks.
+- **Who pushed has to be stored at the push.** It is not today (above). The
+  record stores the session's account then. **NOT ESTABLISHED, and looked
+  for:** whether a browser's push arrives with a user. The browser's push is
+  made by the transaction plugin through the host's request plugin, which
+  attaches `Authorization: Bearer <token>` when its `get_auth_token` has one
+  (`packages/user/Host/plugin/http/src/lib.rs:38-46`; the push,
+  `packages/system/Transact/plugin/admin/src/helpers.rs:198-201`). Whether a
+  token is held for that call, and whether the http service's handing-on
+  leaves the transaction service a user for it, I did not establish. The
+  status token (d) makes the record readable without one.
 - **Node side's view (1): the trial's numbers mostly exist** on the node
   branch `claude/rs-index-v2`: outcome and error, the time of the chain
   part, each index thread's declared gas, gas used and time, the count of
   cannot-fail events against the per-transaction cap, and whether the
   producer would postpone it now. No consensus change. (Not read by me: that
   branch is the node session's.)
-- **Where the trial's fuel figures come from.** The trial is a full run, so the
-  resource service's settlement runs in it and emits the same `Billed`
-  record. The transaction service needs it handed to the trial's callback.
-  That is the node change already listed as (5) in `PUSH-LEVELS.md:217-220`
-  ("the UI events of a run ... handed to `onSpecTrx` / `onTrx` beside the
-  trace. A trial delivers nothing today").
-- **Where the applied figures come from.** The same: the `Billed` UI event
-  of the run in the block, handed to `onTrx`. Nothing new on chain: no row,
-  no event, no call per transaction beyond what is emitted now. The
-  alternatives, both worse: the transaction service calling the resource
-  service for "what did this cost" (a call per transaction), or the resource
-  service writing the figure somewhere (a row per transaction).
-- **CANNOT AS STATED for some accounts.** An account that set
-  `BILLING_QUIET` is sent no `Billed` event (`VS/events.rs:62-66`): its
-  record has no figures unless the settlement's result reaches the
-  transaction service another way. And the event goes to the PAYER
-  (`VS/events.rs:68`): where the payer is not the submitter (a sponsor, a
-  named reserve), the figures are the payer's; whether the submitter should
-  see them is a decision.
-- **NOT ESTABLISHED:** whether the time the node reports for a run is the
-  same on every node (it is what `useCpuSys` is passed, `VS/lib.rs:823`).
+- **Where the figures come from (node side's fact).** The AMOUNTS are
+  already in the trace handed to `onSpecTrx` and `onTrx`: the bytes
+  (`useNetSys(user, bytes)`), the time (`useCpuSys(user, ns)`, the return of
+  `getCpuTime`), the storage (`finishTx(storage, system)`). The transaction
+  service reads them there; a client is never sent the trace. What is NOT
+  there: the costs, the credit left and the disk-market figures. Those are
+  the payer's `Billed` record of the run, and need a small node change: the
+  run's events handed to `onSpecTrx` / `onTrx` beside the trace, which
+  alters those two callbacks' signatures and lands on both sides together.
+  The trial's index figures (thread, service, key, gas stated, gas used,
+  time, failed) can come to `onSpecTrx` as a third argument. Nothing new on
+  chain: no row, event or call per transaction beyond what is emitted now.
+- **CANNOT AS STATED for some accounts (node side's fact, corrected).**
+  `BILLING_QUIET` drops the UI event only; an account with
+  `BILLING_HISTORY` still gets a history event with the same figures
+  (`VS/events.rs:60-80`). There are NO figures at all where billing or
+  resource monitoring is off, and no time where authorization is not
+  enforced. And the record goes to the PAYER (`VS/events.rs:68`): where the
+  payer is not the submitter, whether the submitter sees the costs is a
+  decision. (The amounts, from the trace, are there in every case that
+  billing runs.)
 - **A RULE (node side's view, 2): a trial's subjective writes are discarded,
   always, as its objective ones are. A service must not be able to tell from
   any state that a trial ran.** This holds for the trial at submission and
@@ -157,9 +202,9 @@ for that reason; the last entry is the one that stands.
 - **A restart (node side's view, 6): it does not survive one.** After a
   restart the node answers "in block N" for an id from the chain only if the
   service keeps an id index; otherwise "unknown". The applied record in the
-  write-only database is such an index today (`TxSuccessRecord`,
-  `RT.hpp:357-366`, by id); whether it is kept once it no longer holds a
-  trace is a decision.
+  write-only tables is such an index today (`TxSuccessRecord`,
+  `RT.hpp:357-369`, by id; it follows forks); whether it is kept once it no
+  longer holds a trace is a decision.
 
 ## (d) Who reads it, and how it reaches the browser
 
@@ -174,14 +219,15 @@ for that reason; the last entry is the one that stands.
   is worth nothing once the record is dropped.
 - **A push to the browser as it changes.** The channel that exists is the
   event socket of the node service `x-events`
-  (`packages/user/Supervisor/ui/src/host/events.ts:1-8`): a query of one
-  service, then that service's events. **CANNOT AS STATED on it as it is:**
-  what it carries are a service's UI events emitted in a run, and the status
-  record changes outside any run of the transaction (queued, block
-  published, irreversible, undone, expired). Either the transaction service
-  is given a way to send its submitter a message on that socket (node work),
-  or the client asks `tx_status` at the moments it cares about (after its
-  held reply, and when a block it was in is replaced).
+  (`packages/user/Supervisor/ui/src/host/events.ts:1-8`). What it carries
+  today are a service's UI events emitted in a run; the status changes
+  outside any run. **Node side's fact: sending on that socket outside a
+  transaction is not node work.** `socketSend` needs subjective mode and a
+  service that is privileged AND local; the transaction service is
+  privileged but not local; `x-events` knows each socket's user. What is
+  missing is an action on `x-events` and a message type: the SERVICE side's
+  to write. Until then the client asks `tx_status` at the moments it cares
+  about (after its held reply; when it opens again).
 - **The reply can then be small:** `{ level, outcome, id, token, head? |
   block?, error? }`, plus the trial's figures at `speculative`. The waiting levels
   stay: the browser host and clpsi both rely on `block` to know that what
@@ -206,12 +252,14 @@ the only one. A browser that was closed while a transaction waited asks
   approval needs a run that is not queued.
 - **Proposed:** `POST /push_transaction?wait_for=estimate`: the same trial,
   answered with the `trial` part of the record and the head, and nothing is
-  queued and no status record kept.
-- **Before signing.** "The signature checks are other runs"
-  (`PUSH-LEVELS.md:93`), so an estimate runs the transaction without
-  proofs. **NOT ESTABLISHED:** whether the trial run itself refuses a
-  transaction whose claims have no proofs, and so whether the request
-  carries the claims alone.
+  queued and no status record kept. (`PUSH-LEVELS.md:93`: "The signature
+  checks are other runs".)
+- **Before signing (node side's fact).** A trial never has proofs, so an
+  estimate is the same run. The request must still carry as many proofs as
+  claims to pass the one check before a trial; the service's estimate route
+  would take the transaction with its claims and waive that check, or take
+  empty proofs. On the node the not-queued trial is a flag on the run queue;
+  the service decides who may ask.
 - **Who is billed: nobody on chain, so the node limits it (node side's
   view, 3). THIS IS THE ABUSE SURFACE, decided here:** a trial that is not
   queued takes nothing from any account, so it is free time on the node. It
@@ -236,13 +284,13 @@ the only one. A browser that was closed while a transaction waited asks
 | Step | Where | Whose | Consensus |
 |---|---|---|---|
 | 1. The id reaches the dock: read `id` where `block` is read and pass it to the plugin and the record | `packages/user/Supervisor/ui/src/supervisor.ts:90-100`, `:1116`; `host/frame.ts:200-201` | browser host | no |
-| 2. What the node hands the transaction service at trial and at application: the run's figures (those of `claude/rs-index-v2`) and the payer's `Billed` record | both nodes | the Rust node session, and the C++ twin | none (node side's view, 1) |
-| 2a. The record across forks: lost, queued again, applied again with its charge | both nodes, `RT.cpp` | node sessions, RTransact | none |
+| 2. The run's events handed to `onSpecTrx` / `onTrx` beside the trace (their signatures change), and the trial's index figures as a third argument to `onSpecTrx` | both nodes and `RT.cpp`, together | the Rust node session and the C++ twin; RTransact | none (node side's view, 1) |
+| 2a. The record across forks, by the pass `onBlock` already makes; no new callback | `RT.cpp` | RTransact | none |
 | 3. `TxStatus` in place of the three trace-holding rows; `tx_status`; the kept time | `RT.hpp`, `RT.cpp` | RTransact | none: node-local tables and HTTP |
 | 4. `PushReply` without `trace` and without `events` (struck), with the status token and the trial's figures; the debug gate | `RT.hpp`, `RT.cpp`, `PUSH-LEVELS.md`; `rust/clpsi/src/node.rs`; whatever else reads `trace` | RTransact, clpsi | none |
 | 5. The dock's record filled from the reply and `tx_status` | browser host, `packages/user/Home` | browser | no |
-| 6. The not-queued trial: its entry point on the node, `wait_for=estimate` on the service, and the node's limit for it | both nodes; `RT.cpp`, `PUSH-LEVELS.md`; the host and the dock's question | node sessions, RTransact, browser | none |
-| 7. A message to the submitter on the event socket when the status changes, if wanted | both nodes, `x-events` | node sessions | none |
+| 6. The not-queued trial: a flag on the node's run queue, `wait_for=estimate` on the service (which decides who may ask), and the node's limit for it | both nodes; `RT.cpp`, `PUSH-LEVELS.md`; the host and the dock's question | node sessions, RTransact, browser | none |
+| 7. A message to the submitter on the event socket when the status changes, if wanted: an action on `x-events` and a message type | the `x-events` service, `RT.cpp`, the browser host | the service side (not node work: node side's fact) | none |
 
 `doc/consensus/paths.txt` has no line naming Transact; **NOT ESTABLISHED**
 how it classes the transaction service's HTTP part. Nothing above changes a
@@ -250,7 +298,8 @@ block, a transaction's id or what a transaction is charged.
 
 ## Decisions wanted
 
-1. What gates a trace (a).
+1. (Settled: a trace is gated by `XAdmin.isAdmin`.) Whether the record is in
+   Session or Subjective tables (b), (c).
 2. Whether a submitter who is not the payer sees the payer's figures (b).
 3. The caps per connection and in total, and whether an id index is kept
    past a restart (c).
