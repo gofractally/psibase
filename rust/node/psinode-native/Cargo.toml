@@ -55,3 +55,8 @@ wat = "=1.263.0"
 # The recorded answers of the C++ node (tests/data). Already in the lock file
 # through psibase.
 serde_json = "1.0"
+# tests/claim_gas_measure.rs (a measurement, ignored unless asked for):
+# makes the keys and signatures it gives the verify services. The versions
+# psinode-prover pins; already in the lock file.
+k256 = { version = "=0.13.4", default-features = false, features = ["ecdsa", "sha256", "std"] }
+p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "sha256", "std"] }
