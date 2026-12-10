@@ -16,6 +16,15 @@ use psibase::{
 use psinode_net::{DeltaCommitMessage, DeltaRevealMessage, Message};
 use serde_json::{json, Value};
 
+/// Written here, not read from the node: why each row of `notStored` is
+/// refused.
+const NOT_STORED_WHY: [&str; 4] = [
+    "it has bytes after its last part",
+    "its part of commits to delta sets is not a list of commits",
+    "it has bytes after its last part",
+    "its part of commits to delta sets is an empty list",
+];
+
 fn path() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../doc/consensus/vectors/delta-attest.json")
 }
@@ -134,11 +143,17 @@ fn made() -> Value {
         "notStored": [
             // `00` for the failed events and nothing after it
             hex(&{ let mut row = psibase::to_stored_with(&block(false, &[]), None); row.push(0); row }),
-            // an empty list of commits
+            // a part of commits that is not a list: four bytes, 00 00 00 00
             hex(&{ let mut row = psibase::to_stored_with(&block(false, &[]), None); row.extend_from_slice(&[0, 1, 4, 0, 0, 0, 0, 0, 0, 0]); row }),
             // bytes after the commits
             hex(&{ let mut row = psibase::to_stored_with(&block(false, &[one.clone()]), None); row.push(0); row }),
+            // an empty list of commits: the part is there (01) and has no byte
+            hex(&{ let mut row = psibase::to_stored_with(&block(false, &[]), None); row.extend_from_slice(&[0, 1, 0, 0, 0, 0]); row }),
         ],
+        // Why each of `notStored` is refused, in its order: the words
+        // after "not a stored block: " (not consensus; that each is
+        // refused is).
+        "notStoredWhy": NOT_STORED_WHY,
         "native": {
             "commitKey": hex(&psio::to_key(&psibase::delta_commit_key(through, account("alice")))),
             "commitRow": hex(&psio::to_pssz(&row)),
@@ -213,8 +228,10 @@ fn attesting_a_delta_set_is_packed_as_the_vectors_say() {
         hashes.push(bytes(&case["executionHash"]));
     }
     assert_ne!(hashes[0], hashes[1]);
-    for row in file["notStored"].as_array().unwrap() {
-        assert!(psibase::from_stored(&bytes(row)).is_err());
+    let not_stored = file["notStored"].as_array().unwrap();
+    assert_eq!(not_stored.len(), NOT_STORED_WHY.len());
+    for (row, why) in not_stored.iter().zip(NOT_STORED_WHY) {
+        assert_eq!(psibase::from_stored(&bytes(row)).err().map(|e| e.0), Some(why), "{row}");
     }
 
     // the messages

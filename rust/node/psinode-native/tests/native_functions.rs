@@ -634,3 +634,81 @@ fn a_service_removes_no_row_of_a_table_the_node_alone_writes() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// `serviceWrites` of doc/consensus/vectors/delta-attest-rules.json: what
+/// a service's put and remove in the two tables of attesting delta sets end
+/// with, and the row after. The outcomes are the file's, written by hand in
+/// its model; this holds the node to them.
+#[test]
+fn a_services_writes_to_the_rows_of_attesting_are_as_the_vectors_say() {
+    use psibase::DbId;
+    let vectors: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../doc/consensus/vectors/delta-attest-rules.json")).unwrap();
+    let cases = vectors["serviceWrites"].as_array().unwrap();
+    assert!(cases.len() >= 9);
+    let mut chain = Chain::new("delta-attest-service-writes");
+    chain.set_privileged(true);
+    let word = |data: &mut Vec<u8>, n: u32| data.extend_from_slice(&n.to_le_bytes());
+    let bytes = |data: &mut Vec<u8>, b: &[u8]| {
+        data.extend_from_slice(&(b.len() as u32).to_le_bytes());
+        data.extend_from_slice(b);
+    };
+    let optional = |v: &serde_json::Value| v.as_str().map(unhex);
+    let mut failures = Vec::new();
+    let (mut refused, mut nothing) = (0, 0);
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let key = unhex(case["key"].as_str().unwrap());
+        let before = optional(&case["rowBefore"]);
+        // The state before: the row as the node wrote it, or none
+        let bc = chain.block();
+        match &before {
+            Some(row) => bc.db.kv_put_raw(DbId::Native, &key, row).unwrap(),
+            None => bc.db.kv_remove_raw(DbId::Native, &key).unwrap(),
+        }
+        chain.finish(bc);
+        // kvOpen native (2) for reading and writing, then the one call
+        let mut data = b"PSICONF\x01".to_vec();
+        word(&mut data, 11);
+        word(&mut data, 2);
+        bytes(&mut data, &[]);
+        word(&mut data, 3);
+        match case["op"].as_str().unwrap() {
+            "put" => {
+                word(&mut data, 16);
+                word(&mut data, 0);
+                bytes(&mut data, &key);
+                bytes(&mut data, &optional(&case["value"]).unwrap());
+            }
+            "remove" => {
+                assert!(case["value"].is_null());
+                word(&mut data, 17);
+                word(&mut data, 0);
+                bytes(&mut data, &key);
+            }
+            other => panic!("{other}"),
+        }
+        let error = chain.run(data).error_text();
+        let after = chain.block().db.kv_get_raw(DbId::Native, &key).unwrap();
+        let expected = match case["outcome"].as_str().unwrap() {
+            "refused" => {
+                refused += 1;
+                Some(case["why"].as_str().unwrap().to_string())
+            }
+            "nothing" => {
+                nothing += 1;
+                assert!(case["why"].is_null());
+                None
+            }
+            other => panic!("{other}"),
+        };
+        if error != expected {
+            failures.push(format!("{name}: ended with {error:?}, the file: {expected:?}"));
+        }
+        if after != optional(&case["rowAfter"]) {
+            failures.push(format!("{name}: the row after is {:?}", after.map(|r| hex(&r))));
+        }
+    }
+    println!("{} cases: {refused} refused, {nothing} that change nothing", cases.len());
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

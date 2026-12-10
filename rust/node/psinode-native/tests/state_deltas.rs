@@ -643,6 +643,85 @@ fn from_snapshot(name: &str, producer: &Produced, at: usize, named: Option<State
     Node { scratch, shared, system_context, db }
 }
 
+/// `freshChain` of `doc/consensus/vectors/delta-attest-rules.json`: what
+/// the first blocks of a chain leave of attesting delta sets in `native`
+/// (tables 25 and 26), with what each block's rules read. The chain's
+/// first block leaves a change of the producers pending, so its third
+/// block writes the row of table 26 (C9): a node that does not write it
+/// makes another delta for that block and refuses the next one.
+#[test]
+fn the_rows_of_attesting_on_a_fresh_chain() {
+    use psinode_native::delta_attest::{self as attest, Rows};
+    struct Native<'a>(&'a State, u32);
+    impl Rows for Native<'_> {
+        fn get(&self, key: &[u8]) -> psinode_native::error::Result<Option<Vec<u8>>> {
+            Ok(self.0.get(&(self.1, key.to_vec())).cloned())
+        }
+        fn put(&self, _: &[u8], _: &[u8]) -> psinode_native::error::Result<()> {
+            unreachable!()
+        }
+        fn remove(&self, _: &[u8]) -> psinode_native::error::Result<()> {
+            unreachable!()
+        }
+        fn at_or_after(&self, key: &[u8], prefix: usize) -> psinode_native::error::Result<Option<(Vec<u8>, Vec<u8>)>> {
+            Ok(self
+                .0
+                .range((self.1, key.to_vec())..)
+                .next()
+                .filter(|((db, found), _)| *db == self.1 && found.len() >= prefix && found[..prefix] == key[..prefix])
+                .map(|((_, k), v)| (k.clone(), v.clone())))
+        }
+    }
+    let made = produced("attest-fresh");
+    let native = state_delta::number_of(psibase::DbId::Native).unwrap();
+    let hex = |bytes: &[u8]| psio::hex::to_hex(bytes).to_lowercase();
+    let pending = |state: &State| -> bool {
+        let row = state.get(&(native, psio::to_key(&psibase::status_key()))).expect("the status row");
+        psio::from_pssz::<psibase::StatusRow>(row).unwrap().consensus.next.is_some()
+    };
+    let mut blocks = Vec::new();
+    for (i, (block, state)) in made.blocks.iter().zip(&made.states).enumerate().take(5) {
+        let rows = Native(state, native);
+        let header = &block.block.header;
+        let set = |set: &Option<psibase::DeltaSetRef>| match set {
+            Some(set) => serde_json::json!({"through": set.through, "id": hex(&set.id)}),
+            None => serde_json::Value::Null,
+        };
+        let attest_row = rows.get(&psio::to_key(&psibase::delta_attest_key())).unwrap().map(|_| {
+            let row = attest::state(&rows).unwrap();
+            serde_json::json!({
+                "revealed": set(&row.revealed), "revealedAt": row.revealedAt,
+                "attested": set(&row.attested), "attestedAt": row.attestedAt,
+                "changes": row.changes.iter().map(|c| vec![c.first, c.last]).collect::<Vec<_>>(),
+            })
+        });
+        let commits: Vec<serde_json::Value> = attest::commits(&rows)
+            .unwrap()
+            .iter()
+            .map(|c| serde_json::json!({"producer": c.producer.to_string(), "through": c.through, "commit": hex(&c.commit)}))
+            .collect();
+        blocks.push(serde_json::json!({
+            "block": {
+                "num": header.blockNum,
+                // (what the rules read: the commitNum the node starts the
+                // block with, which with one producer is the block before;
+                // the header then says the block itself)
+                "irreversible": if header.blockNum == 2 { 0 } else { header.blockNum - 1 },
+                "commitNumInTheHeader": header.commitNum,
+                "previousWithinChange": i > 0 && pending(&made.states[i - 1]),
+                "deltaCommits": block.block.deltaCommits.as_ref().map(|c| c.len()),
+                "deltaSet": set(&header.deltaSet),
+            },
+            "leavesAChangePending": pending(state),
+            "after": {"commits": commits, "attest": attest_row},
+        }));
+    }
+    let node = serde_json::Value::Array(blocks);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../doc/consensus/vectors/delta-attest-rules.json");
+    let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("delta-attest-rules.json")).unwrap();
+    assert_eq!(file["freshChain"], node, "the node has:\n{}", serde_json::to_string(&node).unwrap());
+}
+
 /// `doc/consensus/vectors/state-delta-reference.json`: the keys of the
 /// fork database of a store as a snapshot load leaves it, with the bytes
 /// of the head's key and of the reference of the head's delta

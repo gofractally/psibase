@@ -262,6 +262,25 @@ Before the block's first transaction, in this order
 | 3. C2, each commit in order | Refused unless: `through` is at or below the block's irreversible block; no set with a checkpoint at or after `through` has been revealed; `through` is in no range of `changes`; the producer is one of the block's (the current set, or the next during a change, after this block's promotion); the state has no commit of that producer for `through`; the block has no earlier commit of that producer; the signature verifies with the producer's key (C1: in the set the block is made under, else in the next), in the auth revision of the block before. Then the row is written. A producer that has 16 rows loses the one with the lowest `through` |
 | 4. C5, `deltaSet` | Refused unless: `through` is above the set revealed last; and for the current producers, and for the next ones too during a change, the commits for `through` that are the hash of `id` with their producer are those of `n * 2 / 3 + 1` of them (5 of 7, 3 of 4, 3 of 3, 1 of 1: what the consensus calls two thirds; a producer listed twice counts once). Then C3 and C6: every commit with `through` at or below the set's is removed, the set is `revealed` and the block's number `revealedAt`, and the ranges of `changes` that end at or below it are dropped |
 
+**Vectors.** `vectors/delta-attest-rules.json` has these rules as
+cases a second implementation runs: the state before a block (the rows
+of tables 25 and 26), what the rules read of the block, and whether it
+is accepted, with exactly the rows after, or refused. 71 cases: C8, C9's
+record, each condition of C2 alone, C1 with fixed secp256k1 keys (a
+wrong key, a changed byte, a signature of another checkpoint, a key the
+producer had before), one commit of a producer in a block, the bound of
+16, C5 for 1, 2, 3, 4 and 7 producers and for both sets during a
+change, C3 and C6, a boundary inside a change that is skipped, one
+producer; `freshChain`, the rows of the first five blocks of a
+chain (the third block of every chain writes the row of table 26); and
+`serviceWrites`, a service's puts and removes in the two tables. The
+outcomes are written by a model of this section
+(`vectors/delta-attest-rules.py`), not by the node; the node is held to
+the file by `psinode-native/tests/delta_attest_rules.rs` (and
+`native_functions.rs` for `serviceWrites`). No rule of the table moved
+when the file was made: the model, written from this section, and the
+node agree on every case.
+
 A refused commit or reveal refuses the block, as a wrong
 `previousDelta` does. A commit's signature is checked by every
 node that runs the block, also where the block's own signature is not
