@@ -20,7 +20,9 @@
 mod vectors;
 
 use psibase::snapshot::StateSignatureInfo;
-use psibase::{block_id, sha256, AccountNumber, BlockHeader, BlockSignatureInfo, Claim, StateChecksum};
+use psibase::{
+    block_id, sha256, AccountNumber, BlockHeader, BlockSignatureInfo, Claim, EventsRoots, StateChecksum, StateDeltaRef,
+};
 use psinode_net::*;
 use serde_json::Value;
 use vectors::{hex, unhex, verify_k1};
@@ -283,8 +285,15 @@ fn state_signature_preimage() {
         let state = StateChecksum {
             serviceRoot: bytes(&vector, "serviceRoot").try_into().unwrap(),
             nativeRoot: bytes(&vector, "nativeRoot").try_into().unwrap(),
-            eventsRoots: None,
-            headDelta: None,
+            eventsRoots: (!vector["eventsRoots"].is_null()).then(|| EventsRoots {
+                events1: bytes(&vector["eventsRoots"], "events1").try_into().unwrap(),
+                events2: bytes(&vector["eventsRoots"], "events2").try_into().unwrap(),
+                events3: bytes(&vector["eventsRoots"], "events3").try_into().unwrap(),
+            }),
+            headDelta: (!vector["headDelta"].is_null()).then(|| StateDeltaRef {
+                id: bytes(&vector["headDelta"], "id").try_into().unwrap(),
+                size: vector["headDelta"]["size"].as_u64().unwrap(),
+            }),
         };
         assert_eq!(message.state, state, "{}", name);
         let packed = psio::to_pssz(&state);
@@ -492,7 +501,7 @@ fn every_native_type_is_covered() {
 fn simplest_frames_by_hand() {
     let frames = frames();
     // type 1; an extensible record: fixed size 4 in one byte... as captured.
-    let init = Message::Init(InitMessage { version: 0, proofs: true, compressed: true }).encode();
+    let init = Message::Init(InitMessage { version: PROTOCOL_VERSION, proofs: true, compressed: true }).encode();
     let captured = frames.iter().find(|f| f.message == "InitMessage").unwrap();
     assert_eq!(init, captured.frame);
     let routes = Message::RequestRoutes(RequestRoutesMessage {}).encode();

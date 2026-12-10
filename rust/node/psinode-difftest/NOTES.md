@@ -183,8 +183,14 @@ target sent and a note of each change.
 
 ## What the fixtures contain
 
-`fixtures/` is a **reduction** of one full capture (made 2026-12-02 with
-psinode 0.29.0): `--reduce` drops every `service` row and every row or
+`fixtures/` is a **reduction** of one full capture. Since 2026-12-09 the
+capture is of the **Rust node** (`capture_chain.py --psinode-rs`, on the
+branch whose block header has `trxHash` and `previousDelta`,
+`doc/consensus/header-v2.md`): the fixtures pin what the Rust node writes
+and sends, they are not a comparison with another node. The C++ node cannot
+make them until it has the header. Before that the capture was of the C++
+psinode 0.29.0 (2026-12-02), and the tables and numbers below describe
+that one where they name sizes and counts. `--reduce` drops every `service` row and every row or
 message larger than 64 KiB. A dropped peer message leaves a record of its
 size, SHA-256 and type byte, so sequence checks still see it. Reduced files
 are named `*.reduced.*`; the tests skip only the state-root check on them

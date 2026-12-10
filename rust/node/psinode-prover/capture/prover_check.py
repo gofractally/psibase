@@ -81,7 +81,13 @@ class Check:
     def __init__(self, args):
         self.args = args
         self.build = os.path.abspath(args.build)
-        self.psinode = os.path.join(self.build, 'psinode')
+        # The node that signs: the Rust node when --psinode-rs names it
+        # (the fixtures are then what that node signed: regression
+        # vectors, not a comparison with another node).
+        self.psinode = os.path.abspath(args.psinode_rs) if args.psinode_rs else os.path.join(self.build, 'psinode')
+        if args.psinode_rs:
+            # (where the Rust node finds the packages and services of the build)
+            os.environ['PSINODE_RS_PREFIX'] = self.build
         self.psibase = os.path.join(self.build, 'rust', 'release', 'psibase')
         self.tools = os.path.abspath(args.tools)
         self.out = os.path.abspath(args.out)
@@ -855,6 +861,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True, help='the C++ build tree (psinode, rust/release/psibase, share/)')
     parser.add_argument('--out', required=True, help='directory for the results')
+    parser.add_argument('--psinode-rs', help='run the check with this Rust node instead of the C++ psinode of --build')
     parser.add_argument('--work', help='directory for node databases (default: a new /tmp/psinode-rs-prover-*)')
     parser.add_argument('--keep', action='store_true', help='keep the work directory')
     parser.add_argument('--tools', default=os.path.join(REPO, 'rust', 'node', 'target', 'debug'),
