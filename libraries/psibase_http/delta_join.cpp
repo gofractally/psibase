@@ -214,19 +214,8 @@ namespace psibase::http
          return psibase::loggers::generic::get();
       }
 
-      void pauseFor(std::string_view stage)
-      {
-         const char* text = std::getenv("PSINODE_TEST_DELTA_JOIN_PAUSE");
-         if (!text)
-            return;
-         const std::string_view all{text};
-         const auto             colon = all.find(':');
-         if (colon == std::string_view::npos || all.substr(0, colon) != stage)
-            return;
-         PSIBASE_LOG(logger(), info) << "Delta join: at " << stage;
-         const auto ms = std::strtoull(std::string(all.substr(colon + 1)).c_str(), nullptr, 10);
-         std::this_thread::sleep_for(std::chrono::milliseconds(ms));
-      }
+      // (the test stages of a join: state_delta::pauseFor)
+      using state_delta::pauseFor;
    }  // namespace
 
    std::shared_ptr<delta_stream_config> deltaStreamConfig(SharedDatabase               shared,
@@ -550,9 +539,7 @@ namespace psibase::http
                       ", the block before the trusted block");
       // The join is at the block it was for, and every header after what
       // it applied led to the trusted block: the state is one a node
-      // starts on. (Join::finish has removed the mark.)
-      pauseFor("unmark");
-      join.unmark();
+      // starts on, and Join::finish has removed the mark.
       {
          char seconds[32];
          std::snprintf(seconds, sizeof(seconds), "%.1f",
