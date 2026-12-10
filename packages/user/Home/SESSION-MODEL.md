@@ -1009,7 +1009,7 @@ run.
   unknown path" is one page for the whole site, and the supervisor's site
   already has pages of its own (`/host.html`, `/sign-in.html`, `/index.html`
   the legacy supervisor). Either the dock's addresses take another form
-  (`/dock.html#/@app/path`, which needs no serving rule), or the sites
+  (a fragment after one fixed page, which needs no serving rule: TAKEN, as `/dock/#/@app/path`, see F4 below), or the sites
   service gains "unknown paths under this prefix get that page"
   (`packages/user/Sites/src/Sites.cpp`), or the supervisor's site turns its
   fallback on and the fallback page is the dock's. Not chosen.
