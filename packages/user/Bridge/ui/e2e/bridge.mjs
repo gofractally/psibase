@@ -874,9 +874,7 @@ await step("1e", "A lets the bridge see their balances: the wallet's own sentenc
     if (await home.isVisible().catch(() => false)) await home.click();
     else await page.goto(`${a.app}/send`);
     await until(a, "the person did not get back to the bridge's page", async () => onBridge(a), 60000);
-    // (The wallet's link is to the bridge's site: its front page, from which Send is one press.)
-    const toSend = page.locator('[data-testid="portal"] [data-testid="to-send"]');
-    if (await toSend.isVisible({ timeout: 8000 }).catch(() => false)) await toSend.click();
+    // (The wallet's link is to the bridge's site: its front page, which is the Send page.)
     await drawnFor(a);
     const allow = asked.allow;
     const shot = asked.shots;
@@ -1427,17 +1425,14 @@ const approvingInDock = async (p, what, done, timeout = 180000) => {
     return asked;
 };
 // (The Bridge opens on its FRONT PAGE; the page with the send form and the person's transfers is one press from it.)
-const bridgeFront = () => !!document.querySelector('[data-testid="portal"] [data-testid="to-send"]') || document.querySelector('main[data-testid="bridge"]')?.getAttribute("data-loaded") === "true";
+const bridgeFront = () => document.querySelector('main[data-testid="bridge"]')?.getAttribute("data-loaded") === "true";
 const bridgeUp = () => document.querySelector('main[data-testid="bridge"]')?.getAttribute("data-loaded") === "true";
 /** From the Bridge's front page in the dock to its Send page (already there: nothing). */
 const toSendInDock = async (p) => {
     await until(p, "the Bridge's Send page did not come up in the dock", async () => {
         const f = dockFrame(p, "bridge");
         if (!f) return false;
-        if (await f.evaluate(bridgeUp).catch(() => false)) return true;
-        const send = f.locator('[data-testid="portal"] [data-testid="to-send"]');
-        if (await send.isVisible().catch(() => false)) await send.click().catch(() => {});
-        return false;
+        return f.evaluate(bridgeUp).catch(() => false);
     }, 90000);
 };
 const DOCK_AMOUNT = process.env.DOCK_AMOUNT ?? "3";
@@ -1458,8 +1453,8 @@ if (process.env.DOCK !== "0") {
     await step("D2", "the Bridge, opened from the dock: its page runs in a frame, signed in as the dock's account, without an account menu of its own (the dock shows the account), with the send form and the tokens to pay with", a, async (page) => {
         const asked = await openInDock(a, "bridge", bridgeFront);
         const front = dockFrame(a, "bridge");
-        const welcome = await flat(front.locator('[data-testid="welcome"]')).catch(() => "");
-        if (welcome !== "Welcome to Psibase Bridge") throw new Error(`the Bridge opened in the dock on: ${welcome || "(not its front page)"}`);
+        // (Its front page is the Send page: the form is there, and no network's card: those are the relay app's.)
+        if (await front.locator('[data-testid="network-card"]').count()) throw new Error("the Token Bridge shows a network's card in the dock");
         await toSendInDock(a);
         const f = dockFrame(a, "bridge");
         const who = f.locator('[data-testid="whoami"]');
