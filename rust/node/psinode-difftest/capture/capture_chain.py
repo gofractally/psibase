@@ -332,7 +332,7 @@ class Capture:
         # The node the material is captured from: the Rust node when
         # --psinode-rs names it (the fixtures are then what that node
         # wrote: regression vectors, not a comparison with another node).
-        self.rust = bool(args.psinode_rs)
+        self.rust = bool(getattr(args, 'psinode_rs', None))
         self.psinode = os.path.abspath(args.psinode_rs) if self.rust else os.path.join(self.build, 'psinode')
         if self.rust:
             # (where the Rust node finds the packages and services of the build)
