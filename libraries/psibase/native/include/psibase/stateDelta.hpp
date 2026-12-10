@@ -19,13 +19,19 @@
 #include <psibase/crypto.hpp>
 #include <psibase/siteFiles.hpp>
 
+#include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace psibase
@@ -150,6 +156,9 @@ namespace psibase::state_delta
       // A part record as it was read: its runs are copied, not written again.
       void  partAsRead(std::uint32_t database, View key, std::uint64_t valueLength, View runs);
       Bytes finish();
+      // What is written so far is moved to the end of `out`; `finish`
+      // then returns what was written after.
+      void drain(Bytes& out);
 
      private:
       void          row(Kind kind, std::uint32_t database, View key);
@@ -201,8 +210,16 @@ namespace psibase::state_delta
       Ref             ref;
       site_files::Cid cid;        // raw when one chunk, dag-pb otherwise
       std::uint64_t   tsize = 0;  // the bytes of every block of the file
+      friend bool     operator==(const FileId&, const FileId&) = default;
    };
    FileId fileId(View delta);
+   // The same from the sha256 and the length of each 1 MiB of the bytes
+   FileId fileIdOfChunks(std::span<const std::pair<Checksum256, std::uint32_t>> chunks);
+   // The content id of the file `ref` names: of its one chunk, or of its
+   // root node
+   site_files::Cid cidOf(const Ref& ref);
+   // What names a file whose id, size and Tsize are known
+   FileId fileIdOf(const Ref& ref, std::uint64_t tsize);
 
    // ---- the merge ----
 
@@ -211,6 +228,28 @@ namespace psibase::state_delta
    // with `toBase` (the output is the base: removes are left out and
    // every part must meet a put) one or more.
    Bytes merge(std::span<const View> inputs, bool toBase);
+
+   // The same merge, its output given out as it is made. The inputs stay
+   // as they are while it runs (the caller may map their files). The twin
+   // of Merge in rust/node/psinode-native/src/state_delta_merge.rs.
+   class Merge
+   {
+     public:
+      Merge(std::vector<View> inputs, bool toBase);
+      std::uint32_t first() const { return _first; }
+      std::uint32_t last() const { return _last; }
+      // Adds to `out` at least `atLeast` bytes of the result, or what is
+      // left of it. True: the merge is done.
+      bool step(Bytes& out, std::size_t atLeast);
+
+     private:
+      std::vector<Reader>                _readers;
+      std::vector<std::optional<Record>> _at;
+      std::optional<Writer>              _out;
+      std::uint32_t                      _first = 0, _last = 0;
+      bool                               _toBase = false;
+      bool                               _done   = false;
+   };
 
    // ---- the delta set ----
 
@@ -225,62 +264,223 @@ namespace psibase::state_delta
    Bytes       setBlock(std::span<const SetEntry> entries);
    Checksum256 setId(std::span<const SetEntry> entries);
 
-   // ---- which ranges are merged ----
+   // ---- which ranges are merged (doc/consensus/state-deltas.md, section
+   // 11). The twin of rust/node/psinode-native/src/state_delta_set.rs.
 
+   // The first block of a chain
+   inline constexpr std::uint32_t firstBlock = 2;
+
+   // The three parameters that fix every range and every set
    struct Parameters
    {
       std::uint32_t fanOut      = 16;         // F
       std::uint32_t lowestLevel = 2;          // L
-      std::uint64_t rate        = 100000000;  // R: bytes a block
+      std::uint64_t rate        = 100000000;  // R: bytes a block. PROVISIONAL
+      friend bool   operator==(const Parameters&, const Parameters&) = default;
+
+      // F >= 2, L >= 1, R >= 1, 3 <= F^L <= 2^30; Fault otherwise
+      void check() const;
+      // The blocks of a range of level `level`. Nothing: more than any
+      // chain has.
+      std::optional<std::uint64_t> span(std::uint32_t level) const;
+      std::uint64_t                lowestSpan() const;
+      // The first checkpoint at or after block `block`
+      std::uint64_t checkpointAtOrAfter(std::uint64_t block) const;
+      // The blocks of the level-L range that ends at `checkpoint`: from
+      // the chain's first block if the range holds it
+      std::pair<std::uint32_t, std::uint32_t> rangeAt(std::uint32_t checkpoint) const;
    };
 
-   // The deltas of a chain as its checkpoints pass. The caller gives each
-   // block's delta in order (block 2 first); at every checkpoint the
-   // schedule merges what the rules say and reports the delta set.
-   // Files are held by the caller: `load` gives the bytes of a delta by
-   // its id, `store` takes the bytes of a new one.
-   class Schedule
+   // What a delta is in the set: the base, or of a level
+   struct Rank
    {
-     public:
-      struct Standing
-      {
-         std::uint32_t first = 0, last = 0;
-         std::uint32_t level = 0;  // 0: the base
-         FileId        file;
-         bool          reserved = false;
-      };
-      using Load  = std::function<Bytes(const Checksum256& id)>;
-      using Store = std::function<void(const Checksum256& id, const Bytes& delta)>;
+      bool          base  = false;
+      std::uint32_t level = 0;
+      static Rank   theBase() { return {true, 0}; }
+      static Rank   of(std::uint32_t level) { return {false, level}; }
+      friend bool   operator==(const Rank&, const Rank&) = default;
+   };
 
-      Schedule(Parameters parameters, Load load, Store store);
+   // A delta that stands in the set
+   struct Standing
+   {
+      std::uint32_t first = 0, last = 0;
+      Rank          rank;
+      // What names it, and the bytes of every block of its file
+      FileId file;
+      // An input of a merge that is decided: in no other merge
+      bool        reserved = false;
+      std::string name() const { return entryName(first, last); }
+      friend bool operator==(const Standing&, const Standing&) = default;
+   };
 
-      // The delta of the next block. Returns the delta set if the block
-      // is a checkpoint (the base first, then the merged deltas in order).
-      std::optional<std::vector<SetEntry>> block(std::uint32_t number, const FileId& file);
+   // A merge that is decided: its inputs are the entries of its range
+   struct Decided
+   {
+      std::uint32_t first = 0, last = 0;
+      Rank          rank;
+      // The checkpoint at which the result takes its place
+      std::uint32_t place = 0;
+      // The bytes of the inputs
+      std::uint64_t bytes = 0;
+      friend bool   operator==(const Decided&, const Decided&) = default;
+   };
 
-      // The first block of the chain that has a delta.
-      static constexpr std::uint32_t firstBlock = 2;
+   // The rule: which deltas stand, which merges are decided. The same on
+   // every node for the same chain. No file, no thread (Merger has
+   // those). At each checkpoint, in order: `due` and `place` for each
+   // (step 0), `stand` (step 1), `decideAt` (steps 2 and 3), `done`
+   // (step 4).
+   struct Schedule
+   {
+      explicit Schedule(Parameters params = {}) : params(params) {}
+      Parameters params;
+      // In the order of their ranges, each beginning after the one before
+      std::vector<Standing> entries;
+      std::vector<Decided>  decided;
+      // The last checkpoint done
+      std::optional<std::uint32_t> checkpoint;
+      friend bool operator==(const Schedule&, const Schedule&) = default;
+
+      std::uint64_t nextCheckpoint() const;
+      // Step 0: the decided merges that take their place at `checkpoint`,
+      // in the order of their places, then of their ranges
+      std::vector<Decided> due(std::uint32_t checkpoint) const;
+      // The entries that are the inputs of `decided`
+      std::vector<Standing> inputsOf(const Decided& decided) const;
+      // Step 0 for one merge: its inputs leave the set and its result
+      // stands
+      void place(const Decided& decided, const FileId& made);
+      // Step 1: the level-L delta of the range that ends at the
+      // checkpoint stands
+      void stand(std::uint32_t first, std::uint32_t last, const FileId& made);
+      // Steps 2 and 3 at `checkpoint`, after steps 0 and 1: each level
+      // upward, then the base. Returns what was decided.
+      std::vector<Decided> decideAt(std::uint32_t checkpoint);
+      // Step 4
+      void done(std::uint32_t checkpoint) { this->checkpoint = checkpoint; }
+
+      // The state as text: what a node keeps through a restart, and what
+      // a joining node is given with the set. Byte for byte the Rust
+      // node's.
+      std::string toText() const;
+      // toText read back; a line of another kind is given to `other`,
+      // which says whether it took it. Fault: not such a text.
+      using Other = std::function<bool(std::span<const std::string_view> words)>;
+      static Schedule fromText(std::string_view text, const Other& other = {});
 
      private:
-      struct Decided
-      {
-         std::uint32_t         place = 0;  // the checkpoint block it stands from
-         std::uint32_t         first = 0, last = 0;
-         std::uint32_t         level  = 0;
-         bool                  toBase = false;
-         std::vector<Standing> inputs;
-      };
-      std::uint64_t  span(std::uint32_t level) const;
-      Standing       run(std::span<const Standing> inputs, std::uint32_t level, bool toBase);
-      void           decide(std::uint32_t checkpoint, std::vector<Standing> inputs,
-                            std::uint32_t level, bool toBase);
-      Parameters     _p;
-      Load           _load;
-      Store          _store;
-      std::uint32_t  _next = firstBlock;
-      std::vector<Standing>   _tail;      // block deltas since the last checkpoint
-      std::optional<Standing> _base;
-      std::vector<Standing>   _merged;    // after the base, in range order
-      std::vector<Decided>    _decided;
+      Decided decide(std::uint32_t checkpoint, std::size_t from, std::size_t to, Rank rank);
+   };
+
+   // The delta set of standing deltas: setBlock of them in their order
+   Bytes setDirectory(std::span<const Standing> entries);
+
+   // The set of a checkpoint
+   struct SetAt
+   {
+      std::uint32_t         checkpoint = 0;
+      Checksum256           id{};
+      Bytes                 directory;
+      std::vector<Standing> entries;
+      // `checkpoint <block> set <set id> : <name> <delta id> <size> ...`:
+      // the line the two nodes' tools print, to be compared
+      std::string line() const;
+      friend bool operator==(const SetAt&, const SetAt&) = default;
+   };
+
+   // ---- the files (section 12) ----
+
+   // The file of the merged delta `id` in `directory`: `<id in lower-case
+   // hex>.delta`
+   std::filesystem::path fileOf(const std::filesystem::path& directory, const Checksum256& id);
+   // The file of the schedule at `checkpoint` among the sets
+   // (Schedule::toText), `<%08x>.state`
+   std::filesystem::path scheduleFile(const std::filesystem::path& sets, std::uint32_t checkpoint);
+   // Keeps `schedule` beside the set of its checkpoint: written under
+   // another name and renamed when whole
+   void keepSchedule(const std::filesystem::path& sets, const Schedule& schedule);
+   // The newest checkpoint below `before` whose schedule is kept in
+   // `sets`, with that schedule. Nothing: there is none.
+   std::optional<Schedule> scheduleBefore(const std::filesystem::path& sets, std::uint32_t before);
+
+   // A file mapped for reading. A delta's file is complete before it is
+   // read and never changed.
+   class Mapped
+   {
+     public:
+      explicit Mapped(const std::filesystem::path& path);
+      ~Mapped();
+      Mapped(Mapped&& other) noexcept;
+      Mapped& operator=(Mapped&&) = delete;
+      Mapped(const Mapped&)       = delete;
+      View view() const { return {_at, _size}; }
+
+     private:
+      const unsigned char* _at   = nullptr;
+      std::size_t          _size = 0;
+   };
+
+   // The schedule with the files: runs the merges, a step at a time for
+   // the long ones, writes each merged delta under its id, the set of
+   // each checkpoint, and its own state. One owner, one thread. The twin
+   // of Merger in state_delta_set.rs.
+   class Merger
+   {
+     public:
+      // `merged`: the directory of the merged deltas, each `<delta
+      // id>.delta`. `sets`, `state`: where the directory block of each
+      // checkpoint's set (`<%08x>.set`, with its schedule beside it) and
+      // this state are kept, if they are. A state that is there is taken
+      // up: it must be of the same parameters. What a merge that was
+      // under way left (`*.partial`) is removed.
+      Merger(Parameters                           params,
+             std::filesystem::path                merged,
+             std::optional<std::filesystem::path> sets  = {},
+             std::optional<std::filesystem::path> state = {});
+      ~Merger();
+      Merger(Merger&&) noexcept;
+
+      Schedule schedule;
+      // For the tests of a stop in the middle of a merge: every merge
+      // waits this long with its file written and not yet named
+      std::optional<std::chrono::milliseconds> pause;
+
+      // Takes up a state (stateText)
+      void adopt(std::string_view text);
+      // The schedule, and the decided merges that are done
+      std::string                  stateText() const;
+      const std::filesystem::path& mergedDirectory() const { return _merged; }
+      // Every delta this state names: those that stand, and the merges
+      // that are done before their place
+      std::set<Checksum256> names() const;
+      // The files the merges under way are writing
+      std::set<std::filesystem::path> writing() const;
+      // Between checkpoints: a step of the decided merge whose place
+      // comes first and that is not done (at least `atLeast` bytes of its
+      // output, or to its end). False: there is none.
+      bool work(std::size_t atLeast);
+      // The checkpoint `checkpoint`, which is the next: steps 0 to 4 of
+      // the rule. `blockDelta(n)`: the canonical bytes of the delta of
+      // block n. A throw leaves the merger as it was before the call, but
+      // for merges that were finished.
+      using BlockDelta = std::function<Bytes(std::uint32_t)>;
+      SetAt checkpoint(std::uint32_t checkpoint, const BlockDelta& blockDelta);
+      // The set of the last checkpoint done
+      std::optional<SetAt> set() const;
+
+     private:
+      struct Job;
+      using Range = std::pair<std::uint32_t, std::uint32_t>;
+      void keepState() const;
+      Job& jobOf(const Decided& decided);
+      bool step(const Decided& decided, std::size_t atLeast);
+
+      std::filesystem::path                 _merged;
+      std::optional<std::filesystem::path>  _sets;
+      std::optional<std::filesystem::path>  _state;
+      // Decided merges that are done before their place
+      std::map<Range, FileId>               _ready;
+      std::map<Range, std::unique_ptr<Job>> _jobs;
    };
 }  // namespace psibase::state_delta
