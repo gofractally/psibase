@@ -91,6 +91,9 @@ namespace psibase::http
    inline constexpr std::string_view stateDeltaStreamTarget  = "/native/admin/rs/state-delta-stream";
    inline constexpr std::string_view stateDeltaStreamsTarget = "/native/admin/rs/state-delta-streams";
    inline constexpr std::string_view stateDeltaTarget        = "/native/admin/rs/state-delta/";
+   // GET <deltaSetProofTarget>newest, <deltaSetProofTarget>before/<N>:
+   // the proof of an attested delta set (psibase/deltaProof.hpp)
+   inline constexpr std::string_view deltaSetProofTarget = "/native/admin/rs/delta-set-proof/";
 
    // What a node gives its joiners (http_config::delta_stream): the
    // stream and the reads beside it, from the node's block log and the
