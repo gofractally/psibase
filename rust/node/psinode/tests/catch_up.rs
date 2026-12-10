@@ -846,9 +846,17 @@ fn a_forged_run_is_refused_before_its_first_slice() {
         return;
     }
     let when = changes_the_consensus(&frames);
+    // (Each of them signed, as in
+    // `a_forged_stretch_with_no_valid_block_on_top_is_not_executed`: the
+    // blocks from before the chain's producer had a key carry no signature
+    // to change, and how many of those a capture has depends on how long
+    // its boot took: it can be more than thirty.)
     let start = (30..frames.blocks.len() - 10)
-        .find(|&i| when[i..i + 10].iter().all(|v| !v))
-        .expect("ten blocks in a row that change nothing of the consensus");
+        .find(|&i| {
+            when[i..i + 10].iter().all(|v| !v)
+                && frames.blocks[i..i + 10].iter().all(|(_, frame)| with_changed_signature(frame).is_some())
+        })
+        .expect("ten signed blocks in a row that change nothing of the consensus");
     let dir = tempfile::tempdir().unwrap();
     let mut node = node(dir.path(), OpenMode::CreateNew, true);
     for (_, frame) in &frames.blocks[..start] {
