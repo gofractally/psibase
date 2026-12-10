@@ -183,7 +183,9 @@ namespace psibase
          check(header.blockNum > current.blockNum, "Blocks must be added in order");
          if (header.newConsensus)
          {
-            check(!state.next, "Already in joint consensus");
+            // doc/consensus/header-v2.md, L6 and L5
+            check(!state.next, psibase::consensusChange::changePending);
+            psibase::checkConsensusChange(state.current, *header.newConsensus);
             state.next = {*header.newConsensus, header.blockNum};
             stateHash  = sha256(state);
             if (header.authCode)
