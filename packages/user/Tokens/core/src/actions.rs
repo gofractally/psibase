@@ -16,6 +16,7 @@
 
 use crate::events::{Audience, Event};
 use crate::name::TokenName;
+use crate::stats::{self, Stats};
 use crate::ledger::{claimable, Addr, Ask, IconType, Ledger, Reply, Row, Token, Totals};
 use crate::{
     flag, kind, orders, proxy, terms, token_flag, Account, Amount, Error, Hash, Holder, Result, State, Tid,
@@ -358,11 +359,19 @@ impl<'a, L: Ledger> Work<'a, L> {
     /// Writes what changed: the rows in the order they were first looked
     /// for, then the token's totals. A row that is empty by the removal rule
     /// (`Row::is_empty`) is removed.
-    fn finish(self) {
+    ///
+    /// Gives how many more accounts hold the token now (fewer: negative):
+    /// an own balance that went from nothing to something, or back.
+    fn finish(self) -> i32 {
+        let mut holders = 0;
         for slot in &self.rows {
             let now = slot.now.filter(|row| !row.is_empty(&slot.addr));
             if now != slot.was {
                 self.l.set_row(self.token, &slot.addr, now.as_ref(), slot.was.is_some());
+            }
+            if slot.addr.is_own() {
+                let (had, has) = (slot.was.is_some_and(|r| r.amount > 0), now.is_some_and(|r| r.amount > 0));
+                holders += has as i32 - had as i32;
             }
         }
         if self.totals_changed {
@@ -370,6 +379,48 @@ impl<'a, L: Ledger> Work<'a, L> {
                 self.l.set_totals(self.token, Some(totals));
             }
         }
+        holders
+    }
+}
+
+/// THE TOKEN'S TOTALS AFTER A MOVEMENT (`crate::stats`): the record is
+/// written once, where the movement counts or the number of holders
+/// changed, and at the first counted movement of a new day the totals of
+/// the day that closed are put into one event.
+fn count<L: Ledger>(l: &mut L, record: &Token, from: &Addr, to: &Addr, amount: Amount, holders: i32) {
+    let what = stats::counted(from, to);
+    // (Issued or retired by this movement: the supply's two totals are
+    // in the day's event too.)
+    let (issues, retires) = (from.kind == kind::UNISSUED, to.kind == kind::RETIRED);
+    if what == stats::Counted::No && holders == 0 && !issues && !retires {
+        return;
+    }
+    let mut t = *record;
+    if what != stats::Counted::No || issues || retires {
+        let today = l.day();
+        if let Some((day, closed)) = t.stats.add(what, amount, today, issues || retires) {
+            // What was issued and retired by the close of that day: the
+            // token's totals, less this movement's own part.
+            let now = l.totals(t.id);
+            l.emit(
+                Audience::Public,
+                Event::DayClosed {
+                    token: t.id,
+                    day,
+                    transfers: closed.transfers,
+                    volume: closed.volume,
+                    moves: closed.moves,
+                    moved: closed.moved,
+                    holders: closed.holders,
+                    issued: now.issued - if issues { amount } else { 0 },
+                    retired: now.retired - if retires { amount } else { 0 },
+                },
+            );
+        }
+    }
+    t.stats.holders = t.stats.holders.saturating_add_signed(holders);
+    if t.stats != record.stats {
+        l.set_token(&t);
     }
 }
 
@@ -422,6 +473,7 @@ fn create<L: Ledger>(
         max_issued,
         symbol: 0,
         cancelled: 0,
+        stats: Stats::default(),
     });
     l.set_totals(id, Some(&Totals::default()));
     l.list_issued(sender, id);
@@ -748,7 +800,8 @@ fn transfer<L: Ledger>(
         }
     };
     let supply = if w.totals_changed { w.totals } else { None };
-    w.finish();
+    let holders = w.finish();
+    count(l, &record, from, &now_at, amount, holders);
     // For the accounts of the two addresses; and for the issuer of a
     // token that was created letting its issuer see all.
     let seen = Addr::own(record.issuer);
