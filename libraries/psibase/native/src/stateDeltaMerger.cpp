@@ -255,7 +255,8 @@ namespace psibase::state_delta
                   const auto set = _merger.checkpoint(checkpoint, blockDelta);
                   PSIBASE_LOG(logger, info)
                       << "Delta set at block " << checkpoint << ": "
-                      << hexOf(set.id) << " (" << set.entries.size() << " deltas)";
+                      << psio::to_hex(set.id.begin(), set.id.end()) << " (" << set.entries.size()
+                      << " deltas)";
                   publish();
                   done = true;
                }

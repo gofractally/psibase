@@ -4,6 +4,7 @@
 #include <psibase/stateDeltaMerger.hpp>
 
 #include <boost/log/attributes/constant.hpp>
+#include <psio/to_hex.hpp>
 
 #include <algorithm>
 #include <fstream>
@@ -460,7 +461,9 @@ namespace psibase::state_delta::prune
                                     boost::log::attributes::constant(std::string("chain")));
                PSIBASE_LOG(logger, error)
                    << "The attested delta set at block " << chain->first << " is "
-                   << hexOf(chain->second) << ", and this node's is " << hexOf(own->second.id)
+                   << psio::to_hex(chain->second.begin(), chain->second.end())
+                   << ", and this node's is "
+                   << psio::to_hex(own->second.id.begin(), own->second.id.end())
                    << ": nothing is removed";
             }
          }
