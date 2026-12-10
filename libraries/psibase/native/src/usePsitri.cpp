@@ -45,6 +45,7 @@ namespace psibase
    static_assert(static_cast<int>(DbId::blockConfirm) == 0x60);
    static_assert(static_cast<int>(DbId::producerChange) == 0x61);
    static_assert(static_cast<int>(DbId::firstBlock) == 0x62);
+   static_assert(static_cast<int>(DbId::deltaReveal) == 0x63);
 
    static layout::BlockIdBytes idBytes(const Checksum256& blockId)
    {
