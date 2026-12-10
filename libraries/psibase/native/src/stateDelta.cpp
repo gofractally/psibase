@@ -633,22 +633,69 @@ namespace psibase::state_delta
          set.push_back({standing.first, standing.last, standing.file});
       return set;
    }
+   std::optional<std::uint32_t> numberOf(DbId db)
+   {
+      switch (db)
+      {
+         case DbId::native:
+            return dbNative;
+         case DbId::service:
+            return dbService;
+         case DbId::writeOnly:
+            return dbEvents0;
+         case DbId::events1:
+            return dbEvents1;
+         case DbId::events2:
+            return dbEvents2;
+         case DbId::events3:
+            return dbEvents3;
+         default:
+            return std::nullopt;
+      }
+   }
+   std::optional<DbId> databaseOf(std::uint32_t number)
+   {
+      switch (number)
+      {
+         case dbNative:
+            return DbId::native;
+         case dbService:
+            return DbId::service;
+         case dbEvents0:
+            return DbId::writeOnly;
+         case dbEvents1:
+            return DbId::events1;
+         case dbEvents2:
+            return DbId::events2;
+         case dbEvents3:
+            return DbId::events3;
+         default:
+            return std::nullopt;
+      }
+   }
+   bool isCovered(DbId db)
+   {
+      return db == DbId::native || db == DbId::service || db == DbId::events1 ||
+             db == DbId::events2 || db == DbId::events3;
+   }
+
    Applied apply(Database& database, View delta)
    {
       Reader  reader{delta};
       Applied applied{.first = reader.first(), .last = reader.last()};
       // The reader has refused every number the form does not define. Of
-      // those it defines this node applies native and service: `events0`
-      // here is the history index, each node's own.
+      // those it defines this node applies all but `events0` (2), which
+      // here is the history index, each node's own: a delta is refused
+      // at its first record of that database, of any kind (section 14,
+      // rule 10). What was written for the records before it is the
+      // caller's to drop with the session.
       auto covered = [](std::uint32_t number)
       {
-         if (number == dbNative)
-            return DbId::native;
-         if (number == dbService)
-            return DbId::service;
+         if (auto db = databaseOf(number); db && isCovered(*db))
+            return *db;
          throw Fault("state delta: database " + std::to_string(number) + " (events" +
-                     std::to_string(number - dbEvents0) +
-                     ") is in the delta and this node cannot apply an events database yet");
+                     std::to_string(number >= dbEvents0 ? number - dbEvents0 : 0) +
+                     ") is in the delta and is no part of the chain's state");
       };
       auto chars = [](View v)
       { return std::span<const char>{reinterpret_cast<const char*>(v.data()), v.size()}; };
