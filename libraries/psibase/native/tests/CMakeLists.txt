@@ -106,7 +106,8 @@ add_test(NAME ExecutionMemoriesTests COMMAND ExecutionMemoriesTests)
 set_tests_properties(ExecutionMemoriesTests PROPERTIES TIMEOUT 120 PROCESSORS 6)
 
 add_executable(PsitriDatabaseTests PsitriDatabaseTests.cpp)
-target_compile_definitions(PsitriDatabaseTests PRIVATE PSIBASE_STORAGE_TEST_ROOT="${ROOT_BINARY_DIR}/storage-contract-databases")
+target_compile_definitions(PsitriDatabaseTests PRIVATE PSIBASE_STORAGE_TEST_ROOT="${ROOT_BINARY_DIR}/storage-contract-databases"
+    PSIBASE_STATE_DELTA_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/state-deltas.json")
 target_link_directories(PsitriDatabaseTests PRIVATE ${ICU_LIBRARY_DIR})
 # psibase::storage_engine: for the engine's own header with its testing seam
 # (sal::block_allocator::testing_refuse_address_space_above); the library is
@@ -157,7 +158,8 @@ add_executable(PsizamTests PsizamTests.cpp)
 target_compile_definitions(PsizamTests PRIVATE
     PSIBASE_PSIZAM_POLICY_WASM="${PSIZAM_POLICY_WASM}"
     PSIBASE_PSIZAM_SERVICE_WASM="${PSIZAM_SERVICE_WASM}"
-    PSIBASE_STORAGE_BILLING_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/storage-billing.json")
+    PSIBASE_STORAGE_BILLING_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/storage-billing.json"
+    PSIBASE_DELTA_ATTEST_RULES_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/delta-attest-rules.json")
 target_link_directories(PsizamTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(PsizamTests psibase Catch2::Catch2WithMain Threads::Threads)
 add_test(NAME PsizamTests COMMAND PsizamTests "~[limits]~[storage-billing]")
