@@ -270,16 +270,17 @@ export const App = ({
     }, [user, readNetworks]);
     useEffect(() => plugin.on("transfers_changed", readNetworks), [plugin, readNetworks]);
     /**
-     * THE NETWORKS' PICTURES, for the person signed in: each asked of the plugin once (the relay app's plugin fetches
-     * and checks it, reaching the other network only through the person's allowed outside hosts). No bytes or a
-     * refusal: the neutral mark, without a word.
+     * THE NETWORKS' PICTURES: each asked of the plugin once (the relay app's plugin reads it from this network's own
+     * store where the profile is kept here, for anybody; else, for the person signed in only, it reaches the other
+     * network through that person's allowed outside hosts). No bytes or a refusal: the neutral mark, without a word.
      */
     const [pictures, setPictures] = useState<Record<string, string>>({});
     const picturesAsked = useRef(new Set<string>());
     useEffect(() => {
-        if (!user) return;
+        if (user === undefined) return;
         for (const network of networks) {
-            if (!network.logo || !P.canSend(network) || picturesAsked.current.has(`${user}/${network.chain}`)) continue;
+            // (Kept on this network, which its profile's name here says: read here, for anybody. Else only for the person signed in.)
+            if (!network.logo || !P.canSend(network) || (!user && !network.display_name) || picturesAsked.current.has(`${user}/${network.chain}`)) continue;
             picturesAsked.current.add(`${user}/${network.chain}`);
             plugin
                 .call("logo", { chain: network.chain })
