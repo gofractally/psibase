@@ -901,7 +901,18 @@ TEST_CASE("a node on a fork the producers left is not moved without a quorum's p
        makeBlock(*f.other1, "c", 5, BlockConfirm{num, confirmsOf({"b", "c", "e"}), std::nullopt});
    f.node.send(real);
    CHECK(chain.commit_index() == num);
-   CHECK(f.node.head().blockId == real.id());
+   // The node left its fork for the chain that won
+   CHECK(chain.get_state(f.block2->id()) == nullptr);
+   CHECK(f.node.head().header.previous == f.other1->id());
+   // `plain` and `real` are two blocks, not two copies of one: commitNum
+   // is in the header, and `real` says that other1 is committed. Both are
+   // children of other1 in view 5 and the node holds both, so its head is
+   // the one with the greater id (BlockHeaderState::order()). Which that
+   // is depends on the ids, and so on the code in the boot block, which
+   // differs from one build of the services to another.
+   REQUIRE(plain.id() != real.id());
+   CHECK(chain.get_state(real.id()) != nullptr);
+   CHECK(f.node.head().blockId == std::max(plain.id(), real.id()));
 }
 
 // gofractally/psibase#2469. A block's id does not cover its proof of
