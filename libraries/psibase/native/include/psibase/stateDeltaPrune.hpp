@@ -115,6 +115,12 @@ namespace psibase::state_delta::prune
    // What `shared(deltas)` holds, read under its mutex
    std::uint32_t      irreversibleOf(const std::filesystem::path& deltas);
    Held               heldOf(const std::filesystem::path& deltas);
+   // The `files` member of the admin read of the attested set
+   // (deltaAttest.hpp, status): what the merge thread's last look at the
+   // files found and the rate it counts the grace time with, read under
+   // the mutex: `{"standingBytes":N,"waitingBytes":N,"freedBytes":N,
+   // "removedFiles":N,"slowestRate":R}`
+   std::string        heldText(const std::filesystem::path& deltas);
    std::vector<Lease> leasesOf(const std::filesystem::path& deltas);
 
    // Held while a stream gives a joiner files
