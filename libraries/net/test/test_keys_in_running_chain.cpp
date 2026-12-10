@@ -1,8 +1,5 @@
 // A running chain whose producers have no keys changes to producers with
-// keys. In some rows the verify service of those keys is installed in the
-// block of the change: the chain's verify services did not have it, so
-// while the change is pending only the auth state of the next producers
-// has it.
+// keys.
 //
 // A signed message that names no block (a confirmation, a vote request
 // and its answer, a view change) is verified at the head in the auth
@@ -21,24 +18,35 @@
 //   service "none":  the control, a change to producers that have no keys
 //                    either (the same ones in another order)
 //   service "known": the chain has the verify service from its first
-//                    block, so the current producers' auth state has it
-//   service "new":   the verify service comes in with the change
+//                    block
+//   service "new":   the running chain takes the verify service by a
+//                    change of its own, and when that has ended changes
+//                    its producers to claims under it (two changes: a
+//                    change of consensus changes one thing,
+//                    doc/consensus/header-v2.md, L5)
 //   join:  two of the three producers of the next set are not in the
 //          current one, so they sign under the next claim only
 //   fault: the producer that made the head is cut off as soon as the
 //          change has begun, so the others must elect (CFT) or change
 //          view (BFT) while the change is under way
 //
-// The second case has chains whose producers have keys from the first
-// block: the boot is itself a change to producers with keys, from no
-// producers at all, under a verify service that comes in with it.
+// The second case: one block is asked for the verify service and for
+// producers with claims under it. The service is taken and the producers
+// are not; asked for again when the service is the chain's, they are.
 //
-// The twin of the three tests of
-// a_change_that_installs_the_verify_service_of_its_own_claims in
-// rust/node/psinode/tests/consensus_sim/joint.rs (the rows of service
-// "new" without a fault), with the controls and the faults beside them.
+// The third has chains whose producers have keys from the first block:
+// the boot is itself a change to producers with keys, from no producers
+// at all, under a verify service that comes in with it (the first change
+// of a chain sets both sides).
+//
+// The twins of a_change_to_claims_under_a_verify_service (three tests)
+// and
+// producers_are_not_moved_to_claims_under_a_verify_service_in_the_block_that_installs_it
+// in rust/node/psinode/tests/consensus_sim/joint.rs, with the controls
+// and the faults beside them.
 
 #include <psibase/OpenSSLProver.hpp>
+#include <psibase/headerValidation.hpp>
 #include <psibase/node_status.hpp>
 #include <psibase/peer_manager.hpp>
 #include <psibase/shortest_path_routing.hpp>
@@ -51,6 +59,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -147,6 +156,63 @@ namespace
       }
    }
 
+   bool hasService(const BlockHeaderState* state, AccountNumber service)
+   {
+      return std::ranges::any_of(state->producers->consensus.services,
+                                 [&](const auto& s) { return s.codeNum == service; });
+   }
+
+   // The block being built makes the K1 module the verify service of the
+   // secp256k1 keys. Then until it is one of the consensus on every node,
+   // with no change pending.
+   void installVerify(Net& net)
+   {
+      const auto service = verifierFor(KeyType::secp256k1);
+      {
+         auto* block = net.getBlockContext();
+         REQUIRE(block != nullptr);
+         setVerify(block, service.str(), "VerifyK1.wasm");
+      }
+      bool there = false;
+      for (int i = 0; i < 600 && !there; ++i)
+      {
+         runFor(net.ctx, 100ms);
+         there = std::ranges::all_of(net.nodes,
+                                     [&](auto& n)
+                                     {
+                                        const auto* head = n->node.chain().get_head_state();
+                                        return !head->nextProducers && hasService(head, service);
+                                     });
+      }
+      REQUIRE(there);
+   }
+
+   BlockHeader headerOf(routed_node& from, BlockNum num)
+   {
+      auto block = from.chain().get_block_by_num(num);
+      REQUIRE(block.has_value());
+      return (*block)->block().header().unpack();
+   }
+
+   // Until `done`, a second at a time
+   bool waitFor(Net& net, int seconds, const std::function<bool()>& done)
+   {
+      for (int i = 0; i < seconds; ++i)
+      {
+         if (done())
+            return true;
+         runFor(net.ctx, 1s);
+      }
+      return done();
+   }
+
+   // Three more blocks are irreversible on the first node within 20 s
+   bool goesOn(Net& net)
+   {
+      const auto at = net[0].chain().commit_index();
+      return waitFor(net, 20, [&] { return net[0].chain().commit_index() >= at + 3; });
+   }
+
    struct Row
    {
       bool             bft;
@@ -228,12 +294,13 @@ TEST_CASE("producers take keys in a running chain", "[keyed-change]")
    if (!keys)
       std::ranges::reverse(second);
    const ConsensusData next = set(second, keys);
+   // (the verify service of the keys comes in by a change of its own,
+   // before the change of the producers)
+   if (row.service == "new")
+      installVerify(net);
    {
       auto* block = net.getBlockContext();
       REQUIRE(block != nullptr);
-      // (the verify service of the keys comes in with the change)
-      if (row.service == "new")
-         setVerify(block, verifierFor(KeyType::secp256k1).str(), "VerifyK1.wasm");
       setProducers(block, next);
    }
    // Until every node's head has the change pending
@@ -336,6 +403,89 @@ TEST_CASE("producers take keys in a running chain", "[keyed-change]")
    if (keys)
       CHECK_THAT(takes(net[watch], net[watch], AccountNumber{names[watch]}, Claim{}),
                  ContainsSubstring("is not an active producer at block"));
+}
+
+// One block is asked for a verify service and for producers with claims
+// under it: the service is taken, the change of the producers is not (the
+// transaction fails), and it is taken when asked for again after the
+// change of the services has ended (doc/consensus/header-v2.md, L5).
+TEST_CASE("producers are not moved to claims under a verify service in the block that installs it",
+          "[keyed-change]")
+{
+   using Catch::Matchers::ContainsSubstring;
+   TEST_START(logger);
+   const std::vector<std::string_view>         names = {"a", "b", "c"};
+   Net                                         net;
+   std::vector<std::shared_ptr<OpenSSLProver>> held;
+   std::vector<Producer>                       without, keyed;
+   for (auto name : names)
+   {
+      auto ecc    = std::make_shared<OpenSSLProver>(verifierFor(KeyType::secp256k1));
+      auto prover = std::make_shared<CompoundProver>();
+      prover->add(ecc);
+      held.push_back(ecc);
+      net.add(name, prover);
+      without.push_back(Producer{AccountNumber{name}, Claim{}});
+      keyed.push_back(Producer{AccountNumber{name}, ecc->get()});
+   }
+   net.mesh();
+   boot(net[0], CftConsensus{without});
+   runFor(net.ctx, 15s);
+   REQUIRE(net[0].chain().commit_index() > 5);
+
+   const auto service   = verifierFor(KeyType::secp256k1);
+   BlockNum   changedAt = 0;
+   {
+      auto* block = net.getBlockContext();
+      REQUIRE(block != nullptr);
+      changedAt = block->current.header.blockNum;
+      setVerify(block, service.str(), "VerifyK1.wasm");
+      CHECK_THROWS_WITH(setProducers(block, CftConsensus{keyed}),
+                        ContainsSubstring(consensusChange::claimWithoutService));
+   }
+   REQUIRE(waitFor(net, 60,
+                   [&]
+                   {
+                      return std::ranges::all_of(
+                          net.nodes,
+                          [&](auto& n)
+                          {
+                             const auto* head = n->node.chain().get_head_state();
+                             return head->blockNum() > changedAt && !head->nextProducers &&
+                                    hasService(head, service);
+                          });
+                   }));
+   // The producers have no keys still; the block announced the service,
+   // and the producers as they were.
+   CHECK(net[0].chain().get_head_state()->producers->getClaim(AccountNumber{"a"}) ==
+         std::optional{Claim{}});
+   {
+      const auto header = headerOf(net[0], changedAt);
+      REQUIRE(header.newConsensus.has_value());
+      CHECK(header.newConsensus->data == ConsensusData{CftConsensus{without}});
+      REQUIRE(header.newConsensus->services.size() == 1);
+      CHECK(header.newConsensus->services[0].codeNum == service);
+   }
+   // Asked for again, it is taken
+   {
+      auto* block = net.getBlockContext();
+      REQUIRE(block != nullptr);
+      setProducers(block, CftConsensus{keyed});
+   }
+   REQUIRE(waitFor(net, 120,
+                   [&]
+                   {
+                      return std::ranges::all_of(
+                          net.nodes,
+                          [&](auto& n)
+                          {
+                             const auto* head = n->node.chain().get_head_state();
+                             return !head->nextProducers &&
+                                    head->producers->getClaim(AccountNumber{"a"}) ==
+                                        std::optional{held[0]->get()};
+                          });
+                   }));
+   CHECK(goesOn(net));
 }
 
 // Producers with keys from the chain's first block, three under CFT and
