@@ -321,6 +321,13 @@ fn attesting_a_delta_set_is_packed_as_the_vectors_say() {
         // the stored row is refused
         assert_eq!(psibase::from_stored(&bytes(&form["stored"])).err().map(|e| e.0), Some(NOT_STORED_WHY[1]), "{what}");
     }
+    // a commits part too short for a table of offsets, or with a table
+    // that is not one (section 9, the forms of a list of no entries)
+    for tail in [&[0u8, 1, 1, 0, 0, 0, 0][..], &[0, 1, 2, 0, 0, 0, 4, 0], &[0, 1, 3, 0, 0, 0, 4, 0, 0], &[0, 1, 4, 0, 0, 0, 2, 0, 0, 0], &[0, 1, 4, 0, 0, 0, 8, 0, 0, 0]] {
+        let mut row = psibase::to_stored_with(&block(false, &[]), None);
+        row.extend_from_slice(tail);
+        assert_eq!(psibase::from_stored(&row).err().map(|e| e.0), Some(NOT_STORED_WHY[1]), "{tail:?}");
+    }
     assert_eq!(file["notExactWhy"]["stored"], NOT_STORED_WHY[1]);
     assert_eq!(bytes(&file["native"]["commitKey"]).len(), 15);
     assert_eq!(bytes(&file["native"]["attestKey"]), [0, 26, 0]);

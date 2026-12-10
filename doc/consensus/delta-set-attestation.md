@@ -212,9 +212,37 @@ part: transactions   part: subjectiveData   part: proofs
 2. The failed events part is `01 le32(n) bytes` (the record) or, only
    when the commits part follows, `00` (the block has no record). A row
    that ends with that `00` is refused.
-3. The commits part is `01 le32(n) bytes`: the PSSZ of
-   `vector<DeltaCommit>`, never the empty list. Any other first byte
-   there is refused.
+3. The commits part is `01 le32(n) bytes`, and `bytes` is exactly the
+   PSSZ of a `vector<DeltaCommit>` that has at least one commit. Any
+   other first byte there is refused. **The part is present only with
+   at least one commit**: a block without commits has no commits part
+   (the row ends before it), and a part that holds a list of no
+   entries is refused, in each form such a list can be written:
+
+   | The part | What it is | |
+   |---|---|---|
+   | `01 00000000` (n = 0, no bytes) | the packing of the empty list | refused: "its part of commits to delta sets is an empty list" |
+   | `01 04000000 00000000` (four bytes, a table of offsets of length 0) | a list with bytes but no entries; not what packing writes | refused: "its part of commits to delta sets is not a list of commits" |
+   | `01 le32(n)` with 1 to 3 bytes | too short for a table | refused, the same |
+   | a table whose length is not a multiple of four, or longer than the bytes; an offset that does not point at a commit; a commit that is not exactly its packing (a place after `proof`: `notExact` of `vectors/delta-attest.json`); bytes after the last commit | not the packing of a list of commits | refused, the same |
+
+   The test the Rust node applies (`from_stored`,
+   `rust/psibase/src/block_store.rs`): the bytes are read as a
+   `vector<DeltaCommit>` and must be exactly what packing that list
+   gives (L3 of `header-v2.md`); then the list must have an entry. So
+   the first four bytes are the length of the table of offsets, a
+   multiple of four and at least four, each offset points at one commit
+   packed with exactly its members, in order and without gaps, and
+   nothing follows the last.
+
+   A reader that only finds where the part lies (the `Db` service's
+   `readStoredRow`, which does not read a commit) applies the first of
+   these tests: at least four bytes, and the first word not zero. It
+   refuses the first three rows of the table and takes the fourth: it
+   is given rows the node stored, which the node held to the whole
+   test when they came in. Inputs on which the two readers differ are
+   exactly those of the fourth row, for example each `stored` of
+   `notExact`.
 4. Neither part is compressed, and the row without proofs keeps both.
 
 **The rows of `native`** (written by the node when it applies a block,
