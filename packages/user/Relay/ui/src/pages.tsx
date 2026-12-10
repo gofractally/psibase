@@ -8,7 +8,7 @@
 import type { ClientPluginState } from "@psibase/common-lib";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 
-import type { Found, Made, Network, Own, Relay, Since } from "@/lib/relay";
+import type { Found, Made, Network, Own, Profile, Relay, Since } from "@/lib/relay";
 import { NoAnswer } from "@/lib/windows";
 import { ADD, addressOf, networkPath, thisNetwork } from "@/lib/routes";
 import * as W from "@/lib/words";
@@ -125,6 +125,12 @@ const Identity = ({ network, large = false }: { network: Network; large?: boolea
                 </span>
                 <StatusBadge network={network} />
             </p>
+            {/* (Displayed by its profile's name: the name it proved here, in an account's form, is said with it.) */}
+            {network.displayName && network.name && network.displayName !== network.name && (
+                <p className="text-muted-foreground font-mono text-xs" data-testid="network-proven-name">
+                    {network.name}
+                </p>
+            )}
             {network.description && (
                 <p className="text-muted-foreground text-sm" data-testid="network-description">
                     {network.description}
@@ -162,20 +168,47 @@ const Facts = ({ network, since, now }: { network: Network; since: Since | null;
     </dl>
 );
 
-/** The network with its picture, asked for the person signed in: see `fetchPicture`. */
-const usePictured = (relay: Relay, network: Network | undefined, user: string | undefined): Network | undefined => {
+/**
+ * THE NETWORK AS IT IS SHOWN, with what its profile document says. Where this network's own store holds the document
+ * (`held`) the name and description are in the row already and the icon is read here for anybody: no call leaves
+ * this network. Where it is not held, the document and the icon are asked for only for the person signed in (the
+ * plugin reaches the other network only through that person's allowed hosts), quietly: what cannot be had leaves the
+ * proven name and the neutral mark. `whole`: also what a network's own page shows (about, links).
+ */
+const useShown = (relay: Relay, network: Network | undefined, user: string | undefined, whole = false): { network: Network | undefined; profile: Profile | null } => {
     const [picture, setPicture] = useState("");
-    const [channel, hasLogo] = [network?.channel ?? "", !!network?.hasLogo];
+    const [profile, setProfile] = useState<Profile | null>(null);
+    const [channel, hasProfile, held] = [network?.channel ?? "", !!network?.hasProfile, !!network?.held];
     useEffect(() => {
         setPicture("");
-        if (!user || !channel || !hasLogo) return;
+        setProfile(null);
+        if (!channel || !hasProfile || user === undefined || (!held && !user)) return;
         let on = true;
-        void relay.fetchPicture({ channel, hasLogo }).then((got) => on && setPicture(got));
+        void relay.fetchPicture(channel).then((got) => on && setPicture(got));
+        if (!held || whole) void relay.fetchProfile(channel).then((got) => on && setProfile(got));
         return () => {
             on = false;
         };
-    }, [relay, user, channel, hasLogo]);
-    return network && picture ? { ...network, picture } : network;
+    }, [relay, user, channel, hasProfile, held, whole]);
+    if (!network) return { network, profile };
+    return { network: { ...network, picture: picture || network.picture, displayName: network.displayName || profile?.displayName || "", description: network.description || profile?.description || "" }, profile };
+};
+
+/** Where a card has no icon and somebody is signed in: what showing it takes, said on a press. */
+const ShowIcon = ({ network }: { network: Network }) => {
+    const [open, setOpen] = useState(false);
+    return (
+        <span className="text-sm">
+            <button type="button" className="text-muted-foreground underline underline-offset-2" aria-expanded={open} data-testid="show-icon" onClick={() => setOpen((was) => !was)}>
+                {W.SHOW_ICON}
+            </button>
+            {open && (
+                <span className="text-muted-foreground mt-1 block" role="note" data-testid="show-icon-line">
+                    {W.iconNeeds(network.address)}
+                </span>
+            )}
+        </span>
+    );
 };
 
 const useSince = (relay: Relay, channel: string | undefined) => {
@@ -194,17 +227,18 @@ const useSince = (relay: Relay, channel: string | undefined) => {
     return since;
 };
 
-const Card = ({ relay, network: held, now, user }: { relay: Relay; network: Network; now: number; user: string | undefined }) => {
-    const network = usePictured(relay, held, user) ?? held;
+const Card = ({ relay, network: row, now, user }: { relay: Relay; network: Network; now: number; user: string | undefined }) => {
+    const network = useShown(relay, row, user).network ?? row;
     const since = useSince(relay, network.channel);
     return (
         <li className="bg-card space-y-3 rounded-2xl border p-4 shadow-xs sm:p-5" data-testid="network-card" data-chain={network.chain}>
             <Identity network={network} />
             <Facts network={network} since={since} now={now} />
-            <p className="text-sm">
+            <p className="flex flex-wrap items-start gap-x-4 gap-y-1 text-sm">
                 <a href={networkPath(W.keyOf(network))} className="underline underline-offset-2" data-testid="card-details">
                     {W.DETAILS} ›
                 </a>
+                {user && network.hasProfile && !network.picture && !network.held && <ShowIcon network={network} />}
             </p>
         </li>
     );
@@ -262,7 +296,7 @@ export const Networks = ({ relay, now = Date.now() / 1000 }: { relay: Relay; now
 export const NetworkPage = ({ relay, name, now = Date.now() / 1000 }: { relay: Relay; name: string; now?: number }) => {
     const user = useUser(relay);
     const { networks, failed } = useNetworks(relay, user);
-    const network = usePictured(relay, networks ? W.find(networks, name) : undefined, user);
+    const { network, profile } = useShown(relay, networks ? W.find(networks, name) : undefined, user, true);
     const since = useSince(relay, network?.channel);
     return (
         <Shell back>
@@ -281,6 +315,27 @@ export const NetworkPage = ({ relay, name, now = Date.now() / 1000 }: { relay: R
                     <>
                         <Identity network={network} large />
                         <Facts network={network} since={since} now={now} />
+                        {/* WHAT ITS PROFILE SAYS BEYOND THE CARD: the other network's own words, set as text. A link is
+                            shown with its address in full and is not made a link: nothing of the document is markup. */}
+                        {profile?.about && (
+                            <section className="bg-card space-y-2 rounded-2xl border p-4 sm:p-5" data-testid="network-about">
+                                <h2 className="text-muted-foreground text-sm font-medium">{W.ABOUT}</h2>
+                                <p className="whitespace-pre-line text-sm">{profile.about}</p>
+                            </section>
+                        )}
+                        {profile && profile.links.length > 0 && (
+                            <section className="bg-card space-y-2 rounded-2xl border p-4 sm:p-5" data-testid="network-links">
+                                <h2 className="text-muted-foreground text-sm font-medium">{W.LINKS}</h2>
+                                <ul className="space-y-1 text-sm">
+                                    {profile.links.map((link, at) => (
+                                        <li key={at} data-testid="network-link">
+                                            {link.label && <span className="font-medium">{link.label}: </span>}
+                                            <span className="font-mono">{link.url}</span>
+                                        </li>
+                                    ))}
+                                </ul>
+                            </section>
+                        )}
                     </>
                 )}
             </div>
@@ -339,6 +394,21 @@ export const AddNetwork = ({
             on = false;
         };
     }, [made, relay]);
+    /** The network's profile kept here, in one press: "" not asked, then how far. */
+    const [kept, setKept] = useState<"" | "busy" | "done">("");
+    const [keptBad, setKeptBad] = useState("");
+    const keep = () => {
+        if (!made || kept === "busy") return;
+        setKept("busy");
+        setKeptBad("");
+        relay
+            .keep(made.channel)
+            .then(() => setKept("done"))
+            .catch((error: unknown) => {
+                setKept("");
+                setKeptBad(/^not-allowed/.test(String((error as Error)?.message ?? "")) && found ? W.cannotKeep(found.address) : W.plain(error));
+            });
+    };
     const connectThere = () => {
         if (!found || !own || there === "busy") return;
         setThere("busy");
@@ -488,11 +558,6 @@ export const AddNetwork = ({
                                 <p className="text-xl font-semibold" data-testid="found-name">
                                     {W.foundName(found)}
                                 </p>
-                                {found.description && (
-                                    <p className="text-muted-foreground text-sm" data-testid="found-description">
-                                        {found.description}
-                                    </p>
-                                )}
                                 <p className="font-mono text-sm" data-testid="found-address">
                                     {found.address}
                                 </p>
@@ -539,6 +604,28 @@ export const AddNetwork = ({
                                 {W.SEE_ALL}
                             </a>
                         </p>
+                        {/* ITS PROFILE KEPT HERE, in one press: then everyone on this network sees its name, description and icon. */}
+                        {found && made.hasProfile && (
+                            <p className="flex flex-wrap items-center gap-3 text-sm" data-testid="keep-profile">
+                                {kept === "done" ? (
+                                    <span role="status" data-testid="kept">
+                                        {W.KEPT}
+                                    </span>
+                                ) : (
+                                    <>
+                                        <Button type="button" variant="outline" size="sm" onClick={keep} disabled={kept === "busy"} data-testid="keep">
+                                            {kept === "busy" ? W.KEEPING : W.keepProfile(made.name || found.address)}
+                                        </Button>
+                                        <span className="text-muted-foreground">{W.KEEP_LINE}</span>
+                                    </>
+                                )}
+                            </p>
+                        )}
+                        {keptBad && (
+                            <p role="alert" className="text-destructive text-sm" data-testid="keep-bad">
+                                {keptBad}
+                            </p>
+                        )}
                         {thereBad && (
                             <p role="alert" className="text-destructive text-sm" data-testid="there-bad">
                                 {thereBad}

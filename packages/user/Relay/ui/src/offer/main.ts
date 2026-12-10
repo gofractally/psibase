@@ -15,14 +15,15 @@ import { type ClientPluginState, account, clientPlugin } from "@psibase/common-l
 
 import { type Connect, askerOf, dockFrom, fromPlugin, readMessage, toPlugin } from "@/lib/talk";
 
-import { ALREADY_HERE, ANSWERED, ASKS_NOTE, BACK_TO_IT, CONNECTING, NOBODY_ASKED, SECURED, SIGN_IN_FIRST, WAITING, answeredTo, asksToConnect, connectedHere } from "./words";
+import { ALREADY_HERE, ANSWERED, ASKS_NOTE, BACK_TO_IT, CONNECTING, KEEP_TOO, NOBODY_ASKED, NOT_KEPT, SECURED, SIGN_IN_FIRST, WAITING, answeredTo, asksToConnect, connectedHere } from "./words";
 
-type Said = { chain: string; this_network: boolean; channel: string | null; name: string; description: string; any_one_producer: boolean };
+type Said = { chain: string; this_network: boolean; channel: string | null; name: string; profile?: string; any_one_producer: boolean };
 type Methods = {
     own_claim: { args: Record<string, never>; result: string };
     export_name: { args: { changes_known: number | null }; result: string };
     offered: { args: { claim: string; name: string | null }; result: Said };
-    connect: { args: { claim: string; name: string | null; provider: string }; result: { name: string } };
+    connect: { args: { claim: string; name: string | null; provider: string }; result: { name: string; channel: string } };
+    keep_profile: { args: { channel: string }; result: { profile: boolean; icon: boolean } };
 };
 const plugin = clientPlugin<Methods, Record<string, never>>();
 const $ = <T extends HTMLElement = HTMLElement>(name: string) => document.getElementById(name) as T;
@@ -58,7 +59,9 @@ const drawAsk = () => {
     if (!said || done) return;
     draw(asksToConnect(network), state.user ? ASKS_NOTE : SIGN_IN_FIRST);
     $("ask-name").textContent = said.name || network;
-    $("ask-description").textContent = said.description;
+    $("ask-description").textContent = "";
+    $("ask-keep-row").hidden = !state.user || !said.profile;
+    $("ask-keep-text").textContent = KEEP_TOO;
     $("ask-address").textContent = network;
     $("ask-secured").textContent = said.any_one_producer ? SECURED.one : SECURED.many;
     $("ask-connect").hidden = !state.user;
@@ -100,7 +103,14 @@ $("ask-connect").addEventListener("click", () => {
     drawAsk();
     plugin
         .call("connect", { ...args(mine.message), provider: mine.network })
-        .then((linked) => finished(linked.name || mine.said?.name || "", false))
+        .then(async (linked) => {
+            // ITS PROFILE KEPT HERE TOO, where the person left that ticked: this network's relay app's own second
+            // transaction. Not kept (it could not be fetched): said, and the connection stands.
+            let note = "";
+            if (mine.said?.profile && $<HTMLInputElement>("ask-keep").checked) await plugin.call("keep_profile", { channel: linked.channel }).catch(() => void (note = NOT_KEPT));
+            finished(linked.name || mine.said?.name || "", false);
+            if (note) $("note").textContent = `${note} ${BACK_TO_IT}`;
+        })
         .catch((error: unknown) => {
             // (Not connected: said here, and the person may press again; the asking page goes on waiting.)
             $("ask-bad").textContent = plain(error);

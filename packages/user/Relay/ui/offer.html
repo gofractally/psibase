@@ -35,6 +35,7 @@
             button { font: inherit; padding: 9px 18px; border-radius: 10px; border: 1px solid currentColor; background: transparent; color: inherit; cursor: pointer; }
             button.primary { background: #0f766e; border-color: #0f766e; color: #fff; }
             button:disabled { opacity: 0.5; cursor: default; }
+            .keep { display: flex; gap: 8px; align-items: flex-start; text-align: left; font-size: 0.9rem; margin: 14px auto 0; max-width: 24rem; }
         </style>
     </head>
     <body>
@@ -47,6 +48,10 @@
                 <p class="note" id="ask-description" data-testid="offer-description"></p>
                 <p class="mono" id="ask-address" data-testid="offer-address"></p>
                 <p class="note" id="ask-secured" data-testid="offer-secured"></p>
+                <label class="keep" id="ask-keep-row" hidden>
+                    <input type="checkbox" id="ask-keep" data-testid="offer-keep" checked />
+                    <span id="ask-keep-text"></span>
+                </label>
                 <div class="actions">
                     <button class="primary" id="ask-connect" data-testid="offer-connect" hidden>Connect</button>
                     <button class="primary" id="ask-signin" data-testid="offer-sign-in" hidden>Sign in</button>

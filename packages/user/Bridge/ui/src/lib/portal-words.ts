@@ -14,9 +14,10 @@ export const addressOf = (account: string, domain: string) => `${account}@${doma
 
 /** What a network is called: the name it confirmed here; else the address this device has for it. */
 export const NO_NAME_YET = `Unnamed ${NETWORK}`;
-export const cardName = (network: Pick<Network, "name" | "provider">) => network.name || network.provider || NO_NAME_YET;
+/** (Another network's own words: one line of text, cut to a length.) */
+export const cardName = (network: Pick<Network, "name" | "provider"> & { display_name?: string }) => (network.display_name ?? "").replace(/\s+/g, " ").trim().slice(0, 60) || network.name || network.provider || NO_NAME_YET;
 /** A network's mark until it has a proven picture: its first letter. */
-export const markOf = (network: Pick<Network, "name" | "provider">) => (network.name || network.provider || "?").slice(0, 1).toUpperCase();
+export const markOf = (network: Pick<Network, "name" | "provider"> & { display_name?: string }) => (cardName(network) === NO_NAME_YET ? "?" : cardName(network)).slice(0, 1).toUpperCase();
 /** Relay says the connection can be used. */
 export const canSend = (network: Pick<Network, "status">) => network.status !== "proposed";
 
