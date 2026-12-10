@@ -19,14 +19,18 @@ await step(p, `${A} signs up and opens the wallet's page of the network's token`
     // (The wallet may send a newcomer to log in: a navigation cut short is not a fault.)
     const open = () => page.goto(`${originOf("tokens")}/token/1`).catch(() => {});
     await open();
-    const up = async () => new URL(page.url()).host === `tokens.${root}` && (await page.locator('[data-testid="token-title"]').isVisible().catch(() => false));
-    const end = Date.now() + T;
+    const atWallet = async () => new URL(page.url()).host === `tokens.${root}`;
+    const up = async () => (await atWallet()) && (await page.locator('[data-testid="token-title"]').isVisible().catch(() => false));
+    const end = Date.now() + T * 3;
     while (!(await up())) {
         if (Date.now() > end) throw new Error(`the token's page did not come up; at ${page.url()}`);
         const logIn = page.getByRole("button", { name: "Log in", exact: true }).first();
-        if (new URL(page.url()).host === `tokens.${root}` && (await logIn.isVisible().catch(() => false))) {
+        if (!(await atWallet())) {
+            // The supervisor asks who enters the wallet: the account just made.
+            await carryOn(p, A, atWallet, 90000);
+        } else if (await logIn.isVisible().catch(() => false)) {
             await logIn.click();
-            await carryOn(p, A, async () => new URL(page.url()).host === `tokens.${root}`, 60000);
+            await carryOn(p, A, atWallet, 90000);
             await open();
         }
         await page.waitForTimeout(300);
@@ -35,6 +39,8 @@ await step(p, `${A} signs up and opens the wallet's page of the network's token`
 });
 
 await step(p, "the page says how much the token is used: four lines in plain words, each with a figure, and an (i) that says what is counted", async () => {
+    // The token's details open with the (i) beside its name.
+    if (!(await page.locator('[data-testid="token-details"]').count())) await page.getByRole("button", { name: "Details and settings" }).first().click();
     const use = page.locator('[data-testid="token-use"]').first();
     await use.waitFor({ timeout: T });
     const line = async (key) => (await use.locator(`[data-testid="token-use-${key}"]`).innerText()).replace(/\s+/g, " ").trim();
