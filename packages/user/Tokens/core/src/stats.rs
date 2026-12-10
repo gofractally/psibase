@@ -103,7 +103,10 @@ impl Stats {
         if what == Counted::No && !supply {
             return None;
         }
-        let closed = (self.day != 0 && self.day != today).then_some((self.day, *self));
+        // (Day 0 with nothing counted is "before the first movement": a
+        // test chain's clock starts at 1970, where day 0 is a day too.)
+        let begun = self.day != 0 || self.transfers != 0 || self.moves != 0;
+        let closed = (begun && self.day != today).then_some((self.day, *self));
         self.day = today;
         match what {
             Counted::Transfer => {
