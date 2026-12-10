@@ -101,6 +101,20 @@ namespace psibase::net
    };
    PSIO_REFLECT(BlockMessage, block)
 
+   // What the exactness of the bytes of a message that carries a signed
+   // block is that of (exactPssz.hpp): the frame around the block. The
+   // block's own bytes are held to their packing where the block is
+   // taken (ForkDb::insert; the header message's handler), as the Rust
+   // node does it, and once.
+   namespace detail
+   {
+      struct CarriedBlockExactShape
+      {
+         std::vector<char> block;
+         PSIO_REFLECT(CarriedBlockExactShape, block)
+      };
+   }  // namespace detail
+
    // A block in the parts its first node deflated
    // (doc/consensus/block-sections.md, section 12). Nothing of it is
    // signed: ids, hashes and signatures are over the block's own bytes.
@@ -118,9 +132,9 @@ namespace psibase::net
          std::string result = "block parts:";
          try
          {
-            BlockInfo info{storedHeader(block)};
-            result += " num=" + std::to_string(info.header.blockNum) +
-                      " id=" + loggers::to_string(info.blockId);
+            // (the id of the header's bytes as they lie in the row)
+            result += " num=" + std::to_string(storedHeader(block).blockNum) +
+                      " id=" + loggers::to_string(storedBlockId(block));
          }
          catch (...)
          {
@@ -230,6 +244,24 @@ namespace psibase::net
       }
    };
    PSIO_REFLECT(BlockHeaderMessage, block)
+}  // namespace psibase::net
+
+namespace psibase
+{
+   template <>
+   struct ExactShape<net::BlockMessage>
+   {
+      using type = net::detail::CarriedBlockExactShape;
+   };
+   template <>
+   struct ExactShape<net::BlockHeaderMessage>
+   {
+      using type = net::detail::CarriedBlockExactShape;
+   };
+}  // namespace psibase
+
+namespace psibase::net
+{
 
    // snapshot protocol
    //
@@ -2426,6 +2458,11 @@ namespace psibase::net
 
       void recv(peer_id origin, const BlockHeaderMessage& msg)
       {
+         // The signed block the message carries is exactly its packing
+         // (L3 of doc/consensus/header-v2.md), before anything is done
+         // with it
+         if (!isExactPssz(msg.block))
+            throw std::runtime_error("block header: " + std::string(notExactPssz));
          auto& connection = get_connection(origin);
          start_receive_fast_forward(connection, msg.block->block().header().blockNum());
          if (auto* state = std::get_if<ConnectionStateReceiveFastForward>(&connection.state))
