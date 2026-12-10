@@ -1120,30 +1120,49 @@ Seven findings, each folded into the design, and four things established by
 reading code (read, not run).
 
 **F1. A drawing fault in the dock page is worth more after the move.** It is
-then in the origin that signs: account-control actions, a session at every
-app's host, the device's whole record. Two containments were put forward:
-(a) the dock page's policy allows no inline style and requires trusted
-types, so a string set as markup throws; (b) anything an app or a plugin
-supplies (names, descriptions, notification text) is drawn in a sandboxed
-frame with no origin of its own, and only the dock's own fixed words are
-drawn by the core's page.
-- **The design takes BOTH, with (b) as the rule and (a) as the net.** (b)
-  is what bounds the fault: text an app supplied never reaches the DOM of
-  the origin that signs. (a) catches the core's own mistakes.
-- *What (b) costs:* one more frame for each place app text is shown (the
-  list's labels, a title, a notification, a description in the question),
-  a message protocol from the core to those frames that carries text only,
-  and layout that can no longer be a single flow (a label is a frame). It is
-  more work than the presenter itself. A cheaper form, **OPEN:** one
-  sandboxed frame draws the WHOLE of the dock's chrome from data the core
-  hands it, and the core's page draws nothing an app supplied and nothing
-  else either except the frames; the approval frame and the app frames stay
-  the core's own children.
-- *What (a) costs:* trusted types are enforced by Chromium; **OPEN:** Safari
-  and Firefox support, not checked; where a browser does not enforce it, (a)
-  is no net there and (b) carries the whole weight. No inline style means
-  the dock's layout is all in its stylesheet (it is today:
-  `packages/user/Home/postinstall.json:8` has `style-src 'self'`).
+then in the supervisor's origin, which decides what the vault is asked to
+sign (see "Who signs", below): account-control actions, a session at every
+app's host, the device's whole record.
+- **DECIDED by the owner (12-10): no sandboxed frame for app text.** Each app
+  is responsible for its own display and for its own words about its own
+  actions. So:
+  - an app's plugin authors the words for its own actions and answers for
+    them;
+  - wherever a person DECIDES about an app's action, that app's OWN page
+    draws it, as today: nobody but the owning app asks;
+  - where the dock shows an app's words (a name, a description in a record
+    or a notification), it shows them as PLAIN TEXT under that app's name
+    and icon: never reworded, never as markup. Set as text only; a cap on
+    length; no control characters and no direction-override characters;
+    icons as plain images;
+  - the dock page's policy has no inline script and no inline style, and
+    turns on trusted types where the browser has it: a net, not the defence;
+  - a test feeds hostile strings through every place app text is shown.
+- (Considered and not taken: drawing app text in a sandboxed frame.)
+
+**Who signs: the vault, at the supervisor's word (the owner's correction,
+12-10).** Earlier text of this note called the supervisor "the origin that
+signs". It is not. The keys are in the VAULT's origin, and a fault in the
+supervisor's origin cannot take them. But the vault signs what the
+supervisor sends it, so a fault in the supervisor's origin can have
+anything signed for as long as it lasts.
+- *Read from the vault's code:* the vault's frame takes messages from the
+  supervisor's origin and nobody else, and "takes Supervisor's word for
+  which service is calling and for which account. That is the one thing the
+  vault trusts Supervisor for" (`packages/user/Vault/ui/src/frame.ts:1-15`).
+  What it is asked to sign is a 32-byte DIGEST and a public key (`ks/sign`,
+  `packages/user/Vault/ui/src/keystore.ts:289`, `:348-353`): it does not
+  see the transaction, so it cannot know that an action changes an
+  account's keys.
+- *Does the vault ask the person itself for anything today?* Two things,
+  neither at signing: its own page asks whether an app may use an account,
+  when the sign-in page went on by itself (`/grant.html`), and a passkey is
+  used from the vault's page, which is the browser's own prompt. For a
+  signature it asks nothing.
+- **AN OPEN PROPOSAL, not a decision:** the vault asks, in its own page,
+  before signing an account-control action. It would need the vault to be
+  handed the transaction and not its digest, to read the actions itself,
+  and a page of its own for the question.
 
 **F2. The weakest framable page of the supervisor's origin bounds the
 dock.** From `packages/user/Supervisor/postinstall.json`: `/index.html` (the
@@ -1151,8 +1170,11 @@ legacy supervisor), `/signed-in.html`, `/arrive.html`, `/outside.html` and
 `/host.html` all allow framing by any page of this network, and
 `/outside.html` has `connect-src https:`. Where same-site frames are not
 kept apart they share the dock's storage.
-- **The design takes:** `/outside.html` moves to an origin of its own (it is
-  the one page that talks to arbitrary hosts); `/index.html` is removed when
+- **The design takes:** `/outside.html` moves to a host of its own,
+  `outside.<network>` (AGREED by the owner, 12-10; it is the one page that
+  talks to arbitrary hosts). It is its own later task, NOT part of the move
+  of the dock, and comes before the permission records and the signing
+  record live in the supervisor's store; `/index.html` is removed when
   nothing needs it (see (iv) below: something still does); of the rest, only
   `/host.html` must be framable by apps at all, `/signed-in.html` by any
   page that asks "is this browser signed in" (the page library's quiet
@@ -1227,7 +1249,8 @@ opened the dock (or was navigated from) can post messages to it.
   for the policy alone. It CANNOT send a cross-origin-opener-policy header
   today. That header cannot be set from the page. **So this needs a change
   to the sites service** (a per-path header, or this one header as a
-  setting). Until then the structural rule above is what holds.
+  setting). NOT DECIDED and not part of the move (the owner, 12-10): the
+  must-have is the structural rule above, which is in the core.
 - The dock page's `frame-src` for its own origin names the exact path of its
   small opener frame.
 
@@ -1267,7 +1290,7 @@ corrected by whoever knows each service:**
 
 | Account | Why it is in the class |
 |---|---|
-| `supervisor` | the origin that signs; the sign-in, switching and (after this part) dock pages |
+| `supervisor` | decides what the vault is asked to sign; the sign-in, switching and (after this part) dock pages |
 | `vault` | holds the keys |
 | `common-api` | serves `/common/*` on EVERY app's host: the entering page, the routes that set a host's session, the page library every app loads |
 | `http-server` | decides what is served to whom, and who a request is from |
@@ -1313,7 +1336,7 @@ those are off it.
 
 **Added to the open list below:** who writes the dock's list of apps (today
 a file compiled into the page, `rust/psibase_client_plugin/apps.txt`; it
-decides which accounts the origin that signs will frame).
+decides which accounts the supervisor's dock page will frame).
 
 ### What does NOT change
 
@@ -1342,8 +1365,10 @@ decides which accounts the origin that signs will frame).
 10. (Settled by F7: the entry check lands with the move, in the core.)
 11. All of it is read, none run: the shape does not exist yet.
 12. Who writes the dock's list of apps (F7).
-13. Whether one sandboxed frame draws all of the dock's chrome, or one for
-    each piece of app text (F1); trusted types outside Chromium (F1).
+13. (Settled: no sandboxed frame for app text; plain text under the app's
+    name, with a test.) Trusted types outside Chromium (F1).
+21. Whether the vault asks, in its own page, before signing an
+    account-control action (an open proposal).
 14. Who frames `/arrive.html` (F2).
 15. A fragment changed by typing (F4).
 16. The sites service cannot send a cross-origin-opener-policy header; it
