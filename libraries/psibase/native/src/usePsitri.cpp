@@ -30,8 +30,28 @@ namespace psibase
       objectiveTree,  // BlockPart::objective: service, native, blockLog, blockProof
       eventTree,      // BlockPart::eventIndex0: writeOnly
       lightTree,      // BlockPart::light
+      // BlockPart::eventIndex(1) to (3): events1 to events3, the databases
+      // of index threads 1 to 3
+      // (rust/node/psinode-native/INDEX-THREADS.md). Unlike writeOnly they
+      // are state: the same on every node, in the state checksum, in a
+      // snapshot and in a state delta.
+      events1Tree,
+      events2Tree,
+      events3Tree,
       numTrees
    };
+   static_assert(static_cast<int>(DbId::events2) == static_cast<int>(DbId::events1) + 1);
+   static_assert(static_cast<int>(DbId::events3) == static_cast<int>(DbId::events1) + 2);
+   // The index thread of an events database, and its tree.
+   static constexpr unsigned eventsThread(DbId db)
+   {
+      return 1 + (static_cast<unsigned>(db) - static_cast<unsigned>(DbId::events1));
+   }
+   static constexpr std::size_t eventsTree(unsigned thread)
+   {
+      return events1Tree + (thread - 1);
+   }
+   static constexpr unsigned numEventsThreads = 4;  // 0 is writeOnly
 
    // In the objective tree a database's byte is its DbId, and in the
    // node-local tree likewise. These are the store's format.
@@ -146,6 +166,10 @@ namespace psibase
                return {objectiveTree, static_cast<int>(db)};
             case DbId::writeOnly:
                return {eventTree, noPrefix};
+            case DbId::events1:
+            case DbId::events2:
+            case DbId::events3:
+               return {eventsTree(eventsThread(db)), noPrefix};
             case DbId::prevAuthServices:
                // No database of its own any more: the outgoing auth
                // services in the block's light tree.
@@ -183,6 +207,10 @@ namespace psibase
       revision->roots[objectiveTree] = std::move(objective);
       revision->roots[eventTree]     = s.get_tree(topRoot, layout::blockPartKey(id, layout::eventIndex(0)));
       revision->roots[lightTree]     = s.get_tree(topRoot, layout::blockPartKey(id, layout::BlockPart::light));
+      // (a part that is not there is an empty database)
+      for (unsigned thread = 1; thread < numEventsThreads; ++thread)
+         revision->roots[eventsTree(thread)] =
+             s.get_tree(topRoot, layout::blockPartKey(id, layout::eventIndex(thread)));
       revision->blockId              = blockId;
       return revision;
    }
@@ -406,6 +434,13 @@ namespace psibase
                              r.roots[objectiveTree]);
          session.upsert_tree(proposed, layout::blockPartKey(id, layout::eventIndex(0)),
                              r.roots[eventTree]);
+         // The databases of index threads 1 to 3: a part is written only
+         // once its thread has stored something, so the entry of a block
+         // on a chain without index requests is what it was.
+         for (unsigned thread = 1; thread < numEventsThreads; ++thread)
+            if (const auto& tree = r.roots[eventsTree(thread)])
+               session.upsert_tree(proposed, layout::blockPartKey(id, layout::eventIndex(thread)),
+                                   tree);
          if (deltaRef)
          {
             const auto value = layout::deltaRefValue(idBytes(deltaRef->id), deltaRef->size);
