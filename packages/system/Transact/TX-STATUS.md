@@ -126,14 +126,15 @@ trial ──passed──▶ queued ──▶ in_block (number AND id) ──▶ 
 applied in another block after a fork**: it can differ. `applied` is a list
 for that reason; the last entry is the one that stands.
 
-- **Which tables.** SUBJECTIVE, if a record is to outlive a restart;
-  SESSION (where the two rows it replaces are today) if it need not. The
-  node side's view (6) is that it need not: then Session, and after a
-  restart the node says "unknown", or "in block N" from an id index if one
-  is kept. Not WriteOnly: that follows forks and is on disk for every node
-  that applies the block. **Node side's view (4):** in node-local memory or
-  subjective storage only, never where another service or a query can scan
-  it (which the facts above say holds for these tables).
+- **Which tables: SESSION. DECIDED by the owner (12-09):** "transaction
+  records outside of a block need not survive a restart; they would
+  typically be expired by then anyway." The record stays in the service's
+  in-memory tables, where the two rows it replaces are today
+  (`RT.hpp:510`, `:516`). Nothing moves to the subjective tables for
+  durability. Not WriteOnly: that follows forks and is on disk for every
+  node that applies the block. **Node side's view (4):** node-local, never
+  where another service or a query can scan it (which the facts above say
+  holds for these tables).
 - **Across forks, with the callbacks there are.** No undo callback exists
   and none is asked for (the node side's recommendation): the record is
   keyed by id and holds the block's id AND number; the pass the service
@@ -199,12 +200,16 @@ for that reason; the last entry is the one that stands.
   1,000 transactions a second kept 60 s: 60,000 records, about 18 MB. The
   caps bound it whatever the expirations are. Proposed: 256 per connection,
   200,000 in total; to be set by the node session.
-- **A restart (node side's view, 6): it does not survive one.** After a
-  restart the node answers "in block N" for an id from the chain only if the
-  service keeps an id index; otherwise "unknown". The applied record in the
-  write-only tables is such an index today (`TxSuccessRecord`,
-  `RT.hpp:357-369`, by id; it follows forks); whether it is kept once it no
-  longer holds a trace is a decision.
+- **A restart: the record does not survive one (decided, above).** After a
+  restart the node answers "unknown" for an id it no longer holds. What is
+  in a block can still be found in the chain: the applied record in the
+  write-only tables is an index by id today (`TxSuccessRecord`,
+  `RT.hpp:357-369`; it follows forks). **Proposed: keep it as that index,
+  without the trace** (id and block number): then "in block N" can still be
+  answered after a restart, to whoever holds the id and its token's session
+  is gone, as a public fact (an id and its block are in the chain anyway),
+  with no figures. The dock's own copy is the durable record of everything
+  else.
 
 ## (d) Who reads it, and how it reaches the browser
 
@@ -298,11 +303,11 @@ block, a transaction's id or what a transaction is charged.
 
 ## Decisions wanted
 
-1. (Settled: a trace is gated by `XAdmin.isAdmin`.) Whether the record is in
-   Session or Subjective tables (b), (c).
+1. (Settled: a trace is gated by `XAdmin.isAdmin`. Decided: the record is in
+   the Session tables and does not survive a restart.) Whether the applied
+   record stays as an id index without its trace (c).
 2. Whether a submitter who is not the payer sees the payer's figures (b).
-3. The caps per connection and in total, and whether an id index is kept
-   past a restart (c).
+3. The caps per connection and in total (c).
 4. Status by asking, or pushed on the socket (d).
 5. Whether an estimate before approval is wanted (f).
 6. An estimate with no session: the connection's allowance, or refused (f).
