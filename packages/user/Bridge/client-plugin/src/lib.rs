@@ -1346,9 +1346,14 @@ impl ApiHandler for Bridge {
         Ok(networks)
     }
 
-    async fn relay_to(&self, address: String, back: String) -> Result<api::RelayTo> {
+    async fn relay_to(&self, address: String, chain: String, back: String) -> Result<api::RelayTo> {
         own()?;
         let address = provider_of(&address)?;
+        // (Which network the address is, as its own window said: the relay app then reads it here and asks nobody
+        // outside. Nothing binds an address to a network on this one; what is kept is this device's, for the bridge.)
+        if !chain.is_empty() {
+            the_carrier().set_provider(id_bytes(&logic::hex(&chain_of(&chain)?)), address.clone()).await?;
+        }
         // THE RELAY APP'S TO ANSWER, AND TO MAKE: where it has no connection its plugin asks for its own page and
         // this ends with its `needs-user`, passed on as it is. The bridge adds nothing and opens no transaction.
         let network = the_carrier().need(address, back).await?;

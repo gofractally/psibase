@@ -159,14 +159,35 @@ const Note = ({ said, provider, decide, typed = false }: { said?: Said; provider
     );
 };
 
-const Section = ({ id, title, children }: { id: string; title: string; children: ReactNode }) => (
-    <section aria-labelledby={`${id}-title`} data-testid={id} className="bg-card space-y-3 rounded-xl border p-4 sm:p-5">
-        <h2 id={`${id}-title`} className="text-base font-semibold">
-            {title}
-        </h2>
-        {children}
-    </section>
-);
+/** A section: its title, and what takes explaining behind an (i) beside it (shown on a press, until pressed again). */
+const Section = ({ id, title, help, children }: { id: string; title: string; help?: string; children: ReactNode }) => {
+    const [open, setOpen] = useState(false);
+    return (
+        <section aria-labelledby={`${id}-title`} data-testid={id} className="bg-card space-y-3 rounded-xl border p-4 sm:p-5">
+            <h2 id={`${id}-title`} className="flex flex-wrap items-center gap-2 text-base font-semibold">
+                {title}
+                {help && (
+                    <button
+                        type="button"
+                        className="text-muted-foreground hover:text-foreground inline-flex size-5 items-center justify-center rounded-full border text-xs font-normal"
+                        aria-label={`About: ${title}`}
+                        aria-expanded={open}
+                        data-testid="section-help"
+                        onClick={() => setOpen((was) => !was)}
+                    >
+                        i
+                    </button>
+                )}
+            </h2>
+            {help && open && (
+                <p className="text-muted-foreground text-sm" role="note" data-testid="section-help-text">
+                    {help}
+                </p>
+            )}
+            {children}
+        </section>
+    );
+};
 
 const Quiet = ({ children }: { children: ReactNode }) => <p className="text-muted-foreground text-sm">{children}</p>;
 
@@ -547,18 +568,6 @@ export const App = ({
         setBusy((was) => ({ ...was, send: true }));
         try {
             const body = await plugin.call("preview", { token: form.token, amount: form.amount, receiver: to.receiver });
-            // IS THERE A RELAY TO THAT NETWORK? The relay app's to answer (its plugin's `need`, asked through the
-            // bridge's plugin). Where there is none it has written the request down and its own page makes one: the
-            // person is asked whether to, and comes back to this form as it was typed (`back`).
-            try {
-                const back = `/?${new URLSearchParams({ to: `${to.receiver}@${to.provider}`, token: form.token, amount: form.amount })}`;
-                const relay = await plugin.call("relay_to", { address: to.provider, back });
-                if (!relay.usable) return setNoRelay({ provider: to.provider, ready: false });
-            } catch (error) {
-                const need = needsUser(error);
-                if (need) return setNoRelay({ provider: to.provider, ready: true, need });
-                // (Any other refusal: what relay knows is read once the other network has said which it is, below.)
-            }
             const kept = used.find((row) => row.provider === to.provider)?.chain ?? "";
             if (kept) bridge.name(kept);
             const next: Going = { ...to, token: form.token, label: chosen?.token_name ?? (/^[0-9]+$/.test(form.token.trim()) ? `#${form.token.trim()}` : form.token.trim().toUpperCase()), amount: form.amount, days, from: form.from, body, stage: "confirm", chain: kept, home: chosen?.home_chain ?? "" };
@@ -601,12 +610,8 @@ export const App = ({
         if (!readMessage(question)) return say("send", { text: NOT_READABLE, bad: true });
         setGoing(asking);
         say("send", { text: framed ? `${openInBar(going.provider)} ${waitingAnswer(going.provider)}` : waitingAnswer(going.provider), bad: false });
-        window_.ask(question, (answer) => {
+        window_.ask(question, async (answer) => {
             // ADVICE, from the origin this page opened and no other.
-            if (!answer.ok) {
-                setGoing(null);
-                return say("send", { text: saysNo(asking.provider), bad: true });
-            }
             // A provider used before names the chain it was used for, or nothing is sent.
             if (asking.chain && asking.chain !== answer.chain) {
                 setGoing(null);
@@ -617,13 +622,29 @@ export const App = ({
                 setGoing(null);
                 return say("send", { text: notItsHome(asking.provider), bad: true });
             }
-            // NO RELAY TO IT (relay's own list says which networks can be used): asked whether to create one, and
-            // what was typed is kept for when the person is back.
-            const known = networks.find((network) => network.chain === answer.chain);
-            if (!known || !P.canSend(known)) {
+            // IS THERE A RELAY TO THAT NETWORK? The relay app's to answer (its plugin's `need`, asked through the
+            // bridge's plugin), now that the address's own window said which network it is: nothing on this network
+            // binds an address to a network. Where there is none the relay app has written the request down and
+            // its own page makes one: the person is asked whether to, and comes back to this form as it was typed.
+            const none = (found: { ready: boolean; need?: NeedsUser }) => {
                 setGoing(null);
                 say("send", null);
-                return setNoRelay({ provider: asking.provider, ready: !known });
+                setNoRelay({ provider: asking.provider, ...found });
+            };
+            try {
+                const back = `/?${new URLSearchParams({ to: `${asking.receiver}@${asking.provider}`, token: asking.token, amount: asking.amount })}`;
+                const relay = await plugin.call("relay_to", { address: asking.provider, chain: answer.chain, back });
+                if (!relay.usable) return none({ ready: false });
+            } catch (error) {
+                const need = needsUser(error);
+                if (need) return none({ ready: true, need });
+                // (The relay app could not say: its own list of networks is read instead, and Create is a link to its page.)
+                const known = networks.find((network) => network.chain === answer.chain);
+                if (!known || !P.canSend(known)) return none({ ready: !known });
+            }
+            if (!answer.ok) {
+                setGoing(null);
+                return say("send", { text: saysNo(asking.provider), bad: true });
             }
             if (asking.chain) return void goOn({ ...asking, chain: answer.chain });
             // NOT USED BEFORE: the chain it names is shown, and sending takes one more press.
@@ -754,7 +775,7 @@ export const App = ({
 
                 {/* 3. Send. */}
                 {user && view === "send" && (
-                    <Section id="send" title={TITLES.send}>
+                    <Section id="send" title={TITLES.send} help={SEND_HINTS.join(" ")}>
                         <form className="space-y-3" onSubmit={send}>
                             {bridge.tokensNotGranted && (
                                 <div className="flex flex-wrap items-center gap-3 text-sm" data-testid="balances-not-seen">
@@ -798,6 +819,21 @@ export const App = ({
                                 </div>
                             )}
                             <Note said={said.balances} decide={decide} />
+                            {/* TO FIRST: who receives it, as name@network. */}
+                                <div className="space-y-1">
+                                    <Label htmlFor="send-to">To</Label>
+                                    <Input id="send-to" data-testid="send-to" value={form.to} onChange={(event) => setForm({ ...form, to: event.target.value })} placeholder="name@network" autoComplete="off" />
+                                    {/* Providers used before: chosen in place of typing one. */}
+                                    {used.length > 0 && (
+                                        <div className="flex flex-wrap gap-2">
+                                            {used.map((row) => (
+                                                <Button key={row.provider} type="button" size="sm" variant="outline" data-testid="used-provider" data-provider={row.provider} onClick={() => setForm({ ...form, to: `${form.to.split("@")[0].trim()}@${row.provider}` })}>
+                                                    {row.provider}
+                                                </Button>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
                             {tokens && tokens.length > 0 && (
                                 <fieldset className="space-y-2">
                                     <legend className="text-sm font-medium">Token</legend>
@@ -843,32 +879,13 @@ export const App = ({
                                     <Label htmlFor="send-amount">Amount</Label>
                                     <Input id="send-amount" ref={amountField} data-testid="send-amount" value={form.amount} onChange={(event) => setForm({ ...form, amount: event.target.value })} inputMode="decimal" autoComplete="off" />
                                 </div>
-                            </div>
-                            <div className="grid gap-3 sm:grid-cols-2">
-                                <div className="space-y-1">
-                                    <Label htmlFor="send-to">To</Label>
-                                    <Input id="send-to" data-testid="send-to" value={form.to} onChange={(event) => setForm({ ...form, to: event.target.value })} placeholder="account@provider" autoComplete="off" />
-                                    {/* Providers used before: chosen in place of typing one. */}
-                                    {used.length > 0 && (
-                                        <div className="flex flex-wrap gap-2">
-                                            {used.map((row) => (
-                                                <Button key={row.provider} type="button" size="sm" variant="outline" data-testid="used-provider" data-provider={row.provider} onClick={() => setForm({ ...form, to: `${form.to.split("@")[0].trim()}@${row.provider}` })}>
-                                                    {row.provider}
-                                                </Button>
-                                            ))}
-                                        </div>
-                                    )}
-                                </div>
                                 <div className="space-y-1">
                                     <Label htmlFor="send-days">{VALID_DAYS}</Label>
                                     <Input id="send-days" data-testid="send-days" value={form.days} onChange={(event) => setForm({ ...form, days: event.target.value })} inputMode="numeric" autoComplete="off" />
                                 </div>
                             </div>
                             <p className="text-sm" data-testid="take-back-after">{takeBackAfter(form.days)}</p>
-                            {SEND_HINTS.map((hint) => (
-                                <Quiet key={hint}>{hint}</Quiet>
-                            ))}
-                            <Button type="submit" disabled={busy.send || going?.stage === "asking"} data-testid="send-button">{SEND}</Button>
+                            <Button type="submit" size="lg" disabled={busy.send || going?.stage === "asking"} data-testid="send-button">{SEND}</Button>
                         </form>
                         {/* NO RELAY TO THE NETWORK TYPED: the relay app makes one, on its own page; the form is kept for the way back. */}
                         {noRelay && (
@@ -997,8 +1014,7 @@ export const App = ({
                     </Section>
                 )}
                 {user && (
-                    <Section id="sent" title={TITLES.sent}>
-                        <Quiet>{HOW_IT_COMES_BACK}</Quiet>
+                    <Section id="sent" title={TITLES.sent} help={HOW_IT_COMES_BACK}>
                         {sent.length === 0 ? (
                             <Quiet>{bridge.loaded ? NOTHING_SENT : "…"}</Quiet>
                         ) : (

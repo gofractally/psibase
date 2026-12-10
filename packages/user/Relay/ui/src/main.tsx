@@ -1,7 +1,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 
-import { clientPlugin, dock } from "@psibase/common-lib";
+import { account, clientPlugin, dock } from "@psibase/common-lib";
 
 import { AccountMenu } from "@shared/components/account-menu";
 import { ThemeProvider } from "@shared/components/theme-provider";
@@ -54,6 +54,8 @@ const Pages = () => {
                     signIn={() => signIn()}
                     address={route.address}
                     request={route.request}
+                    asAccount={route.user}
+                    switchTo={(to) => void account.switchTo(to)}
                     // (Under the dock the app that asked is shown again by the dock; on relay's own host the tab goes there.)
                     go={(href, app, path) => (framed ? dock.open(app, path) : window.location.assign(href))}
                 />

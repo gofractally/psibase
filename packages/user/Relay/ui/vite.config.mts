@@ -40,6 +40,8 @@ export default defineConfig((config) => ({
         rollupOptions: {
             input: {
                 main: path.resolve(appDirectory, "index.html"),
+                // Another app's request (the host sends the person to `/approve.html?request=…`): the Add page.
+                approve: path.resolve(appDirectory, "approve.html"),
                 // "Which network is this?": a document of its own, opened by another network's relay page.
                 offer: path.resolve(appDirectory, "offer.html"),
             },

@@ -27,8 +27,13 @@ postinstall = [
     # `/network/<name>`), which are no files of the site.
     { sender = "relay", service = "sites", method = "enablespa", data = { enable = true } },
     # The Bridge page's policy (Bridge/service/Cargo.toml): the default
-    # policy with the key vault's frame and the dock as the one ancestor.
-    { sender = "relay", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}};frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';" } },
+    # policy with the key vault's frame and the dock as the one ancestor,
+    # and ONE host more to read from: THIS network's own branding host
+    # (`connect-src branding.{{root}}`), from which the small window
+    # another network's page opens (/offer.html) reads this network's
+    # picture to hand it over. No host of another network is named: a
+    # policy cannot name an address that is not known beforehand.
+    { sender = "relay", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}} branding.{{root}};frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';" } },
 ]
 
 [dependencies]

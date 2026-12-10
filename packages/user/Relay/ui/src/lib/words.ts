@@ -27,8 +27,8 @@ export const hueOf = (chain: string) => HUES[(parseInt(chain.slice(0, 6) || "0",
 
 /** The badge: one word, and its colour. Waiting is said only when relay says the connection is not usable. */
 export type Badge = { text: string; tone: "good" | "wait" };
-export const badgeOf = (network: Pick<Network, "usable">): Badge => (network.usable ? { text: "Connected", tone: "good" } : { text: "Not ready yet", tone: "wait" });
-export const NOT_READY_LINE = "Nothing can be sent to it or received from it yet.";
+export const badgeOf = (network: Pick<Network, "usable">): Badge => (network.usable ? { text: "Connected", tone: "good" } : { text: "Not in use", tone: "wait" });
+export const NOT_READY_LINE = "This connection is not in use.";
 
 export const SECURED = { many: "Secured by its block producers", one: "Secured by any one of its block producers" } as const;
 export const securedOf = (network: Pick<Network, "anyOneProducer">) => (network.anyOneProducer ? SECURED.one : SECURED.many);
@@ -75,7 +75,9 @@ export const ITSELF = "That is this network itself.";
 export const CONNECT = "Connect";
 export const CONNECTING = "Connecting…";
 export const SIGN_IN = "Sign in";
-export const SIGN_IN_TO_CONNECT = "to connect it.";
+export const SIGN_IN_TO_ADD = "to add a network: an account connects it.";
+export const askedAs = (asked: string, open: string) => `This was asked for as @${asked}. Networks is open as @${open} here.`;
+export const openAs = (account: string) => `Open Networks as @${account}`;
 export const connectedNow = (name: string) => `${name} is connected.`;
 export const connectedNotReady = (name: string) => `${name} is added. ${NOT_READY_LINE}`;
 export const backTo = (app: string) => `Back to ${app}`;
