@@ -59,6 +59,7 @@ namespace psibase
          case DbId::blockConfirm:
          case DbId::producerChange:
          case DbId::firstBlock:
+         case DbId::deltaReveal:
             check(!isWrite, "database is written by the node only");
             check(!isRead || dbMode.isSubjective,
                   "service may not read this db, or must use another intrinsic");
