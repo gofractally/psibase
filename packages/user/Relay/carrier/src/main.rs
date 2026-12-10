@@ -82,6 +82,13 @@ struct Args {
     #[arg(long)]
     wait_checkpoint: bool,
 
+    /// FOR MEASURING, not for carrying: a directory in which each relay claim of every
+    /// transaction posted is left as the bytes its verify service is run with (the pssz of
+    /// `verifySys`'s arguments: the transaction's hash, the claim, the claim proof), one
+    /// file a claim, named by its kind and the action it is for
+    #[arg(long)]
+    save_claims: Option<std::path::PathBuf>,
+
     /// Carry what can be carried now and stop, instead of waiting for more
     #[arg(long)]
     once: bool,
@@ -179,6 +186,8 @@ struct Carrier<'a> {
     to: &'a Node,
     account: AccountNumber,
     key: Option<std::sync::Arc<dyn psibase::Signer>>,
+    /// Where each relay claim posted is left as its verify service's arguments.
+    save_claims: Option<std::path::PathBuf>,
     /// The (service, channel) it has already said its choice of.
     said: std::cell::RefCell<Vec<(AccountNumber, [u8; 32])>>,
 }
@@ -208,6 +217,22 @@ impl Carrier<'_> {
         let packed = psio::to_pssz(&trx);
         if let Some(key) = &self.key {
             carried.push(key.sign(&packed));
+        }
+        if let Some(dir) = &self.save_claims {
+            let hash = psibase::sha256(&packed);
+            let action = trx.actions.last().map(|action| action.method.to_string()).unwrap_or_default();
+            for (at, (claim, _)) in proofs.iter().enumerate() {
+                let kind = match claim {
+                    RelayClaim::Checkpoint(_) => "checkpoint",
+                    RelayClaim::Events(_) => "events",
+                    RelayClaim::Descent(_) => "descent",
+                    RelayClaim::Block(_) => "block",
+                    RelayClaim::BlockEvents(_) => "block-events",
+                };
+                let bytes = psio::to_pssz(&psibase::VerifyArgs { transactionHash: hash, claim: trx.claims[at].clone(), proof: carried[at].clone() });
+                let number = std::fs::read_dir(dir).map(|entries| entries.count()).unwrap_or(0);
+                std::fs::write(dir.join(format!("{number:03}-{kind}-for-{action}.verify-args")), bytes)?;
+            }
         }
         let signed = SignedTransaction { transaction: psio::pssz::Nested::unchecked(packed), proofs: carried.into_iter().map(Into::into).collect(), subjectiveData: None };
         self.to.push(&signed).await
@@ -549,9 +574,12 @@ async fn main() -> anyhow::Result<()> {
     let (from, to) = (Node { root: args.from.clone(), client: client.clone() }, Node { root: args.to.clone(), client });
     let account = AccountNumber::from_exact(&args.account).map_err(|_| anyhow!("{} is not an account name", args.account))?;
     let key: Option<std::sync::Arc<dyn psibase::Signer>> = args.sign.as_deref().map(|key| psibase::load_private_key(key)).transpose().map_err(|why| anyhow!("the key cannot be read: {why}"))?;
-    let forward = Carrier { from: &from, to: &to, account, key: key.clone(), said: Default::default() };
+    if let Some(dir) = &args.save_claims {
+        std::fs::create_dir_all(dir)?;
+    }
+    let forward = Carrier { from: &from, to: &to, account, key: key.clone(), save_claims: args.save_claims.clone(), said: Default::default() };
     // The way home, for the notices of what this run voids.
-    let home = Carrier { from: &to, to: &from, account, key, said: Default::default() };
+    let home = Carrier { from: &to, to: &from, account, key, save_claims: args.save_claims.clone(), said: Default::default() };
     let (mut finished, mut finished_home): (Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new());
     if args.void {
         println!("(voiding and receiving are posted by the account {account} on the receiving chain, and the notices by {account} on the sending chain: an account that has none there cannot do this itself; anyone who has may, since a void is not the receiver's to refuse.)");

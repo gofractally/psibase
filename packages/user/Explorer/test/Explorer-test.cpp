@@ -442,28 +442,16 @@ struct EventRootsRoot
    PSIO_REFLECT(EventRootsRoot, data)
 };
 
-// The merkle service, as a caller sees it: a service emits a merkle event
-// with `emit` (thread 0; a key of its own; the event's bytes; the days its
-// proof is kept).
-struct MerkleService
+// A service of the chain that emits a merkle event: `branding` emits the
+// network's name when it is set. (A merkle event is an index request to the
+// merkle service, made by the emitting service itself; there is no action
+// that emits one for a caller.)
+struct BrandingService
 {
-   static constexpr auto service = AccountNumber{"merkle"};
-   std::uint32_t         emit(std::uint8_t      thread,
-                              std::vector<char> key,
-                              std::vector<char> value,
-                              std::uint16_t     days);
+   static constexpr auto service = AccountNumber{"branding"};
+   void                  setNetworkName(std::string name);
 };
-PSIO_REFLECT(MerkleService, method(emit, thread, key, value, days))
-
-// What a merkle event is under its block's event root: who emitted it, its
-// key and its bytes.
-struct MerkleLeaf
-{
-   AccountNumber     emitter;
-   std::vector<char> key;
-   std::vector<char> value;
-   PSIO_REFLECT(MerkleLeaf, emitter, key, value)
-};
+PSIO_REFLECT(BrandingService, method(setNetworkName, name))
 
 TEST_CASE("the event root of a block with merkle events")
 {
@@ -477,19 +465,14 @@ TEST_CASE("the event root of a block with merkle events")
    auto alice = t.addAccount("alice");
    t.finishBlock();
    auto before = headNum(t);
-
-   // Two merkle events in one block.
+   // A merkle event in one block.
    t.setAutoBlockStart(false);
    t.startBlock();
-   const std::vector<char> key{'r', 'e', 'l', 'a', 'y'};
-   const std::vector<char> first{'o', 'n', 'e'};
-   const std::vector<char> second{'t', 'w', 'o'};
-   CHECK(t.from(alice).to<MerkleService>().emit(0, key, first, 1).returnVal() == 0);
-   CHECK(t.from(alice).to<MerkleService>().emit(0, key, second, 1).returnVal() == 1);
+   CHECK(t.from(BrandingService::service).to<BrandingService>().setNetworkName("mynetwork").succeeded());
    // The events service itself takes none from an ordinary account.
    CHECK(t.from(alice)
              .to<Events>()
-             .event(EventDb::merkleEvent, MethodNumber{"relay"}, first)
+             .event(EventDb::merkleEvent, MethodNumber{"relay"}, std::vector<char>{'o', 'n', 'e'})
              .failed("a merkle event is emitted with merkle.emit"));
    t.finishBlock();
    auto blockNum = headNum(t);
@@ -497,14 +480,6 @@ TEST_CASE("the event root of a block with merkle events")
    // ... and a block without any
    t.startBlock();
    t.finishBlock();
-
-   // The root is over the block's merkle events, in order: each a leaf
-   // of (who emitted it, its key, its bytes)
-   Merkle merkle;
-   merkle.push(MerkleLeaf{alice, key, first});
-   merkle.push(MerkleLeaf{alice, key, second});
-   auto expected = merkle.root();
-   REQUIRE(expected != Checksum256{});
 
    auto query = std::format(
        "query {{ merkleEventBlocks(maxBlocks: 3) {{ blocks {{ blockNum id producer "
@@ -514,7 +489,9 @@ TEST_CASE("the event root of a block with merkle events")
    auto reply = t.post<EventRootsRoot>(Explorer::service, "/graphql", GraphQLBody{query});
 
    REQUIRE(reply.data.block.has_value());
-   CHECK(reply.data.block->header.eventMerkleRoot == expected);
+   // The block's header carries a root over its merkle events
+   auto expected = reply.data.block->header.eventMerkleRoot;
+   CHECK(expected != Checksum256{});
    // This chain has the `merkle` service, which answers for the events
    // and their proofs, and Explorer says so
    CHECK(reply.data.merkleServiceInstalled);

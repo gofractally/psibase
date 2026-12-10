@@ -643,6 +643,35 @@ mod line {
         assert!(refused(&|c, p| { c.checkpoint = 15; p.headers = vec![chain.bytes(15), chain.bytes(16), chain.bytes(17)]; }));
     }
 
+    /// FOR MEASURING what a claim costs to check: with RELAY_SAVE_CLAIMS
+    /// naming a directory, this chain's claims are left there as the
+    /// bytes `verify-rly.verifySys` is run with (the pssz of the
+    /// transaction's hash, the claim and the claim proof). They are made
+    /// by this builder, not taken from a chain: a set of four producers,
+    /// three of them signing, with keys verify-k1 accepts.
+    #[test]
+    fn the_claims_of_a_set_of_four_as_verify_rly_receives_them() {
+        let chain = Chain::new();
+        let mut made: Vec<(String, RelayClaim, RelayProof)> = Vec::new();
+        for known in [2usize, 1, 0] {
+            let (claim, proof) = chain.checkpoint(known);
+            made.push((format!("checkpoint-{}-changes-to-follow", 2 - known), RelayClaim::Checkpoint(claim), RelayProof::Checkpoint(proof)));
+        }
+        let (claim, proof) = chain.descent();
+        made.push(("descent".to_string(), RelayClaim::Descent(claim), RelayProof::Descent(proof)));
+        for (name, claim, proof) in made {
+            let bytes = psio::to_pssz(&psibase::VerifyArgs { transactionHash: [0u8; 32], claim: claim.to_claim(), proof: ClaimProof::pack(&claim, &proof) });
+            // What is left is what verify-rly would take.
+            let read = psio::from_pssz::<psibase::VerifyArgs>(&bytes).unwrap();
+            let carried = psio::from_pssz::<ClaimProof>(&read.proof).unwrap();
+            assert_eq!(read.claim.rawData[..], carried.claim.digest()[..]);
+            if let Ok(dir) = std::env::var("RELAY_SAVE_CLAIMS") {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(std::path::Path::new(&dir).join(format!("{name}.verify-args")), bytes).unwrap();
+            }
+        }
+    }
+
     fn claim_of(consensus: &Consensus, name: &str) -> Claim {
         consensus.data.producers().iter().find(|producer| producer.name == AccountNumber::from_exact(name).unwrap()).unwrap().auth.clone()
     }

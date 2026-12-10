@@ -294,6 +294,11 @@ namespace psibase
       // property of the service.
       static constexpr uint64_t allowSubjectiveMode = uint64_t(1) << 2;
       static constexpr uint64_t allowCallbackMode   = uint64_t(1) << 3;
+      // The service is an index service that cannot fail: it may run on
+      // index thread 1 (gofractally/psibase#2405). Named here so that a
+      // package that asks for it can be installed; the C++ node does not
+      // run index threads.
+      static constexpr uint64_t indexCannotFail = uint64_t(1) << 4;
       static constexpr uint64_t isReplacement = uint64_t(1) << 32;
 
       static constexpr auto chainServiceFlags =
