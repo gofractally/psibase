@@ -48,9 +48,10 @@ struct basic_fuzz_routing : psibase::net::message_serializer<Derived>
       send(msg);
    }
    template <typename Msg>
-   void sendto(psibase::AccountNumber producer, const Msg& msg)
+   bool sendto(psibase::AccountNumber producer, const Msg& msg)
    {
       send(msg);
+      return true;
    }
    // make a copy of the argument in case it gets invalidated by
    // vector reallocation.
