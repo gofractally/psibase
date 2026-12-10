@@ -161,6 +161,46 @@ TEST_CASE("state deltas: every header names the delta of the block before", "[de
       REQUIRE(status->head);
       CHECK(status->head->blockId == final_state->blockId());
    }
+
+   // Section 6a: the checksum a producer signs for the state of a block
+   // carries what names the block's delta (headDelta), which the state
+   // itself does not hold. It is what the next header will name, and the
+   // same on every node. This chain has no index thread, so the checksum
+   // has no eventsRoots.
+   {
+      auto file = fileOf(nodes[0].chain(), final_state->blockId());
+      REQUIRE(file);
+      auto                                   ref = state_delta::fileId(*file).ref;
+      std::optional<snapshot::StateChecksum> first;
+      for (int i = 0; i < 3; ++i)
+      {
+         INFO("node " << i);
+         auto checksum = nodes[i].chain().snapshot_builder(nodes[i].chain().get_head_state())();
+         REQUIRE(checksum.headDelta.has_value());
+         CHECK(checksum.headDelta->id == ref.id);
+         CHECK(checksum.headDelta->size == ref.size);
+         CHECK(!checksum.eventsRoots.has_value());
+         CHECK(checksum.isCanonical());
+         if (first)
+            CHECK(checksum == *first);
+         else
+            first = checksum;
+      }
+      // The member is under the signature: the same roots with another
+      // delta, or with none, are signed as other bytes
+      auto other = *first;
+      other.headDelta->size += 1;
+      auto none = *first;
+      none.headDelta.reset();
+      auto preimage = [](const snapshot::StateChecksum& checksum)
+      {
+         snapshot::StateSignatureInfo info{checksum};
+         std::span<const char>        bytes = info;
+         return std::vector<char>(bytes.begin(), bytes.end());
+      };
+      CHECK(preimage(other) != preimage(*first));
+      CHECK(preimage(none) != preimage(*first));
+   }
 }
 
 TEST_CASE("state deltas: a block whose header names another delta is refused", "[deltas]")
