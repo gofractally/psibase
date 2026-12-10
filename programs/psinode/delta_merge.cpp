@@ -1,19 +1,29 @@
-// psibase-delta-merge: the merges and delta sets of a chain's state deltas,
-// from a directory of block-delta files (the book, psibase/state-deltas.md,
-// "Merging"). The Rust node's tool of the same name prints the same lines
-// from the same files: that is the check that both merge alike.
+// psibase-delta-merge: the delta sets of a chain, from a directory of its
+// block deltas alone (doc/consensus/state-deltas.md, sections 10 to 12).
+// For comparing two nodes on the same files: the lines it prints and the
+// files it writes are a function of the block deltas and the three
+// parameters. The Rust node's tool, psinode-rs-delta-merge, prints the
+// same lines and writes the same files from the same directory.
 //
-//   psibase-delta-merge <dir> [--out <dir>] [--fan-out F] [--lowest-level L] [--rate R]
+//   psibase-delta-merge DIR [--fan-out F] [--lowest-level L] [--rate R]
+//       [--out DIR]
 //
-// <dir>/blocks.txt has a line a block, in block order from block 2:
-//   <number> <delta id hex> <size>
-// and the block's delta is the file of <dir> named <block id hex>.delta,
-// found by the block's number (the first 8 hex digits of a block id).
-// A line is printed at
-// every checkpoint:
-//   checkpoint <block> set <set id hex> : <first>-<last> <delta id hex> <size> ...
-// Merged deltas are written to the output directory (default <dir>/merged)
-// as <delta id hex>.delta.
+// DIR holds one file for each block's delta, from block 2 on with no
+// block missing; a file is a block delta if its name ends in `.delta`,
+// and its block is read from its bytes. For each checkpoint the files
+// reach, in order, one line on standard output:
+//
+//   checkpoint <block> set <set id> : <first>-<last> <delta id> <size> ...
+//
+// with the block and the sizes in decimal, the ids in lower-case hex,
+// `<first>-<last>` the entry's name in the set (`%08x-%08x`), the entries
+// in the order of their ranges. The merged deltas are written to `--out`
+// (default: a directory of this process under the system's temporary
+// directory) as `<delta id>.delta`, the directory block of each set as
+// `<block, 8 hex digits>.set`, and the schedule at each checkpoint as
+// `<block, 8 hex digits>.state`. Nothing in DIR is written.
+//
+// Defaults: 16, 2 and 100,000,000 (the rate is provisional).
 #include <psibase/stateDelta.hpp>
 
 #include <cstdio>
@@ -23,32 +33,38 @@
 #include <iostream>
 #include <iterator>
 #include <map>
-#include <sstream>
 #include <string>
+
+#include <unistd.h>
 
 using namespace psibase;
 using namespace psibase::state_delta;
 
 namespace
 {
-   std::string hex(std::span<const unsigned char> bytes)
-   {
-      static const char digits[] = "0123456789abcdef";
-      std::string       out;
-      for (auto b : bytes)
-      {
-         out += digits[b >> 4];
-         out += digits[b & 15];
-      }
-      return out;
-   }
-
    Bytes readFile(const std::filesystem::path& path)
    {
       std::ifstream in{path, std::ios::binary};
       if (!in)
-         throw std::runtime_error("cannot read " + path.string());
+         throw std::runtime_error(path.string() + ": cannot be read");
       return Bytes{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+   }
+
+   std::uint64_t number(const std::string& name, const std::string& text)
+   {
+      std::size_t   used  = 0;
+      std::uint64_t value = 0;
+      try
+      {
+         value = std::stoull(text, &used);
+      }
+      catch (std::exception&)
+      {
+         used = 0;
+      }
+      if (text.empty() || used != text.size() || text[0] == '-')
+         throw std::runtime_error(name + ": a number is missing");
+      return value;
    }
 }  // namespace
 
@@ -56,105 +72,97 @@ int main(int argc, char** argv)
 {
    try
    {
-      std::filesystem::path dir, out;
-      Parameters            parameters;
+      std::filesystem::path directory, out;
+      Parameters            params;
       for (int i = 1; i < argc; ++i)
       {
          std::string arg  = argv[i];
-         auto        next = [&]() -> std::string
+         auto        next = [&](const char* what) -> std::string
          {
             if (i + 1 >= argc)
-               throw std::runtime_error(arg + " needs a value");
+               throw std::runtime_error(arg + ": " + what + " is missing");
             return argv[++i];
          };
          if (arg == "--out")
-            out = next();
+            out = next("a directory");
          else if (arg == "--fan-out")
-            parameters.fanOut = std::stoul(next());
+            params.fanOut = static_cast<std::uint32_t>(number(arg, next("a number")));
          else if (arg == "--lowest-level")
-            parameters.lowestLevel = std::stoul(next());
+            params.lowestLevel = static_cast<std::uint32_t>(number(arg, next("a number")));
          else if (arg == "--rate")
-            parameters.rate = std::stoull(next());
-         else if (dir.empty() && !arg.starts_with("--"))
-            dir = arg;
+            params.rate = number(arg, next("a number"));
+         else if (arg.starts_with("--"))
+            throw std::runtime_error(arg + ": not an option");
          else
-            throw std::runtime_error("unknown argument " + arg);
+            directory = arg;
       }
-      if (dir.empty())
+      if (directory.empty())
       {
-         std::cerr << "usage: psibase-delta-merge <dir> [--out <dir>] [--fan-out F] "
-                      "[--lowest-level L] [--rate R]\n";
-         return 2;
+         std::cerr << "usage: psibase-delta-merge DIR [--fan-out F] [--lowest-level L] "
+                      "[--rate R] [--out DIR]\n";
+         return 1;
       }
       if (out.empty())
-         out = dir / "merged";
-      std::filesystem::create_directories(out);
+         out = std::filesystem::temp_directory_path() /
+               ("psibase-delta-merge-" + std::to_string(::getpid()));
+      params.check();
 
-      std::map<Checksum256, std::filesystem::path> files;
-      Schedule schedule{parameters,
-                        [&](const Checksum256& id) { return readFile(files.at(id)); },
-                        [&](const Checksum256& id, const Bytes& delta)
-                        {
-                           auto path = out / (hex(id) + ".delta");
-                           std::ofstream file{path, std::ios::binary | std::ios::trunc};
-                           file.write(reinterpret_cast<const char*>(delta.data()), delta.size());
-                           if (!file)
-                              throw std::runtime_error("cannot write " + path.string());
-                           files[id] = path;
-                        }};
-
-      std::map<std::uint32_t, std::filesystem::path> byNumber;
-      for (const auto& entry : std::filesystem::directory_iterator{dir})
+      // The block deltas, by the block their bytes say
+      std::map<std::uint32_t, std::filesystem::path> blocks;
+      for (const auto& entry : std::filesystem::directory_iterator{directory})
       {
-         auto name = entry.path().filename().string();
-         if (entry.is_regular_file() && name.ends_with(".delta") && name.size() == 64 + 6)
-            byNumber[static_cast<std::uint32_t>(std::stoul(name.substr(0, 8), nullptr, 16))] =
-                entry.path();
-      }
-      std::ifstream list{dir / "blocks.txt"};
-      if (!list)
-         throw std::runtime_error("cannot read " + (dir / "blocks.txt").string());
-      std::string line;
-      while (std::getline(list, line))
-      {
-         if (line.empty())
+         const auto& path = entry.path();
+         if (path.extension() != ".delta")
             continue;
-         std::istringstream in{line};
-         std::uint32_t      number;
-         std::string        name;
-         std::uint64_t      size;
-         if (!(in >> number >> name >> size))
-            throw std::runtime_error("blocks.txt: not `<number> <name> <size>`: " + line);
-         if (!byNumber.contains(number))
-            throw std::runtime_error("no delta file for block " + std::to_string(number));
-         auto path  = byNumber[number];
-         auto delta = readFile(path);
-         if (delta.size() != size)
-            throw std::runtime_error(path.string() + " is " + std::to_string(delta.size()) +
-                                     " bytes, blocks.txt says " + std::to_string(size));
-         Reader reader{delta};
-         if (reader.first() != number || reader.last() != number)
-            throw std::runtime_error(path.string() + " is not the delta of block " +
-                                     std::to_string(number));
-         auto id          = fileId(delta);
-         if (hex(id.ref.id) != name)
-            throw std::runtime_error(path.string() + " has the id " + hex(id.ref.id) +
-                                     ", blocks.txt says " + name);
-         files[id.ref.id] = path;
-         if (auto set = schedule.block(number, id))
+         const auto    delta = readFile(path);
+         std::uint32_t first = 0, last = 0;
+         try
          {
-            std::cout << "checkpoint " << number << " set " << hex(setId(*set)) << " :";
-            for (const auto& entry : *set)
-               std::cout << ' ' << entryName(entry.first, entry.last) << ' '
-                         << hex(entry.file.ref.id) << ' ' << entry.file.ref.size;
-            std::cout << '\n';
+            Reader reader{delta};
+            first = reader.first();
+            last  = reader.last();
          }
+         catch (std::exception& e)
+         {
+            throw std::runtime_error(path.string() + ": " + e.what());
+         }
+         if (first != last)
+            throw std::runtime_error(path.string() + ": not the delta of one block");
+         if (!blocks.emplace(first, path).second)
+            throw std::runtime_error(path.string() + ": a second delta of block " +
+                                     std::to_string(first));
+      }
+      if (blocks.empty())
+         throw std::runtime_error("no block delta");
+      const auto last = blocks.rbegin()->first;
+      for (std::uint64_t number = firstBlock; number <= last; ++number)
+         if (!blocks.contains(static_cast<std::uint32_t>(number)))
+            throw std::runtime_error("no delta of block " + std::to_string(number));
+
+      Merger merger{params, out, out};
+      for (;;)
+      {
+         const auto next = merger.schedule.nextCheckpoint();
+         if (next > last)
+            break;
+         const auto checkpoint = static_cast<std::uint32_t>(next);
+         SetAt      set;
+         try
+         {
+            set = merger.checkpoint(checkpoint,
+                                    [&](std::uint32_t number) { return readFile(blocks.at(number)); });
+         }
+         catch (std::exception& e)
+         {
+            throw std::runtime_error("checkpoint " + std::to_string(checkpoint) + ": " + e.what());
+         }
+         std::cout << set.line() << '\n';
       }
       return 0;
    }
    catch (const std::exception& e)
    {
-      std::cerr << "psibase-delta-merge: " << e.what() << '\n';
+      std::cerr << e.what() << '\n';
       return 1;
    }
 }
