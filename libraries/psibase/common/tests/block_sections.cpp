@@ -52,6 +52,30 @@ namespace
       return result;
    }
 
+   // A Block with one member more than this code knows: what a later
+   // version of the format could send. A reader takes it and does not
+   // see the member.
+   struct BlockAndMore
+   {
+      BlockHeader                                                header;
+      std::vector<psio::shared_pssz<Transaction>>                transactions;
+      std::vector<std::vector<std::vector<char>>>                subjectiveData;
+      Checksum256                                                proofHash = {};
+      std::optional<std::vector<std::vector<std::vector<char>>>> proofs;
+      std::optional<std::vector<char>>                           failedEvents;
+      std::optional<std::vector<DeltaCommit>>                    deltaCommits;
+      std::optional<std::vector<char>>                           more;
+      PSIO_REFLECT(BlockAndMore,
+                   header,
+                   transactions,
+                   subjectiveData,
+                   proofHash,
+                   proofs,
+                   failedEvents,
+                   deltaCommits,
+                   more)
+   };
+
    std::vector<std::vector<char>> list(const rapidjson::Value& v)
    {
       std::vector<std::vector<char>> result;
@@ -388,6 +412,200 @@ TEST_CASE("block sections: a member's bytes in a packed block are the member's o
    CHECK(withProofs >= 1);
    CHECK(withFailedEvents >= 2);
    CHECK(withCommits >= 2);
+}
+
+// A node holds a block it receives to its header without unpacking it
+// (ForkDb::insert): the check through the view says what the check of the
+// unpacked block says, for the blocks of the file and for each way a body
+// can differ from its header.
+TEST_CASE("block sections: the body check of a packed block is the body check of the block",
+          "[block][block-sections][views]")
+{
+   auto        doc      = loadVectors();
+   std::size_t matching = 0, refused = 0;
+   // Both checks of the same bytes
+   auto both = [&](const std::vector<char>& packed) -> bool
+   {
+      REQUIRE(psio::validate_pssz<Block>(std::span<const char>{packed}).ok());
+      const bool unpacked =
+          psio::from_pssz<Block>(std::span<const char>{packed}).bodyMatchesHeader();
+      const bool viewed =
+          Block::bodyMatchesHeader(psio::pssz_view<Block>{std::span<const char>{packed}});
+      CHECK(viewed == unpacked);
+      ++(viewed ? matching : refused);
+      return viewed;
+   };
+   auto ofBlock = [&](const Block& block)
+   {
+      const bool result = both(psio::to_pssz(block));
+      CHECK(result == block.bodyMatchesHeader());
+      return result;
+   };
+   // What can be altered in a block whose body is its header's
+   auto alterations = [&](const Block& block)
+   {
+      REQUIRE(ofBlock(block));
+      const auto n = block.transactions.size();
+      if (n)
+      {
+         auto altered = block;
+         altered.subjectiveData[0].push_back({});
+         CHECK(!ofBlock(altered));
+         altered = block;
+         altered.subjectiveData[n - 1].push_back({'s'});
+         CHECK(!ofBlock(altered));
+         altered = block;
+         altered.transactions[n - 1] = psio::shared_pssz<Transaction>{Transaction{}};
+         CHECK(!ofBlock(altered));
+         altered = block;
+         altered.subjectiveData.pop_back();
+         CHECK(!ofBlock(altered));
+         altered = block;
+         altered.transactions.pop_back();
+         CHECK(!ofBlock(altered));
+         if (block.proofs)
+         {
+            altered = block;
+            (*altered.proofs)[0].push_back({'x'});
+            CHECK(!ofBlock(altered));
+            altered = block;
+            altered.proofs->pop_back();
+            CHECK(!ofBlock(altered));
+         }
+      }
+      if (n > 1)
+      {
+         // the same items in another order
+         auto altered = block;
+         std::swap(altered.transactions[0], altered.transactions[n - 1]);
+         std::swap(altered.subjectiveData[0], altered.subjectiveData[n - 1]);
+         if (altered.proofs)
+            std::swap((*altered.proofs)[0], (*altered.proofs)[n - 1]);
+         CHECK(ofBlock(altered) == (block.transactions[0] == block.transactions[n - 1] &&
+                                    block.subjectiveData[0] == block.subjectiveData[n - 1] &&
+                                    (!block.proofs ||
+                                     (*block.proofs)[0] == (*block.proofs)[n - 1])));
+      }
+      auto altered = block;
+      altered.proofHash[0] ^= 1;
+      CHECK(!ofBlock(altered));
+      altered = block;
+      altered.header.trxHash[31] ^= 1;
+      CHECK(!ofBlock(altered));
+      // a section more, or a section less, than the header commits to
+      altered = block;
+      if (altered.failedEvents)
+         altered.failedEvents.reset();
+      else
+         altered.failedEvents.emplace();
+      CHECK(!ofBlock(altered));
+      altered = block;
+      if (altered.deltaCommits)
+         altered.deltaCommits.reset();
+      else
+         altered.deltaCommits.emplace();
+      CHECK(!ofBlock(altered));
+      if (block.failedEvents)
+      {
+         altered = block;
+         altered.failedEvents->push_back(0);
+         CHECK(!ofBlock(altered));
+      }
+      if (block.deltaCommits && !block.deltaCommits->empty())
+      {
+         altered = block;
+         altered.deltaCommits->front().through += 1;
+         CHECK(!ofBlock(altered));
+         altered = block;
+         altered.deltaCommits->pop_back();
+         CHECK(!ofBlock(altered));
+      }
+   };
+
+   for (const auto& c : doc["blocks"].GetArray())
+   {
+      INFO("block: " << c["name"].GetString());
+      const auto packed = unhex(c["block"]);
+      CHECK(both(packed));
+      CHECK(both(unhex(c["blockWithoutProofs"])));
+      // The hashes of the file, fed from the views
+      {
+         psio::pssz_view<Block> view{std::span<const char>{packed}};
+         const auto             transactions   = view.transactions();
+         const auto             subjectiveData = view.subjectiveData();
+         const auto             proofs         = view.proofs();
+         REQUIRE(!!proofs);
+         REQUIRE(subjectiveData.size() == transactions.size());
+         REQUIRE(proofs->size() == transactions.size());
+         BlockHashes hashes;
+         for (std::size_t i = 0; i < transactions.size(); ++i)
+         {
+            hashes.pushTransaction(psio::bytes(transactions[i]), subjectiveData[i]);
+            hashes.pushProofs((*proofs)[i]);
+         }
+         CHECK(hashes.executionHash() == checksum(c["executionHash"]));
+         CHECK(hashes.proofHash() == checksum(c["proofHash"]));
+         CHECK(hashes.trxHash() == checksum(c["trxHash"]));
+      }
+      auto block = psio::from_pssz<Block>(std::span<const char>{packed});
+      alterations(block);
+      block.proofs.reset();
+      alterations(block);
+   }
+   CHECK(both(unhex(doc["stored"]["block"])));
+   // With the record of failed events (made by the Rust node)
+   {
+      const auto& section = doc["failedEvents"];
+      CHECK(both(unhex(section["block"])));
+      CHECK(both(unhex(section["blockWithoutProofs"])));
+      alterations(psio::from_pssz<Block>(std::span<const char>{unhex(section["block"])}));
+   }
+   // With every section, and with the two optional ones there and empty
+   {
+      auto block = psio::from_pssz<Block>(std::span<const char>{unhex(doc["stored"]["block"])});
+      if (!block.proofs)
+      {
+         block.proofs.emplace(block.transactions.size());
+         block.proofHash = Block::proofHashOf(*block.proofs);
+      }
+      block.failedEvents = std::vector<char>{1, 2, 3, 4, 5};
+      DeltaCommit commit;
+      commit.producer = AccountNumber{"prod"};
+      commit.through  = 16;
+      commit.commit   = Checksum256{1, 2, 3};
+      commit.proof    = std::vector<char>{9, 8, 7};
+      block.deltaCommits.emplace().push_back(commit);
+      commit.producer = AccountNumber{"other"};
+      block.deltaCommits->push_back(commit);
+      auto seal = [](Block& b)
+      { b.header.trxHash = BlockHashes::trxHashOf(b.executionHash(), b.proofHash); };
+      seal(block);
+      alterations(block);
+      block.failedEvents->clear();
+      block.deltaCommits->clear();
+      seal(block);
+      alterations(block);
+   }
+   // Bytes that are not what this code packs: a member after the last
+   // one it knows. Both checks read the same block from them.
+   {
+      const auto block =
+          psio::from_pssz<Block>(std::span<const char>{unhex(doc["failedEvents"]["block"])});
+      REQUIRE(!block.transactions.empty());
+      BlockAndMore more{block.header,       block.transactions, block.subjectiveData,
+                        block.proofHash,    block.proofs,       block.failedEvents,
+                        block.deltaCommits, std::vector<char>{'m', 'o', 'r', 'e'}};
+      auto         packed = psio::to_pssz(more);
+      CHECK(packed != psio::to_pssz(block));
+      CHECK(!psio::validate_strict<Block>(psio::pssz{}, std::span<const char>{packed}).ok());
+      CHECK(psio::to_pssz(psio::from_pssz<Block>(std::span<const char>{packed})) ==
+            psio::to_pssz(block));
+      CHECK(both(packed));
+      more.subjectiveData[0].push_back({'x'});
+      CHECK(!both(psio::to_pssz(more)));
+   }
+   CHECK(matching >= 10);
+   CHECK(refused >= 30);
 }
 
 TEST_CASE("block sections: the record of failed events", "[block][block-sections][failed-events]")
