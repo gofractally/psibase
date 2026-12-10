@@ -56,7 +56,38 @@ export type Fresh = { bridge: 1; type: "fresh"; id: string };
  */
 export type Posted = { bridge: 1; type: "posted"; id: string; ok: boolean; by: string };
 const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
-export type Message = Ask | Heard | Answer | Post | Want | Posted | Here | Fresh;
+/**
+ * Sending page to window: "which network are you?", asked to CONNECT that
+ * network here (the front page's "Add a network"). No account is needed
+ * to answer: what is answered is that network's own public word.
+ */
+export type WhichNetwork = { bridge: 1; type: "network"; id: string };
+/**
+ * Window to sending page: its network's id; `claim`: that its block
+ * producers are its own, with the proof (bytes, base64url), which this
+ * network's relay checks when the person connects it; `name`: its proven
+ * name the same way, or "" where it has none it can prove yet. Advice
+ * until relay has checked it.
+ */
+export type Offered = { bridge: 1; type: "offered"; id: string; chain: string; claim: string; name: string };
+export type Message = Ask | Heard | Answer | Post | Want | Posted | Here | Fresh | WhichNetwork | Offered;
+const BYTES = /^[A-Za-z0-9_-]{1,2000000}$/;
+
+/** Bytes as text a message carries (base64url, no padding), and back. Null: not that. */
+export const toText = (bytes: ArrayLike<number>): string => {
+    let binary = "";
+    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+    return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+};
+export const toBytes = (text: string): number[] | null => {
+    if (text !== "" && !BYTES.test(text)) return null;
+    try {
+        const binary = atob(text.replace(/-/g, "+").replace(/_/g, "/"));
+        return Array.from(binary, (c) => c.charCodeAt(0));
+    } catch {
+        return null;
+    }
+};
 
 const keys = (value: object, ...names: string[]) => Object.keys(value).length === names.length && names.every((name) => name in value);
 
@@ -90,6 +121,12 @@ export const readMessage = (data: unknown): Message | null => {
         case "want":
             return keys(m, "bridge", "type", "id", "changes") && typeof m.changes === "number" && Number.isInteger(m.changes) && m.changes >= 0 && m.changes <= 0xffffffff
                 ? { bridge: 1, type: "want", id: m.id, changes: m.changes }
+                : null;
+        case "network":
+            return keys(m, "bridge", "type", "id") ? { bridge: 1, type: "network", id: m.id } : null;
+        case "offered":
+            return keys(m, "bridge", "type", "id", "chain", "claim", "name") && chain(m.chain) && typeof m.claim === "string" && BYTES.test(m.claim) && typeof m.name === "string" && (m.name === "" || BYTES.test(m.name))
+                ? { bridge: 1, type: "offered", id: m.id, chain: m.chain, claim: m.claim, name: m.name }
                 : null;
         case "posted":
             return keys(m, "bridge", "type", "id", "ok", "by") && typeof m.ok === "boolean" && typeof m.by === "string" && (m.by === "" || ACCOUNT.test(m.by))
