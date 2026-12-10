@@ -285,59 +285,79 @@ pub struct CardToken {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NetworkRow {
     pub chain: String,
+    pub channel: String,
     pub name: String,
     pub name_time: i64,
-    pub same_name: bool,
     pub endorsed: bool,
     pub any_one_producer: bool,
     pub changes: u32,
     pub tokens: Vec<CardToken>,
 }
 
-/// The networks this one knows, with what crossed.
-pub async fn networks() -> Result<Vec<NetworkRow>> {
-    let data = data(
-        "query { networks { chain name nameTime sameName endorsed anyOneProducer changes tokens { token wrapped homeName homeIssuer standing totals { sent sentUnits received receivedUnits returned returnedUnits day sentThatDay sentUnitsThatDay receivedThatDay receivedUnitsThatDay } } } }"
-            .to_string(),
-    )
-    .await?;
+/// The chains something has crossed to or from (hex), as the bridge counted.
+pub async fn crossed() -> Result<Vec<String>> {
+    let data = data("query { crossed }".to_string()).await?;
+    Ok(data["crossed"].as_array().map(|rows| rows.iter().filter_map(|row| row.as_str().map(str::to_lowercase)).collect()).unwrap_or_default())
+}
+
+/// Each asked network as this one holds it (none: relay holds no such
+/// channel), in the order asked: (chain, a channel to look on where the
+/// producers accepted none).
+pub async fn networks(asked: &[(String, Option<String>)]) -> Result<Vec<Option<NetworkRow>>> {
+    if asked.is_empty() {
+        return Ok(Vec::new());
+    }
+    const FIELDS: &str = "{ chain channel name nameTime endorsed anyOneProducer changes tokens { token wrapped homeName homeIssuer standing totals { sent sentUnits received receivedUnits returned returnedUnits day sentThatDay sentUnitsThatDay receivedThatDay receivedUnitsThatDay } } }";
+    let fields: String = asked
+        .iter()
+        .enumerate()
+        .map(|(i, (chain, channel))| match channel {
+            Some(channel) => format!(r#" n{i}: network(chain: "{chain}", channel: "{channel}") {FIELDS}"#),
+            None => format!(r#" n{i}: network(chain: "{chain}") {FIELDS}"#),
+        })
+        .collect();
+    let data = data(format!("query {{{fields} }}")).await?;
     let number = |value: &Value| value.as_str().and_then(|text| text.parse::<u128>().ok()).unwrap_or(0);
     let pair = |totals: &Value, count: &str, units: &str| (number(&totals[count]) as u64, number(&totals[units]));
-    let rows = data["networks"].as_array().ok_or_else(|| left_out("the networks"))?;
-    Ok(rows
-        .iter()
-        .map(|row| NetworkRow {
-            chain: row["chain"].as_str().unwrap_or_default().to_lowercase(),
-            name: row["name"].as_str().unwrap_or_default().to_string(),
-            name_time: row["nameTime"].as_str().and_then(|text| text.parse().ok()).unwrap_or(0),
-            same_name: row["sameName"].as_bool().unwrap_or(false),
-            endorsed: row["endorsed"].as_bool().unwrap_or(false),
-            any_one_producer: row["anyOneProducer"].as_bool().unwrap_or(false),
-            changes: row["changes"].as_u64().unwrap_or(0) as u32,
-            tokens: row["tokens"]
-                .as_array()
-                .map(|tokens| {
-                    tokens
-                        .iter()
-                        .map(|token| {
-                            let totals = &token["totals"];
-                            CardToken {
-                                token: token["token"].as_u64().unwrap_or(0) as u32,
-                                wrapped: token["wrapped"].as_bool().unwrap_or(false),
-                                home_name: token["homeName"].as_str().unwrap_or_default().to_string(),
-                                home_issuer: token["homeIssuer"].as_str().unwrap_or_default().to_string(),
-                                standing: number(&token["standing"]),
-                                sent: pair(totals, "sent", "sentUnits"),
-                                received: pair(totals, "received", "receivedUnits"),
-                                returned: pair(totals, "returned", "returnedUnits"),
-                                day: totals["day"].as_u64().unwrap_or(0) as u32,
-                                sent_that_day: pair(totals, "sentThatDay", "sentUnitsThatDay"),
-                                received_that_day: pair(totals, "receivedThatDay", "receivedUnitsThatDay"),
-                            }
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
+    Ok((0..asked.len())
+        .map(|i| {
+            let row = &data[format!("n{i}")];
+            if row.is_null() {
+                return None;
+            }
+            Some(NetworkRow {
+                chain: row["chain"].as_str().unwrap_or_default().to_lowercase(),
+                channel: row["channel"].as_str().unwrap_or_default().to_lowercase(),
+                name: row["name"].as_str().unwrap_or_default().to_string(),
+                name_time: row["nameTime"].as_str().and_then(|text| text.parse().ok()).unwrap_or(0),
+                endorsed: row["endorsed"].as_bool().unwrap_or(false),
+                any_one_producer: row["anyOneProducer"].as_bool().unwrap_or(false),
+                changes: row["changes"].as_u64().unwrap_or(0) as u32,
+                tokens: row["tokens"]
+                    .as_array()
+                    .map(|tokens| {
+                        tokens
+                            .iter()
+                            .map(|token| {
+                                let totals = &token["totals"];
+                                CardToken {
+                                    token: token["token"].as_u64().unwrap_or(0) as u32,
+                                    wrapped: token["wrapped"].as_bool().unwrap_or(false),
+                                    home_name: token["homeName"].as_str().unwrap_or_default().to_string(),
+                                    home_issuer: token["homeIssuer"].as_str().unwrap_or_default().to_string(),
+                                    standing: number(&token["standing"]),
+                                    sent: pair(totals, "sent", "sentUnits"),
+                                    received: pair(totals, "received", "receivedUnits"),
+                                    returned: pair(totals, "returned", "returnedUnits"),
+                                    day: totals["day"].as_u64().unwrap_or(0) as u32,
+                                    sent_that_day: pair(totals, "sentThatDay", "sentUnitsThatDay"),
+                                    received_that_day: pair(totals, "receivedThatDay", "receivedUnitsThatDay"),
+                                }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            })
         })
         .collect())
 }

@@ -20,7 +20,7 @@ import { type Other, type Windows, otherWindow } from "@/lib/other";
 import type { BridgePlugin, Connected, Network, Offered } from "@/lib/plugin";
 import * as W from "@/lib/portal-words";
 import { ADD, HISTORY, SEND, addPath, networkPath } from "@/lib/routes";
-import { newId, providerOf, readMessage, toBytes } from "@/lib/talk";
+import { newId, providerOf, readMessage } from "@/lib/talk";
 
 import { Button } from "@shared/shadcn/ui/button";
 import { Input } from "@shared/shadcn/ui/input";
@@ -340,7 +340,7 @@ export const NetworkPage = ({ plugin, name }: { plugin: BridgePlugin; name: stri
     );
 };
 
-type Found = { domain: string; claim: number[]; nameProof: number[]; offered: Offered };
+type Found = { domain: string; claim: string; nameProof: string; offered: Offered };
 
 /**
  * ADD A NETWORK, in three steps: where it is; whether it is the one
@@ -390,8 +390,8 @@ export const AddNetwork = ({
         if (!readMessage(question)) return;
         setSaid({ text: framed ? `${W.openInBarToLookUp(to)} ${W.lookingUp(to)}` : W.lookingUp(to), bad: false });
         window_.which(question, (offer) => {
-            const [claim, nameProof] = [toBytes(offer.claim), toBytes(offer.name)];
-            if (!claim || !nameProof) return setSaid({ text: W.noAnswer(to), bad: true });
+            // (Bytes travel as the plugin gives and takes them: hex. The message's reader has checked their form.)
+            const [claim, nameProof] = [offer.claim, offer.name];
             plugin
                 .call("offered", { claim })
                 .then((offered) => {

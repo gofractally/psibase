@@ -292,15 +292,16 @@ export class FakePlugin implements BridgePlugin {
             case "networks":
                 return done(this.networkRows);
             case "offered": {
-                // (Played: an offer's claim is the bytes of the chain's id as text.)
-                const chain = String.fromCharCode(...(a.claim as number[]));
+                // (Played: an offer's claim is the chain's id itself, in hex.)
+                const chain = String(a.claim);
                 const known = this.networkRows.find((row) => row.chain === chain);
                 return done({ chain, this_network: chain === HERE, known: known?.status ?? "", name_here: known?.name ?? "", changes: 2, any_one_producer: false, ...this.offeredMore });
             }
             case "connect": {
                 this.own();
-                const chain = String.fromCharCode(...(a.claim as number[]));
-                const name = String.fromCharCode(...(a.name_proof as number[]));
+                const chain = String(a.claim);
+                // (Played: a name's bytes are its letters.)
+                const name = (String(a.name_proof).match(/../g) ?? []).map((pair) => String.fromCharCode(parseInt(pair, 16))).join("");
                 this.networkRows = [...this.networkRows, { chain, name, name_time: 1_797_000_000, same_name: false, provider: String(a.provider), status: "proposed", changes: 2, tokens: [], sent: "0", received: "0" }];
                 this.changed();
                 const called = name || String(a.provider);
