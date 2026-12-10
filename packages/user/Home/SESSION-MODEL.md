@@ -1114,6 +1114,145 @@ run.
 - **OPEN:** whether it lands as an interim (the round stays) with step 2b,
   or only together with press-entry and the first-write question.
 
+### After the design book's attack on this part (12-10): what the design takes
+
+Seven findings, each folded into the design, and four things established by
+reading code (read, not run).
+
+**F1. A drawing fault in the dock page is worth more after the move.** It is
+then in the origin that signs: account-control actions, a session at every
+app's host, the device's whole record. Two containments were put forward:
+(a) the dock page's policy allows no inline style and requires trusted
+types, so a string set as markup throws; (b) anything an app or a plugin
+supplies (names, descriptions, notification text) is drawn in a sandboxed
+frame with no origin of its own, and only the dock's own fixed words are
+drawn by the core's page.
+- **The design takes BOTH, with (b) as the rule and (a) as the net.** (b)
+  is what bounds the fault: text an app supplied never reaches the DOM of
+  the origin that signs. (a) catches the core's own mistakes.
+- *What (b) costs:* one more frame for each place app text is shown (the
+  list's labels, a title, a notification, a description in the question),
+  a message protocol from the core to those frames that carries text only,
+  and layout that can no longer be a single flow (a label is a frame). It is
+  more work than the presenter itself. A cheaper form, **OPEN:** one
+  sandboxed frame draws the WHOLE of the dock's chrome from data the core
+  hands it, and the core's page draws nothing an app supplied and nothing
+  else either except the frames; the approval frame and the app frames stay
+  the core's own children.
+- *What (a) costs:* trusted types are enforced by Chromium; **OPEN:** Safari
+  and Firefox support, not checked; where a browser does not enforce it, (a)
+  is no net there and (b) carries the whole weight. No inline style means
+  the dock's layout is all in its stylesheet (it is today:
+  `packages/user/Home/postinstall.json:8` has `style-src 'self'`).
+
+**F2. The weakest framable page of the supervisor's origin bounds the
+dock.** From `packages/user/Supervisor/postinstall.json`: `/index.html` (the
+legacy supervisor), `/signed-in.html`, `/arrive.html`, `/outside.html` and
+`/host.html` all allow framing by any page of this network, and
+`/outside.html` has `connect-src https:`. Where same-site frames are not
+kept apart they share the dock's storage.
+- **The design takes:** `/outside.html` moves to an origin of its own (it is
+  the one page that talks to arbitrary hosts); `/index.html` is removed when
+  nothing needs it (see (iv) below: something still does); of the rest, only
+  `/host.html` must be framable by apps at all, `/signed-in.html` by any
+  page that asks "is this browser signed in" (the page library's quiet
+  check), and `/arrive.html` **OPEN** (I did not read who frames it).
+- **This comes BEFORE the trust records and the signing record live in that
+  store.**
+
+**F3. Framing widened to an origin: closed on the framing side.** A hostile
+top-level page cannot use it: `frame-ancestors` is checked against every
+ancestor. What remains is the supervisor's own other pages framing an app.
+**The design takes:** ONLY the dock page's policy has `frame-src` for the
+apps' hosts; every other page of the supervisor's site loses it (today the
+site-wide policy and several pages have `frame-src` wider than they need:
+to be narrowed page by page). An app's page is then framed, within that
+origin, by the dock page alone: which also answers how an app tells the
+dock page from another page of that origin. It need not: no other can frame
+it.
+
+**F4. The address form: `/dock.html#/@app/path`.** One path, one policy, no
+serving rule, and the app and its route are kept out of the request to the
+node.
+- *Established (ii):* the sites service picks the content policy by the
+  FILE SERVED, not the request's path: the policy is a field of the content
+  row, else the site's, else the default
+  (`packages/user/Sites/src/Sites.cpp:659-668`; set per file by `setCsp`,
+  `:893-912`). A page served in place of a missing file carries that page's
+  own policy (`:636-657`). So a fallback would not lose the policy; but the
+  supervisor's site has one fallback page for the whole site, and the
+  fragment form needs none.
+- *What it does to links:* `home.<network>/@app/path` redirects to
+  `supervisor.<network>/dock.html#/@app/path`. A fragment is not sent to the
+  node, so the redirect must be made by a page's script at `home`, not by
+  the node; or old links are let go.
+- *What it does to the back button:* the dock moves the fragment as the app
+  in front and its route change, with the history API, as it moves the path
+  today (`dock/main.ts`, `pushState` and `popstate`). A change of fragment
+  does not reload the page. A framed app's own history entries are the
+  tab's, as today. **OPEN:** whether a fragment change made by typing in the
+  address bar is handled as `popstate` is; it needs `hashchange` too.
+
+**F5. Whoever opened the dock's window keeps a handle on it.** A page that
+opened the dock (or was navigated from) can post messages to it.
+- **The design takes, structurally:** the core in dock mode takes requests
+  ONLY from frames it made, and does not also run the headless way of
+  hearing (the parent window, the app read from the message's origin). In
+  the code this is already the shape after step 2a: the core attaches no
+  listener; each entry page supplies exactly one
+  (`host/headless-listener.ts` for the headless page; held by a test that no
+  other file imports it).
+- A cross-origin-opener policy on the dock page, of the kind that still
+  keeps the windows the dock opens itself. *Established (iii):* the sites
+  service sends three headers of its own for a file (`ETag`,
+  `Content-Security-Policy`, `Cache-Control`;
+  `packages/user/Sites/src/Sites.cpp:686-701`) and has a per-path setting
+  for the policy alone. It CANNOT send a cross-origin-opener-policy header
+  today. That header cannot be set from the page. **So this needs a change
+  to the sites service** (a per-path header, or this one header as a
+  setting). Until then the structural rule above is what holds.
+- The dock page's `frame-src` for its own origin names the exact path of its
+  small opener frame.
+
+**F6. The address bar reads the supervisor's host over an app's content.**
+An app can draw a look-alike of the sign-in page or of an approval under
+the genuine address. **Design rule:** nothing the person must trust is drawn
+in an app's area, and the approval frame on top is kept visibly apart from
+it (its own bar, in the dock's chrome, which an app cannot reach). The
+sign-in rounds stay top-level pages of their own, never drawn inside the
+dock's stage. **OPEN:** a person cannot be made to notice the difference;
+this bounds what the dock itself does, not what a person believes.
+
+**F7. The entry check lands WITH the move, in the core.** Not as a later
+step: the dock page of the supervisor's origin never frames an app that is
+not entered as the account, from its first version.
+
+**Established (i): who controls the supervisor's files, and what pins
+them.** A site's files and policies are rows of the sites service written
+by the account itself as sender (`Sites.cpp:893-912` for the policy). So:
+whoever can authorize as the account `supervisor`. A package's accounts are
+created owned by the account that installs the package
+(`rust/psibase/src/package.rs:961`), so that is the installer (on a
+development chain, the account that booted it). The packages service
+records what was installed, with its owner and a manifest
+(`packages/user/Packages/include/services/user/Packages.hpp:104-116`), and
+a published package has a hash (`:45-71`). **I found nothing that checks a
+file being served against a recorded hash:** the record says what was
+installed, it does not pin what is served. **OPEN:** whether the installer's
+authority on a production network is a single key or the producers, which
+decides how many must agree to replace the page that signs.
+
+**Established (iv): what still uses `/index.html` of the supervisor.** The
+legacy supervisor's frame, loaded at the supervisor's root by the page
+library's older module (`lib/supervisor.ts:109-113`), which is used by
+`packages/shared-ui` (its hooks and library, on the legacy path) and by
+Favor (`packages/user/Favor/ui/src/api.ts`). So it cannot be removed until
+those are off it.
+
+**Added to the open list below:** who writes the dock's list of apps (today
+a file compiled into the page, `rust/psibase_client_plugin/apps.txt`; it
+decides which accounts the origin that signs will frame).
+
 ### What does NOT change
 
 - An app on its own host: the headless page, its messages, its partitioned
@@ -1138,8 +1277,19 @@ run.
 7. The vault's frame one level higher, in real Safari (5).
 8. App-supplied text as text in the new presenter, proven by a test (6).
 9. The Terminal as the one remaining case of a named app (8).
-10. Whether the entry check lands as an interim (9).
+10. (Settled by F7: the entry check lands with the move, in the core.)
 11. All of it is read, none run: the shape does not exist yet.
+12. Who writes the dock's list of apps (F7).
+13. Whether one sandboxed frame draws all of the dock's chrome, or one for
+    each piece of app text (F1); trusted types outside Chromium (F1).
+14. Who frames `/arrive.html` (F2).
+15. A fragment changed by typing (F4).
+16. The sites service cannot send a cross-origin-opener-policy header; it
+    needs a change (F5).
+17. Whether the installer's authority on a production network is one key or
+    the producers (i).
+18. Points 2 and 6 of this list are answered by F3, if the supervisor's
+    other pages lose `frame-src` for apps' hosts.
 
 ---
 
