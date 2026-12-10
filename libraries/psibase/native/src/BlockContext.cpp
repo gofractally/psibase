@@ -1084,7 +1084,13 @@ namespace psibase
       if (makeDelta)
          makeStateDelta();
 
-      return {session.writeRevision(status->head->blockId), status->head->blockId};
+      // What names the block's delta is written with the block's entry
+      // (doc/consensus/state-deltas.md, section 6). The delta is made on
+      // this thread, so it is there for a block this node produced as
+      // well: the node never has an entry of a block it ran without it.
+      return {session.writeRevision(status->head->blockId,
+                                    makeDelta ? std::optional{deltaRef} : std::nullopt),
+              status->head->blockId};
    }
 
    // The block's state delta: for every key the block wrote in a database
