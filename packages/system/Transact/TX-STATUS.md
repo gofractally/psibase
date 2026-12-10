@@ -417,12 +417,27 @@ fails."
    it; the signing check counts it among what it pins
    (`packages/user/Supervisor/ui/src/host/consent.ts`, EVIDENCE).
 2. **A key's signature** (the claim the key store adds for the account's own
-   key): a constant for each verify service, because the work is the same
-   every time. Where it is set: with the code that makes that claim, the
-   vault's signing path, one figure per kind of key (`verify-k1`,
-   `verify-r1`, …). **NOT ESTABLISHED:** which file that is; I did not read
-   the vault's signing path for this note. The figures themselves are to be
-   measured by the node session.
+   key): a constant for each kind of key (`verify-k1`, `verify-r1`, …).
+   **DECIDED (the owner, 12-09): the constant is MEASURED, not guessed.** His
+   words: "the constant used for the key side should be determined by
+   running the wasms with 100 different signature checks and taking the max
+   gas... or if there is variance run until statistically we have identified
+   the maximum likely gas cost for each sig type." Measured on the verify
+   wasm with the engine's own count; the node side's work. Three points
+   raised with the node side, OPEN:
+   - **The figure belongs to a pair: the verify service and its code.** It
+     must be measured again when that code changes. Where the browser reads
+     the figure that matches the code INSTALLED on the network it is talking
+     to is not settled (with the service, beside its code's hash; not a
+     constant compiled into a client).
+   - **An observed maximum can be exceeded** by a rarer input, and an
+     understated figure fails the claim. So either a worst case DERIVED from
+     the code, or an observed maximum plus a stated headroom.
+   - **The measurement is kept reproducible**, beside the engine's gas
+     vectors, so that anyone can run it again and get the figure.
+   Where the constant is used on the client: with the code that makes that
+   claim, the vault's signing path. **NOT ESTABLISHED:** which file that is;
+   I did not read the vault's signing path for this note.
 3. **A relay proof:** computed by the relay's plugin from the proof it has
    just built: so much for each producer's signature to check, each header,
    each change of producers not yet followed
