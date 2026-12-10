@@ -428,14 +428,31 @@ fails."
    each change of producers not yet followed
    (`packages/user/Relay/client-plugin`). The plugin knows these counts; the
    per-item figures are constants it shares with the verify service.
-4. **A safe margin.** Because the check is objective gas, the same proof
-   costs the same on every node: the figure can be computed exactly, and
-   the margin only has to cover a formula that is slightly off. Proposed:
-   the computed figure plus one item's worth, not a percentage. An
-   understated figure costs the person a failed transaction (and their
-   wait); an overstated one costs them the difference. A test in the
-   relay's plugin holds its formula against the verify service's real use
-   for proofs of several shapes.
+4. **How exact the stated figure can be, and the margin.** The owner
+   (12-09): "if the user runs the same wasm-injected gas metering in their
+   browser, they will get it exactly right; but we will only fail them if
+   they under-estimated. That gives us some flexibility. They get billed for
+   what they agreed to in the claim." So: a claim fails ONLY when stated is
+   less than used; it is billed the stated figure.
+   - **The present state (node side's fact).** The node's gas is not
+     injected into the wasm: it is the engine's own count (1 for each
+     operator, plus what the host charges: 500 for a host call, 1 for a host
+     byte, 20 for a byte of sha256; the rule and its test vectors are in
+     `rust/node/psizam/tests/engine-data/gas-vectors.txt` on the index
+     branches; not read by me). A browser gets the exact figure only with
+     an instrumenter that reproduces that count, and none exists. Until one
+     does, a plugin states a CONSTANT (a key's signature) or a COMPUTED
+     figure with headroom (a relay proof), which the rule allows.
+   - **What would make it exact:** an instrumenter in the browser that
+     reproduces the engine's count, run over the verify service's own wasm
+     with the claim and proof at hand.
+   - **The headroom meanwhile.** The check is objective, so the same proof
+     costs the same on every node; the headroom only has to cover a formula
+     that is slightly off. Proposed: the computed figure plus one item's
+     worth, not a percentage. An understated figure costs the person a
+     failed transaction (and their wait); an overstated one costs them the
+     difference. A test in the relay's plugin holds its formula against the
+     verify service's real use for proofs of several shapes.
 5. **The dock's first-write question** shows the two parts apart, because
    one is exact and one is not:
 
@@ -443,10 +460,11 @@ fails."
        Running it:            about 0.0042 PSI
 
    The first is the claims' stated gas times the price the browser read;
-   the second is the estimate of (f), with its caveats. **NOT ESTABLISHED:**
+   the second is the estimate of (f), with its caveats. The first is exact
+   IN GAS (it is what the claims state, and what is billed). **Still open:**
    whether the claim category's price can move between the question and
-   inclusion, as the spot prices of the others do; if it can, "exact" is "at
-   the price now".
+   inclusion, as the spot prices of the others do; if it can, the fuel shown
+   is "at the price now".
 6. **The signing record and the notification** (SESSION-MODEL.md Part C)
    carry the claim charge as its own figure beside the rest, as `Billed`
    does (`claim_units`, `claim_cost`).
