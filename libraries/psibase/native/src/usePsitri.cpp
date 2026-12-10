@@ -10,6 +10,7 @@
 #include <psibase/Socket.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/headerValidation.hpp>
+#include <psibase/stateDelta.hpp>
 #include <psibase/storage.hpp>
 #include <psibase/storageLayout.hpp>
 
@@ -835,8 +836,8 @@ namespace psibase
          storage::delta::mark  marks[numTrees];
          std::size_t           written = 0;
       };
-      // The keys the open write session wrote or removed in the `native`
-      // and `service` databases, in the order of the writes, when the
+      // The keys the open write session wrote or removed in the databases
+      // a state delta covers, in the order of the writes, when the
       // session keeps them (Database::logWrites): what a block's state
       // delta is made from (doc/consensus/state-deltas.md, section 2). A
       // nested session that is abandoned takes its keys with it.
@@ -1547,9 +1548,19 @@ namespace psibase
    {
       impl->logWrites = on;
    }
-   std::vector<std::pair<DbId, std::vector<char>>> Database::takeWritten()
+   Database::WriteLog Database::takeWritten()
    {
       return std::exchange(impl->written, {});
+   }
+   void Database::appendWritten(WriteLog&& records)
+   {
+      for (const auto& record : records)
+         check(state_delta::isCovered(record.first),
+               "the write log holds writes to the databases of a state delta only");
+      if (!impl->logWrites)
+         return;
+      impl->written.insert(impl->written.end(), std::make_move_iterator(records.begin()),
+                           std::make_move_iterator(records.end()));
    }
 
    void Database::abortSubjective()
@@ -1631,7 +1642,7 @@ namespace psibase
           {
              check(!isNodeRecord(db),
                    "the node's records are not written through a database session");
-             if (impl->logWrites && (db == DbId::native || db == DbId::service))
+             if (impl->logWrites && state_delta::isCovered(db))
                 impl->written.emplace_back(db, std::vector<char>(key.begin(), key.end()));
              if (isIndependent(db))
                 impl->subjectiveWrite();
@@ -1652,7 +1663,7 @@ namespace psibase
           {
              check(!isNodeRecord(db),
                    "the node's records are not written through a database session");
-             if (impl->logWrites && (db == DbId::native || db == DbId::service))
+             if (impl->logWrites && state_delta::isCovered(db))
                 impl->written.emplace_back(db, std::vector<char>(key.begin(), key.end()));
              if (isIndependent(db))
                 impl->subjectiveWrite();

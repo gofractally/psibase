@@ -307,14 +307,26 @@ namespace psibase
 
       void clearTemporary();
 
-      // The keys the open write session wrote or removed in the `native`
-      // and `service` databases are kept from here on, in the order of
-      // the writes and without those of a nested session that was
-      // abandoned: what a block's state delta is made from
-      // (doc/consensus/state-deltas.md, section 2). takeWritten gives
-      // them up; a session that ends drops them.
-      void logWrites(bool on);
-      std::vector<std::pair<DbId, std::vector<char>>> takeWritten();
+      // The write log of a block. The keys the open write session wrote
+      // or removed in the databases a state delta covers
+      // (state_delta::isCovered: `native`, `service`, `events1` to
+      // `events3`) are kept from here on, in the order of the writes and
+      // without those of a nested session that was abandoned: what a
+      // block's state delta is made from (doc/consensus/state-deltas.md,
+      // sections 2 and 14). takeWritten gives them up; a session that
+      // ends drops them.
+      using WriteLog = std::vector<std::pair<DbId, std::vector<char>>>;
+      void     logWrites(bool on);
+      WriteLog takeWritten();
+      // The records another writer made of its own writes for this block
+      // (an index thread's session, which logs and takes them the same
+      // way) join this session's log, at its end (header-v2.md, M5, 3:
+      // after the join and before the block's delta is closed). Nothing
+      // if this session keeps no log. A record names the database by its
+      // DbId and must be of a database a delta covers. The delta is made
+      // from the rows as this session reads them when it is made, so the
+      // other writer's rows must be this session's by then.
+      void appendWritten(WriteLog&& records);
 
       // TODO: kvPutRaw, kvRemoveRaw: return deltas
       // TODO: getters: pass in input buffers instead of returning KVResult
