@@ -47,6 +47,11 @@ pub enum Kind {
     /// A change of the producers or of the algorithm made during the
     /// chaos, with a byzantine producer where the sets tolerate one.
     Joint,
+    /// Four BFT producers of which TWO are byzantine: more than the one
+    /// that four tolerate. Not one of [`KINDS`]: nothing is promised here,
+    /// and the run is there to show that the checks of this harness see a
+    /// chain that forks (`fuzz_sees_the_fork_that_too_many_byzantine_producers_make`).
+    TooManyByzantine,
 }
 
 pub const KINDS: [Kind; 4] = [Kind::Cft, Kind::Bft, Kind::Forgetful, Kind::Joint];
@@ -57,6 +62,7 @@ fn kind_named(name: &str) -> Kind {
         "bft" => Kind::Bft,
         "forgetful" => Kind::Forgetful,
         "joint" => Kind::Joint,
+        "too-many-byzantine" => Kind::TooManyByzantine,
         other => panic!("SIM_FUZZ_KIND={other}: one of cft, bft, forgetful, joint"),
     }
 }
@@ -67,6 +73,7 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Bft => "bft",
         Kind::Forgetful => "forgetful",
         Kind::Joint => "joint",
+        Kind::TooManyByzantine => "too-many-byzantine",
     }
 }
 
@@ -88,6 +95,9 @@ struct Byzantine {
     /// Messages it has seen, to send again.
     seen: Vec<Message>,
     max_term: TermNum,
+    /// The other byzantine producers: they act as one, and this one signs
+    /// with their names too where it says so (`split`).
+    allies: Vec<String>,
     /// What it has sent, by kind (for the report of a run).
     sent: BTreeMap<&'static str, u64>,
 }
@@ -109,6 +119,7 @@ impl Byzantine {
             commits: BTreeMap::new(),
             seen: Vec::new(),
             max_term: 0,
+            allies: Vec::new(),
             sent: BTreeMap::new(),
         }
     }
@@ -295,8 +306,68 @@ impl Byzantine {
         list
     }
 
+    /// The attack that more than f byzantine producers win and f do not:
+    /// a view of its own, started on a block that was prepared, and in it
+    /// two blocks of one height, each shown to a part of the nodes as
+    /// prepared and committed by this producer and its allies.
+    fn split(&mut self, sim: &mut Sim, rng: &mut Rng) {
+        let links = self.links(sim);
+        if links.is_empty() {
+            return;
+        }
+        // The newest block that somebody else was seen to prepare.
+        let Some(prev) = self
+            .pool
+            .iter()
+            .rev()
+            .find(|block| self.prepares.get(&block.info.blockId).is_some_and(|who| who.iter().any(|p| *p != self.me())))
+            .cloned()
+        else {
+            return;
+        };
+        // The next view that this producer leads.
+        let n = self.producers.len().max(1) as u32;
+        let mine = self.producers.iter().position(|p| *p == self.me()).unwrap_or(0) as u32;
+        let mut term = self.max_term + 1;
+        while term % n != mine {
+            term += 1;
+        }
+        let mut gang: Vec<String> = vec![self.name.clone()];
+        gang.extend(self.allies.iter().cloned());
+        let mut preparers: BTreeSet<AccountNumber> = self.prepares.get(&prev.info.blockId).cloned().unwrap_or_default();
+        preparers.extend(gang.iter().map(|name| account(name)));
+        let preparers: Vec<String> = preparers.iter().map(|p| p.to_string()).collect();
+        let preparers: Vec<&str> = preparers.iter().map(|p| p.as_str()).collect();
+        for name in &gang {
+            let msg = make_view_change_prepared(name, term, &prev.info, &preparers);
+            for &link in &links {
+                sim.puppet_send_on(link, &msg);
+            }
+        }
+        let one = make_block(&prev, &self.name, term);
+        let mut two = one.clone();
+        two.block.block.header.time = psibase::BlockTime::from_ticks(one.block.block.header.time.ticks() + 1 + rng.below(1000) as i64);
+        for (i, &link) in links.iter().enumerate() {
+            let block = if (i + rng.below(2) as usize) % 2 == 0 { &one } else { &two };
+            sim.puppet_send_on(link, &block.message());
+            for name in &gang {
+                sim.puppet_send_on(link, &make_prepare(block, name));
+            }
+            for name in &gang {
+                sim.puppet_send_on(link, &make_commit(block, name));
+            }
+        }
+        self.max_term = term;
+        for block in [one, two] {
+            self.known.insert(block.id());
+            self.pool.push(block.arg());
+        }
+        self.count("split");
+    }
+
     fn act(&mut self, sim: &mut Sim, rng: &mut Rng) {
-        match rng.below(14) {
+        match rng.below(15) {
+            14 => self.split(sim, rng),
             0..=2 => {
                 // A block on a block it knows.
                 let prev = self.some_block(rng);
@@ -497,6 +568,7 @@ pub fn run(seed: u64, kind: Kind) -> Outcome {
             (bft(&NAMES[..n]), NAMES[n - faulty..n].to_vec(), None)
         }
         Kind::Forgetful => (bft(&NAMES[..4]), Vec::new(), None),
+        Kind::TooManyByzantine => (bft(&NAMES[..4]), NAMES[2..4].to_vec(), None),
         Kind::Joint => match rng.below(7) {
             // (d, where there is one, is byzantine: every BFT set it is in
             // tolerates one; it is in no CFT set)
@@ -522,6 +594,12 @@ pub fn run(seed: u64, kind: Kind) -> Outcome {
         .iter()
         .map(|name| Byzantine::new(&mut sim, name, &start, root.clone()))
         .collect();
+    if kind == Kind::TooManyByzantine {
+        let names: Vec<String> = byzantine.iter().map(|b| b.name.clone()).collect();
+        for b in &mut byzantine {
+            b.allies = names.iter().filter(|name| **name != b.name).cloned().collect();
+        }
+    }
     for b in &byzantine {
         b.connect(&mut sim);
     }
@@ -721,6 +799,34 @@ fn fuzz_bft_with_a_forgetful_producer() {
 #[test]
 fn fuzz_a_change_of_the_producers() {
     run_seeds(1..=8, &[Kind::Joint]);
+}
+
+/// The safety check is real: with two byzantine producers of four (one
+/// more than the protocol tolerates) the same fuzzer, with the same
+/// mutations, makes two honest nodes take different blocks as irreversible,
+/// and the harness says so. (Which seeds do is a property of the fuzzer as
+/// it is; when it changes, the range may have to.)
+#[test]
+fn fuzz_sees_the_fork_that_too_many_byzantine_producers_make() {
+    let mut seen = Vec::new();
+    let mut other = Vec::new();
+    for seed in 1..=40u64 {
+        if let Err(panic) = std::panic::catch_unwind(|| run(seed, Kind::TooManyByzantine)) {
+            let text = panic
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default();
+            let first = text.lines().next().unwrap_or("").to_string();
+            if first.starts_with("SAFETY") {
+                seen.push(seed);
+            } else {
+                other.push(format!("{seed}: {first}"));
+            }
+        }
+    }
+    eprintln!("too many byzantine producers: a fork seen with seeds {seen:?}; other failures: {other:#?}");
+    assert!(!seen.is_empty(), "no seed of 40 made the chain fork: the check, or the byzantine producer, has lost its teeth");
 }
 
 /// A run is a function of its seed.
