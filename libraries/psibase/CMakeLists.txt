@@ -15,6 +15,7 @@ function(add suffix)
         common/src/blockStore.cpp
         common/src/crypto.cpp
         common/src/db.cpp
+        common/src/indexRequests.cpp
         common/src/KvMerkle.cpp
         common/src/nativeTables.cpp
         common/src/pem.cpp

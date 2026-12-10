@@ -89,6 +89,17 @@ target_link_libraries(HealthTests PRIVATE psibase Catch2::Catch2WithMain Threads
 add_test(NAME HealthTests COMMAND HealthTests)
 set_tests_properties(HealthTests PROPERTIES TIMEOUT 60)
 
+# The byte forms of index requests (indexRequests.hpp) against the vectors
+# the Rust node writes from its own code (INDEX-THREADS.md, "Vectors").
+add_executable(IndexBytesTests IndexBytesTests.cpp)
+target_compile_definitions(IndexBytesTests PRIVATE
+    PSIBASE_INDEX_BYTES_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/index-bytes-vectors.txt"
+    PSIBASE_STANDARD_OPEN_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/standard-open-vectors.txt")
+target_link_directories(IndexBytesTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(IndexBytesTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+add_test(NAME IndexBytesTests COMMAND IndexBytesTests)
+set_tests_properties(IndexBytesTests PROPERTIES TIMEOUT 60)
+
 add_executable(UiEventsTests UiEventsTests.cpp)
 target_link_directories(UiEventsTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(UiEventsTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
