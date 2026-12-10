@@ -457,8 +457,10 @@ if (PHASE === "2") {
         await until("no token is shown", async () => (await t("token-tile").count()) > 0, 60000);
         const tiles = await t("token-tile").evaluateAll((tiles) => tiles.map((tile) => `${tile.querySelector('[data-testid="tile-name"]').textContent} ${tile.querySelector('[data-testid="tile-where"]').textContent}: ${Array.from(tile.querySelectorAll("dl > div"), (d) => `${d.querySelector("dt").textContent} ${d.querySelector("dd").textContent}`).join(", ")}`));
         if (await t("network-card").count()) throw new Error("the Token Bridge shows a network's card");
+        // (Its profile is kept on this network: called by its profile's name, with its icon, for a visitor too.)
+        await until("the network in the line has no icon", async () => (await t("send-to-picture").count()) > 0, 30000);
         await plainWords('main[data-testid="bridge"]');
-        return `“${line}”; ${tiles.join(" | ")}; ${await shot("bridge-visitor")}`;
+        return `“${line}” (with its icon); ${tiles.join(" | ")}; ${await shot("bridge-visitor")}`;
     });
     await step("Q2", "THE RELAY APP'S PAGE as a visitor sees it: the network's card says Connected, how it is secured and when this network last heard from it", async () => {
         await page.goto(`${RELAY}/`);
