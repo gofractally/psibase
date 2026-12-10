@@ -16,8 +16,10 @@
 
 #include <catch2/catch_all.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -227,9 +229,80 @@ TEST_CASE("producer message: a producer with no route is counted", "[producer-me
    CHECK(net.unrouted(0) - unroutedBefore == 2);
    CHECK(net.received(1) - b == 2);
    CHECK(net.received(2) == c);
-   // It is said once in ten seconds at most, with how many messages it
-   // was since
+   // It is said for each, and is no warning: c has had no route for two
+   // seconds, not for the ten after which it is one
+   // (UnroutedProducers::note, below).
    CHECK(logged.count("A service's message for the producers did not go to 1 of them: this node "
-                      "has no route to c (1 such messages since this was last said)") == 1);
-   CHECK(logged.count("A service's message for the producers did not go to") == 1);
+                      "has no route to c") == 2);
+   CHECK(logged.count("has had no route to") == 0);
+}
+
+// ---- when a producer with no route is a warning ----
+//
+// The twin of unrouted_tests in rust/node/psinode/src/producer.rs.
+
+namespace
+{
+   using Warning = std::optional<UnroutedProducers::Warning>;
+   Warning warning(std::vector<AccountNumber> producers, std::uint64_t messages)
+   {
+      return UnroutedProducers::Warning{std::move(producers), messages};
+   }
+}  // namespace
+
+// A producer with no route is a warning only when it has had none for
+// the period, with messages for it all the while, and this node has a
+// peer.
+TEST_CASE("producer message: a producer without a route is a warning only after a while",
+          "[producer-message][unrouted]")
+{
+   const AccountNumber b{"b"}, c{"c"};
+   const auto          start = std::chrono::steady_clock::now();
+   const auto          at    = [&](int ms) { return start + std::chrono::milliseconds(ms); };
+   UnroutedProducers   unrouted;
+   // Right after a start: b is not connected yet. Not a warning.
+   CHECK(unrouted.note({c}, {b}, 1, at(0)) == std::nullopt);
+   CHECK(unrouted.note({c}, {b}, 1, at(5'000)) == std::nullopt);
+   CHECK(unrouted.note({c}, {b}, 1, at(9'999)) == std::nullopt);
+   // Still none after the period: a warning, with the messages so far.
+   CHECK(unrouted.note({c}, {b}, 1, at(10'000)) == warning({b}, 4));
+   // Not said again at once.
+   CHECK(unrouted.note({c}, {b}, 1, at(12'000)) == std::nullopt);
+   CHECK(unrouted.note({c}, {b}, 1, at(20'000)) == warning({b}, 2));
+   // The route is there: the producer starts anew when it is lost again.
+   CHECK(unrouted.note({b, c}, {}, 1, at(21'000)) == std::nullopt);
+   CHECK(unrouted.note({c}, {b}, 1, at(31'000)) == std::nullopt);
+   CHECK(unrouted.note({c}, {b}, 1, at(40'999)) == std::nullopt);
+   CHECK(unrouted.note({c}, {b}, 1, at(41'000)) == warning({b}, 3));
+}
+
+TEST_CASE("producer message: a node without a peer does not warn", "[producer-message][unrouted]")
+{
+   const AccountNumber b{"b"}, c{"c"};
+   const auto          start = std::chrono::steady_clock::now();
+   const auto          at    = [&](int ms) { return start + std::chrono::milliseconds(ms); };
+   UnroutedProducers   unrouted;
+   CHECK(unrouted.note({}, {b, c}, 0, at(0)) == std::nullopt);
+   CHECK(unrouted.note({}, {b, c}, 0, at(8'000)) == std::nullopt);
+   CHECK(unrouted.note({}, {b, c}, 0, at(16'000)) == std::nullopt);
+   // With a peer, and both without a route for that long: a warning.
+   CHECK(unrouted.note({}, {b, c}, 1, at(17'000)) == warning({b, c}, 4));
+}
+
+// Only the producers that have had no route for the period are named,
+// and a producer nothing was tried for in the period starts anew.
+TEST_CASE("producer message: each producer without a route has its own time",
+          "[producer-message][unrouted]")
+{
+   const AccountNumber b{"b"}, c{"c"};
+   const auto          start = std::chrono::steady_clock::now();
+   const auto          at    = [&](int ms) { return start + std::chrono::milliseconds(ms); };
+   UnroutedProducers   unrouted;
+   CHECK(unrouted.note({c}, {b}, 2, at(0)) == std::nullopt);
+   CHECK(unrouted.note({}, {b, c}, 2, at(6'000)) == std::nullopt);
+   CHECK(unrouted.note({}, {b, c}, 2, at(11'000)) == warning({b}, 3));
+   // No message for a long time: what is known of b and c is old.
+   CHECK(unrouted.note({}, {b, c}, 2, at(60'000)) == std::nullopt);
+   CHECK(unrouted.note({}, {b, c}, 2, at(69'000)) == std::nullopt);
+   CHECK(unrouted.note({}, {b, c}, 2, at(70'000)) == warning({b, c}, 3));
 }
