@@ -2445,8 +2445,14 @@ namespace psibase::net
       //   dropped. The message is not signed and comes from any peer.
       // * DeltaRevealMessage: the id of a set. A producer that holds the
       //   id of a set which the commits in its head let a block reveal
-      //   sends it to the producers once (C7), so a leader that does not
-      //   have the set has its id.
+      //   sends it to the producers (C7), so a leader that does not have
+      //   the set has its id, and again every deltaCommitOfferAgain until
+      //   a block reveals it. The message is not signed: the id is kept
+      //   only if a commit this node has (in its head, or held and so
+      //   verified) is to it.
+      // * After each block every node forgets what a reveal has closed
+      //   (ForkDb::forgetClosedDeltaAttest): what a node holds is bounded
+      //   whether it makes blocks or not.
       // * A set is attested when the block that reveals it is
       //   irreversible (C8): logged, and kept as delta_set_attested.
       // How long a producer waits before it offers a commit of its own
@@ -2462,8 +2468,9 @@ namespace psibase::net
          // The newest set that became attested while this node ran, and
          // the block that revealed it
          std::optional<std::pair<BlockNum, DeltaSetRef>> attested;
-         // The checkpoints whose id this node has sent to the producers
-         std::vector<BlockNum> told;
+         // The sets whose id this node has sent to the producers, and
+         // when last
+         std::vector<std::pair<DeltaSetRef, typename Timer::clock_type::time_point>> told;
          // The checkpoints this node has committed to
          std::vector<BlockNum> committed;
          // What the merge thread's slot held when it was read last
@@ -2480,6 +2487,9 @@ namespace psibase::net
          std::uint64_t commitsRefused  = 0;
          std::uint64_t revealsSent     = 0;
          std::uint64_t revealsReceived = 0;
+         // Ids that came and were not kept: no commit this node has is to
+         // them, or their checkpoint is closed
+         std::uint64_t revealsRefused = 0;
       };
       DeltaAttestState deltaAttestState;
       // The slot of this node's merge thread, if it has one: the last
@@ -2497,8 +2507,7 @@ namespace psibase::net
       // This node has the set `id` at the checkpoint `through`
       void delta_set_finished(BlockNum through, const Checksum256& id)
       {
-         if (!chain().knowDeltaSet(DeltaSetRef{.through = through, .id = id}))
-            return;
+         chain().knowDeltaSet(DeltaSetRef{.through = through, .id = id});
          if (std::ranges::find(deltaAttestState.committed, through) !=
              deltaAttestState.committed.end())
             return;
@@ -2605,7 +2614,15 @@ namespace psibase::net
       void recv(peer_id, const DeltaRevealMessage& msg)
       {
          ++deltaAttestState.revealsReceived;
-         chain().knowDeltaSet(DeltaSetRef{.through = msg.through, .id = msg.id});
+         try
+         {
+            chain().learnDeltaSet(DeltaSetRef{.through = msg.through, .id = msg.id});
+         }
+         catch (std::exception& e)
+         {
+            ++deltaAttestState.revealsRefused;
+            PSIBASE_LOG(logger, debug) << e.what();
+         }
       }
 
       // After a block was made or taken: what became attested, and the
@@ -2627,6 +2644,16 @@ namespace psibase::net
             }
          }
          offer_own_delta_commits_again();
+         // Every node, whether it makes blocks or not: what a reveal has
+         // closed is forgotten
+         try
+         {
+            chain().forgetClosedDeltaAttest();
+         }
+         catch (std::exception& e)
+         {
+            PSIBASE_LOG(logger, debug) << "delta attest: " << e.what();
+         }
          for (const auto& [block, set] : chain().takeDeltaSetsAttested())
          {
             PSIBASE_LOG(logger, info)
@@ -2650,21 +2677,29 @@ namespace psibase::net
             return;
          }
          std::erase_if(deltaAttestState.told,
-                       [&](BlockNum through) { return through <= revealed; });
+                       [&](const auto& told) { return told.first.through <= revealed; });
          std::erase_if(deltaAttestState.committed,
                        [&](BlockNum through) { return through <= revealed; });
+         // (told again every deltaCommitOfferAgain until a block reveals
+         // it: the one told may not have had the commits that vouch for
+         // the id yet)
+         const auto               now = Timer::clock_type::now();
          std::vector<DeltaSetRef> candidates;
          for (const auto& set : chain().getDeltaSetsKnown())
          {
-            if (set.through > revealed && std::ranges::find(deltaAttestState.told, set.through) ==
-                                              deltaAttestState.told.end())
+            if (set.through > revealed &&
+                !std::ranges::any_of(deltaAttestState.told, [&](const auto& told) {
+                   return told.first == set && now - told.second < deltaCommitOfferAgain;
+                }))
                candidates.push_back(set);
          }
          for (const auto& set : candidates)
          {
             if (chain().deltaSetRevealable(set))
             {
-               deltaAttestState.told.push_back(set.through);
+               std::erase_if(deltaAttestState.told,
+                             [&](const auto& told) { return told.first == set; });
+               deltaAttestState.told.emplace_back(set, now);
                ++deltaAttestState.revealsSent;
                network().multicast_producers(
                    DeltaRevealMessage{.through = set.through, .id = set.id});
