@@ -70,9 +70,10 @@ pub async fn channel_for(service: &str, chain: &str, given: Option<&str>) -> std
 }
 
 /// What this chain holds of a channel's name: (name or empty, its
-/// time, its serial, the other channels with the same name).
-pub async fn name_of(channel: &str) -> Result<(String, i64, u32, Vec<String>)> {
-    let data = data("query { chains { channel name nameTime nameSerial sameName } }".to_string()).await?;
+/// time, its serial, the other channels with the same name, the
+/// description that came with it).
+pub async fn name_of(channel: &str) -> Result<(String, i64, u32, Vec<String>, String)> {
+    let data = data("query { chains { channel name description nameTime nameSerial sameName } }".to_string()).await?;
     let row = data["chains"]
         .as_array()
         .and_then(|rows| rows.iter().find(|row| row["channel"].as_str().map(str::to_lowercase).as_deref() == Some(channel)))
@@ -82,6 +83,7 @@ pub async fn name_of(channel: &str) -> Result<(String, i64, u32, Vec<String>)> {
         row["nameTime"].as_str().and_then(|n| n.parse().ok()).unwrap_or(0),
         row["nameSerial"].as_u64().unwrap_or(0) as u32,
         row["sameName"].as_array().map(|all| all.iter().filter_map(|c| c.as_str().map(str::to_lowercase)).collect()).unwrap_or_default(),
+        row["description"].as_str().unwrap_or("").to_string(),
     ))
 }
 
@@ -128,7 +130,7 @@ pub async fn own_claim() -> Result<Vec<u8>> {
 /// gives them.
 pub async fn networks(first: u32, after: Option<&str>) -> Result<crate::api::Networks> {
     let after = after.map(|after| format!(r#", after: "{after}""#)).unwrap_or_default();
-    let data = data(format!("query {{ networks(first: {first}{after}) {{ rows {{ channel chain name nameTime sameName endorsed anyOneProducer changes latestCheckpoint {{ number time }} }} more }} }}")).await?;
+    let data = data(format!("query {{ networks(first: {first}{after}) {{ rows {{ channel chain name description nameTime sameName endorsed anyOneProducer changes latestCheckpoint {{ number time }} }} more }} }}")).await?;
     let page = &data["networks"];
     // (The service's answer is GraphQL: an id is hex text in it.)
     let id = |value: &Value| value.as_str().and_then(relay_core::unhex32).map(|id| id.to_vec());
@@ -139,6 +141,7 @@ pub async fn networks(first: u32, after: Option<&str>) -> Result<crate::api::Net
             channel: id(&row["channel"]).ok_or_else(|| left_out("a channel's id"))?,
             chain: id(&row["chain"]).ok_or_else(|| left_out("a channel's chain"))?,
             name: row["name"].as_str().unwrap_or("").to_string(),
+            description: row["description"].as_str().unwrap_or("").to_string(),
             name_time: seconds(&row["nameTime"]),
             same_name: row["sameName"].as_array().map(|all| all.iter().filter_map(id).collect()).unwrap_or_default(),
             endorsed: row["endorsed"].as_bool().unwrap_or(false),
@@ -149,6 +152,15 @@ pub async fn networks(first: u32, after: Option<&str>) -> Result<crate::api::Net
         });
     }
     Ok(crate::api::Networks { rows, more: page["more"].as_bool().unwrap_or(false) })
+}
+
+/// When a channel (hex) was registered and by whom, and when it was
+/// endorsed, as this chain's relay reads its history events.
+pub async fn connected(channel: &str) -> Result<crate::api::Connected> {
+    let data = data(format!(r#"query {{ connected(channel: "{channel}") {{ registeredBy registeredTime endorsedTime }} }}"#)).await?;
+    let seen = &data["connected"];
+    let seconds = |value: &Value| value.as_str().and_then(|n| n.parse::<i64>().ok());
+    Ok(crate::api::Connected { registered_by: seen["registeredBy"].as_str().unwrap_or("").to_string(), registered_time: seconds(&seen["registeredTime"]).unwrap_or(0), endorsed_time: seconds(&seen["endorsedTime"]) })
 }
 
 /// What this chain calls itself with its whole proof (the pssz of

@@ -31,6 +31,20 @@ mod tables {
         fn by_key(&self) {}
     }
 
+    /// A SHORT DESCRIPTION OF THE NETWORK, in its own words: plain text,
+    /// at most [`crate::MAX_DESCRIPTION`] characters. No row: none, which
+    /// is the empty text. It goes out with the name, in the name event.
+    #[table(name = "DescriptionTable", index = 2)]
+    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Description {
+        pub description: String,
+    }
+
+    impl Description {
+        #[primary_key]
+        fn by_key(&self) {}
+    }
+
     impl Default for NetworkName {
         fn default() -> Self {
             NetworkName {
@@ -54,6 +68,19 @@ pub struct NameEvent {
     pub time: i64,
     /// The network's name: an account name.
     pub name: String,
+    /// What the network says of itself: plain text, at most
+    /// [`MAX_DESCRIPTION`] characters; empty: nothing.
+    pub description: String,
+}
+
+/// The most characters a network's description has.
+pub const MAX_DESCRIPTION: usize = 80;
+
+/// Whether `text` may be a network's description: at most
+/// [`MAX_DESCRIPTION`] characters, none of them a control character (one
+/// line of plain text).
+pub fn is_description(text: &str) -> bool {
+    text.chars().count() <= MAX_DESCRIPTION && !text.chars().any(char::is_control)
 }
 
 /// The key of the name event: the four bytes `name`.
@@ -122,6 +149,30 @@ mod service {
         Wrapper::emit().history().networkNameChanged(name);
     }
 
+    /// Sets what the network says of itself, shown beside its name
+    /// wherever the name is: one line of plain text, at most 80
+    /// characters; empty removes it. Only the `branding` account. A
+    /// change is emitted at once with the name, as a new name event, so
+    /// that another chain can be shown a proof of it.
+    #[action]
+    #[allow(non_snake_case)]
+    fn setDescription(description: String) {
+        assert_eq!(get_sender(), SERVICE, "Only the 'branding' account is authorized to set network branding");
+        if !crate::is_description(&description) {
+            abort_message("a network's description is one line of plain text, at most 80 characters");
+        }
+        let table = DescriptionTable::new();
+        if table.get_index_pk().get(&()).unwrap_or_default().description == description {
+            return;
+        }
+        match description.is_empty() {
+            true => table.erase(&()),
+            false => table.put(&Description { description }).unwrap(),
+        }
+        let name = NetworkNameTable::read().get_index_pk().get(&()).unwrap_or_default().name;
+        emit_name(&name);
+    }
+
     fn status() -> StatusRow {
         let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
         kv_get::<StatusRow, _>(&native, &status_key()).unwrap().unwrap()
@@ -134,15 +185,16 @@ mod service {
         sha256(&psio::to_pssz(&status.consensus.current))
     }
 
-    /// Emits the name as a merkle event (emitter this service, key
-    /// `name`, value `NameEvent`), and writes down that it did. Nothing
-    /// here depends on what the emission answers.
+    /// Emits the name and the description as a merkle event (emitter
+    /// this service, key `name`, value `NameEvent`), and writes down that
+    /// it did. Nothing here depends on what the emission answers.
     fn emit_name(name: &str) {
         let table = EmittedTable::new();
         let serial = table.get_index_pk().get(&()).map_or(0, |row| row.serial) + 1;
         let status = status();
         let time = status.current.time.floor::<psio::time::Seconds>().ticks();
-        services::merkle::Wrapper::call().emit(0, crate::NAME_KEY.to_vec(), psio::to_pssz(&crate::NameEvent { serial, time, name: name.to_string() }), crate::NAME_DAYS);
+        let description = DescriptionTable::read().get_index_pk().get(&()).unwrap_or_default().description;
+        services::merkle::Wrapper::call().emit(0, crate::NAME_KEY.to_vec(), psio::to_pssz(&crate::NameEvent { serial, time, name: name.to_string(), description }), crate::NAME_DAYS);
         table.put(&Emitted { serial, time, consensus: consensus_now(&status) }).unwrap();
     }
 
@@ -183,6 +235,11 @@ mod service {
 
     #[Object]
     impl Query {
+        /// What the network says of itself; empty: nothing.
+        async fn network_description(&self) -> String {
+            DescriptionTable::read().get_index_pk().get(&()).unwrap_or_default().description
+        }
+
         async fn network_name(&self) -> String {
             let curr_val = NetworkNameTable::read().get_index_pk().get(&());
             curr_val.unwrap_or_default().name

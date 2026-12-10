@@ -185,6 +185,19 @@ pub struct NameEvent {
     /// chain's own clock. SHOWN ("as of"), never used to decide anything.
     pub time: i64,
     pub name: String,
+    /// What the chain says of itself: one line of plain text, at most
+    /// [`MAX_DESCRIPTION`] characters; empty: nothing.
+    pub description: String,
+}
+
+/// The most characters a network's description has (the Branding
+/// service's `MAX_DESCRIPTION`).
+pub const MAX_DESCRIPTION: usize = 80;
+
+/// Whether `text` may be a network's description: at most
+/// [`MAX_DESCRIPTION`] characters, none of them a control character.
+pub fn is_description(text: &str) -> bool {
+    text.chars().count() <= MAX_DESCRIPTION && !text.chars().any(char::is_control)
 }
 
 /// The leaf hash a name event has under its block's event root: emitter
