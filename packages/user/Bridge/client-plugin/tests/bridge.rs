@@ -487,8 +487,15 @@ impl Host {
                 .collect();
             fields.push(format!(r#""voided":[{}]"#, rows.join(",")));
         }
-        if query.contains("networks {") {
-            fields.push(format!(r#""networks":{}"#, self.networks_json));
+        if query.contains("query { crossed }") {
+            let rows: Vec<serde_json::Value> = serde_json::from_str(&self.networks_json).unwrap();
+            fields.push(format!(r#""crossed":[{}]"#, rows.iter().filter(|row| row["tokens"].as_array().is_some_and(|t| !t.is_empty())).map(|row| row["chain"].to_string()).collect::<Vec<_>>().join(",")));
+        }
+        for (i, part) in query.split(": network(chain: \"").skip(1).enumerate() {
+            let chain = part.split('"').next().unwrap();
+            let rows: Vec<serde_json::Value> = serde_json::from_str(&self.networks_json).unwrap();
+            let row = rows.iter().find(|row| row["chain"] == chain).map(|row| row.to_string()).unwrap_or("null".to_string());
+            fields.push(format!(r#""n{i}":{row}"#));
         }
         if query.contains("wrappedTokens") {
             fields.push(format!(r#""wrappedTokens":[{}]"#, self.wrapped.iter().map(|row| self.home_json(row)).collect::<Vec<_>>().join(",")));
@@ -2919,15 +2926,20 @@ fn totals_json(sent: (u64, u128), received: (u64, u128), day: u32, sent_day: (u6
 #[test]
 fn the_networks_are_listed_as_their_cards_show_them_for_anybody() {
     use bridge_client_plugin::api::{link, Network};
-    let mut host = Host::start_as("");
+    let mut host = Host::start_as("alice");
     host.providers.insert(there(), "closed.example:8843".to_string());
+    // (The second network was connected from this device and nothing has crossed yet: the device's own record lists it.)
+    host.view("connect", psio::to_pssz(&(psio::to_pssz(&(third(), false)), Vec::<u8>::new(), "third.example".to_string()))).unwrap();
+    let signed = host.applied.len();
     // Connected (accepted here), with a token of this network sent there and one received from it; and one only proposed.
     host.networks_json = format!(
-        r#"[{{"chain":"{there}","name":"closed-net","nameTime":"1797000000","sameName":false,"endorsed":true,"anyOneProducer":false,"changes":2,"tokens":[
+        r#"[{{"chain":"{there}","channel":"{channel_there}","name":"closed-net","nameTime":"1797000000","endorsed":true,"anyOneProducer":false,"changes":2,"tokens":[
               {{"token":7,"wrapped":false,"homeName":"","homeIssuer":"","standing":"60000","totals":{sent}}},
               {{"token":12,"wrapped":true,"homeName":"GOLD","homeIssuer":"issuer","standing":"250","totals":{received}}}]}},
-            {{"chain":"{third}","name":"","nameTime":"0","sameName":false,"endorsed":false,"anyOneProducer":false,"changes":0,"tokens":[]}}]"#,
+            {{"chain":"{third}","channel":"{channel}","name":"","nameTime":"0","endorsed":false,"anyOneProducer":false,"changes":0,"tokens":[]}}]"#,
         there = there(),
+        channel = "c0".repeat(32),
+        channel_there = channel_of(&there()),
         third = third(),
         sent = totals_json((3, 155_000), (1, 40_000), 1, (2, 1000)),
         received = totals_json((0, 0), (2, 300_000_000_000_000_000_000_000u128), 1, (0, 0)),
@@ -2950,9 +2962,9 @@ fn the_networks_are_listed_as_their_cards_show_them_for_anybody() {
     assert_eq!(gold.received_amount, "3000000000000000000000.00");
     // Only proposed: no name yet, no address on this device, nothing crossed.
     let proposed = &networks[1];
-    assert_eq!((proposed.name.as_str(), proposed.provider.as_str(), proposed.status.as_str(), proposed.tokens.len()), ("", "", link::PROPOSED, 0));
-    // Nothing was signed, and another app's page gets nothing.
-    host.nothing_signed();
+    assert_eq!((proposed.name.as_str(), proposed.provider.as_str(), proposed.status.as_str(), proposed.tokens.len()), ("", "third.example", link::PROPOSED, 0));
+    // Reading signs nothing, and another app's page gets nothing.
+    assert_eq!(host.applied.len(), signed);
     assert_eq!(host.call_on("shop", "shop/view", "networks", psio::to_pssz(&())), Err("this is for the Bridge app's own view".to_string()));
     assert_eq!(logic::link_status(true, true), link::ONE_PRODUCER);
     assert_eq!((logic::decimal_wide(5, 4), logic::decimal_wide(1_234_567, 4), logic::decimal_wide(42, 0)), ("0.0005".to_string(), "123.4567".to_string(), "42".to_string()));

@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Network, NetworkToken } from "@/lib/plugin";
 import { routeOf } from "@/lib/routes";
-import { readMessage, toBytes, toText } from "@/lib/talk";
+import { readMessage } from "@/lib/talk";
 import { FakePlugin, HERE, THERE } from "@/test/fake-plugin";
 
 import { AddNetwork, NetworkPage, Portal } from "./portal";
@@ -200,7 +200,8 @@ const window_ = () => {
     };
     return made;
 };
-const claimOf = (chain: string) => toText(Array.from(chain, (c) => c.charCodeAt(0)));
+const claimOf = (chain: string) => chain;
+const NAME_BYTES = "636c6f736564";
 
 describe("add a network", () => {
     const lookedUp = async (plugin: FakePlugin, framed = false) => {
@@ -231,7 +232,7 @@ describe("add a network", () => {
         expect(words(one("add-said"))).toBe(`Asking ${DOMAIN} which network it is. A window of ${DOMAIN} opens: leave it open.`);
         expect(one("add-step-2")).toBeNull();
         // The window says which network it is, with what this network's relay will check.
-        await win.say({ bridge: 1, type: "offered", id: win.posted[0].id, chain: THERE, claim: claimOf(THERE), name: toText([99, 108, 111, 115, 101, 100]) });
+        await win.say({ bridge: 1, type: "offered", id: win.posted[0].id, chain: THERE, claim: claimOf(THERE), name: NAME_BYTES });
         expect(plugin.made("offered")).toHaveLength(1);
         expect(words(one("found-domain"))).toBe(DOMAIN);
         expect(all("found-facts")[0].textContent).toContain("Secured by a large share of its block producers");
@@ -244,7 +245,7 @@ describe("add a network", () => {
         // Nothing was connected by looking.
         expect(plugin.made("connect")).toEqual([]);
         await press(one("connect"));
-        expect(plugin.made("connect")).toEqual([{ claim: toBytes(claimOf(THERE)), name_proof: [99, 108, 111, 115, 101, 100], provider: DOMAIN }]);
+        expect(plugin.made("connect")).toEqual([{ claim: THERE, name_proof: NAME_BYTES, provider: DOMAIN }]);
         expect(words(one("connected-text"))).toBe("closed is now known to this network. It waits for this network's block producers to accept it; until then nothing can be sent to it or received from it.");
         expect((one("finish-there") as HTMLAnchorElement).getAttribute("href")).toBe(`https://bridge.${DOMAIN}/add?network=open.example%3A8841`);
         expect(words(one("finish-there"))).toBe(`Finish on ${DOMAIN} ›`);
@@ -323,16 +324,14 @@ describe("the bridge's addresses", () => {
         const id = "0123456789abcdef01234567";
         expect(readMessage({ bridge: 1, type: "network", id })).toEqual({ bridge: 1, type: "network", id });
         expect(readMessage({ bridge: 1, type: "network", id, more: 1 })).toBeNull();
-        const offered = { bridge: 1, type: "offered", id, chain: THERE, claim: "AAEC_-8", name: "" };
+        const offered = { bridge: 1, type: "offered", id, chain: THERE, claim: "0001fe", name: "" };
         expect(readMessage(offered)).toEqual(offered);
+        expect(readMessage({ ...offered, name: "636c" })).toEqual({ ...offered, name: "636c" });
+        // Bytes are hex, as the plugin gives and takes them: nothing else is read.
         expect(readMessage({ ...offered, claim: "" })).toBeNull();
+        expect(readMessage({ ...offered, claim: "0001F" })).toBeNull();
         expect(readMessage({ ...offered, chain: "zz" })).toBeNull();
-        expect(readMessage({ ...offered, name: "not base64 url!" })).toBeNull();
-        const bytes = [0, 1, 2, 250, 251, 252, 253, 254, 255];
-        expect(toBytes(toText(bytes))).toEqual(bytes);
-        expect(toText(bytes)).not.toMatch(/[+/=]/);
-        expect(toBytes("")).toEqual([]);
-        expect(toBytes("***")).toBeNull();
+        expect(readMessage({ ...offered, name: "not hex" })).toBeNull();
         vi.restoreAllMocks();
     });
 });
