@@ -34,6 +34,9 @@ namespace psibase
    static constexpr NativeTableNum usageConfigTable           = 21;  // subjective
    static constexpr NativeTableNum socketIdentityTable        = 22;  // subjective
    static constexpr NativeTableNum runOriginTable             = 23;  // subjective
+   // 24 is the configuration of the index threads (IndexConfigRow)
+   static constexpr NativeTableNum deltaCommitTable = 25;  // objective
+   static constexpr NativeTableNum deltaAttestTable = 26;  // objective
 
    static constexpr uint8_t nativeTablePrimaryIndex = 0;
 
@@ -883,6 +886,73 @@ namespace psibase
       PSIO_REFLECT(RunOriginRow, run, account)
    };
    using RunOriginTable = Table<RunOriginRow, &RunOriginRow::run>;
+
+   // A commit a block included (Block::deltaCommits), without its proof:
+   // what a reveal is counted against
+   // (doc/consensus/delta-set-attestation.md, C3). Written by the node
+   // when it applies the block, never by a service (nativeConstrained
+   // does not know the table and refuses a write to it); removed by the
+   // block that reveals a set at or after `through`. 44 bytes.
+   //
+   // The key is the table (2 bytes), the index (1 byte), the checkpoint
+   // (4 bytes) and the producer (8 bytes), every number big-endian as
+   // keys are: 15 bytes. The rows of one checkpoint are together, in the
+   // order of the producers' numbers, and the checkpoints are in order.
+   using DeltaCommitKeyType = std::tuple<std::uint16_t, std::uint8_t, BlockNum, AccountNumber>;
+   auto deltaCommitKey(BlockNum through, AccountNumber producer) -> DeltaCommitKeyType;
+   // What every key of a commit begins with (3 bytes)
+   auto deltaCommitPrefix() -> KeyPrefixType;
+   struct DeltaCommitRow
+   {
+      AccountNumber producer;
+      BlockNum      through = 0;
+      Checksum256   commit  = {};
+
+      static constexpr auto db = psibase::DbId::native;
+      auto                  key() const -> DeltaCommitKeyType;
+      PSIO_REFLECT(DeltaCommitRow, definitionWillNotChange(), producer, through, commit)
+      friend bool operator==(const DeltaCommitRow&, const DeltaCommitRow&) = default;
+   };
+
+   // Blocks `first` to `last`, each of which left a change of the
+   // producers pending (the state after it has consensus.next)
+   struct ProducerChangeBlocks
+   {
+      BlockNum first = 0;
+      BlockNum last  = 0;
+      PSIO_REFLECT(ProducerChangeBlocks, definitionWillNotChange(), first, last)
+      friend bool operator==(const ProducerChangeBlocks&, const ProducerChangeBlocks&) = default;
+   };
+
+   // What the chain knows of attested delta sets besides the commits: the
+   // set revealed last and the block that revealed it, the set attested
+   // last (C8) and the block that revealed that one, and the blocks that
+   // are within a change of the producers (C9: no commit for such a block
+   // is valid). Written by the node, never by a service. Absent until a
+   // block is within a change or reveals a set.
+   //
+   // `attested` follows `revealed` in the first block whose commitNum, as
+   // the node sets it when it starts the block, is at least `revealedAt`:
+   // so the state of any block names the newest set that is attested in
+   // that block's chain, at most one block late.
+   struct DeltaAttestRow
+   {
+      std::optional<DeltaSetRef> revealed;
+      // The block whose header revealed `revealed` (0 with none)
+      BlockNum                   revealedAt = 0;
+      std::optional<DeltaSetRef> attested;
+      // The block whose header revealed `attested` (0 with none)
+      BlockNum attestedAt = 0;
+      // In order, none touching the next. Those that end at or before a
+      // revealed checkpoint are dropped by the block that reveals it.
+      std::vector<ProducerChangeBlocks> changes;
+
+      static constexpr auto db = psibase::DbId::native;
+      static auto           key() -> KeyPrefixType;
+      PSIO_REFLECT(DeltaAttestRow, revealed, revealedAt, attested, attestedAt, changes)
+      friend bool operator==(const DeltaAttestRow&, const DeltaAttestRow&) = default;
+   };
+   auto deltaAttestKey() -> KeyPrefixType;
 
    struct Native
    {

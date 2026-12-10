@@ -264,8 +264,10 @@ namespace
                                 {ConsensusChangeRow{}, ConsensusChangeRow{1, 2, 0xfffffffe}});
       // The block header (doc/consensus/header-v2.md): neither optional
       // at the end, the code alone, the delta alone (the code's place
-      // stays and holds 00), and both. With it the records that hold a
-      // header.
+      // stays and holds 00), and both; then with the delta set
+      // (doc/consensus/delta-set-attestation.md, section 3): the set
+      // alone (two places stay and hold 00) and all three. With it the
+      // records that hold a header.
       {
          StateDeltaRef delta{.size = 0x0102030405060708ull};
          delta.id[0]  = 0xd1;
@@ -283,8 +285,18 @@ namespace
          withDelta.previousDelta = delta;
          auto withBoth          = withCode;
          withBoth.previousDelta = delta;
-         f.add<BlockHeader>("BlockHeader", {BlockHeader{}, plain, withCode, withDelta, withBoth});
-         f.add<BlockInfo>("BlockInfo", {BlockInfo{}, BlockInfo{plain}, BlockInfo{withBoth}});
+         DeltaSetRef set{.through = 255};
+         set.id[0]  = 0x5e;
+         set.id[31] = 0xe5;
+         f.add<DeltaSetRef>("DeltaSetRef", {DeltaSetRef{}, set});
+         auto withSet     = plain;
+         withSet.deltaSet = set;
+         auto withAll     = withBoth;
+         withAll.deltaSet = set;
+         f.add<BlockHeader>("BlockHeader", {BlockHeader{}, plain, withCode, withDelta, withBoth,
+                                            withSet, withAll});
+         f.add<BlockInfo>("BlockInfo", {BlockInfo{}, BlockInfo{plain}, BlockInfo{withBoth},
+                                        BlockInfo{withSet}, BlockInfo{withAll}});
          StatusRow status{};
          status.chainId[0] = 0xc1;
          status.current    = withDelta;
@@ -319,6 +331,24 @@ namespace
          commit.proof      = {'\x09', '\x08', '\x07'};
          DeltaCommit unsignedCommit{.producer = AccountNumber{"other"}, .through = 255};
          f.add<DeltaCommit>("DeltaCommit", {DeltaCommit{}, commit, unsignedCommit});
+         // The rows of native that a block's commits and a header's set
+         // leave (tables 25 and 26): the row of table 26 before anything
+         // is revealed, with a set revealed, and with one attested too
+         f.add<DeltaCommitRow>("DeltaCommitRow",
+                               {DeltaCommitRow{},
+                                DeltaCommitRow{commit.producer, commit.through, commit.commit}});
+         f.add<ProducerChangeBlocks>("ProducerChangeBlocks",
+                                     {ProducerChangeBlocks{}, ProducerChangeBlocks{300, 302}});
+         DeltaAttestRow within{.changes = {{2, 2}}};
+         DeltaAttestRow revealed{.revealed = set, .revealedAt = 260, .changes = {{300, 302}}};
+         DeltaSetRef    next{.through = 511};
+         next.id[7] = 0x77;
+         DeltaAttestRow attested{.revealed   = next,
+                                 .revealedAt = 520,
+                                 .attested   = set,
+                                 .attestedAt = 260,
+                                 .changes    = {{300, 302}, {400, 400}}};
+         f.add<DeltaAttestRow>("DeltaAttestRow", {DeltaAttestRow{}, within, revealed, attested});
          auto withRecord           = two;
          withRecord.failedEvents   = std::vector<char>{0, 12, 0, 3, 0x44, 4};
          auto withCommits          = two;
