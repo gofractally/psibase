@@ -118,6 +118,11 @@ namespace psibase::deltaAttest
       return out;
    }
 
+   bool hasCommit(Rows& rows, BlockNum through, AccountNumber producer)
+   {
+      return rows.get(commitKey(through, producer)).has_value();
+   }
+
    void noteBlock(Rows& rows, BlockNum num, BlockNum irreversible, bool beforeIsWithinAChange)
    {
       auto row     = state(rows);
