@@ -1,4 +1,4 @@
-# Relay as channels, updateAuth and post: design note (revision 8)
+# Relay as channels, updateAuth and post: design note (revision 9)
 
 gofractally/psibase#2448. A NOTE ONLY: nothing here is built. Branch
 `claude/relay-channel-design`, from head `5c351c479a`, written against
@@ -105,6 +105,63 @@ added against it.
 the pssz of the receiving chain's id and the sequence). PROPOSED: the key
 is the SEQUENCE alone (8 bytes): with one counter for each sending relay
 it names one message, and a carrier finds a message by its number.
+
+## What a channel is, restated (revision 9)
+
+Stated again by the owner on 2026-12-10, on the question of whether this
+chain's producers must choose "the real" channel of a network (the
+endorsement step on head; `ENDORSE.md` on `claude/relay-portal`):
+
+1. **A channel is not defined from the origin.** It is the set of
+   producers proven in office on the day it was registered, and every
+   change of that set from then on. Proofs older than that day say nothing
+   about its state and are not asked for. Only new changes are tracked.
+2. **Tracing back has ONE purpose:** to find that a registration is a
+   later state of a channel this chain already holds. That nobody brought
+   an update here does not make a new channel: it is the old one, further
+   along. In principle the trace goes back only as far as the heads of the
+   channels held, never to the origin for its own sake.
+
+What follows from it, with the rest of this note:
+
+| | |
+|---|---|
+| There is no "real" channel of a network, and nobody chooses one | No endorsement, by producers or anyone. Head's `endorse` and the bridge's "only the endorsed channel" have no place in this design: they are interim (see "What goes") |
+| A line signed with a retired set's keys | Is simply another channel. It passed the one test there is (a set in office, by a recent block it committed). What it can take is what was sent through it: the bridge's pools and wrapped forms are per lane ("What the bridge must change") |
+| Which channel a sender uses | The one that holds the set the address the sender typed says is in office now: that domain's own word, read at the time of sending ("The client's rule"). A false line does not hold that set |
+| The chain id | Still absent. Nothing here needs it |
+
+**What this settles among the decisions below.**
+
+- Decision 2: a registration that links to a channel held "is that
+  channel". So the younger is never dead and never a second channel: the
+  merge. The mechanics of the merge (the alias, nothing moved) stay as
+  proposed.
+- The scope line "a false chain is out of scope" stands, and is now said
+  from the other side as well: no rule exists to tell a false line from a
+  true one, because a channel never claimed to be the chain.
+- `createChannel` at an OLDER set with the changes to the present (the
+  rescue row of that call, PROPOSED in revision 6): it reads against
+  "proofs older than that day are not asked for". It is kept in the table
+  for now and marked: either it goes, or it is said to be an exception
+  that exists only to take a message addressed to a set no channel holds.
+  STILL OPEN.
+
+**What is still open: showing that a registration does NOT link.** The
+person registering chooses what history to give, and a block of a settled
+set names only that set. So:
+
+| Way | What it takes | What it leaves |
+|---|---|---|
+| a. Nothing is shown (the note as it stood) | The client's rule prevents the duplicate when clients follow it; the link rule repairs it: whoever later carries the older channel through the younger's starting set merges them. The earlier ruling | A duplicate can be made on purpose, and lives until somebody extends the older channel. It harms nobody's funds (per-lane books), it splits liquidity |
+| b. The registration carries the changes back through a WINDOW | PROPOSED: `createChannel` must carry the other chain's changes whose end lies within the window W before the recent block (W = message life + margin, the window channels keep sets for), each proven by the set before it, oldest first. Relay looks up every set on that path. One is held: the registration is that channel, advanced. None is: a channel is created | A channel whose head is older than W is not found. Such a channel can no longer post or void anything (its sets are outside every message's window), so a second channel beside it strands nothing; it is still merged if it is ever advanced. This is "back as far as the heads of the channels held" made checkable: a head worth linking to is inside W |
+| c. The registration carries the whole descent from the first block | What head does today (`DescentClaim`). Shows there is no link to any channel, whatever its age | Brings the origin back as a thing every registration proves and grows without bound; the opposite of point 1 |
+
+Way b needs the other chain to give its changes by time (its own table,
+"This chain's own table", already lists every set with the end of its
+change), and a chain whose set did not change within W gives none, which
+is the common case and costs nothing. PROPOSED: b. The model below must
+show that no funds depend on the choice between a and b.
 
 ## Words
 
@@ -474,7 +531,7 @@ about 2.5 kB at 13 producers. Not measured beyond one.
 |---|---|
 | `register(chainId, DescentClaim)` | `createChannel` with a recent block |
 | `checkpoint`, `accept` | `updateAuth`; `post` and `take` |
-| `listen`, `endorse` | Gone: the message names its lane |
+| `listen`, `endorse` | Gone: the message names its lane, and no channel is "the" channel of a network (revision 9). Until this design is built, head keeps both, and the token bridge uses one channel of a chain id: an interim rule, not part of this design |
 | `void`, `notify`, `setName` | Kept, as above |
 | Checkpoint, block-root and listen tables | Gone |
 | Claim kinds `Checkpoint`, `Events`, `Block`, `BlockEvents` | One: `Posted` |
@@ -540,7 +597,9 @@ word. Marked here, none dropped.
 | DECIDED | A channel keeps every set inside the window, from the end of each change on the other chain. A crash-tolerant set is allowed and marked. A producer set change that links to an existing channel nullifies the newer one. Only a current set may be registered. False chains are out of scope. There is no chain id: a channel is a line of producer-set hashes, and producers do not share keys between chains |
 | 0b | `send` refused while the sending chain is crash-tolerant (proposed), or a post on a later block's signature |
 | 1 | The numbers: message life (1 to 22 days on head), void window (7 days), clock margin (1 day) |
-| 2 | "Nullified" as a merge with the younger kept as an alias (proposed). The younger dead is not open while a channel may be created at an older set: it would kill every channel in use |
+| 2 | SETTLED in substance (revision 9): a registration that links to a channel held is that channel, so "nullified" is the merge and the younger is never dead. The alias mechanics stay proposed |
+| 2b | NEW (revision 9): how a registration shows it does not link: nothing (a), the changes back through the window W (b, proposed), or the whole descent (c) |
+| 2c | NEW (revision 9): whether `createChannel` at an older set (the rescue) stays, against "proofs older than the day of registration are not asked for" |
 | 3 | R, how recent the block that starts a channel must be (proposed: 10 minutes back, 1 ahead) |
 | 4 | The staleness bound of a view (at least life + margin), or none at all |
 | 5 | Whether a set with a change pending may start a channel, as the set in office (proposed: yes) |
@@ -651,4 +710,5 @@ functions, as the merkle service runs `merkle_core::handler`.
 | 5 | `817a8d33c0` | False chains out of scope; a change that links to an existing channel nullifies the newer one, as a merge; the client's rule; the rules marked by what they guard; no chain id anywhere, on the stated requirement that producers do not share keys between chains; the fourth review (`send` on a crash-tolerant chain, the older-set channel and its starting block, a fresh proof on a first sign-in); rewritten as one read |
 | 6 | `79dc9b969e` | The fifth review, worked in: a set that recurs (a chain of changes between sets on the list fills in what a channel missed); `updateAuth` from any set on the list; a merge that moves nothing and is transitive, with the older taking the younger's sets where the younger is ahead; the notice's `fromStart` as addressed; the younger cannot be simply dead while a channel may be created at an older set |
 | 7 | `d0519228c0` | The sixth review: for a set that recurs, the latest end time kept, a change that ended before the held term began is a fill-in and never an advance, and a chain must end on the list or pass the set held; "nothing before its starting block" dropped as a rule; the count of rules a recurring set costs, against the native alternative |
-| 8 | this | The seventh review: `void` always marks, and on a chain that cannot prove its blocks the notice waits for `notify`; at a merge the older channel takes the younger's held-term time with its sets |
+| 9 | this | The channel restated: defined by the set in office on the day it was registered, not from the origin; tracing back only to find a channel already held; so no endorsement and no "real" channel. Decision 2 settled as the merge; two new open points (how a registration shows it does not link; whether the older-set rescue stays) |
+| 8 | `11482dac18` | The seventh review: `void` always marks, and on a chain that cannot prove its blocks the notice waits for `notify`; at a merge the older channel takes the younger's held-term time with its sets |
