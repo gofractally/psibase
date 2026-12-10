@@ -1,0 +1,11 @@
+[package]
+name = "todo-client-api"
+description = "The interface of the to-do app's client plugin: what a page, the terminal view or another app can ask of it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin.workspace = true
