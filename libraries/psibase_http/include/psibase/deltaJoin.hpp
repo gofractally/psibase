@@ -28,9 +28,31 @@
 // for the header of the trusted block's number: a peer on another chain,
 // or one that does not have the block, is refused with nothing written.
 //
-// NOT HERE: `--trusted-genesis`, the join by a set the producers attested
-// (doc/consensus/delta-set-attestation.md, section 10). The proof of an
-// attested set is not twinned yet.
+// ATTESTED. With `--trusted-genesis ID` (the id of the chain's first
+// block) a database with no state takes only a set the producers attested
+// (doc/consensus/delta-set-attestation.md, sections 5 and 10): the node at
+// ADDRESS is asked for its proof of an attested set
+// (psibase/deltaProof.hpp), the proof is checked from the chain's first
+// block (DeltaSync::verifyProof: net::verifyDeltaProof), and the join is
+// then to the block before the revealing block, by the set that block's
+// header names and no other. The rest of this text is of `--trusted-head`.
+//
+// | Started with | No state | A state |
+// |---|---|---|
+// | trusted-genesis | The proof, then the set it names and the block
+// |   deltas up to the block before the revealing block. No proof at the
+// |   node: refused, nothing applied | Takes nothing: it catches up by
+// |   running blocks (DeltaJoined::hasState) |
+// | trusted-genesis and trusted-head | As the row above; if the node has
+// |   no proof, as trusted-head alone, and the log says so | As
+// |   trusted-head alone |
+// | trusted-head | As below | As below |
+//
+// A proof that is given and fails its check always refuses the start:
+// the fallback is for a node that has none, not for one that lies. The
+// proof that passed is kept in the joiner's database (delta_proof::keep)
+// before anything is asked for: the joiner can give it to the next one,
+// and a join that did not finish is continued from it.
 //
 // Any failure is an exception and the node does not start; the database
 // holds what was applied before it, each group of deltas whole. Started
@@ -48,8 +70,14 @@
 // must be the head; if not: `this database holds a join by deltas that
 // did not finish, and it is not of the chain the options name: ...`, and
 // nothing is applied. A join that finds the database at or past its block
-// removes a mark that was left. (The Rust node's other way to continue,
-// from the proof an attested join kept, comes with `--trusted-genesis`.)
+// removes a mark that was left. With `--trusted-genesis` and no
+// `--trusted-head` the join is continued from the proof it kept: the
+// proof is checked again from the chain's first block as the option names
+// it now (on an empty database beside the mark,
+// `join-unfinished.proof-check`, removed again), so that a database whose
+// join was of another chain is refused with the same text; a database
+// that kept no proof (its join began with `--trusted-head`) asks for the
+// `--trusted-head` again.
 //
 // A SET WITHIN A CHANGE. A set whose checkpoint is within a change of
 // consensus cannot be joined from (state_delta::setWithinChange): nothing
@@ -58,7 +86,10 @@
 // of it was applied. The newest set before it is asked for") and asks the
 // same node for the newest set before that checkpoint, again if that one
 // is within a change too, and takes the block deltas from the older
-// checkpoint on, through the change. A refused set leaves nothing behind,
+// checkpoint on, through the change. (On the attested path it asks for
+// the proof of the newest attested set before that checkpoint,
+// `delta-set-proof/before/<C>`, checks it as it checked the first, and
+// keeps it in place of the first.) A refused set leaves nothing behind,
 // whatever it was refused for: the set's block, its kept schedule, the
 // merge state and the files of the deltas it named are removed with the
 // refusal, so that a node which fell back gives no joiner anything of a
@@ -75,8 +106,9 @@
 //
 // For tests, PSINODE_TEST_DELTA_JOIN_PAUSE=STAGE:MS makes the join sleep
 // MS milliseconds each time it is at STAGE (`base`: a chunk of the set's
-// first delta is written; `merged`: a chunk of a later one; `set`: the
-// set is whole and not applied; `applied`: the set is applied; `tail`: a
+// first delta is written; `merged`: a chunk of a later one; `proof`: the
+// proof of the attested set is verified and nothing is asked for yet;
+// `set`: the set is whole and not applied; `applied`: the set is applied; `tail`: a
 // group of block deltas is applied; `unmark`: the join has ended at its
 // block and the mark of an unfinished join is still there, about to be
 // removed), after it has logged `Delta join: at STAGE`.
@@ -84,11 +116,13 @@
 // (64 otherwise). The Rust node's PSINODE_RS_TEST_... of the same names.
 
 #include <psibase/db.hpp>
+#include <psibase/deltaProof.hpp>
 #include <psibase/http.hpp>
 #include <psibase/stateDeltaSync.hpp>
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -159,7 +193,7 @@ namespace psibase::http
                       BlockNum                checkpoint);
 
    // `delta-sync-from`, `trusted-head`, `delta-sync-threshold`,
-   // `delta-sync-host`
+   // `delta-sync-host`, `trusted-genesis`
    struct DeltaSync
    {
       std::optional<std::string> from;
@@ -169,6 +203,20 @@ namespace psibase::http
       // one (one level-L range of the default merge parameters)
       std::uint32_t              threshold = 256;
       std::optional<std::string> host;
+      // The id of the chain's first block: a database with no state
+      // takes only a set the producers attested
+      std::optional<Checksum256> trustedGenesis;
+      // The check of a proof from the chain's first block, `genesis`:
+      // net::verifyDeltaProofOn (psibase/deltaProofVerify.hpp; this
+      // library has no consensus code, whoever gives `trustedGenesis`
+      // gives this). `empty`: a database with no state, for the fork
+      // database the check is made on (the verify services of the
+      // producers run in it; no state is written). Throws
+      // std::runtime_error: the proof is refused.
+      using VerifyProof = std::function<delta_proof::Attested(SharedDatabase       empty,
+                                                              const Checksum256&   genesis,
+                                                              const DeltaSetProof& proof)>;
+      VerifyProof verifyProof;
    };
 
    // What deltaJoin did
@@ -184,6 +232,9 @@ namespace psibase::http
          near,
          // Deltas were applied; the head is the block before the trusted one
          joined,
+         // `trusted-genesis` alone, and the database has a state: it goes
+         // on by running blocks
+         hasState,
       };
       Kind                         kind   = notAsked;
       std::uint32_t                behind = 0;
