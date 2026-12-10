@@ -3,7 +3,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <psibase/DefaultTestChain.hpp>
-#include <psibase/blockStore.hpp>
+#include <services/system/BlockLogRow.hpp>
 #include <psio/to_hex.hpp>
 #include <services/system/Producers.hpp>
 #include <services/user/Events.hpp>
@@ -39,18 +39,26 @@ namespace
       return s;
    }
 
-   // A row of the block log is a stored block (psibase/blockStore.hpp),
+   // A row of the block log is a stored block (BlockLogRow.hpp),
    // not a block's PSSZ.
    bool hasBlock(TestChain& t, BlockNum num)
    {
       return !!t.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, num));
    }
 
-   Block storedBlock(TestChain& t, BlockNum num)
+   // What is read of a stored block here: its header. (Its parts may be
+   // deflated, and nothing in this test inflates one.)
+   struct StoredBlock
+   {
+      BlockHeader header;
+   };
+   StoredBlock storedBlock(TestChain& t, BlockNum num)
    {
       auto row = t.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, num));
       REQUIRE(!!row);
-      return psibase::fromStored(*row);
+      auto read = SystemService::readStoredRow(*row);
+      REQUIRE(read.has_value());
+      return {psio::from_pssz<BlockHeader>(psio::trusted{read->header})};
    }
 
    BlockNum headNum(TestChain& t)
@@ -155,9 +163,8 @@ TEST_CASE("queries for a block's body are refused")
    auto blockNum = headNum(t);
 
    // Any transaction id will do: the field is gone, found or not
-   auto        stored = storedBlock(t, blockNum);
-   const auto& trx    = stored.transactions.at(1);
-   auto        trxId  = hex(sha256(trx.data(), trx.size()));
+   const std::string_view any = "any transaction";
+   auto                   trxId = hex(sha256(any.data(), any.size()));
 
    const std::vector<std::string> removed = {
        // The transactions of a block

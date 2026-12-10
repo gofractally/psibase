@@ -3,7 +3,6 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <psibase/DefaultTestChain.hpp>
-#include <psibase/blockStore.hpp>
 #include <psio/to_hex.hpp>
 #include <services/user/Nop.hpp>
 
@@ -22,18 +21,26 @@ using namespace SystemService;
 
 namespace
 {
-   // A row of the block log is a stored block (psibase/blockStore.hpp),
+   // A row of the block log is a stored block (BlockLogRow.hpp),
    // not a block's PSSZ.
    bool hasBlock(TestChain& t, BlockNum num)
    {
       return !!t.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, num));
    }
 
-   Block storedBlock(TestChain& t, BlockNum num)
+   // What is read of a stored block here: its header. (Its parts may be
+   // deflated, and nothing in this test inflates one.)
+   struct StoredBlock
+   {
+      BlockHeader header;
+   };
+   StoredBlock storedBlock(TestChain& t, BlockNum num)
    {
       auto row = t.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, num));
       REQUIRE(!!row);
-      return fromStored(*row);
+      auto read = readStoredRow(*row);
+      REQUIRE(read.has_value());
+      return {psio::from_pssz<BlockHeader>(psio::trusted{read->header})};
    }
 
    BlockNum headNum(TestChain& t)
@@ -89,7 +96,8 @@ TEST_CASE("the header of a row is read without its body")
    auto row      = t.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, blockNum));
    REQUIRE(!!row);
    auto stored = storedBlock(t, blockNum);
-   REQUIRE(stored.transactions.size() >= 2);
+   // (The block has transactions: its first part is not empty.)
+   REQUIRE(readStoredRow(*row).value().parts[0].size > 0);
    auto header = psio::to_pssz(stored.header);
 
    CHECK(blockLogHeaderBytes(*row) == header);
@@ -227,6 +235,45 @@ TEST_CASE("bytes that are not a stored block")
    auto header = unhex(stored_row_vectors::rows[0].header);
    row[1 + 4 + header.size() + 32] = 3;
    CHECK(!readStoredRow(row).has_value());
+   // A FOURTH PART: the block's record of failed index events
+   // (doc/consensus/header-v2.md, S8). `01 le32(n) bytes` after the
+   // proofs part, and nothing else: a row without it is as it was.
+   for (const auto& vector : stored_row_vectors::rows)
+   {
+      auto plain = unhex(vector.row);
+      auto read  = readStoredRow(plain);
+      REQUIRE(read.has_value());
+      CHECK(!read->failedEvents.has_value());
+
+      auto with = plain;
+      for (char byte : {'\x01', '\x03', '\x00', '\x00', '\x00', '\x00', '\x02', '\x00'})
+         with.push_back(byte);
+      auto fourth = readStoredRow(with);
+      REQUIRE(fourth.has_value());
+      REQUIRE(fourth->failedEvents.has_value());
+      CHECK(fourth->failedEvents->kind == 1);
+      CHECK(fourth->failedEvents->size == 3);
+      CHECK(fourth->failedEvents->stored == 8);
+      CHECK(fourth->parts == read->parts);
+      CHECK(fourth->header.size() == read->header.size());
+      // The header is read from where it was.
+      CHECK(storedRowHeaderBytes(with) == unhex(vector.header));
+
+      // Not a form of the fourth part: 00, 02; a length that is not the
+      // rest of the row; a byte after it.
+      for (char kind : {'\x00', '\x02', '\x03'})
+      {
+         auto other                = with;
+         other[plain.size()]       = kind;
+         CHECK(!readStoredRow(other).has_value());
+      }
+      auto shorter = with;
+      shorter.pop_back();
+      CHECK(!readStoredRow(shorter).has_value());
+      auto longer = with;
+      longer.push_back('\x00');
+      CHECK(!readStoredRow(longer).has_value());
+   }
 }
 
 

@@ -234,7 +234,7 @@ TestBlock makeBlock(const BlockInfo&                   info,
    }
    newBlock.block.header.consensusState  = sha256(newState);
    newBlock.block.transactions           = std::move(trxs);
-   newBlock.block.header.trxMerkleRoot   = m.root();
+   newBlock.block.header.trxHash         = m.root();
    newBlock.block.header.eventMerkleRoot = Checksum256{};
    if (auxData)
    {
