@@ -38,17 +38,26 @@ const T = 30000;
 
 const AUTHENTICATOR = { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, hasLargeBlob: true, automaticPresenceSimulation: true };
 const problems = [];
-const context = await browser.newContext({ viewport: { width: 1280, height: 1000 }, colorScheme: "dark" });
+// (The person at the keyboard: a browser of their own. `another()` is the next person, in a browser of theirs.)
+let context = await browser.newContext({ viewport: { width: 1280, height: 1000 }, colorScheme: "dark" });
 await context.grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => {});
-const page = await context.newPage();
+let page = await context.newPage();
 const watch = (tab, who) => {
     tab.on("console", (m) => m.type() === "error" && problems.push(`[${who}] console.error ${m.text().slice(0, 300)}${m.location()?.url ? ` @ ${m.location().url.slice(0, 160)}` : ""}`));
     tab.on("pageerror", (e) => problems.push(`[${who}] pageerror ${e.message.slice(0, 300)}`));
 };
 watch(page, "page");
-const cdp = await context.newCDPSession(page);
+let cdp = await context.newCDPSession(page);
 await cdp.send("WebAuthn.enable");
-const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: AUTHENTICATOR });
+let { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: AUTHENTICATOR });
+const another = async (who) => {
+    context = await browser.newContext({ viewport: { width: 1280, height: 1000 }, colorScheme: "dark" });
+    page = await context.newPage();
+    watch(page, who);
+    cdp = await context.newCDPSession(page);
+    await cdp.send("WebAuthn.enable");
+    ({ authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: AUTHENTICATOR }));
+};
 /** Another tab of the same browser: it has the person's passkeys too. */
 const equip = async (tab) => {
     const session = await context.newCDPSession(tab);
@@ -159,12 +168,12 @@ const fillAndSend = async (within, to) => {
  * (answering without an account where nobody is signed in there). Until the Token Bridge in `within` says what follows.
  */
 let checkTab = null;
-const askOther = async (within, opened) => {
+const askOther = async (within, opened, also = async () => false) => {
     await t("check-button", within).waitFor({ timeout: 60000 });
     const tab = await opened(() => t("check-button", within).click());
     if (tab !== checkTab) { watch(tab, "check window"); await equip(tab); checkTab = tab; }
     await until("the other network's window did not answer", async () => {
-        if ((await t("no-relay", within).count()) > 0 || (await within.locator('[data-testid="where"][data-stage="named"]').count()) > 0 || (await within.locator('#send [data-testid="note"][data-bad="true"]').count()) > 0) return true;
+        if ((await also()) || (await t("no-relay", within).count()) > 0 || (await within.locator('[data-testid="where"][data-stage="named"]').count()) > 0 || (await within.locator('[data-testid="send"] [data-testid="note"][data-bad="true"]').count()) > 0) return true;
         for (const id of ["check-without", "check-answer-it"]) {
             const button = t(id, tab);
             if (await button.isVisible().catch(() => false)) await button.click().catch(() => {});
@@ -288,8 +297,9 @@ if (PHASE === "1") {
         // The same presses again: the relay app now answers, and the bridge goes on (or says, in one line, that relay calls it not ready yet).
         await t("send-button").click();
         await askOther(page, byPress(check));
-        const then = (await t("no-relay").count()) ? await flat(t("no-relay")) : (await t("where").count()) ? `it goes on: “${(await flat(t("where"))).slice(0, 120)}”` : await flat(page.locator('#send [data-testid="note"]'));
+        const then = (await t("no-relay").count()) ? await flat(t("no-relay")) : (await t("where").count()) ? `it goes on: “${(await flat(t("where"))).slice(0, 120)}”` : await flat(page.locator('[data-testid="send"] [data-testid="note"]'));
         if (/Would you like to create one/.test(then)) throw new Error("after the relay was made the bridge still asks whether to create one");
+        // (That network does not know this one yet: its own window says it cannot take the transfer. The next step connects it from there.)
         if (made.usable && /not ready/.test(then)) throw new Error(`the relay app said it is connected, and the bridge says: ${then}`);
         return `“${asked}”; ${shotAsked}; the relay app's page: ${at}; ${made.out}; back at ${page.url()} with the form ${kept.join(" / ")}; Send again: ${then}; ${await shot("back-on-bridge")}`;
     });
@@ -322,10 +332,15 @@ if (PHASE === "1") {
     });
 
     const NAME_B = `pob${rand()}`;
+    let personB = "";
     await step("R5", `THE SAME FROM THE OTHER NETWORK, INSIDE THE DOCK: signed up there as ${NAME_B}; the Token Bridge opened from the dock; ${NAME}@${rootA} typed, Send: the question; Create: the relay app's page comes up in the dock with the address; Look up is opened from the dock's bar; Connect; back on the Token Bridge's form; the tab never left the dock`, async () => {
+        // (Another person, in a browser of their own.)
+        await another("dock");
+        checkTab = null;
         await page.goto(`https://bridge.${rootB}/`);
         await bridgeDrawn();
         await signUp(rootB, NAME_B);
+        personB = NAME_B;
         await page.goto(`https://home.${rootB}/`);
         const went = [];
         page.on("framenavigated", (f) => f === page.mainFrame() && hostOf(f.url()) !== `home.${rootB}` && went.push(f.url()));
@@ -358,10 +373,15 @@ if (PHASE === "1") {
         const bridge = () => frameOf("bridge");
         await fillAndSend(bridge(), `${NAME}@${rootA}`);
         const relayUp = async () => { const f = frameOf("relay"); return !!f && (await t("add-address", f).isVisible().catch(() => false)); };
-        await askOther(bridge(), byDockBar);
+        await askOther(bridge(), byDockBar, relayUp);
         // The question in the Token Bridge; or the relay app's page already on top (the dock shows it when relay asks for it).
         let asked = "(the relay app's page came up by itself)";
-        if (!(await relayUp())) {
+        if (await relayUp()) {
+            // THE DOCK PUT THE RELAY APP'S PAGE ON TOP ITSELF, saying who asked; the page says why.
+            const bar = await flat(page.locator("#ask > header")).catch(() => "");
+            if (!/Token Bridge asked for this/.test(bar)) throw new Error(`over the relay app's page the dock says: ${bar}`);
+            asked = `the dock: “${bar.replace(/ ?Not now$/, "")}”; the relay app's page: “${await flat(t("asked-by", frameOf("relay")))}”`;
+        } else {
             if (!(await t("no-relay", bridge()).count())) throw new Error(`after the other network's window answered the Token Bridge shows: ${(await flat(bridge().locator("#send"))).slice(0, 400)}`);
             asked = await flat(t("no-relay", bridge()));
             await page.screenshot({ path: `${shots}/${String(++shotNo).padStart(2, "0")}-dock-no-relay-asked.png` });
@@ -374,10 +394,39 @@ if (PHASE === "1") {
         await t("go-back", frameOf("relay")).click();
         await until("the Token Bridge did not come back to the front of the dock with its form", async () => {
             const f = bridge();
-            return !!f && (await f.locator("#send-to").isVisible().catch(() => false)) && (await f.locator("#send-to").inputValue()) === `${NAME}@${rootA}` && new URL(page.url()).pathname.startsWith("/@bridge");
+            return !!f && !(await relayUp()) && (await page.locator("#ask:not([hidden])").count()) === 0 && (await f.locator("#send-to").isVisible().catch(() => false)) && (await f.locator("#send-to").inputValue()) === `${NAME}@${rootA}` && new URL(page.url()).pathname.startsWith("/@bridge");
         }, 90000);
+        // The bridge's own call was waiting: it goes on by itself, to the network it names and one more press.
+        await until("after the relay was made the Token Bridge did not go on", async () => (await bridge().locator('[data-testid="where"][data-stage="named"]').count()) > 0 || (await bridge().locator('[data-testid="send"] [data-testid="note"]').count()) > 0 || (await t("no-relay", bridge()).count()) > 0, 60000);
+        const then = (await bridge().locator('[data-testid="where"]').count()) ? `it goes on: “${(await flat(bridge().locator('[data-testid="where"]'))).slice(0, 140)}”` : (await t("no-relay", bridge()).count()) ? await flat(t("no-relay", bridge())) : await flat(bridge().locator('[data-testid="send"] [data-testid="note"]'));
+        if (/Would you like to create one/.test(then)) throw new Error("after the relay was made the bridge asks whether to create one");
         if (went.length) throw new Error(`the tab left the dock: ${went.join(", ")}`);
-        return `the dock lists ${names.join(", ")}; the Token Bridge asked: “${asked}”; ${shotRelay}; ${made.out}; back on the Token Bridge at ${new URL(page.url()).pathname}; the tab stayed in the dock; ${await shot("dock-back-on-bridge")}`;
+        return `the dock lists ${names.join(", ")}; the Token Bridge asked: “${asked}”; ${shotRelay}; ${made.out}; back on the Token Bridge at ${new URL(page.url()).pathname}: ${then}; the tab stayed in the dock; ${await shot("dock-back-on-bridge")}`;
+    });
+
+    await step("R6", `THE OTHER DIRECTION, on the relay app's own host of the other network (where the “Open …” link after Connect leads): relay.${rootB}/add with this network's address filled in; Sign in first; Look up, Connect: Connected there too`, async () => {
+        if (!personB) {
+            // (Run by itself: a person of that network, signed up there.)
+            await another("other network");
+            await page.goto(`https://bridge.${rootB}/`);
+            await bridgeDrawn();
+            await signUp(rootB, NAME_B);
+            personB = NAME_B;
+        }
+        await page.goto(`https://relay.${rootB}/add?address=${encodeURIComponent(rootA)}`);
+        let signedIn = false;
+        await until("the relay app's Add page did not come up with the address", async () => {
+            if (hostOf(page.url()) !== `relay.${rootB}`) return false;
+            if ((await t("add-address").count()) > 0) return true;
+            if (!signedIn && (await t("add-sign-in").isVisible().catch(() => false))) { signedIn = true; await t("add-sign-in").click().catch(() => {}); }
+            return false;
+        }, 150000);
+        const made = await lookUpAndConnect(page, rootA, byPress(null));
+        if (made.pushes !== 1) throw new Error(`connecting pushed ${made.pushes} transactions: ${made.out}`);
+        if (!made.usable) throw new Error(`after Connect the page says: ${made.done}`);
+        if (await t("go-back").count()) throw new Error("a way back to another app is offered though no app asked");
+        const other = await flat(t("other-way"));
+        return `${signedIn ? "Sign in pressed once on the relay app's own host; " : ""}${made.out}; and: “${other}”`;
     });
 }
 

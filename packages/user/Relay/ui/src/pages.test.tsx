@@ -244,6 +244,9 @@ describe("add a network", () => {
         expect(one("add-done")!.dataset.usable).toBe("true");
         expect(one("go-back")).toBeNull();
         expect(one("see-all")!.getAttribute("href")).toBe("/");
+        // ONE WAY: the way to that network's own Add page, this network's address filled in.
+        expect(words(one("other-way"))).toBe("To receive there, closed-net connects this network too. Open closed.example:8843 ›");
+        expect(one("other-way-link")!.getAttribute("href")).toBe("https://relay.closed.example:8843/add?address=open.example%3A8841");
         expect(document.body.textContent).not.toMatch(/accept|propos|waiting/i);
     });
 
@@ -301,8 +304,10 @@ describe("add a network", () => {
         await draw(<AddNetwork relay={relayOf(plugin)} signIn={() => {}} host={HOST} request="r7" go={(...to) => went.push(to)} />);
         expect(plugin.asked("wanted")).toEqual([{ request: "r7" }]);
         expect((one("add-address") as HTMLInputElement).value).toBe("closed.example:8843");
+        expect(words(one("asked-by"))).toBe("No relay exists to this network yet. Token Bridge asked to create one.");
         await submit(one("add-form"));
         await press(one("connect"));
+        expect(one("asked-by")).toBeNull();
         expect(words(one("go-back"))).toBe("Back to Token Bridge");
         // THE HOST RETURNS THE PERSON (the plugin answers no path): the page goes nowhere by itself.
         await press(one("go-back"));

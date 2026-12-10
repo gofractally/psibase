@@ -371,6 +371,11 @@ export const AddNetwork = ({
         <Shell back>
             <div className="space-y-4" data-testid="add-page">
                 <h1 className="text-2xl font-semibold tracking-tight">{W.ADD_TITLE}</h1>
+                {from && !made && !found?.connected && (
+                    <p className="text-muted-foreground text-sm" data-testid="asked-by">
+                        {W.askedBy(W.appName(from.app))}
+                    </p>
+                )}
                 {user === "" ? (
                     // AN ACCOUNT CONNECTS A NETWORK, and another app's request is read as the account it was made as: first.
                     <p className="bg-card flex flex-wrap items-center gap-2 rounded-2xl border p-4 text-sm sm:p-5" data-testid="add-signed-out">
@@ -484,6 +489,15 @@ export const AddNetwork = ({
                                 {W.SEE_ALL}
                             </a>
                         </p>
+                        {found && (
+                            <p className="text-sm" data-testid="other-way">
+                                {W.otherWay(made.name || found.address)}{" "}
+                                {/* (That network's own Add page, this network's address filled in: a tab of its own; the dock opens it.) */}
+                                <a href={`https://relay.${found.address}/add?${new URLSearchParams({ address: thisNetwork(host) })}`} target="_blank" rel="noreferrer" className="underline underline-offset-2" data-testid="other-way-link">
+                                    {W.otherWayLink(found.address)} ›
+                                </a>
+                            </p>
+                        )}
                     </section>
                 )}
             </div>
