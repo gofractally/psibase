@@ -19,7 +19,6 @@ import { type Ask, type Post, type Posted, newId, readMessage, receiverAt } from
 import {
     CANNOT_ASK_YET,
     APPROVED_NOT_SIGNED,
-    CANNOT_SEE_BALANCES,
     DECIDE_IN_WALLET,
     DEFAULT_DAYS,
     CANCEL_TRANSFER,
@@ -777,47 +776,6 @@ export const App = ({
                 {user && view === "send" && (
                     <Section id="send" title={TITLES.send} help={SEND_HINTS.join(" ")}>
                         <form className="space-y-3" onSubmit={send}>
-                            {bridge.tokensNotGranted && (
-                                <div className="flex flex-wrap items-center gap-3 text-sm" data-testid="balances-not-seen">
-                                    <span>{CANNOT_SEE_BALANCES}</span>
-                                    <Button
-                                        type="button"
-                                        size="sm"
-                                        variant="outline"
-                                        disabled={busy.balances}
-                                        data-testid="ask-balances"
-                                        onClick={() =>
-                                            // (Where the wallet has to ask the person, the press ends with its need: the same button as for a send.)
-                                            void press("balances", null, async () => {
-                                                const answer = await plugin.call("ask_balances", {});
-                                                setSaidNo(answer !== "granted");
-                                                return answer === "granted" ? "" : NOT_LET;
-                                            })
-                                        }
-                                    >
-                                        {saidNo ? ASK_AGAIN : LET_IT_SEE}
-                                    </Button>
-                                    {/* AFTER A NO the wallet does not ask again until it is told to forget it: where that is done, and the way there. */}
-                                    {saidNo && (
-                                        <p className="basis-full" data-testid="said-no">
-                                            {SAID_NO}{" "}
-                                            <a
-                                                className="underline underline-offset-2"
-                                                data-testid="wallet-settings"
-                                                href={walletSettings}
-                                                onClick={(event) => {
-                                                    // (In the dock nothing navigates: the dock is asked for the wallet's screen.)
-                                                    if (!framed) return;
-                                                    event.preventDefault();
-                                                    openApp("tokens", WALLET_SETTINGS_PATH);
-                                                }}
-                                            >
-                                                {OPEN_WALLET_SETTINGS}
-                                            </a>
-                                        </p>
-                                    )}
-                                </div>
-                            )}
                             <Note said={said.balances} decide={decide} />
                             {/* TO FIRST: who receives it, as name@network. */}
                                 <div className="space-y-1">
@@ -873,6 +831,47 @@ export const App = ({
                                     <div className="space-y-1">
                                         <Label htmlFor="send-token">Token</Label>
                                         <Input id="send-token" data-testid="send-token" value={form.token} onChange={(event) => setForm({ ...form, token: event.target.value })} placeholder="its symbol or its number" autoComplete="off" />
+                                        {/* THE TOKEN FIELD'S OWN WAY TO A LIST: the wallet is asked, once, to let the bridge list what the person holds. */}
+                                    {bridge.tokensNotGranted && (
+                                        <div className="flex flex-wrap items-center gap-3 pt-1 text-sm" data-testid="balances-not-seen">
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                disabled={busy.balances}
+                                                data-testid="ask-balances"
+                                                onClick={() =>
+                                                    // (Where the wallet has to ask the person, the press ends with its need: the same button as for a send.)
+                                                    void press("balances", null, async () => {
+                                                        const answer = await plugin.call("ask_balances", {});
+                                                        setSaidNo(answer !== "granted");
+                                                        return answer === "granted" ? "" : NOT_LET;
+                                                    })
+                                                }
+                                            >
+                                                {saidNo ? ASK_AGAIN : LET_IT_SEE}
+                                            </Button>
+                                            {/* AFTER A NO the wallet does not ask again until it is told to forget it: where that is done, and the way there. */}
+                                            {saidNo && (
+                                                <p className="basis-full" data-testid="said-no">
+                                                    {SAID_NO}{" "}
+                                                    <a
+                                                        className="underline underline-offset-2"
+                                                        data-testid="wallet-settings"
+                                                        href={walletSettings}
+                                                        onClick={(event) => {
+                                                            // (In the dock nothing navigates: the dock is asked for the wallet's screen.)
+                                                            if (!framed) return;
+                                                            event.preventDefault();
+                                                            openApp("tokens", WALLET_SETTINGS_PATH);
+                                                        }}
+                                                    >
+                                                        {OPEN_WALLET_SETTINGS}
+                                                    </a>
+                                                </p>
+                                            )}
+                                        </div>
+                                    )}
                                     </div>
                                 )}
                                 <div className="space-y-1">

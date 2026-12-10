@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type Plugin, relayOf as relayWith } from "@/lib/relay";
 import { addressOf, routeOf } from "@/lib/routes";
 import { askerOf, readMessage } from "@/lib/talk";
-import { type Asker, NoAnswer, browserAsker } from "@/lib/windows";
+import { type Exchange, NoAnswer, browserExchange } from "@/lib/windows";
 import * as W from "@/lib/words";
 
 import { AddNetwork, NetworkPage, Networks } from "./pages";
@@ -35,6 +35,9 @@ class Fake implements Plugin {
     wantedOf: Record<string, object> = {};
     afterConnect: Row | null = row({ channel: "44".repeat(32) });
     finishBack = "";
+    ownName = "open-net";
+    /** What the plugin's `logo` answers (bytes as carried), where the person has allowed the network's branding host; "": refused. */
+    logoBytes = "";
     connectFails = "";
     calls: { method: string; args: Record<string, unknown> }[] = [];
     constructor(private user: string) {}
@@ -60,6 +63,14 @@ class Fake implements Plugin {
                 return { channel: "44".repeat(32), chain: THERE, held: false, named: !!args.name, name: args.name ? text(args.name as string) : "", description: "" };
             case "network":
                 return this.afterConnect;
+            case "logo":
+                if (!this.logoBytes) throw new Error("not-allowed: branding.closed.example:8843 is not on your list of outside hosts");
+                return this.logoBytes;
+            case "own_claim":
+                return hex("claim-of-open-net");
+            case "export_name":
+                if (!this.ownName) throw new Error("not-ready: no name can be proven yet");
+                return hex(this.ownName);
             case "wanted":
                 if (!this.wantedOf[args.request as string]) throw new Error("not-found: no such request");
                 return this.wantedOf[args.request as string];
@@ -79,13 +90,21 @@ const NAMES: Record<string, string> = { "closed.example:8843": "closed-net", "un
 let windowsAsked: string[] = [];
 let windowSays: NoAnswer | null = null;
 let windowLogo = new Uint8Array();
-const ask: Asker = async (address) => {
+/** What was handed to the other network's window to connect this network there, and what that window answers. */
+let handedThere: { address: string; claim: string; name: string }[] = [];
+let thereSays: NoAnswer | null = null;
+const exchange: Exchange = async (address, said) => {
+    if (said.type === "connect") {
+        handedThere.push({ address, claim: String.fromCharCode(...said.claim), name: String.fromCharCode(...said.name) });
+        if (thereSays) throw thereSays;
+        return { relay: 1, type: "connected", id: "x", name: "open-net" };
+    }
     windowsAsked.push(address);
     if (windowSays) throw windowSays;
     if (!(address in NAMES)) throw new NoAnswer("failed", "nothing there");
-    return { claim: letters(address), name: letters(NAMES[address]), logo: windowLogo };
+    return { relay: 1, type: "offered", id: "x", claim: letters(address), name: letters(NAMES[address]), logo: windowLogo };
 };
-const relayOf = (plugin: Plugin) => relayWith(plugin, ask);
+const relayOf = (plugin: Plugin) => relayWith(plugin, exchange);
 
 let root: Root | null = null;
 const settle = async () => {
@@ -122,6 +141,8 @@ beforeEach(() => {
     windowsAsked = [];
     windowSays = null;
     windowLogo = new Uint8Array();
+    handedThere = [];
+    thereSays = null;
     window.localStorage.clear();
 });
 afterEach(async () => {
@@ -244,10 +265,40 @@ describe("add a network", () => {
         expect(one("add-done")!.dataset.usable).toBe("true");
         expect(one("go-back")).toBeNull();
         expect(one("see-all")!.getAttribute("href")).toBe("/");
-        // ONE WAY: the way to that network's own Add page, this network's address filled in.
-        expect(words(one("other-way"))).toBe("To receive there, closed-net connects this network too. Open closed.example:8843 ›");
+        // ONE WAY SO FAR. For a person with no account there: one line, and the way for somebody who has one.
+        expect(words(one("other-way"))).toBe("No account on closed-net? Until it connects this network, nothing arrives there. Open closed.example:8843 ›");
         expect(one("other-way-link")!.getAttribute("href")).toBe("https://relay.closed.example:8843/add?address=open.example%3A8841");
+        // BOTH SIDES IN ONE VISIT: this network's own word of itself (bytes from its own plugin) is handed to that
+        // network's window, which does its own Connect; then both ways are said, and the one line is gone.
+        expect(words(one("connect-there"))).toBe("Connect this network on closed-net too");
+        expect(handedThere).toEqual([]);
+        await press(one("connect-there"));
+        expect(handedThere).toEqual([{ address: "closed.example:8843", claim: "claim-of-open-net", name: "open-net" }]);
+        expect(words(one("done-text"))).toBe("closed-net is connected, both ways.");
+        expect(one("connect-there")).toBeNull();
+        expect(one("other-way")).toBeNull();
+        // (Nothing more was signed HERE for it.)
+        expect(plugin.asked("connect")).toHaveLength(1);
         expect(document.body.textContent).not.toMatch(/accept|propos|waiting/i);
+    });
+
+    it("the other direction, where that network's window is closed or refuses: said, and the press can be made again; a network that can prove no name yet is handed over without one", async () => {
+        const plugin = known(new Fake("alicedemo"));
+        plugin.ownName = "";
+        await draw(<AddNetwork relay={relayOf(plugin)} signIn={() => {}} host={HOST} address="closed.example:8843" />);
+        await submit(one("add-form"));
+        await press(one("connect"));
+        thereSays = new NoAnswer("closed");
+        await press(one("connect-there"));
+        expect(words(one("there-bad"))).toBe("closed.example:8843's window was closed before it answered. Press again.");
+        expect(words(one("done-text"))).toBe("closed-net is connected.");
+        thereSays = new NoAnswer("failed", "Your account has no resources left.");
+        await press(one("connect-there"));
+        expect(words(one("there-bad"))).toBe("Your account has no resources left.");
+        thereSays = null;
+        await press(one("connect-there"));
+        expect(handedThere.at(-1)).toEqual({ address: "closed.example:8843", claim: "claim-of-open-net", name: "" });
+        expect(words(one("done-text"))).toBe("closed-net is connected, both ways.");
     });
 
     it("ITS PICTURE is shown only if the bytes its window handed over hash to what its name's proof says; it is then kept for its card; anything else is the neutral mark", async () => {
@@ -266,6 +317,31 @@ describe("add a network", () => {
         plugin.rows = [row({ logo: hash } as Partial<Row>)];
         await draw(<Networks relay={relayOf(plugin)} now={NOW} />);
         expect(one("network-picture")).not.toBeNull();
+        // ANOTHER DEVICE, which did not look the network up: the neutral mark, and the plugin is asked (it fetches through
+        // the host's `outside` call, only where the person allowed that host). Refused: the mark stays, without a word.
+        window.localStorage.clear();
+        await act(async () => root?.unmount());
+        document.body.innerHTML = "";
+        await draw(<Networks relay={relayOf(plugin)} now={NOW} />);
+        expect(plugin.asked("logo")).toEqual([{ channel: "11".repeat(32) }]);
+        expect(one("network-picture")).toBeNull();
+        expect(document.body.textContent).not.toMatch(/outside|allowed|list/i);
+        // ALLOWED: the bytes hash to what the name's proof says, and the picture is shown; signed out, nothing is asked.
+        await act(async () => root?.unmount());
+        document.body.innerHTML = "";
+        plugin.logoBytes = Array.from(png, (b) => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+        await draw(<Networks relay={relayOf(plugin)} now={NOW} />);
+        expect(one("network-picture")).not.toBeNull();
+        window.localStorage.clear();
+        await act(async () => root?.unmount());
+        document.body.innerHTML = "";
+        const visitor = new Fake("");
+        visitor.rows = plugin.rows;
+        visitor.logoBytes = plugin.logoBytes;
+        await draw(<Networks relay={relayOf(visitor)} now={NOW} />);
+        expect(visitor.asked("logo")).toEqual([]);
+        expect(one("network-picture")).toBeNull();
+        plugin.logoBytes = "";
         // OTHER BYTES than the proof names (or a row that names another picture): the neutral mark.
         await act(async () => root?.unmount());
         document.body.innerHTML = "";
@@ -387,8 +463,8 @@ describe("the other network's window", () => {
         const peer = { postMessage: (message: unknown, origin: string) => void posted.push([message, origin]), closed: false, close: () => void (closed = true) };
         let heard: (from: unknown, origin: string, data: unknown) => void = () => {};
         const opened: string[] = [];
-        const asker = browserAsker((address) => (opened.push(address), peer), (on) => ((heard = on), () => {}));
-        const answer = asker("closed.example:8843");
+        const asker = browserExchange((address) => (opened.push(address), peer), (on) => ((heard = on), () => {}));
+        const answer = asker("closed.example:8843", { type: "which" });
         expect(opened).toEqual(["https://relay.closed.example:8843/offer.html"]);
         const [which, origin] = posted[0] as [{ id: string; type: string }, string];
         expect([which.type, origin]).toEqual(["which", "https://relay.closed.example:8843"]);
@@ -399,11 +475,22 @@ describe("the other network's window", () => {
         heard(peer, origin, { ...offer, claim: "0102" });
         expect(closed).toBe(false);
         heard(peer, origin, offer);
-        expect(await answer).toEqual({ claim: Uint8Array.from([1, 2]), name: new Uint8Array(), logo: new Uint8Array() });
+        expect(await answer).toEqual(offer);
+        expect(closed).toBe(true);
+        // "CONNECT MY NETWORK THERE TOO": the bytes go as bytes, and only that window's "connected" ends it.
+        closed = false;
+        posted.length = 0;
+        const there = asker("closed.example:8843", { type: "connect", claim: Uint8Array.from([7]), name: new Uint8Array() });
+        const [connect] = posted[0] as [{ id: string; type: string; claim: Uint8Array }, string];
+        expect([connect.type, connect.claim]).toEqual(["connect", Uint8Array.from([7])]);
+        heard(peer, origin, { ...offer, id: connect.id });
+        expect(closed).toBe(false);
+        heard(peer, origin, { relay: 1, type: "connected", id: connect.id, name: "open-net" });
+        expect(await there).toEqual({ relay: 1, type: "connected", id: connect.id, name: "open-net" });
         expect(closed).toBe(true);
     });
     it("no window: blocked", async () => {
-        await expect(browserAsker(() => null, () => () => {})("closed.example")).rejects.toMatchObject({ kind: "blocked" });
+        await expect(browserExchange(() => null, () => () => {})("closed.example", { type: "which" })).rejects.toMatchObject({ kind: "blocked" });
     });
     it("who may ask the window: another network's relay page, or its home page (the dock); a message is exactly one of the shapes", () => {
         expect(askerOf("https://relay.open.example:8841")).toEqual({ network: "open.example:8841", through: "relay" });
@@ -416,6 +503,9 @@ describe("the other network's window", () => {
         expect(readMessage({ relay: 1, type: "offered", id, claim: new Uint8Array(), name: new Uint8Array(), logo: new Uint8Array() })).toBeNull();
         expect(readMessage({ relay: 1, type: "offered", id, claim: Uint8Array.from([1]), name: new Uint8Array(), logo: new Uint8Array() })).not.toBeNull();
         expect(readMessage({ bridge: 1, type: "which", id })).toBeNull();
+        expect(readMessage({ relay: 1, type: "connect", id, claim: Uint8Array.from([1]), name: new Uint8Array() })).not.toBeNull();
+        expect(readMessage({ relay: 1, type: "connect", id, claim: "01", name: "" })).toBeNull();
+        expect(readMessage({ relay: 1, type: "connected", id, name: "open-net" })).not.toBeNull();
     });
 });
 

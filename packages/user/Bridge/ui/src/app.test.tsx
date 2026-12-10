@@ -430,7 +430,7 @@ describe("after a no to seeing the balances", () => {
         plugin.granted = false;
         await show(plugin);
         expect(one("said-no")).toBeNull();
-        expect(words(one("ask-balances"))).toBe("Let the bridge see your balances");
+        expect(words(one("ask-balances"))).toBe("Choose from my tokens");
     });
 });
 
@@ -1090,7 +1090,9 @@ describe("the token to send", () => {
         plugin.tokens = TOKENS;
         plugin.granted = false;
         await show(plugin);
-        expect(words(one("balances-not-seen"))).toBe("The bridge cannot see your balances yet. Let the bridge see your balances");
+        // (No sentence about it: the Token field's own button.)
+        expect(words(one("balances-not-seen"))).toBe("Choose from my tokens");
+        expect(one("balances-not-seen")!.closest("div.space-y-1")!.querySelector("#send-token")).not.toBeNull();
         // Until then the token is named as text.
         expect(one("send-token")).toBeTruthy();
         expect(all("token-choice")).toHaveLength(0);
