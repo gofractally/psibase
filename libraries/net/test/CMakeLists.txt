@@ -49,7 +49,8 @@ target_compile_definitions(test_consensus PRIVATE
     PSIBASE_BLOCK_SECTIONS_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/block-sections.json"
     PSIBASE_DELTA_ATTEST_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/delta-attest.json"
     PSIBASE_DELTA_ATTEST_RULES_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/delta-attest-rules.json"
-    PSIBASE_CLAIM_WITHOUT_SERVICE_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/claim-without-service.json")
+    PSIBASE_CLAIM_WITHOUT_SERVICE_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/claim-without-service.json"
+    PSIBASE_JOIN_FALLBACK_VECTOR="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/join-fallback.json")
 
 add_test(
     NAME test_consensus-parts
