@@ -159,7 +159,10 @@ target_compile_definitions(PsizamTests PRIVATE
     PSIBASE_PSIZAM_POLICY_WASM="${PSIZAM_POLICY_WASM}"
     PSIBASE_PSIZAM_SERVICE_WASM="${PSIZAM_SERVICE_WASM}"
     PSIBASE_STORAGE_BILLING_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/storage-billing.json"
-    PSIBASE_DELTA_ATTEST_RULES_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/delta-attest-rules.json")
+    PSIBASE_DELTA_ATTEST_RULES_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/delta-attest-rules.json"
+    # The byte forms of index requests and the known answers of the host
+    # function sha256, written by the Rust node's test index_bytes_vectors.
+    PSIBASE_INDEX_BYTES_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/index-bytes-vectors.txt")
 target_link_directories(PsizamTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(PsizamTests psibase Catch2::Catch2WithMain Threads::Threads)
 add_test(NAME PsizamTests COMMAND PsizamTests "~[limits]~[storage-billing]")
