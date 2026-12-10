@@ -9,6 +9,7 @@
 #include <rapidjson/document.h>
 
 #include <atomic>
+#include <charconv>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -323,11 +324,73 @@ namespace psibase::state_delta
       return messagesRead.load(std::memory_order_relaxed);
    }
 
+   std::optional<std::vector<char>> adminRead(SharedDatabase&              shared,
+                                              const std::filesystem::path& deltas,
+                                              std::string_view             rest)
+   {
+      bool header = false, block = false;
+      if (rest.ends_with("/next-header"))
+      {
+         header = true;
+         rest.remove_suffix(12);
+      }
+      if (rest.ends_with("/block"))
+      {
+         block = true;
+         rest.remove_suffix(6);
+      }
+      // (a number as the Rust node reads one: digits, a `+` before them
+      // allowed, nothing else)
+      if (rest.size() > 1 && rest.front() == '+')
+         rest.remove_prefix(1);
+      std::uint32_t number = 0;
+      {
+         const auto [end, ec] = std::from_chars(rest.data(), rest.data() + rest.size(), number);
+         if (rest.empty() || ec != std::errc{} || end != rest.data() + rest.size())
+            return std::nullopt;
+      }
+      Database database{shared, shared.getHead()};
+      auto     reading = database.startRead();
+      if (block)
+      {
+         auto found = database.getBlock(number);
+         if (!found)
+            return std::nullopt;
+         return psio::to_pssz(*found);
+      }
+      if (number == std::numeric_limits<std::uint32_t>::max())
+         return std::nullopt;
+      const auto row = database.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, number + 1));
+      if (!row)
+         return std::nullopt;
+      if (header)
+      {
+         // (the bytes the next block's id is the hash of: header-v2.md, L1)
+         std::vector<char> storage;
+         const auto        bytes = headerWithoutAuthCode(storedHeaderBytes(*row), storage);
+         return std::vector<char>(bytes.begin(), bytes.end());
+      }
+      // (the id of block N is what the next header builds on)
+      const auto previous = storedHeader(*row).previous;
+      try
+      {
+         const auto delta = readStored(deltas, previous);
+         if (!delta)
+            return std::nullopt;
+         return std::vector<char>(delta->begin(), delta->end());
+      }
+      catch (Fault&)
+      {
+         return std::nullopt;
+      }
+   }
+
    void serve(SharedDatabase&              shared,
               const std::filesystem::path& deltas,
               const Request&               request,
               const Put&                   put,
-              std::chrono::milliseconds    headWait)
+              std::chrono::milliseconds    headWait,
+              const std::function<bool()>& alive)
    {
       auto fail = [&](std::string_view reason)
       {
@@ -420,6 +483,8 @@ namespace psibase::state_delta
             }
             if (sent == 0 && keep == std::optional{number} && waited < headWait.count() / 100)
             {
+               if (alive && !alive())
+                  return;
                ++waited;
                std::this_thread::sleep_for(std::chrono::milliseconds(100));
                continue;
