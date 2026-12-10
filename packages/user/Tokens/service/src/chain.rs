@@ -50,6 +50,26 @@ macro_rules! table {
     };
 }
 
+/// THE TIME OF THE BLOCK BEING BUILT, in seconds: from the chain's status
+/// row, read where it lies and one member of it looked at. No call to
+/// another service and nothing of the row unpacked (unpacking a block's
+/// header brought 22 KB of code into this service for eight bytes); and
+/// no path that can fail: a row that is not there reads as 0.
+fn block_seconds() -> u32 {
+    use psibase::BlockHeaderPsszAccessors;
+    use psibase::{status_key, StatusRow, StatusRowPsszAccessors};
+    let native = psibase::KvHandle::new(psibase::DbId::Native, &[], psibase::KvMode::Read);
+    let Some(row) = psibase::kv_get_bytes(&native, &psio::to_key(&status_key())) else {
+        return 0;
+    };
+    let time = psio::PsszView::<StatusRow>::trusted(&row).current().time();
+    let mut micros = [0u8; 8];
+    for (to, from) in micros.iter_mut().zip(time.bytes()) {
+        *to = *from;
+    }
+    (i64::from_le_bytes(micros) / 1_000_000) as u32
+}
+
 /// The service that owns symbols and says which token each is on.
 pub const SYMBOL_SERVICE: AccountNumber = psibase::account!("symbol");
 
@@ -258,31 +278,13 @@ impl Ledger for Chain {
         AcceptedTable::with_mode(psibase::KvMode::Write).remove(&AcceptedRow { token, account: acct(account) });
     }
     fn now(&self) -> u32 {
-        // (Asked only by `cancel` and `sweep`.) The block's header as
-        // `transact` gives it, of which one field is read where it lies:
-        // unpacking the whole header (consensus, services, code) brought
-        // 22 KB of code into this service for eight bytes.
-        let action = psio::to_pssz(&Transact::pack_from(psibase::get_service()).currentBlock());
-        let header = psibase::get_result_bytes(psibase::call_or_abort(&action, 0));
-        use psibase::BlockHeaderPsszAccessors;
-        let time = psio::PsszView::<psibase::BlockHeader>::trusted(&header).time();
-        let micros = i64::from_le_bytes(time.bytes()[..8].try_into().unwrap());
-        (micros / 1_000_000) as u32
+        // (Asked only by `cancel` and `sweep`.)
+        block_seconds()
     }
     fn day(&self) -> u16 {
         // (Asked once by each movement that counts toward a token's
-        // totals.) The chain's status row, read where it lies and one
-        // member of it looked at: no call to another service, and
-        // nothing of the row unpacked.
-        use psibase::{status_key, StatusRow, StatusRowPsszAccessors};
-        use psibase::BlockHeaderPsszAccessors;
-        let native = psibase::KvHandle::new(psibase::DbId::Native, &[], psibase::KvMode::Read);
-        let Some(row) = psibase::kv_get_bytes(&native, &psio::to_key(&status_key())) else {
-            return 0;
-        };
-        let time = psio::PsszView::<StatusRow>::trusted(&row).current().time();
-        let micros = i64::from_le_bytes(time.bytes()[..8].try_into().unwrap());
-        tokens_core::stats::day_of((micros / 1_000_000) as u32)
+        // totals, or issues or retires.)
+        tokens_core::stats::day_of(block_seconds())
     }
     fn ask(&mut self, issuer: Account, token: Tid, question: &Ask) -> tokens_core::Result<Reply> {
         // THE CALL TO A TOKEN'S ISSUER. A refusal does not return: the
