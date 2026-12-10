@@ -2639,7 +2639,7 @@ TEST_CASE("delta join: a node joins by the set the producers attested",
       {
          auto shared = sharedOf(part);
          if (kept)
-            delta_proof::keep(shared, proof);
+            delta_proof::keepAlone(shared, proof);
       }
       sd::JoinOptions asks{.fromSet = true, .trustedHead = chain.id(reveal), .batch = {1, 8 << 20}};
       // (the same set either way: the newest below the block after it)
@@ -2704,6 +2704,60 @@ TEST_CASE("delta join: a node joins by the set the producers attested",
       CHECK(!std::filesystem::exists(scratchOf(root)));
       CHECK(stored(part) == joinedState);
       auto shared = sharedOf(part);
+      CHECK(delta_proof::kept(shared) == std::optional{proof});
+   }
+   // A joiner keeps one proof, the one it was given last. A database
+   // that holds the proof of a join which applied nothing, of a set
+   // further on, joins from a node whose newest proof is older: it keeps
+   // that one alone. (The proof it held is made here of the chain's one
+   // proof, its record under a later block: no node of this chain has a
+   // newer one to give.)
+   auto further = proof;
+   further.reveal.reveal += 50;
+   further.changes.push_back(further.changes.back());
+   const auto heldBefore = [&](TempDatabase& joiner)
+   {
+      auto shared = sharedOf(joiner);
+      delta_proof::keep(shared, further);
+      REQUIRE(delta_proof::kept(shared) == std::optional{further});
+   };
+   {
+      TempDatabase again;
+      heldBefore(again);
+      const auto joined = http::deltaJoin(sharedOf(again), with());
+      CHECK(joined.kind == http::DeltaJoined::joined);
+      CHECK(joined.head == reveal - 1);
+      CHECK(stored(again) == joinedState);
+      auto shared = sharedOf(again);
+      CHECK(delta_proof::kept(shared) == std::optional{proof});
+   }
+   // And such a join that stopped inside the tail is continued: what it
+   // reads back and checks again is the record and the headers of the
+   // one proof it was given last.
+   {
+      TempDatabase again;
+      heldBefore(again);
+      begun(again, true);
+      const auto root = sharedOf(again).root();
+      REQUIRE(sd::joinIsUnfinished(root));
+      {
+         auto shared = sharedOf(again);
+         CHECK(delta_proof::kept(shared) == std::optional{proof});
+      }
+      Logged     logged;
+      const auto joined = http::deltaJoin(sharedOf(again), with());
+      CHECK(joined.kind == http::DeltaJoined::joined);
+      CHECK(joined.head == reveal - 1);
+      CHECK(logged.count("Delta join: this database holds a join that did not finish: it is "
+                         "continued. ATTESTED: the delta set at block " +
+                         std::to_string(checkpoint) + " is " + sd::hexOf(id) + "; block " +
+                         std::to_string(reveal) + " " + sd::hexOf(chain.id(reveal)) +
+                         " names it (the proof the join began with, checked again from the "
+                         "chain's first block " +
+                         sd::hexOf(genesis) + ")") == 1);
+      CHECK(!sd::joinIsUnfinished(root));
+      CHECK(stored(again) == joinedState);
+      auto shared = sharedOf(again);
       CHECK(delta_proof::kept(shared) == std::optional{proof});
    }
    // One that kept no proof was begun with a trusted block, and is
