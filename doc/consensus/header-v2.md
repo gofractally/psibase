@@ -544,6 +544,12 @@ row  = 01
        [ 01 le32(n) bytes ] failedEvents: the record's bytes
 ```
 
+- **S8a (the fifth part; `delta-set-attestation.md`, section 9).** S8
+  below is as it was written for the fourth part alone. Since
+  `Block::deltaCommits` a row may also have a fifth part and the fourth
+  may be `00`: section 9 of that file has the whole rule, and it
+  replaces "Nothing follows the fourth part" and "Any other first byte
+  there is refused".
 - **S8.** A row without the section ends after the proofs part: the
   bytes it had. A row with the section has a fourth part after the
   proofs part. The fourth part is always `01` (as it is). Any other

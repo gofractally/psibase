@@ -23,7 +23,7 @@ a checkpoint. There is no other snapshot format in this design.
 | The delta set: one IPFS directory block naming every delta up to the checkpoint; set id = its sha256 | book, "The delta set" | Yes; the schedule of decided merges travels beside the set, not in it as `pending` |
 | Joining from a set, then the block deltas after it, then running blocks | state-deltas.md 12 | Yes: by the node itself (`--delta-sync-from`, `--trusted-head`; step 1 of section 7, state-deltas.md 12, "In the node") and by the tool `psinode-rs-delta-sync`, from ONE peer's admin stream, before the node starts. Unattested: the set id is that peer's word |
 | A state loaded from a set carries the reference of its head's delta | state-deltas.md 6a | Yes |
-| Commit, then reveal: `DeltaCommit`, `deltaSet` in a header, two thirds | book, "Attesting" (decided: PB-N-O5, O12) | No |
+| Commit, then reveal: `DeltaCommit`, `deltaSet` in a header, two thirds | book, "Attesting" (decided: PB-N-O5, O12) | Yes, on the Rust node (branch `claude/rs-sync`): section 9 says exactly what, and where it differs from section 3 |
 | Light validation of the headers a joiner is given | book, "Joining" | No |
 | Fetching chunks by hash from any peer; the table of chunk hashes | book, "Where it is kept" | No |
 | Removing replaced deltas and blocks behind the base | book, "What a node keeps" | No |
@@ -141,8 +141,8 @@ block: two thirds of the producers refused to sign unless C5 held.
 | Step | Consensus change | Depends on |
 |---|---|---|
 | 1. Joining in the node from peers, unattested, tied to a block the operator names (L4 without steps 1 and 2) | No | BUILT (branch `claude/rs-sync`), from one peer, over that peer's admin listener: state-deltas.md 12, "In the node" |
-| 2. F, L, R as chain state; the `pending` entry inside the set | Yes (state) | Owner: PB-N-O46 |
-| 3. `DeltaCommit` rows and block member, `deltaSet` in the header, the reveal (section 3) | Yes (block and header format) | Owner: this file |
+| 2. F, L, R as chain state; the `pending` entry inside the set | Yes (state) | Owner: PB-N-O46. NOT BUILT, and step 3 was built so that it does not need it (section 9, "What consensus does not read") |
+| 3. `DeltaCommit` rows and block member, `deltaSet` in the header, the reveal (section 3) | Yes (block and header format) | BUILT on the Rust node (section 9). The C++ node and the services follow |
 | 4. Light validation of headers and the kept proof (L1) | No | Step 3 |
 | 5. Chunk table, fetch by hash from several peers | No | |
 | 6. Removing replaced deltas and blocks behind the base | No | Step 3 attested on a live network |
@@ -159,3 +159,192 @@ have the c++ work after you work out the kinks in rust".
 4. C9: a boundary inside a producer change is skipped.
 5. L1: the proof of finality of a revealing block is kept and served.
 6. Step 3 is built now on the Rust node alone; the C++ node follows when the Rust node has it working.
+
+## 9. As built on the Rust node
+
+Step 3 of section 7. Code: `rust/psibase/src/block.rs`, `block_id.rs`,
+`block_store.rs`, `native_tables.rs` (the forms);
+`rust/node/psinode-native/src/delta_attest.rs` (the rules);
+`block_context.rs` (`apply_delta_attest`, in `start`) and `fork_db.rs`
+(signatures, the held commits); `rust/node/psinode/src/delta_attest.rs`
+(the producer); `psinode-net` messages 48 and 49. Vectors:
+`vectors/delta-attest.json`. New form only: there is no reader of
+another form and no switch.
+
+### What consensus does not read
+
+F, L and R are node settings (`PSINODE_RS_STATE_DELTA_MERGE`), not
+chain state. So no rule of a block asks whether a block is a
+checkpoint: a commit may name any irreversible block. An honest
+producer commits only to the checkpoints its merge thread finishes; a
+commit to another block is a row that no honest producer matches, and
+C2's bound (below) keeps such rows few. Nodes that run with different
+F, L, R never agree on a set id, so nothing is attested, and no node
+refuses a block for it. Every node of a network must be given the same
+three numbers; the tests give them alike. Step 2 would put them in the
+state; nothing here waits for it.
+
+### The forms
+
+| What | Bytes |
+|---|---|
+| `DeltaSetRef` | `through` le32, `id` 32 bytes: 36 bytes, fixed (the definition will not change) |
+| `DeltaCommit` | PSSZ of `{producer: AccountNumber, through: u32, commit: Checksum256, proof: bytes}` |
+| `commit` | sha256 of 44 bytes: the set id (32), the producer's number le64, `through` le32 |
+| What `proof` signs | 60 bytes: the 16 bytes `psibase.dcommit` and one zero byte, the producer's number le64, `through` le32, `commit`. The verify service of the producer's claim is given the sha256 of these, as it is for a block's signature. A claim that names no service has the empty proof |
+| `BlockHeader.deltaSet` | The last optional member, after `previousDelta`: the fourth place after the fixed members. Absent, the header has the bytes it had. Present with `previousDelta` absent, `previousDelta` is a place that holds the byte `00` (PSSZ). The block id covers it (`header_without_auth_code` keeps every place after `authCode`) |
+| `Block.deltaCommits` | The last optional member, after `failedEvents`: `optional<vector<DeltaCommit>>`. Present exactly when the block includes a commit; an empty list is refused |
+| The execution hash | After the transactions and, where there is one, the record of failed events (`ff ff ff ff`, le32(length), the record): `fe ff ff ff`, le32(length of P), P, where P is the PSSZ of the list of commits. A block without commits feeds nothing. So `trxHash` covers the commits, and a block without its proofs is still held to them |
+| Message 48, `DeltaCommitMessage` | `{commit: DeltaCommit}`, unsigned as a message, in a routing envelope to each producer |
+| Message 49, `DeltaRevealMessage` | `{through: u32, id: Checksum256}`, unsigned (C7), the same way |
+
+**The stored block row** (the block log, `BlockPartsMessage` 47;
+replaces S8 of `header-v2.md` section 10):
+
+```
+01  le32(n) header  proofHash
+part: transactions   part: subjectiveData   part: proofs
+[ part: failedEvents  [ part: deltaCommits ] ]
+```
+
+1. A row ends after the proofs part, after the failed events part, or
+   after the commits part. Nothing follows the last part.
+2. The failed events part is `01 le32(n) bytes` (the record) or, only
+   when the commits part follows, `00` (the block has no record). A row
+   that ends with that `00` is refused.
+3. The commits part is `01 le32(n) bytes`: the PSSZ of
+   `vector<DeltaCommit>`, never the empty list. Any other first byte
+   there is refused.
+4. Neither part is compressed, and the row without proofs keeps both.
+
+**The rows of `native`** (written by the node when it applies a block,
+never by a service: `nativeConstrained` knows neither table and refuses
+a write to them; they travel in state deltas and snapshots like any row
+of `native`):
+
+| Table | Key | Value |
+|---|---|---|
+| 25, a commit | `00 19`, `00`, `through` 4 bytes big-endian, the producer's number 8 bytes big-endian: 15 bytes | `DeltaCommitRow {producer, through, commit}`: 44 bytes, fixed. The proof is in the block, not in the row |
+| 26, one row | `00 1a`, `00` | `DeltaAttestRow {revealed: optional<DeltaSetRef>, revealedAt: u32, attested: optional<DeltaSetRef>, attestedAt: u32, changes: vector<{first: u32, last: u32}>}` |
+
+### The rules, as a block is applied
+
+Before the block's first transaction, in this order
+(`BlockContext::start`). "The block's irreversible block" is its
+`commitNum` as a node sets it when it starts the block: the header's
+`commitNum`, and with one producer the block before.
+
+| Step | Rule |
+|---|---|
+| 1. C8 | If a set is revealed, is not the attested one, and `revealedAt` is at or below the block's irreversible block: it is the attested one (`attested`, `attestedAt`). So the state of a block names the newest set attested in its chain, at most one block late, and every node agrees on it |
+| 2. C9 | If the state before the block has a change of the producers pending (`consensus.next`, before this block promotes it), the block before is added to `changes` (ranges of blocks). The first block of a chain leaves one pending, so the blocks until the first producers take over are in it |
+| 3. C2, each commit in order | Refused unless: `through` is at or below the block's irreversible block; no set with a checkpoint at or after `through` has been revealed; `through` is in no range of `changes`; the producer is one of the block's (the current set, or the next during a change, after this block's promotion); the state has no commit of that producer for `through`; the block has no earlier commit of that producer; the signature verifies with the producer's key (C1: in the set the block is made under, else in the next), in the auth revision of the block before. Then the row is written. A producer that has 16 rows loses the one with the lowest `through` |
+| 4. C5, `deltaSet` | Refused unless: `through` is above the set revealed last; and for the current producers, and for the next ones too during a change, the commits for `through` that are the hash of `id` with their producer are those of `n * 2 / 3 + 1` of them (5 of 7, 3 of 4, 3 of 3, 1 of 1: what the consensus calls two thirds; a producer listed twice counts once). Then C3 and C6: every commit with `through` at or below the set's is removed, the set is `revealed` and the block's number `revealedAt`, and the ranges of `changes` that end at or below it are dropped |
+
+A refused commit or reveal refuses the block, as a wrong
+`previousDelta` does. The signature is not checked for a block a
+catching-up node takes on its hash link (the block's own signature is
+not checked there either).
+
+Where this is more than section 3 says, each PROPOSED for the owner's
+word:
+
+| Addition | Why |
+|---|---|
+| At most one commit of a producer in a block | C10's bound, made a rule |
+| A producer holds at most 16 commits; one more drops its lowest | Without the schedule in the state a producer could add a row for every irreversible block while nothing is revealed |
+| C9 is "the state after the block has a change pending", for any block | The schedule is not in the state, so "a level-L boundary" cannot be asked; the test is the one a joiner's set is refused by (`state-deltas.md` 12) |
+| `attested` in the state (step 1) | A node answers "the newest attested set" from its state, a joiner included, and step 4 of section 7 has the revealing block's number |
+| Two thirds is `n * 2 / 3 + 1` for CFT producers too | One rule for every algorithm |
+
+**One producer.** Its commit and the reveal are in one block: step 3
+writes the row, step 4 counts it. With more producers a leader whose
+own commit completes two thirds reveals in the same block as well.
+
+### The producer
+
+| When | What the node does |
+|---|---|
+| After each block, it reads the merge thread's slot (`SystemContext::delta_set_slot`; a mutex held for the copy of 36 bytes) | If the slot holds a checkpoint it has not seen: it knows that set's id; if it is a producer it signs a commit, holds it, and sends message 48 to every producer. Nothing waits for the merge thread, and a node that has not finished a checkpoint commits when it has |
+| Message 48 comes | The commit is held (`ForkDb::delta_commits_held`), until a set at or after it is revealed |
+| It starts a block as leader | The held commits that the state does not have yet and whose signature verifies are offered to the block, lowest checkpoint first; the block takes those that are valid in it, one a producer. Then it reveals the newest set it knows the id of that step 4 allows (C6) |
+| After each block: a set it knows the id of can be revealed by the state at its head, and it has not said so | It sends message 49 to every producer, once (C7): a leader that did not merge then has the id |
+| Message 49 comes | The id is known. It is used only if step 4 holds for it |
+| A block with `deltaSet` becomes irreversible on this node | The line `Delta set attested: the set at block C is ID (revealed by block N, which is irreversible)` |
+
+`GET /native/admin/rs/delta-set-attested` (an admin target):
+`{"attested": {"through", "id", "revealedBy"} | null, "revealed": the
+same | null, "commits": [{"through", "producer"}]}`, from the state at
+the head.
+
+A producer that joined by deltas commits to the set it was given: if
+the peer lied about it, its commit is evidence against itself and it
+has a wrong state in any case (section 5's steps close that).
+
+### What a service must change
+
+Nothing under `packages/` was edited. In the order of what breaks
+first:
+
+1. **`packages/system/Db/include/services/system/BlockLogRow.hpp`,
+   `readStoredRow`**: it accepts a fourth part of kind `01` with
+   nothing after it and refuses anything else. It must take the rule
+   above (a fourth part `01` or `00`, a fifth part `01`). Until then
+   Db's reads of a block that includes a commit abort ("block log row
+   is not a stored block"), and with them Explorer's block queries for
+   that block. `packages/system/Db/test/StoredRowVectors.hpp` and
+   `Db-test.cpp` gain the rows of `vectors/delta-attest.json`
+   (`blocks[].stored`, `notStored`).
+2. **The header mirrors**: `libraries/psibase/common/include/psibase/block.hpp`
+   (`BlockHeader` gains `std::optional<DeltaSetRef> deltaSet` after
+   `previousDelta`; `Block` gains `failedEvents`, which it does not
+   have yet, and `deltaCommits`), and with it every service that packs
+   or unpacks a `BlockHeader` or a `StatusRow` with its own compiled
+   type: Db (`BlockHeaderRead`), Explorer (`plugin/src/block_log.rs`,
+   the GraphQL header in `ui/src/lib/types.ts` and
+   `pages/block-detail.tsx`), Merkle, Relay
+   (`core/src/lib.rs` reads the fixed members only and is not
+   affected; its tests' header literals are). A service built before
+   the member existed reads a header with `deltaSet` as one with an
+   unknown trailing member; whether its reader skips that or refuses
+   it was not tested service by service. On the live networks of
+   section "Proofs" the services of the index-v2 build (without the
+   member) served `get_producers`, token transfers and the block
+   queries the scripts make.
+3. **`libraries/psibase/common/include/psibase/nativeTables.hpp`**:
+   tables 25 and 26 and the two rows (it ends at 23; 24 is missing
+   too). `NativeFunctions.cpp`, `verifyWriteConstrained`: no branch
+   for them (a service must not write them).
+4. **Anything that recomputes `trxHash` or the execution hash from a
+   block's body** (Merkle, Relay, the bridge's tests): the `fe ff ff
+   ff` section after the failed events.
+5. **Explorer** may show a block's commits and a header's `deltaSet`;
+   nothing depends on it.
+
+### Tests that are red, and why
+
+The sixteen of `header-v2.md` section 11 and the two it names beside
+them (`psio_twins`, `verify_schema`) are red on this branch as before.
+This work adds none: the new forms have a vector file of their own
+(`delta-attest.json`) and the existing vector files are as they were,
+but for `rust/node/psinode-native/tests/data/index-block-vectors.txt`,
+which is made again (the row of table 26 exists from a chain's third
+block, so the state deltas and the block ids of that recorded chain
+differ).
+
+### Proofs
+
+| What | Where | Run |
+|---|---|---|
+| Each rule, kept and broken (12 tests) | `rust/node/psinode-native/src/delta_attest.rs` | `cargo test -p psinode-native --lib delta_attest` |
+| The forms and their vectors | `rust/node/psinode-net/tests/delta_attest_vectors.rs`, `rust/psibase/src/block_store.rs`, `block_id.rs` | `cargo test -p psinode-net --test delta_attest_vectors` |
+| The real consensus code on a mock clock, 8 scenarios: one producer; seven BFT producers of which two never commit (attested) and of which three never commit (never attested, blocks go on); a producer that commits to garbage; a producer that is slow by many blocks; a leader that includes no commits (the next leader does); a change of the producers across a checkpoint (that checkpoint is skipped by every node, the next is attested); a node that is no producer | `rust/node/psinode/tests/consensus_sim/attest.rs` | `cargo test -p psinode --test consensus_sim attest` |
+| Live, real `psinode-rs` processes with F = 4, L = 1 under token transfers: one producer and a follower; three, then seven BFT producers; six of seven; the seventh back | `rust/node/psinode/live/delta_attest_live.py`; ctest `rust-node-live-delta-attest` | see the script's head |
+
+Not proved: that a node refuses a *received block* that breaks each
+rule is tested at the rule functions and through
+`BlockContext::start`, not by a peer that sends such a block. The
+simulation and the live networks sign with the empty claim, so C1's
+signature check ran only in unit form (`fork_db.rs`,
+`validate_delta_commit_signature`), not against a key service on a
+live chain.
