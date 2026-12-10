@@ -189,6 +189,14 @@ namespace UserService
       /// block, which transact reads into the header, is kept here.
       std::uint32_t merkleLeaf(psibase::Checksum256 leaf);
 
+      /// Whether a merkle event can be emitted now: this service holds the
+      /// tree of the block's merkle events, which it does from its `init`
+      /// or its first block on. False only in the transactions of a boot
+      /// that come before either, where `merkleLeaf` (and so `merkle.emit`)
+      /// fails. For a service that emits on a change that also happens
+      /// while the chain boots (`setcode`, `ipfs`: gofractally/psibase#2482).
+      bool merkleOpen();
+
       /// Returns the current event merkle root
       ///
       /// This must be called by transact in every transaction that
@@ -242,6 +250,7 @@ namespace UserService
                 method(addGroupIndex, db, service, event, attr(name, utf8), members, second),
                 method(event, db, type, rawData),
                 method(merkleLeaf, leaf),
+                method(merkleOpen),
                 method(saveMerkle),
                 method(startBlock),
                 method(callAtBlockStart, enable),

@@ -39,6 +39,8 @@ psibase-user-workspace-hack.workspace = true
 
 [dev-dependencies]
 ipfs-pkg = { path = "..", version = "0.29.0" }
+# A change of an account's site is emitted as a merkle event.
+merkle-pkg = { path = "../../Merkle", version = "0.29.0" }
 r-ipfs = { path = "../query-service", version = "0.29.0" }
 # A test app with a server of its own that serves its pages with `serve_site`.
 ipfs-site-test-pkg = { path = "../test-site", version = "0.29.0" }
