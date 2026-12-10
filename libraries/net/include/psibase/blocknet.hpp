@@ -2111,8 +2111,16 @@ namespace psibase::net
          }
          else if (state)
          {
+            // The same block, with a proof of irreversibility that the
+            // copy held here lacks (gofractally/psibase#2469)
+            const bool proof =
+                request.block->auxConsensusData() && chain().lacksProof(state->blockId());
+            if (proof)
+               consensus().on_block_proof(state, request.block);
             auto& connection = get_connection(origin);
             update_last_received(connection, state->xid());
+            if (proof)
+               switch_fork();
          }
       }
 
@@ -2456,6 +2464,7 @@ namespace psibase::net
       std::optional<std::vector<char>> makeBlockData(const BlockHeaderState*) { return {}; }
       void                             on_accept_block_header(const BlockHeaderState*) {}
       void                             on_produce_block(const BlockHeaderState*) {}
+      void on_block_proof(const BlockHeaderState*, const psio::shared_pssz<SignedBlock>&) {}
       void                             on_accept_block(const BlockHeaderState*) {}
       void                             post_send_block(peer_id peer, const Checksum256& id)
       {

@@ -496,12 +496,19 @@ struct SingleNode
    void send(auto&& message)
    {
       nodes[1].sendto(nodes[0].producer_name(), message);
+      // A context that ran out of work is stopped, and a node that is not
+      // a producer has no timer that keeps it from running out
+      ctx.restart();
       ctx.poll();
    };
    void send(TestBlock& message) { send(message.block); };
    void send0(auto&& message) { nodes[1].sendto(nodes[0].producer_name(), message); }
    void send0(TestBlock& message) { send0(message.block); }
-   void poll() { ctx.poll(); }
+   void poll()
+   {
+      ctx.restart();
+      ctx.poll();
+   }
    auto head() { return nodes[0].chain().get_head_state()->info; }
    auto clientHead() { return nodes[2].chain().get_head_state()->info; }
    auto headState() { return nodes.nodes[0]->head(); }
