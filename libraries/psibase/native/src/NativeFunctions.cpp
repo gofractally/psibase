@@ -11,9 +11,10 @@
 #include <psibase/UiEvent.hpp>
 #include <psibase/UiEvents.hpp>
 #include <psibase/UsageMeter.hpp>
+#include <psibase/finally.hpp>
+#include <psibase/headerValidation.hpp>
 #include <psibase/saturating.hpp>
 #include <psibase/serviceEntry.hpp>
-#include <psibase/finally.hpp>
 #include <psio/to_hex.hpp>
 
 #include <sys/stat.h>
@@ -193,6 +194,66 @@ namespace psibase
                "StatusRow has incorrect key");
       }
 
+      // A service writes the status row: what it may ask of the consensus
+      // (doc/consensus/header-v2.md, L5). A change it asks for is one of the
+      // producers: the verify services are the node's to announce, from the
+      // state. Its claims are under verify services that the consensus has
+      // and the state still has. In a block that announces the verify
+      // services, no change of the producers is asked for. While a change
+      // is pending nothing is asked (L6): the pending consensus stays as it
+      // is until it is the current one. The genesis block sets both.
+      void verifyStatusChange(TransactionContext&                  ctx,
+                              std::span<const char>                value,
+                              std::optional<std::span<const char>> oldValue)
+      {
+         using namespace consensusChange;
+         auto& bc = ctx.blockContext;
+         if (bc.isGenesisBlock)
+            return;
+         auto                     status = psio::from_pssz<StatusRow>(psio::trusted{value});
+         std::optional<StatusRow> old;
+         if (oldValue && psio::validate_strict<StatusRow>(psio::pssz{}, *oldValue).ok())
+            old = psio::from_pssz<StatusRow>(psio::trusted{*oldValue});
+         const PendingConsensus* oldNext =
+             old && old->consensus.next ? &*old->consensus.next : nullptr;
+         const PendingConsensus* next = status.consensus.next ? &*status.consensus.next : nullptr;
+         if ((!oldNext && !next) || (oldNext && next && oldNext->blockNum == next->blockNum &&
+                                     oldNext->consensus == next->consensus))
+            return;
+         // (One asked for in this block is not announced yet: it may be
+         // asked for again, or not at all.)
+         check(!(oldNext && oldNext->blockNum != status.current.blockNum), changePending);
+         if (!next)
+            return;
+         const auto& current = status.consensus.current;
+         check(!servicesDiffer(current, next->consensus), changesBoth);
+         check(!(bc.servicesChangeDue && producersDiffer(current, next->consensus)), changesBoth);
+         checkClaims(next->consensus);
+         for (auto service : claimedServices(next->consensus))
+         {
+            auto row = bc.db.kvGet<CodeRow>(CodeRow::db, codeKey(service));
+            check(row && (row->flags & CodeRow::isVerify), claimWithoutService);
+         }
+      }
+
+      // A verify service that a producer's claim names, of the consensus or
+      // of the change that is pending, stays one (header-v2.md, L5).
+      void checkNoClaimNames(TransactionContext& ctx, AccountNumber service)
+      {
+         using namespace consensusChange;
+         auto& bc = ctx.blockContext;
+         if (bc.isGenesisBlock)
+            return;
+         auto status = bc.db.kvGet<StatusRow>(StatusRow::db, statusKey());
+         if (!status)
+            return;
+         auto named = [&](const Consensus& consensus)
+         { return std::ranges::binary_search(claimedServices(consensus), service); };
+         check(!named(status->consensus.current) &&
+                   !(status->consensus.next && named(status->consensus.next->consensus)),
+               serviceOfAClaim);
+      }
+
       void verifyCodeRow(TransactionContext&               ctx,
                          std::span<const char>                key,
                          std::span<const char>                value,
@@ -211,6 +272,8 @@ namespace psibase
             //ctx.incCode(oldCode.codeHash(), oldCode.vmType(), oldCode.vmVersion(), -1);
          }
          bool isAuth = code.flags() & CodeRow::isVerify;
+         if (oldIsAuth && !isAuth)
+            checkNoClaimNames(ctx, code.codeNum());
          if (oldIsAuth || isAuth)
          {
             ctx.blockContext.modifiedAuthAccounts.insert(code.codeNum());
@@ -229,6 +292,7 @@ namespace psibase
          auto code = psio::pssz_view<CodeRow>(value);
          if (code.flags() & CodeRow::isVerify)
          {
+            checkNoClaimNames(ctx, code.codeNum());
             ctx.blockContext.modifiedAuthAccounts.insert(code.codeNum());
          }
          //ctx.incCode(code.codeHash(), code.vmType(), code.vmVersion(), -1);
@@ -534,7 +598,10 @@ namespace psibase
          check(key.size() >= sizeof(table), "Unrecognized key in nativeConstrained");
          table = nativeTableOf(key);
          if (table == statusTable)
+         {
             verifyStatusRow(key, value, existing);
+            verifyStatusChange(context, value, existing);
+         }
          else if (table == codeTable)
             verifyCodeRow(context, key, value, existing);
          else if (table == codeByHashTable)
