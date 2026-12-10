@@ -6,7 +6,7 @@
 // records and its block log (build). The twin of the same part of
 // rust/node/psinode/src/delta_proof.rs. Not consensus: what a node keeps
 // and gives; the check a joiner makes of it is in
-// psibase/deltaProofVerify.hpp.
+// psibase/deltaProofVerify.hpp (it needs the producers' consensus).
 //
 // A failure throws std::runtime_error with the text the Rust node gives.
 
@@ -24,6 +24,20 @@ namespace psibase
 
 namespace psibase::delta_proof
 {
+   // What the check of a proof found (psibase/deltaProofVerify.hpp): the
+   // revealing block and the set its header names.
+   struct Attested
+   {
+      BlockNum    reveal = 0;
+      Checksum256 revealId{};
+      DeltaSetRef set;
+      // The block the proof is of (the revealing block or a later one)
+      BlockNum proven = 0;
+      // How many changes of the producers lead to it
+      std::size_t changes                                      = 0;
+      friend bool operator==(const Attested&, const Attested&) = default;
+   };
+
    // The key, in DbId::deltaReveal, of the headers a node was given when
    // it joined: the PSSZ of DeltaSetProof::changes. (No block 0 reveals
    // anything.)
