@@ -20,7 +20,7 @@ target_include_directories(test_shortest_path_routing PUBLIC ../include)
 target_link_libraries(test_shortest_path_routing PUBLIC Catch2::Catch2 psibase Threads::Threads Boost::headers)
 add_test(NAME test_shortest_path_routing COMMAND test_shortest_path_routing --log-filter "Severity >= debug")
 
-add_executable(test_consensus test_consensus.cpp test_cft_consensus.cpp test_bft_consensus.cpp test_consensus_record.cpp test_signatures.cpp test_block_parts.cpp test_state_deltas.cpp test_delta_join.cpp test_delta_attest.cpp test_exact_bytes.cpp test_claim_without_service.cpp mock_timer.cpp test_util.cpp main.cpp)
+add_executable(test_consensus test_consensus.cpp test_cft_consensus.cpp test_bft_consensus.cpp test_consensus_record.cpp test_signatures.cpp test_block_parts.cpp test_state_deltas.cpp test_delta_join.cpp test_delta_attest.cpp test_exact_bytes.cpp test_claim_without_service.cpp test_producer_message_routing.cpp connection_pair.cpp mock_timer.cpp test_util.cpp main.cpp)
 target_include_directories(test_consensus PUBLIC ../include)
 # (test_delta_join.cpp gives a joiner the HTTP server's own stream session,
 # websocket_delta_stream_session.hpp, on a socket of the test's)
@@ -68,6 +68,14 @@ add_test(
     NAME test_consensus-attest
     WORKING_DIRECTORY ${ROOT_BINARY_DIR}
     COMMAND test_consensus "[delta-attest]"
+)
+
+# (nodes with psinode's routing: what a relay does with a service's
+# message for the producers)
+add_test(
+    NAME test_consensus-producer-message
+    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
+    COMMAND test_consensus "[producer-message]"
 )
 
 add_test(
