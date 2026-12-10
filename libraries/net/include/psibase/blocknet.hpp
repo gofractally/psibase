@@ -2760,6 +2760,9 @@ namespace psibase::net
          {
             PSIBASE_LOG(logger, debug) << "delta attest: " << e.what();
          }
+         // (and what is held is said: the admin read of the attested set)
+         deltaAttest::heldCommits = chain().getDeltaCommitsHeld().size();
+         deltaAttest::knownSets   = chain().getDeltaSetsKnown().size();
          for (const auto& [block, set] : chain().takeDeltaSetsAttested())
          {
             PSIBASE_LOG(logger, info)
