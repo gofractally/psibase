@@ -159,6 +159,17 @@ namespace psibase::state_delta
       // After the last message (`frame` gave true): what the join did.
       // Fault: why it is not where it was to end.
       Synced finish(std::vector<std::string>& notes);
+      // The mark of a join that did not finish (state_delta::joinMark,
+      // stateDelta.hpp). The join puts it, synced, before the first
+      // thing it applies (the set, or the first group of block deltas).
+      // It does not remove it: whoever runs the join does, when the join
+      // has ended at the block it was for (`unmark`), and a stream that
+      // ended anywhere else leaves a database only a join opens.
+      //
+      // Whether the database held an unfinished join, or holds this one
+      bool isMarked() const;
+      // The join has ended at the block it was for: the mark is removed
+      void unmark();
 
      private:
       // A set being taken: its schedule, the entry and the chunks of it
@@ -179,12 +190,15 @@ namespace psibase::state_delta
       };
 
       std::optional<BlockNum> trustedNum() const;
+      void                    mark();
       void                    apply(const OnProgress& progress);
       bool                    link(const DeltaFrame& delta);
       std::string             unvouched() const;
 
       SharedDatabase           _shared;
       WriterPtr                _writer;
+      // Whether this join has put its mark
+      bool                     _marked = false;
       std::filesystem::path    _store;
       std::filesystem::path    _merged;
       JoinOptions              _options;
