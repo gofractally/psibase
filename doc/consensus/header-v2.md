@@ -302,9 +302,11 @@ node has no flag and no read of one (`nm psinode-rs` shows no
 
 Cost of L3, measured (`the_cost_of_exactness_on_a_block_of_a_thousand_transactions`,
 release build, an M-series Mac): a `SignedBlock` of 1,000 transactions,
-302,342 bytes, is read in 84 us and read and held to its packing in
-109 us: 25 us more a block, against 620 us for one SHA-256 of its
-bytes. So every object is checked whole, always.
+302,342 bytes, is read in 72 us and read and held to its packing in
+94 us: 22 us more a block, against 98 us for one SHA-256 of its bytes
+with the processor's SHA instructions (3.3 GB/s; the node's build. An
+earlier figure here, 620 us, was of a test build that hashed with the
+portable code). So every object is checked whole, always.
 
 **L4. A claim that names no service has exactly the empty proof.** A
 claim is `{service, rawData}`; a proof is the bytes that are checked

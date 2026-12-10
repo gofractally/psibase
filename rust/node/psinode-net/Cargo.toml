@@ -40,3 +40,12 @@ secp256k1 = { version = "0.27", features = ["global-context"] }
 # library the service is built on, at the version the service links
 # (WASM_BLST_VERSION in the root CMakeLists.txt).
 blst = { version = "=0.3.17", default-features = false }
+
+# SHA-256 with the processor's SHA instructions on arm64, as the node has it
+# (node/psinode-native/Cargo.toml): sha2 0.10 compiles its run-time check
+# for the SHA2 extension on aarch64 only under `asm`, and without it every
+# hash is the portable code (517 us for 302,342 bytes on an M-series Mac
+# against 92). For this crate's tests built alone
+# (the cost test of block_header_v2.rs); the node gets it from psinode-native.
+[target.'cfg(target_arch = "aarch64")'.dev-dependencies]
+sha2 = { version = "0.10", features = ["asm"] }
