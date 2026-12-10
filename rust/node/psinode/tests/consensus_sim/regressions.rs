@@ -245,3 +245,90 @@ fn bft_one_forgetful_producer_is_tolerated() {
     sim.run_for(secs(30));
     sim.assert_one_head();
 }
+
+// ---------------------------------------------------------------------------
+// A DEFECT THAT THE FUZZER FOUND (`SIM_FUZZ_SEED=1135 SIM_FUZZ_KIND=joint`).
+// This test fails, and is kept failing until the node is fixed.
+// ---------------------------------------------------------------------------
+
+/// A node is left for good on a fork that the chain has abandoned, though
+/// it is sent the blocks that are irreversible and the proof that they are.
+///
+/// The producers are BFT `{b, c, d, e}`; the node under test, `a`, is in
+/// the set `{a, .., g}` that a block proposes. No more than one producer is
+/// faulty (`d`, which only stops), and nobody signs anything it may not:
+///
+/// * `b` leads view 4: block 1, then block 2, which changes the producers.
+///   `b`, `c` and `d` prepare block 1, and only `a` sees all three prepares
+///   (`d` stops; `b` and `c` each see their own).
+/// * View 5 is `c`'s. `b`, `c` and `e` have seen no block prepared and say
+///   so; that is a quorum, and `c` rightly builds on the root. `b`, `c`
+///   and `e` prepare and commit `c`'s block: it is irreversible.
+///
+/// `a` holds block 1 as prepared and is on block 2, where the new set is
+/// pending. For it, view 5 needs five of the seven new producers as well;
+/// but there is no new set on the chain that won, so those never speak, and
+/// its own view change (block 1) is above what the leader named. The view
+/// never becomes ready for `a`, and `c`'s blocks are "outside current
+/// tree" (`ForkDb::insert`): they are stored and never looked at, so the
+/// proof of irreversibility that they carry (`commitNum`, and the commits
+/// in `auxConsensusData`) is never read.
+///
+/// The commit messages themselves would move it (with them this test
+/// passes: "Setting subtree committed by a quorum of producers"). But a
+/// producer sends its commits to the producers (`multicast_producers_after_block`),
+/// and on the chain that won `a` is not one: the blocks are all it gets.
+/// In the fuzzer's run the node stayed on its fork for 1200 s of a network
+/// without faults, connected to every producer, while they made 1200
+/// blocks.
+///
+/// What should hold: a block that a quorum of the producers in force at
+/// that block committed is irreversible for every node that is sent the
+/// proof, whatever the node has prepared and whatever set is pending on
+/// its fork.
+///
+/// (The C++ `ForkDb::insert` has the same branch; whether the C++ node
+/// behaves the same has not been run.)
+#[test]
+fn defect_a_node_on_an_abandoned_fork_with_a_pending_producer_change_does_not_follow_the_irreversible_chain() {
+    let mut node = SingleNode::new(&["b", "c", "d", "e"]);
+    let root = node.head_arg();
+    for producer in ["b", "c", "d"] {
+        node.send(make_view_change(producer, 4));
+    }
+    let block1 = make_block(&root, "b", 4);
+    node.send_block(&block1);
+    for producer in ["b", "c", "d"] {
+        node.send(make_prepare(&block1, producer));
+    }
+    let block2 = make_block_trx(&block1, "b", 4, set_producers_trx(&bft(&["a", "b", "c", "d", "e", "f", "g"])));
+    node.send_block(&block2);
+    assert_eq!(node.head_id(), block2.id(), "the test's premise: a is on the block that changes the producers");
+
+    // View 5: nobody of the quorum has seen a block prepared.
+    for producer in ["b", "c", "e"] {
+        node.send(make_view_change(producer, 5));
+    }
+    let other1 = make_block(&root, "c", 5);
+    node.send_block(&other1);
+    for producer in ["b", "c", "e"] {
+        node.send(make_prepare(&other1, producer));
+    }
+    // (a is not sent the commits themselves)
+    // ... and the next blocks say so, the first with the proof.
+    let other2 = make_block_confirming(&other1, "c", 5, make_block_confirm(&other1, &["b", "c", "e"], None));
+    node.send_block(&other2);
+    let other3 = make_block_committing(&other2, "c", 5, &other1);
+    node.send_block(&other3);
+    node.sim.run_for(secs(60));
+
+    assert!(!node.failed());
+    assert_eq!(
+        node.sim.nodes[0].commit_index(),
+        other1.num(),
+        "a has not taken the irreversible block {}: {}",
+        other1.num(),
+        node.sim.describe()
+    );
+    assert!(node.node().chain.in_best_chain_id(&other1.id()), "{}", node.sim.describe());
+}
