@@ -92,7 +92,7 @@ impl Script {
         )
         .unwrap();
         let mut node = Node::new_as(chain, account("b"), |node| node.cft.record.skip_wait = true).unwrap();
-        node.connect(PEER).unwrap();
+        node.connect_peer(PEER, true).unwrap();
         let first = genesis(data);
         let mut script = Script {
             _dir: dir,

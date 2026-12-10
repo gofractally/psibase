@@ -229,10 +229,14 @@ next: {newConsensus of start, start}}))` as their `consensusState`. Block
   of the block. The same holds for `finality.confirm` and the row
   `finality.blockNum`.
 
-**A header without `authCode`.** `authCode` is the last member of a header
-and optional; absent, it takes no bytes. The SHA-256 of these bytes, with
-the block number written over its first four bytes (most significant
-first), is the block's id. Example, a header with no `newConsensus`:
+**A header without `authCode`.** The header is the combined one of
+`doc/consensus/header-v2.md`: `trxHash` where `trxMerkleRoot` was, and
+`previousDelta` after `authCode`. A record holds `pssz(BlockHeader)` with
+`authCode` absent and every other member as the block has it,
+`previousDelta` too. The SHA-256 of these bytes, with the block number
+written over its first four bytes (most significant first), is the
+block's id. Example, the header of a first block (no `newConsensus`, and
+a first block has no `previousDelta`):
 
 ```
 9c 00 00 00                  the fixed part is 156 bytes long
@@ -243,15 +247,26 @@ first), is the block's id. Example, a header with no `newConsensus`:
 00 00 00 00                  term
 02 00 00 00                  commitNum
 11 × 32                      consensusState
-22 × 32                      trxMerkleRoot
+22 × 32                      trxHash
 33 × 32                      eventMerkleRoot
-                             (newConsensus, authCode: absent at the end, left out)
+                             (newConsensus, authCode, previousDelta: absent at the end, left out)
 ```
 
 SHA-256 of these 160 bytes is `aa 70 63 62 86 fe 8b 16 ...`; the id is
 `00 00 00 02 86 fe 8b 16 db 95 86 48 38 2e 05 59 3d d8 df 56 78 cf 4b ca 5a
 50 35 26 ae 53 1e 66`. A header that carries `newConsensus` has a fixed part
 of 160 bytes: the 156 above and the place of `newConsensus`.
+
+Every block after the first names the state delta of the block before it
+(`previousDelta`), so its header in a record has a fixed part of 168
+bytes (the 156 above and the places of `newConsensus`, `authCode` and
+`previousDelta`), and the 40 bytes of the reference are its last. The
+absent `authCode` is then not at the end, and PSSZ writes one byte `00`
+for it where its place points: the bytes are those of
+`doc/consensus/vectors/block-header-v2.json` (`hashed` of the cases
+`previousDelta` and `newConsensusAndPreviousDelta`). A reader that takes
+members by their place in the fixed part (the first 156 bytes) reads on
+unchanged.
 
 Worked example of the record, with stand-ins for the headers (`05 05 05`,
 `06 06`, `07`) and the proof (`cc cc cc cc`):

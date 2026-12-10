@@ -73,8 +73,8 @@ impl Net {
         self.next_peer[b] += 1;
         self.links.insert((a, pa), (b, pb));
         self.links.insert((b, pb), (a, pa));
-        self.nodes[a].connect(pa).unwrap();
-        self.nodes[b].connect(pb).unwrap();
+        self.nodes[a].connect_peer(pa, true).unwrap();
+        self.nodes[b].connect_peer(pb, true).unwrap();
     }
 
     fn disconnect(&mut self, a: usize, b: usize) {

@@ -599,28 +599,44 @@ pub fn validate_transaction_signatures(
     let verify_bc = BlockContext::new_read_only(system_context, revision.clone())?;
     verify_bc.start(Some(block.header.time), AccountNumber::default(), 0, 0)?;
     let mut traces = Vec::new();
-    for trx in &block.transactions {
+    block
+        .check_sections()
+        .map_err(|e| Error::msg(e.to_string()))?;
+    let Some(proofs) = &block.proofs else {
+        // The block came without its proofs section. A node that verifies
+        // proofs has nothing to verify them with and refuses the block; a
+        // node that takes the producers' word for them
+        // (`SystemContext::verify_transaction_proofs`) has asked for
+        // exactly this.
+        check(
+            !system_context.verifies_transaction_proofs(),
+            "block has no proofs section",
+        )?;
+        return Ok(traces);
+    };
+    for (transaction, proofs) in block.transactions.iter().zip(proofs) {
         let claims = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(
-            trx.transaction.bytes(),
+            transaction.bytes(),
         )
         .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?
         .claims
         .len();
         check(
-            trx.proofs.len() == claims,
+            proofs.len() == claims,
             "proofs and claims must have same size",
         )?;
         // Rust only: a node that takes the producers' word for the proofs
         // (`SystemContext::verify_transaction_proofs`). The count above is
-        // still checked: execution relies on it.
+        // still checked.
         if !system_context.verifies_transaction_proofs() {
             continue;
         }
-        if !trx.proofs.is_empty() {
-            let verify_tokens = bc.call_preverify(trx)?;
-            let shared: Rc<SignedTransaction> = Rc::new(trx.clone());
-            for (i, token) in verify_tokens.iter().enumerate().take(trx.proofs.len()) {
-                let (trace, result) = verify_bc.verify_proof(&shared, i, None, token);
+        if !proofs.is_empty() {
+            // Both parts are borrowed from the block's sections.
+            let verify_tokens = bc.call_preverify(transaction, proofs)?;
+            for (i, token) in verify_tokens.iter().enumerate().take(proofs.len()) {
+                let (trace, result) =
+                    verify_bc.verify_proof_of(transaction.bytes(), proofs, i, None, None, token);
                 traces.push(trace);
                 result?;
             }
@@ -669,6 +685,26 @@ fn link_suffices(prev: &BlockHeaderState, info: &BlockInfo) -> bool {
 /// Catch-up ([`ForkDb::execute_fork`]) is for a path with at least this
 /// many blocks that its last header says are irreversible.
 pub const CATCH_UP_MIN: usize = 4;
+
+thread_local! {
+    /// Where the time of the received blocks this thread ran went, summed
+    /// (a measurement: `psinode-rs-delta-bench`): the producer's
+    /// signature; the start of the block; the proofs of its transactions;
+    /// its transactions; the close (the status row, `onBlock`, the history
+    /// index, and the revision); of the close, the revision alone (the
+    /// block's changes folded into the trees, the light tree, the entry
+    /// stored).
+    pub static BLOCK_PHASES: std::cell::Cell<[std::time::Duration; 6]> = const { std::cell::Cell::new([std::time::Duration::ZERO; 6]) };
+}
+fn phase(i: usize, since: &mut std::time::Instant) {
+    let now = std::time::Instant::now();
+    BLOCK_PHASES.with(|phases| {
+        let mut all = phases.get();
+        all[i] += now - *since;
+        phases.set(all);
+    });
+    *since = now;
+}
 
 /// What executing a block produced.
 pub struct ExecutedBlock {
@@ -737,6 +773,37 @@ pub fn lost_reply() -> Vec<u8> {
     })
 }
 
+/// On a node that has state deltas (`SystemContext::state_deltas`): what
+/// the header of the block after `prev` names as the delta of `prev`.
+/// `Some(None)`: `prev` is no block (the block after it is the first of
+/// the chain). `None`: this context has no state deltas. Waits for the
+/// delta thread if it has not finished `prev`.
+fn previous_delta(
+    system_context: &SystemContext,
+    prev: &BlockHeaderState,
+) -> Result<Option<Option<psibase::StateDeltaRef>>> {
+    let Some(deltas) = system_context.state_deltas.borrow().clone() else {
+        return Ok(None);
+    };
+    if prev.block_num() < 2 {
+        return Ok(Some(None));
+    }
+    Ok(Some(Some(deltas.reference(prev.block_id())?)))
+}
+
+/// Publishes as the head a block this node executed as it was given it.
+/// On a node that has state deltas the block's delta is in its file
+/// first (the delta thread is waited for here, as it would be when the
+/// next block starts): a node whose head is such a block has the head's
+/// delta after any stop.
+fn set_head_executed(system_context: &SystemContext, writer: &WriterPtr, revision: ConstRevisionPtr) -> Result<()> {
+    let deltas = system_context.state_deltas.borrow().clone();
+    if let (Some(deltas), Some(id)) = (deltas, revision.block_id()) {
+        deltas.stored(&id)?;
+    }
+    Ok(system_context.shared_database.set_head(writer, revision)?)
+}
+
 /// A block that is the head, as the node's event hub is given it.
 fn published_block(
     header: &psibase::BlockHeader,
@@ -775,6 +842,24 @@ pub fn execute_block_state(
     // as it is executed). If the block fails, the hub is told.
     stream_ui_events: bool,
 ) -> std::result::Result<ExecutedBlock, BlockFailure> {
+    execute_checked_block_state(system_context, writer, prev, state, block, store_revision, verify_signature, stream_ui_events, false)
+}
+
+/// [`execute_block_state`], with `body_checked`: the caller has held this
+/// very body to the header's `trxHash` (`ForkDb::insert`), and the body
+/// is not hashed again.
+#[allow(clippy::too_many_arguments)]
+fn execute_checked_block_state(
+    system_context: &Rc<SystemContext>,
+    writer: &WriterPtr,
+    prev: &BlockHeaderState,
+    mut state: BlockHeaderState,
+    block: &SignedBlock,
+    store_revision: bool,
+    verify_signature: bool,
+    stream_ui_events: bool,
+    body_checked: bool,
+) -> std::result::Result<ExecutedBlock, BlockFailure> {
     let mut traces = Vec::new();
     let result = (|| -> Result<ExecutedBlock> {
         let Some(prev_revision) = &prev.revision else {
@@ -787,24 +872,58 @@ pub fn execute_block_state(
         // (If the block fails, the context goes with what says so:
         // `ui_event_stream::StreamedBlock`.)
         ctx.stream_ui_events.set(stream_ui_events);
+        let mut since = std::time::Instant::now();
         let claim = if verify_signature {
             validate_block_signature(system_context, prev, &state.info, &block.signature)?
         } else {
             prev.get_next_producer_claim(state.info.header.producer)
                 .ok_or_else(|| Error::msg("Invalid producer for block"))?
         };
+        // The one copy of the block's body made here: the context owns
+        // what it executes and writes to the block log, and the block as
+        // it was received stays with the fork database for its peers.
+        phase(0, &mut since);
+        match previous_delta(system_context, prev)? {
+            // A node that has state deltas: the header names the delta of
+            // the block before as this node made it, or the block is
+            // refused.
+            Some(expected) => {
+                let named = block.block.header.previousDelta;
+                if named != expected {
+                    let show = |r: &Option<psibase::StateDeltaRef>| match r {
+                        Some(r) => format!("{} of {} bytes", psio::hex::to_hex(&r.id), r.size),
+                        None => "none".to_string(),
+                    };
+                    return Err(Error::msg(format!(
+                        "the state delta of block {} is not the one the header of block {} names: this node made {}, the header names {}",
+                        prev.block_num(),
+                        state.info.header.blockNum,
+                        show(&expected),
+                        show(&named)
+                    )));
+                }
+                ctx.make_state_delta(expected)?;
+            }
+            None => ctx.previous_delta.set(block.block.header.previousDelta),
+        }
         ctx.start_block(block.block.clone())?;
-        let current = ctx.current.borrow().clone();
+        phase(1, &mut since);
+        if body_checked {
+            ctx.body_was_checked(block.block.header.trxHash);
+        }
         let proof_traces =
-            validate_transaction_signatures(system_context, &ctx, &current, prev_revision)?;
+            validate_transaction_signatures(system_context, &ctx, &block.block, prev_revision)?;
+        phase(2, &mut since);
         let executed = ctx.exec_all_in_block();
         traces = std::mem::take(&mut *ctx.transaction_traces.borrow_mut());
         executed?;
+        phase(3, &mut since);
         let (new_revision, id) = ctx.write_revision(
             &FixedProver::new(block.signature.clone()),
             &claim,
             Some(&state.get_prods_auth_revision()?),
         )?;
+        phase(4, &mut since);
         // TODO (C++): diff header fields
         check(id == *state.block_id(), "blockId does not match")?;
         state.revision = Some(new_revision);
@@ -902,13 +1021,23 @@ impl BlockHeaderState {
 pub struct StoredBlock {
     pub packed: Rc<Vec<u8>>,
     pub block: Rc<SignedBlock>,
+    /// The body of this very block (these sections, in memory since) was
+    /// held to its header's `trxHash` when it arrived
+    /// (doc/consensus/block-sections.md, R7). Executing it does not hash
+    /// the body again. False for a block read from the block log.
+    pub body_checked: bool,
 }
+
+/// What a block whose body is not the one its header names is refused
+/// with (doc/consensus/block-sections.md, R7).
+pub const BODY_IS_NOT_THE_HEADERS: &str = "block body does not match trxHash";
 
 impl StoredBlock {
     pub fn from_block(block: SignedBlock) -> StoredBlock {
         StoredBlock {
             packed: Rc::new(psio::to_pssz(&block)),
             block: Rc::new(block),
+            body_checked: false,
         }
     }
 }
@@ -1024,6 +1153,9 @@ pub struct ForkDb {
     pub follows: bool,
     /// Counters, for the status report and the tests.
     pub signatures_verified: u64,
+    /// Received blocks whose body was held to the header's `trxHash` as
+    /// they arrived (R7)
+    pub bodies_checked: u64,
     pub signatures_by_link: u64,
     /// Blocks executed without their state being stored, for the status
     /// report and the tests.
@@ -1130,6 +1262,7 @@ impl ForkDb {
             signature_settled: BTreeSet::new(),
             follows: false,
             signatures_verified: 0,
+            bodies_checked: 0,
             signatures_by_link: 0,
             blocks_not_stored: 0,
             execute_time: std::time::Duration::ZERO,
@@ -1198,7 +1331,7 @@ impl ForkDb {
                         log::debug!(target: "chain", "Read head block: block {} {}", num, id_text(&id));
                     }
                     // load block
-                    let Some(block) = db.kv_get::<Block, _>(DbId::BlockLog, &num)? else {
+                    let Some(block) = db.get_block(num)? else {
                         break;
                     };
                     let proof = db
@@ -1232,6 +1365,7 @@ impl ForkDb {
                 prev = Some(state);
             }
         }
+        this.regenerate_head_delta()?;
         // TODO (C++): if this doesn't exist, the database is corrupt
         this.commit_index = *this
             .by_blocknum_index
@@ -1320,6 +1454,20 @@ impl ForkDb {
             return Ok((None, false));
         };
         if self.test_executor.is_none() {
+            // A block without its proofs section is for a node that asked
+            // for such blocks (doc/consensus/block-sections.md, section 4).
+            // This node verifies proofs: it does not keep, execute or pass
+            // on a block it cannot verify them for.
+            if block.block.proofs.is_none() && self.system_context.verifies_transaction_proofs() {
+                return Err(Error::msg(format!("{text}: block has no proofs section")));
+            }
+            // The body is the one the header names (R7): before the
+            // signature is verified, and before anything of the block is
+            // kept, executed or passed on.
+            if !psibase::body_matches_header(&block.block) {
+                return Err(Error::msg(format!("{text}: {BODY_IS_NOT_THE_HEADERS}")));
+            }
+            self.bodies_checked += 1;
             // Catch-up: a block of the past whose header changes nothing of
             // the consensus (the producers and their keys) is taken on its
             // hash link for now. Before it is executed, `verify_path`
@@ -1339,6 +1487,7 @@ impl ForkDb {
             StoredBlock {
                 packed,
                 block: Rc::new(block),
+                body_checked: self.test_executor.is_none(),
             },
         );
         let mut state = BlockHeaderState::next(&self.system_context, &self.writer, prev, info, None)?;
@@ -1417,7 +1566,7 @@ impl ForkDb {
         let db = Database::new(self.system_context.shared_database.clone(), revision);
         let _session = db.start_read()?;
         let block_num = get_block_num(id);
-        if let Some(block) = db.kv_get::<Block, _>(DbId::BlockLog, &block_num)? {
+        if let Some(block) = db.get_block(block_num)? {
             if BlockInfo::new(block.header.clone()).blockId == *id {
                 let proof = db
                     .kv_get::<Vec<u8>, _>(DbId::BlockProof, &block_num)?
@@ -1430,6 +1579,28 @@ impl ForkDb {
             }
         }
         Ok(None)
+    }
+
+    /// Block `id` as the block log has it, if it is there (on the head's
+    /// chain, written): its row as it is, nothing inflated, with its
+    /// signature and its consensus data.
+    #[allow(clippy::type_complexity)]
+    pub fn get_stored(&self, id: &Checksum256) -> Result<Option<(Vec<u8>, Vec<u8>, Option<Vec<u8>>)>> {
+        let Some(revision) = self.head_state().revision.clone() else {
+            return Ok(None);
+        };
+        let db = Database::new(self.system_context.shared_database.clone(), revision);
+        let _session = db.start_read()?;
+        let block_num = get_block_num(id);
+        let Some(row) = db.kv_get_raw(DbId::BlockLog, &psio::to_key(&block_num))? else {
+            return Ok(None);
+        };
+        match psibase::stored_header(&row) {
+            Ok(header) if psibase::block_id(&header) == *id => {}
+            _ => return Ok(None),
+        }
+        let proof = db.kv_get::<Vec<u8>, _>(DbId::BlockProof, &block_num)?.unwrap_or_default();
+        Ok(Some((row, proof, self.get_block_data(id)?)))
     }
 
     /// \pre A fork switch is not required
@@ -1447,10 +1618,11 @@ impl ForkDb {
         let db = Database::new(self.system_context.shared_database.clone(), revision);
         let _session = db.start_read()?;
         let mut found = true;
-        let id = if let Some(next) = db.kv_get::<Block, _>(DbId::BlockLog, &num.wrapping_add(1))? {
-            next.header.previous
-        } else if let Some(block) = db.kv_get::<Block, _>(DbId::BlockLog, &num)? {
-            BlockInfo::new(block.header).blockId
+        // (Headers only: nothing of a stored block is decompressed.)
+        let id = if let Some(next) = db.get_block_header(num.wrapping_add(1))? {
+            next.previous
+        } else if let Some(header) = db.get_block_header(num)? {
+            BlockInfo::new(header).blockId
         } else {
             found = false;
             Checksum256::default()
@@ -1481,7 +1653,7 @@ impl ForkDb {
         };
         let db = Database::new(self.system_context.shared_database.clone(), revision);
         let _session = db.start_read()?;
-        match db.kv_get::<Block, _>(DbId::BlockLog, &num)? {
+        match db.get_block(num)? {
             Some(block) => {
                 let proof = db
                     .kv_get::<Vec<u8>, _>(DbId::BlockProof, &num)?
@@ -1658,6 +1830,59 @@ impl ForkDb {
         } else {
             Ok(None)
         }
+    }
+
+    /// State deltas, at start: a head that this node produced and whose
+    /// delta has no file (the node was stopped before the delta thread
+    /// wrote it) is run again on the state it was produced on, which the
+    /// fork database kept beside it, to make that delta. Nothing of the
+    /// run is stored but the delta; its block id must be the head's.
+    fn regenerate_head_delta(&mut self) -> Result<()> {
+        let Some(deltas) = self.system_context.state_deltas.borrow().clone() else {
+            return Ok(());
+        };
+        let head = self.head_state().clone();
+        if head.block_num() < 2 || deltas.has(head.block_id())? {
+            return Ok(());
+        }
+        let text = block_text(&head.info.header, head.block_id());
+        let sc = self.system_context.clone();
+        let Some(before) = sc.shared_database.get_before_head(&self.writer, &head.info.header.previous)? else {
+            // A state from a snapshot (see "Limits" in the definition).
+            log::warn!(target: "chain", "{text}: this node has no state delta of its head and not the state before it; it cannot produce or check the next block");
+            return Ok(());
+        };
+        let started = std::time::Instant::now();
+        let info = self.read_head(&before)?;
+        check(
+            info.blockId == head.info.header.previous,
+            "the state kept beside the head is not the state before the head",
+        )?;
+        let prev = match self.states.get(&info.blockId) {
+            Some(prev) if prev.revision.is_some() => prev.clone(),
+            _ => {
+                let prev = BlockHeaderState::from_revision(info, &sc, before)?;
+                prev.load_auth_state(&sc, &self.writer)?;
+                prev
+            }
+        };
+        let block = self
+            .blocks
+            .get(head.block_id())
+            .map(|stored| stored.block.clone())
+            .ok_or_else(|| Error::msg("the head block is not in the block log"))?;
+        let mut again = head.clone();
+        again.revision = None;
+        execute_block_state(&sc, &self.writer, &prev, again, &block, false, false, false)
+            .map_err(|failure| Error::msg(format!("{text}: making the state delta of the head again: {}", failure.error)))?;
+        let reference = deltas.reference(head.block_id())?;
+        log::info!(
+            target: "chain",
+            "{text}: made the state delta of the head again ({} bytes, {:.3} ms)",
+            reference.size,
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+        Ok(())
     }
 
     fn try_set_head(&mut self, new_head: Checksum256, on_accept_block: OnAcceptBlock<'_>) -> ForkResult<bool> {
@@ -1843,7 +2068,7 @@ impl ForkDb {
                 state.revision = Some(revision.for_block(id));
                 state
             }),
-            None => execute_block_state(
+            None => execute_checked_block_state(
                 &self.system_context,
                 &self.writer,
                 &prev_state,
@@ -1854,6 +2079,7 @@ impl ForkDb {
                 // it inserts and again here.)
                 !(self.catch_up && self.signature_settled.contains(id)),
                 self.stream_executed,
+                stored.body_checked,
             )
             .map(|executed| {
                 // For execute_fork, which makes the block the head
@@ -1933,9 +2159,7 @@ impl ForkDb {
         // The entry is stored with the head's move, in one publication of
         // the fork database (`SharedDatabase::set_head`): the head never
         // names a block without one.
-        self.system_context
-            .shared_database
-            .set_head(&self.writer, revision)?;
+        set_head_executed(&self.system_context, &self.writer, revision)?;
         self.release_block_hold(id);
         self.unstored.remove(id);
         for (id, events) in events.drain(..) {
@@ -2206,9 +2430,7 @@ impl ForkDb {
             }
             if store {
                 let revision = self.states[&id].revision.clone().expect("executed");
-                self.system_context
-                    .shared_database
-                    .set_head(&self.writer, revision)?;
+                set_head_executed(&self.system_context, &self.writer, revision)?;
                 self.release_block_hold(&id);
                 // The events of the blocks before it that waited, then its own.
                 let own = self.executed_ui_events.take();
@@ -2960,6 +3182,9 @@ impl ForkDb {
         // without `finish_block` having handed it over), the hub is told:
         // `ui_event_stream::StreamedBlock`.
         bc.stream_ui_events.set(true);
+        if let Some(previous) = previous_delta(&self.system_context, self.head_state())? {
+            bc.make_state_delta(previous)?;
+        }
         bc.start(Some(time), producer, term, irreversible)?;
         bc.call_start_block()?;
         self.block_context = Some(bc);
@@ -3011,9 +3236,21 @@ impl ForkDb {
             bc.store_revision.set(false);
             let (revision, id) =
                 bc.write_revision(&self.prover, &claim, Some(&head.get_next_auth_revision()?))?;
-            self.system_context
-                .shared_database
-                .set_head(&self.writer, revision.clone())?;
+            // State deltas: the delta thread may still be at this block,
+            // and closing a block waits for nothing. The state the block
+            // was produced on stays beside the head until the head moves
+            // again: a node that was stopped before the delta's file was
+            // written makes it again from that (`regenerate_head_delta`).
+            match (&head.revision, self.system_context.state_deltas.borrow().is_some()) {
+                (Some(before), true) => self
+                    .system_context
+                    .shared_database
+                    .set_head_produced(&self.writer, revision.clone(), before)?,
+                _ => self
+                    .system_context
+                    .shared_database
+                    .set_head(&self.writer, revision.clone())?,
+            }
             // The block is the head: its events go to the node's hub
             // (C++ `takeUiEvents`, `addBlockEvent`, `hub->publish`). The
             // hand-off is one move of the buffer; nothing is waited for.
@@ -3024,7 +3261,17 @@ impl ForkDb {
                     stream.published();
                 }
             }
-            let block = bc.current.borrow().clone();
+            // The context is done with the block (it was taken from
+            // `block_context` above and goes with this call): the block's
+            // body is moved out of it, not copied. Its header stays, for
+            // whoever still holds the context and asks what it built
+            // (`tests/replaced_change.rs` reads it after a block the fork
+            // database then refuses).
+            let block = {
+                let mut current = bc.current.borrow_mut();
+                let header_only = psibase::Block::header_only(current.header.clone());
+                std::mem::replace(&mut *current, header_only)
+            };
             let info = BlockInfo {
                 header: block.header.clone(),
                 blockId: id,
@@ -3161,12 +3408,14 @@ impl ForkDb {
         let proof_bc = BlockContext::new_read_only(&self.system_context, revision_at_block_start)?;
         let time = bc.current.borrow().header.time;
         proof_bc.start(Some(time), AccountNumber::default(), 0, 0)?;
+        // One transaction, shared by the verification of its proofs and
+        // its execution, and moved into the block when it is applied.
+        let trx = Rc::new(trx);
         if !trx.proofs.is_empty() {
-            let verify_tokens = bc.call_preverify(&trx)?;
-            let shared: Rc<SignedTransaction> = Rc::new(trx.clone());
+            let verify_tokens = bc.call_preverify(&trx.transaction, &trx.proofs)?;
             for (i, token) in verify_tokens.iter().enumerate().take(trx.proofs.len()) {
                 let (_trace, result) = proof_bc.verify_proof_limited(
-                    &shared,
+                    &trx,
                     i,
                     self.proof_watchdog_limit,
                     Some(&bc),
@@ -3180,12 +3429,12 @@ impl ForkDb {
             }
         }
         // A failure is in the trace, and the rejection was notified.
-        match bc.push_transaction(trx.clone(), true, true) {
+        match bc.push_shared(trx, true, true) {
             // Nothing was applied and the transaction is as it was taken.
-            (_trace, Err(Error::Deferred(why))) => {
+            (_trace, Err(Error::Deferred(why)), Some(trx)) => {
                 let id = psibase::sha256(trx.transaction.bytes());
                 log::info!(target: "chain", "Transaction deferred: {why} {}", id_text(&id));
-                Ok(Some(trx))
+                Ok(Some(Rc::try_unwrap(trx).unwrap_or_else(|shared| (*shared).clone())))
             }
             _ => Ok(None),
         }

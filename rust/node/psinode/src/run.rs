@@ -206,6 +206,16 @@ pub fn open_database(settings: &Settings) -> Result<(Rc<SystemContext>, SharedDa
         .map(psizam::engine::ArtifactCache::in_directory);
     let wasm_cache = WasmCache::new(128, artifacts).map_err(|e| e.to_string())?;
     let system_context = Rc::new(SystemContext::new(shared.clone(), wasm_cache.clone()));
+    // State deltas (doc/consensus/state-deltas.md): every block this node
+    // builds or runs has its delta made, on a thread of its own, and kept
+    // in a file beside the database's.
+    *system_context.state_deltas.borrow_mut() = Some(Rc::new(
+        psinode_native::state_deltas::StateDeltas::new(
+            shared.share(),
+            Some(psinode_native::state_deltas::directory_of(&shared.directory())),
+        )
+        .map_err(|e| e.to_string())?,
+    ));
     // History events are indexed by the node-local service x-index
     // (`main.cpp`: `system->eventIndexer`), in a system context of its own
     // on the same database that keeps no trace. It is made at the first
@@ -360,6 +370,12 @@ async fn event_loop(
     };
     let (peers, events) = PeerManager::new(config);
     let mut net = RoutingBase::new(peers.clone(), events);
+    if settings.without_proofs {
+        net = net.without_proofs();
+    }
+    if settings.blocks_uncompressed {
+        net = net.uncompressed();
+    }
     // With node-local services the peers are x-peers': x-admin gives it
     // the `peer` options of the configuration document, it dials them
     // (`socketOpen`) and takes the ones that dial in (`/p2p`), and hands
@@ -374,6 +390,28 @@ async fn event_loop(
     // The subsystems, and the queue through which they reach the node.
     let (tasks_tx, mut tasks_rx) = mpsc::channel::<NodeTask>(NODE_CALLS);
     let handle = NodeHandle { tasks: tasks_tx };
+    // The worker that compresses blocks tells the loop when a block's
+    // parts are done: the peers that wait for them are sent the block
+    // (one call for all that is done by the time it runs).
+    if let Some(compressor) = &*node.chain.system_context().block_compressor.borrow() {
+        let tasks = handle.tasks.clone();
+        let told = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        compressor.set_waker(Box::new(move || {
+            if told.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                return;
+            }
+            let done = told.clone();
+            let task: NodeTask = Box::new(move |node: &mut Node| {
+                done.store(false, std::sync::atomic::Ordering::Release);
+                if let Err(e) = node.rows_ready() {
+                    log::warn!(target: "p2p", "Sending compressed blocks: {e:?}");
+                }
+            });
+            if tasks.blocking_send(task).is_err() {
+                told.store(false, std::sync::atomic::Ordering::Release);
+            }
+        }));
+    }
     let mut running: Vec<(&'static str, Box<dyn Running>)> = Vec::new();
     for subsystem in subsystems {
         let name = subsystem.name();
@@ -658,6 +696,9 @@ async fn event_loop(
                         Some((peer, ok)) = sent_rx.recv() => {
                             let _ = node.on_sent(peer, ok);
                         }
+                        // (The last block's compressed parts are done: a
+                        // peer that asked for them is sent it now.)
+                        Some(task) = tasks_rx.recv() => task(node),
                     }
                     drain_actions(node, &peers, &mut service_peers, &sent_tx);
                 }
@@ -669,6 +710,14 @@ async fn event_loop(
     // T23: C++ `node.consensus().async_shutdown()`: a pending block is
     // abandoned (after a clean stop, one with nothing in it).
     node.async_shutdown();
+    // State deltas: the delta thread finishes the blocks that are closed
+    // and their files are written before the node goes on stopping.
+    let deltas = node.chain.system_context().state_deltas.borrow().clone();
+    if let Some(deltas) = deltas {
+        if let Err(e) = deltas.finish() {
+            log::error!(target: "psinode", "Stopping: the state delta of a block was not written: {e}");
+        }
+    }
     // C++ `disconnect_all(false)`: close code `shutdown`. The link's tasks
     // report their end through the event queue, so it is drained while they
     // close (a full queue would hold them until the manager's own limit);
@@ -676,6 +725,19 @@ async fn event_loop(
     // the node waits for neither a peer nor a subsystem beyond the limit.
     if let Some(http) = &http {
         http.closing();
+    }
+    // What the block feed carried: the bytes of the packed blocks in the
+    // block messages, as they went to and came from peers.
+    log::info!(target: "p2p", "Blocks: {} sent in {} bytes, {} received in {} bytes{}",
+        node.stats.blocks_sent, node.block_bytes_sent, node.stats.blocks_received, node.block_bytes_received,
+        if node.keeps_proofs() { "" } else { " (without proofs)" });
+    log::info!(target: "p2p", "Blocks in compressed parts: {} sent, {} received; {} sends waited for the parts, {} us each on average, {} us the longest",
+        node.block_parts_sent, node.block_parts_received, node.row_waits,
+        node.row_wait_time.as_micros() / u128::from(node.row_waits.max(1)), node.row_wait_longest.as_micros());
+    // What putting blocks in the block log cost (their stored form is
+    // made on this thread).
+    if let Some(summary) = psinode_native::block_store_stats::summary() {
+        log::info!(target: "block", "{summary}");
     }
     if let Some(service_peers) = &mut service_peers {
         service_peers.disconnect_all(node, false);
@@ -867,14 +929,31 @@ pub fn run_embedded(
     run_with(options, startup, settings, config_template, subsystems, embedded)
 }
 
+/// What a node that may sign is told when it is asked to run without the
+/// proofs sections of blocks.
+pub const WITHOUT_PROOFS_MAY_NOT_SIGN: &str = "block-proofs = none is for a node that only follows: a node with a producer's name or a signing key verifies every proof (a producer, or a node that votes for a block's finality, signs for what it has verified)";
+
+/// `Err` for a node that may sign blocks and was asked to take blocks
+/// without their proofs sections (`--block-proofs none`).
+pub fn refuse_signing_without_proofs(options: &Options, settings: &Settings) -> Result<(), String> {
+    if settings.without_proofs && may_sign(options, settings) {
+        return Err(WITHOUT_PROOFS_MAY_NOT_SIGN.to_string());
+    }
+    Ok(())
+}
+
 fn run_with(
     options: &Options,
     startup: &psinode_options::startup::Startup,
     settings: &Settings,
     config_template: &Path,
     subsystems: Vec<Box<dyn Subsystem>>,
-    embedded: Embedded,
+    mut embedded: Embedded,
 ) -> Result<i32, String> {
+    refuse_signing_without_proofs(options, settings)?;
+    // Such a node is a follower in every respect an embedded one is: no
+    // endpoint that adds a key or boots a chain, no producer's name later.
+    embedded.follower |= settings.without_proofs;
     refuse_unverified_database(options, settings)?;
     for option in &settings.not_implemented {
         log::warn!(target: "psinode", "{NOT_IMPLEMENTED}: {option}");
@@ -884,6 +963,28 @@ fn run_with(
         log::info!(target: "psinode", "Checked {keys} keys");
     }
     let (system_context, shared) = open_database(settings)?;
+    // The merge thread (doc/consensus/state-deltas.md, section 12): it
+    // merges block deltas as their blocks become irreversible and writes
+    // the delta set of each checkpoint. Nothing of the node waits for it.
+    // PROVISIONAL: the three parameters are the node's (the design has
+    // them in chain state), and the rate's default is not approved.
+    // `PSINODE_RS_STATE_DELTA_MERGE=F,L,R` gives others (tests: small
+    // ranges, so that levels and a move of the base come within minutes).
+    let _merge_thread = {
+        let mut params = psinode_native::state_delta_set::Params::default();
+        if let Ok(text) = std::env::var("PSINODE_RS_STATE_DELTA_MERGE") {
+            let numbers: Vec<u64> = text.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+            let [fan_out, lowest_level, rate] = numbers[..] else {
+                return Err(format!("PSINODE_RS_STATE_DELTA_MERGE={text}: not FAN-OUT,LOWEST-LEVEL,RATE"));
+            };
+            params = psinode_native::state_delta_set::Params { fan_out: fan_out as u32, lowest_level: lowest_level as u32, rate };
+        }
+        psinode_native::state_delta_merger::MergeThread::start(
+            shared.share(),
+            psinode_native::state_deltas::directory_of(&shared.directory()),
+            params,
+        )?
+    };
     // From here a write the store has no room for stops the node
     // (`storage_full.rs`).
     let storage_full = crate::storage_full::Watch::install(&shared);
@@ -915,7 +1016,10 @@ fn run_node(
     storage_full: &crate::storage_full::Watch,
 ) -> Result<i32, String> {
     #[cfg(feature = "embedding")]
-    if embedded.asked.trust_producers_for_transaction_proofs {
+    let trusts = embedded.asked.trust_producers_for_transaction_proofs || settings.without_proofs;
+    #[cfg(not(feature = "embedding"))]
+    let trusts = settings.without_proofs;
+    if trusts {
         // The mark first: a database that may hold a block whose proofs
         // nobody here checked says so before the first such block.
         let marker = settings.database.join(UNVERIFIED_MARKER);
@@ -1032,6 +1136,23 @@ fn run_node(
             .and_then(|()| usage.publish_settings(&shared, chain.writer()))
             .map_err(|e| format!("usage metering: {e}"))?;
     }
+    // The rows of the block log are compressed behind the block thread;
+    // the last of them that a stop left as they were written are looked
+    // at again.
+    // The same worker compresses blocks for the peers that ask for them
+    // compressed, once for both uses; with `block-log-compression = off`
+    // it does only that.
+    {
+        let mut compressor = psinode_native::block_compressor::BlockCompressor::start().map_err(|e| e.to_string())?;
+        compressor.rows = !settings.block_log_plain;
+        let database = psinode_native::db::Database::new(shared.clone(), chain.get_head_revision());
+        let session = database.start_read().map_err(|e| e.to_string())?;
+        if compressor.rows {
+            compressor.requeue(&database, chain.get_head().blockNum).map_err(|e| e.to_string())?;
+        }
+        drop(session);
+        *chain.system_context().block_compressor.borrow_mut() = Some(compressor);
+    }
     // T23: the producer's name and keys before `load_producers`
     // (`main.cpp:1949-1959`).
     let mut node = Node::new_producer(
@@ -1044,9 +1165,14 @@ fn run_node(
     node.chain.set_confirm_retention(settings.confirm_retention);
     node.production.transactions_available = hooks.transactions_available.clone();
     node.storage_full = Some(storage_full.clone());
-    #[cfg(feature = "embedding")]
     if embedded.follower {
         node.follow_only();
+    }
+    if settings.without_proofs {
+        node.without_proofs();
+    }
+    if settings.blocks_uncompressed {
+        node.uncompressed();
     }
     #[cfg(feature = "embedding")]
     {

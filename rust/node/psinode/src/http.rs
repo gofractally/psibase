@@ -71,6 +71,21 @@ use tokio::sync::mpsc;
 /// The Rust node's status targets.
 pub const STATUS_TARGET: &str = "/native/admin/rs/status";
 pub const STATE_CHECKSUM_TARGET: &str = "/native/admin/rs/state-checksum";
+/// State deltas for a node that joins (`delta_sync.rs`), by block number
+/// on this node's chain: `<N>` is the canonical bytes of the delta of
+/// block N; `<N>/next-header` the header of block N + 1, which names it
+/// (PSSZ, without `authCode`); `<N>/block` block N itself as the block log
+/// has it (PSSZ `Block`: for measuring a delta against its block). 404 for
+/// a block this node has no delta or no next block of.
+pub const STATE_DELTA_TARGET: &str = "/native/admin/rs/state-delta/";
+/// `GET`: the delta set of the node's last finished checkpoint
+/// (doc/consensus/state-deltas.md, section 12), from the merge thread's
+/// state file: `{"checkpoint": N, "id": "<set id>", "fanOut": F,
+/// "lowestLevel": L, "rate": R, "deltas": [{"first", "last", "kind":
+/// "base" or the level, "id", "size", "reserved"}], "decided": [{"first",
+/// "last", "kind", "place", "bytes"}]}`; `{"checkpoint": null}` before the
+/// first.
+pub const STATE_DELTA_SET_TARGET: &str = "/native/admin/rs/state-delta-set";
 /// How many sockets the node has (the socket set, WebSockets, outgoing
 /// requests): what a test looks at to see that nothing leaks.
 pub const SOCKETS_TARGET: &str = "/native/admin/rs/sockets";
@@ -384,8 +399,11 @@ fn hub_config(args: &HubArgs, system: &Rc<SystemContext>, events: &mpsc::Unbound
         Box::new(move |node: &HttpNode| {
             let head = node.system.shared_database.get_head();
             match build_state_checksum(&node.system, &head) {
+                // (`blockId`: the block whose state this is, the published
+                // head; the status can be at another block for a moment)
                 Ok(checksum) => format!(
-                    "{{\"serviceRoot\":\"{}\",\"nativeRoot\":\"{}\"}}",
+                    "{{\"blockId\":\"{}\",\"serviceRoot\":\"{}\",\"nativeRoot\":\"{}\"}}",
+                    head.block_id().map(psio::hex::to_hex).unwrap_or_default(),
                     psio::hex::to_hex(checksum.serviceRoot),
                     psio::hex::to_hex(checksum.nativeRoot)
                 ),
@@ -393,6 +411,22 @@ fn hub_config(args: &HubArgs, system: &Rc<SystemContext>, events: &mpsc::Unbound
             }
             .into_bytes()
         })
+    }));
+    http.extra_streams.push((
+        crate::delta_stream::STATE_DELTA_STREAM_TARGET,
+        crate::delta_stream::http_delta_stream(
+            system.shared_database.share(),
+            psinode_native::state_deltas::directory_of(&system.shared_database.directory()),
+        ),
+    ));
+    http.extra_get_under.push((STATE_DELTA_TARGET, Box::new(|node: &HttpNode, rest: &[u8]| serve_state_delta(node, rest))));
+    http.extra_get.push((
+        crate::delta_stream::STATE_DELTA_STREAMS_TARGET,
+        Box::new(|_: &HttpNode| crate::delta_stream::streams_status()),
+    ));
+    http.extra_get.push((STATE_DELTA_SET_TARGET, {
+        let directory = psinode_native::state_deltas::directory_of(&system.shared_database.directory());
+        Box::new(move |_: &HttpNode| state_delta_set_status(&directory))
     }));
     http.extra_get.push((SOCKETS_TARGET, {
         Box::new(move |node: &HttpNode| {
@@ -983,4 +1017,81 @@ mod tests {
             assert!(record.get(name).is_some(), "{name}");
         }
     }
+}
+
+/// [`STATE_DELTA_SET_TARGET`]: a read of one file. Nothing waits for the
+/// merge thread.
+fn state_delta_set_status(directory: &std::path::Path) -> Vec<u8> {
+    use psinode_native::state_delta_set::{set_directory, set_id, Kind, Schedule};
+    let schedule = std::fs::read_to_string(psinode_native::state_delta_merger::state_file(directory))
+        .ok()
+        .and_then(|text| Schedule::from_text(&text, |_| Some(())).ok());
+    let Some((schedule, checkpoint)) = schedule.and_then(|s| s.checkpoint.map(|c| (s, c))) else {
+        return b"{\"checkpoint\":null}".to_vec();
+    };
+    let kind = |kind: Kind| match kind {
+        Kind::Base => "\"base\"".to_string(),
+        Kind::Level(level) => level.to_string(),
+    };
+    let deltas: Vec<String> = schedule
+        .entries
+        .iter()
+        .map(|e| {
+            format!(
+                "{{\"first\":{},\"last\":{},\"kind\":{},\"id\":\"{}\",\"size\":{},\"reserved\":{}}}",
+                e.first,
+                e.last,
+                kind(e.kind),
+                psio::hex::to_hex(&e.made.reference.id).to_lowercase(),
+                e.made.reference.size,
+                e.reserved
+            )
+        })
+        .collect();
+    let decided: Vec<String> = schedule
+        .decided
+        .iter()
+        .map(|d| format!("{{\"first\":{},\"last\":{},\"kind\":{},\"place\":{},\"bytes\":{}}}", d.first, d.last, kind(d.kind), d.place, d.bytes))
+        .collect();
+    format!(
+        "{{\"checkpoint\":{checkpoint},\"id\":\"{}\",\"fanOut\":{},\"lowestLevel\":{},\"rate\":{},\"deltas\":[{}],\"decided\":[{}]}}",
+        psio::hex::to_hex(&set_id(&set_directory(&schedule.entries))).to_lowercase(),
+        schedule.params.fan_out,
+        schedule.params.lowest_level,
+        schedule.params.rate,
+        deltas.join(","),
+        decided.join(",")
+    )
+    .into_bytes()
+}
+
+/// [`STATE_DELTA_TARGET`]: a read of the block log at the head and of a
+/// file. Nothing is made here.
+fn serve_state_delta(node: &HttpNode, rest: &[u8]) -> Option<Vec<u8>> {
+    use psinode_native::db::Database;
+    let rest = std::str::from_utf8(rest).ok()?;
+    let (number, header) = match rest.strip_suffix("/next-header") {
+        Some(number) => (number, true),
+        None => (rest, false),
+    };
+    let (number, block) = match number.strip_suffix("/block") {
+        Some(number) => (number, true),
+        None => (number, false),
+    };
+    let number: u32 = number.parse().ok()?;
+    let shared = &node.system.shared_database;
+    let database = Database::new(shared.clone(), shared.get_head());
+    let _reading = database.start_read().ok()?;
+    let block_of = |n: u32| database.get_block(n).ok().flatten();
+    if block {
+        return Some(psio::to_pssz(&block_of(number)?));
+    }
+    let next = block_of(number.checked_add(1)?)?.header;
+    if header {
+        // (the bytes the next block's id is the hash of: header-v2.md, L1)
+        return psibase::header_without_auth_code(&psio::to_pssz(&next)).ok().map(|bytes| bytes.into_owned());
+    }
+    // (the id of block N is what the next header builds on)
+    let directory = psinode_native::state_deltas::directory_of(&shared.directory());
+    psinode_native::state_deltas::read_stored(&directory, &next.previous).ok().flatten()
 }

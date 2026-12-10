@@ -449,6 +449,35 @@ fn link_entry(
     Ok(())
 }
 
+/// State deltas: the state the head was produced on, kept in the fork
+/// database beside the head (`layout::BEFORE_HEAD_TAG`).
+fn link_before_head(session: &Writer, top_root: &mut SharedRoot, r: &Revision) -> Result<()> {
+    for (part, tree) in [
+        (BlockPart::Light, LIGHT_TREE),
+        (BlockPart::Objective, OBJECTIVE_TREE),
+        (BlockPart::EventIndex(0), EVENT_TREE),
+    ] {
+        session.upsert_tree(top_root, &layout::before_head_part_key(part), &r.trees[tree])?;
+    }
+    Ok(())
+}
+
+/// See [`link_before_head`]. `None`: none is kept.
+fn load_before_head(s: &storage::ReadSession, top_root: &SharedRoot) -> Result<Option<Revision>> {
+    let Some(objective) = s.get_tree(top_root, &layout::before_head_part_key(BlockPart::Objective))? else {
+        return Ok(None);
+    };
+    let mut revision = Revision::default();
+    revision.trees[OBJECTIVE_TREE] = objective;
+    revision.trees[EVENT_TREE] = s
+        .get_tree(top_root, &layout::before_head_part_key(BlockPart::EventIndex(0)))?
+        .unwrap_or_default();
+    revision.trees[LIGHT_TREE] = s
+        .get_tree(top_root, &layout::before_head_part_key(BlockPart::Light))?
+        .unwrap_or_default();
+    Ok(Some(revision))
+}
+
 /// Checks a `HostConfigRow`'s JSON before it is stored; the error is the
 /// reason it is refused.
 pub type ValidateHostConfig = Box<dyn Fn(&[u8]) -> std::result::Result<(), String>>;
@@ -790,7 +819,11 @@ impl SharedDatabaseImpl {
     /// head's key in one publication of the fork database, at the store's
     /// sync level. (The entry is written here whether or not it was stored
     /// before: the head never names a block without one.)
-    fn set_head(&self, session: &Writer, r: ConstRevisionPtr) -> Result<()> {
+    ///
+    /// `before` (state deltas): the state the block was produced on, kept
+    /// in the same publication until the head moves again; `None` removes
+    /// what was kept.
+    fn set_head(&self, session: &Writer, r: ConstRevisionPtr, before: Option<&Revision>) -> Result<()> {
         self.owns(session)?;
         let Some(block_id) = r.block_id else {
             return fail("setHead needs the revision of a block");
@@ -799,6 +832,14 @@ impl SharedDatabaseImpl {
         // edited from the tree that is committed when it opens.
         session.edit_top_root(true, |top| {
             link_entry(session, top, &block_id, &r)?;
+            match before {
+                Some(before) => link_before_head(session, top, before)?,
+                None => {
+                    if session.get_into(&*top, &layout::before_head_part_key(BlockPart::Objective), None, None)? {
+                        session.remove_range(top, &layout::BEFORE_HEAD_BEGIN, &layout::BEFORE_HEAD_END)?;
+                    }
+                }
+            }
             Ok::<(), Error>(session.upsert(top, &layout::HEAD_KEY, &block_id)?)
         })?;
         session.set_head_cache(&r.trees[OBJECTIVE_TREE])?;
@@ -1273,7 +1314,24 @@ impl SharedDatabase {
         Ok(Rc::new(self.imp.trie.start_owned_writer()?))
     }
     pub fn set_head(&self, writer: &Writer, revision: ConstRevisionPtr) -> Result<()> {
-        self.imp.set_head(writer, revision)
+        self.imp.set_head(writer, revision, None)
+    }
+    /// State deltas: [`Self::set_head`] for a block this node produced on
+    /// the state `before`, which is kept beside the head, in the same
+    /// publication, until the head moves again
+    /// ([`Self::get_before_head`]).
+    pub fn set_head_produced(&self, writer: &Writer, revision: ConstRevisionPtr, before: &Revision) -> Result<()> {
+        self.imp.set_head(writer, revision, Some(before))
+    }
+    /// The state the head was produced on, if the head is a block this
+    /// node produced. `block_id`: the block it is the state of, which the
+    /// head's header names (the caller checks the state against it).
+    pub fn get_before_head(&self, writer: &Writer, block_id: &Checksum256) -> Result<Option<ConstRevisionPtr>> {
+        self.imp.owns(writer)?;
+        Ok(load_before_head(writer, &writer.get_top_root()?)?.map(|mut revision| {
+            revision.block_id = Some(*block_id);
+            Arc::new(revision)
+        }))
     }
     /// Stores `revision` under `block_id`, as the session that made it
     /// would have (`Session::write_revision`): for a revision that was
@@ -1749,6 +1807,80 @@ struct SubjectiveRevision {
 struct Frame {
     roots: [SharedRoot; NUM_TREES],
     marks: [Mark; NUM_TREES],
+    /// Where the write log was ([`WriteLog`])
+    log_mark: usize,
+}
+
+/// The write log of a block (`state_deltas.rs`, design:
+/// `doc/src/psibase/snapshots.md`, "A block's delta"): every write to a
+/// covered database, a record a write, in the order written. It is what
+/// the delta thread makes the block's state delta from; that thread reads
+/// the value before each row itself.
+///
+/// What this thread does for it: a write appends its record (one copy of
+/// the key and the value); a nested session that is abandoned (a
+/// transaction that fails) moves the position back to where it began;
+/// when the outermost nested session is committed (a transaction is
+/// applied) and when the block's revision is made, the records since the
+/// last time are handed to the delta thread: they are behind the mark and
+/// are never changed.
+///
+/// Not as designed: the log is a sequence of buffers, one handed over at
+/// each mark through a channel, not one region with a mark that is moved
+/// by an atomic store. The records and their order are the same.
+pub struct WriteLog {
+    sender: std::sync::mpsc::Sender<Vec<u8>>,
+    segment: Vec<u8>,
+    /// The size of the largest segment handed over: the next one's room.
+    room: usize,
+}
+
+/// A record of the write log: the database's number in one byte, `1` for a
+/// put or `0` for a removal, the key's length in four bytes, the key, and
+/// for a put the value's length in four bytes and the value.
+pub fn read_write_log(mut segment: &[u8], mut f: impl FnMut(u8, &[u8], Option<&[u8]>)) {
+    fn take<'a>(segment: &mut &'a [u8], n: usize) -> &'a [u8] {
+        let (head, rest) = segment.split_at(n);
+        *segment = rest;
+        head
+    }
+    while !segment.is_empty() {
+        let head = take(&mut segment, 6);
+        let (database, put) = (head[0], head[1] == 1);
+        let key = take(&mut segment, u32::from_le_bytes(head[2..6].try_into().expect("four bytes")) as usize);
+        let value = put.then(|| {
+            let len = u32::from_le_bytes(take(&mut segment, 4).try_into().expect("four bytes")) as usize;
+            take(&mut segment, len)
+        });
+        f(database, key, value);
+    }
+}
+
+impl WriteLog {
+    #[inline]
+    fn append(&mut self, db: DbId, key: &[u8], value: Option<&[u8]>) {
+        let out = &mut self.segment;
+        out.reserve(10 + key.len() + value.map_or(0, <[u8]>::len));
+        out.push(db as u32 as u8);
+        out.push(value.is_some() as u8);
+        out.extend_from_slice(&(key.len() as u32).to_le_bytes());
+        out.extend_from_slice(key);
+        if let Some(value) = value {
+            out.extend_from_slice(&(value.len() as u32).to_le_bytes());
+            out.extend_from_slice(value);
+        }
+    }
+    /// The mark moves to the end: what was written is handed over.
+    fn publish(&mut self) {
+        if self.segment.is_empty() {
+            return;
+        }
+        self.room = self.room.max(self.segment.len());
+        let segment = std::mem::replace(&mut self.segment, Vec::with_capacity(self.room));
+        // (A delta thread that is gone: the block's delta is never made,
+        // and whoever waits for it is told so.)
+        let _ = self.sender.send(segment);
+    }
 }
 
 struct DatabaseImpl {
@@ -1771,6 +1903,9 @@ struct DatabaseImpl {
     work: Revision,
     pending: [Delta; NUM_TREES],
     frames: Vec<Frame>,
+    // The block's write log, if its state delta is made
+    // (`Database::set_write_log`). It goes when the session ends.
+    write_log: Option<WriteLog>,
 
     temporary_db: DbPtr,
     // The most bytes of changes one chain database may hold in this
@@ -2116,6 +2251,7 @@ impl DatabaseImpl {
         Ok(())
     }
     fn end_write(&mut self) {
+        self.write_log = None;
         self.writing = false;
         self.deferred = Default::default();
         self.frames.clear();
@@ -2189,6 +2325,7 @@ impl DatabaseImpl {
                 frame.roots[i] = self.work.trees[i].clone();
                 frame.marks[i] = self.pending[i].save();
             }
+            frame.log_mark = self.write_log.as_ref().map_or(0, |log| log.segment.len());
             self.frames.push(frame);
         }
         Ok(())
@@ -2201,6 +2338,13 @@ impl DatabaseImpl {
             return fail("final commit needs writeRevision()");
         } else if self.writing {
             self.frames.pop(); // the nested session's changes stay
+            if self.frames.is_empty() {
+                // A transaction was applied: its writes are behind the
+                // write log's mark.
+                if let Some(log) = &mut self.write_log {
+                    log.publish();
+                }
+            }
         } else {
             return fail("mismatched commit");
         }
@@ -2231,6 +2375,10 @@ impl DatabaseImpl {
     fn final_revision(&mut self, block_id: &Checksum256) -> Result<ConstRevisionPtr> {
         check(self.write_session.is_some(), "writeSession is missing")?;
         check(self.writing && self.frames.is_empty(), "not final commit")?;
+        // The block is closed: the last of its write log is handed over.
+        if let Some(mut log) = self.write_log.take() {
+            log.publish();
+        }
         self.fold(true)?;
         self.write_light()?;
         let mut rev = self.work.clone_revision();
@@ -2353,6 +2501,11 @@ impl DatabaseImpl {
             self.end_write();
         } else if self.writing {
             let frame = self.frames.pop().expect("not empty");
+            // A transaction that fails: the write log's position moves
+            // back to where it began. Its records were never handed over.
+            if let Some(log) = &mut self.write_log {
+                log.segment.truncate(frame.log_mark);
+            }
             for (i, (root, mark)) in frame.roots.into_iter().zip(frame.marks).enumerate() {
                 self.work.trees[i] = root;
                 self.pending[i].restore(&mark);
@@ -2827,6 +2980,7 @@ impl Database {
                 work: Revision::default(),
                 pending: Default::default(),
                 frames: Vec::new(),
+                write_log: None,
                 temporary_db: SharedRoot::null(),
                 subjective_locked: false,
                 subjective_counted: false,
@@ -2858,6 +3012,25 @@ impl Database {
     }
     pub fn get_base_revision(&self) -> ConstRevisionPtr {
         self.imp.borrow().base_revision.clone()
+    }
+
+    /// From here to the end of the open write session every write to a
+    /// covered database (`state_delta::is_covered`) is also a record of a
+    /// write log, handed to `sender` at every mark ([`WriteLog`]). Needs
+    /// the top-level write session, before anything is written. The
+    /// sender is dropped when the session ends, however it ends.
+    pub fn set_write_log(&self, sender: std::sync::mpsc::Sender<Vec<u8>>) -> Result<()> {
+        let mut imp = self.imp.borrow_mut();
+        check(
+            imp.writing && imp.frames.is_empty(),
+            "the write log needs the top-level write session",
+        )?;
+        check(
+            imp.pending[OBJECTIVE_TREE].empty(),
+            "the write log comes before the first write",
+        )?;
+        imp.write_log = Some(WriteLog { sender, segment: Vec::new(), room: 0 });
+        Ok(())
     }
 
     /// The trees of `db` are edited with this writer from now on (the
@@ -3052,14 +3225,23 @@ impl Database {
             let place = chain_place(imp.work.native_prefix, db);
             let changes = &mut imp.pending[place.tree];
             with_placed(place.prefix, key, |key| changes.put(key, value))?;
-            if limit.is_some_and(|limit| changes.bytes() > limit) {
+            let bytes = changes.bytes();
+            // Logged before the limit is judged: the change is made by now,
+            // and the log holds every change made. (A session that is
+            // abandoned for the limit cuts its records with its changes.)
+            if crate::state_delta::is_covered(db) {
+                if let Some(log) = &mut imp.write_log {
+                    log.append(db, key, Some(value));
+                }
+            }
+            if limit.is_some_and(|limit| bytes > limit) {
                 return fail(CHANGE_LIMIT_EXCEEDED);
             }
             // (Folding early only bounds memory. A thread that is not the
             // writer makes no trees and drops its changes with the
             // session, so there they stay aside whatever their size: a
             // run on such a thread never fails for having written much.)
-            if changes.bytes() > FOLD_BYTES && !imp.detached {
+            if bytes > FOLD_BYTES && !imp.detached {
                 imp.fold(false)?;
             }
         } else if imp.detached && db == DbId::Temporary {
@@ -3095,6 +3277,11 @@ impl Database {
             let place = chain_place(imp.work.native_prefix, db);
             let changes = &mut imp.pending[place.tree];
             with_placed(place.prefix, key, |key| changes.erase(key));
+            if crate::state_delta::is_covered(db) {
+                if let Some(log) = &mut imp.write_log {
+                    log.append(db, key, None);
+                }
+            }
         } else if imp.detached && db == DbId::Temporary {
             imp.temp_pending.erase(key);
         } else {
@@ -3244,6 +3431,32 @@ impl Database {
     }
     pub fn kv_remove<K: psio::key::KeyPack + ?Sized>(&self, db: DbId, key: &K) -> Result<()> {
         self.kv_remove_raw(db, &psio::to_key(key))
+    }
+    /// Writes a block to the block log, in the form blocks are stored in
+    /// (`psibase::to_stored`; doc/consensus/block-sections.md, section 11).
+    /// Every write of a block to the log is this one.
+    pub fn put_block(&self, block: &psibase::Block) -> Result<()> {
+        self.kv_put_raw(DbId::BlockLog, &psio::to_key(&block.header.blockNum), &psibase::to_stored(block))
+    }
+    /// A block of the block log (`psibase::from_stored`). A row that is
+    /// not a stored block is an error.
+    pub fn get_block(&self, num: psibase::BlockNum) -> Result<Option<psibase::Block>> {
+        match self.kv_get_raw(DbId::BlockLog, &psio::to_key(&num))? {
+            None => Ok(None),
+            Some(row) => psibase::from_stored(&row)
+                .map(Some)
+                .map_err(|e| Error::Message(format!("block {num}: {e}"))),
+        }
+    }
+    /// The header of a block of the block log. Nothing of the block is
+    /// decompressed.
+    pub fn get_block_header(&self, num: psibase::BlockNum) -> Result<Option<psibase::BlockHeader>> {
+        match self.kv_get_raw(DbId::BlockLog, &psio::to_key(&num))? {
+            None => Ok(None),
+            Some(row) => psibase::stored_header(&row)
+                .map(Some)
+                .map_err(|e| Error::Message(format!("block {num}: {e}"))),
+        }
     }
     /// C++ `kvGet<V>(db, key)`. The C++ decodes the row as trusted bytes;
     /// here a row that is not a `V` is an error.

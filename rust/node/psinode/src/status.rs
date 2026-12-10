@@ -221,6 +221,10 @@ pub fn dump_state(
             return Err(format!("{db}: no such database"));
         };
         let mut rows = 0u64;
+        // The block log: rows, rows with a compressed part, the bytes of
+        // the rows and of the blocks in them.
+        let mut log_rows = (0u64, 0u64, 0u64, 0u64);
+        let mut rows_hash = [0u8; 32];
         let mut key = Vec::new();
         while let Some(kv) = database
             .kv_greater_equal_raw(db_id, &key, 0)
@@ -229,12 +233,33 @@ pub fn dump_state(
             out.write_all(&db.to_le_bytes()).map_err(io)?;
             out.write_all(&(kv.key.len() as u32).to_le_bytes()).map_err(io)?;
             out.write_all(&kv.key).map_err(io)?;
-            out.write_all(&(kv.value.len() as u32).to_le_bytes()).map_err(io)?;
-            out.write_all(&kv.value).map_err(io)?;
+            // A dump is compared with another node's: a block is written
+            // as its PSSZ, not as this node stored it.
+            let value = if db_id == DbId::BlockLog {
+                let block = psio::to_pssz(&psibase::from_stored(&kv.value).map_err(|e| e.to_string())?);
+                let parts = psibase::stored_parts(&kv.value).map_err(|e| e.to_string())?;
+                log_rows.0 += 1;
+                log_rows.1 += u64::from(parts[..2].iter().any(|p| p.0 == psibase::PART_DEFLATE));
+                log_rows.2 += kv.value.len() as u64;
+                rows_hash = psibase::sha256(&[&rows_hash[..], &psibase::sha256(&kv.value)[..]].concat());
+                log_rows.3 += block.len() as u64;
+                block
+            } else {
+                kv.value
+            };
+            out.write_all(&(value.len() as u32).to_le_bytes()).map_err(io)?;
+            out.write_all(&value).map_err(io)?;
             rows += 1;
             // The next key in order: this one with a zero byte appended.
             key = kv.key;
             key.push(0);
+        }
+        if db_id == DbId::BlockLog {
+            eprintln!(
+                "block-log rows={} compressed={} row-bytes={} block-bytes={} rows-sha256={}",
+                log_rows.0, log_rows.1, log_rows.2, log_rows.3,
+                rows_hash.iter().map(|b| format!("{b:02x}")).collect::<String>()
+            );
         }
         counts.push((*db, rows));
     }

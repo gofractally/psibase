@@ -22,7 +22,7 @@ mod common;
 use common::open;
 use psibase::{
     AccountNumber, BftConsensus, Block, BlockHeader, BlockInfo, Checksum256, Claim, Consensus, ConsensusData,
-    DbId, Producer, SignedBlock, StatusRow,
+    Producer, SignedBlock, StatusRow,
 };
 use psinode::node::Node;
 use psinode_native::db::Database;
@@ -181,7 +181,7 @@ fn script_with(block_log: bool) -> (Script, Checksum256) {
         Box::new(move |prev, block| {
             let db = Database::new(shared.clone(), prev.revision.clone().expect("the block before was executed"));
             let session = db.start_write(shared.create_writer())?;
-            db.kv_put(DbId::BlockLog, &block.block.header.blockNum, &block.block)?;
+            db.put_block(&block.block)?;
             // (The store tells the states of dead forks from the others by
             // the block each builds on, which it reads here.)
             let before = db.kv_get::<StatusRow, _>(StatusRow::DB, &psibase::status_key())?;
@@ -205,7 +205,7 @@ fn script_with(block_log: bool) -> (Script, Checksum256) {
     // that learns its chain from a peer and has no consensus record waits,
     // `consensus_record.rs`.)
     let mut node = Node::new_as(chain, account("b"), |node| node.cft.record.skip_wait = true).unwrap();
-    node.connect(PEER).unwrap();
+    node.connect_peer(PEER, true).unwrap();
     let mut script = Script { _dir: dir, node };
 
     // Block 2: the consensus change, irreversible with itself (as the boot

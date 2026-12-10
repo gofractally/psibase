@@ -105,6 +105,32 @@ pub struct Node {
     /// producer's name, a key or a producer's state. Always false in
     /// `psinode` (it is set under the feature `embedding` only).
     pub(crate) embedded_follower: bool,
+    /// What each peer's `InitMessage` said of the proofs sections of
+    /// blocks (doc/consensus/block-sections.md, section 4).
+    pub(crate) peer_proofs: std::collections::BTreeMap<PeerId, bool>,
+    /// Whether this node has the proofs sections: false in a node that
+    /// asked for blocks without them (`without_proofs`).
+    pub(crate) proofs: bool,
+    /// What each peer's `InitMessage` said of compressed blocks (section
+    /// 12): true, it is sent `BlockPartsMessage`.
+    pub(crate) peer_compressed: std::collections::BTreeMap<PeerId, bool>,
+    /// What this node's `InitMessage` says of compressed blocks
+    /// (`block-compression`).
+    pub(crate) compressed: bool,
+    /// Since when each peer that asked for compressed blocks has waited
+    /// for the next block's compressed parts (`blocknet`, the send loop).
+    pub(crate) awaiting_row: std::collections::BTreeMap<PeerId, std::time::Instant>,
+    /// Blocks sent and received in compressed parts, how many sends waited
+    /// for the worker, and for how long in all and at the longest.
+    pub block_parts_sent: u64,
+    pub block_parts_received: u64,
+    pub row_waits: u64,
+    pub row_wait_time: std::time::Duration,
+    pub row_wait_longest: std::time::Duration,
+    /// Bytes of block messages sent, as they went on the wire.
+    pub block_bytes_sent: u64,
+    /// Bytes of block messages received.
+    pub block_bytes_received: u64,
     /// T23: a consensus failure where no result reaches the loop.
     pub(crate) production_failure: bool,
 }
@@ -188,6 +214,18 @@ impl Node {
             snapshot: Default::default(),
             production: Default::default(),
             embedded_follower: false,
+            peer_proofs: Default::default(),
+            proofs: true,
+            peer_compressed: Default::default(),
+            compressed: true,
+            awaiting_row: Default::default(),
+            block_parts_sent: 0,
+            block_parts_received: 0,
+            row_waits: 0,
+            row_wait_time: Default::default(),
+            row_wait_longest: Default::default(),
+            block_bytes_sent: 0,
+            block_bytes_received: 0,
             production_failure: false,
         }
     }
@@ -256,9 +294,27 @@ impl Node {
         }
     }
 
+    /// [`Node::connect`] for a link that has the peer's `InitMessage`
+    /// already (it is the first frame of a connection), and for tests
+    /// that stand for a link: `proofs` is what that message said.
+    /// A peer that asked for blocks as they are (`compressed = false`).
+    pub fn connect_peer(&mut self, peer: PeerId, proofs: bool) -> ForkResult<()> {
+        self.connect_peer_as(peer, proofs, false)
+    }
+
+    /// `proofs`, `compressed`: what the peer's `InitMessage` said.
+    pub fn connect_peer_as(&mut self, peer: PeerId, proofs: bool, compressed: bool) -> ForkResult<()> {
+        self.peer_proofs.insert(peer, proofs);
+        self.peer_compressed.insert(peer, compressed);
+        self.connect(peer)
+    }
+
     /// The link lost or closed the connection (C++ `async_recv` with an
     /// error → `disconnect(id)`).
     pub fn disconnect(&mut self, peer: PeerId) {
+        self.peer_proofs.remove(&peer);
+        self.peer_compressed.remove(&peer);
+        self.awaiting_row.remove(&peer);
         if let Some(pos) = self.connected.iter().position(|p| *p == peer) {
             self.connected.remove(pos);
             self.routing_disconnect(peer);
@@ -321,7 +377,7 @@ impl Node {
         // while yet (`ForkDb::commit_what_the_run_asked_for`), and the
         // commit point this message then sees is an older one, which is a
         // true one.
-        if !matches!(message, Message::Block(_)) && (self.catch_up_waiting.is_some() || !self.catch_up_unsettled.is_empty()) {
+        if !matches!(message, Message::Block(_) | Message::BlockParts(_)) && (self.catch_up_waiting.is_some() || !self.catch_up_unsettled.is_empty()) {
             loop {
                 self.execute_what_waits()?;
                 if !self.chain.more_to_execute {
@@ -334,6 +390,9 @@ impl Node {
             Message::Init(init) => {
                 if init.version != psinode_net::PROTOCOL_VERSION {
                     self.disconnect_peer(peer);
+                } else {
+                    self.peer_proofs.insert(peer, init.proofs);
+                    self.peer_compressed.insert(peer, init.compressed);
                 }
                 Ok(())
             }
@@ -348,6 +407,7 @@ impl Node {
             // blocknet
             Message::Hello(msg) => self.recv_hello(peer, &msg),
             Message::Block(msg) => self.recv_block(peer, &msg),
+            Message::BlockParts(msg) => self.recv_block_parts(peer, msg),
             Message::StateChecksum(msg) => self.recv_state_checksum(peer, &msg),
             Message::BlockHeader(msg) => self.recv_block_header(peer, &msg),
             Message::SnapshotPart(msg) => self.recv_snapshot_part(peer, &msg),

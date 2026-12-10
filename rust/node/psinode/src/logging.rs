@@ -351,6 +351,8 @@ pub fn http_log_stream() -> std::sync::Arc<psinode_http::websocket::LogStream> {
             stream_deliver_to(id, &mut |frame| if send(frame) { Sent::Yes } else { Sent::Later });
         }),
         close: Box::new(stream_close),
+        binary: false,
+        outbox: 64,
     })
 }
 

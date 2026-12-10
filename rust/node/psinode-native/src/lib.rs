@@ -33,7 +33,9 @@
 //! and what is not ported.
 
 pub mod action_context;
+pub mod block_compressor;
 pub mod block_context;
+pub mod block_store_stats;
 pub mod bucket_set;
 pub mod budget;
 pub mod db;
@@ -53,6 +55,11 @@ pub mod published;
 pub mod run_queue;
 pub mod section_stats;
 pub mod socket;
+pub mod state_delta;
+pub mod state_delta_merge;
+pub mod state_delta_merger;
+pub mod state_delta_set;
+pub mod state_deltas;
 pub mod system_context;
 pub mod transaction_context;
 pub mod ui_event_stream;

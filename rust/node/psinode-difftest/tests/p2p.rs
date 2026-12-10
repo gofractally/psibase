@@ -204,9 +204,8 @@ fn a_tap_receives_the_chain_in_order() {
                     if let Some(previous) = ids.get(&(header.blockNum - 1)) {
                         assert_eq!(header.previous, *previous, "{}: block {}", name, header.blockNum);
                     }
-                    assert_eq!(
-                        trx_merkle_root(&signed.block.transactions).unwrap(),
-                        header.trxMerkleRoot,
+                    assert!(
+                        psibase::body_matches_header(&signed.block),
                         "{}: block {}",
                         name,
                         header.blockNum
@@ -762,7 +761,7 @@ fn mutated_frames_never_panic() {
 fn framing_rules() {
     assert_eq!(decode_frame(&[]), Err(DecodeError::Empty));
     // Types with no handler are ignored, whatever follows.
-    for type_ in [0u8, 2, 7, 31, 33, 47, 63] {
+    for type_ in [0u8, 2, 7, 31, 33, 48, 63] {
         assert_eq!(decode_frame(&[type_, 1, 2, 3]), Ok(Frame::Ignored(type_)));
     }
     // Every native type of the table is handled, and 2 is not in it.
@@ -781,7 +780,7 @@ fn framing_rules() {
         decode_frame(&[200]),
         Err(DecodeError::UnknownService(200))
     ));
-    let init = Message::Init(InitMessage { version: 0 });
+    let init = Message::Init(InitMessage { version: 2, proofs: true, compressed: false });
     let frame = init.encode();
     assert_eq!(frame[0], 1);
     assert_eq!(decode_frame(&frame), Ok(Frame::Native(init)));

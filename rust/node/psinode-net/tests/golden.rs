@@ -476,6 +476,9 @@ fn every_native_type_is_covered() {
     seen.push(43);
     // The leave message has a file of its own (`the_leave_message_is_as_the_vectors_say`).
     seen.push(46);
+    // The block parts message has its frames in `block-sections.json`
+    // (`block_sections.rs`: `frame`, `frameWithoutProofs`, `framePlain`).
+    seen.push(47);
     seen.sort();
     seen.dedup();
     assert_eq!(seen, NATIVE_MESSAGE_TYPES);
@@ -487,7 +490,7 @@ fn every_native_type_is_covered() {
 fn simplest_frames_by_hand() {
     let frames = frames();
     // type 1; an extensible record: fixed size 4 in one byte... as captured.
-    let init = Message::Init(InitMessage { version: 0 }).encode();
+    let init = Message::Init(InitMessage { version: 0, proofs: true, compressed: true }).encode();
     let captured = frames.iter().find(|f| f.message == "InitMessage").unwrap();
     assert_eq!(init, captured.frame);
     let routes = Message::RequestRoutes(RequestRoutesMessage {}).encode();

@@ -273,10 +273,7 @@ impl Node {
                     return Err(other(format!("Missing block header {header_num}")));
                 };
                 let header = SignedBlock {
-                    block: Block {
-                        header: stored.block.block.header.clone(),
-                        transactions: Vec::new(),
-                    },
+                    block: Block::header_only(stored.block.block.header.clone()),
                     signature: stored.block.signature.clone(),
                     auxConsensusData: stored.block.auxConsensusData.clone(),
                 };

@@ -41,6 +41,8 @@ pub mod blocknet;
 pub mod cft;
 pub mod consensus_record;
 pub mod create_snapshot;
+pub mod delta_stream;
+pub mod delta_sync;
 pub mod http;
 pub mod leaving;
 pub mod logging;

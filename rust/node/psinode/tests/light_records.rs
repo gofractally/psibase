@@ -87,7 +87,7 @@ fn executor(system_context: Rc<SystemContext>) -> TestExecutor {
         let db = Database::new(shared.clone(), prev.revision.clone().expect("the block before was executed"));
         let session = db.start_write(shared.create_writer()).map_err(psinode_native::Error::from)?;
         let num = block.block.header.blockNum;
-        db.kv_put(DbId::BlockLog, &num, &block.block).map_err(psinode_native::Error::from)?;
+        db.put_block(&block.block).map_err(psinode_native::Error::from)?;
         db.kv_put(DbId::BlockProof, &num, &block.signature).map_err(psinode_native::Error::from)?;
         // The status row, as far as the fork database reads it: the head,
         // the chain id, and the consensus the headers imply.
@@ -210,6 +210,13 @@ impl Script {
                     consensusState: consensus_state_hash(&self.joint),
                     newConsensus: next.new_consensus,
                     authCode: next.auth_code,
+                    // Every block but the first names a state delta (this
+                    // node has no delta thread: the member is taken as it
+                    // is), so the headers the records hold have the member.
+                    previousDelta: (self.num > 2).then(|| psibase::StateDeltaRef {
+                        id: psibase::sha256(&self.num.to_le_bytes()),
+                        size: u64::from(self.num),
+                    }),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -298,6 +305,83 @@ fn the_fork_database_reads_a_block_confirm_as_the_consensus_writes_it() {
         assert_eq!(psinode_native::fork_db::confirm_block_num(&bytes), Some(theirs.blockNum));
     }
     assert_eq!(psinode_native::fork_db::confirm_block_num(&[1, 2, 3]), None);
+}
+
+/// doc/consensus/header-v2.md, section 4, rule L1: every header the
+/// records hold (`firstBlock`, and `startHeader`, `commitHeader`,
+/// `endHeader` and `finality.headers` of `producerChange`) is exactly the
+/// bytes its block's id is the hash of, and a reader's id for it is the
+/// SHA-256 of the bytes as stored with the block number over the first
+/// four bytes. Here with headers that carry `previousDelta`, and one
+/// (block 4) that the block has with `authCode`.
+#[test]
+fn the_headers_the_records_hold_are_the_bytes_hashed_and_hash_to_the_blocks_id() {
+    let new = ["a", "b", "e"];
+    // A CFT chain; block 4 announces {a, b, c} with a verify service and
+    // carries its code in authCode; block 6 ends the change.
+    let (x, x_code) = verify_service("verify-x", b"code of x");
+    let mut announced = consensus(false, &["a", "b", "c"]);
+    announced.services = vec![x];
+    let mut cft = Script::new();
+    cft.block(Next {
+        new_consensus: Some(consensus(false, &["a"])),
+        ..commit(2)
+    });
+    cft.block(commit(2));
+    cft.block(Next {
+        new_consensus: Some(announced),
+        auth_code: Some(vec![x_code]),
+        ..commit(3)
+    });
+    cft.block(commit(3));
+    cft.block(commit(4));
+    cft.block(commit(5));
+    cft.block(commit(6));
+    assert_eq!(cft.keys(DbId::ProducerChange), [2, 4]);
+    assert!(cft.header(4).authCode.is_some() && cft.header(4).previousDelta.is_some());
+    // A BFT chain whose records have the `finality` part, with headers.
+    let mut bft = bft_chain_to_the_end(Some(Duration::from_secs(5)));
+    bft.block(commit(6));
+    bft.block(Next {
+        aux: Some(confirm(8, &new, None)),
+        ..commit(8)
+    });
+
+    let (mut held, mut with_delta, mut with_code) = (0, 0, 0);
+    for s in [&cft, &bft] {
+        let mut stored: Vec<Vec<u8>> = s.rows(DbId::FirstBlock).into_iter().map(|(_, row)| row).collect();
+        assert_eq!(stored.len(), 1);
+        for start in s.keys(DbId::ProducerChange) {
+            let record = s.change(start);
+            stored.extend([record.startHeader, record.commitHeader, record.endHeader]);
+            stored.extend(record.finality.into_iter().flat_map(|f| f.headers));
+        }
+        for bytes in stored {
+            let num = psibase::packed_header_block_num(&bytes).unwrap();
+            let header = s.header(num);
+            let id = psibase::block_id(header);
+            // Exactly `hashed`: of the header as the block has it ...
+            let packed = psio::to_pssz(header);
+            assert_eq!(&psibase::header_without_auth_code(&packed).unwrap()[..], &bytes[..], "block {num}");
+            // ... and the function leaves the stored bytes as they are.
+            assert!(matches!(
+                psibase::header_without_auth_code(&bytes).unwrap(),
+                std::borrow::Cow::Borrowed(_)
+            ));
+            // The reader's id: the hash of the bytes as stored.
+            let mut read = psibase::sha256(&bytes);
+            read[..4].copy_from_slice(&num.to_be_bytes());
+            assert_eq!(read, id, "block {num}");
+            assert_eq!(psibase::packed_header_block_id(&bytes).unwrap(), id, "block {num}");
+            assert_eq!(read_light_header(&bytes).unwrap().blockId, id, "block {num}");
+            held += 1;
+            with_delta += usize::from(header.previousDelta.is_some());
+            with_code += usize::from(header.authCode.is_some());
+        }
+    }
+    assert!(held >= 12, "{held}");
+    assert!(with_delta >= 8, "{with_delta}");
+    assert!(with_code >= 1, "{with_code}");
 }
 
 /// A CFT chain: the first block's header and the record of the first
@@ -508,10 +592,7 @@ fn headers_of(source: &Script, nums: &[u32]) -> Vec<SignedBlock> {
         .map(|num| {
             let stored = source.harness.node.chain.get_block_by_num(*num).unwrap().unwrap();
             SignedBlock {
-                block: Block {
-                    header: stored.block.block.header.clone(),
-                    transactions: Vec::new(),
-                },
+                block: Block::header_only(stored.block.block.header.clone()),
                 signature: stored.block.signature.clone(),
                 auxConsensusData: stored.block.auxConsensusData.clone(),
             }
@@ -1122,10 +1203,11 @@ fn the_worked_examples_of_the_write_up() {
         term: 0,
         commitNum: 2,
         consensusState: [0x11; 32],
-        trxMerkleRoot: [0x22; 32],
+        trxHash: [0x22; 32],
         eventMerkleRoot: [0x33; 32],
         newConsensus: None,
         authCode: None,
+        previousDelta: None,
     };
     let header_bytes = light_header_bytes(&header);
     assert_eq!(
@@ -1162,6 +1244,32 @@ fn the_worked_examples_of_the_write_up() {
     let mut id = psibase::sha256(&header_bytes);
     id[..4].copy_from_slice(&2u32.to_be_bytes());
     assert_eq!(id, psibase::block_id(&header));
+
+    // The combined header (doc/consensus/header-v2.md): a record's header
+    // keeps `previousDelta`, and is the bytes the id is the hash of, for
+    // every case of doc/consensus/vectors/block-header-v2.json.
+    let vectors: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../doc/consensus/vectors/block-header-v2.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let unhex = |text: &str| -> Vec<u8> {
+        (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
+    };
+    let mut with_delta = 0;
+    for case in vectors["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let header: BlockHeader = psio::from_pssz(&unhex(case["header"].as_str().unwrap())).unwrap();
+        let held = light_header_bytes(&header);
+        assert_eq!(hex(&held), case["hashed"].as_str().unwrap(), "{name}");
+        let read = psinode_native::fork_db::read_light_header(&held).unwrap();
+        assert_eq!(hex(&read.blockId), case["id"].as_str().unwrap(), "{name}");
+        assert_eq!(read.header.previousDelta, header.previousDelta, "{name}");
+        with_delta += usize::from(read.header.previousDelta.is_some());
+    }
+    assert_eq!(with_delta, 4);
 
     let record = ProducerChangeRecord {
         start: 5,
