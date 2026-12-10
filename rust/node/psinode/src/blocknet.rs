@@ -104,6 +104,7 @@ pub fn without_proofs(block: &psibase::SignedBlock) -> Vec<u8> {
             proofs: None,
             // (needed to execute the block: it stays)
             failedEvents: block.block.failedEvents.clone(),
+            deltaCommits: block.block.deltaCommits.clone(),
         },
         signature: block.signature.clone(),
         auxConsensusData: block.auxConsensusData.clone(),
@@ -1019,6 +1020,7 @@ impl Node {
         // C++ sends them from inside `commit`: `peer_has_block` must still
         // see the block as part of the best chain).
         self.publish_state_signatures()?;
+        self.delta_attest_tick();
         for id in self.chain.gc()? {
             // consensus().on_erase_block
             self.bft.confirmations.remove(&id);

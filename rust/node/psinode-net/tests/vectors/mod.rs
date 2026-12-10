@@ -336,6 +336,16 @@ fn native_fields(message: &Message) -> (J, Option<Signed>) {
                 s,
             )
         }
+        Message::DeltaCommit(m) => (
+            J::Obj(vec![
+                ("producer", J::account(m.commit.producer)),
+                ("through", J::Num(m.commit.through as u64)),
+                ("commit", J::hex(&m.commit.commit)),
+                ("proof", J::hex(&m.commit.proof)),
+            ]),
+            None,
+        ),
+        Message::DeltaReveal(m) => (J::Obj(vec![("through", J::Num(m.through as u64)), ("id", J::hex(&m.id))]), None),
         Message::StateChecksum(m) => (
             J::Obj(vec![
                 ("blockId", J::hex(&m.blockId)),

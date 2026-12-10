@@ -481,6 +481,10 @@ fn every_native_type_is_covered() {
     // The block parts message has its frames in `block-sections.json`
     // (`block_sections.rs`: `frame`, `frameWithoutProofs`, `framePlain`).
     seen.push(47);
+    // The two messages of attesting a delta set have theirs in
+    // `delta-attest.json` (`delta_attest_vectors.rs`).
+    seen.push(48);
+    seen.push(49);
     seen.sort();
     seen.dedup();
     assert_eq!(seen, NATIVE_MESSAGE_TYPES);

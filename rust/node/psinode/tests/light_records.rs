@@ -1376,6 +1376,7 @@ fn the_worked_examples_of_the_write_up() {
         newConsensus: None,
         authCode: None,
         previousDelta: None,
+        deltaSet: None,
     };
     let header_bytes = light_header_bytes(&header);
     assert_eq!(

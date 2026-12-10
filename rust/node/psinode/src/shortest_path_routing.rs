@@ -631,6 +631,8 @@ impl Node {
                 }
             }
             Message::StateChecksum(m) => Verdict::After(m.blockId),
+            // (what they say is held to the chain by whoever uses it)
+            Message::DeltaCommit(_) | Message::DeltaReveal(_) => Verdict::Now,
             Message::Leave(m) => {
                 let data = m.unpack().map_err(|e| other(e.to_string()))?;
                 if self.check_signature(m, Some((data.head, data.producer))).is_ok() {

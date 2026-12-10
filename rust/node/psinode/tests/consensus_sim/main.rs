@@ -10,6 +10,7 @@
 //! * `regressions`: gofractally/psibase#2450 and #2462, restarts, and the
 //!   two defects that the fuzzer found (#2468, #2469).
 //! * `fuzz`: random faults and byzantine producers, from a seed.
+//! * `attest`: attesting delta sets (doc/consensus/delta-set-attestation.md).
 //!
 //! Every run is reproducible: `SIM_SEED=<n>` reruns a test with the seed a
 //! failure printed; `SIM_LOG=1` prints the nodes' log with virtual time and
@@ -32,6 +33,7 @@
 //! | `bft_fuzz.cpp`, `joint_bft_fuzz.cpp` | `fuzz::*` |
 //! | (none) | `cft::cft_the_leader_is_killed_and_restarted`, `regressions::*` |
 
+mod attest;
 mod bft;
 mod cft;
 mod fuzz;

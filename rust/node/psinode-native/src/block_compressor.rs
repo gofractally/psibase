@@ -311,7 +311,7 @@ pub fn replace(existing: Option<&[u8]>, done: &Done) -> Replace {
         return Replace::AnotherBlock;
     }
     match psibase::stored_parts(existing) {
-        Ok([(psibase::PART_PLAIN, _), (psibase::PART_PLAIN, _), _, _]) => Replace::Yes,
+        Ok([(psibase::PART_PLAIN, _), (psibase::PART_PLAIN, _), ..]) => Replace::Yes,
         _ => Replace::AlreadyCompressed,
     }
 }
@@ -324,7 +324,7 @@ pub fn replace(existing: Option<&[u8]>, done: &Done) -> Replace {
 pub fn wants_compressing(row: &[u8]) -> bool {
     matches!(
         psibase::stored_parts(row),
-        Ok([(psibase::PART_PLAIN, a), (psibase::PART_PLAIN, b), _, _]) if a > 64 || b > 64
+        Ok([(psibase::PART_PLAIN, a), (psibase::PART_PLAIN, b), ..]) if a > 64 || b > 64
     )
 }
 

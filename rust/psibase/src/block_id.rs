@@ -33,9 +33,9 @@ impl std::error::Error for PackedHeaderError {}
 /// `eventMerkleRoot`: 156 bytes after the four of the fixed part's size.
 const HEADER_FIXED_MEMBERS: usize = 156;
 /// The places after them, in order: `newConsensus`, `authCode`,
-/// `previousDelta`.
+/// `previousDelta`, `deltaSet`.
 const AUTH_CODE_PLACE: usize = 1;
-const KNOWN_PLACES: usize = 3;
+const KNOWN_PLACES: usize = 4;
 
 /// The bytes a block's id is the hash of (`hashed` of
 /// doc/consensus/header-v2.md, section 2), from a header's packed bytes:
@@ -264,6 +264,16 @@ impl BlockHashes {
         feed(&mut self.execution, record);
     }
 
+    /// The block's commits to delta sets, after its last transaction and
+    /// its record of failed events: `fe ff ff ff` (no transaction has
+    /// that length either), then `le32(len)` and the PSSZ of the list. A
+    /// block without the section feeds nothing.
+    pub fn push_delta_commits(&mut self, packed: &[u8]) {
+        use sha2::Digest;
+        self.execution.update([0xfe, 0xff, 0xff, 0xff]);
+        feed(&mut self.execution, packed);
+    }
+
     /// The proofs of one transaction.
     pub fn push_proofs(&mut self, proofs: &[Vec<u8>]) {
         feed_list(&mut self.proofs, proofs);
@@ -308,6 +318,9 @@ pub fn execution_hash(block: &Block) -> Option<Checksum256> {
     }
     if let Some(record) = &block.failedEvents {
         hashes.push_failed_events(record);
+    }
+    if let Some(commits) = &block.deltaCommits {
+        hashes.push_delta_commits(&psio::to_pssz(commits));
     }
     Some(hashes.execution_hash())
 }
@@ -573,6 +586,7 @@ mod tests {
                     vec![crate::BlockHeaderCode { vmType: 0, vmVersion: 1, code: vec![6, 7] }]
                 }),
                 previousDelta: delta.then(|| crate::StateDeltaRef { id: [5; 32], size: 99 }),
+                deltaSet: None,
             };
             let bytes = psio::to_pssz(&header);
             let before: HeaderBefore = psio::from_pssz(&bytes).unwrap();

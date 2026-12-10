@@ -1484,6 +1484,14 @@ impl Sim {
         }
     }
 
+    /// Calls into a node as an event of the simulation does: what the
+    /// node queued is carried out and the invariants are checked.
+    pub fn with_node(&mut self, index: usize, f: impl FnOnce(&mut Node)) {
+        set_host(&self.nodes[index].name.to_string());
+        f(self.nodes[index].node_mut());
+        self.after(index, Ok(()));
+    }
+
     /// C++ `setProducers(ctx, producers)`.
     pub fn set_producers(&mut self, index: usize, producers: &ConsensusData) {
         self.push_transaction(index, vec![set_consensus_action(producers)]);
