@@ -4,16 +4,29 @@
 // number): doc/consensus/block-sections.md, section 11.
 //
 //   row  = 01  le32(n) header  proofHash(32)  part part part
-//   part = 00                          absent (the proofs only)
+//          [part: failedEvents [part: deltaCommits]]
+//   part = 00                          absent (the proofs; the failed
+//                                      events before commits)
 //        | 01 le32(n) bytes            as it is, n bytes
 //        | 02 le32(n) le32(m) bytes    deflate (RFC 1951): n bytes when
 //                                      inflated, m bytes here
 //
-// The parts are the PSSZ of the block's transactions, of its subjective
-// data and of its proofs. It is not consensus (ids, hashes and signatures
-// are over the block's own bytes), but both nodes write it and every
-// reader of the block log reads it. rust/psibase/src/block_store.rs is
-// the same pair of functions.
+// The first three parts are the PSSZ of the block's transactions, of its
+// subjective data and of its proofs. The fourth is the block's record of
+// failed events (doc/consensus/header-v2.md, section 10), `01`, where the
+// block has one; `00` where it has none and the fifth part follows. The
+// fifth is the PSSZ of the block's commits to delta sets
+// (doc/consensus/delta-set-attestation.md, section 3), always `01`, only
+// where the block has commits.
+//
+// Nothing follows the last part. A row ends after the proofs, after the
+// failed events (`01`), or after the commits; a row that ends with `00`
+// for the failed events is refused, and so is an empty list of commits.
+//
+// It is not consensus (ids, hashes and signatures are over the block's
+// own bytes), but both nodes write it and every reader of the block log
+// reads it. rust/psibase/src/block_store.rs is the same pair of
+// functions.
 
 #include <psibase/block.hpp>
 
@@ -65,17 +78,21 @@ namespace psibase
    std::span<const char> storedHeaderBytes(std::span<const char> row);
    /// The header of a stored block. Nothing is inflated.
    BlockHeader storedHeader(std::span<const char> row);
-   /// The kinds of the three parts (transactions, subjective data, proofs)
-   /// and the length each has when inflated. Nothing is inflated and the
-   /// parts are not looked into.
-   std::array<StoredPart, 3> storedParts(std::span<const char> row);
+   /// The kinds of the parts of a row (transactions, subjective data,
+   /// proofs, failed events, commits to delta sets) and the length each
+   /// has when inflated. Nothing is inflated and the parts are not looked
+   /// into. A row without a part of failed events or of commits has
+   /// `storedPartAbsent` and 0 for it.
+   std::array<StoredPart, 5> storedParts(std::span<const char> row);
 
-   /// The same block's row with the parts that are as they are deflated
-   /// as `toStored(block)` would have them. Nothing: no part gets
-   /// shorter.
+   /// The same block's row with its transactions and its subjective data
+   /// deflated as `toStored(block)` would have them, where they are as
+   /// they are. The other parts are kept as they are. Nothing: no part
+   /// gets shorter.
    std::optional<std::vector<char>> compressStored(std::span<const char> row);
    /// The same row with `00` in the place of its proofs part: the row of
-   /// the block without its proofs section. Nothing is inflated.
+   /// the block without its proofs section. The parts after it stay (a
+   /// node needs them to execute the block). Nothing is inflated.
    std::vector<char> storedWithoutProofs(std::span<const char> row);
 
    /// The block of a row of the block log. The row is all of one stored
