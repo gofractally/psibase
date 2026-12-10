@@ -51,6 +51,19 @@
 // removes a mark that was left. (The Rust node's other way to continue,
 // from the proof an attested join kept, comes with `--trusted-genesis`.)
 //
+// A SET WITHIN A CHANGE. A set whose checkpoint is within a change of
+// consensus cannot be joined from (state_delta::setWithinChange): nothing
+// of it is applied, the join says so ("Delta join: the delta set at block
+// C is within a change of the producers and cannot be joined from: nothing
+// of it was applied. The newest set before it is asked for") and asks the
+// same node for the newest set before that checkpoint, again if that one
+// is within a change too, and takes the block deltas from the older
+// checkpoint on, through the change. It fails only when the node has no
+// older set, or not the block deltas after it. A set that is not below the
+// one that was refused is refused itself. (The node that serves still
+// offers the newest set below a block: the joiner has the refused set
+// whole before it knows.)
+//
 // For tests, PSINODE_TEST_DELTA_JOIN_PAUSE=STAGE:MS makes the join sleep
 // MS milliseconds each time it is at STAGE (`base`: a chunk of the set's
 // first delta is written; `merged`: a chunk of a later one; `set`: the
