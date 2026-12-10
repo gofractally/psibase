@@ -3412,15 +3412,31 @@ namespace psibase
       // hold_delta_commit to delta_attest_for_block in
       // rust/node/psinode-native/src/fork_db.rs.
 
-      // A commit for the blocks this node makes (its own, or one a
-      // producer sent). Nothing is checked here: a block takes a commit
-      // only if it is valid in it. False: it holds one of the producer to
-      // the checkpoint already.
+      // A commit for the blocks this node makes (its own, or one that
+      // came from a peer: message 48 is not signed and any peer sends
+      // it).
+      //
+      // It is held only if it verifies now as C1 asks of a block that
+      // follows the head: the producer has a key there and the signature
+      // over the 60 bytes verifies with it. So what is held of a
+      // (producer, checkpoint) is that producer's own word, and a commit
+      // anybody made up cannot take the place of the real one. (A block
+      // checks C1 again when it takes the commit.) What does not verify
+      // now is not held, also when it would verify later (the producer's
+      // new key is not at this node's head yet): the producer offers its
+      // commit again until it is in an irreversible block (blocknet,
+      // offer_own_delta_commits_again), so nothing has to be kept on
+      // trust.
+      //
+      // True: held. False: one of this producer for this checkpoint is
+      // held already (it was verified; this one is not looked at).
+      // Throws: refused, and why.
       bool holdDeltaCommit(DeltaCommit commit)
       {
          for (const auto& held : deltaCommitsHeld)
             if (held.producer == commit.producer && held.through == commit.through)
                return false;
+         validateDeltaCommitSignature(head, commit);
          // What a node holds of a producer is bounded as the rows are: the
          // commits to its newest checkpoints. (While nothing is revealed
          // every checkpoint adds one of each producer.)
@@ -3440,6 +3456,21 @@ namespace psibase
             std::erase_if(deltaCommitsHeld, [&](const DeltaCommit& held)
                           { return held.producer == producer && held.through == lowest; });
          return true;
+      }
+
+      // Whether the commit of `producer` for `through` needs no more
+      // offering: the state of the chain's irreversible block has it, or
+      // a reveal there has closed the checkpoint.
+      bool deltaCommitIsSettled(AccountNumber producer, BlockNum through)
+      {
+         auto state = get_state(get_block_id(commitIndex));
+         if (!state || !state->revision)
+            return false;
+         const auto held = deltaAttestAt(state->revision);
+         if (held.revealed && held.revealed->through >= through)
+            return true;
+         return std::ranges::any_of(held.commits, [&](const DeltaCommitRow& row)
+                                    { return row.producer == producer && row.through == through; });
       }
 
       // A set this node knows the id of. One id a checkpoint: the first.
@@ -3533,6 +3564,11 @@ namespace psibase
       // sets that became attested (the block that reveals them became
       // irreversible) with that block's number, which the node takes
       const std::vector<DeltaCommit>& getDeltaCommitsHeld() const { return deltaCommitsHeld; }
+      // For tests: a leader that leaves out of its blocks what it holds
+      // (no commit, no reveal), and a node that loses the commits it
+      // holds
+      bool deltaAttestLeftOut = false;
+      void loseDeltaCommitsHeld() { deltaCommitsHeld.clear(); }
       const std::vector<DeltaSetRef>& getDeltaSetsKnown() const { return deltaSetsKnown; }
       std::vector<std::pair<BlockNum, DeltaSetRef>> takeDeltaSetsAttested()
       {
@@ -3588,7 +3624,7 @@ namespace psibase
       // forgotten here. Nothing held and nothing known: nothing.
       std::optional<BlockContext::OfferedForAttest> deltaAttestForBlock(BlockContext& bc)
       {
-         if (deltaCommitsHeld.empty() && deltaSetsKnown.empty())
+         if (deltaAttestLeftOut || (deltaCommitsHeld.empty() && deltaSetsKnown.empty()))
             return std::nullopt;
          deltaAttest::DatabaseRows rows{bc.db};
          if (auto revealed = deltaAttest::state(rows).revealed)
