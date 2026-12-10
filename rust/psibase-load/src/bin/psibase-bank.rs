@@ -217,6 +217,10 @@ struct ClientArgs {
     #[clap(long, default_value_t = 30)]
     expire_seconds: i64,
 
+    /// Write what every push was answered to this file
+    #[clap(long)]
+    outcomes: Option<std::path::PathBuf>,
+
     /// Print the first N (from, to) pairs and stop: nothing is sent
     #[clap(long, default_value_t = 0)]
     show: u64,
@@ -245,6 +249,10 @@ struct ScanArgs {
     /// No line per block
     #[clap(long)]
     quiet: bool,
+
+    /// Write `client number block` of every transfer of the run to this file
+    #[clap(long)]
+    list: Option<std::path::PathBuf>,
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -685,7 +693,7 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
     let head = Arc::new(std::sync::RwLock::new((first.refBlockSuffix, first.refBlockIndex, expiration(expire_seconds))));
     let stop = Arc::new(AtomicBool::new(false));
     let sequence = Arc::new(AtomicU64::new(0));
-    let (sender, receiver) = tokio::sync::mpsc::channel::<Vec<u8>>(args.queue.max(1));
+    let (sender, receiver) = tokio::sync::mpsc::channel::<(u64, Vec<u8>)>(args.queue.max(1));
     let receiver = Arc::new(tokio::sync::Mutex::new(receiver));
 
     let mut signer_threads = Vec::new();
@@ -715,7 +723,7 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
                     claims: vec![],
                 };
                 let packed = psio::to_pssz(&psibase::sign_transaction(trx, &keys)?);
-                if sender.blocking_send(packed).is_err() {
+                if sender.blocking_send((n, packed)).is_err() {
                     break;
                 }
             }
@@ -751,11 +759,14 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
         queue_wait: Duration,
         late: Duration,
         per_second: Vec<usize>,
+        /// (the transfer's number, when it was answered, the failure or nothing)
+        outcomes: Vec<(u64, u128, String)>,
     }
     let start = Instant::now();
     let length = Duration::from_secs_f64(args.duration);
     let slot = Arc::new(AtomicUsize::new(0));
     let rate = args.rate;
+    let outcomes = args.outcomes.is_some();
     let mut tasks = Vec::with_capacity(args.connections);
     for _ in 0..args.connections {
         let (http, url, receiver, slot) = (http.clone(), push_url.clone(), receiver.clone(), slot.clone());
@@ -778,7 +789,7 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
                     }
                 }
                 let waiting = Instant::now();
-                let packed = match receiver.lock().await.recv().await {
+                let (number, packed) = match receiver.lock().await.recv().await {
                     Some(packed) => packed,
                     None => break,
                 };
@@ -787,6 +798,9 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
                 let sent = Instant::now();
                 match push(&http, &url, packed).await {
                     Ok(()) => {
+                        if outcomes {
+                            part.outcomes.push((number, unix_ms(), String::new()));
+                        }
                         part.accepted += 1;
                         part.latencies.push(sent.elapsed());
                         let second = start.elapsed().as_secs() as usize;
@@ -795,7 +809,12 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
                         }
                         part.per_second[second] += 1;
                     }
-                    Err(kind) => *part.failures.entry(kind).or_default() += 1,
+                    Err(kind) => {
+                        if outcomes {
+                            part.outcomes.push((number, unix_ms(), kind.clone()));
+                        }
+                        *part.failures.entry(kind).or_default() += 1
+                    }
                 }
             }
             part
@@ -804,6 +823,7 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
     let mut total = Part::default();
     for task in tasks {
         let part = task.await?;
+        total.outcomes.extend(part.outcomes);
         total.submitted += part.submitted;
         total.accepted += part.accepted;
         for (k, v) in part.failures {
@@ -827,6 +847,15 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
     }
     refresher.abort();
     total.latencies.sort();
+    if let Some(path) = &args.outcomes {
+        // one line a push that was answered: its number in the memo, the
+        // time (ms since 1970), and why it failed (nothing: the node said yes)
+        let mut text = String::new();
+        for (number, at, kind) in &total.outcomes {
+            text.push_str(&format!("{number}\t{at}\t{kind}\n"));
+        }
+        std::fs::write(path, text)?;
+    }
     let failed: usize = total.failures.values().sum();
     Ok(serde_json::json!({
         "command": "client", "client": args.client, "seed": args.seed, "run_id": format!("{:08x}", args.run_id),
@@ -862,6 +891,10 @@ fn unix_get(socket: &std::path::Path, host: &str, target: &str) -> Result<(u16, 
     Ok((status, data[split + 4..].to_vec()))
 }
 
+fn unix_ms() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())
+}
+
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
@@ -869,6 +902,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 fn scan(args: ScanArgs) -> Result<serde_json::Value, anyhow::Error> {
     let mut seen = std::collections::HashSet::<[u8; 32]>::new();
     let mut repeated = 0u64;
+    let mut listed = String::new();
     let needle: Vec<u8> = if args.run_id == 0 { b"bank ".to_vec() } else { format!("bank {:08x} ", args.run_id).into_bytes() };
     let tokens = psibase::account!("tokens");
     let transfer = psibase::MethodNumber::from("transfer");
@@ -896,6 +930,13 @@ fn scan(args: ScanArgs) -> Result<serde_json::Value, anyhow::Error> {
                     if !seen.insert(psibase::sha256(&action.rawData[..])) {
                         repeated += 1;
                     }
+                    if args.list.is_some() {
+                        let raw = &action.rawData[..];
+                        if let Some(at) = raw.windows(needle.len()).position(|w| w == &needle[..]) {
+                            let memo: String = raw[at + needle.len()..].iter().take_while(|c| c.is_ascii_digit() || **c == b' ').map(|c| *c as char).collect();
+                            listed.push_str(&format!("{} {}\n", memo.trim(), num));
+                        }
+                    }
                     of_run += 1;
                 }
             }
@@ -920,6 +961,9 @@ fn scan(args: ScanArgs) -> Result<serde_json::Value, anyhow::Error> {
         block_bytes += body.len() as u64;
         proof_bytes += proofs;
         num += 1;
+    }
+    if let Some(path) = &args.list {
+        std::fs::write(path, listed)?;
     }
     Ok(serde_json::json!({
         "command": "scan", "from": args.from, "to": num - 1, "blocks": blocks, "transactions": transactions,

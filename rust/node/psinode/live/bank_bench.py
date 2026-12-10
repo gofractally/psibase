@@ -542,8 +542,8 @@ class Chain:
 
     # ---- a load -------------------------------------------------------------
 
-    def scan(self, first, last, run_id=0):
-        argv = [self.bank, 'scan', '--socket', self.socket, '--from', str(first), '--to', str(last), '--run-id', str(run_id)]
+    def scan(self, first, last, run_id=0, listed=None):
+        argv = [self.bank, 'scan', '--socket', self.socket, '--from', str(first), '--to', str(last), '--run-id', str(run_id)] + (['--list', listed] if listed else [])
         r = subprocess.run(argv, capture_output=True, text=True)
         if r.returncode != 0:
             raise Exception('psibase-bank scan: %s' % r.stderr[-600:])
@@ -652,6 +652,9 @@ class Chain:
                 # A signed transfer must not wait in the client's queue for
                 # longer than it is valid: at most 4 s of the client's rate
                 argv += ['--queue', str(int(max(32, min(2048, 4 * a.rate / a.clients))))]
+            if a.outcomes:
+                argv += ['--outcomes', os.path.join(self.work, 'outcomes-%08x-%d.txt' % (run_id, i))]
+            out.setdefault('client_targets', []).append(targets[i % len(targets)][0])
             err = open(os.path.join(self.work, 'client%d.err' % i), 'w')
             children.append(subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=err, text=True, preexec_fn=raise_files))
         rows, stop = [], threading.Event()
@@ -707,7 +710,7 @@ class Chain:
         stop.set()
         if watcher:
             watcher.join()
-        time.sleep(3)
+        time.sleep(a.settle)
         head1 = self.head()
         failures = {}
         for c in clients:
@@ -728,7 +731,31 @@ class Chain:
         out['node_cpu'] = {'user': user, 'system': system, 'wall': wall1 - wall0, 'cores_used': (user + system) / (wall1 - wall0)}
         out['node_threads_cores'] = thread_cores(threads0, threads1, wall1 - wall0)
         # What the blocks hold
-        blocks, whole = self.scan(head0 + 1, head1, run_id)
+        blocks, whole = self.scan(head0 + 1, head1, run_id, os.path.join(self.work, 'included-%08x.txt' % run_id) if a.outcomes else None)
+        if a.outcomes:
+            # What each client was told against what the blocks hold
+            where = {}
+            for line in open(os.path.join(self.work, 'included-%08x.txt' % run_id)):
+                c, n, b = line.split()
+                where.setdefault((int(c), int(n)), []).append(int(b))
+            out['outcomes'] = []
+            for i in range(a.clients):
+                told = [line.rstrip('\n').split('\t') for line in open(os.path.join(self.work, 'outcomes-%08x-%d.txt' % (run_id, i)))]
+                yes = [int(t[0]) for t in told if not t[2]]
+                no = [(int(t[0]), t[2]) for t in told if t[2]]
+                kinds = {}
+                for n, kind in no:
+                    k = kinds.setdefault(kind[:70], [0, 0])
+                    k[0] += 1
+                    k[1] += (i, n) in where
+                out['outcomes'].append({'client': i, 'target': out['client_targets'][i], 'told_yes': len(yes),
+                                        'told_yes_in_chain': len([n for n in yes if (i, n) in where]),
+                                        'told_yes_not_in_chain': len([n for n in yes if (i, n) not in where]),
+                                        'told_no': len(no), 'told_no_but_in_chain': len([n for n, _ in no if (i, n) in where]),
+                                        'told_no_by_kind [count, in chain]': kinds,
+                                        'in_chain': len([k for k in where if k[0] == i]),
+                                        'in_chain_never_answered': len([k for k in where if k[0] == i]) - len([n for n in yes if (i, n) in where]) - len([n for n, _ in no if (i, n) in where])})
+            out['in_more_than_one_block'] = len([k for k, v in where.items() if len(v) > 1])
         out['blocks'] = [head0 + 1, head1]
         out['included'] = whole['transfers']
         out['repeated'] = whole.get('repeated')
@@ -1135,6 +1162,8 @@ def main():
     p.add_argument('--seconds', type=int, default=60)
     p.add_argument('--warmup', type=int, default=10)
     p.add_argument('--target', default='all', help='with several producers, the clients push to: all (in turn), leader, others (all but the leader), or names')
+    p.add_argument('--outcomes', action='store_true', help='keep what every push was answered and compare it with the blocks, transfer by transfer')
+    p.add_argument('--settle', type=int, default=3, help='seconds after the clients ended before the blocks are read')
     p.add_argument('--wait-for', default='block')
     p.add_argument('--dist', default='zipf')
     p.add_argument('--skew', type=float, default=0.861)
