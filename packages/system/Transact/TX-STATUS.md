@@ -383,47 +383,76 @@ Today the signature checks are separate runs, and nothing charges for them
 - **NOT ESTABLISHED:** how the producer's figure for claims is kept apart
   from the time it records for the run today.
 
-### An option, NOT SETTLED (the owner leans to it): claims in objective gas, known before signing
+### DECIDED (the owner, 12-09): a claim carries its own gas
 
-**The owner (12-09):** "The truth is the claims gas prices can be checked in
-the browser if we go with objective; the node only has to estimate the
-runtime of the actual actions."
+**His words:** "The truth is the claims gas prices can be checked in the
+browser if we go with objective; the node only has to estimate the runtime
+of the actual actions." And: "So the user can build the gas of the claim
+charge into the claim, and if their assertion is false then the claim
+fails."
 
-Under it: the checking of claims is charged in gas, not measured time; the
-browser knows the claim part of the charge before signing; the estimate of
-(f) (the `do_not_broadcast` trial, which has no proofs) estimates only the
-ACTIONS; the node still records the claims' total in the block, so replay
-reads it. Two forms, side by side:
+- **The rule.** Checking claims is charged in objective gas. Every claim
+  STATES its gas.
+  - Stated too low: the check runs out and the claim fails. The transaction
+    cannot be included and nothing is charged on chain; the work done is
+    held to the node's own per-session limit (the gap, above).
+  - Stated too high: it passes and is billed the stated figure IN FULL.
+  - The node records the total in the block, so replay reads it.
+- **Before signing** the browser knows the claim part of the charge: it is
+  the figures in the claims times the price. The estimate of (f) (the
+  `do_not_broadcast` trial, which has no proofs) estimates only the ACTIONS.
+- **It is a transaction format change:** the claim gains a gas field. With
+  or after `claude/rs-index-v2`; the node session's. `useClaimSys` is then
+  called with the sum of the stated figures.
+- (A stated gas per verify service, the other form considered, is not
+  taken.)
 
-| | (i) A stated gas for each verify service (the node side's proposal) | (ii) The gas stated with the claim (the coordinator's addition) |
-|---|---|---|
-| Who states it | the verify service, once: so much gas per claim | the claim itself, a figure computed by the plugin that built the proof; or the verify service publishes a formula over the claim's own fields |
-| What is billed | the stated gas, in full, whatever the check used | the stated gas, in full |
-| A check that runs past it | fails the claim | fails the claim |
-| Fits | a key's signature: the work is the same every time | a relay proof, whose work depends on its content: how many producers' commits to check, how many headers, producer changes not yet followed |
-| Does not fit | a proof whose work varies: the one figure must cover the worst case, so every such claim pays for it | nothing by its form; a plugin that states too little has its claim fail, one that states too much pays for it |
-| How the browser knows the charge | a lookup: verify service to gas, times the price | it reads the figure in the claim (or works the formula), times the price |
+**What it means on the client side:**
 
-Both can stand together: (i) for services whose work is fixed, (ii) where a
-service says its work depends on the claim.
+1. **Every plugin that attaches a claim states its gas.** The host's two
+   attach calls gain the figure: `Transaction::evidence(verify_service,
+   claim, proof)` and `SharedTransaction`'s proving call
+   (`rust/psibase_client_plugin/src/host.rs:575`, `:723`), and `Evidence`
+   itself (`:91`), with its bounds (`:117`). The broker and both hosts carry
+   it; the signing check counts it among what it pins
+   (`packages/user/Supervisor/ui/src/host/consent.ts`, EVIDENCE).
+2. **A key's signature** (the claim the key store adds for the account's own
+   key): a constant for each verify service, because the work is the same
+   every time. Where it is set: with the code that makes that claim, the
+   vault's signing path, one figure per kind of key (`verify-k1`,
+   `verify-r1`, …). **NOT ESTABLISHED:** which file that is; I did not read
+   the vault's signing path for this note. The figures themselves are to be
+   measured by the node session.
+3. **A relay proof:** computed by the relay's plugin from the proof it has
+   just built: so much for each producer's signature to check, each header,
+   each change of producers not yet followed
+   (`packages/user/Relay/client-plugin`). The plugin knows these counts; the
+   per-item figures are constants it shares with the verify service.
+4. **A safe margin.** Because the check is objective gas, the same proof
+   costs the same on every node: the figure can be computed exactly, and
+   the margin only has to cover a formula that is slightly off. Proposed:
+   the computed figure plus one item's worth, not a percentage. An
+   understated figure costs the person a failed transaction (and their
+   wait); an overstated one costs them the difference. A test in the
+   relay's plugin holds its formula against the verify service's real use
+   for proofs of several shapes.
+5. **The dock's first-write question** shows the two parts apart, because
+   one is exact and one is not:
 
-**What the dock shows in its first-write question, under either:** two
-lines, kept apart, because one is exact and one is not:
+       Checking its proofs:   0.0008 PSI     (exact)
+       Running it:            about 0.0042 PSI
 
-    Checking its proofs:   0.0008 PSI     (exact)
-    Running it:            about 0.0042 PSI
+   The first is the claims' stated gas times the price the browser read;
+   the second is the estimate of (f), with its caveats. **NOT ESTABLISHED:**
+   whether the claim category's price can move between the question and
+   inclusion, as the spot prices of the others do; if it can, "exact" is "at
+   the price now".
+6. **The signing record and the notification** (SESSION-MODEL.md Part C)
+   carry the claim charge as its own figure beside the rest, as `Billed`
+   does (`claim_units`, `claim_cost`).
 
-The first is gas times the price the browser read; it is exact as long as
-the price does not change before inclusion (**NOT ESTABLISHED:** whether the
-claim category's price moves within a block's time, as the spot prices of
-the others do). The second is the estimate of (f), with its caveats. Under
-(i) the first line needs no proof to exist yet; under (ii) it needs the
-plugin to have built the proof, or the formula and the claim's fields.
-
-**NOT ESTABLISHED:** where a verify service would state its gas or its
-formula (its own table, its package's metadata), and how the node enforces
-"fails if exceeded" for a run off the main thread; both are the node
-session's.
+**NOT ESTABLISHED:** how the node enforces "runs out and fails" for a check
+that runs off the main thread; the node session's.
 
 ## (g) What changes, and in what order
 
@@ -436,7 +465,8 @@ session's.
 | 4. `PushReply` without `trace` and without `events` (struck), with the status token and the trial's figures; the debug gate | `RT.hpp`, `RT.cpp`, `PUSH-LEVELS.md`; `rust/clpsi/src/node.rs`; whatever else reads `trace` | RTransact, clpsi | none |
 | 5. The dock's record filled from the reply and `tx_status` | browser host, `packages/user/Home` | browser | no |
 | 6. The estimate: a trial of a transaction built with `do_not_broadcast`, unsigned, answered and never queued; a flag on the node's run queue; the node's limit for it | both nodes; `RT.cpp`, `PUSH-LEVELS.md`; the host and the dock's question | node sessions, RTransact, browser | none |
-| 8. Claims charged in a category of their own: the units recorded in the block; `useClaimSys`; the price, capacity and `Billed` fields; the Resources page | both nodes; `Transact.cpp`; `packages/system/VirtualServer` | node sessions; Transact; the resource service | **YES: block format and consensus**, with or after `claude/rs-index-v2` |
+| 8. Claims charged in a category of their own, each claim stating its gas: the gas field in the claim and the total recorded in the block; `useClaimSys`; the price, capacity and `Billed` fields; the Resources page | both nodes; `Transact.cpp`; `packages/system/VirtualServer` | node sessions; Transact; the resource service | **YES: transaction format, block format and consensus**, with or after `claude/rs-index-v2` |
+| 9. The client states the gas: the host's attach calls and `Evidence`; the key path's constants; the relay plugin's formula; the dock's two-part question | `rust/psibase_client_plugin`, `rust/psibase_broker`, the browser host; the vault's signing path; `packages/user/Relay/client-plugin`; `packages/user/Home` | browser and plugin builders | none of its own; it follows 8 |
 | 7. A message to the submitter on the event socket when the status changes, if wanted: an action on `x-events` and a message type | the `x-events` service, `RT.cpp`, the browser host | the service side (not node work: node side's fact) | none |
 
 `doc/consensus/paths.txt` has no line naming Transact; **NOT ESTABLISHED**
