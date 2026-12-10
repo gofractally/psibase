@@ -467,23 +467,60 @@ fails."
      and that exact number is what the claim states. The measured constant
      for each kind of key (2, above) becomes the FALLBACK, for where the
      meter cannot run.
-   - **Three ways it could be built**, for the node side to choose (put to
-     it):
-
-     | | What it is | Exact? | Cost |
-     |---|---|---|---|
-     | An instrumenter | a wasm-to-wasm rewrite that injects the count by the engine's rule; one tool shared by the node's tests and the browser, checked against the engine's gas vectors | as exact as the rewrite matches the engine; the vectors are what holds it | a tool to write and keep in step with the engine |
-     | The engine's interpreter in the browser | the engine's own interpreter compiled to wasm and run as the meter | exact by construction | slower; a large module to ship |
-     | The node meters on request | the client sends the claim and proof, the node runs the check and answers the count | exact | a round trip before every signing; free work on the node, to be limited as the estimate of (f) is |
-
+   - **How it is built: an instrumenter (the node side stands behind it).**
+     A wasm-to-wasm rewrite that injects the count by the engine's rule,
+     used by the browser and by a node test. Kept in step in CI two ways:
+     the engine's gas vectors, and a differential test that runs each
+     installed verify wasm over random and special-case claims through both
+     the engine and the instrumented copy and requires equal counts. What
+     the host charges is added by the browser's host shim from the same
+     constants. A drift that CI missed shows up as FAILED CLAIMS, not as
+     wrong state; a plugin may carry a small stated margin until the
+     differential test has history.
+     - Not taken: the engine's interpreter run in the browser. It does not
+       exist: the Rust node's engine is a pinned wasmtime fork (compiled
+       code with wasmtime's fuel), not an interpreter (node side's fact).
+     - Kept out: the node metering a claim on request (free work on the
+       node, and a round trip for every signature).
+   - **A CONSEQUENCE FOR THE OWNER, plainly:** the instrumenter makes the
+     engine's exact fuel rule (which operators count 1 and which 0, where
+     the checks sit) a PUBLISHED CONTRACT. An engine upgrade may not change
+     it without a consensus change. It already is consensus for index
+     events; this makes it visible outside the node, to every client that
+     meters.
+   - **What a key's signature check costs (node side's fact,** read by it in
+     `packages/system/VerifyK1/src/VerifyK1.cpp` on the node branch; not
+     read by me). The node computes the transaction's hash natively and
+     hands the service 32 bytes; the service makes ONE host call that
+     carries data (the hash, the key claim and the 64-byte proof: a
+     near-constant 150 to 200 bytes) and then runs the curve library on the
+     hash. No sha256 host call, and nothing that grows with the
+     transaction. So the owner's first assumption holds for `verify-k1`,
+     and by the same shape for `verify-r1`; `verify-br1` and bls were not
+     read. What varies is the curve arithmetic, which is being measured
+     (1,000 and more signatures for each kind of key, special cases,
+     invalid paths; figures to follow).
    - **Where it runs on the client:** in the supervisor's host, beside the
      plugins, when the claim is made: on the vault's signing path for a
-     key's signature, in the relay's plugin for a proof. BEFORE the dock's
-     first-write question, so that the claim part of the question is exact.
-     (For a key's signature the proof does not exist until the key has
-     signed, which is after the question: **NOT ESTABLISHED** whether the
-     count depends on the signature's bytes or only on the message's length
-     and the kind of key; if only on those, it can be had before signing.)
+     key's signature, in the relay's plugin for a proof.
+   - **The question comes before the signature, so for a key's signature
+     the figure shown is one of two things**, by what the measurement shows:
+     - *The spread is small* (the count hardly depends on the signature's
+       own bytes): the measured constant IS the figure shown before
+       signing, and it is what the claim states. The meter runs after the
+       key has signed, only to confirm that the made signature does not
+       exceed it. If it does (a rare input): the client does NOT push. It
+       either signs again where the scheme allows another signature of the
+       same message, or goes back to the person with the higher figure,
+       which is a new question; it never states more than the person was
+       shown, and never pushes a claim it knows will fail.
+     - *The spread is not small:* the figure shown is the measured maximum
+       (with its stated headroom), the claim states that, and the person
+       usually pays more than the check used; or the question is asked in
+       two steps (sign, meter, then show the exact figure and ask), which
+       costs a second press. To be chosen once the figures are in.
+     For a relay proof there is no such order problem: the proof exists
+     before the question, so the metered figure is exact when it is shown.
    - **The headroom, where the meter cannot run.** The check is objective, so the same proof
      costs the same on every node; the headroom only has to cover a formula
      that is slightly off. Proposed: the computed figure plus one item's
