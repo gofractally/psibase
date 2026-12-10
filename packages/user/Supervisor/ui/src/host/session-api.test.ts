@@ -81,7 +81,7 @@ describe("the addresses of the sign-in pages", () => {
         // The way back to the network's front page (gofractally/psibase#2438).
         expect(account.links.home()).toBe("https://www.psibase.example:8443/");
         // The dock, on a network that has it (gofractally/psibase#2444, an experiment).
-        expect(account.links.desktop()).toBe("https://home.psibase.example:8443/");
+        expect(account.links.desktop()).toBe("https://supervisor.psibase.example:8443/dock/");
         expect(Object.keys(account.links).sort()).toEqual(["desktop", "home", "manage", "profile", "signIn", "signOut", "switchTo"]);
     });
     it("come back to the path given, and logging out always to the app's first page", () => {

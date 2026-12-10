@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
+import names from "../../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
-import { MAX_ICON, appsOf, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown } from "./desk";
+import { MAX_ICON, DOCK_PATH, appsOf, dockAddress, parseHash, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -124,5 +124,23 @@ describe("what each app is called (`appsOf`): the one list every client reads", 
         const called = Object.fromEntries(apps.map((a) => [a.app, a.name]));
         expect(called).toMatchObject({ bridge: "Bridge", symbol: "Symbols", ipfs: "Files", favor: "Favor", exchange: "Exchange", contacts: "Contacts", profiles: "Profile", cli: "Terminal", vserver: "Resources" });
         for (const app of apps) expect(app.about.length).toBeGreaterThan(10);
+    });
+});
+
+describe("the dock's addresses on the supervisor's host: one page, the app and its route in the fragment", () => {
+    it("writes /dock/#/@app/route, and /dock/ for the desktop", () => {
+        expect(DOCK_PATH).toBe("/dock/");
+        expect(dockAddress()).toBe("/dock/");
+        expect(dockAddress("tokens")).toBe("/dock/#/@tokens/");
+        expect(dockAddress("tokens", "/send?to=bob#memo")).toBe("/dock/#/@tokens/send?to=bob#memo");
+    });
+    it("reads them back: the app, and the route with its query and its own fragment", () => {
+        expect(parseHash("#/@tokens/send?to=bob#memo")).toEqual({ app: "tokens", path: "/send?to=bob#memo" });
+        expect(parseHash("#/@ipfs/")).toEqual({ app: "ipfs", path: "/" });
+        expect(parseHash("#/@tokens")).toEqual({ app: "tokens", path: "/" });
+        expect(parseHash("#/@tokens/a#b?c")).toEqual({ app: "tokens", path: "/a#b?c" });
+    });
+    it("nothing else is one of the dock's addresses: no fragment, another form, a name that is not an app's", () => {
+        for (const hash of ["", "#", "#/", "#tokens", "#/tokens/", "#/@Tokens/", "#/@a.b/", "#@tokens/"]) expect(parseHash(hash), hash).toBeUndefined();
     });
 });

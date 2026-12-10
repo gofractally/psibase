@@ -55,7 +55,7 @@ test("an address is marked before its fragment", () => {
 test("a top-level page with the mark goes to the dock, at this app and path less the mark", () => {
     const { w, went } = at(`?to=bob&${DOCK_RETURN}=1`, true, "/send", "#memo");
     assert.equal(returnToDock(w), true);
-    assert.deepEqual(went, [`${DOCK}/@tokens/send?to=bob#memo`]);
+    assert.deepEqual(went, [`${DOCK}/dock/#/@tokens/send?to=bob#memo`]);
 });
 
 test("without the mark nothing happens, and nothing in a frame", () => {

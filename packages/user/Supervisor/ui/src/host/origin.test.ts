@@ -1,8 +1,7 @@
 // Which origins a supervisor frame takes for an app of its network (origin.ts).
 import { describe, expect, it } from "vitest";
 
-import { DOCK_APP as LIBRARY_DOCK_APP } from "../../../../CommonApi/common/packages/common-lib/src/dock";
-import { DOCK_APP, ofThisNetwork, serviceFromOrigin, underDock } from "./origin";
+import { ofThisNetwork, serviceFromOrigin } from "./origin";
 
 const ME = "https://supervisor.psibase.example:8443";
 
@@ -39,33 +38,3 @@ describe("the origins a frame takes messages from", () => {
     });
 });
 
-describe("an app's page shown by the dock", () => {
-    const DOCK = `https://${DOCK_APP}.psibase.example:8443`;
-    const APP = "https://tokens.psibase.example:8443";
-    it("has the dock's one name, as the shared library says it", () => {
-        expect(DOCK_APP).toBe(LIBRARY_DOCK_APP);
-    });
-    it("is the frame's page when the browser lists exactly the app's page and, at the top, the dock's", () => {
-        expect(underDock([APP, DOCK], ME)).toBe(true);
-    });
-    it("is not: a page at the top by itself, the dock's own page, a page under any other page", () => {
-        expect(underDock([APP], ME)).toBe(false);
-        expect(underDock([DOCK], ME)).toBe(false);
-        expect(underDock([APP, "https://www.psibase.example:8443"], ME)).toBe(false);
-        expect(underDock([APP, "https://evil.example"], ME)).toBe(false);
-        // The dock's host on another scheme, port or network is not the dock.
-        expect(underDock([APP, `http://${DOCK_APP}.psibase.example:8443`], ME)).toBe(false);
-        expect(underDock([APP, `https://${DOCK_APP}.psibase.example`], ME)).toBe(false);
-        expect(underDock([APP, `https://${DOCK_APP}.other.example:8443`], ME)).toBe(false);
-    });
-    it("is not: the dock framed by another page, a page between the dock and the app's, or a page of another network under the dock", () => {
-        expect(underDock([APP, DOCK, "https://evil.example"], ME)).toBe(false);
-        expect(underDock([APP, "https://evil.example", DOCK], ME)).toBe(false);
-        expect(underDock(["https://evil.example", DOCK], ME)).toBe(false);
-        expect(underDock([DOCK, DOCK], ME)).toBe(false);
-    });
-    it("is not, where the browser lists no ancestors", () => {
-        expect(underDock(undefined, ME)).toBe(false);
-        expect(underDock([], ME)).toBe(false);
-    });
-});

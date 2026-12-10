@@ -55,13 +55,14 @@ export const waitsForDock = (hello: { account?: string | null } | null | undefin
  *
  * IN THE DOCK (`viaDock`: the dock said it holds the one supervisor for every app; common-lib dock.ts decides
  * whether this page is in the dock, by the browser's word) this page makes NO frame: the same requests go to its
- * parent, the dock, at the dock's origin, and the dock carries them to its one frame of the supervisor's host,
- * marked as the terminal page's (packages/user/Home/ui/src/carry.ts). What comes back is taken only from the
+ * parent, the dock, which is a page of the supervisor's own origin and IS the supervisor there
+ * (packages/user/Supervisor/ui/src/dock). What comes back is taken only from the
  * parent's window at the dock's origin.
  */
 export const connect = (doc: Document = document, win: Window = window, here: { protocol: string; host: string } = win.location, viaDock = false): Promise<Link> =>
     new Promise((resolve, reject) => {
-        const origin = new URL(siblingUrl(viaDock ? "home" : "supervisor", "/", here)).origin;
+        // (Both ways the other end is a page of the supervisor's origin: its hidden frame here, or the dock above.)
+        const origin = new URL(siblingUrl("supervisor", "/", here)).origin;
         const element = viaDock ? undefined : doc.createElement("iframe");
         if (element) {
             element.src = `${origin}/host.html`;

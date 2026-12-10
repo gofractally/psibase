@@ -108,7 +108,7 @@ describe("the supervisor's frame", () => {
 });
 
 describe("in the dock (gofractally/psibase#2444): the same requests, to the dock, and no frame of this page's own", () => {
-    const DOCK = "https://home.net.example:8443";
+    const DOCK = "https://supervisor.net.example:8443";
     const docked = async () => {
         type Posted = Record<string, unknown> & { channel: string; id: number };
         const posted: { message: Posted; target: string }[] = [];

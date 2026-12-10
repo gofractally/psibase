@@ -641,6 +641,30 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             const page = pages.get(key);
             if (page && !page.closed) page.host?.undecided(page.channel, app, request);
         },
+        /** A frame the dock's page made is gone: its channels are closed. (A page that leaves by itself says `close`; one that is removed cannot.) */
+        gone: (source: Window) => {
+            for (const [key, page] of [...pages])
+                if (page.window === source) {
+                    page.closed = true;
+                    pages.delete(key);
+                    entering.delete(key);
+                    page.host?.detach(page.channel);
+                }
+        },
+        /** The network's name, as the user's host reads it from the network (for the dock's own header). Undefined: it has none, or could not be read. */
+        networkName: (user: string): Promise<string | undefined> =>
+            new Promise((resolve) => {
+                const timer = setTimeout(() => resolve(undefined), 15000);
+                const channel: Channel = {
+                    app: serviceFromOrigin(window.location.origin) ?? "supervisor",
+                    send: (payload) => {
+                        if (payload.kind !== "network-name") return;
+                        clearTimeout(timer);
+                        resolve(payload.ok && payload.name.trim() ? payload.name.trim().slice(0, 60) : undefined);
+                    },
+                };
+                void hostFor(user, window.location.origin).then((host) => host.networkName(channel, 1), () => resolve(undefined));
+            }),
         /** Who `app` is entered as, by this origin's own record, read now ("": nobody). For the dock's page: which account it is, and whether an app is entered as that account. */
         enteredAs: async (app: string) => entered(app, await sessionOf(app)),
         handle: (event: MessageEvent) => void (isClientPluginRequest(event.data) && handle(event)),

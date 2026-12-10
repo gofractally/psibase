@@ -1,64 +1,20 @@
 <!doctype html>
 <!--
-    The dock (gofractally/psibase#2444), served at
-    home.<root>: the account, the apps and the open apps around a stage on
-    which each app's page runs in a frame. `/` is the desktop;
-    `/@<app>/<the app's part of the address>` is an app.
+    `home.<network>`: only a way on. The dock is a page of the supervisor's
+    own host (`supervisor.<network>/dock/`, packages/user/Supervisor/ui/dock;
+    gofractally/psibase#2444). An address kept from before
+    (`home.<network>/@<app>/<path>`) is sent on to the same place there. This
+    account's site is trusted for nothing: it shows no app and speaks to no
+    supervisor.
 -->
 <html lang="en">
     <head>
         <meta charset="UTF-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-        <!-- An app's host is told, by the browser, that the dock asks for its page (the origin only, never the address): the node lets a frame's document through for this host and no other. -->
-        <meta name="referrer" content="strict-origin-when-cross-origin" />
-        <meta name="color-scheme" content="light dark" />
-        <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='9'%20fill='%2314181d'/%3E%3Cpath%20d='M7%2016l9-8%209%208'%20fill='none'%20stroke='%23fff'%20stroke-width='3'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3Cpath%20d='M10%2015v9h12v-9'%20fill='none'%20stroke='%23fff'%20stroke-width='3'%20stroke-linejoin='round'/%3E%3C/svg%3E" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
         <title>Home</title>
     </head>
     <body>
-        <nav id="dock" aria-label="Apps"></nav>
-        <div id="shade"></div>
-        <header id="top">
-            <span id="brand"></span>
-            <button class="info" type="button" aria-label="About this page" data-tip="Your apps open here, side by side. You sign in once, for all of them. Each app runs on its own and cannot see the others."></button>
-            <span class="grow"></span>
-            <!-- While a window of another network is open for an app: said here, never over an app's page. -->
-            <span id="win" hidden></span>
-            <button id="me" type="button" data-do="account"></button>
-        </header>
-        <main id="stage">
-            <section id="welcome" hidden>
-                <h1>Welcome</h1>
-                <p>Sign in to open your apps. You sign in once, for all of them.</p>
-                <button class="press" data-do="sign-in">Sign in</button>
-            </section>
-            <section id="desktop" hidden>
-                <h1 id="hello"></h1>
-                <p id="lead"></p>
-                <div id="tiles"></div>
-            </section>
-            <div id="note" hidden></div>
-            <!-- Another app's own page, put on top of the app that asked (main.ts, "asking"). The dock draws the frame around it and nothing inside it. -->
-            <section id="ask" hidden aria-live="polite">
-                <header>
-                    <span id="ask-mark"></span>
-                    <div class="grow">
-                        <b id="ask-app"></b>
-                        <small id="ask-why"></small>
-                    </div>
-                    <button class="info" type="button" aria-label="Who is asking" data-tip="This question comes from the app named here, not from the app behind it. Only you can answer it."></button>
-                    <button class="press quiet" type="button" data-do="ask-close">Not now</button>
-                </header>
-                <div id="ask-body"></div>
-            </section>
-        </main>
-        <!-- The dock's own question before a window of another network is opened, and its note while one is open. -->
-        <div id="bar" hidden></div>
-        <!-- The frame of the dock's own that opens that window (src/opener.ts). -->
-        <iframe id="opener" src="/opener.html" title="" hidden></iframe>
-        <nav id="foot" aria-label="Apps"></nav>
-        <div class="veil" id="veil"><div class="sheet" id="sheet"></div></div>
-        <noscript>The desktop needs scripts to run.</noscript>
+        <noscript>The desktop is at this network's supervisor host, under /dock/.</noscript>
         <script type="module" src="/src/main.ts"></script>
     </body>
 </html>

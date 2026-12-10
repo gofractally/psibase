@@ -214,6 +214,11 @@ export default defineConfig((config) => ({
                 "signed-in": path.resolve(appDirectory, "signed-in.html"),
                 // Signs a terminal in: the link a terminal client shows names this file.
                 "cli-login": path.resolve(appDirectory, "cli-login.html"),
+                // THE DOCK (gofractally/psibase#2444): the supervisor's own page that shows apps' pages in frames, at
+                // `/dock/`, and its small frame that opens a window of another network. (Their built files are named
+                // by absolute paths, so `/dock` without its slash loads them too.)
+                dock: path.resolve(appDirectory, "dock/index.html"),
+                "dock-opener": path.resolve(appDirectory, "dock/opener.html"),
                 // A standalone page for trying password managers; not part of sign-in.
                 "password-field-test": path.resolve(appDirectory, "password-field-test.html"),
             },

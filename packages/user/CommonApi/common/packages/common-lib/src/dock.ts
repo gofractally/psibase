@@ -45,8 +45,10 @@
 // This file imports nothing, so that the account module (`account.ts`,
 // also served by itself) can carry it.
 
-/** The dock's account. ONE NAME, said here only for every page (the node's side: Sites.cpp's and the apps' content policies). */
-export const DOCK_APP = "home";
+/** The host of the dock: the SUPERVISOR's, of which the dock is a page. One name, said here for every page (the apps' content policies name the same host). */
+export const DOCK_APP = "supervisor";
+/** The dock's one page on that host. The app in front and its route are in the address's FRAGMENT: `/dock/#/@<app>/<path>`. */
+export const DOCK_PATH = "/dock/";
 
 /** What goes between an app's page and the dock: every message is `{ dock: 1, type, ... }`. */
 export const DOCK_PROTOCOL = 1;
@@ -126,7 +128,7 @@ export const returnToDock = (w: Pick<Window, "location" | "top"> & { self?: unkn
         const rest = query.toString();
         const host = w.location.host;
         const app = host.slice(0, host.indexOf("."));
-        w.location.replace(`${w.location.protocol}//${DOCK_APP}.${host.slice(host.indexOf(".") + 1)}/@${app}${w.location.pathname}${rest ? `?${rest}` : ""}${w.location.hash}`);
+        w.location.replace(`${w.location.protocol}//${DOCK_APP}.${host.slice(host.indexOf(".") + 1)}${DOCK_PATH}#/@${app}${w.location.pathname}${rest ? `?${rest}` : ""}${w.location.hash}`);
         return true;
     } catch {
         return false;

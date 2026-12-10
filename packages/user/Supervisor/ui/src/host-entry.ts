@@ -34,74 +34,11 @@
 import { CLIENT_HOST_ANSWERS, CLIENT_HOST_PROTOCOL, CLIENT_HOST_READY } from "@psibase/common-lib/messaging";
 
 import { answerEntered, enteredMessage, handToVault } from "./entered-message";
-import { createClientPluginHost } from "./host/frame";
+import { chainId, makeCore } from "./core";
 import { listenHeadless } from "./host/headless-listener";
-import { browserDoors, endSession, signOutOf } from "./host/sign-out";
-import { noteLeft } from "./left-list";
-import { ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
-import { browserEnv, readIdentity } from "./host/token-reader";
-import { signedButApart } from "./signed-mark";
+import { ofThisNetwork } from "./host/origin";
 
-/** The network's chain id, as `/common/chainid` answers (host.html asks for it with the script). */
-const chainId: Promise<string> = fetch("/common/chainid", { credentials: "same-origin" }).then((r) => {
-    if (!r.ok) throw new Error(`the chain id could not be read (${r.status})`);
-    return r.json() as Promise<string>;
-});
-// A failure is told to whoever awaits it, not to the console as unhandled.
-chainId.catch(() => undefined);
-
-/** The legacy supervisor, loaded and started when first needed (see above). */
-let legacy: Promise<import("./supervisor").Supervisor> | undefined;
-const legacySupervisor = () =>
-    (legacy ??= (async () => {
-        const { startLegacySupervisor } = await import("./legacy-start");
-        return startLegacySupervisor();
-    })().catch((e) => {
-        // Not kept: the next use tries again.
-        legacy = undefined;
-        throw e;
-    }));
-
-/**
- * Where this frame is kept apart from the sign-in pages while the browser
- * is signed in (signed-mark.ts): which accounts the vault's frame beside it
- * holds grants of for `app` (`ks/held`, as it is; the vault names only
- * accounts whose keys its own page placed for that app). Asked as
- * Supervisor's own `host`, which is what this frame is. Elsewhere nothing
- * is asked and the vault's frame is not loaded for it.
- */
-const held = async (app: string): Promise<unknown> => {
-    if (!signedButApart()) return undefined;
-    const { vaultRequest } = await import("./vault-client");
-    const answer = await vaultRequest("host", "host", { op: "ks/held", app });
-    return answer.ok ? answer.value : undefined;
-};
-
-const host = createClientPluginHost(
-    {
-        identity: async (origin, expected) => {
-            const app = serviceFromOrigin(origin);
-            // `expected`: who frame.ts started the asking host for. The reader answers that user's token or nothing.
-            if (app && expected) {
-                const read = await readIdentity(app, expected, await chainId, browserEnv());
-                if (read.ok) return read.identity;
-                // No secret is in a reason (token-reader.ts).
-                console.debug(`client host: the token is read the legacy way (${read.why})`);
-            }
-            return (await legacySupervisor()).hostIdentity(origin);
-        },
-        submit: async (origin, user, transaction) => (await legacySupervisor()).hostSubmit(origin, user, transaction),
-        // Only where this frame is kept apart from the sign-in pages while the browser is signed in
-        // (signed-mark.ts): elsewhere the legacy path is not loaded for it.
-        seed: async (origin, again) => {
-            if (signedButApart()) await (await legacySupervisor()).seedFor(origin, again);
-        },
-        held,
-        // The app's own "Log out" (host/sign-out.ts): the key store's part by the legacy path, loaded for it.
-        signOut: (origin) => signOutOf(origin, browserDoors(async (of) => endSession(of, await legacySupervisor()), noteLeft)),
-    },
-    chainId,
-);
+const host = makeCore();
 
 // THE USER'S LIST OF OUTSIDE HOSTS, FOR A DEVELOPER AND A TEST (gofractally/psibase#2456): until the
 // supervisor's own screen for it exists, the list (host/outside-store.ts) is read and changed from HERE, the
@@ -127,9 +64,7 @@ const embedded = (() => {
     }
 })();
 const accepted = (event: MessageEvent) => {
-    // (Or the dock's page is the top window and this frame's page is the app it shows: host/origin.ts `underDock`,
-    // which says why the rule is there and why that is admitted.)
-    if (event.source !== window.parent || !(window.parent === window.top || embedded || underDock())) return false;
+    if (event.source !== window.parent || !(window.parent === window.top || embedded)) return false;
     // This network's root or an app of it, in this frame's own scheme and port (origin.ts).
     return ofThisNetwork(event.origin);
 };

@@ -21,7 +21,7 @@ postinstall = [
     # The site's policy: the default, with the dock (`home`) allowed to
     # frame the pages (packages/user/Supervisor/DOCK-APPS.md, 1) and
     # nobody else.
-    { sender = "symbol", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ tokens.{{root}}/icon/ branding.{{root}};font-src 'self';connect-src 'self';frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';" } },
+    { sender = "symbol", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ tokens.{{root}}/icon/ branding.{{root}};font-src 'self';connect-src 'self';frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self' supervisor.{{root}};base-uri 'none';form-action 'self';object-src 'none';" } },
 ]
 
 

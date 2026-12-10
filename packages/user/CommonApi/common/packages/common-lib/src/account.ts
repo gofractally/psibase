@@ -89,7 +89,7 @@
 // `/common/account.js`). The one file it carries is `dock.ts`, which
 // imports nothing either: what a page does differently inside the dock.
 
-import { DOCK_APP, type DockRound, dock, returnToDock } from "./dock";
+import { DOCK_APP, DOCK_PATH, type DockRound, dock, returnToDock } from "./dock";
 
 export { DOCK_APP, dock, type DockHello, withDockReturn } from "./dock";
 
@@ -309,7 +309,7 @@ const links: Account["links"] = {
     // page that shows it takes it from here.
     home: () => `${originOf("www")}/`,
     // `https://home.<root>/`: the dock, where the open apps are.
-    desktop: () => `${originOf(DOCK_APP)}/`,
+    desktop: () => `${originOf(DOCK_APP)}${DOCK_PATH}`,
 };
 
 // ---------------------------------------------------------------------

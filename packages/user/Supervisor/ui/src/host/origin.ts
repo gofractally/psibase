@@ -49,48 +49,12 @@ export const ofThisNetwork = (origin: string, mine: string = window.origin): boo
     }
 };
 
-// ---------------------------------------------------------------------
-// THE DOCK (`home.<network>`, packages/user/Home; gofractally/psibase#2444,
-// an experiment) and the ONE allowance made for it in this file's users.
-//
-// THE RULE IT IS AN ALLOWANCE TO: a supervisor frame answers the window
-// that embeds it ONLY IF THAT WINDOW IS THE TOP WINDOW (host-entry.ts
-// `accepted`, main.ts `shouldHandleMessage`). WHY THE RULE EXISTS: the
-// frame acts for the app of its parent's origin, and signs that app's own
-// actions without a question. That is safe only while the person is
-// looking at that app's page under its own address. A page of an app that
-// is drawn inside somebody else's page can be covered, shrunk or shown out
-// of context so that a press meant for one thing lands on another
-// (clickjacking), and the address bar names the other site. The node's
-// default policy already refuses to be framed (`frame-ancestors 'self'`),
-// but that policy is the app's own to set; the supervisor does not rely on
-// each app having kept it.
-//
-// WHY THE DOCK IS ADMITTED: its page is not an app author's code. Like the
-// supervisor and the terminal page it is the network's own client: a
-// package of the network at an account no app can take. It is the page at
-// the top, under its own address, and it shows the app's page whole, in a
-// frame it made for that app's own origin, with the app named in its own
-// chrome. So "the person is looking at the app's page" still holds.
-//
-// WHAT THE ALLOWANCE IS, and all of it: the frame also answers its parent
-// when the browser lists this frame's ancestors as EXACTLY the app's page
-// and, above it, the dock's page at the top (`location.ancestorOrigins`,
-// the browser's word, not a message's). Nothing else differs: the app is
-// still read from the origin of the window that posted, the session is
-// still that app's own, and every other rule of the host stands. A browser
-// that does not list ancestors (Firefox) admits nothing here: an app's
-// page in the dock is refused there, as before.
-
-/** The dock's account. The same name as common-lib's `DOCK_APP` (dock.ts): this file imports nothing, so it is said again, and origin.test.ts holds the two equal. */
-export const DOCK_APP = "home";
+// (THE DOCK is a page of this origin, at the top: an app's page in one of its frames that still frames the legacy
+// supervisor is "embedded" by this origin's own page. There is no rule here for a dock at another origin.)
 
 /**
- * Whether the page this frame is embedded by is an app's page shown by the
- * dock: the browser lists exactly two ancestors, an origin of this network
- * and, at the top, the dock's. (`above` and `mine` are given only by tests.)
+ * THE NAME THE DOCK'S OWN ENTRY IS KEPT UNDER: the supervisor's own. The dock is a page of this origin; who it is
+ * "entered as" (the account for every app it shows) is the supervisor's own entry, and the sign-in page's round for
+ * it ends at this origin's `/dock/`. No other account's name or site has a part in it.
  */
-export const underDock = (
-    above: ArrayLike<string> | undefined = typeof window === "undefined" ? undefined : (window.location.ancestorOrigins as ArrayLike<string> | undefined),
-    mine: string = window.origin,
-): boolean => !!above && above.length === 2 && serviceFromOrigin(above[1], mine) === DOCK_APP && serviceFromOrigin(above[0], mine) !== undefined && serviceFromOrigin(above[0], mine) !== DOCK_APP;
+export const DOCK_APP = "supervisor";

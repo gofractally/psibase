@@ -15,7 +15,24 @@ export const rand = () => Array.from({ length: 6 }, () => String.fromCharCode(97
 export const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
 export const originOf = (app) => `https://${app}.${root}`;
 export const WWW = originOf("www");
-export const HOME = originOf("home");
+/** THE DOCK: a page of the supervisor's own host, `/dock/`, with the app in front and its route in the fragment. */
+export const HOME = `${originOf("supervisor")}/dock`;
+/** Where the old dock was: an address there is sent on to the dock. */
+export const OLD_HOME = originOf("home");
+/** Whether an address is the dock's. (The sign-in pages are on the same host: the path tells them apart.) */
+export const atDock = (url) => {
+    try {
+        const u = new URL(url);
+        return u.host === `supervisor.${root}` && (u.pathname === "/dock" || u.pathname.startsWith("/dock/"));
+    } catch {
+        return false;
+    }
+};
+/** Goes to one of the dock's addresses WITH A LOAD: another fragment of the same page would not load it anew. */
+export const loadDock = async (page, fragment = "") => {
+    await page.goto("about:blank");
+    await page.goto(`${HOME}/${fragment}`);
+};
 export const shots = process.env.SHOTS ?? "/tmp/home-dock/shots";
 fs.mkdirSync(shots, { recursive: true });
 const exe =

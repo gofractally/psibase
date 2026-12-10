@@ -166,3 +166,21 @@ export const appsOf = (text: string): Named[] => {
     }
     return apps;
 };
+
+/**
+ * THE DOCK'S ADDRESSES, on the supervisor's host: ONE page, `/dock/`, and the app in front with its route in the
+ * FRAGMENT: `/dock/#/@<app>/<path>?<query>#<fragment>`. The fragment is not sent to the node: which app a person
+ * has open is not in any request, and one file with one policy serves every address.
+ */
+export const DOCK_PATH = "/dock/";
+export const dockAddress = (app?: string, path = "/") => (app ? `${DOCK_PATH}#${address(app, path)}` : DOCK_PATH);
+/** The app and route a fragment names, or undefined: the desktop, or not one of the dock's addresses. */
+export const parseHash = (hash: string): { app: string; path: string } | undefined => {
+    if (!hash.startsWith("#/@")) return undefined;
+    const rest = hash.slice(1);
+    const at = rest.search(/[?#]/);
+    const pathname = at < 0 ? rest : rest.slice(0, at);
+    const tail = at < 0 ? "" : rest.slice(at);
+    const frag = tail.indexOf("#");
+    return parse(pathname, frag < 0 ? tail : tail.slice(0, frag), frag < 0 ? "" : tail.slice(frag));
+};
