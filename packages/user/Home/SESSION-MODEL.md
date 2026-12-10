@@ -21,7 +21,7 @@ Short names for long paths:
    not whether the app is (`host/consent.ts:452-460`).
 2. The dock frames ANY account's site named in its address
    (`home.<network>/@<account>/`), not only the apps in its list
-   (`dock/main.ts:787-788`, `:216-217`), and tells that page the account's
+   (`dock/main.ts:788`, `:219`), and tells that page the account's
    name (`dock/main.ts:455`).
 3. Together: for an app whose page loads without a session at its own host
    (an app that made itself public), or one entered there as a DIFFERENT
@@ -56,11 +56,11 @@ accounts this browser holds, and for each app which account was chosen for it
 A page load of an app's host with no session is answered with a redirect to
 the app's entering page or the supervisor's sign-in page (`http:815-880`).
 There, if no account was chosen for this app in this browser, the person is
-asked and presses "Continue as <name>" (`sign-in/main.ts:901-915`,
-`sign-in/account.ts:179`); the comment at `sign-in/main.ts:902-907` gives the
+asked and presses "Continue as <name>" (`sign-in/main.ts:904-921`,
+`sign-in/account.ts:179`); the comment at `sign-in/main.ts:904-909` gives the
 reason: "an app never learns of an account the visitor uses elsewhere". Once
-chosen, the choice is remembered for that app (`sign-in/main.ts:854`) and
-later visits enter with no question (`sign-in/main.ts:901`, `:920`). The
+chosen, the choice is remembered for that app (`sign-in/main.ts:855`) and
+later visits enter with no question (`sign-in/main.ts:910`, `:926`). The
 wallet alone is entered as whoever the browser is signed in as while no
 choice was made for it (`sign-in/device.ts:295-299`).
 
@@ -74,13 +74,13 @@ plugin calls (`packages/user/Host/plugin/auth/src/lib.rs:54`).
 **A3. What the node serves to whom.**
 - No app code runs for a request nobody can be billed for; an app's page is
   for an account (`http:804-819`). An app that made itself public answers
-  whoever comes (`http:811-812`, `:446-451`).
+  whoever comes (`http:811-812`, `:444-449`).
 - A page of one app may not ask another app's host. The check
   (`http:696-755`): a request the browser labels `Sec-Fetch-Site: same-site`
   whose Origin or Referer names another subdomain is refused with
   `{"error":"a page may not ask another app's host; use /proxy/<service>/ on
   its own host"}` unless it is a top-level page load, or comes from the
-  supervisor or a node service (`trustedSource`, `http:541-544`), or is the
+  supervisor or a node service (`trustedSource`, `http:548-551`), or is the
   vault's two frame documents (`http:716-719`).
 - Even where let through, a cookie on a cross-origin request is not taken as
   the user speaking: the user is dropped and the request only billed
@@ -144,9 +144,9 @@ is where the change is.
   browser sends the app's `SameSite=Strict` session cookie with it, so the
   app's page loads AS whoever that host is entered as.
 - **Hostile app's page:** before and now refused: the source must be `home`.
-  A page cannot set Origin or Referer to another origin (`http:478-480`).
+  A page cannot set Origin or Referer to another origin (`http:477-480`).
 - **Hostile other site:** not affected: its requests are not `same-site`, so
-  this check never sees them (`http:525-527`); the Strict cookie is not sent.
+  this check never sees them (`http:526-527`); the Strict cookie is not sent.
 - **What still stops it:** whether the browser draws the document is the
   app's own policy (entry 2). The dock's page cannot read the frame. A
   browser that sends no Referer is refused (the dock then says the app cannot
@@ -190,7 +190,7 @@ is where the change is.
   - *What tells the supervisor which app is calling:* the word `view` in the
     dock's message. The supervisor's frame takes that word only when the
     ORIGIN that posted is `home`'s or `cli`'s; from any other origin a
-    message that names a view is refused whole (`host/shell.ts:68-83`,
+    message that names a view is refused whole (`host/shell.ts:77`, `:89-95`,
     `host/frame.ts:431-436`).
   - *How the dock knows which app a framed page is:* by the frame window it
     made for that app and the origin the browser reports
@@ -219,7 +219,7 @@ is where the change is.
     `packages/user/Home/postinstall.json:8`).
   - Any account's site: the dock frames whatever account its address names,
     with no check that it is one of the listed apps
-    (`dock/main.ts:787-788`, `show` at `:216-217` tests only that the name
+    (`dock/main.ts:788`, `show` at `:219` tests only that the name
     is an account's form; the walk uses this for its test app `echo`). The
     framed page is told the dock's account (`dock/main.ts:455`; also
     `dock/carry.ts:118-122`), and its calls are carried whether or not the
@@ -282,7 +282,7 @@ is where the change is.
   (its sandbox, `dock/main.ts:170`).
 - **Now:** the app in front may ask the dock for a window at an `https`
   address that is not a host of this network
-  (`dock/outside.ts:14-27`). The dock asks the person in its own bar, naming
+  (`dock/outside.ts:17-28`). The dock asks the person in its own bar, naming
   the host; on the press a small frame of the dock's own opens it
   (`dock/opener.ts:47`), so the new window's opener is that frame, not the
   dock's page. When the window first speaks, the dock tells it which app
@@ -308,7 +308,7 @@ is where the change is.
   `proceed` the host answers with `{kind:"go"}` naming B (the broker's
   stamp), a fixed path, the request id and the user
   (`host/host.ts:486-509`); the frame turns that into an address of this
-  network (`host/frame.ts:418-424`); the page library follows it only to an
+  network (`host/frame.ts:419-422`); the page library follows it only to an
   app host of this network (`lib/client-plugin.ts:477-495`). After the
   decision, B's plugin names where to go back to: an app's name and a path,
   from its own record, taken only on a request B's own page started
@@ -317,7 +317,7 @@ is where the change is.
   as B recorded it, and the path the asker gave B).
 - **Who gains:** nothing new for a page: a top-level page can always set its
   own location. The host cannot know a press happened; "the person pressed"
-  is the page's word (`host/host.ts:498-502`).
+  is the page's word (`host/host.ts:498-503`).
 - **Hostile app's page:** as before it can send its own tab anywhere. It
   cannot make B's page go to an address B's plugin did not record.
 - **Hostile other site:** no part.
