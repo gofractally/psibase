@@ -743,14 +743,17 @@ TEST_CASE("delta attest: producers commit to the set they have and a block revea
    {
       CHECK(!n->node.delta_set_attested().has_value());
       n->node.delta_set_finished(through, set);
-      // (told of it again, with this id or another: nothing more)
+      // (told of it again: nothing more. With another id: no second
+      // commit; the node knows that id too, and no block can reveal it)
       n->node.delta_set_finished(through, set);
-      n->node.delta_set_finished(through, Checksum256{8});
+      CHECK(n->node.chain().getDeltaSetsKnown() == std::vector{ref});
+      const DeltaSetRef other{.through = through, .id = Checksum256{8}};
+      n->node.delta_set_finished(through, other.id);
       CHECK(n->node.delta_attest_state().commitsMade == 1);
       REQUIRE(n->node.chain().getDeltaCommitsHeld().size() == 1);
       CHECK(n->node.chain().getDeltaCommitsHeld()[0] ==
             commitOf(n->node.producer_name().str(), through, set));
-      CHECK(n->node.chain().getDeltaSetsKnown() == std::vector{ref});
+      CHECK(n->node.chain().getDeltaSetsKnown() == std::vector{ref, other});
    }
    runFor(ctx, 10s);
 
@@ -877,8 +880,9 @@ TEST_CASE("delta attest: a leader that does not have the set is told its id",
 // A producer with a key: its commit carries its signature (C1), which a
 // node that takes the block verifies. And what comes as message 48 is not
 // believed: a commit whose signature does not verify with the producer's
-// key at the node's head is not held at all, and no block has it; nor is
-// one of an account that is no producer.
+// key at the node's head is not held at all, and no block has it (the
+// first in a producer's name between two blocks is said in the log); nor
+// is one of an account that is no producer, which costs no verification.
 TEST_CASE("delta attest: a producer signs its commit and a commit that does not verify is not held",
           "[delta-attest][node]")
 {
@@ -921,12 +925,17 @@ TEST_CASE("delta attest: a producer signs its commit and a commit that does not 
    CHECK(logged.count("A delta commit of prod for block " + std::to_string(earlier - 1) +
                       " is not held: ") == 1);
    CHECK(logged.count("A delta commit of client for block " + std::to_string(earlier) +
-                      " is not held: delta commit of client: not a producer of this block") == 1);
+                      " is not held: delta commit of client: not a producer at this node's "
+                      "head") == 1);
+   // (said once a producer a block: of the two in prod's name, the first)
+   CHECK(logged.count("A delta commit of prod for block " + std::to_string(earlier) +
+                      " is dropped: ") == 1);
+   CHECK(logged.count(" is dropped: ") == 1);
    const auto from = nodes[0].chain().get_head_state()->blockNum();
    runFor(ctx, 3s);
    REQUIRE(nodes[0].chain().get_head_state()->blockNum() > from);
    CHECK(nodes[0].chain().getDeltaCommitsHeld().empty());
-   CHECK(logged.count(" is dropped: ") == 0);
+   CHECK(logged.count(" is dropped: ") == 1);
    {
       const auto chain = attestOf(nodes[0], from);
       CHECK(chain.commits.empty());
@@ -1106,4 +1115,130 @@ TEST_CASE("delta attest: a commit the leader lost is offered again", "[delta-att
    const auto before = offered();
    runFor(ctx, 10s);
    CHECK(offered() == before);
+}
+
+// What a node holds is bounded whether it makes blocks or not. A node
+// that follows is sent 5000 commits of accounts that are no producers,
+// 5000 ids of checkpoints nobody committed to, and commits in each
+// producer's name: nothing of it is held. What it holds of the real
+// commits and ids is forgotten when a block reveals the set, on the node
+// that makes no block too; and a set is attested all the while. The twin
+// of what_a_node_that_makes_no_block_holds_is_bounded.
+TEST_CASE("delta attest: what a node that makes no block holds is bounded",
+          "[delta-attest][node]")
+{
+   TEST_START(logger);
+   boost::asio::io_context ctx;
+   NodeSet<bft_node>       nodes(ctx);
+   setup<BftConsensus>(nodes, {"a", "b", "c", "d"});
+   runFor(ctx, 15s);
+   const auto through = irreversibleOnAll(nodes);
+   REQUIRE(through >= 3);
+   const Checksum256 set{7, 7, 7};
+   const auto        leader   = nodes[0].chain().get_head_state()->info.header.producer;
+   bft_node*         follower = nullptr;
+   for (auto& n : nodes.nodes)
+      if (!follower && n->node.producer_name() != leader)
+         follower = &n->node;
+   REQUIRE(follower != nullptr);
+   const auto  head = follower->chain().get_head_state()->blockNum();
+   Checksum256 three, four;
+   three.fill(3);
+   four.fill(4);
+   for (std::uint32_t n = 0; n < 5000; ++n)
+   {
+      follower->consensus().recv(
+          0, DeltaCommitMessage{DeltaCommit{.producer = AccountNumber{std::uint64_t{0x1000'0000} + n},
+                                            .through  = std::min(through, head),
+                                            .commit   = three,
+                                            .proof    = {1, 2, 3}}});
+      follower->consensus().recv(0, DeltaRevealMessage{.through = head + 1 + n, .id = four});
+   }
+   for (std::string_view name : {"a", "b", "c", "d"})
+      for (int n = 0; n < 20; ++n)
+      {
+         Checksum256 madeUp;
+         madeUp.fill(static_cast<unsigned char>(n));
+         follower->consensus().recv(
+             0, DeltaCommitMessage{DeltaCommit{.producer = AccountNumber{name},
+                                               .through  = through,
+                                               .commit   = madeUp,
+                                               .proof    = {static_cast<char>(n), 1}}});
+      }
+   CHECK(follower->chain().getDeltaCommitsHeld().empty());
+   CHECK(follower->chain().getDeltaSetsKnown().empty());
+   CHECK(follower->delta_attest_state().commitsRefused == 5000 + 80);
+   CHECK(follower->delta_attest_state().revealsRefused == 5000);
+   // the real ones: held, the set attested, and then forgotten by the
+   // nodes that made no block as well
+   for (auto& n : nodes.nodes)
+      n->node.delta_set_finished(through, set);
+   REQUIRE(waitAttested(ctx, nodes, through, 40s));
+   runFor(ctx, 3s);
+   CHECK(nodes[0].chain().get_head_state()->info.header.producer == leader);
+   for (auto& n : nodes.nodes)
+   {
+      INFO("node " << n->node.producer_name().str());
+      CHECK(n->node.chain().getDeltaCommitsHeld().empty());
+      CHECK(n->node.chain().getDeltaSetsKnown().empty());
+   }
+   // a commit and an id for the checkpoint a reveal has closed
+   {
+      const auto before = follower->delta_attest_state().revealsRefused;
+      follower->consensus().recv(0, DeltaRevealMessage{.through = through, .id = set});
+      follower->delta_set_finished(through, set);
+      CHECK(follower->delta_attest_state().revealsRefused == before + 1);
+   }
+   runFor(ctx, 2s);
+   CHECK(follower->chain().getDeltaCommitsHeld().empty());
+   CHECK(follower->chain().getDeltaSetsKnown().empty());
+
+   // The sets a node made itself: the newest 16 checkpoints
+   const auto from = follower->chain().get_head_state()->blockNum();
+   for (BlockNum n = 1; n <= 40; ++n)
+      follower->chain().knowDeltaSet(
+          DeltaSetRef{.through = from + n, .id = Checksum256{static_cast<unsigned char>(n)}});
+   const auto& known = follower->chain().getDeltaSetsKnown();
+   REQUIRE(known.size() == 16);
+   CHECK(std::ranges::min_element(known, {}, &DeltaSetRef::through)->through == from + 25);
+}
+
+// Message 49 is not signed. An id is kept only if a commit the node has
+// is to it: a made-up id for the very checkpoint the producers committed
+// to is not kept, and does not take the place of the right one, which the
+// leader that did not merge then reveals. The twin of
+// a_made_up_id_is_not_kept_and_does_not_shut_out_the_right_one.
+TEST_CASE("delta attest: a made-up id is not kept and does not shut out the right one",
+          "[delta-attest][node]")
+{
+   TEST_START(logger);
+   boost::asio::io_context ctx;
+   NodeSet<bft_node>       nodes(ctx);
+   setup<BftConsensus>(nodes, {"a", "b", "c", "d"});
+   runFor(ctx, 15s);
+   const auto through = irreversibleOnAll(nodes);
+   REQUIRE(through >= 3);
+   const Checksum256 set{7, 7, 7};
+   const DeltaSetRef ref{.through = through, .id = set};
+   const auto        leader  = nodes[0].chain().get_head_state()->info.header.producer;
+   bft_node*         leading = nullptr;
+   for (auto& n : nodes.nodes)
+      if (n->node.producer_name() == leader)
+         leading = &n->node;
+   REQUIRE(leading != nullptr);
+   Checksum256 madeUp;
+   madeUp.fill(5);
+   leading->consensus().recv(0, DeltaRevealMessage{.through = through, .id = madeUp});
+   CHECK(leading->delta_attest_state().revealsRefused == 1);
+   CHECK(leading->chain().getDeltaSetsKnown().empty());
+   for (auto& n : nodes.nodes)
+      if (&n->node != leading)
+         n->node.delta_set_finished(through, set);
+   // (again while the commits are there)
+   runFor(ctx, 300ms);
+   leading->consensus().recv(0, DeltaRevealMessage{.through = through, .id = madeUp});
+   REQUIRE(waitAttested(ctx, nodes, through, 40s));
+   CHECK(nodes[0].chain().get_head_state()->info.header.producer == leader);
+   CHECK(leading->chain().deltaAttestAtHead().revealed == std::optional{ref});
+   CHECK(leading->delta_attest_state().revealsRefused >= 2);
 }
