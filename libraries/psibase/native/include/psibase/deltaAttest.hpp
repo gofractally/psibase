@@ -77,6 +77,16 @@ namespace psibase::deltaAttest
    // what a producer that commits to blocks that are not checkpoints can
    // add).
    inline constexpr std::size_t maxOpenCommits = 16;
+   // The checkpoints a node knows set ids of: the newest this many above
+   // the revealed one (as the rows are bounded). The twin of
+   // MAX_KNOWN_CHECKPOINTS.
+   inline constexpr std::size_t maxKnownCheckpoints = 16;
+   // Commits in one producer's name that did not verify, between two
+   // blocks, after which no more in that name are verified until the
+   // next block (a verification runs the producer's verify service: a
+   // peer must not be able to buy any number of them with unsigned
+   // messages). The twin of MAX_UNVERIFIED_A_BLOCK.
+   inline constexpr std::uint32_t maxUnverifiedABlock = 8;
 
    // The producers a block is made under: the current set, and the next
    // one while a change is pending
