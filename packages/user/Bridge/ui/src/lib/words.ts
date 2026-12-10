@@ -180,6 +180,8 @@ export const KEEP_THE_LINK =
     "Anyone can receive it on the other network with this link, until then. Keep the link: without it the transfer can be neither received nor taken back.";
 export const NOTHING_SENT = "Nothing you sent is on its way.";
 /** How a transfer that was not received comes back. */
+/** The summary of what Continue does, shown closed. */
+export const HOW_IT_GOES = "What happens next";
 export const HOW_IT_COMES_BACK =
     "A transfer that does not arrive in time is cancelled on the other network, and you can then take it back here.";
 
