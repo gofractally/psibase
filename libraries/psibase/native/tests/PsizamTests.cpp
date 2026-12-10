@@ -629,6 +629,88 @@ TEST_CASE("Native config writes reject VM limits that cannot be instantiated")
    }
 }
 
+// A put by a service to a table of `native` it does not write was always
+// refused. A remove was not: the check looked at the code tables only, so
+// a service holding a write handle to `native` could remove a row the
+// node alone writes (doc/consensus/delta-set-attestation.md, section 9).
+// The Rust node: a_service_removes_no_row_of_a_table_the_node_alone_writes.
+TEST_CASE("A service neither puts nor removes a row of a native table the node alone writes")
+{
+   NativeService fixture;
+   auto          mode = psibase::DbMode::transaction();
+   psibase::TransactionContext transaction{fixture.block, fixture.signedTransaction, fixture.trace,
+                                            mode};
+   auto                     action = fixture.action();
+   psibase::ActionTrace     trace;
+   psibase::ActionContext   context{transaction, action, trace};
+   psibase::NativeFunctions host{
+       fixture.block.db, transaction, mode,
+       {.codeNum = fixture.service, .flags = psibase::CodeRow::isPrivileged}, &context};
+   auto handle = host.kvOpen(static_cast<uint32_t>(psibase::DbId::native), {},
+                             static_cast<uint32_t>(psibase::KvMode::write));
+   const auto refused = Catch::Matchers::ContainsSubstring("Unrecognized key in nativeConstrained");
+   auto       keyOf   = [](const auto& value)
+   {
+      auto key = psio::to_key(value);
+      return std::vector<char>(key.begin(), key.end());
+   };
+   auto stored = [&](const std::vector<char>& key) -> std::optional<std::vector<char>>
+   {
+      auto row = fixture.block.db.kvGetRaw(psibase::DbId::native, key);
+      if (!row)
+         return std::nullopt;
+      return std::vector<char>(row->begin(), row->end());
+   };
+
+   // The two rows as the node writes them, and a row of a table `native`
+   // does not have
+   const psibase::AccountNumber producer{"prod"};
+   psibase::DeltaCommitRow      commitRow{producer, 7, {}};
+   commitRow.commit.fill(9);
+   psibase::DeltaAttestRow attestRow{.changes = {{2, 2}}};
+   struct Row
+   {
+      const char*       name;
+      std::vector<char> key;
+      std::vector<char> value;
+   };
+   const std::vector<Row> rows{
+       {"the commit row", keyOf(psibase::deltaCommitKey(7, producer)), psio::to_pssz(commitRow)},
+       {"the attest row", keyOf(psibase::deltaAttestKey()), psio::to_pssz(attestRow)},
+       {"a row of table 27", keyOf(std::tuple{std::uint16_t{27}, std::uint8_t{0}}), {'\x01'}},
+   };
+   for (const auto& row : rows)
+   {
+      INFO(row.name);
+      // No row yet: a put is refused, and a remove asks nothing and
+      // removes nothing
+      CHECK_THROWS_WITH(host.kvPut(handle, row.key, row.value), refused);
+      CHECK(!stored(row.key));
+      CHECK_NOTHROW(host.kvRemove(handle, row.key));
+      CHECK(!stored(row.key));
+      // The node writes it. A service removes it no more than it puts
+      // it, and the row is as it was.
+      fixture.block.db.kvPutRaw(psibase::DbId::native, row.key, row.value);
+      CHECK_THROWS_WITH(host.kvRemove(handle, row.key), refused);
+      CHECK(stored(row.key) == row.value);
+      auto other = row.value;
+      other.back() ^= 1;
+      CHECK_THROWS_WITH(host.kvPut(handle, row.key, other), refused);
+      CHECK(stored(row.key) == row.value);
+   }
+   // A table a service writes is as it was: a row of the notify table,
+   // which has no check of its own on removal, is removed
+   {
+      const auto key =
+          keyOf(std::tuple{psibase::notifyTable, psibase::nativeTablePrimaryIndex, std::uint32_t{7}});
+      const std::vector<char> value{'\x00'};
+      fixture.block.db.kvPutRaw(psibase::DbId::native, key, value);
+      REQUIRE(stored(key) == value);
+      CHECK_NOTHROW(host.kvRemove(handle, key));
+      CHECK(!stored(key));
+   }
+}
+
 // A service's ordinary write does not check what a row declares
 // (psio::to_pssz is the fast write, gofractally/psio#14): the node is the
 // reader that validates a row it will itself read. HostConfigRow declares its

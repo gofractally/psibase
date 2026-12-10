@@ -664,6 +664,24 @@ namespace psibase
          return true;
       }
 
+      // The tables of `native` a service writes: the ones
+      // verifyWriteConstrained has a check for. Every other table is the
+      // node's alone (the rows of the commits to delta sets, 25 and 26:
+      // doc/consensus/delta-set-attestation.md, section 9) or is not a
+      // table of this database: a service neither puts nor removes there.
+      bool serviceWrittenNativeTable(NativeTableNum table)
+      {
+         return table == statusTable || table == codeTable || table == codeByHashTable ||
+                table == configTable || table == transactionWasmConfigTable ||
+                table == proofWasmConfigTable || table == notifyTable ||
+                table == scheduledSnapshotTable;
+      }
+
+      // The removal of a row of `native` (of a key with no row nothing is
+      // asked, and nothing is removed). A table a service does not write
+      // is refused as a put there is: this looked at the code tables
+      // only, so a service holding a write handle to `native` could
+      // remove a row the node alone writes.
       void verifyRemoveConstrained(TransactionContext& context,
                                    std::span<const char>  key,
                                    std::span<const char>  value)
@@ -671,6 +689,7 @@ namespace psibase
          NativeTableNum table;
          check(key.size() >= sizeof(table), "Unrecognized key in nativeConstrained");
          table = nativeTableOf(key);
+         check(serviceWrittenNativeTable(table), "Unrecognized key in nativeConstrained");
          if (table == codeTable)
             verifyRemoveCodeRow(context, key, value);
          else if (table == codeByHashTable)
@@ -1088,13 +1107,14 @@ namespace psibase
                     {
                        if (auto existing = database.kvGetRaw(bucketDb, fullKey))
                        {
-                          transactionContext.storageUsage.objectiveRemoved +=
-                              transactionContext.config.storageCost(fullKey.size(),
-                                                                    existing->size());
+                          // (refused before it is counted)
                           if (bucketDb == DbId::native)
                           {
                              verifyRemoveConstrained(transactionContext, fullKey, *existing);
                           }
+                          transactionContext.storageUsage.objectiveRemoved +=
+                              transactionContext.config.storageCost(fullKey.size(),
+                                                                    existing->size());
                        }
                     }
                     if (bucketDb == DbId::nativeSubjective)
