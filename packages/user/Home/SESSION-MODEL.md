@@ -1,0 +1,481 @@
+# The session model, and what the dock changed
+
+For the owner, to be read in ten minutes. Every statement names the file and
+line it was read from, at `bytemaster/head` = `210e831ed5`. "Read" means read
+in the code; "run" means a browser walk showed it. Where neither, it says so.
+Nothing here argues for anything.
+
+Short names for long paths:
+
+- `http` = `packages/system/HttpServer/src/HttpServer.cpp`
+- `common` = `packages/user/CommonApi/src/CommonApi.cpp`
+- `host/` = `packages/user/Supervisor/ui/src/host/`
+- `sign-in/` = `packages/user/Supervisor/ui/src/sign-in/`
+- `lib/` = `packages/user/CommonApi/common/packages/common-lib/src/`
+- `dock/` = `packages/user/Home/ui/src/`
+
+**The three findings to read first** (details in Part B, entry 3):
+
+1. Under the dock, an app's page acts as the DOCK's account, not as the
+   account the app was entered as. The check asks whether `home` is entered,
+   not whether the app is (`host/consent.ts:452-460`).
+2. The dock frames ANY account's site named in its address
+   (`home.<network>/@<account>/`), not only the apps in its list
+   (`dock/main.ts:787-788`, `:216-217`), and tells that page the account's
+   name (`dock/main.ts:455`).
+3. Together: for an app whose page loads without a session at its own host
+   (an app that made itself public), or one entered there as a DIFFERENT
+   account, the per-app "Continue as" no longer decides whether that app
+   learns the dock's account or can have its own actions signed as it. Read,
+   not run.
+
+---
+
+## Part A. The rule before the dock
+
+Before = `d8265c91b6`, the commit before the dock first existed
+(`48f1cb44ce`, 12-08 00:28). The lines below are today's; where today's
+differs from before, Part B says how.
+
+**A1. What a session is and where it lives.**
+A session is a token the transaction service issued, kept as a cookie of ONE
+host: `__Host-SESSION`, `Path=/; SameSite=Strict; Secure; HttpOnly`
+(`common:90-107`). `__Host-` binds it to that exact host; a page's script
+cannot read it. Each app's host (`tokens.<network>`, `ipfs.<network>`, …) has
+its own. The node reads who a request is from by handing the request to the
+transaction service (`http:412-423`). Beside it are two cookies for the whole
+network that no app is shown and that do not say who the user is to an app:
+`__Secure-VISITOR` (who is billed, `common:563-572`) and `__Secure-ANON` (a
+browser nobody is signed in on, `http:676-687`).
+
+The supervisor's origin keeps its own records in its own storage: which
+accounts this browser holds, and for each app which account was chosen for it
+(`sign-in/device.ts:295-304`). The user's keys are in the vault's origin.
+
+**A2. How an app's host gets a session.**
+A page load of an app's host with no session is answered with a redirect to
+the app's entering page or the supervisor's sign-in page (`http:815-880`).
+There, if no account was chosen for this app in this browser, the person is
+asked and presses "Continue as <name>" (`sign-in/main.ts:901-915`,
+`sign-in/account.ts:179`); the comment at `sign-in/main.ts:902-907` gives the
+reason: "an app never learns of an account the visitor uses elsewhere". Once
+chosen, the choice is remembered for that app (`sign-in/main.ts:854`) and
+later visits enter with no question (`sign-in/main.ts:901`, `:920`). The
+wallet alone is entered as whoever the browser is signed in as while no
+choice was made for it (`sign-in/device.ts:295-299`).
+
+The cookie itself is set in two ways, both only from the supervisor's origin:
+a form the sign-in page posts to the app's host (`/common/accept-session`,
+`common:971-990`: "Any other page posting here could plant its own session …
+An app's origin is not trusted to say who its visitor is"), and
+`/common/set-host-cookie` (`common:1097-1154`), which the supervisor's login
+plugin calls (`packages/user/Host/plugin/auth/src/lib.rs:54`).
+
+**A3. What the node serves to whom.**
+- No app code runs for a request nobody can be billed for; an app's page is
+  for an account (`http:804-819`). An app that made itself public answers
+  whoever comes (`http:811-812`, `:446-451`).
+- A page of one app may not ask another app's host. The check
+  (`http:696-755`): a request the browser labels `Sec-Fetch-Site: same-site`
+  whose Origin or Referer names another subdomain is refused with
+  `{"error":"a page may not ask another app's host; use /proxy/<service>/ on
+  its own host"}` unless it is a top-level page load, or comes from the
+  supervisor or a node service (`trustedSource`, `http:541-544`), or is the
+  vault's two frame documents (`http:716-719`).
+- Even where let through, a cookie on a cross-origin request is not taken as
+  the user speaking: the user is dropped and the request only billed
+  (`http:637-643`).
+- `/proxy/<other>/…` on the app's own host reaches another service "from
+  NOBODY" (`http:915-929`).
+- `/common/whoami` tells a host's own page which account its session is
+  (`http:895-912`).
+
+**A4. What an app's page can do with its session.**
+Its HTTP requests to its own host are the user's. For chain actions it talks
+to the supervisor's frame, which signs a transaction for a page of app `p` as
+user `u` only if the key store has `p` entered as `u` and exactly one of
+(`host/consent.ts:12-46`):
+- OWN: every action's service is `p`.
+- STANDING: every action's service is another app `s`, `s` is entered as `u`
+  too, and the host holds a record that `s`'s plugin said the user gave `p` a
+  standing permission.
+- JOINED: actions of `p` and of listed other apps, each of which is entered
+  as `u` and whose own plugin added its action and said the user allowed it.
+  (Landed 12-08 19:57, `67da95ac96`: Part B entry 10.)
+- CONFIRMED: refused.
+Never an action of an account-control service except from its own page
+(`accounts`, `setcode`, `staged-tx`, `packages`, `transact`, `auth-*`:
+`host/consent.ts:335-336`).
+
+**A5. Who could frame what.**
+- An app's site: itself only. The default policy of a site is
+  `frame-ancestors 'self'` (`packages/user/Sites/src/Sites.cpp:120`; the same
+  for a site kept in Files, `packages/user/Ipfs/query-service/src/site.rs:78`).
+- The supervisor's frame for apps (`/host.html`): any page of this network
+  (`frame-ancestors {{root}} *.{{root}}`,
+  `packages/user/Supervisor/postinstall.json:34-35`). The same before.
+- The sign-in and switching pages: nobody (`sign-in/switch.ts:98-100`).
+
+**A6. What the supervisor's frame trusted about the page that spoke to it.**
+One thing: the ORIGIN the browser reports for the window that posted. The app
+is read from it, never from the message (`host/frame.ts:410`). One exception
+existed: a page of `cli` (the network's terminal page) may name the app a
+channel is the view of, and then only that app's OWN actions are signed, with
+`cli`'s own session (`host/shell.ts:1-47`, before: `viewOf` admitted `cli`
+alone).
+
+---
+
+## Part B. What landed that touches any of that
+
+One entry each: before / now / who gains what / a hostile APP's page / a
+hostile OTHER SITE / what still stops it / how to revert. Reverting one
+commit may not apply cleanly, because later ones build on it; the commit named
+is where the change is.
+
+### 1. The node lets a page of `home` ask an app's host for a frame's document
+
+- **Before:** such a request was refused with the rest (A3).
+- **Now:** a GET navigation whose destination is a frame and whose Origin or
+  Referer names `home` is let through (`http:720-741`; `dockApp = "home"`,
+  `http:460`).
+- **Who gains:** the page at `home.<network>` can make an app's host answer a
+  frame's document. Because `home` and the app are the same site, the
+  browser sends the app's `SameSite=Strict` session cookie with it, so the
+  app's page loads AS whoever that host is entered as.
+- **Hostile app's page:** before and now refused: the source must be `home`.
+  A page cannot set Origin or Referer to another origin (`http:478-480`).
+- **Hostile other site:** not affected: its requests are not `same-site`, so
+  this check never sees them (`http:525-527`); the Strict cookie is not sent.
+- **What still stops it:** whether the browser draws the document is the
+  app's own policy (entry 2). The dock's page cannot read the frame. A
+  browser that sends no Referer is refused (the dock then says the app cannot
+  open here).
+- **What it relies on:** the Referer header being truthful, and the account
+  name `home` being the network's own (who may create or replace the account
+  `home` on a network is not checked here: Part D).
+- **Revert:** `48f1cb44ce` (the `http` part).
+
+### 2. Apps' `frame-ancestors` name `home`
+
+- **Before:** `'self'` for every app (A5).
+- **Now:** `'self' home.{{root}}` for Wallet, Exchange
+  (`packages/user/Tokens/site-settings/_csp`,
+  `packages/user/Exchange/site-settings/_csp`), Bridge, Contacts, Favor,
+  Files, Profile, Symbols (each package's `service/Cargo.toml`, the `setcsp`
+  line) and Terminal (`packages/user/Cli/postinstall.json:8`). Resources
+  (`packages/system/VirtualServer/site-settings/_csp`) still says `'self'`,
+  which is why it does not open in the dock (run: the browser reports the
+  policy violation). Changing it is this same decision and was not made.
+- **Who gains:** the page at `home.<network>` may show these apps' pages in
+  frames, over which it draws its own header, notes and, on top, another
+  app's approval page.
+- **Hostile app's page / other site:** neither is named, so neither can
+  frame these apps; clickjacking by them is refused as before.
+- **What still stops it:** the list is one origin. `home` itself may be
+  framed by nobody (`packages/user/Home/postinstall.json:8`,
+  `frame-ancestors 'none'`).
+- **Revert:** the `frame-ancestors` words in those files (`48f1cb44ce`,
+  `5daa11af19`, `c2f30e6375`, and the Cli line).
+
+### 3. The dock's ONE supervisor frame
+
+- **Before:** each app's page held its own frame of the supervisor; the
+  frame read the app from the page's origin and required THAT app to be
+  entered as the user (A4, A6).
+- **Now:** the dock's page holds one frame of `/host.html` for every app it
+  shows. An app's framed page posts its requests to its parent, the dock; the
+  dock forwards them on a channel it opens "as the view of" that app
+  (`dock/carry.ts:126-134`).
+  - *What tells the supervisor which app is calling:* the word `view` in the
+    dock's message. The supervisor's frame takes that word only when the
+    ORIGIN that posted is `home`'s or `cli`'s; from any other origin a
+    message that names a view is refused whole (`host/shell.ts:68-83`,
+    `host/frame.ts:431-436`).
+  - *How the dock knows which app a framed page is:* by the frame window it
+    made for that app and the origin the browser reports
+    (`dock/main.ts:428-430`). The app's page cannot name another app: the
+    dock ignores a `view` from any page but the terminal's
+    (`dock/carry.ts:131`).
+  - *Whose session:* the dock's. The channel's session app is the origin's
+    app, `home` (`host/frame.ts:441`), and in the check every "is entered as
+    the user" is asked of `home`, not of the app
+    (`host/consent.ts:452-460`).
+  - *What is signed:* "what an app's own page may have signed, its page in
+    the dock may" (`host/consent.ts:446-449`): OWN, STANDING, JOINED and
+    evidence, never an account-control service (`:457`).
+- **Can app A's page in the dock cause an action of app B's service to be
+  signed?** Only as on its own page: if B's own plugin added the action and
+  said the user allowed it (JOINED), or B's plugin recorded a standing
+  permission for A (STANDING). What differs under the dock: the requirement
+  "B is entered as the user in this browser" is met by the dock's session,
+  whether or not the person ever entered B
+  (`host/consent.ts:460`, `:504`, `:526`).
+- **Who gains what:**
+  - The page at `home.<network>`: it can open a channel as ANY app and have
+    that app's own actions signed as the dock's account, unasked. Before, no
+    single page could. The dock's own script is the whole of that trust
+    (its policy: `script-src 'self'`, no inline script,
+    `packages/user/Home/postinstall.json:8`).
+  - Any account's site: the dock frames whatever account its address names,
+    with no check that it is one of the listed apps
+    (`dock/main.ts:787-788`, `show` at `:216-217` tests only that the name
+    is an account's form; the walk uses this for its test app `echo`). The
+    framed page is told the dock's account (`dock/main.ts:455`; also
+    `dock/carry.ts:118-122`), and its calls are carried whether or not the
+    dock is showing its "not opened as you" note (`dock/main.ts:433` has no
+    such condition).
+- **Hostile app's page.** Before: it learned an account and could have its
+  own service's actions signed only after the person pressed "Continue as"
+  for it, and only as the account chosen for it. Now, if its page loads in
+  the dock's frame, it is told the dock's account and can have its OWN
+  service's actions signed as that account. Its page loads there when (a)
+  the person entered it before, as any account; or (b) it made itself public
+  (`http:811-818`). Its policy must name `home`, which is the app author's
+  own to write. Getting the person there needs only a link to
+  `https://home.<network>/@<app>/`. (Read, not run: Part D.)
+  What it cannot do, before or now: name another app; have another app's
+  action signed without that app's plugin's word; touch an account-control
+  service; read another frame.
+- **Hostile other site:** it cannot frame `home` (entry 2) and its messages
+  are not from `home`'s origin. It can link to
+  `home.<network>/@<app>/<path>`, which opens that app in the dock at that
+  path (as a link to the app's own address opens the app).
+- **Can a framed page, or a page that frames or opens `home`, forge the
+  app?** Read: no. A framed page that posts straight to the supervisor's
+  frame is seen with its own origin and is refused if it names a view
+  (`host/frame.ts:431-436`). A page that opened `home` in a window can post
+  to it, but the dock acts only on messages from windows it made
+  (`dock/main.ts:428-430`).
+- **What still stops it:** the origin checks above; the DENYLIST; the
+  vouch record for STANDING; the plugin's word for JOINED.
+- **Revert:** `30c3ea439c` (with `7c15468a03`, `35db611fb4`).
+
+### 4. Another app's approval page shown on top, inside the dock
+
+- **Before:** when app A's request needed app B's user decision, B's plugin
+  refused with `needs-user`, and A's page sent the person to B's own page.
+- **Now, in the dock:** B's plugin's `present` is passed to the dock on A's
+  channel (`host/host.ts:1013-1029`), and the dock puts a frame of
+  `https://<B>.<network>/approve.html?request=<id>&user=<account>` on top of
+  A's page (`dock/main.ts:589`). A's call waits until B's plugin dismisses,
+  or the dock says "Not now" (`host/host.ts:477-484`).
+- **Who decides what is shown:** which app: the broker's stamp of the plugin
+  that called `present` (`host/host.ts:1014-1016`), never a word of A's. The
+  path is fixed. The request id is B's plugin's own, held to a form
+  (`host/host.ts:1026`). The content is drawn by B's page from B's plugin.
+- **Can an app trigger another app's approval page at will?** Yes: by
+  calling a method of B's plugin that asks the user (a payment request). It
+  could before as well, by sending the person to B's page; now B's page
+  appears over A's with no navigation.
+- **Can it cover or imitate it?** It cannot draw outside its own frame, and
+  the approval frame is the dock's element above it. It can draw a look-alike
+  INSIDE its own frame, which has no power to approve. It can time the
+  request so the real page appears under a press the person was about to
+  make; the dock adds no delay of its own (Part D).
+- **Hostile other site:** no part.
+- **Revert:** `30c3ea439c`.
+
+### 5. `dock.window`: a window of another network
+
+- **Before:** no such thing in the dock; a framed page can open no window
+  (its sandbox, `dock/main.ts:170`).
+- **Now:** the app in front may ask the dock for a window at an `https`
+  address that is not a host of this network
+  (`dock/outside.ts:14-27`). The dock asks the person in its own bar, naming
+  the host; on the press a small frame of the dock's own opens it
+  (`dock/opener.ts:47`), so the new window's opener is that frame, not the
+  dock's page. When the window first speaks, the dock tells it which app
+  asked (`{dock:1,type:"from",app}`, `dock/main.ts:748`); messages pass only
+  between that window and that app.
+- **Who gains:** an app in the dock can, with a press in the dock's bar,
+  open a page of any https site and exchange messages with it. The other
+  site learns the app's name, not the account.
+- **Hostile app's page:** it can ask for a window to a site of its choosing;
+  the person sees the host and presses or not. Outside the dock it could open
+  a window itself on a press.
+- **Hostile other site (the opened window):** measured: in Chromium it
+  cannot navigate the dock's tab; in Firefox it can, through
+  `opener.top` (`dock/opener.ts:5-12`). Accepted by the owner's decision of
+  12-08; written in `packages/user/Supervisor/DOCK-APPS.md` section 7.
+- **Revert:** `63d11e09a6` (and the window parts of `c4cec38283`).
+
+### 6. `host::dismiss_to`, the hop and `proceed` (an app's OWN host, not the dock)
+
+- **Before:** A's page read the refusal's text, built B's approval address
+  itself and navigated.
+- **Now:** the reply carries `needsUser: {app, hop}`; on the page's
+  `proceed` the host answers with `{kind:"go"}` naming B (the broker's
+  stamp), a fixed path, the request id and the user
+  (`host/host.ts:486-509`); the frame turns that into an address of this
+  network (`host/frame.ts:418-424`); the page library follows it only to an
+  app host of this network (`lib/client-plugin.ts:477-495`). After the
+  decision, B's plugin names where to go back to: an app's name and a path,
+  from its own record, taken only on a request B's own page started
+  (`host/host.ts:1074-1088`).
+- **Who names the address:** forward: the host. Back: B's plugin (the asker
+  as B recorded it, and the path the asker gave B).
+- **Who gains:** nothing new for a page: a top-level page can always set its
+  own location. The host cannot know a press happened; "the person pressed"
+  is the page's word (`host/host.ts:498-502`).
+- **Hostile app's page:** as before it can send its own tab anywhere. It
+  cannot make B's page go to an address B's plugin did not record.
+- **Hostile other site:** no part.
+- **Revert:** `c4cec38283`, `98e535c049`.
+
+### 7. `asked=1` on the sign-in page
+
+- **Before:** a round a page started by itself for a signed-in browser
+  (`quiet=1`) was sent back instead of asking a question, and a return within
+  a minute counted as the same quiet round; a person's press inside that
+  minute was swallowed.
+- **Now:** an address with `asked=1` is never quiet and ends the note
+  (`sign-in/quiet.ts:24-41`). The page library adds `asked=1` to every
+  sign-in address it builds (`lib/account.ts:269-270`).
+- **Who gains:** nothing: "any page can send a browser here without `quiet`,
+  and then the questions are asked" (`sign-in/quiet.ts:14-16`). The
+  questions themselves are unchanged.
+- **Known wrong use:** one path nobody pressed for carries `asked=1` too
+  (the shared account menu's re-entry, entry 9). Not changed; reported.
+- **Revert:** `b580b658a6`, `71114cbe8d`.
+
+### 8. The Terminal under the dock's supervisor
+
+- **Before:** the terminal page had its own supervisor frame and `cli`'s own
+  session; only the named app's OWN actions were signed (A6).
+- **Now, in the dock:** its channels go through the dock's one frame, marked
+  `terminal: true`. The frame takes that mark only on a channel it made
+  because the origin was `home`'s (`host/frame.ts:437-440`). Such a channel
+  gets the dock's session and the terminal's narrower rule: no STANDING, no
+  JOINED, no evidence (`host/consent.ts:450-457`). Since `345d3ca26c` the
+  page starts nothing until its own host says the dock's account.
+- **Who gains:** the dock's page can mark any channel as the terminal's,
+  which only NARROWS what is signed.
+- **Hostile app / other site:** the mark from any other origin is refused
+  (`host/consent.ts:451`).
+- **Revert:** `c1fc8ea3a2`.
+
+### 9. The shared account menu does not navigate in a frame
+
+- **Before:** where an app's host disagreed with the supervisor about who is
+  signed in, the page sent itself to the sign-in page, unasked.
+- **Now:** in a frame it does nothing
+  (`packages/shared-ui/hooks/use-switch-account.ts:273`, `lib/dock.ts:110`).
+  At the top it still does, at most once in ten minutes.
+- **Who gains:** nobody; one navigation fewer.
+- **Revert:** `f8c8abfab2`.
+
+### 10. Other changes in the broker, the host, sign-in or the http service
+
+- **JOINED** (`67da95ac96`, 12-08 19:57; A4): a transaction several apps'
+  plugins built is signed unasked when each other app's own plugin added its
+  action and said the user allowed it
+  (`rust/psibase_broker/src/broker.rs`, `tx_add_allowed`;
+  `host/consent.ts:26-41`). What is NOT checked, in the code's own words:
+  "that s's plugin really consulted the user's approval before it said so"
+  (`host/consent.ts:36-41`). Before, such a transaction was refused.
+- **The refusal and the `present` in one outcome** (`98e535c049`): an
+  ordering fix inside entry 6; no rule changed.
+- **The dock answers `session`, `accounts` and carries `network-name`**
+  (`dock/carry.ts:118-122`, `lib/client-plugin.ts:644`): a framed page is
+  told the dock's account and the network's name.
+- **Not described here, landed 12-08 before tonight and not part of the
+  dock:** outside hosts (`eecf5dec02`), `tx_prove` (`54060d4a5d`), verify
+  services (`2a22852d06`), push levels in the transaction service
+  (`38e252eb05`). They touch `host/` and the transaction service; I did not
+  re-read them for this note.
+- The http service changed in one place only since before the dock: entry 1
+  (`git diff d8265c91b6 210e831ed5 -- packages/system/HttpServer`: 26 lines).
+
+---
+
+## Part C. The proposed change (NOT built): removing the per-app round
+
+**What exists today.** The first time an app is opened in the dock as an
+account in a browser, its frame is empty (the node sent it to the sign-in
+page, which no frame shows), the dock says "<App> has not been opened as
+<you> on this device yet", and one press takes the tab to the sign-in page
+and back (`dock/main.ts:415-422`).
+
+**What the round protects today, outside the dock.** Before "Continue as"
+for an app: its page does not load at all unless the app is public; it knows
+nothing of the person. After: its host has a session, so (1) its page loads
+and `/common/whoami` names the account; (2) its own service sees the account
+on the page's requests and can answer that account's private queries; (3)
+the supervisor signs its OWN actions as that account, unasked; (4) it can ask
+other apps' plugins, which decide. And the person chose WHICH account this
+app sees.
+
+**What the round still protects inside the dock.** Less (Part B entry 3):
+(3) and the account's name no longer wait for it once the app's page runs in
+the dock's frame. It still decides (1) for an app that is not public, (2),
+and the device's record of which account the app is entered as.
+
+**The exact rule proposed** (the coordinator's words): pressing an app in
+the dock is the person's word that this app may know who they are; the dock
+enters the app for them with no page shown and no second press; nothing for
+an app the person did not press.
+
+**How it could be done with what exists.** The supervisor's origin already
+sets an app's host session without a page (`common:1097-1154`, called by the
+login the sign-in page makes, `sign-in/main.ts:851`). The dock's supervisor
+frame is of that origin. So the frame could do, when the dock's page says
+"the person pressed <app>", what the sign-in page does after "Continue as".
+No change to the node. The new trust is one sentence: the supervisor's frame
+would believe the page at `home` that a press happened.
+
+**What a dock-made session could do, compared with one made at the app's
+own address.** Made that way it is THE SAME session: the same cookie, good
+at the app's own address too, so the app's own address then shows the person
+signed in and does not ask. A session "marked as made by the dock" and good
+for less would need a new kind of token in the transaction service and a new
+rule in the http service; and the http service cannot tell a request made
+by the app's page in the dock's frame from one made by the same page in a
+tab, so the mark could not confine it to the dock. Not designed.
+
+**Where frames' storage is kept apart (Safari, Firefox):** not known. The
+login would run in a frame two levels down and the cookie would be set by
+that frame's request; the hosts are one site, so the cookie should be kept,
+but nothing was run. Safari needs a real browser.
+
+**Alternatives, each with what it gives up.**
+
+| | What happens | What it gives up |
+|---|---|---|
+| Keep the round | As today | The owner's complaint stands: one redirect per app per browser |
+| One round for all | One page lists the installed apps, one "Continue as"; all are entered | The per-app choice of which apps learn the account, and of a different account per app; apps installed later need another round |
+| Enter on first press in the dock | The dock's press is the consent; no page | The question itself. The dock's page becomes able to enter any app as the account without the sign-in page; it must hold "a press in the dock's list" apart from an address (`/@app/`), from another app's `open-app` (`dock/main.ts:491-497`) and from a restored tab, none of which is a press |
+| Serve files on the dock's session | No session at the app's host; the node serves a framed app's files to the dock's account | A change to the http service; the files' requests cannot be told from any other (see above); the app's own service still does not see the account |
+
+Whichever is chosen, entry 3's finding is separate from it and stands until
+decided: today the dock already frames, names the account to, and carries the
+calls of an app nobody pressed "Continue as" for, when that app's page loads.
+
+---
+
+## Part D. What I am NOT sure of
+
+1. **Entry 3's finding was read, not run.** I did not build a public app or
+   one entered as another account and watch its page act as the dock's
+   account. The lines say it; a test should.
+2. **Who may hold the account `home`.** The http service and the
+   supervisor's frame trust the NAME. I did not check whether the account is
+   reserved on a network that has not installed the Home package, or whether
+   anyone could create it there.
+3. **Whether a framed page can reach and post to the supervisor's frame as
+   something other than itself.** I read that the origin is the browser's
+   and a named view is refused. I did not try it in a browser.
+4. **Timing the approval page under a press** (entry 4). The dock adds no
+   delay. Whether the wallet's own page holds its buttons long enough I did
+   not measure.
+5. **Firefox and the opened window** (entry 5): measured once in a small
+   experiment, not in the dock itself.
+6. **Safari.** Every "kept apart" result is from Chromium made to behave
+   that way. Real Safari was not run tonight.
+7. **JOINED in the dock:** that the dock's session standing in for "B is
+   entered as the user" is harmless rests on B's plugin having asked the
+   user. That is B's plugin's word (entry 10).
+8. **Part B's "before"** is today's lines read against the diff since
+   `d8265c91b6`; I did not re-run the old tree.
+9. **The four 12-08 changes listed last in entry 10** were not re-read.
+10. **Line numbers** are of `210e831ed5` and will drift.
