@@ -12,10 +12,6 @@
 #include <psibase/stateDelta.hpp>
 
 #include <boost/asio/io_context.hpp>
-#include <boost/log/core.hpp>
-#include <boost/log/sinks/basic_sink_backend.hpp>
-#include <boost/log/sinks/sync_frontend.hpp>
-#include <boost/smart_ptr/make_shared.hpp>
 
 #include <fstream>
 
@@ -41,29 +37,6 @@ namespace
       return std::vector<unsigned char>{std::istreambuf_iterator<char>{in},
                                         std::istreambuf_iterator<char>{}};
    }
-
-   // What the node logs while this is alive, each record's message
-   struct Logged
-   {
-      struct Backend : boost::log::sinks::basic_formatted_sink_backend<char>
-      {
-         std::vector<std::string> lines;
-         void consume(const boost::log::record_view&, const string_type& message)
-         {
-            lines.push_back(message);
-         }
-      };
-      using Sink = boost::log::sinks::synchronous_sink<Backend>;
-      boost::shared_ptr<Backend> backend = boost::make_shared<Backend>();
-      boost::shared_ptr<Sink>    sink    = boost::make_shared<Sink>(backend);
-      Logged() { boost::log::core::get()->add_sink(sink); }
-      ~Logged() { boost::log::core::get()->remove_sink(sink); }
-      std::size_t count(std::string_view text) const
-      {
-         return std::ranges::count_if(backend->lines, [&](const std::string& line)
-                                      { return line.find(text) != std::string::npos; });
-      }
-   };
 }  // namespace
 
 TEST_CASE("state deltas: every header names the delta of the block before", "[deltas]")
