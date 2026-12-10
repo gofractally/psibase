@@ -673,8 +673,11 @@ interface! {
         /// ends with its `needs-user`: making the relay is the relay
         /// app's own transaction on its own page, and the bridge adds
         /// nothing. `back`: the path on the bridge's site the person is
-        /// returned to; the page asks again there.
-        fn relay_to(address: String, back: String) -> RelayTo;
+        /// returned to; the page asks again there. `chain`: the network
+        /// that address's own window said it is (hex), kept first as
+        /// where that network is reached, so that the relay app need ask
+        /// nobody outside which network the address is; empty: not known.
+        fn relay_to(address: String, chain: String, back: String) -> RelayTo;
 
         // ---- everywhere ----
         fn holdings() -> Holdings;

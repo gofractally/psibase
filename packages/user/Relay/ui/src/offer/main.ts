@@ -56,7 +56,13 @@ window.addEventListener("message", (event: MessageEvent) => {
             const claim = fromPlugin(await plugin.call("own_claim", {}));
             // (No name it can prove yet: it is connected unnamed, and named later.)
             const name = await plugin.call("export_name", { changes_known: null }).then(fromPlugin, () => new Uint8Array());
-            tell({ relay: 1, type: "offered", id, claim, name });
+            // ITS PICTURE, as this network's own branding host serves it (at most 32 KiB; none: no bytes). The asking
+            // page shows it only if it hashes to what the name's proof says.
+            const logo = await fetch(`https://branding.${window.location.host.split(".").slice(1).join(".")}/network_logo`, { credentials: "omit" })
+                .then(async (reply) => (reply.ok ? new Uint8Array(await reply.arrayBuffer()) : new Uint8Array()))
+                .then((got) => (got.length <= 32 * 1024 ? got : new Uint8Array()))
+                .catch(() => new Uint8Array());
+            tell({ relay: 1, type: "offered", id, claim, name, logo });
             draw(ANSWERED, answeredTo(asker.network));
         } catch (error) {
             const why = String((error as Error)?.message ?? error).replace(/^[a-z-]+: /, "").slice(0, 300);

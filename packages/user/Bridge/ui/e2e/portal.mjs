@@ -6,8 +6,9 @@
 //
 // PHASE=1, on two networks that do NOT know each other (live/two-chains.sh
 // with REGISTER=0): both pages on a first visit; a new account's address;
-// NO RELAY TO THE NETWORK TYPED, on the bridge's own host (the question,
-// Create, the relay app's own page, Connect, back to the form) and then
+// NO RELAY TO THE NETWORK TYPED, on the bridge's own host (that network's
+// window says which it is, the question, Create, the relay app's own page,
+// Connect, back to the form) and then
 // the same from the other network INSIDE THE DOCK; the network's card.
 // PHASE=2, after tokens crossed both ways (ui/e2e/bridge.mjs on the pair):
 // the Token Bridge's front page as a visitor sees it (who can be sent to,
@@ -66,7 +67,10 @@ const shot = async (name, tab = page) => {
     return file;
 };
 const results = [];
+/** ONLY=R5,…: the steps to run, for working on some of them. */
+const ONLY = process.env.ONLY ? new Set(process.env.ONLY.split(",")) : null;
 const step = async (id, label, fn) => {
+    if (ONLY && !ONLY.has(id)) return console.log(`NOT RUN ${id}`);
     try {
         const out = await fn();
         results.push({ id, ok: true });
@@ -109,8 +113,8 @@ const plainWords = async (root, within = page) => {
 const signUp = async (root, name) => {
     await t("sign-in").click();
     const visible = (sel) => page.locator(sel).isVisible().catch(() => false);
-    const end = Date.now() + 150000;
-    let started = false, approved = false, created = false, how = false, named = false, kept = false;
+    const end = Date.now() + 200000;
+    let started = false, approved = false, created = false, how = false, named = false, kept = false, pressedCreate = 0, namedAt = 0;
     while (!(hostOf(page.url()) === `bridge.${root}` && (await t("address").isVisible().catch(() => false)))) {
         if (Date.now() > end) throw new Error(`sign-up did not come back to the Token Bridge with an address; at ${page.url()}`);
         const host = hostOf(page.url());
@@ -118,13 +122,20 @@ const signUp = async (root, name) => {
         else if (!approved && (await visible("#login"))) { await page.fill("#login", name); await page.click("#approve"); approved = true; }
         else if (!created && (await visible("#acct-create:not([disabled])"))) { await page.click("#acct-create"); created = true; }
         else if (!how && host.startsWith("x-signup.") && (await visible("#providers button"))) { await page.click("#providers button >> nth=0"); how = true; }
-        else if (!named && host.startsWith("x-signup.") && (await visible("#form:not([hidden]) #create"))) {
+        else if ((!named || Date.now() - namedAt > 15000) && host.startsWith("x-signup.") && (await visible("#form:not([hidden]) #create"))) {
+            // (Again, where the passkey's page sent the person back here.)
             if ((await page.inputValue("#name")) !== name) await page.fill("#name", name);
             await page.waitForSelector("#create:not([disabled])", { timeout: T });
             await page.click("#create");
             named = true;
+            namedAt = Date.now();
         } else if (!kept && (await visible("#fb-keep:not([hidden]) #fb-kept"))) { await page.click("#fb-kept"); kept = true; }
-        else if (named || approved) {
+        else if (host.startsWith("vault.") && Date.now() - pressedCreate > 6000 && (await page.getByRole("button", { name: "Create the passkey" }).isVisible().catch(() => false))) {
+            // (The vault asks for the passkey by itself; where it waits for a press, it is pressed.)
+            pressedCreate = Date.now();
+            await page.waitForTimeout(1500);
+            await page.getByRole("button", { name: "Create the passkey" }).click().catch(() => {});
+        } else if (named || approved) {
             for (const frame of page.frames()) {
                 const go = frame.getByRole("button", { name: /^Continue as / }).first();
                 if (await go.isVisible().catch(() => false)) await go.click().catch(() => {});
@@ -143,6 +154,40 @@ const fillAndSend = async (within, to) => {
     await within.locator("#send-amount").fill("1");
     await t("send-button", within).click();
 };
+/**
+ * After Send: “Continue” opens the other network's bridge's window (`opened`: how), which says which network it is
+ * (answering without an account where nobody is signed in there). Until the Token Bridge in `within` says what follows.
+ */
+let checkTab = null;
+const askOther = async (within, opened) => {
+    await t("check-button", within).waitFor({ timeout: 60000 });
+    const tab = await opened(() => t("check-button", within).click());
+    if (tab !== checkTab) { watch(tab, "check window"); await equip(tab); checkTab = tab; }
+    await until("the other network's window did not answer", async () => {
+        if ((await t("no-relay", within).count()) > 0 || (await within.locator('[data-testid="where"][data-stage="named"]').count()) > 0 || (await within.locator('#send [data-testid="note"][data-bad="true"]').count()) > 0) return true;
+        for (const id of ["check-without", "check-answer-it"]) {
+            const button = t(id, tab);
+            if (await button.isVisible().catch(() => false)) await button.click().catch(() => {});
+        }
+        return false;
+    }, 120000);
+    return tab;
+};
+/** A window opened by a press on a page of its own host: the new tab, or the one the press brought forward. */
+const byPress = (was) => async (press) => {
+    const [tab] = await Promise.all([context.waitForEvent("page", { timeout: was && !was.isClosed() ? 4000 : 30000 }).catch(() => null), press()]);
+    if (!tab && !(was && !was.isClosed())) throw new Error("the press opened no window");
+    return tab ?? was;
+};
+/** A window a framed page asked the dock for: opened from the dock's bar. */
+const byDockBar = async (press) => {
+    await press();
+    const open = page.locator('#bar:not([hidden]) [data-do="outside-open"]');
+    await open.waitFor({ timeout: 30000 }).catch(() => { throw new Error("the dock's bar did not ask whether to open the other network's window"); });
+    const [tab] = await Promise.all([context.waitForEvent("page", { timeout: 30000 }), open.click()]);
+    return tab;
+};
+
 /**
  * ON THE RELAY APP'S ADD PAGE in `within` (the address is there already):
  * Look up (`opened`: how that network's window comes up, which answers by
@@ -213,19 +258,25 @@ if (PHASE === "1") {
 
     await step("R3", `NO RELAY TO THE NETWORK TYPED, on the bridge's own host: ${RECEIVER}@${rootB} typed, Send: “No relay exists to this network. Would you like to create one?”; Create goes to the relay app's own page with the address filled in; Look up, Connect (ONE transaction, the relay app's own); “Back to Token Bridge” returns to the form as it was typed`, async () => {
         await fillAndSend(page, `${RECEIVER}@${rootB}`);
-        await until("the bridge did not ask whether to create a relay", async () => (await t("no-relay").count()) > 0 || (await page.locator('#send [data-testid="note"]').count()) > 0 || (await t("where").count()) > 0, 60000);
-        if (!(await t("no-relay").count())) throw new Error(`after Send the page shows: ${(await flat(page.locator("#send"))).slice(0, 400)}`);
+        // (Which network an address is, only that address can say: its bridge's window is asked first, as for any send.)
+        const check = await askOther(page, byPress(null));
+        if (!(await t("no-relay").count())) throw new Error(`after the other network's window answered the page shows: ${(await flat(page.locator("#send"))).slice(0, 400)}`);
         const asked = await flat(t("no-relay"));
         if (asked !== "No relay exists to this network. Would you like to create one? Create") throw new Error(`the question reads: ${asked}`);
-        if (context.pages().length !== 1) throw new Error("a window was opened before the person agreed to anything");
         const shotAsked = await shot("no-relay-asked");
         await t("create-relay").click();
-        await until(`Create did not lead to the relay app's page; at ${page.url()}`, async () => hostOf(page.url()) === `relay.${rootA}` && new URL(page.url()).pathname === "/add" && (await t("add-address").count()) > 0, 90000);
+        // (The relay app's own host is not signed in yet in this browser: its page asks first, once.)
+        let signedIn = false;
+        await until("Create did not lead to the relay app's page with the address", async () => {
+            if (hostOf(page.url()) !== `relay.${rootA}`) return false;
+            if ((await t("add-address").count()) > 0) return true;
+            if (!signedIn && (await t("add-sign-in").isVisible().catch(() => false))) { signedIn = true; await t("add-sign-in").click().catch(() => {}); }
+            return false;
+        }, 150000);
+        if (new URL(page.url()).pathname !== "/approve.html" || !new URL(page.url()).searchParams.get("request")) throw new Error(`the relay app's page was reached at ${page.url()}`);
+        if (new URL(page.url()).searchParams.has("address") || new URL(page.url()).searchParams.has("back")) throw new Error(`what was asked for is in the address: ${page.url()}`);
         const at = page.url();
-        const made = await lookUpAndConnect(page, rootB, async (press) => {
-            const [tab] = await Promise.all([context.waitForEvent("page", { timeout: 30000 }), press()]).catch(() => { throw new Error("“Look up” opened no window"); });
-            return tab;
-        });
+        const made = await lookUpAndConnect(page, rootB, byPress(null));
         if (made.pushes !== 1) throw new Error(`connecting pushed ${made.pushes} transactions: ${made.out}`);
         const back = await flat(t("go-back"));
         if (back !== "Back to Token Bridge") throw new Error(`the way back reads: ${back}`);
@@ -234,9 +285,9 @@ if (PHASE === "1") {
         await bridgeDrawn();
         const kept = [await page.locator("#send-to").inputValue(), await page.locator("#send-amount").inputValue()];
         if (kept[0] !== `${RECEIVER}@${rootB}` || kept[1] !== "1") throw new Error(`back on the Token Bridge the form holds: ${kept.join(" / ")}`);
-        // The same press again: the relay app now answers, and the bridge goes on (or says, in one line, that relay calls it not ready yet).
+        // The same presses again: the relay app now answers, and the bridge goes on (or says, in one line, that relay calls it not ready yet).
         await t("send-button").click();
-        await until("after the return, Send was not answered", async () => (await t("no-relay").count()) > 0 || (await t("where").count()) > 0 || (await page.locator('#send [data-testid="note"]').count()) > 0, 60000);
+        await askOther(page, byPress(check));
         const then = (await t("no-relay").count()) ? await flat(t("no-relay")) : (await t("where").count()) ? `it goes on: “${(await flat(t("where"))).slice(0, 120)}”` : await flat(page.locator('#send [data-testid="note"]'));
         if (/Would you like to create one/.test(then)) throw new Error("after the relay was made the bridge still asks whether to create one");
         if (made.usable && /not ready/.test(then)) throw new Error(`the relay app said it is connected, and the bridge says: ${then}`);
@@ -288,9 +339,11 @@ if (PHASE === "1") {
             return false;
         }, 120000);
         went.length = 0;
+        await page.waitForSelector('#dock [data-open="bridge"]', { timeout: 60000 });
         const names = await page.locator("#dock .item .label").allInnerTexts();
         for (const name of ["Token Bridge", "Networks"]) if (!names.includes(name)) throw new Error(`the dock lists ${names.join(", ")}: no ${name}`);
-        const frameOf = (app) => page.frames().find((f) => f.parentFrame() === page.mainFrame() && hostOf(f.url()) === `${app}.${rootB}` && new URL(f.url()).pathname !== "/approve.html");
+        // (The relay app's page for a request is its /approve.html, which the dock puts on top; any other app's page here is its own.)
+        const frameOf = (app) => page.frames().find((f) => f.parentFrame() === page.mainFrame() && hostOf(f.url()) === `${app}.${rootB}` && (app === "relay" || new URL(f.url()).pathname !== "/approve.html"));
         const connectNote = async () => {
             const connect = page.locator('#note:not([hidden]) [data-do="connect"]');
             if (hostOf(page.url()) === `home.${rootB}` && (await connect.isVisible().catch(() => false))) await connect.click().catch(() => {});
@@ -304,25 +357,19 @@ if (PHASE === "1") {
         }, 120000);
         const bridge = () => frameOf("bridge");
         await fillAndSend(bridge(), `${NAME}@${rootA}`);
-        // The question in the Token Bridge; or the relay app's page already on top (the dock shows it when relay asks for it).
         const relayUp = async () => { const f = frameOf("relay"); return !!f && (await t("add-address", f).isVisible().catch(() => false)); };
-        await until("neither the question nor the relay app's page came up in the dock", async () => (await relayUp()) || (await t("no-relay", bridge()).count()) > 0 || (await bridge().locator('#send [data-testid="note"]').count()) > 0, 90000);
-        let asked = "(the relay app's page came up at the Send press itself)";
+        await askOther(bridge(), byDockBar);
+        // The question in the Token Bridge; or the relay app's page already on top (the dock shows it when relay asks for it).
+        let asked = "(the relay app's page came up by itself)";
         if (!(await relayUp())) {
-            if (!(await t("no-relay", bridge()).count())) throw new Error(`after Send the Token Bridge shows: ${(await flat(bridge().locator("#send"))).slice(0, 400)}`);
+            if (!(await t("no-relay", bridge()).count())) throw new Error(`after the other network's window answered the Token Bridge shows: ${(await flat(bridge().locator("#send"))).slice(0, 400)}`);
             asked = await flat(t("no-relay", bridge()));
             await page.screenshot({ path: `${shots}/${String(++shotNo).padStart(2, "0")}-dock-no-relay-asked.png` });
             await t("create-relay", bridge()).click();
             await until("Create did not bring the relay app's page up in the dock", async () => { await connectNote(); return relayUp(); }, 120000);
         }
         const shotRelay = await shot("dock-relay-add");
-        const made = await lookUpAndConnect(frameOf("relay"), rootA, async (press) => {
-            await press();
-            const open = page.locator('#bar:not([hidden]) [data-do="outside-open"]');
-            await open.waitFor({ timeout: 30000 }).catch(() => { throw new Error("the dock's bar did not ask whether to open the other network's window"); });
-            const [tab] = await Promise.all([context.waitForEvent("page", { timeout: 30000 }), open.click()]);
-            return tab;
-        });
+        const made = await lookUpAndConnect(frameOf("relay"), rootA, byDockBar);
         if (made.pushes !== 1) throw new Error(`connecting pushed ${made.pushes} transactions: ${made.out}`);
         await t("go-back", frameOf("relay")).click();
         await until("the Token Bridge did not come back to the front of the dock with its form", async () => {

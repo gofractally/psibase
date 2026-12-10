@@ -8,6 +8,7 @@
 // as a label.
 import type { ClientPluginState } from "@psibase/common-lib";
 
+import { keptPicture, provenPicture } from "./picture";
 import { toPlugin } from "./talk";
 import type { Asker } from "./windows";
 
@@ -36,6 +37,8 @@ export type Network = {
     lastHeard: number;
     /** The address this device has for it; empty: none. */
     address: string;
+    /** Its picture, where this device holds the one its name's proof names (a `data:` address); empty: the neutral mark. */
+    picture: string;
 };
 
 /** When a network was connected here, and by whom; what the node no longer has is empty. */
@@ -52,6 +55,8 @@ export type Found = {
     connected: boolean;
     /** It is this network itself. */
     thisNetwork: boolean;
+    /** Its picture, if what its window handed over hashes to what its name's proof says; empty: the neutral mark. */
+    picture: string;
     /** What its own window handed over, as bytes: who its block producers are, and its name (none: it can prove none yet). */
     claim: Uint8Array;
     proof: Uint8Array;
@@ -72,6 +77,7 @@ type Row = {
     endorsed: boolean;
     any_one_producer: boolean;
     checkpoint_time: number;
+    logo?: string;
 };
 
 const id = (hex: string) => hex.toLowerCase();
@@ -86,6 +92,7 @@ const networkOf = (row: Row, address: string): Network => ({
     anyOneProducer: row.any_one_producer,
     lastHeard: Number(row.checkpoint_time) || 0,
     address,
+    picture: keptPicture(row.logo ?? ""),
 });
 
 export type Relay = ReturnType<typeof relayOf>;
@@ -139,6 +146,7 @@ export const relayOf = (plugin: Plugin, ask: Asker) => ({
             name: string;
             description: string;
             any_one_producer: boolean;
+            logo?: string;
         };
         return {
             address,
@@ -148,6 +156,7 @@ export const relayOf = (plugin: Plugin, ask: Asker) => ({
             anyOneProducer: said.any_one_producer,
             connected: !!said.channel,
             thisNetwork: said.this_network,
+            picture: await provenPicture(got.logo, said.logo ?? ""),
             claim: got.claim,
             proof: got.name,
         };

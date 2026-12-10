@@ -2980,7 +2980,7 @@ fn a_relay_to_a_network_is_the_relay_apps_to_answer_and_to_make_and_the_bridge_s
     use bridge_client_plugin::api::RelayTo;
     let mut host = Host::start_as("alice");
     let signed = host.applied.len();
-    let ask = |host: &mut Host, address: &str| host.view("relay_to", psio::to_pssz(&(address.to_string(), "/?to=bob%40closed.example".to_string())));
+    let ask = |host: &mut Host, address: &str| host.view("relay_to", psio::to_pssz(&(address.to_string(), String::new(), "/?to=bob%40closed.example".to_string())));
     // THERE IS ONE: the relay app's answer, and whether it can be used.
     host.relay_needs.insert("closed.example:8843".to_string(), Some(relay_client_api::Network { chain: logic::chain_id(&there()).unwrap().to_vec(), name: "closed-net".to_string(), endorsed: true, ..Default::default() }));
     let reached: RelayTo = psio::from_pssz(&ask(&mut host, " Closed.Example:8843 ").unwrap()).unwrap();
@@ -2991,6 +2991,11 @@ fn a_relay_to_a_network_is_the_relay_apps_to_answer_and_to_make_and_the_bridge_s
     // THERE IS NONE: the relay app's own `needs-user`, as it said it, with the way back it was given.
     assert_eq!(ask(&mut host, "new.example"), Err("needs-user: relay r1: There is no connection to new.example yet. Relay can make one: it will ask you.".to_string()));
     assert_eq!(host.relay_asked, vec![("closed.example:8843".to_string(), "/?to=bob%40closed.example".to_string()), ("third.example".to_string(), "/?to=bob%40closed.example".to_string()), ("new.example".to_string(), "/?to=bob%40closed.example".to_string())]);
+    // THE NETWORK THE ADDRESS'S OWN WINDOW SAID IT IS is kept first as where that network is reached, for the relay app to read.
+    assert!(!host.providers.contains_key(&there()));
+    host.view("relay_to", psio::to_pssz(&("closed.example:8843".to_string(), there(), "/".to_string()))).unwrap();
+    assert_eq!(host.providers.get(&there()).map(String::as_str), Some("closed.example:8843"));
+    host.relay_asked.pop();
     // What is no address never reaches the relay app; nothing was signed and no transaction opened.
     assert_eq!(ask(&mut host, "not an address"), Err("a network's address is a host's name, as in closed.localhost or example.org:8443".to_string()));
     assert_eq!(host.applied.len(), signed);

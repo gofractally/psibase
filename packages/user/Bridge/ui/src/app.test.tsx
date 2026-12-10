@@ -173,7 +173,8 @@ afterEach(async () => {
 describe("the page", () => {
     it("shows the sections in the order a person needs them", async () => {
         await show(full());
-        expect(Array.from(document.querySelectorAll("h2"), (h) => words(h))).toEqual([
+        // (A title may carry an (i): what takes explaining is behind it.)
+        expect(Array.from(document.querySelectorAll("h2"), (h) => words(h).replace(/ i$/, ""))).toEqual([
             "Send to another network",
             "Arrived for you",
             "Tokens",
@@ -512,39 +513,43 @@ describe("the Token Bridge's front page", () => {
         await submit(section("send"));
         expect(one("no-relay")).toBeNull();
     });
-    it("NO RELAY, AS THE RELAY APP SAYS IT at the Send press (its `needs-user`): the question, and Create hands the need to the library, which goes to relay's own page and brings the person back to this form; no window opens and nothing is sent", async () => {
+    it("NO RELAY, AS THE RELAY APP SAYS IT once the address's own window said which network it is (relay's `needs-user`): the question, and Create hands the need to the library, which goes to relay's own page and brings the person back to this form; nothing is sent", async () => {
         const plugin = new FakePlugin("alice");
         plugin.refuse.relay_to = "needs-user: relay r1: There is no connection to chain-b.example yet. Relay can make one: it will ask you.";
         await show(plugin);
         await fill();
         await submit(section("send"));
-        // Asked with the way back: this form as it was typed, a path of the bridge's own site.
-        const [asked] = plugin.made("relay_to") as { address: string; back: string }[];
-        expect(asked.address).toBe(PROVIDER);
-        expect(asked.back.startsWith("/?")).toBe(true);
+        await press(one("check-button"));
+        // (Even where that network's bridge says it cannot take it: without a relay it cannot, and that is what is said.)
+        await win.say({ bridge: 1, type: "answer", id: win.last("ask")![0].id, ok: false, chain: THERE });
+        // Asked with the network the window named and the way back: this form as it was typed, a path of the bridge's own site.
+        const [asked] = plugin.made("relay_to") as { address: string; chain: string; back: string }[];
+        expect([asked.address, asked.chain, asked.back.startsWith("/?")]).toEqual([PROVIDER, THERE, true]);
         expect(new URLSearchParams(asked.back.slice(2)).get("to")).toBe(`bob@${PROVIDER}`);
         expect(words(one("no-relay"))).toBe("No relay exists to this network. Would you like to create one? Create");
-        expect(one("check-button")).toBeNull();
-        expect(win.opened).toEqual([]);
         await press(one("create-relay"));
         expect(left).toHaveLength(1);
         expect(plugin.made("send")).toEqual([]);
-        // BACK, the relay made: the same press goes on as for any network.
+        // BACK, the relay made: the same presses go on as for any network.
         delete plugin.refuse.relay_to;
         plugin.relayTo[PROVIDER] = { chain: THERE, name: "closed-net", usable: true };
         await submit(section("send"));
         expect(one("no-relay")).toBeNull();
-        expect(one("check-button")).not.toBeNull();
+        await press(one("check-button"));
+        await win.say({ bridge: 1, type: "answer", id: win.last("ask")![0].id, ok: true, chain: THERE });
+        expect(one("no-relay")).toBeNull();
+        expect(one("where")!.dataset.stage).toBe("named");
     });
-    it("a relay that is there but that the relay app says cannot be used yet: one plain line at the Send press, no Create", async () => {
+    it("a relay that is there but that the relay app says cannot be used yet: one plain line, no Create", async () => {
         const plugin = new FakePlugin("alice");
         plugin.relayTo[PROVIDER] = { chain: THERE, name: "", usable: false };
         await show(plugin);
         await fill();
         await submit(section("send"));
-        expect(words(one("no-relay"))).toBe("The relay to this network is not ready yet.");
+        await press(one("check-button"));
+        await win.say({ bridge: 1, type: "answer", id: win.last("ask")![0].id, ok: true, chain: THERE });
+        expect(words(one("no-relay"))).toBe("The relay to this network is not in use.");
         expect(one("create-relay")).toBeNull();
-        expect(one("check-button")).toBeNull();
     });
     it("IN THE DOCK, Create and “Manage networks” ask the dock for the relay app, and nothing navigates; a relay that is there but cannot be used yet is said so, with no Create", async () => {
         const plugin = withNetworks();
@@ -556,7 +561,7 @@ describe("the Token Bridge's front page", () => {
         await submit(section("send"));
         await press(one("check-button"));
         await win.say({ bridge: 1, type: "answer", id: win.last("ask")![0].id, ok: true, chain: THIRD });
-        expect(words(one("no-relay"))).toBe("The relay to this network is not ready yet.");
+        expect(words(one("no-relay"))).toBe("The relay to this network is not in use.");
         expect(one("create-relay")).toBeNull();
         // Unknown to relay: Create asks the dock.
         await submit(section("send"));
@@ -1200,7 +1205,10 @@ describe("on its way", () => {
     });
     it("says plainly how a transfer that was not received comes back", async () => {
         await show(states());
-        expect(words(section("sent"))).toContain(
+        // BEHIND THE (i) beside the title: not a paragraph everybody reads every time.
+        expect(words(section("sent"))).not.toContain("A transfer that does not arrive in time");
+        await press(one("section-help", section("sent")));
+        expect(words(one("section-help-text", section("sent")))).toBe(
             "A transfer that does not arrive in time is cancelled on the other network, and you can then take it back here.",
         );
     });
@@ -1559,7 +1567,7 @@ describe("a narrow screen", () => {
                 expect(classes, words(button)).not.toMatch(/\bmin-w-\[|\bw-\[\d/);
             }
             // Its row lets it go below what it belongs to.
-            const row = button.closest("li, form, [data-testid='chain-name'], [data-testid='signed-out'], [data-testid='send-receipt'], [data-testid='your-address']");
+            const row = button.closest("li, form, h2, [data-testid='chain-name'], [data-testid='signed-out'], [data-testid='send-receipt'], [data-testid='your-address']");
             expect(row, words(button)).toBeTruthy();
             const wraps = (button.parentElement?.getAttribute("class") ?? "").includes("flex-wrap") || button.getAttribute("type") === "submit" && !!button.closest("form");
             expect(wraps, words(button)).toBe(true);
