@@ -104,7 +104,7 @@ export class FakePlugin implements BridgePlugin {
     /** What a test adds to what the bridge says of token 12. */
     aboutMore: Partial<About> = {};
     /** The networks this one knows, as their cards show them; and what an offer says beyond the played default. */
-    networkRows: Network[] = [];
+    networkRows: Network[] = [THERE, THIRD].map((chain) => ({ chain, name: "", name_time: 0, same_name: false, provider: "", status: "connected", changes: 0, last_update: 0, tokens: [], sent: "0", received: "0" }));
     offeredMore: Partial<Offered> = {};
     /** How many times `export` still answers that the transfer cannot be proven yet. */
     notReady = 0;
@@ -139,7 +139,7 @@ export class FakePlugin implements BridgePlugin {
     }
     /** The calls that are not the reads of a load. */
     acts() {
-        const reads = ["holdings", "sent", "waiting", "deposits", "provider", "chain", "chains", "sendable", "used_providers", "this_chain"];
+        const reads = ["holdings", "sent", "waiting", "deposits", "provider", "chain", "chains", "sendable", "used_providers", "this_chain", "networks"];
         return this.calls.filter((call) => !reads.includes(call.method));
     }
 

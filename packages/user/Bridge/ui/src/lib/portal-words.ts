@@ -128,3 +128,25 @@ export const WHAT_NEXT = (domain: string) =>
     `What happens next: this ${NETWORK}'s block producers accept it. For tokens to move both ways, ${domain} must also know this ${NETWORK}, and its block producers accept that.`;
 export const finishOn = (domain: string) => `Finish on ${domain}`;
 export const SEE_IT = "See it on the front page";
+
+// ---- the Token Bridge's own front page ----
+
+export const TITLE = "Token Bridge";
+export const SEND_TO = "You can send to";
+export const NO_NETWORKS_LINE = `No ${NETWORK} to send to yet.`;
+export const MANAGE = `Manage ${NETWORKS}`;
+export const TOKENS_TITLE = "Tokens";
+export const NO_TOKENS = "No token has crossed yet. Yours can be the first.";
+export const tokenWhere = (token: NetworkToken, network: string) => (token.received_here ? `from ${network}` : `to ${network}`);
+/** A token's figures, as small tiles: a label over a figure. */
+export const tokenTiles = (token: NetworkToken): [string, string][] => [
+    [token.received_here ? "Issued here" : "Held here", token.standing],
+    ["Transfers", String(Number(token.sent) + Number(token.received))],
+    ["Moved", token.received_here ? token.received_amount : token.sent_amount],
+];
+/** No relay to the network a person typed (the owner's words, with this page's word for the other side). */
+export const NO_RELAY = `No relay exists to this ${NETWORK}. Would you like to create one?`;
+export const CREATE = "Create";
+export const RELAY_NOT_READY = `The relay to this ${NETWORK} is not ready yet.`;
+/** The relay app's own page for a network to be added, on this network: where it goes, and where it brings the person back. */
+export const relayAdd = (address: string) => `/add?${new URLSearchParams({ address })}`;
