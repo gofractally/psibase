@@ -472,7 +472,7 @@ export const AddNetwork = ({
                         <ul className="space-y-1 text-sm" data-testid="found-facts">
                             <li>{W.nameSaid(found.offered.name_here)}</li>
                             <li>{found.offered.any_one_producer ? W.SECURED.one : W.SECURED.many}</li>
-                            <li>{W.followed(found.offered.changes)}</li>
+                            <li>{W.changedSince(found.offered.changes)}</li>
                         </ul>
                         {known ? (
                             <p className="text-sm font-medium" data-testid="found-known">
