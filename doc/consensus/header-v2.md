@@ -668,7 +668,7 @@ Not red any more: the `verify_schema` tests of the `psibase` crate (43 of
 ### 11.3 `ctest -L rust-node` entries that are red because the C++ side does not have the header
 
 Run on 2026-12-10 with the services of `claude/header-v2-services-2`
-(84a15b375). 40 entries ran; 27 passed. Each red one below has a C++
+(84a15b375). 40 entries ran; 27 passed (28 with the storage-full script's fix, below). Each red one below has a C++
 program in it that reads or writes a form this branch changed.
 
 | Entry | What fails | What unblocks it |
@@ -676,4 +676,9 @@ program in it that reads or writes a form this branch changed.
 | `rust-node-capture-corpus`, `-capture-kept`, `-capture-logs`, `rust-node-live-p2p`; `rust-node-crates` and `rust-node-admission-live` (not run: they need the captures) | The scripts boot a **C++ node** through the Python harness. The harness waits for Explorer's `blocks` query. On the C++ node the `db` service answers `block log row is not a block`: the C++ node writes a block's PSSZ in the block log, the services read a stored block (`packages/system/Db/include/services/system/BlockLogRow.hpp`). Boot times out. | A C++ node that writes the stored block and the header, or these entries moved to Rust-only nodes. |
 | `rust-node-live-single`, `-live-produce`, `-live-snapshot`, `-live-snapshot-make`, `-live-run-pool` (two of its checks) | `psibase create-snapshot` (the C++ snapshot program, run by the C++ `psitest`) on a directory of this branch. Without `--blocks` it stops: `view: the bytes are not a frame of the type`. With `--blocks` it writes a file, but each block row is the stored row copied as it is (first byte `01`), not the block; `psinode-rs-create-snapshot` writes the block. So the byte-for-byte comparisons fail, `psinode-replay` cannot read the C++ file (`block row: pssz: record fixed region truncated`), and the checks that look for a pushed transaction's bytes in the C++ file's block rows find none ("in 0 blocks"). | The C++ snapshot program on the stored block and the new status row, or the scripts reading the Rust program's file where they only need a block log. |
 | `rust-node-psitest-compare` | 248 cases, 232 equal, 16 different. 9 are `Db` and `Explorer` cases that pass on `psitest-rs` and stop on the C++ `psitest` (no stored block there). 6 are `push_transaction` cases that pass on both with other transaction and block ids (the header differs). 1 is `replay subjective` (`packages/psibase_tests/test/test_subjective.cpp`): it reads a row of the block log as a `Block` (`t.kvGet<Block>(DbId::blockLog, i)`), which it is not on `psitest-rs` (`pssz: partial unknown optional slot`). | The C++ tester with the header for the 15. For `replay subjective`: the test taking the block another way than decoding the block log's row. |
-| `rust-node-live-storage-full` | Neither node stops: the limit the script works out (352 MiB, from the 386 MiB of files under a follower's `state/`) is never reached. In a store of this branch `state/` holds more than what `database-max-size` is held against (`Storage size` in the node's log: the segments, 224 MiB of 387 MiB in a like chain; the rest is `header`, `ptrs`, `iref` and 37 MiB of `state-deltas`). The cause is not established further. | The script's limit worked out from the size the node reports. |
+
+`rust-node-live-storage-full` is not red any more. Its script worked the
+limit out from every file under a follower's `state/` (386 MiB). The
+engine holds `database-max-size` against the segment file alone
+(`state/segs`, 224 MiB), so no node reached the limit. The script now
+takes the segment file's size (`sync_live.py`, `segment_bytes`).
