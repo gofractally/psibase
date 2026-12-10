@@ -589,10 +589,23 @@ namespace psibase
    // A header as the node's light records hold it: without authCode. The
    // SHA-256 of these bytes, with the block number over its first four
    // bytes, is the block's id.
+   //
+   // This packs the header: for a header this node made, or holds only
+   // as a value. A block the node holds has lightHeaderOf (P of
+   // doc/consensus/header-v2.md: the bytes received).
    inline std::vector<char> lightHeaderBytes(BlockHeader header)
    {
       header.authCode.reset();
       return psio::to_pssz(header);
+   }
+
+   // P: the header of a block the node holds, as the records hold it,
+   // from the bytes the block came as: headerWithoutAuthCode of the
+   // header as it lies in them, not of the header packed again. (The
+   // twin of light_header_of.)
+   inline std::vector<char> lightHeaderOf(const psio::shared_pssz<SignedBlock>& block)
+   {
+      return headerWithoutAuthCode(packedSignedBlockHeaderBytes(psio::bytes(block)));
    }
 
    // The light records that headers which passed the light check give
@@ -643,7 +656,14 @@ namespace psibase
                 const psio::shared_pssz<SignedBlock>& block,
                 Consensus&                                consensus)
       {
-         BlockInfo info{block->block().header().unpack()};
+         // P (doc/consensus/header-v2.md, L2): `block` is the signed
+         // block as it came, held to its packing by whoever took it in.
+         // The id, the light record's header and the block log's row are
+         // of those bytes, not of the block packed again.
+         const auto receivedHeader = packedSignedBlockHeaderBytes(psio::bytes(block));
+         BlockInfo  info;
+         info.blockId = packedHeaderBlockId(receivedHeader);
+         info.header  = block->block().header().unpack();
          // The initial state used to contruct the light validator
          // might be ahead of the point that the peer starts sending.
          if (info.header.blockNum <= prevBlockNum)
@@ -661,8 +681,8 @@ namespace psibase
          check(stateHash == info.header.consensusState, "consensus state does not match");
          if (state.next)
          {
-            pendingBlocks.push_back({BlockInfo{info.header}.blockId, info.header.blockNum});
-            records.headers[info.header.blockNum] = lightHeaderBytes(info.header);
+            pendingBlocks.push_back({info.blockId, info.header.blockNum});
+            records.headers[info.header.blockNum] = headerWithoutAuthCode(receivedHeader);
          }
          if (state.next && info.header.commitNum >= state.next->blockNum)
          {
@@ -685,7 +705,8 @@ namespace psibase
                                               .end          = info.header.blockNum,
                                               .startHeader  = startHeader->second,
                                               .commitHeader = commitHeader->second,
-                                              .endHeader    = lightHeaderBytes(info.header)};
+                                              .endHeader =
+                                                  headerWithoutAuthCode(receivedHeader)};
                   if (bft)
                   {
                      record.proofKind = ProducerChangeRecord::blockConfirm;
@@ -710,7 +731,8 @@ namespace psibase
          auto     blockNumKey = psio::encode(psio::key{}, info.header.blockNum);
          Database database(systemContext->sharedDatabase, revision);
          auto     session = database.startWrite(writer);
-         database.kvPutRaw(DbId::blockLog, blockNumKey, toStored(block->block().unpack()));
+         database.kvPutRaw(DbId::blockLog, blockNumKey,
+                           storedFromPacked(packedSignedBlockBlockBytes(psio::bytes(block))));
          if (!block->signature().empty())
          {
             database.kvPutRaw(DbId::blockProof, blockNumKey,
@@ -1111,8 +1133,10 @@ namespace psibase
             return pos->second;
          if (auto pos = blocks.find(id); pos != blocks.end())
          {
+            // (P: of the bytes the block came as, not of the block packed
+            // again)
             auto row = std::make_shared<const std::vector<char>>(
-                toStored(pos->second->block().unpack()));
+                storedFromPacked(packedSignedBlockBlockBytes(psio::bytes(pos->second))));
             storedRows[id] = row;
             return row;
          }
@@ -1541,6 +1565,13 @@ namespace psibase
                // A block that came in parts is written in those parts
                if (auto row = storedRows.find(state->blockId()); row != storedRows.end())
                   ctx.storedRow = row->second;
+               // P: a block that came whole is written as the bytes that
+               // came: the row's header and parts are those of the block's
+               // bytes, none is packed again. (A block read back from the
+               // block log to be run again was packed by this node.)
+               if (!ctx.storedRow)
+                  ctx.storedRow = std::make_shared<const std::vector<char>>(
+                      storedFromPacked(packedSignedBlockBlockBytes(psio::bytes(blockPtr))));
                const auto t1 = clock::now();
                validateTransactionSignatures(ctx, ctx.current, prev->revision);
                const auto t2 = clock::now();
@@ -2121,6 +2152,15 @@ namespace psibase
       {
          return psibase::lightHeaderBytes(std::move(header));
       }
+      // lightHeaderOf the block of a state, where the fork database
+      // holds the block (P: of the bytes it came as); of the header
+      // packed otherwise (a state made from a snapshot or by a join).
+      std::vector<char> lightHeaderOfState(const BlockHeaderState* state) const
+      {
+         if (auto pos = blocks.find(state->blockId()); pos != blocks.end())
+            return lightHeaderOf(pos->second);
+         return lightHeaderBytes(state->info.header);
+      }
       // The header and id of a header a record holds (L1 and L2 of
       // doc/consensus/header-v2.md): the id is the hash of the bytes the
       // record holds, which are exactly a packed header or are refused,
@@ -2188,7 +2228,7 @@ namespace psibase
          {
             auto num = state->blockNum();
             if (num == 2)
-               putLightRecord(DbId::firstBlock, num, lightHeaderBytes(state->info.header));
+               putLightRecord(DbId::firstBlock, num, lightHeaderOfState(state));
             if (state->producers->algorithm == ConsensusAlgorithm::bft)
             {
                if (auto confirm = getBlockData(state->blockId()))
@@ -2326,18 +2366,20 @@ namespace psibase
          Checksum256 previous = readLightHeader(record.endHeader).blockId;
          for (BlockNum between = end + 1; between <= num; ++between)
          {
-            BlockHeader header;
+            // (P: the headers of the record are of the bytes the blocks
+            // came as, and each id is of the bytes the record holds)
+            std::vector<char> header;
             if (between == num)
-               header = state->info.header;
+               header = lightHeaderOfState(state);
             else if (auto block = get_block_by_num(between))
-               header = (*block)->block().header().unpack();
+               header = lightHeaderOf(*block);
             else
                return {};
-            check(header.previous == previous,
+            auto info = readLightHeader(header);
+            check(info.header.previous == previous,
                   "the headers after the end of a producer change are not a chain from its end");
-            header.authCode.reset();
-            previous = BlockInfo{header}.blockId;
-            finality.headers.push_back(psio::to_pssz(header));
+            previous = info.blockId;
+            finality.headers.push_back(std::move(header));
          }
          check(previous == state->blockId(),
                "the headers after the end of a producer change do not lead to the confirmed "
@@ -2390,12 +2432,14 @@ namespace psibase
                                       std::to_string(end) + ": block " + std::to_string(num) +
                                       " is missing");
          };
-         auto headerOf = [&](BlockNum num) -> BlockHeader
+         // (P: the headers of the record are of the bytes the blocks came
+         // as)
+         auto headerOf = [&](BlockNum num) -> std::vector<char>
          {
             if (num == end)
-               return state->info.header;
+               return lightHeaderOfState(state);
             if (auto block = get_block_by_num(num))
-               return (*block)->block().header().unpack();
+               return lightHeaderOf(*block);
             throw missing(num);
          };
          auto xidOf = [&](BlockNum num)
@@ -2474,9 +2518,9 @@ namespace psibase
          }
          check(record.commit >= start && record.commit <= end,
                "the block a producer change commits is outside the change");
-         record.startHeader  = lightHeaderBytes(headerOf(start));
-         record.commitHeader = lightHeaderBytes(headerOf(record.commit));
-         record.endHeader    = lightHeaderBytes(state->info.header);
+         record.startHeader  = headerOf(start);
+         record.commitHeader = record.commit == start ? record.startHeader : headerOf(record.commit);
+         record.endHeader    = lightHeaderOfState(state);
          return record;
       }
 
