@@ -10,8 +10,9 @@
 // a block on could put bytes there.
 //
 // A commit to a delta set has its cases in test_delta_attest.cpp, where a
-// block with commits is made. A state signature of a snapshot is read by
-// the snapshot tools, which are not run here.
+// block with commits is made. A state signature of a snapshot has its
+// cases in test_snapshot_tools.cpp, where the tool that loads a snapshot
+// file is run.
 
 #include <psibase/bft.hpp>
 
@@ -129,9 +130,13 @@ TEST_CASE("claim without service: the vectors are of the claim a producer withou
    CHECK(count[blockSignature] == std::pair{1, 2});
    CHECK(count[deltaCommit] == std::pair{1, 1});
    CHECK(count[signedMessage] == std::pair{1, 1});
+   CHECK(count[stateSignature] == std::pair{1, 2});
    // Not new with the rule: refused whatever the proof
-   CHECK(count[stateSignature] == std::pair{0, 2});
    CHECK(count[trxClaim] == std::pair{0, 2});
+   // What such a producer's node signs a state with, as a snapshot of its
+   // chain holds it
+   CHECK(psio::to_pssz(snapshot::StateSignature{AccountNumber{"prod"}, Claim{}, {}}) ==
+         unhex(doc["stateSignature"]));
 }
 
 // A block of a producer without a key, with bytes where its signature is.
