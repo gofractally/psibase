@@ -194,16 +194,17 @@ pub fn process_event_callers(
                 #psibase_mod::emit_history_event(#index, #method_number, __psibase_event_audience.as_ref(), &__psibase_event_args);
             } else {
                 // ITS KEY IS THE EVENT'S NAME as a number, 8 bytes,
-                // little-endian (events.md PB-E-O33, proposed), and its proof
-                // is kept one day. THE CONSEQUENCE: every event of that name
+                // little-endian (events.md PB-E-O33, proposed). It is an
+                // index request to the merkle service, which cannot fail
+                // the transaction. THE CONSEQUENCE: every event of that name
                 // from this service is listed, with its value and proof, to
                 // anyone who asks the merkle service: this emitter suits
                 // only events meant for everyone. A service whose event is
                 // for its parties, or that names its events itself (a
-                // sequence number, an order id), calls `merkle.emit` with
-                // its own key.
+                // sequence number, an order id), calls
+                // `services::merkle::emit` with its own key.
                 let _ = &__psibase_event_audience;
-                <#psibase_mod::services::merkle::Wrapper as #psibase_mod::ServiceWrapper>::call().emit(0, #method_number.value.to_le_bytes().to_vec(), __psibase_event_args.into(), 1);
+                #psibase_mod::services::merkle::emit(&#method_number.value.to_le_bytes(), &__psibase_event_args);
             }
         }
     };

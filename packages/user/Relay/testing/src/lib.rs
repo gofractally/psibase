@@ -385,9 +385,13 @@ impl TestChain {
         let to = settled(&joint.current);
         let all = self.changes();
         let (following, from) = Self::following(&all, held, &to, number);
-        // The range-root leaf: the first leaf of the checkpoint block.
+        // The range-root leaf, in the checkpoint block.
         let key = relay_core::hex(&merkle_core::range::range_root_key(number));
-        let reply = self.query(merkle::SERVICE, &format!("proofAt(emitter: \"merkle\", key: \"{key}\", block: {number}, event: 0)"));
+        // (It is the LAST leaf of the checkpoint block: asked for by its
+        // key, which names its place.)
+        let names = self.query(merkle::SERVICE, &format!("events(emitter: \"merkle\", key: \"{key}\") {{ block event }}"));
+        let place = names["events"].as_array().and_then(|names| names.iter().rev().find(|name| name["block"].as_u64() == Some(number as u64))).and_then(|name| name["event"].as_u64()).unwrap_or_else(|| panic!("checkpoint {number} has no range root: {names}"));
+        let reply = self.query(merkle::SERVICE, &format!("proofAt(emitter: \"merkle\", key: \"{key}\", block: {number}, event: {place})"));
         let receipt = merkle_core::Receipt::from_json(reply["proofAt"].as_str().unwrap_or_else(|| panic!("checkpoint {number} has no range root: {reply}"))).unwrap();
         let range_root: Checksum256 = relay_core::unhex32(&receipt.leaf.value).unwrap();
         let siblings: Vec<Checksum256> = receipt.path.iter().map(|hash| relay_core::unhex32(hash).unwrap()).collect();

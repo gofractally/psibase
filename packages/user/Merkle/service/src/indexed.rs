@@ -46,7 +46,7 @@ impl Store for Rows {
 
 impl Host for Rows {
     fn set_root(&mut self, root: Checksum256) {
-        crate::node::set_root(&root)
+        psibase::index_set_root(&root)
     }
 }
 

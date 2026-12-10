@@ -10,45 +10,15 @@ using namespace psibase;
 using namespace UserService;
 using namespace SystemService;
 
-// What `events` calls on the merkle service at the start of a block.
-struct MerkleBlockStart
-{
-   std::optional<psibase::Checksum256> blockStart();
-};
-PSIO_REFLECT(MerkleBlockStart, method(blockStart))
-
-namespace
-{
-   bool    merkleSaved = false;
-   Merkle& getMerkle()
-   {
-      check(!merkleSaved,
-            "Merkle events cannot be published after the state has already been saved");
-      auto fn = []
-      {
-         if (auto row = Events{}.open<EventMerkleTable>().get({}))
-            return std::move(row->merkle);
-         else
-            abortMessage(
-                "Merkle events cannot be published before the events service is initialized");
-      };
-      static Merkle result = fn();
-      return result;
-   }
-}  // namespace
-
 // EVERY ROW THIS SERVICE MAKES ON A FIRST EMIT IS MADE HERE. A first event
 // can come from any context, one that may not allocate among them: the
 // billing service settles a transaction after its user's billing is over,
 // and a settlement that emits the chain's first merkle event (a payer's
 // standing order on what it prepaid asks for one) would make the row that
 // numbers merkle events there, and fail (gofractally/psibase#2404). So:
-// the merkle tree's row, and the number of the next event of each kind.
+// the number of the next event of each kind.
 void Events::init()
 {
-   auto table = open<EventMerkleTable>();
-   if (!table.get({}))
-      table.put({});
    auto numbers = open<EventNumberTable>();
    for (auto db : {EventDb::historyEvent, EventDb::merkleEvent})
       if (!numbers.get(db))
@@ -259,15 +229,6 @@ EventNumber Events::event(EventDb db, psibase::MethodNumber type, std::vector<ch
    return id;
 }
 
-std::uint32_t Events::merkleLeaf(Checksum256 leaf)
-{
-   check(getSender() == AccountNumber{"merkle"}, "wrong sender");
-   auto& m     = getMerkle();
-   auto  index = static_cast<std::uint32_t>(m.i);
-   m.push_impl(leaf);
-   return index;
-}
-
 void Events::deliver(std::uint32_t blockNum, std::uint32_t first, std::vector<IndexedEvent> batch)
 {
    // The node's indexer (a node-local service: no account of the chain can
@@ -286,48 +247,6 @@ void Events::deliver(std::uint32_t blockNum, std::uint32_t first, std::vector<In
    // one case that is kept and indexed later.)
    for (auto id : to<EventIndex>().indexNew(firstId, static_cast<std::uint32_t>(batch.size())))
       events.erase(id);
-}
-
-Checksum256 Events::saveMerkle()
-{
-   check(getSender() == Transact::service, "wrong sender");
-   auto& m = getMerkle();
-   open<EventMerkleTable>().put({m});
-   merkleSaved = true;
-   return m.root();
-}
-
-void Events::startBlock()
-{
-   check(getSender() == Transact::service, "wrong sender");
-   open<EventMerkleTable>().put({});
-   // THE RANGE ROOT (the design book's services/relay.md, "One proof of
-   // finality for a range of blocks"; gofractally/psibase#2448). The
-   // merkle service takes the event root of the block before into its
-   // range tree, and in a checkpoint block whose range held a merkle event
-   // gives the leaf that commits to the range's root: the first leaf of
-   // this block's tree.
-   //
-   // ONLY A SERVICE THAT ASKED IS CALLED (callAtBlockStart). A block cannot
-   // start if this call fails, so it is not made on the strength of an
-   // account having code: a merkle service without the action never asks,
-   // and a chain without the merkle service starts its blocks as before.
-   if (auto asked = open<BlockStartTable>().get({}))
-   {
-      if (auto leaf = to<MerkleBlockStart>(asked->service).blockStart())
-         getMerkle().push_impl(*leaf);
-   }
-}
-
-void Events::callAtBlockStart(bool enable)
-{
-   static constexpr AccountNumber merkle{"merkle"};
-   check(getSender() == merkle, "wrong sender");
-   auto table = open<BlockStartTable>();
-   if (enable)
-      table.put({merkle});
-   else if (auto row = table.get({}))
-      table.remove(*row);
 }
 
 void Events::sync()

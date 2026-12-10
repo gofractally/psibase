@@ -173,6 +173,32 @@ pub fn lookup<S: Store>(store: &S, now: i64, block: u32, event: u32) -> Found {
     }
 }
 
+/// The event at (block, event) with its expiry, whether or not the expiry
+/// has passed: what a query lists.
+pub fn kept<S: Store>(store: &S, block: u32, event: u32) -> Option<(Leaf, i64)> {
+    let kept = store.get(&event_key(block, event)).and_then(|bytes| psio::from_pssz::<Kept>(&bytes).ok())?;
+    Some((Leaf { emitter: kept.emitter, key: kept.key, value: kept.value }, kept.expires))
+}
+
+/// The events kept under (emitter, key), oldest first: at most `most`,
+/// the latest ones.
+pub fn all_under<S: Store>(store: &S, emitter: AccountNumber, key: &[u8], most: usize) -> Vec<(u32, u32)> {
+    let prefix = by_key_prefix(emitter, key);
+    let mut found = Vec::new();
+    let mut from = prefix.clone();
+    // (Bounded: a key's events are walked from the oldest kept.)
+    for _ in 0..100_000 {
+        let Some((at, _)) = store.first_from(&from, &prefix) else { break };
+        found.push(numbers(&at));
+        if found.len() > most {
+            found.remove(0);
+        }
+        from = at;
+        from.push(0);
+    }
+    found
+}
+
 /// The latest event kept under (emitter, key): its block and event number.
 pub fn latest<S: Store>(store: &S, emitter: AccountNumber, key: &[u8]) -> Option<(u32, u32)> {
     store.last_under(&by_key_prefix(emitter, key)).map(|(found, _)| numbers(&found))

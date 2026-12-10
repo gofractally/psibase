@@ -1519,22 +1519,26 @@ fn one_accounts_activity_is_read_by_its_address(chain: psibase::Chain) -> Result
 }
 
 
-/// The actions of a transaction that are calls to the `merkle` service's
-/// `emit`: its merkle events. (A history event and a UI event go to the
-/// node directly and are no action.)
-fn merkle_events(trace: &TransactionTrace) -> usize {
-    fn count(action: &ActionTrace) -> usize {
-        let here = (action.action.service == account!("merkle") && action.action.method == MethodNumber::from("emit")) as usize;
-        here + action
-            .inner_traces
-            .iter()
-            .map(|inner| match &inner.inner {
-                InnerTraceEnum::ActionTrace(inner) => count(inner),
-                _ => 0,
-            })
-            .sum::<usize>()
-    }
-    trace.action_traces.iter().map(count).sum()
+/// THE MERKLE EVENTS THIS SERVICE EMITTED IN THE BLOCK JUST ENDED, each as
+/// (key, value), as the merkle index has them. A merkle event is an index
+/// request to the merkle service (gofractally/psibase#2405): it is no
+/// action and is in no trace, and it is indexed when its block ends. So
+/// this ends the block and asks `merkle+1`.
+pub(crate) fn merkle_events(chain: &psibase::Chain) -> Vec<(Vec<u8>, Vec<u8>)> {
+    chain.finish_block();
+    let head = chain.kv_get::<StatusRow, _>(StatusRow::DB, &status_key()).unwrap().unwrap().head.unwrap().header.blockNum;
+    let reply: serde_json::Value = chain.graphql(account!("merkle"), &format!("query {{ blockEvents(block: {head}) {{ emitter key value }} }}")).unwrap();
+    let unhex = |text: &serde_json::Value| -> Vec<u8> {
+        let text = text.as_str().unwrap();
+        (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap()).collect()
+    };
+    reply["data"]["blockEvents"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{reply}"))
+        .iter()
+        .filter(|event| event["emitter"] == "tokens")
+        .map(|event| (unhex(&event["key"]), unhex(&event["value"])))
+        .collect()
 }
 
 /// THE LARGEST RECEIPT IS UNDER 1,024 BYTES: the most a merkle event's
@@ -1585,7 +1589,7 @@ fn a_transfer_is_proven_by_a_merkle_event_when_its_flags_or_the_row_it_leaves_sa
     let to_bob = |flags: u8| a.transfer(token, Address::own(alice), Address::own(bob), 10.into(), memo("m"), vec![], flags, 0);
     let proven = |result: ChainEmptyResult| -> usize {
         assert!(result.trace.error.is_none(), "{:?}", result.trace.error);
-        merkle_events(&result.trace)
+        merkle_events(&chain).len()
     };
 
     assert_eq!(proven(to_bob(0)), 0);

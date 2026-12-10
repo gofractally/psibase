@@ -14,11 +14,11 @@ services = ["merkle"]
 
 [package.metadata.psibase.dependencies]
 Accounts = "0.29.0"
-# The package holding the `events` service: it keeps the block's tree, and
-# `merkle` hands it each leaf.
-EventsService = "0.29.0"
 HttpServer = "0.29.0"
 Transact = "0.29.0"
+# The package holding the `transact` service: this package's postinstall
+# has it name `merkle` the chain's event root service.
+TransactService = "0.29.0"
 
 [lib]
 crate-type = ["rlib"]
