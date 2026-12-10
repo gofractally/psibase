@@ -1786,6 +1786,26 @@ fn a_node_that_joined_gives_the_headers_it_was_given() {
     assert_eq!(checked(&genesis, &passed_on).unwrap().set, a_set(13));
 }
 
+/// A joiner keeps one proof, the one it was given last: what it kept
+/// before, of a newer set too, is gone with its headers.
+#[test]
+fn a_joiner_keeps_the_proof_it_was_given_last() {
+    let s = attested_bft_chain();
+    let newer = psinode::delta_proof::build(&s.shared).unwrap().expect("a proof");
+    let mut older = newer.clone();
+    older.reveal = reveal_record(&s, 13);
+    older.changes.truncate(older.changes.len().saturating_sub(1));
+    assert!(older.reveal.reveal < newer.reveal.reveal);
+    assert_ne!(older.changes, newer.changes);
+    let dir = tempfile::tempdir().unwrap();
+    let (_system_context, shared) = open(dir.path(), OpenMode::CreateNew);
+    let keep = psinode::delta_proof::keep_alone;
+    keep(&shared, &newer).unwrap();
+    assert_eq!(psinode::delta_proof::kept(&shared).unwrap(), Some(newer.clone()));
+    keep(&shared, &older).unwrap();
+    assert_eq!(psinode::delta_proof::kept(&shared).unwrap(), Some(older));
+}
+
 /// A reveal inside a change of the producers: the chain attests the set
 /// as any other (that is the state's, not the record's), but no proof
 /// is kept for that revealing block. A joiner is given the reveal before

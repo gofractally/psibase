@@ -136,11 +136,9 @@ fn attested(settings: &Settings, address: &str, host: &str, genesis: &Checksum25
     let chain = psinode_native::fork_db::ForkDb::new(system_context).map_err(|e| e.to_string())?;
     let found = crate::delta_proof::verify(&chain, genesis, &proof)
         .map_err(|e| format!("{address}: the proof of the attested delta set is refused: {e}. Nothing was applied"))?;
-    // Kept, for the node that joins from this one.
-    if older_than.is_some() {
-        crate::delta_proof::forget_kept(&shared)?;
-    }
-    crate::delta_proof::keep(&shared, &proof)?;
+    // Kept, for the node that joins from this one: the one proof this
+    // database, which has no state, keeps.
+    crate::delta_proof::keep_alone(&shared, &proof)?;
     // (for tests: the node this joins from goes on meanwhile)
     pause_for("proof");
     log::info!(target: "psinode",
