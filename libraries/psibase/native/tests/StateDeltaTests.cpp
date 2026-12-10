@@ -333,6 +333,57 @@ TEST_CASE("a block's delta: the canonical bytes and the id", "[state-delta]")
       ++count;
    }
    CHECK(count == 12);
+
+   // `refusedWhenApplied`: deltas a node refuses to apply
+   // (doc/consensus/state-deltas.md, section 14, rule 10). Each is applied
+   // to a store in PsitriDatabaseTests ("a delta with events0 is refused
+   // when it is applied"). Here, as in the Rust node's the_vectors
+   // (rust/node/psinode-native/src/state_delta.rs): the bytes are those
+   // of the changes, with their size and id; a reader reads them to the
+   // end; every record is of a database the form defines; and one at
+   // least is of the database that is no part of the chain's state.
+   REQUIRE(doc.HasMember("refusedWhenApplied"));
+   const auto& refused = doc["refusedWhenApplied"];
+   REQUIRE(refused.Size() >= 4);
+   for (const auto& v : refused.GetArray())
+   {
+      INFO(v["name"].GetString());
+      CHECK(std::string{v["applied"].GetString()} == "refused");
+      std::vector<Change> changes;
+      for (const auto& c : v["changes"].GetArray())
+      {
+         Change change{c["database"].GetUint(), unhex(c["key"].GetString()), {}, {}};
+         if (c["before"].IsString())
+            change.before = unhex(c["before"].GetString());
+         if (c["after"].IsString())
+            change.after = unhex(c["after"].GetString());
+         changes.push_back(std::move(change));
+      }
+      const auto delta = blockDelta(v["block"].GetUint(), changes);
+      CHECK(hex(delta) == v["delta"].GetString());
+      CHECK(delta.size() == v["size"].GetUint64());
+      CHECK(hex(fileId(delta).ref.id) == v["id"].GetString());
+      const auto  file = unhex(v["delta"].GetString());
+      Reader      reader{file};
+      std::size_t records = 0, notCovered = 0;
+      while (auto r = reader.next())
+      {
+         ++records;
+         const auto database = databaseOf(r->database);
+         REQUIRE(database.has_value());
+         if (!isCovered(*database))
+         {
+            CHECK(r->database == dbEvents0);
+            ++notCovered;
+         }
+      }
+      CHECK(records == v["changes"].Size());
+      CHECK(notCovered > 0);
+   }
+   // No case of the other list has such a record
+   for (const auto& v : doc["vectors"].GetArray())
+      for (const auto& c : v["changes"].GetArray())
+         CHECK(c["database"].GetUint() != dbEvents0);
 }
 
 TEST_CASE("bytes that are not a delta are refused", "[state-delta]")
