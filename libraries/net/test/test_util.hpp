@@ -153,12 +153,15 @@ struct TestNode
          node._recall_answer_time = std::chrono::milliseconds{0};
          node._recall_sync_time   = std::chrono::milliseconds{0};
       }
+      // Before the node can run anything: a node that is the chain's only
+      // producer starts its block as soon as it has its name, and a
+      // context that a stopped node gave back has no pool (cleanup below).
+      WasmMemoryCache::instance().init(*system);
       // (what psinode does with its options before it names the producer)
       if (configure)
          configure(node);
       node.set_producer_id(producer);
       node.load_producers();
-      WasmMemoryCache::instance().init(*system);
    }
    ~TestNode()
    {
