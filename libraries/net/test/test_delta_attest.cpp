@@ -1961,3 +1961,249 @@ TEST_CASE("delta attest: a made-up id is not kept and does not shut out the righ
    CHECK(leading->chain().deltaAttestAtHead().revealed == std::optional{ref});
    CHECK(leading->delta_attest_state().revealsRefused >= 2);
 }
+
+// A reveal inside a change of the producers
+// (delta-set-attestation.md, section 10, "A reveal inside a change of the
+// producers"): the chain attests the set as any other, but the node's
+// record of that revealing block never gets a proof, because the headers
+// from it to a proven block are not under one set of producers. A joiner
+// is given the reveal before the change (an older attested set, a longer
+// tail) until a reveal after the change is proven; then that one, with
+// the change's headers. A node that holds later records and not the
+// records of the changes before them (it joined) gives its own record on
+// the headers it was given.
+//
+// The twin of a_reveal_inside_a_change_of_the_producers_has_no_proof,
+// a_joiner_is_given_the_reveal_before_a_change_until_one_after_it_is_proven
+// and the second half of a_node_that_joined_gives_the_headers_it_was_given
+// in rust/node/psinode/tests/light_records.rs, which script their blocks;
+// here four producers make them. The change is kept pending by replacing
+// it in every block until the set is revealed (the test chain's Transact
+// refuses a change of the producers while one is pending, so by a verify
+// service more each time).
+TEST_CASE("delta attest: a reveal inside a change of the producers has no proof",
+          "[delta-attest][node][delta-proof][reveal-in-change]")
+{
+   TEST_START(logger);
+   boost::asio::io_context ctx;
+   NodeSet<any_node>       nodes(ctx);
+   for (std::string_view name : {"a", "b", "c", "d"})
+      nodes.add(AccountNumber{name});
+   nodes.connect_all();
+   boot(nodes[0], bft("a", "b", "c", "d"));
+   runFor(ctx, 15s);
+   const auto genesis = nodes[0].chain().get_block_id(2);
+   auto&      node    = nodes[0];
+   auto&      shared  = nodes.nodes[0]->system->sharedDatabase;
+   const auto record  = [&](BlockNum reveal)
+   {
+      const auto bytes = node.chain().lightRecord(DbId::deltaReveal, reveal);
+      REQUIRE(bytes.has_value());
+      return psio::from_pssz<DeltaRevealRecord>(*bytes);
+   };
+   // The block that revealed the set every node says is attested
+   const auto revealedAt = [&](BlockNum through)
+   {
+      REQUIRE(node.delta_set_attested().has_value());
+      REQUIRE(node.delta_set_attested()->second.through == through);
+      return node.delta_set_attested()->first;
+   };
+
+   const auto blockContext = [&]
+   {
+      BlockContext* block = nullptr;
+      for (int i = 0; i < 50 && !(block = nodes.getBlockContext()); ++i)
+         runFor(ctx, 100ms);
+      REQUIRE(block != nullptr);
+      return block;
+   };
+   const auto pending = [&]
+   {
+      return std::ranges::all_of(
+          nodes.nodes, [](auto& n) { return !!n->node.chain().get_head_state()->nextProducers; });
+   };
+
+   // A verify service, before anything else: its code is the chain's from
+   // here on, so the services of the same code that are added further
+   // down bring no code with them.
+   setVerify(blockContext(), "verify-0", "VerifyK1.wasm");
+   for (int i = 0; i < 50 && !pending(); ++i)
+      runFor(ctx, 100ms);
+   REQUIRE(pending());
+   runFor(ctx, 10s);
+   REQUIRE(!pending());
+   for (auto& n : nodes.nodes)
+      REQUIRE(!n->node.chain().get_head_state()->nextProducers);
+
+   // A set that is revealed with no change under way: the node has its
+   // proof, and gives it.
+   const auto        through1 = irreversibleOnAll(nodes);
+   const DeltaSetRef ref1{.through = through1, .id = Checksum256{1, 1, 1}};
+   for (auto& n : nodes.nodes)
+      n->node.delta_set_finished(ref1.through, ref1.id);
+   REQUIRE(waitAttested(ctx, nodes, through1, 30s));
+   runFor(ctx, 5s);
+   const auto reveal1 = revealedAt(through1);
+   provenReveal(node, reveal1, ref1);
+   const auto proof1 = delta_proof::build(shared);
+   REQUIRE(proof1.has_value());
+   CHECK(proof1->reveal == record(reveal1));
+   const auto found1 = checked(genesis, *proof1);
+   INFO("refused with: " << found1.refused);
+   REQUIRE(found1.found.has_value());
+   CHECK(found1.found->reveal == reveal1);
+   CHECK(found1.found->set == ref1);
+
+   // The next set: the producers commit to it, and the leaders hold the
+   // commits back until a change of the producers is under way.
+   for (auto& n : nodes.nodes)
+      n->node.chain().deltaAttestLeftOut = true;
+   const auto through2 = irreversibleOnAll(nodes);
+   REQUIRE(through2 > through1);
+   const DeltaSetRef ref2{.through = through2, .id = Checksum256{2, 2, 2}};
+   for (auto& n : nodes.nodes)
+      n->node.delta_set_finished(ref2.through, ref2.id);
+   runFor(ctx, 2s);
+   const auto changedBefore = node.chain().lightRecords(DbId::producerChange).size();
+   // The same producers in another order: a change of the consensus
+   // data and of nothing else. Then a verify service more in each block,
+   // of the code the chain has: each is a change of the auth services and
+   // replaces the change that is pending (the block it counts from moves
+   // on), so a change is under way for as long as the test goes on with
+   // it.
+   setProducers(blockContext(), bft("d", "c", "b", "a"));
+   for (int i = 0; i < 50 && !pending(); ++i)
+      runFor(ctx, 100ms);
+   REQUIRE(pending());
+   const auto begun = node.chain().get_head_state()->blockNum();
+   for (auto& n : nodes.nodes)
+      n->node.chain().deltaAttestLeftOut = false;
+   const auto attested2 = [&]
+   {
+      return std::ranges::all_of(nodes.nodes,
+                                 [&](auto& n)
+                                 {
+                                    const auto& attested = n->node.delta_set_attested();
+                                    return attested && attested->second.through >= through2;
+                                 });
+   };
+   for (char service = 'a'; !attested2() && service <= 'p'; ++service)
+   {
+      setVerify(blockContext(), "verify-" + std::string(1, service), "VerifyK1.wasm");
+      runFor(ctx, 1s);
+   }
+   REQUIRE(attested2());
+   // The revealing block is irreversible, and the change that began
+   // before the commits were let in is still under way: the set was
+   // revealed inside it.
+   REQUIRE(pending());
+   const auto reveal2 = revealedAt(through2);
+   INFO("the change is under way from block " << begun << "; block " << reveal2
+                                              << " reveals the set at block " << through2);
+   REQUIRE(reveal2 > begun);
+   // The change ends, and the chain goes on under its producers.
+   runFor(ctx, 20s);
+   for (auto& n : nodes.nodes)
+      REQUIRE(!n->node.chain().get_head_state()->nextProducers);
+   REQUIRE(node.chain().lightRecords(DbId::producerChange).size() > changedBefore);
+   const auto ended = node.chain().commit_index();
+   REQUIRE(ended > reveal2 + 10);
+
+   // The chain says the set is attested, as any other.
+   for (auto& n : nodes.nodes)
+   {
+      REQUIRE(n->node.delta_set_attested().has_value());
+      CHECK(n->node.delta_set_attested()->second == ref2);
+      CHECK(n->node.delta_set_attested()->first == reveal2);
+   }
+   // The record of its revealing block has no proof, on any node
+   const auto unproven = [&]
+   {
+      for (auto& n : nodes.nodes)
+      {
+         INFO("node " << n->node.producer_name().str());
+         const auto bytes = n->node.chain().lightRecord(DbId::deltaReveal, reveal2);
+         REQUIRE(bytes.has_value());
+         const auto row = psio::from_pssz<DeltaRevealRecord>(*bytes);
+         CHECK(row.reveal == reveal2);
+         CHECK(row.through == ref2.through);
+         CHECK(row.id == ref2.id);
+         CHECK(row.proofKind == DeltaRevealRecord::none);
+         CHECK(row.headers.empty());
+         CHECK(row.proof.empty());
+         CHECK(n->node.chain().lightRecordErrors() == 0);
+      }
+   };
+   unproven();
+   // So a joiner is given the reveal before the change, and accepts it.
+   {
+      const auto given = delta_proof::build(shared);
+      REQUIRE(given.has_value());
+      CHECK(*given == *proof1);
+      CHECK(delta_proof::build(shared, through2 + 1) == proof1);
+      CHECK(checked(genesis, *given).found == found1.found);
+   }
+
+   // A set revealed after the change, and proven: the joiner is given
+   // that one, with the headers of the change, and accepts it.
+   const auto through3 = irreversibleOnAll(nodes);
+   REQUIRE(through3 > reveal2);
+   const DeltaSetRef ref3{.through = through3, .id = Checksum256{3, 3, 3}};
+   for (auto& n : nodes.nodes)
+      n->node.delta_set_finished(ref3.through, ref3.id);
+   REQUIRE(waitAttested(ctx, nodes, through3, 30s));
+   runFor(ctx, 5s);
+   const auto reveal3 = revealedAt(through3);
+   const auto own3    = provenReveal(node, reveal3, ref3);
+   const auto proof3  = delta_proof::build(shared);
+   REQUIRE(proof3.has_value());
+   CHECK(proof3->reveal == own3);
+   REQUIRE(proof3->changes.size() > proof1->changes.size());
+   CHECK(std::equal(proof1->changes.begin(), proof1->changes.end(), proof3->changes.begin()));
+   const auto found3 = checked(genesis, *proof3);
+   INFO("refused with: " << found3.refused);
+   REQUIRE(found3.found.has_value());
+   CHECK(found3.found->reveal == reveal3);
+   CHECK(found3.found->revealId == node.chain().get_block_id(reveal3));
+   CHECK(found3.found->set == ref3);
+   CHECK(found3.found->changes > found1.found->changes);
+   // (without the headers of the change it is refused)
+   {
+      auto bad = *proof3;
+      bad.changes.resize(proof1->changes.size());
+      refusedFor(genesis, bad, "a change of the producers is missing or under way",
+                 "the change left out");
+   }
+   // The newest from before a block: the record inside the change is
+   // passed over, it has no proof
+   CHECK(delta_proof::build(shared, through3 + 1) == proof3);
+   CHECK(delta_proof::build(shared, through3) == proof1);
+   CHECK(delta_proof::build(shared, through2 + 1) == proof1);
+   CHECK(!delta_proof::build(shared, through1).has_value());
+   // The record of the reveal inside the change never gets one.
+   unproven();
+
+   // A node that has the later record and the block after its set's
+   // checkpoint, and no record of the changes of the producers (it joined
+   // by the first proof, with the headers a node gave it then): it gives
+   // its own record on those headers, and the next joiner accepts it.
+   {
+      auto joiner  = emptyDatabase();
+      auto given   = *proof3;
+      given.reveal = proof1->reveal;
+      delta_proof::keep(joiner, given);
+      CHECK(!delta_proof::build(joiner).has_value());
+      {
+         auto writer = joiner.createWriter();
+         joiner.kvPutSubjective(*writer, DbId::deltaReveal, psio::to_key(own3.reveal),
+                                psio::to_pssz(own3));
+      }
+      CHECK(!delta_proof::build(joiner).has_value());
+      logBlock(joiner, through3 + 1);
+      const auto passedOn = delta_proof::build(joiner);
+      REQUIRE(passedOn.has_value());
+      CHECK(passedOn->changes == proof3->changes);
+      CHECK(passedOn->reveal == own3);
+      CHECK(checked(genesis, *passedOn).found == found3.found);
+   }
+}
