@@ -1,4 +1,4 @@
-# Relay as channels, updateAuth and post: design note (revision 9)
+# Relay as channels, updateAuth and post: design note (revision 10)
 
 gofractally/psibase#2448. A NOTE ONLY: nothing here is built. Branch
 `claude/relay-channel-design`, from head `5c351c479a`, written against
@@ -140,28 +140,127 @@ What follows from it, with the rest of this note:
 - The scope line "a false chain is out of scope" stands, and is now said
   from the other side as well: no rule exists to tell a false line from a
   true one, because a channel never claimed to be the chain.
-- `createChannel` at an OLDER set with the changes to the present (the
-  rescue row of that call, PROPOSED in revision 6): it reads against
-  "proofs older than that day are not asked for". It is kept in the table
-  for now and marked: either it goes, or it is said to be an exception
-  that exists only to take a message addressed to a set no channel holds.
-  STILL OPEN.
+- A channel is never created at an older set (decided, revision 10
+  below).
 
-**What is still open: showing that a registration does NOT link.** The
-person registering chooses what history to give, and a block of a settled
-set names only that set. So:
+## A registration: in office now, and no change skipped (revision 10)
 
-| Way | What it takes | What it leaves |
-|---|---|---|
-| a. Nothing is shown (the note as it stood) | The client's rule prevents the duplicate when clients follow it; the link rule repairs it: whoever later carries the older channel through the younger's starting set merges them. The earlier ruling | A duplicate can be made on purpose, and lives until somebody extends the older channel. It harms nobody's funds (per-lane books), it splits liquidity |
-| b. The registration carries the changes back through a WINDOW | PROPOSED: `createChannel` must carry the other chain's changes whose end lies within the window W before the recent block (W = message life + margin, the window channels keep sets for), each proven by the set before it, oldest first. Relay looks up every set on that path. One is held: the registration is that channel, advanced. None is: a channel is created | A channel whose head is older than W is not found. Such a channel can no longer post or void anything (its sets are outside every message's window), so a second channel beside it strands nothing; it is still merged if it is ever advanced. This is "back as far as the heads of the channels held" made checkable: a head worth linking to is inside W |
-| c. The registration carries the whole descent from the first block | What head does today (`DescentClaim`). Shows there is no link to any channel, whatever its age | Brings the origin back as a thing every registration proves and grows without bound; the opposite of point 1 |
+The ruling: a channel cannot be created with a set that is not in office
+when the channel is created, AND a change of producers cannot be skipped
+to present a later state of a channel as a new one.
 
-Way b needs the other chain to give its changes by time (its own table,
-"This chain's own table", already lists every set with the end of its
-change), and a chain whose set did not change within W gives none, which
-is the common case and costs nothing. PROPOSED: b. The model below must
-show that no funds depend on the choice between a and b.
+**1. No channel at an older set (decided).** The row of `createChannel`
+that created a channel at an older set with the changes to the present
+(the "rescue", proposed in revision 6) is removed. What the users of a
+stale channel do instead: the channel is FOLLOWED FORWARD by its changes.
+A change was signed when it happened and does not expire, so anyone can
+bring a channel from the set it holds to the present with `updateAuth`,
+whenever. A message addressed to a set that no channel here ever held has
+no channel to arrive on: it expires and is voided at its origin when a
+channel reaches it, or is lost with the channel that never came. A channel
+nobody follows forward is dead in the plain sense: it can post nothing new
+(point 4).
+
+**2. Showing that nothing was skipped: the walk back (PROPOSED mechanism,
+from the words "we only have to track back as far as the head of all
+current channels we know about to make sure it cannot link").** A
+registration carries:
+
+- a recent block committed by the set S it registers (S is in office now:
+  as before);
+- the other chain's changes of producers BACKWARD from S, contiguous and
+  hash-linked: each change's starting header commits to {the set before,
+  the set after} (`consensusState`, "Does a change's proof point at the
+  set before it?"), and is verified forward from the set before, as
+  `check_change` does today. Relay computes the hash of every set on the
+  path.
+
+The walk ends, and relay decides, at the first of:
+
+| Where the walk arrives | What it is |
+|---|---|
+| (i) The set a channel here holds as its head (S itself, or a set on the path) | THAT CHANNEL'S UPDATE. The changes from there to S are applied to it (`updateAuth`) and its id is answered. It is never a new channel |
+| (ii) A change that ENDED before now − W | NEW. Every set that left office in the last W is on the path and none is a live channel's head, so the line is not a later state of any live channel. A channel is created at S |
+| (iii) The chain's first block (the set has no change before it) | NEW, for the same reason: there is nothing further back |
+
+A path that stops anywhere else is refused: "the changes do not reach far
+enough back".
+
+**3. Why the bound is W, and not "the oldest head held".** The words say
+"as far back as the heads of the channels we know about". Taken literally
+the bound would be the time the OLDEST head held took office, and one
+network whose producers have not changed for years (or one channel nobody
+follows) would make every other network's registration walk back years,
+or to its first block. So the bound is by liveness instead: only a LIVE
+channel's head needs to be found, and a head that left office more than W
+ago belongs to a channel that is not live (point 4). The walk is then at
+most the changes of the last W plus one.
+
+**4. When a channel is live.** W is the window of this note (message life
++ void window + clock margin: 30 days on head's numbers). A channel is
+live while its head is in office on the other chain, or left office less
+than W ago. Once its head has been out of office longer than W:
+
+- nothing can be posted on it (every message provable under its sets is
+  past its window);
+- what this chain sends on its lanes carries a view the other chain no
+  longer takes ("The staleness bound of a view");
+- so until somebody follows it forward it does nothing, and a
+  registration need not find it.
+
+Relay cannot see by itself that a head left office; it does not need to:
+the walk's rule (ii) is stated in the registration's own proven times.
+
+**5. The times, and who could lie about them.**
+
+| | |
+|---|---|
+| Where a time comes from | The header of the block that ENDS a change. `time` is a fixed member of the header's bytes, the block id is the hash of those bytes, and the commits (or, out of a crash-tolerant set, the producer's block signature) sign the id. So the time of a change is signed by the sets that made it. A registrant cannot alter it |
+| Whose clock | The other chain's, for every change. "now" in (ii) is THIS chain's block time. The two are tied only at the present, by the recent block (within R). A past time is the other chain's word |
+| A registrant lying | Cannot: it has no signature to give for another time |
+| A network's producers backdating the end of a change, to have a later state of a live channel taken as new | They would have to do it when the change happens, before anybody is deceived, and it is a fault of a deciding share of that network's producers: out of scope, as a false chain is. What it gets them is a second channel of their own network |
+| A network whose clock ran wrong in the past | Its changes may look older or newer than they were. Older: a live channel is missed and a second channel is made (repaired as in point 7). Newer: the walk is longer than needed. OPEN whether anything more is wanted |
+
+**6. Cases.**
+
+| Case | What happens |
+|---|---|
+| Two channels here hold the SAME set as head | Cannot be created so: a registration of a set that a channel holds is that channel (row (i), and `createChannel`'s own first rule). It can only arise when a stale channel is followed forward into a set where a newer channel started: point 7 |
+| The same set on two different networks | Excluded by the one requirement on producers (a key is never used on two chains): the hash of a set covers its keys |
+| A network whose set never changed since before now − W | The path has NO change in it. What shows that S was in office before now − W: the change INTO S (kept by its nodes for good), whose end is older than now − W: row (ii) with a path of one change; or the first block, row (iii). A constant cost. This is the case that breaks "the oldest head" and not W |
+| A network younger than W | The path runs to its first block: row (iii) |
+| The path passes a set that is on a channel's LIST but not its head, and never reaches that head | The line parted from that channel's line after that set: two different sets followed one set. That is a line signed with a retired set's keys. It is another channel (the restatement above): created. PROPOSED; refusing it is the alternative |
+| A change is pending on the other chain (two sets in office) | S is registered as the set in office (decision 5); the walk is the same |
+| A set that recurs | The path may meet a head's hash at an earlier term of the same set. It is still that channel's line: row (i), by the rules of "A set that recurs" |
+| Many changes inside W | The path is long. A network that changes producers very often may not fit one transaction's proofs. OPEN: a registration built up over several transactions, or a cap on how often a set may change that the design states |
+
+**7. What is left of the link rule.** Within W nothing is left to repair:
+a registration cannot be a later state of a live channel. Outside W, one
+case remains: channel X went stale for longer than W, channel Y was then
+created on the same line, and somebody follows X forward. X's changes
+arrive at Y's starting set. Two answers, OPEN:
+
+- **The merge**, as in "Linking" below: Y becomes an alias of X, nothing
+  moves, value on either's lanes keeps its way home. It keeps one more
+  rule and the alias machinery.
+- **X is dead:** a channel whose head has been out of office longer than W
+  can no longer be followed forward (relay sees it in the first change out
+  of the head: it ended more than W ago). No alias, no merge, one channel a
+  live line. What it strands: whatever still sits on X's lanes after W
+  with nobody having brought X forward in all that time; anyone could
+  have, at any moment, for the price of a transaction.
+
+"The channel is followed forward by its changes, or it is dead" reads as
+the second. It is marked OPEN because the first was the standing proposal
+and the choice decides whether the alias machinery is built at all.
+
+**8. The client's rule after this.** "The client's rule" below asked a
+client to read the other chain's sets for the window and extend rather
+than create. That is now what a registration MUST carry, and relay
+checks it: the client fetches the changes of the last W from the other
+chain's own table and its node's records, and sends them with the recent
+block. A client that sends too few is refused in words that say how far
+back to go.
 
 ## Words
 
@@ -186,7 +285,8 @@ show that no funds depend on the choice between a and b.
 | A crash-tolerant set | DECIDED: allowed. There are no commits; the proof is the block's own signature by its producer over the id, as head checks for a change out of such a set (`check_change`). The channel is MARKED as resting on one producer's word, from creation, for good |
 | If a channel holds this set now | It is returned. Nothing is created |
 | `changes` given, from an EXISTING channel | The changes of producers from that channel's held set to the starting set. That channel is then ADVANCED and returned, and nothing is created (the same as `updateAuth`) |
-| `changes` given, from an OLDER set that no channel holds | PROPOSED: the channel is created AT THE OLDER SET, already advanced to the set that signed the recent block. The retired set signs nothing new: each change was signed when it happened, and the recency is the current set's. This is the rescue for a message addressed to a channel nobody made in time. What it may post is bounded, like any channel's, by its sets with their end times |
+| A set that is not in office now | REFUSED, with or without changes (decided, revision 10): a channel is created at the set in office and at no other |
+| What every creation carries | The other chain's changes BACKWARD from the starting set until a channel's head, a change older than W, or the first block: "A registration: in office now, and no change skipped" |
 | Otherwise | A channel is created. It stores its starting set, the time of its starting block (when its held term is known to have begun), and the set as held. For good |
 | What a channel can post | Whatever is proven under a set on its list, inside that set's window. NOT "nothing before its starting block": that guards no honest case (a message of the same term from before the starting block is a true message of the same producers), and it would block a filled-in term's messages on a channel first created after it. The owner's "if not genesis this channel cannot prove old message" is then a consequence, not a check: a channel cannot post under sets it has never been given. The starting block's TIME is kept only as when the held term is known to have begun |
 | The chain | Not named. The line of sets is the chain, as far as relay knows |
@@ -394,7 +494,9 @@ Y's lanes on this chain (no way home); the whole pool of Y's lanes on the
 other chain. Everything keyed by Y on both chains, lost to a race anybody
 can win at every change of producers.
 
-**It cannot be "dead" while the older-set channel exists.** A channel
+**(Before revision 10; the older-set creation it speaks of is gone.)** It
+was: the younger cannot be "dead" while an older-set channel may be
+created. A channel
 created at an old set with the changes given (the rescue of
 `createChannel`) passes through the starting set of every channel in use
 that began after it, and so nullifies them all. Under the merge that is
@@ -598,8 +700,9 @@ word. Marked here, none dropped.
 | 0b | `send` refused while the sending chain is crash-tolerant (proposed), or a post on a later block's signature |
 | 1 | The numbers: message life (1 to 22 days on head), void window (7 days), clock margin (1 day) |
 | 2 | SETTLED in substance (revision 9): a registration that links to a channel held is that channel, so "nullified" is the merge and the younger is never dead. The alias mechanics stay proposed |
-| 2b | NEW (revision 9): how a registration shows it does not link: nothing (a), the changes back through the window W (b, proposed), or the whole descent (c) |
-| 2c | NEW (revision 9): whether `createChannel` at an older set (the rescue) stays, against "proofs older than the day of registration are not asked for" |
+| 2b | CONSTRAINED (revision 10): a registration must not be a later state of a channel held presented as new. The mechanism is PROPOSED: the walk back, ending at a channel's head (an update), at a change older than W, or at the first block (new). Open inside it: a clock that ran wrong, a path that parts from a channel's list, a path too long for one transaction |
+| 2c | SETTLED (revision 10): no channel is created at an older set. A stale channel is followed forward by its changes |
+| 2d | NEW (revision 10): a channel stale for longer than W that is followed forward into a newer channel's starting set: the merge, or the stale one can no longer be followed (dead) |
 | 3 | R, how recent the block that starts a channel must be (proposed: 10 minutes back, 1 ahead) |
 | 4 | The staleness bound of a view (at least life + margin), or none at all |
 | 5 | Whether a set with a change pending may start a channel, as the set in office (proposed: yes) |
@@ -710,5 +813,6 @@ functions, as the merkle service runs `merkle_core::handler`.
 | 5 | `817a8d33c0` | False chains out of scope; a change that links to an existing channel nullifies the newer one, as a merge; the client's rule; the rules marked by what they guard; no chain id anywhere, on the stated requirement that producers do not share keys between chains; the fourth review (`send` on a crash-tolerant chain, the older-set channel and its starting block, a fresh proof on a first sign-in); rewritten as one read |
 | 6 | `79dc9b969e` | The fifth review, worked in: a set that recurs (a chain of changes between sets on the list fills in what a channel missed); `updateAuth` from any set on the list; a merge that moves nothing and is transitive, with the older taking the younger's sets where the younger is ahead; the notice's `fromStart` as addressed; the younger cannot be simply dead while a channel may be created at an older set |
 | 7 | `d0519228c0` | The sixth review: for a set that recurs, the latest end time kept, a change that ended before the held term began is a fill-in and never an advance, and a chain must end on the list or pass the set held; "nothing before its starting block" dropped as a rule; the count of rules a recurring set costs, against the native alternative |
-| 9 | this | The channel restated: defined by the set in office on the day it was registered, not from the origin; tracing back only to find a channel already held; so no endorsement and no "real" channel. Decision 2 settled as the merge; two new open points (how a registration shows it does not link; whether the older-set rescue stays) |
+| 10 | this | A registration is of the set in office now and skips no change: no channel at an older set (the rescue removed); the walk back to a channel's head, a change older than W, or the first block, with its attacks; what is left of the link rule |
+| 9 | `22a72997e4` | The channel restated: defined by the set in office on the day it was registered, not from the origin; tracing back only to find a channel already held; so no endorsement and no "real" channel. Decision 2 settled as the merge; two new open points (how a registration shows it does not link; whether the older-set rescue stays) |
 | 8 | `11482dac18` | The seventh review: `void` always marks, and on a chain that cannot prove its blocks the notice waits for `notify`; at a merge the older channel takes the younger's held-term time with its sets |
