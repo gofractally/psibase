@@ -39,11 +39,16 @@
 // at all, under a verify service that comes in with it (the first change
 // of a chain sets both sides).
 //
-// The twins of a_change_to_claims_under_a_verify_service (three tests)
-// and
-// producers_are_not_moved_to_claims_under_a_verify_service_in_the_block_that_installs_it
-// in rust/node/psinode/tests/consensus_sim/joint.rs, with the controls
-// and the faults beside them.
+// The last two are of what CFT counts for a set while a change is
+// pending: a confirmation or a vote under the claim that set has for the
+// producer.
+//
+// The twins of a_change_to_claims_under_a_verify_service (three tests),
+// producers_are_not_moved_to_claims_under_a_verify_service_in_the_block_that_installs_it,
+// a_cft_change_to_claims_whose_keys_no_node_holds_does_not_end and
+// cft_producers_that_hold_their_new_keys_change_keys in
+// rust/node/psinode/tests/consensus_sim/joint.rs, with the controls and
+// the faults beside them.
 
 #include <psibase/OpenSSLProver.hpp>
 #include <psibase/headerValidation.hpp>
@@ -64,6 +69,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 using namespace psibase;
@@ -568,4 +574,192 @@ TEST_CASE("producers with keys from the first block", "[keyed-change][keyed-boot
    for (std::size_t n = 0; n < names.size(); ++n)
       if (n != *leader)
          CHECK(net[n].chain().commit_index() + 2 >= net[watch].chain().commit_index());
+}
+
+// CFT counts what a producer confirms for a set, and its vote, when it
+// is signed under the claim that set has for the producer; the leader's
+// own block and a candidate's own vote count for a set when the node
+// signs under that set's claim for it.
+//
+// Two of three producers with keys are given keys that no node holds.
+// What they sign under the keys they have does not count for the next
+// set, so the change does not end and its block is not irreversible. The
+// rows: the producer that keeps its key is the leader (the two others'
+// confirmations do not count), or a follower (the leader's own block does
+// not count). The leader gives up when its blocks are not confirmed, and
+// nobody is elected after it: a candidate needs the votes of both sets,
+// and of the next set one producer alone can sign under its claim.
+TEST_CASE("a CFT change to claims whose keys no node holds does not end",
+          "[keyed-change][cft-claim]")
+{
+   TEST_START(logger);
+   const bool leaderKeeps = GENERATE(true, false);
+   INFO((leaderKeeps ? "the leader keeps its key" : "a follower keeps its key"));
+   const std::vector<std::string_view>         names = {"a", "b", "c"};
+   Net                                         net;
+   std::vector<std::shared_ptr<OpenSSLProver>> held;
+   std::vector<Producer>                       producers;
+   for (auto name : names)
+   {
+      auto ecc    = std::make_shared<OpenSSLProver>(verifierFor(KeyType::secp256k1));
+      auto prover = std::make_shared<CompoundProver>();
+      prover->add(ecc);
+      held.push_back(ecc);
+      net.add(name, prover);
+      producers.push_back(Producer{AccountNumber{name}, ecc->get()});
+   }
+   net.mesh();
+   boot(net[0], CftConsensus{producers}, true);
+   runFor(net.ctx, 20s);
+   REQUIRE(net[0].chain().commit_index() > 5);
+   for (auto& n : net.nodes)
+      REQUIRE(!n->node.chain().get_head_state()->nextProducers);
+   const auto isLeader = [&](std::size_t n)
+   {
+      auto& consensus = net[n].consensus();
+      using State     = std::remove_cvref_t<decltype(consensus)>::producer_state;
+      return consensus._state == State::leader;
+   };
+
+   // The node that is building a block is the leader
+   std::optional<std::size_t> leader;
+   for (std::size_t n = 0; n < names.size(); ++n)
+      if (net[n].chain().getBlockContext())
+         leader = n;
+   REQUIRE(leader.has_value());
+   REQUIRE(isLeader(*leader));
+   const std::size_t keeps = leaderKeeps ? *leader : (*leader + 1) % names.size();
+   // The two others are given keys that nobody holds
+   std::vector<std::shared_ptr<OpenSSLProver>> nobody;
+   std::vector<Producer>                       next;
+   for (std::size_t i = 0; i < names.size(); ++i)
+   {
+      if (i == keeps)
+         next.push_back(producers[i]);
+      else
+      {
+         nobody.push_back(std::make_shared<OpenSSLProver>(verifierFor(KeyType::secp256k1)));
+         next.push_back(Producer{AccountNumber{names[i]}, nobody.back()->get()});
+      }
+   }
+   Logged   logged;
+   BlockNum changedAt = 0;
+   {
+      auto* block = net[*leader].chain().getBlockContext();
+      REQUIRE(block != nullptr);
+      changedAt = block->current.header.blockNum;
+      setProducers(block, CftConsensus{next});
+   }
+   runFor(net.ctx, 40s);
+   const auto rows = [&]
+   {
+      std::string text;
+      for (std::size_t n = 0; n < names.size(); ++n)
+      {
+         const auto* head = net[n].chain().get_head_state();
+         text += std::string{n ? "; " : ""} + std::string{names[n]} + ": head " +
+                 std::to_string(head->blockNum()) + ", irreversible " +
+                 std::to_string(net[n].chain().commit_index()) + ", the change is " +
+                 (head->nextProducers ? "pending" : "ended") + (isLeader(n) ? ", leader" : "");
+      }
+      return text;
+   };
+   WARN("the leader was " << names[*leader] << ", " << names[keeps]
+                          << " keeps its key; the change was announced by block " << changedAt
+                          << "; 40 s later: " << rows());
+   for (std::size_t n = 0; n < names.size(); ++n)
+   {
+      INFO(names[n]);
+      const auto* head = net[n].chain().get_head_state();
+      CHECK(head->blockNum() >= changedAt);
+      CHECK(!!head->nextProducers);
+      CHECK(net[n].chain().commit_index() < changedAt);
+   }
+
+   // The leader gave up when its blocks were not confirmed, and the
+   // nodes hold elections from there. Nobody is elected, so no block is
+   // made.
+   std::vector<BlockNum> heads;
+   for (std::size_t n = 0; n < names.size(); ++n)
+      heads.push_back(net[n].chain().get_head_state()->blockNum());
+   const auto electionsBefore = logged.count("Starting leader election");
+   bool       elected         = false;
+   for (int i = 0; i < 60; ++i)
+   {
+      runFor(net.ctx, 1s);
+      for (std::size_t n = 0; n < names.size(); ++n)
+         elected = elected || isLeader(n);
+   }
+   const auto elections = logged.count("Starting leader election") - electionsBefore;
+   WARN("60 s later, after " << elections << " more elections: " << rows());
+   CHECK(elections >= 3);
+   CHECK(!elected);
+   for (std::size_t n = 0; n < names.size(); ++n)
+   {
+      INFO(names[n]);
+      const auto* head = net[n].chain().get_head_state();
+      CHECK(head->blockNum() == heads[n]);
+      CHECK(!!head->nextProducers);
+      CHECK(net[n].chain().commit_index() < changedAt);
+   }
+}
+
+// The control: the producers go from one key to another and every node
+// holds its new key. Each signs under both claims while the change is
+// pending, and the change ends.
+TEST_CASE("CFT producers that hold their new keys change keys", "[keyed-change][cft-claim]")
+{
+   TEST_START(logger);
+   const std::vector<std::string_view> names = {"a", "b", "c"};
+   Net                                 net;
+   // (each node holds three keys: the one it boots with and two more)
+   std::vector<std::vector<std::shared_ptr<OpenSSLProver>>> held(3);
+   for (auto name : names)
+   {
+      auto prover = std::make_shared<CompoundProver>();
+      for (auto& keys : held)
+      {
+         keys.push_back(std::make_shared<OpenSSLProver>(verifierFor(KeyType::secp256k1)));
+         prover->add(keys.back());
+      }
+      net.add(name, prover);
+   }
+   net.mesh();
+   const auto under = [&](std::size_t key)
+   {
+      std::vector<Producer> producers;
+      for (std::size_t i = 0; i < names.size(); ++i)
+         producers.push_back(Producer{AccountNumber{names[i]}, held[key][i]->get()});
+      return CftConsensus{producers};
+   };
+   boot(net[0], under(0), true);
+   runFor(net.ctx, 20s);
+   REQUIRE(net[0].chain().commit_index() > 5);
+   for (std::size_t key : {1, 2})
+   {
+      INFO("the change to key " << key);
+      {
+         auto* block = net.getBlockContext();
+         REQUIRE(block != nullptr);
+         setProducers(block, under(key));
+      }
+      const auto expected = held[key][0]->get();
+      REQUIRE(waitFor(net, 120,
+                      [&]
+                      {
+                         return std::ranges::all_of(
+                             net.nodes,
+                             [&](auto& n)
+                             {
+                                const auto* head = n->node.chain().get_head_state();
+                                return !head->nextProducers &&
+                                       head->producers->getClaim(AccountNumber{"a"}) ==
+                                           std::optional{expected};
+                             });
+                      }));
+      CHECK(goesOn(net));
+   }
+   const auto irreversible = net[0].chain().commit_index();
+   for (auto& n : net.nodes)
+      CHECK(n->node.chain().commit_index() + 2 >= irreversible);
 }
