@@ -53,6 +53,12 @@ pub struct DeltaAttestState {
     slot_seen: Option<(BlockNum, Checksum256)>,
     /// The checkpoints this node has committed to.
     committed: Vec<BlockNum>,
+    /// The id this node was first told of its own set at each of the
+    /// newest checkpoints ([`Node::delta_set_finished`]).
+    own_sets: Vec<(BlockNum, Checksum256)>,
+    /// How many times this node was told of its own set at a checkpoint
+    /// again with another id.
+    pub own_sets_changed: u64,
     /// For tests (`PSINODE_RS_TEST_DELTA_COMMIT=old-key`): the key this
     /// process signed its first commit with.
     first_claim: Option<psibase::Claim>,
@@ -73,10 +79,34 @@ pub struct DeltaAttestState {
     pub reveals_refused: u64,
 }
 
+/// How many of its own sets' ids a node keeps to tell a changed one by.
+const OWN_SETS_KEPT: usize = 64;
+
 impl Node {
     /// This node has the set `id` at the checkpoint `through`.
     pub fn delta_set_finished(&mut self, through: BlockNum, id: Checksum256) {
         self.chain.know_delta_set(DeltaSetRef { through, id });
+        // The node's own set at a checkpoint has one id. Told another
+        // (its merge made other bytes from the same blocks: a fault of
+        // the node, or its files were changed), it stays committed to
+        // the first: a producer commits once to a checkpoint.
+        match self.delta_attest.own_sets.iter().find(|(known, _)| *known == through) {
+            Some((_, first)) if *first != id => {
+                self.delta_attest.own_sets_changed += 1;
+                log::error!(target: "consensus",
+                    "Delta set: this node made its set at block {through} twice with different ids: {} first, {} now. It stays committed to the first",
+                    psio::hex::to_hex(first).to_lowercase(),
+                    psio::hex::to_hex(&id).to_lowercase());
+            }
+            Some(_) => {}
+            None => {
+                self.delta_attest.own_sets.push((through, id));
+                let known = self.delta_attest.own_sets.len();
+                if known > OWN_SETS_KEPT {
+                    self.delta_attest.own_sets.drain(..known - OWN_SETS_KEPT);
+                }
+            }
+        }
         if self.embedded_follower || self.delta_attest.committed.contains(&through) {
             return;
         }

@@ -447,3 +447,21 @@ fn a_block_within_a_change_of_the_producers_is_not_attested_and_the_next_checkpo
     assert!(wait_attested(&mut sim, through, secs(60)), "{}", sim.describe());
     sim.assert_one_head();
 }
+
+/// A node told of its own set at a checkpoint again with another id
+/// stays committed to the first, and says so.
+#[test]
+fn a_node_told_of_its_own_set_with_another_id_stays_committed_to_the_first() {
+    let mut sim = Sim::new(seed_or(331));
+    sim.setup(&cft(&["a"]));
+    sim.run_for(secs(5));
+    let through = sim.min_commit();
+    finish(&mut sim, 0, through, id_of(through));
+    finish(&mut sim, 0, through, id_of(through));
+    assert_eq!(sim.node(0).delta_attest.own_sets_changed, 0, "the same id again is nothing");
+    finish(&mut sim, 0, through, id_of(through + 1000));
+    assert_eq!(sim.node(0).delta_attest.own_sets_changed, 1);
+    assert_eq!(sim.node(0).delta_attest.commits_made, 1);
+    assert!(wait_attested(&mut sim, through, secs(10)), "{}", sim.describe());
+    assert_eq!(revealed(&sim, 0), Some(DeltaSetRef { through, id: id_of(through) }), "the first id is the one revealed");
+}
