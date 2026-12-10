@@ -1477,6 +1477,24 @@ impl Node {
         self.set_view(committed.info.header.term)?;
         if !self.chain.in_best_chain(&committed.xid()) {
             self.verify_commit(&committed)?;
+            // The commits of a quorum have the effect they have when they
+            // arrive as messages (`on_commit`): fork choice is confined to
+            // the descendants of the block they commit. Without this the
+            // block is irreversible in the node's books and never its
+            // head, where the last `set_subtree` named a block that it
+            // does not descend from (a block the node holds as prepared on
+            // a fork that the producers left): the blocks on it are stored
+            // "outside current tree", none is a candidate, none is
+            // executed, and `on_accept_block` below never commits. A node
+            // that is sent no commit messages (they go to the producers)
+            // stayed on its fork for good. The proof was verified above
+            // against the producers in force at the committed block, both
+            // sets of a joint consensus.
+            // (The C++ has this line commented out since 5f828dc71,
+            // "Rework consensus to ensure convergence", with no reason
+            // given: `validate_aux_consensus_data`, bft.hpp.)
+            self.chain
+                .set_subtree(committed.block_id(), "made irreversible by a subsequent block")?;
             // fork switch will be handled by the caller
             let entry = self
                 .bft

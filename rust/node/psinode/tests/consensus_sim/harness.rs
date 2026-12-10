@@ -1626,8 +1626,14 @@ impl SingleNode {
         self.send(block.message());
     }
 
-    /// Sends without letting anything run (C++ `send0`).
+    /// Sends without letting anything run (C++ `send0`). On a new
+    /// connection if the node closed the last one (it does when a peer
+    /// sends it what is not valid).
     pub fn send0(&mut self, message: Message) {
+        if !self.sim.links[self.link].up {
+            self.link = self.sim.connect_puppet(0, 0);
+            self.sim.settle();
+        }
         self.sim.puppet_send_on(self.link, &message);
     }
 

@@ -247,50 +247,46 @@ fn bft_one_forgetful_producer_is_tolerated() {
 }
 
 // ---------------------------------------------------------------------------
-// A DEFECT THAT THE FUZZER FOUND (`SIM_FUZZ_SEED=1135 SIM_FUZZ_KIND=joint`).
-// This test fails, and is kept failing until the node is fixed.
+// A node on a fork that the producers left (found by the fuzzer:
+// `SIM_FUZZ_SEED=1135 SIM_FUZZ_KIND=joint`).
+//
+// The producers are BFT `{b, c, d, e}`; the node under test, `a`, is in
+// the set `{a, .., g}` that a block proposes. No more than one producer is
+// faulty (`d`, which only stops), and nobody signs anything it may not:
+//
+// * `b` leads view 4: block 1, then block 2, which changes the producers.
+//   `b`, `c` and `d` prepare block 1, and only `a` sees all three prepares
+//   (`d` stops; `b` and `c` each see their own).
+// * View 5 is `c`'s. `b`, `c` and `e` have seen no block prepared and say
+//   so; that is a quorum, and `c` rightly builds on the root. `b`, `c`
+//   and `e` prepare and commit `c`'s block: it is irreversible.
+//
+// `a` holds block 1 as prepared and is on block 2, where the new set is
+// pending. For it, view 5 needs five of the seven new producers as well;
+// but there is no new set on the chain that won, so those never speak, and
+// its own view change (block 1) is above what the leader named. The view
+// never becomes ready for `a`, and `c`'s blocks are "outside current tree"
+// (`ForkDb::insert`): stored, and not candidates for the head. `a` is sent
+// no commit messages: a producer sends those to the producers, and on the
+// chain that won `a` is not one. The blocks are all it gets.
+//
+// Before, the proof of irreversibility in those blocks was verified and
+// then had no effect (`validate_aux_consensus_data` did not move the
+// subtree as `on_commit` does): the node stayed on its fork, in the
+// fuzzer's run for 1200 s of a network without faults, connected to every
+// producer.
 // ---------------------------------------------------------------------------
 
-/// A node is left for good on a fork that the chain has abandoned, though
-/// it is sent the blocks that are irreversible and the proof that they are.
-///
-/// The producers are BFT `{b, c, d, e}`; the node under test, `a`, is in
-/// the set `{a, .., g}` that a block proposes. No more than one producer is
-/// faulty (`d`, which only stops), and nobody signs anything it may not:
-///
-/// * `b` leads view 4: block 1, then block 2, which changes the producers.
-///   `b`, `c` and `d` prepare block 1, and only `a` sees all three prepares
-///   (`d` stops; `b` and `c` each see their own).
-/// * View 5 is `c`'s. `b`, `c` and `e` have seen no block prepared and say
-///   so; that is a quorum, and `c` rightly builds on the root. `b`, `c`
-///   and `e` prepare and commit `c`'s block: it is irreversible.
-///
-/// `a` holds block 1 as prepared and is on block 2, where the new set is
-/// pending. For it, view 5 needs five of the seven new producers as well;
-/// but there is no new set on the chain that won, so those never speak, and
-/// its own view change (block 1) is above what the leader named. The view
-/// never becomes ready for `a`, and `c`'s blocks are "outside current
-/// tree" (`ForkDb::insert`): they are stored and never looked at, so the
-/// proof of irreversibility that they carry (`commitNum`, and the commits
-/// in `auxConsensusData`) is never read.
-///
-/// The commit messages themselves would move it (with them this test
-/// passes: "Setting subtree committed by a quorum of producers"). But a
-/// producer sends its commits to the producers (`multicast_producers_after_block`),
-/// and on the chain that won `a` is not one: the blocks are all it gets.
-/// In the fuzzer's run the node stayed on its fork for 1200 s of a network
-/// without faults, connected to every producer, while they made 1200
-/// blocks.
-///
-/// What should hold: a block that a quorum of the producers in force at
-/// that block committed is irreversible for every node that is sent the
-/// proof, whatever the node has prepared and whatever set is pending on
-/// its fork.
-///
-/// (The C++ `ForkDb::insert` has the same branch; whether the C++ node
-/// behaves the same has not been run.)
-#[test]
-fn defect_a_node_on_an_abandoned_fork_with_a_pending_producer_change_does_not_follow_the_irreversible_chain() {
+struct LeftFork {
+    node: SingleNode,
+    /// `b`'s blocks of view 4, the second of which changes the producers.
+    block1: TestBlock,
+    block2: TestBlock,
+    /// `c`'s block of view 5 on the root, prepared by `b`, `c` and `e`.
+    other1: TestBlock,
+}
+
+fn left_fork() -> LeftFork {
     let mut node = SingleNode::new(&["b", "c", "d", "e"]);
     let root = node.head_arg();
     for producer in ["b", "c", "d"] {
@@ -314,21 +310,158 @@ fn defect_a_node_on_an_abandoned_fork_with_a_pending_producer_change_does_not_fo
     for producer in ["b", "c", "e"] {
         node.send(make_prepare(&other1, producer));
     }
+    assert_eq!(node.head_id(), block2.id(), "the test's premise: the view is not ready for a");
+    assert!(node.node().chain.get_state(&other1.id()).is_some(), "c's block is kept");
+    LeftFork {
+        node,
+        block1,
+        block2,
+        other1,
+    }
+}
+
+/// A block that a quorum of the producers in force at that block
+/// committed is irreversible for a node that is sent the proof in a later
+/// block, whatever the node has prepared and whatever set is pending on
+/// its fork: it leaves its fork for it.
+#[test]
+fn a_node_on_a_fork_the_producers_left_follows_the_proof_of_irreversibility_in_a_block() {
+    let LeftFork {
+        mut node,
+        block1,
+        block2,
+        other1,
+    } = left_fork();
+    let irreversible = node.sim.nodes[0].commit_index();
     // (a is not sent the commits themselves)
-    // ... and the next blocks say so, the first with the proof.
     let other2 = make_block_confirming(&other1, "c", 5, make_block_confirm(&other1, &["b", "c", "e"], None));
     node.send_block(&other2);
+    assert!(!node.failed());
+    assert_eq!(node.sim.nodes[0].commit_index(), other1.num(), "{}", node.sim.describe());
+    assert!(node.sim.nodes[0].commit_index() > irreversible);
+    assert_eq!(node.head_id(), other2.id());
+    // The fork it left is dropped.
+    for gone in [&block1, &block2] {
+        assert!(node.node().chain.get_state(&gone.id()).is_none(), "block {} of the fork is kept", gone.num());
+    }
+    // It goes on with the chain.
     let other3 = make_block_committing(&other2, "c", 5, &other1);
     node.send_block(&other3);
+    assert_eq!(node.head_id(), other3.id());
     node.sim.run_for(secs(60));
-
     assert!(!node.failed());
-    assert_eq!(
-        node.sim.nodes[0].commit_index(),
-        other1.num(),
-        "a has not taken the irreversible block {}: {}",
-        other1.num(),
-        node.sim.describe()
-    );
-    assert!(node.node().chain.in_best_chain_id(&other1.id()), "{}", node.sim.describe());
+}
+
+/// What does not move it: blocks on the other fork that only say that a
+/// block is irreversible (a BFT header's `commitNum` proves nothing), and
+/// proofs that are not a quorum's.
+#[test]
+fn a_node_on_a_fork_the_producers_left_is_not_moved_without_a_proof_of_a_quorum() {
+    let LeftFork {
+        mut node,
+        block2,
+        other1,
+        ..
+    } = left_fork();
+    let irreversible = node.sim.nodes[0].commit_index();
+    let mut stays = |node: &mut SingleNode, what: &str| {
+        node.sim.run_for(secs(1));
+        assert!(!node.failed(), "{what}");
+        assert_eq!(node.head_id(), block2.id(), "{what}: {}", node.sim.describe());
+        assert_eq!(node.sim.nodes[0].commit_index(), irreversible, "{what}");
+    };
+
+    // The header alone.
+    let claims = make_block_committing(&other1, "c", 5, &other1);
+    node.send_block(&claims);
+    stays(&mut node, "a header that says so");
+
+    // Two of four producers; one producer three times; the producer that
+    // stopped is not one of them, and neither are producers of the set
+    // that is pending on a's own fork only.
+    // (The proof is not part of a block's id: each block here is another
+    // one, by its time.)
+    let later = |block: &TestBlock, by: i64| {
+        let mut block = block.clone();
+        block.block.block.header.time = psibase::BlockTime::from_ticks(block.block.block.header.time.ticks() + by);
+        block
+    };
+    let mut n = 0;
+    for (signers, what) in [
+        (&["b", "c"][..], "two commits"),
+        (&["c", "c", "c"][..], "one producer three times"),
+        (&["b", "b", "c"][..], "two producers, one twice"),
+        (&["a", "f", "g"][..], "the producers that a's fork proposes"),
+        (&["b", "c", "x"][..], "an account that is no producer"),
+    ] {
+        n += 1;
+        let fake = later(&make_block_confirming(&other1, "c", 5, make_block_confirm(&other1, signers, None)), n);
+        node.send_block(&fake);
+        stays(&mut node, what);
+        assert!(node.node().chain.get_state(&fake.id()).is_none(), "{what}: the block with the proof is kept");
+    }
+
+    // A proof of a quorum for a block that a does not have.
+    let unknown = later(&make_block(&other1, "c", 5), 100);
+    let child = make_block_confirming(&unknown, "c", 5, make_block_confirm(&unknown, &["b", "c", "e"], None));
+    node.send_block(&child);
+    stays(&mut node, "a block on a block it does not have");
+    assert!(node.node().chain.get_state(&child.id()).is_none());
+
+    // And then the real one moves it.
+    let real = later(&make_block_confirming(&other1, "c", 5, make_block_confirm(&other1, &["b", "c", "e"], None)), 200);
+    node.send_block(&real);
+    assert_eq!(node.sim.nodes[0].commit_index(), other1.num(), "{}", node.sim.describe());
+    assert_eq!(node.head_id(), real.id());
+}
+
+/// What a node keeps of forks it is not on. A block is kept only if it is
+/// on a block the node has, at or above its irreversible block, and is by
+/// the leader of its view; and all of them go when a block of their height
+/// is irreversible. (Between two irreversible blocks their number is not
+/// limited, on the node's own fork or off it, and this was so before: each
+/// one takes the signature of the producer that leads the block's view.)
+#[test]
+fn blocks_outside_the_tree_are_dropped_when_the_chain_passes_them() {
+    let LeftFork {
+        mut node,
+        block1,
+        block2,
+        other1,
+    } = left_fork();
+    // Blocks of the other fork: `c`'s, of its view.
+    let mut kept = vec![other1.clone()];
+    let mut tip = other1.clone();
+    for _ in 0..20 {
+        tip = make_block(&tip, "c", 5);
+        node.send_block(&tip);
+        assert!(node.node().chain.get_state(&tip.id()).is_some());
+        kept.push(tip.clone());
+    }
+    assert_eq!(node.head_id(), block2.id());
+    // Not kept: a block by a producer that does not lead its view.
+    let not_the_leader = make_block(&other1, "e", 5);
+    node.send_block(&not_the_leader);
+    assert!(node.node().chain.get_state(&not_the_leader.id()).is_none(), "a block that is not by the leader of its view is kept");
+    // Kept, and no head: a block of a view that nobody has entered.
+    let far_view = make_block(&other1, "c", 4_000_001);
+    node.send_block(&far_view);
+    assert_eq!(node.head_id(), block2.id());
+    kept.push(far_view);
+
+    // The node's own fork becomes irreversible (`e` prepares too, and
+    // three commit): everything on the other one goes.
+    node.send(make_prepare(&block1, "e"));
+    for producer in ["b", "d", "e"] {
+        node.send(make_commit(&block1, producer));
+    }
+    assert!(!node.failed());
+    assert_eq!(node.sim.nodes[0].commit_index(), block1.num(), "{}", node.sim.describe());
+    // (they are let go at the next change of the head)
+    let block3 = make_block(&block2, "b", 4);
+    node.send_block(&block3);
+    assert_eq!(node.head_id(), block3.id());
+    for block in &kept {
+        assert!(node.node().chain.get_state(&block.id()).is_none(), "block {} of the other fork is kept", block.num());
+    }
 }
