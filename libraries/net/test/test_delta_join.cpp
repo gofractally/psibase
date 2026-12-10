@@ -558,6 +558,46 @@ TEST_CASE("delta join: a group of deltas is applied whole", "[deltas][delta-join
       CHECK_THROWS_WITH(sd::applyBlockDelta(shared, writer, made, header, nullptr),
                         "state delta: the state is not the state of the delta's block");
       CHECK(stored(db).second.rows == 0);
+      // A status row whose head has another id than the bytes of its
+      // header give (P of doc/consensus/header-v2.md: the header's bytes
+      // as they lie in the row that was applied, not the header packed
+      // again) is refused, though the header that names the delta builds
+      // on that id; with the id of those bytes the state is taken.
+      StatusRow status;
+      status.head.emplace();
+      status.head->header.blockNum = 2;
+      status.head->blockId         = BlockInfo{status.head->header}.blockId;
+      auto wrong                   = status;
+      wrong.head->blockId[31] ^= 1;
+      for (const auto* state : {&wrong, &status})
+      {
+         const auto       value = psio::to_pssz(*state);
+         const sd::Change change{.database = sd::dbNative,
+                                 .key      = sd::Bytes(key.begin(), key.end()),
+                                 .after    = sd::Bytes(value.begin(), value.end())};
+         const auto       delta = sd::blockDelta(2, std::span{&change, 1});
+         const auto       named = sd::fileId(delta).ref;
+         BlockHeader      after;
+         after.blockNum      = 3;
+         after.previous      = state->head->blockId;
+         after.previousDelta = StateDeltaRef{named.id, named.size};
+         if (state == &wrong)
+         {
+            CHECK_THROWS_WITH(sd::applyBlockDelta(shared, writer, delta, after, nullptr),
+                              "state delta: the state's head has another id than its header");
+            CHECK(!stored(db).first.has_value());
+            CHECK(stored(db).second.rows == 0);
+         }
+         else
+         {
+            TempDatabase other;
+            auto         otherShared = sharedOf(other);
+            auto         otherWriter = otherShared.createWriter();
+            const auto   joined = sd::applyBlockDelta(otherShared, otherWriter, delta, after, nullptr);
+            CHECK(joined.head.blockId == status.head->blockId);
+            CHECK(stored(other).first == std::optional{std::pair{BlockNum{2}, status.head->blockId}});
+         }
+      }
    }
    // The first blocks of a chain change the consensus (the boot sets the
    // producers), so they are transactions of their own: a group that

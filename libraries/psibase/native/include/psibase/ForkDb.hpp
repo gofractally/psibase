@@ -600,12 +600,34 @@ namespace psibase
    }
 
    // P: the header of a block the node holds, as the records hold it,
-   // from the bytes the block came as: headerWithoutAuthCode of the
-   // header as it lies in them, not of the header packed again. (The
-   // twin of light_header_of.)
-   inline std::vector<char> lightHeaderOf(const psio::shared_pssz<SignedBlock>& block)
+   // from the bytes the block is held as (`signedBlock`: the signed
+   // block as it came): headerWithoutAuthCode of the header as it lies in
+   // them, not of the header packed again. `num`: the block's number, as
+   // the caller knows it.
+   //
+   // L2: where those bytes do not give a header, nothing is packed in
+   // their place and the caller has an error. (After L3 at insert this
+   // does not happen: a block is held only as bytes that were read as
+   // exactly a signed block.) The twin of light_header_of.
+   inline std::vector<char> lightHeaderOfHeld(std::span<const char> signedBlock, BlockNum num)
    {
-      return headerWithoutAuthCode(packedSignedBlockHeaderBytes(psio::bytes(block)));
+      std::string why;
+      try
+      {
+         return headerWithoutAuthCode(packedSignedBlockHeaderBytes(signedBlock));
+      }
+      catch (std::exception& e)
+      {
+         why = e.what();
+      }
+      throw std::runtime_error("block " + std::to_string(num) +
+                               ": the bytes this node holds for it do not give its header (" +
+                               why + "); a header is not packed again in their place");
+   }
+   inline std::vector<char> lightHeaderOf(const psio::shared_pssz<SignedBlock>& block,
+                                          BlockNum                              num)
+   {
+      return lightHeaderOfHeld(psio::bytes(block), num);
    }
 
    // The light records that headers which passed the light check give
@@ -2158,7 +2180,7 @@ namespace psibase
       std::vector<char> lightHeaderOfState(const BlockHeaderState* state) const
       {
          if (auto pos = blocks.find(state->blockId()); pos != blocks.end())
-            return lightHeaderOf(pos->second);
+            return lightHeaderOf(pos->second, state->blockNum());
          return lightHeaderBytes(state->info.header);
       }
       // The header and id of a header a record holds (L1 and L2 of
@@ -2372,7 +2394,7 @@ namespace psibase
             if (between == num)
                header = lightHeaderOfState(state);
             else if (auto block = get_block_by_num(between))
-               header = lightHeaderOf(*block);
+               header = lightHeaderOf(*block, between);
             else
                return {};
             auto info = readLightHeader(header);
@@ -2439,7 +2461,7 @@ namespace psibase
             if (num == end)
                return lightHeaderOfState(state);
             if (auto block = get_block_by_num(num))
-               return lightHeaderOf(*block);
+               return lightHeaderOf(*block, num);
             throw missing(num);
          };
          auto xidOf = [&](BlockNum num)
