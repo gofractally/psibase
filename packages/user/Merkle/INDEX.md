@@ -16,37 +16,69 @@ read the root of the tree and store it in the block header"; "each indexer
 does not get to know what thread it is on, it just sees the 'standard
 database' mapped like other services".
 
-## Where it stands (2026-12-08)
+## Where it stands (2026-12-09): the service is switched, on this branch
 
-The note is accepted. Rulings and answers since it was written:
+NOT TO LAND YET: the node change is consensus and has no C++ twin. This
+branch (`claude/merkle-index`) has the node branch `claude/rs-index-threads`
+merged in at `bc9082d263` and head at `210e831ed5`.
 
-| # | Was | Now |
+| Built | |
+|---|---|
+| The merkle service | The chain's index service that cannot fail and its event root service: `index` and `endBlock` (sender 0 only) run `merkle_core::handler` on the service's own rows, report the root after every insert, and hash with the node's SHA-256 (`psibase::host_sha256`). `setRange` is an index request to itself. `emit` and `blockStart` are gone. Its package sets the flag `indexCannotFail` and has `transact` name it the event root service |
+| `merkle+1` | Reads the index's rows in database 17 under merkle's account, as of the head. The range-root leaf is found by its key: it is the last leaf of its checkpoint block |
+| The typed emitter | `psibase::services::merkle::emit(key, value)`: an index request, gas 0, thread 1. Nothing is returned. Every proof is kept 30 days |
+| The emitters | relay (it still checks that a message's days, the void window and the margin fit in the 30), Branding, Tokens, the echo test service, and the event macro's merkle emitter |
+| Removed | `events.merkleLeaf`, `events.callAtBlockStart`, the block's tree and the block-start row in `events`, `events.saveMerkle` and `startBlock`, and `transact`'s saving of the event root and its call of `events` at a block's start |
+| The service library | An events database is opened through `db` (read only for a query service); the tester polyfill has the three index calls |
+| `transact` | `setEventRootService`, `setCannotFailEventLimits` (written earlier on this branch) |
+
+**Run on the Rust tester** (`psitest-rs` built from this tree; the C++
+tester cannot run any of it: the merkle package's install writes native
+table 24, which the C++ node refuses):
+
+| Package | Chain tests |
+|---|---|
+| Merkle | 3 passed |
+| Relay (the echo service) | 31 passed: checkpoints, block proofs, names, changes of producers, voids and notices |
+| Branding | 3 passed |
+| Tokens | 28 passed |
+| Bridge | 12 passed |
+| VirtualServer | 91 passed |
+
+**Run live** (a keyed BFT pair on the node built from this tree): the boot
+passes, with Www's name event of the boot indexed (the boot order needs no
+change); a message each way received on the proof of its own block; the
+wrong body and the early void refused; by checkpoint as well (the
+range-root leaf found as the last leaf). And the terminal client's
+two-network test (`rust/clpsi/tests/two_networks_test.py`, the bridge's
+send finished by clpsi): 54 checks passed.
+
+**What an event costs on the node's path** (the tester ends a block of
+280 events; the same block of 280 transactions with no event is taken
+off; least of 5; load average about 8, so not clean):
+
+| Value | The node's SHA-256 | SHA-256 compiled into the service |
 |---|---|---|
-| A | The standard database inside an index service is not built | The Rust-node agent is building it; hash and prefix vectors to follow. THE SERVICE IS NOT SWITCHED until it is there |
-| B | `psitest` does not index | The Rust `psitest` will run index work inline at the join, run `endBlock`, take the header's root from the root service and enforce the caps: next after A. The C++ tester is part of the C++ twin. NOT SWITCHED until then |
-| C | The C++ node has none of it | Nothing lands on head before the C++ twin |
-| D | How long a proof is kept | ONE LIFE FOR EVERY MERKLE EVENT, 30 DAYS. No number in `indexEvent`; `days` is dropped from every emitter at the switch. relay still adds 8 days to a message's own days as the bound its rule checks against 30 (a message lives at most 22 days, so its void can be proven inside the 30) |
-| E | No SDK call | The Rust-node agent writes the native wrappers in `rust/psibase` (`indexEvent`, `indexSetRoot`, the `index` and `endBlock` entry shapes); the service macro on top is mine; the C++ wrappers come with the twin |
-| F | Snapshots do not carry database 17 | Snapshots will carry 17 to 19 on the node branch; state deltas when it meets header v2 |
-| G | The first blocks | BOOT ORDER, not a node rule: merkle installed, flagged and named as `eventRootService` in a block before anything emits. The flag is declared in the package manifest and applied by `setcode`'s privileged path (the node agent adds the flag to `package.rs`). The root service and the two caps are in a row of their own, `IndexConfigRow` (native table 24, 16 bytes; 7 / 1,000 / none when absent), NOT in the `ConfigRow`: a setter of `transact` that rewrote the `ConfigRow` dropped them. BUILT: `transact.setEventRootService(service?)` and `transact.setCannotFailEventLimits(perTransaction, perBlock)`, sent by transact itself (the producers' staged path); any service reads the row through `db`'s rule for the native database. The C++ node and its tester do not know table 24 yet and refuse the write |
-| | `emit`'s return value | Nothing reads a place from the call. The C++ `MerkleEventProxy` and the `EmitEvents` test are changed at the switch |
-| | The range-root leaf last in its checkpoint block | Accepted. `relay-core` to be confirmed when built |
-| | `setRange` | An index request from merkle to itself, no leaf, one of the 7: accepted |
-| | The old path | Not kept: only the new one is built |
-| | Removal in Events and Transact | Ours, in the same landing |
-| | Tokens' value | A receipt's memo is at most 80 bytes and its data 256: no new bound. Tested: the largest receipt is 466 bytes (`Tokens/service/src/tests.rs`, `the_largest_receipt_is_under_1024_bytes`) |
+| 129 bytes | 11.7 us an event | 13.7 us |
+| 1,024 bytes | 20.7 us an event | 29.9 us |
 
-**Built so far, and only this:** the handler as code with no chain in it,
-`core/src/handler.rs`, behind a trait for where it runs (`Host`: the rows
-of `index::Store`, and `set_root`), with tests on the host. Point 2 below
-describes it; its measured cost is in point 5. No service is switched and
-no node file is touched.
+So 1,000 events are about 12 ms, and about 21 ms at the largest value.
+The handler alone, native with an in-memory store, was 2.7 and 4.2 us an
+event: the rest is the node's cost of an event and the rows written
+through it. The estimate made before the node side existed was 7 to 10
+us and 8 to 12 us with a native hash: the largest value costs more than
+estimated.
 
-**The emitters' call is in one place each already**, so the switch is one
-line in each: relay (`relay/service/src/lib.rs`, `emit`), Branding
-(`emit_name`), Tokens (`chain.rs`, `prove`), the Rust macro
-(`service_macro/events.rs`), the C++ proxy (`Actor.hpp`,
-`MerkleEventProxy::call`), `rly-echo.emitRaw`.
+**Left, and whose:**
+
+- The C++ library's merkle emitter (`MerkleEventProxy` in `Actor.hpp`)
+  and the test service `EmitEvents` still call `merkle.emit`, which no
+  longer exists: they need the C++ wrapper of `indexEvent`, which comes
+  with the twin. Until then a C++ service cannot emit a merkle event.
+- Every `rs-test-*` and `t-*` entry that boots a chain with the merkle
+  package fails on the C++ tester, for the reason above.
+- The rows are raw keys under the service's account, not declared tables:
+  the service's schema does not describe them.
 
 ## What had to be decided or built by others (as first written)
 
