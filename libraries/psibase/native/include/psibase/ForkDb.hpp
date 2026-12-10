@@ -3436,7 +3436,44 @@ namespace psibase
          for (const auto& held : deltaCommitsHeld)
             if (held.producer == commit.producer && held.through == commit.through)
                return false;
-         validateDeltaCommitSignature(head, commit);
+         // The checks that cost nothing first. What a reveal has closed is
+         // of no use to any block; a checkpoint is a block that is
+         // irreversible (C2), so one above this node's head is not one
+         // yet (its producer offers the commit again).
+         const auto of = "delta commit of " + commit.producer.str() + ": ";
+         if (deltaRevealedAtHead() >= commit.through)
+            throw std::runtime_error(of + "a set at or after block " +
+                                     std::to_string(commit.through) + " is revealed");
+         if (commit.through > head->blockNum())
+            throw std::runtime_error(of + "block " + std::to_string(commit.through) +
+                                     " is above this node's head");
+         if (!deltaCommitClaim(*head, commit.producer))
+            throw std::runtime_error(of + "not a producer at this node's head");
+         auto unverified = std::ranges::find_if(
+             deltaCommitsUnverified, [&](const auto& entry) { return entry.first == commit.producer; });
+         if (unverified != deltaCommitsUnverified.end() &&
+             unverified->second >= deltaAttest::maxUnverifiedABlock)
+            throw std::runtime_error(of + std::to_string(unverified->second) +
+                                     " in its name did not verify since the last block; no more "
+                                     "are looked at until the next");
+         try
+         {
+            validateDeltaCommitSignature(head, commit);
+         }
+         catch (std::exception& e)
+         {
+            if (unverified != deltaCommitsUnverified.end())
+               ++unverified->second;
+            else
+            {
+               // (said once a producer a block)
+               PSIBASE_LOG(logger, warning)
+                   << "A delta commit of " << commit.producer.str() << " for block "
+                   << commit.through << " is dropped: " << e.what();
+               deltaCommitsUnverified.emplace_back(commit.producer, 1);
+            }
+            throw;
+         }
          // What a node holds of a producer is bounded as the rows are: the
          // commits to its newest checkpoints. (While nothing is revealed
          // every checkpoint adds one of each producer.)
@@ -3473,14 +3510,80 @@ namespace psibase
                                     { return row.producer == producer && row.through == through; });
       }
 
-      // A set this node knows the id of. One id a checkpoint: the first.
+      // The checkpoint of the set revealed last in the state at the head
+      // (0: none)
+      BlockNum deltaRevealedAtHead()
+      {
+         const auto& revealed = deltaAttestOfHead().revealed;
+         return revealed ? revealed->through : 0;
+      }
+
+      // A set this node made: it knows the id. Nothing is checked (it is
+      // this node's own merge). False if it knew it already.
       bool knowDeltaSet(const DeltaSetRef& set)
       {
-         for (const auto& known : deltaSetsKnown)
-            if (known.through == set.through)
-               return false;
+         if (std::ranges::find(deltaSetsKnown, set) != deltaSetsKnown.end())
+            return false;
          deltaSetsKnown.push_back(set);
-         return true;
+         boundDeltaSetsKnown();
+         return std::ranges::find(deltaSetsKnown, set) != deltaSetsKnown.end();
+      }
+
+      // The id of a set a peer says a block can reveal (message 49: not
+      // signed, from any peer). It is kept only if a producer's commit
+      // vouches for it: the checkpoint is above the revealed one, and a
+      // commit for it, in the state at the head or held here (so
+      // verified, C1), is the hash of this id with its producer and the
+      // checkpoint. A made-up checkpoint or id has no such commit and is
+      // not stored. Several ids for one checkpoint may be known (no more
+      // than it has commits): a wrong one does not take the place of the
+      // right one, and a block reveals the one C5 allows.
+      //
+      // True: kept. False: known already. Throws: refused, and why.
+      bool learnDeltaSet(const DeltaSetRef& set)
+      {
+         if (std::ranges::find(deltaSetsKnown, set) != deltaSetsKnown.end())
+            return false;
+         const auto& atHead = deltaAttestOfHead();
+         const auto  of     = "the id of the delta set at block " + std::to_string(set.through) + ": ";
+         if (atHead.revealed && atHead.revealed->through >= set.through)
+            throw std::runtime_error(of + "a set at or after it is revealed");
+         auto vouches = [&](AccountNumber producer, const Checksum256& commit)
+         { return deltaCommitHash(set.id, producer, set.through) == commit; };
+         const bool vouched =
+             std::ranges::any_of(*atHead.commits,
+                                 [&](const DeltaCommitRow& row) {
+                                    return row.through == set.through &&
+                                           vouches(row.producer, row.commit);
+                                 }) ||
+             std::ranges::any_of(deltaCommitsHeld, [&](const DeltaCommit& held) {
+                return held.through == set.through && vouches(held.producer, held.commit);
+             });
+         if (!vouched)
+            throw std::runtime_error(of + "no commit this node has is to it");
+         deltaSetsKnown.push_back(set);
+         boundDeltaSetsKnown();
+         return std::ranges::find(deltaSetsKnown, set) != deltaSetsKnown.end();
+      }
+
+      // Forgets what is of no use to any block any more: commits and ids
+      // at or below the checkpoint revealed in the state at the head, and
+      // commits of an account that has no key to commit with at the head.
+      // Every node does this after each block, whether it makes blocks or
+      // not; what it holds is then at most 16 commits a producer and the
+      // ids of 16 checkpoints.
+      void forgetClosedDeltaAttest()
+      {
+         deltaCommitsUnverified.clear();
+         if (deltaCommitsHeld.empty() && deltaSetsKnown.empty())
+            return;
+         const auto revealed = deltaRevealedAtHead();
+         std::erase_if(deltaCommitsHeld,
+                       [&](const DeltaCommit& held) { return held.through <= revealed; });
+         std::erase_if(deltaSetsKnown,
+                       [&](const DeltaSetRef& known) { return known.through <= revealed; });
+         std::erase_if(deltaCommitsHeld, [&](const DeltaCommit& held)
+                       { return !deltaCommitClaim(*head, held.producer); });
       }
 
       // This node's commit to the set `id` at `through`, as `producer`,
@@ -3665,6 +3768,46 @@ namespace psibase
       // it makes: its own and those other producers sent it, until a set
       // at or after their checkpoint is revealed.
       std::vector<DeltaCommit> deltaCommitsHeld;
+      // Commits in a producer's name that came and did not verify since
+      // the last block (deltaAttest::maxUnverifiedABlock)
+      std::vector<std::pair<AccountNumber, std::uint32_t>> deltaCommitsUnverified;
+      // What the state at a head says of attesting (the head's id, the
+      // set revealed, the commits): read once a head for the checks of
+      // what arrives
+      struct DeltaAttestOfHead
+      {
+         Checksum256                                        head;
+         std::optional<DeltaSetRef>                         revealed;
+         std::shared_ptr<const std::vector<DeltaCommitRow>> commits;
+      };
+      std::optional<DeltaAttestOfHead> deltaAttestOfHeadRead;
+      const DeltaAttestOfHead&         deltaAttestOfHead()
+      {
+         if (!deltaAttestOfHeadRead || deltaAttestOfHeadRead->head != head->blockId())
+         {
+            auto held = deltaAttestAtHead();
+            deltaAttestOfHeadRead.emplace(DeltaAttestOfHead{
+                head->blockId(), held.revealed,
+                std::make_shared<const std::vector<DeltaCommitRow>>(std::move(held.commits))});
+         }
+         return *deltaAttestOfHeadRead;
+      }
+      // The known sets are those of the newest maxKnownCheckpoints
+      // checkpoints
+      void boundDeltaSetsKnown()
+      {
+         std::vector<BlockNum> checkpoints;
+         for (const auto& known : deltaSetsKnown)
+            checkpoints.push_back(known.through);
+         std::ranges::sort(checkpoints);
+         checkpoints.erase(std::unique(checkpoints.begin(), checkpoints.end()), checkpoints.end());
+         if (checkpoints.size() > deltaAttest::maxKnownCheckpoints)
+         {
+            const auto lowestKept = checkpoints[checkpoints.size() - deltaAttest::maxKnownCheckpoints];
+            std::erase_if(deltaSetsKnown,
+                          [&](const DeltaSetRef& known) { return known.through < lowestKept; });
+         }
+      }
       // The sets this node knows the id of: those its merge thread made,
       // and those a producer told it (DeltaReveal; held to the commits in
       // the state by hashing before it is used).
