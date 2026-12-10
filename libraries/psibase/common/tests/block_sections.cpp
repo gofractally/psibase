@@ -234,6 +234,10 @@ TEST_CASE("block sections: the stored block", "[block][block-sections][stored]")
       // A writer that compresses nothing writes exactly these bytes
       CHECK(toStored(block, std::nullopt) == plain);
       CHECK(toStored(bare, std::nullopt) == without);
+      // and so does the row made of the block's bytes as they came: byte
+      // for byte the Rust node's row (its stored_from_packed)
+      CHECK(storedFromPacked(packed, std::nullopt) == plain);
+      CHECK(storedFromPacked(unhex(c["blockWithoutProofs"]), std::nullopt) == without);
       CHECK(storedWithoutProofs(plain) == without);
       CHECK(storedWithoutProofs(without) == without);
       // and any reader gets the block back, and the header from byte 5 on
@@ -269,6 +273,7 @@ TEST_CASE("block sections: the stored block", "[block][block-sections][stored]")
       CHECK(psio::to_pssz(fromStored(row)) == packed);
       CHECK(psio::to_pssz(fromStored(rowPlain)) == packed);
       CHECK(toStored(block, std::nullopt) == rowPlain);
+      CHECK(storedFromPacked(packed, std::nullopt) == rowPlain);
       auto plainParts = storedParts(rowPlain);
       for (int i = 0; i < 3; ++i)
          CHECK(plainParts[i].size == parts[i].size);
@@ -945,6 +950,9 @@ TEST_CASE("block sections: the record of failed events", "[block][block-sections
    }
    CHECK(toStored(with, std::nullopt) == row);
    CHECK(toStored(stripped, std::nullopt) == rowWithout);
+   // (of the bytes as they came: the Rust node's row, byte for byte)
+   CHECK(storedFromPacked(packed, std::nullopt) == row);
+   CHECK(storedFromPacked(packedWithout, std::nullopt) == rowWithout);
    CHECK(psio::to_pssz(fromStored(row)) == packed);
    CHECK(psio::to_pssz(fromStored(rowWithout)) == packedWithout);
    CHECK(storedWithoutProofs(row) == rowWithout);
