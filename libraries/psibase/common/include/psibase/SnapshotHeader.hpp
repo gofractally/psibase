@@ -16,14 +16,47 @@ namespace psibase::snapshot
 
    constexpr std::uint8_t primaryIndex = 0x0;
 
+   // The KvMerkle root of every row of each events database
+   // (doc/consensus/state-deltas.md, section 14, 8), as serviceRoot is of
+   // service, in the order of the index threads. Every row the state
+   // holds counts: an erased row of the table of failed events is state
+   // until a block removes it. The root of a database without a row is
+   // 32 zero bytes.
+   struct EventsRoots
+   {
+      Checksum256 events1                                            = {};
+      Checksum256 events2                                            = {};
+      Checksum256 events3                                            = {};
+      friend bool operator==(const EventsRoots&, const EventsRoots&) = default;
+      PSIO_REFLECT(EventsRoots, definitionWillNotChange(), events1, events2, events3)
+   };
+
+   // What producers sign for a state (doc/consensus/state-deltas.md,
+   // section 6a)
    struct StateChecksum
    {
       static constexpr std::uint16_t table = 0;
       auto        key() const { return psio::to_key(std::tuple{table, primaryIndex}); }
-      Checksum256 serviceRoot                                            = {};
-      Checksum256 nativeRoot                                             = {};
+      Checksum256 serviceRoot = {};
+      Checksum256 nativeRoot  = {};
+      // The roots of the databases of index threads 1 to 3. Absent when
+      // all three have no row, and only then (isCanonical): a chain that
+      // makes no index request signs the bytes it signed before. events0
+      // (writeOnly) is not covered: it is not the same on every node.
+      std::optional<EventsRoots> eventsRoots;
+      // What names the state delta of the block this is the state of:
+      // what the header of the next block carries as previousDelta. A
+      // state does not hold it, so a snapshot carries it here, under the
+      // producers' signatures. Present on every chain whose headers
+      // carry previousDelta, which is every chain a node runs; a node
+      // refuses a snapshot without it.
+      std::optional<StateDeltaRef> headDelta;
+      // The one form of a state's checksum: eventsRoots is not there
+      // with the three roots of databases without a row. A checksum that
+      // is not in it is refused wherever one is taken from outside.
+      bool isCanonical() const { return !eventsRoots || *eventsRoots != EventsRoots{}; }
       friend bool operator==(const StateChecksum&, const StateChecksum&) = default;
-      PSIO_REFLECT(StateChecksum, serviceRoot, nativeRoot);
+      PSIO_REFLECT(StateChecksum, serviceRoot, nativeRoot, eventsRoots, headDelta);
    };
 
    struct StateSignature
