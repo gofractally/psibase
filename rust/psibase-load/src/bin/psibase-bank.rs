@@ -1,0 +1,881 @@
+// psibase-bank: the load of a bank benchmark on a psibase chain. Many
+// accounts, each with a balance of one token of the `tokens` service, and
+// signed transfers of 1 unit between accounts drawn with a skew: a few hot
+// accounts and a long tail.
+//
+//   cargo build -r -p psibase-load --bin psibase-bank   (in rust/)
+//
+// Three commands, each prints one JSON line on stdout when it ends
+// (`scan`: one line a block, then a total):
+//
+//   setup   Creates --accounts accounts that all sign with one key
+//           (auth-sig), gives each fuel and a balance of the token. The
+//           issuer and its token exist already (tps_bench.py's `accounts`
+//           with one account makes them).
+//   client  One client: its own connections, its own signer threads. Pushes
+//           signed `tokens::transfer` for --duration seconds, at --rate a
+//           second or as fast as the node answers. Which accounts: see
+//           `Picker`. The same --seed, --client and --accounts give the
+//           same transfers in the same order.
+//   scan    Reads blocks from the node (its admin target, over its unix
+//           socket) and counts the transfers of a run in each, by the memo
+//           every transfer of a run carries. What a block holds is the
+//           measure of what was included; a client's replies are not.
+//
+// The model of the accounts is psitri's bank benchmark
+// (psitri/benchmarks/bank_compare_bench.cpp, `pick`: accounts, transfers of
+// 1 between two that differ, hot accounts). psitri draws an account as the
+// sum of two uniform numbers ("triangular"), which is `--dist triangular`
+// here. The default here is `--dist zipf`: rank r (from 1) is drawn with
+// probability proportional to r^-s, s = 0.861, for which a fifth of the
+// accounts take part in about four fifths of the transfers (the Pareto
+// rule); ranks are spread over the accounts by a fixed permutation, so the
+// hot accounts are not neighbours in the key space.
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, Context};
+use psibase::services::token_types::Quantity;
+use psibase::services::tokens::{Address, Wrapper as Tokens};
+use psibase::{AccountNumber, AnyPrivateKey, AnyPublicKey, ServiceWrapper};
+
+/// The fuel kind of the billing service's escrows (`vserver.<account>.31`)
+const FUEL_KIND: u8 = 31;
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq)]
+enum Dist {
+    Zipf,
+    Triangular,
+    Uniform,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq)]
+enum WaitFor {
+    None,
+    Speculative,
+    Block,
+    Final,
+}
+
+#[derive(clap::Args, Debug, Clone)]
+struct NodeArgs {
+    /// The node's root URL
+    #[clap(short = 'a', long, value_name = "URL", default_value = "http://psibase.localhost:8080/")]
+    api: url::Url,
+
+    /// Connect to this address whatever the host names in the URL resolve to
+    #[clap(long, value_name = "IP:PORT")]
+    connect: Option<SocketAddr>,
+}
+
+#[derive(clap::Args, Debug, Clone)]
+struct SetupArgs {
+    #[clap(flatten)]
+    node: NodeArgs,
+
+    /// Number of accounts
+    #[clap(long, default_value_t = 1_000_000)]
+    accounts: u64,
+
+    /// The first account to make (to go on after a setup that stopped)
+    #[clap(long, default_value_t = 0)]
+    first: u64,
+
+    /// The key every account signs with (a public key file, or a WIF
+    /// private key file, which stands for its public key)
+    #[clap(long, value_name = "KEY")]
+    account_key: AnyPublicKey,
+
+    /// Signs what the accounts send (the same key, private)
+    #[clap(long, value_name = "KEY")]
+    sign: AnyPrivateKey,
+
+    /// Signs what the producers authorize (creating accounts): the block key
+    #[clap(long, value_name = "KEY")]
+    block_key: AnyPrivateKey,
+
+    /// The producer, whose treasury pays the fuel
+    #[clap(long, default_value = "prod", value_parser = AccountNumber::from_exact)]
+    producer: AccountNumber,
+
+    /// The token's issuer: it mints and gives every account its balance
+    #[clap(long, value_parser = AccountNumber::from_exact)]
+    issuer: AccountNumber,
+
+    #[clap(long)]
+    token_id: u32,
+
+    /// Units of the token each account gets
+    #[clap(long, default_value_t = 500_000_000)]
+    balance: u64,
+
+    /// Units of the billing token (token 1) of fuel each account gets; 0: none
+    #[clap(long, default_value_t = 1_000_000)]
+    fuel: u64,
+
+    /// More fuel for the accounts that send most under `--dist zipf`: this
+    /// many units in all, each account its share (the probability that it
+    /// is the sender of a transfer)
+    #[clap(long, default_value_t = 0)]
+    hot_fuel: u64,
+
+    /// zipf: the exponent s (for --hot-fuel)
+    #[clap(long, default_value_t = 0.861)]
+    skew: f64,
+
+    /// Accounts in one transaction
+    #[clap(long, default_value_t = 50)]
+    chunk: u64,
+
+    /// Chunks in flight
+    #[clap(long, default_value_t = 16)]
+    parallel: usize,
+
+    #[clap(long, default_value_t = 60)]
+    expire_seconds: i64,
+}
+
+#[derive(clap::Args, Debug, Clone)]
+struct ClientArgs {
+    #[clap(flatten)]
+    node: NodeArgs,
+
+    /// Number of accounts `setup` made
+    #[clap(long, default_value_t = 1_000_000)]
+    accounts: u64,
+
+    #[clap(long)]
+    token_id: u32,
+
+    /// The accounts' key (a PKCS #8 PEM file or a WIF file)
+    #[clap(long, value_name = "KEY")]
+    sign: AnyPrivateKey,
+
+    #[clap(long, default_value_t = 1)]
+    seed: u64,
+
+    /// Which of the clients of a run this is (its transfers differ from
+    /// the others')
+    #[clap(long, default_value_t = 0)]
+    client: u32,
+
+    /// The run: in every memo, so that `scan` finds the run's transfers
+    #[clap(long, default_value_t = 0)]
+    run_id: u32,
+
+    #[clap(long, value_enum, default_value = "zipf")]
+    dist: Dist,
+
+    /// zipf: the exponent s
+    #[clap(long, default_value_t = 0.861)]
+    skew: f64,
+
+    /// Keep-alive connections: transactions in flight
+    #[clap(short = 'c', long, default_value_t = 64)]
+    connections: usize,
+
+    /// Offered transfers a second. 0: as fast as the node answers
+    #[clap(short = 'r', long, default_value_t = 0.0)]
+    rate: f64,
+
+    #[clap(long, default_value_t = 60.0)]
+    duration: f64,
+
+    /// When the node answers a push
+    #[clap(long, value_enum, default_value = "block")]
+    wait_for: WaitFor,
+
+    /// Threads that build and sign transactions
+    #[clap(long, default_value_t = 2)]
+    signers: usize,
+
+    /// Signed transactions that may wait to be sent
+    #[clap(long, default_value_t = 2048)]
+    queue: usize,
+
+    #[clap(long, default_value_t = 30)]
+    expire_seconds: i64,
+
+    /// Print the first N (from, to) pairs and stop: nothing is sent
+    #[clap(long, default_value_t = 0)]
+    show: u64,
+}
+
+#[derive(clap::Args, Debug, Clone)]
+struct ScanArgs {
+    /// The node's unix socket
+    #[clap(long)]
+    socket: std::path::PathBuf,
+
+    #[clap(long, default_value = "x-admin.psibase.localhost")]
+    host: String,
+
+    #[clap(long)]
+    from: u32,
+
+    /// The last block; 0: up to the last the node has
+    #[clap(long, default_value_t = 0)]
+    to: u32,
+
+    /// Count the transfers whose memo names this run; 0: of any run
+    #[clap(long, default_value_t = 0)]
+    run_id: u32,
+
+    /// No line per block
+    #[clap(long)]
+    quiet: bool,
+}
+
+#[derive(clap::Subcommand, Debug)]
+enum Command {
+    Setup(SetupArgs),
+    Client(ClientArgs),
+    Scan(ScanArgs),
+}
+
+/// The load of a bank benchmark: accounts, skewed signed transfers, and what the blocks hold
+#[derive(clap::Parser, Debug)]
+#[clap(author, version, about, long_about = None)]
+struct Args {
+    #[clap(subcommand)]
+    command: Command,
+}
+
+// ---- the accounts ----------------------------------------------------------
+
+/// Account `index`: `bk` and six letters.
+fn account_name(index: u64) -> AccountNumber {
+    let mut letters = [b'a'; 6];
+    let mut n = index;
+    for letter in letters.iter_mut().rev() {
+        *letter = b'a' + (n % 26) as u8;
+        n /= 26;
+    }
+    assert!(n == 0, "too many accounts");
+    let name = format!("bk{}", std::str::from_utf8(&letters).unwrap());
+    AccountNumber::from_exact(&name).expect("an account name")
+}
+
+fn splitmix(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+fn gcd(a: u64, b: u64) -> u64 {
+    if b == 0 {
+        a
+    } else {
+        gcd(b, a % b)
+    }
+}
+
+/// Which two accounts transfer n of a client is between. A function of
+/// (seed, client, n) alone.
+struct Picker {
+    accounts: u64,
+    dist: Dist,
+    seed: u64,
+    // zipf: cumulative[r] = P(rank <= r), and rank -> account is
+    // (rank * multiplier) mod accounts
+    cumulative: Vec<f64>,
+    multiplier: u64,
+}
+
+impl Picker {
+    fn new(accounts: u64, dist: Dist, skew: f64, seed: u64, client: u32) -> Picker {
+        let mut cumulative = Vec::new();
+        if dist == Dist::Zipf {
+            cumulative.reserve(accounts as usize);
+            let mut sum = 0.0f64;
+            for r in 1..=accounts {
+                sum += (r as f64).powf(-skew);
+                cumulative.push(sum);
+            }
+            for c in cumulative.iter_mut() {
+                *c /= sum;
+            }
+        }
+        let mut multiplier = 2_654_435_761u64 % accounts.max(2);
+        while multiplier < 2 || gcd(multiplier, accounts) != 1 {
+            multiplier += 1;
+        }
+        Picker { accounts, dist, seed: splitmix(seed ^ ((client as u64) << 40)), cumulative, multiplier }
+    }
+
+    /// The probability that a draw is `account` (zipf).
+    fn share(&self, account: u64) -> f64 {
+        // rank * multiplier = account (mod accounts)
+        let n = self.accounts as i128;
+        let (mut old_r, mut r, mut old_s, mut s) = (self.multiplier as i128, n, 1i128, 0i128);
+        while r != 0 {
+            let q = old_r / r;
+            (old_r, r) = (r, old_r - q * r);
+            (old_s, s) = (s, old_s - q * s);
+        }
+        let inverse = old_s.rem_euclid(n);
+        let rank = ((account as i128 * inverse) % n) as usize;
+        self.cumulative[rank] - if rank == 0 { 0.0 } else { self.cumulative[rank - 1] }
+    }
+
+    fn draw(&self, random: u64, more: u64) -> u64 {
+        match self.dist {
+            Dist::Uniform => random % self.accounts,
+            // psitri: uniform(0, n/2 - 1) + uniform(0, n/2 - 1)
+            Dist::Triangular => {
+                let half = (self.accounts / 2).max(1);
+                random % half + more % half
+            }
+            Dist::Zipf => {
+                let u = (random >> 11) as f64 / (1u64 << 53) as f64;
+                let rank = self.cumulative.partition_point(|c| *c < u).min(self.accounts as usize - 1) as u64;
+                ((rank as u128 * self.multiplier as u128) % self.accounts as u128) as u64
+            }
+        }
+    }
+
+    fn pair(&self, n: u64) -> (u64, u64) {
+        let mut x = splitmix(self.seed ^ n.wrapping_mul(0x2545_f491_4f6c_dd1d));
+        let from = self.draw(x, splitmix(x ^ 1));
+        loop {
+            x = splitmix(x ^ 0x5851_f42d_4c95_7f2d);
+            let to = self.draw(x, splitmix(x ^ 1));
+            if to != from {
+                return (from, to);
+            }
+        }
+    }
+}
+
+// ---- pushing ---------------------------------------------------------------
+
+#[derive(serde::Deserialize)]
+#[allow(non_snake_case)]
+struct TaposRefBlock {
+    refBlockSuffix: u32,
+    refBlockIndex: u8,
+}
+
+fn service_url(api: &url::Url, service: &str, path: &str) -> Result<url::Url, anyhow::Error> {
+    let mut url = api.clone();
+    let host = api.host_str().ok_or_else(|| anyhow!("--api has no host"))?;
+    url.set_host(Some(&format!("{}.{}", service, host)))?;
+    Ok(url.join(path)?)
+}
+
+fn make_client(node: &NodeArgs, connections: usize) -> Result<reqwest::Client, anyhow::Error> {
+    let mut builder = reqwest::Client::builder()
+        .pool_max_idle_per_host(connections)
+        .pool_idle_timeout(None)
+        .tcp_nodelay(true);
+    if let Some(addr) = node.connect {
+        let host = node.api.host_str().ok_or_else(|| anyhow!("--api has no host"))?;
+        builder = builder.resolve(host, addr);
+        builder = builder.resolve(&format!("transact.{}", host), addr);
+    }
+    Ok(builder.build()?)
+}
+
+fn failure_kind(text: &str) -> String {
+    let line = text.lines().next().unwrap_or("").trim();
+    let kind: String = line.chars().take(100).collect();
+    if kind.is_empty() {
+        "empty reply".to_string()
+    } else {
+        kind
+    }
+}
+
+async fn push(client: &reqwest::Client, url: &url::Url, packed: Vec<u8>) -> Result<(), String> {
+    let reply = client
+        .post(url.clone())
+        .header("Content-Type", "application/octet-stream")
+        .header("Accept", "application/json")
+        .body(packed)
+        .send()
+        .await
+        .map_err(|e| {
+            if e.is_timeout() {
+                "timeout".to_string()
+            } else if e.is_connect() {
+                "connect".to_string()
+            } else {
+                failure_kind(&format!("transport: {}", e))
+            }
+        })?;
+    let status = reply.status();
+    let body = reply.bytes().await.map_err(|e| failure_kind(&format!("transport: {}", e)))?;
+    if !status.is_success() {
+        return Err(format!("HTTP {}: {}", status.as_u16(), failure_kind(&String::from_utf8_lossy(&body))));
+    }
+    let reply: serde_json::Value = serde_json::from_slice(&body).map_err(|_| "reply is not JSON".to_string())?;
+    match reply.get("outcome").and_then(|outcome| outcome.as_str()) {
+        Some("ok") => Ok(()),
+        Some(outcome) => Err(failure_kind(reply.get("error").and_then(|e| e.as_str()).unwrap_or(outcome))),
+        None => Err("reply names no outcome".to_string()),
+    }
+}
+
+async fn get_tapos(client: &reqwest::Client, url: &url::Url) -> Result<TaposRefBlock, anyhow::Error> {
+    Ok(client
+        .get(url.clone())
+        .send()
+        .await
+        .context("Failed to get tapos")?
+        .error_for_status()?
+        .json()
+        .await
+        .context("Failed to read tapos")?)
+}
+
+fn expiration(seconds: i64) -> psibase::TimePointSec {
+    psibase::TimePointSec::from_chrono_floor(chrono::Utc::now() + chrono::Duration::seconds(seconds)).expect("expiration")
+}
+
+fn wait_for_name(wait_for: WaitFor) -> &'static str {
+    match wait_for {
+        WaitFor::None => "none",
+        WaitFor::Speculative => "speculative",
+        WaitFor::Block => "block",
+        WaitFor::Final => "final",
+    }
+}
+
+fn percentile(sorted: &[Duration], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let index = ((sorted.len() as f64 * p).ceil() as usize).clamp(1, sorted.len()) - 1;
+    sorted[index].as_secs_f64() * 1000.0
+}
+
+// ---- setup -----------------------------------------------------------------
+
+async fn push_actions(
+    client: &reqwest::Client,
+    push_url: &url::Url,
+    tapos_url: &url::Url,
+    actions: Vec<psibase::Action>,
+    keys: &[AnyPrivateKey],
+    expire_seconds: i64,
+) -> Result<(), String> {
+    let mut last = String::new();
+    for attempt in 0..6 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(500 * attempt)).await;
+        }
+        let tapos = match get_tapos(client, tapos_url).await {
+            Ok(tapos) => tapos,
+            Err(e) => {
+                last = format!("tapos: {e}");
+                continue;
+            }
+        };
+        let trx = psibase::Transaction {
+            tapos: psibase::Tapos {
+                expiration: expiration(expire_seconds),
+                refBlockSuffix: tapos.refBlockSuffix,
+                flags: 0,
+                refBlockIndex: tapos.refBlockIndex,
+            },
+            actions: actions.clone(),
+            claims: vec![],
+        };
+        let packed = psio::to_pssz(&psibase::sign_transaction(trx, keys).map_err(|e| e.to_string())?);
+        match push(client, push_url, packed).await {
+            Ok(()) => return Ok(()),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
+    let client = make_client(&args.node, args.parallel * 2)?;
+    let push_url = service_url(&args.node.api, "transact", "/push_transaction?wait_for=block")?;
+    let tapos_url = service_url(&args.node.api, "transact", "/common/tapos/head")?;
+    let started = Instant::now();
+    let total = args.accounts - args.first;
+    // The issuer mints what it will give away
+    if args.first == 0 {
+        let amount = args.balance.checked_mul(args.accounts).ok_or_else(|| anyhow!("--balance x --accounts is too much"))?;
+        push_actions(
+            &client,
+            &push_url,
+            &tapos_url,
+            vec![Tokens::pack_from(args.issuer).mint(args.token_id, Quantity::from(amount), "bank".to_string().try_into()?)],
+            std::slice::from_ref(&args.sign),
+            args.expire_seconds,
+        )
+        .await
+        .map_err(|e| anyhow!("mint: {e}"))?;
+    }
+    let shares = Arc::new((args.hot_fuel > 0).then(|| Picker::new(args.accounts, Dist::Zipf, args.skew, 0, 0)));
+    let args = Arc::new(args);
+    let next = Arc::new(AtomicU64::new(args.first));
+    let done = Arc::new(AtomicU64::new(0));
+    let failed = Arc::new(std::sync::Mutex::new(BTreeMap::<String, u64>::new()));
+    let mut tasks = Vec::new();
+    for _ in 0..args.parallel.max(1) {
+        let (args, next, done, failed, shares) = (args.clone(), next.clone(), done.clone(), failed.clone(), shares.clone());
+        let (client, push_url, tapos_url) = (client.clone(), push_url.clone(), tapos_url.clone());
+        tasks.push(tokio::spawn(async move {
+            loop {
+                let begin = next.fetch_add(args.chunk, Ordering::Relaxed);
+                if begin >= args.accounts {
+                    break;
+                }
+                let indexes = begin..(begin + args.chunk).min(args.accounts);
+                let names: Vec<AccountNumber> = indexes.clone().map(account_name).collect();
+                // What the producers authorize: the accounts, each with the key
+                let mut create = Vec::new();
+                for name in &names {
+                    if let Some(preapprove) = psibase::preapprove_action(psibase::services::producers::ROOT, *name) {
+                        create.push(preapprove);
+                    }
+                    create.push(psibase::new_account_key_action(psibase::services::producers::ROOT, *name, &args.account_key));
+                }
+                // Fuel, from the producer's treasury (the producer signs with nothing)
+                let fuel: Vec<psibase::Action> = names
+                    .iter()
+                    .zip(indexes)
+                    .map(|(name, index)| {
+                        let hot = (*shares).as_ref().map_or(0, |picker| (args.hot_fuel as f64 * picker.share(index)) as u64);
+                        Tokens::pack_from(args.producer).transfer(
+                            1,
+                            Address::own(args.producer),
+                            Address::held(psibase::account!("vserver"), *name, FUEL_KIND),
+                            Quantity::from(args.fuel + hot),
+                            "fuel".to_string().try_into().unwrap(),
+                            Vec::new(),
+                            0,
+                            0,
+                        )
+                    })
+                    .collect();
+                // Each account accepts the token and takes deposits at once;
+                // the issuer gives it its balance
+                let mut fund = Vec::new();
+                for name in &names {
+                    fund.push(Tokens::pack_from(*name).accept(args.token_id));
+                    fund.push(Tokens::pack_from(*name).setState(args.token_id, 1));
+                    fund.push(Tokens::pack_from(args.issuer).transfer(
+                        args.token_id,
+                        Address::own(args.issuer),
+                        Address::own(*name),
+                        Quantity::from(args.balance),
+                        "bank".to_string().try_into().unwrap(),
+                        Vec::new(),
+                        0,
+                        0,
+                    ));
+                }
+                let mut steps: Vec<(&str, Vec<psibase::Action>, Vec<AnyPrivateKey>)> =
+                    vec![("create", create, vec![args.block_key.clone()])];
+                if args.fuel > 0 {
+                    steps.push(("fuel", fuel, vec![]));
+                }
+                steps.push(("fund", fund, vec![args.sign.clone()]));
+                let mut ok = true;
+                for (what, actions, keys) in steps {
+                    if let Err(e) = push_actions(&client, &push_url, &tapos_url, actions, &keys, args.expire_seconds).await {
+                        *failed.lock().unwrap().entry(format!("{what} from {begin}: {e}")).or_default() += 1;
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    let n = done.fetch_add(names.len() as u64, Ordering::Relaxed) + names.len() as u64;
+                    if n / 20_000 != (n - names.len() as u64) / 20_000 {
+                        eprintln!("# {} accounts, {:.0} s", n, started.elapsed().as_secs_f64());
+                    }
+                }
+            }
+        }));
+    }
+    for task in tasks {
+        task.await?;
+    }
+    let seconds = started.elapsed().as_secs_f64();
+    let done = done.load(Ordering::Relaxed);
+    let failed = failed.lock().unwrap().clone();
+    Ok(serde_json::json!({
+        "command": "setup", "accounts": args.accounts, "first": args.first, "made": done, "asked": total,
+        "chunk": args.chunk, "parallel": args.parallel, "balance": args.balance, "fuel": args.fuel, "hot_fuel": args.hot_fuel,
+        "seconds": seconds, "accounts_per_second": done as f64 / seconds.max(1e-9),
+        "failed_chunks": failed.values().sum::<u64>(), "failures": failed,
+        "first_name": account_name(0).to_string(), "last_name": account_name(args.accounts - 1).to_string(),
+    }))
+}
+
+// ---- client ----------------------------------------------------------------
+
+async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
+    let picker = Arc::new(Picker::new(args.accounts, args.dist, args.skew, args.seed, args.client));
+    if args.show > 0 {
+        for n in 0..args.show {
+            let (from, to) = picker.pair(n);
+            println!("{} {} {} {}", from, to, account_name(from), account_name(to));
+        }
+        std::process::exit(0);
+    }
+    let http = make_client(&args.node, args.connections)?;
+    let push_url =
+        service_url(&args.node.api, "transact", &format!("/push_transaction?wait_for={}", wait_for_name(args.wait_for)))?;
+    let tapos_url = service_url(&args.node.api, "transact", "/common/tapos/head")?;
+    let expire_seconds = args.expire_seconds;
+    let first = get_tapos(&http, &tapos_url).await?;
+    let head = Arc::new(std::sync::RwLock::new((first.refBlockSuffix, first.refBlockIndex, expiration(expire_seconds))));
+    let stop = Arc::new(AtomicBool::new(false));
+    let sequence = Arc::new(AtomicU64::new(0));
+    let (sender, receiver) = tokio::sync::mpsc::channel::<Vec<u8>>(args.queue.max(1));
+    let receiver = Arc::new(tokio::sync::Mutex::new(receiver));
+
+    let mut signer_threads = Vec::new();
+    for _ in 0..args.signers.max(1) {
+        let (head, stop, sequence, sender, picker) = (head.clone(), stop.clone(), sequence.clone(), sender.clone(), picker.clone());
+        let (token_id, keys, run_id, client) = (args.token_id, vec![args.sign.clone()], args.run_id, args.client);
+        signer_threads.push(std::thread::spawn(move || -> Result<(), anyhow::Error> {
+            while !stop.load(Ordering::Relaxed) {
+                let n = sequence.fetch_add(1, Ordering::Relaxed);
+                let (from, to) = picker.pair(n);
+                let (from, to) = (account_name(from), account_name(to));
+                let memo = format!("bank {:08x} {} {}", run_id, client, n);
+                let action = Tokens::pack_from(from).transfer(
+                    token_id,
+                    Address::own(from),
+                    Address::own(to),
+                    Quantity::from(1u64),
+                    memo.try_into()?,
+                    Vec::new(),
+                    0,
+                    0,
+                );
+                let (suffix, index, expiration) = *head.read().unwrap();
+                let trx = psibase::Transaction {
+                    tapos: psibase::Tapos { expiration, refBlockSuffix: suffix, flags: 0, refBlockIndex: index },
+                    actions: vec![action],
+                    claims: vec![],
+                };
+                let packed = psio::to_pssz(&psibase::sign_transaction(trx, &keys)?);
+                if sender.blocking_send(packed).is_err() {
+                    break;
+                }
+            }
+            Ok(())
+        }));
+    }
+    drop(sender);
+
+    let refresher = {
+        let (head, stop, http, url) = (head.clone(), stop.clone(), http.clone(), tapos_url.clone());
+        tokio::spawn(async move {
+            while !stop.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if let Ok(tapos) = get_tapos(&http, &url).await {
+                    *head.write().unwrap() = (tapos.refBlockSuffix, tapos.refBlockIndex, expiration(expire_seconds));
+                }
+            }
+        })
+    };
+
+    // Let the queue fill before the clock starts
+    let fill = Instant::now();
+    while (sequence.load(Ordering::Relaxed) as usize) < args.queue.max(1) && fill.elapsed() < Duration::from_secs(30) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    #[derive(Default)]
+    struct Part {
+        submitted: usize,
+        accepted: usize,
+        failures: BTreeMap<String, usize>,
+        latencies: Vec<Duration>,
+        queue_wait: Duration,
+        late: Duration,
+        per_second: Vec<usize>,
+    }
+    let start = Instant::now();
+    let length = Duration::from_secs_f64(args.duration);
+    let slot = Arc::new(AtomicUsize::new(0));
+    let rate = args.rate;
+    let mut tasks = Vec::with_capacity(args.connections);
+    for _ in 0..args.connections {
+        let (http, url, receiver, slot) = (http.clone(), push_url.clone(), receiver.clone(), slot.clone());
+        tasks.push(tokio::spawn(async move {
+            let mut part = Part::default();
+            while start.elapsed() < length {
+                if rate > 0.0 {
+                    // The next place in the schedule; a connection that
+                    // is late for it sends at once (and `late` says so)
+                    let i = slot.fetch_add(1, Ordering::Relaxed);
+                    let at = start + Duration::from_secs_f64(i as f64 / rate);
+                    if at > start + length {
+                        break;
+                    }
+                    let now = Instant::now();
+                    if at > now {
+                        tokio::time::sleep_until(at.into()).await;
+                    } else {
+                        part.late += now - at;
+                    }
+                }
+                let waiting = Instant::now();
+                let packed = match receiver.lock().await.recv().await {
+                    Some(packed) => packed,
+                    None => break,
+                };
+                part.queue_wait += waiting.elapsed();
+                part.submitted += 1;
+                let sent = Instant::now();
+                match push(&http, &url, packed).await {
+                    Ok(()) => {
+                        part.accepted += 1;
+                        part.latencies.push(sent.elapsed());
+                        let second = start.elapsed().as_secs() as usize;
+                        if part.per_second.len() <= second {
+                            part.per_second.resize(second + 1, 0);
+                        }
+                        part.per_second[second] += 1;
+                    }
+                    Err(kind) => *part.failures.entry(kind).or_default() += 1,
+                }
+            }
+            part
+        }));
+    }
+    let mut total = Part::default();
+    for task in tasks {
+        let part = task.await?;
+        total.submitted += part.submitted;
+        total.accepted += part.accepted;
+        for (k, v) in part.failures {
+            *total.failures.entry(k).or_default() += v;
+        }
+        total.latencies.extend(part.latencies);
+        total.queue_wait += part.queue_wait;
+        total.late += part.late;
+        if total.per_second.len() < part.per_second.len() {
+            total.per_second.resize(part.per_second.len(), 0);
+        }
+        for (i, n) in part.per_second.iter().enumerate() {
+            total.per_second[i] += n;
+        }
+    }
+    let seconds = start.elapsed().as_secs_f64();
+    stop.store(true, Ordering::Relaxed);
+    receiver.lock().await.close();
+    for thread in signer_threads {
+        thread.join().map_err(|_| anyhow!("a signer thread panicked"))??;
+    }
+    refresher.abort();
+    total.latencies.sort();
+    let failed: usize = total.failures.values().sum();
+    Ok(serde_json::json!({
+        "command": "client", "client": args.client, "seed": args.seed, "run_id": format!("{:08x}", args.run_id),
+        "accounts": args.accounts, "dist": format!("{:?}", args.dist).to_lowercase(), "skew": args.skew,
+        "connections": args.connections, "offered_rate": args.rate, "wait_for": wait_for_name(args.wait_for),
+        "signers": args.signers, "seconds": seconds,
+        "submitted": total.submitted, "accepted": total.accepted, "failed": failed, "failures": total.failures,
+        "accepted_per_second": total.accepted as f64 / seconds.max(1e-9),
+        "latency_ms": {
+            "p50": percentile(&total.latencies, 0.50), "p90": percentile(&total.latencies, 0.90),
+            "p99": percentile(&total.latencies, 0.99), "max": percentile(&total.latencies, 1.0),
+        },
+        // 0: the connections never waited for the signers; 1: the client was the limit
+        "queue_wait_fraction": total.queue_wait.as_secs_f64() / (args.connections as f64 * seconds.max(1e-9)),
+        // seconds the connections were behind the offered schedule, a connection
+        "late_seconds_per_connection": total.late.as_secs_f64() / args.connections as f64,
+        "accepted_per_second_series": total.per_second,
+    }))
+}
+
+// ---- scan ------------------------------------------------------------------
+
+/// GET over the node's unix socket: (status, body).
+fn unix_get(socket: &std::path::Path, host: &str, target: &str) -> Result<(u16, Vec<u8>), anyhow::Error> {
+    let mut stream = std::os::unix::net::UnixStream::connect(socket).with_context(|| format!("{}", socket.display()))?;
+    stream.set_read_timeout(Some(Duration::from_secs(60)))?;
+    stream.write_all(format!("GET {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes())?;
+    let mut data = Vec::new();
+    stream.read_to_end(&mut data)?;
+    let split = data.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| anyhow!("{target}: no reply"))?;
+    let head = String::from_utf8_lossy(&data[..split]).to_string();
+    let status: u16 = head.split(' ').nth(1).and_then(|s| s.parse().ok()).ok_or_else(|| anyhow!("{target}: {head}"))?;
+    Ok((status, data[split + 4..].to_vec()))
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn scan(args: ScanArgs) -> Result<serde_json::Value, anyhow::Error> {
+    let needle: Vec<u8> = if args.run_id == 0 { b"bank ".to_vec() } else { format!("bank {:08x} ", args.run_id).into_bytes() };
+    let tokens = psibase::account!("tokens");
+    let transfer = psibase::MethodNumber::from("transfer");
+    let (mut blocks, mut transactions, mut transfers, mut block_bytes, mut proof_bytes) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    let (mut first_time, mut last_time) = (None, None);
+    let mut num = args.from;
+    while args.to == 0 || num <= args.to {
+        let (status, body) = unix_get(&args.socket, &args.host, &format!("/native/admin/rs/state-delta/{num}/block"))?;
+        if status == 404 {
+            break;
+        }
+        if status != 200 {
+            return Err(anyhow!("block {num}: HTTP {status}"));
+        }
+        let block: psibase::Block =
+            psio::pssz::try_from_pssz_trusted(&body).map_err(|e| anyhow!("block {num}: {e}"))?;
+        let mut of_run = 0u64;
+        for packed in &block.transactions {
+            let transaction: psibase::Transaction =
+                psio::pssz::try_from_pssz_trusted(packed.bytes()).map_err(|e| anyhow!("block {num}: a transaction: {e}"))?;
+            if let [action] = &transaction.actions[..] {
+                if action.service == tokens && action.method == transfer && contains(&action.rawData, &needle) {
+                    of_run += 1;
+                }
+            }
+        }
+        let proofs: u64 =
+            block.proofs.as_ref().map_or(0, |p| p.iter().map(|t| t.iter().map(|p| p.len() as u64).sum::<u64>()).sum());
+        let time = serde_json::to_value(&block.header.time)?;
+        if first_time.is_none() {
+            first_time = Some(time.clone());
+        }
+        last_time = Some(time.clone());
+        if !args.quiet {
+            println!(
+                "{}",
+                serde_json::json!({"block": num, "time": time, "transactions": block.transactions.len(),
+                                   "transfers": of_run, "bytes": body.len(), "proof_bytes": proofs})
+            );
+        }
+        blocks += 1;
+        transactions += block.transactions.len() as u64;
+        transfers += of_run;
+        block_bytes += body.len() as u64;
+        proof_bytes += proofs;
+        num += 1;
+    }
+    Ok(serde_json::json!({
+        "command": "scan", "from": args.from, "to": num - 1, "blocks": blocks, "transactions": transactions,
+        "transfers": transfers, "block_bytes": block_bytes, "proof_bytes": proof_bytes,
+        "first_time": first_time, "last_time": last_time,
+    }))
+}
+
+fn main() -> Result<(), anyhow::Error> {
+    let args = <Args as clap::Parser>::parse();
+    let result = match args.command {
+        Command::Scan(args) => scan(args)?,
+        Command::Setup(args) => tokio::runtime::Runtime::new()?.block_on(setup(args))?,
+        Command::Client(args) => tokio::runtime::Runtime::new()?.block_on(client(args))?,
+    };
+    println!("{}", result);
+    Ok(())
+}
