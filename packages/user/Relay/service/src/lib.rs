@@ -64,6 +64,10 @@ pub mod tables {
         /// has been proven. It is that line of producers' own word:
         /// attested, not unique, and as old as `nameTime` says.
         pub name: String,
+        /// WHAT THE CHAIN SAYS OF ITSELF, from the same name event as
+        /// `name`: one line of plain text, at most 80 characters; empty:
+        /// nothing. Its own producers' word, as the name is.
+        pub description: String,
         /// The serial of the name event it is from; 0: none.
         pub nameSerial: u32,
         /// That event's time, seconds since 1970, by the other chain's
@@ -339,6 +343,7 @@ pub mod service {
                 chain: proven.chain,
                 start: proven.consensus,
                 name: String::new(),
+                description: String::new(),
                 nameSerial: 0,
                 nameTime: 0,
                 consensus: proven.consensus,
@@ -596,8 +601,9 @@ pub mod service {
     }
 
     /// SETS WHAT A CHANNEL'S CHAIN CALLS ITSELF, on a proof. Anyone may
-    /// call. `serial`, `time`, `name`: the value of the name event the
-    /// other chain's Branding service emitted. relay computes that
+    /// call. `serial`, `time`, `name`, `description`: the value of the
+    /// name event the other chain's Branding service emitted (the
+    /// description is what it says of itself, and may be empty). relay computes that
     /// event's leaf itself (emitter `branding`, the key `name`, the pssz
     /// of the three) and requires it among the leaves `events` proves
     /// under a checkpoint of THIS channel, as `accept` requires a
@@ -612,16 +618,19 @@ pub mod service {
     /// one), and not that it still is (nothing removes a name the chain
     /// has since changed: `nameTime` says how old it is).
     #[action]
-    fn setName(channel: ChannelId, checkpoint: Option<CheckpointClaim>, events: EventsClaim, serial: u32, time: i64, name: String) {
+    fn setName(channel: ChannelId, checkpoint: Option<CheckpointClaim>, events: EventsClaim, serial: u32, time: i64, name: String, description: String) {
         if name.len() > relay_core::MAX_NAME || serial == 0 {
             abort_message("that is not a name event: a name is an account name, and its serial is at least 1");
+        }
+        if !relay_core::is_description(&description) {
+            abort_message("that is not a name event: a description is one line of plain text, at most 80 characters");
         }
         let table = ChainTable::read_write();
         let Some(row) = table.get_index_pk().get(&channel) else {
             abort_message("there is no such channel");
         };
         let leaves = leaves_proven(&row, checkpoint, events, now());
-        let event = relay_core::NameEvent { serial, time, name };
+        let event = relay_core::NameEvent { serial, time, name, description };
         if !leaves.contains(&relay_core::name_leaf(&event)) {
             abort_message("that name is not among the leaves proven: only what the chain's branding service emitted names it");
         }
@@ -631,6 +640,7 @@ pub mod service {
             return;
         }
         row.name = event.name;
+        row.description = event.description;
         row.nameSerial = serial;
         row.nameTime = time;
         table.put(&row).unwrap();

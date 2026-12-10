@@ -139,7 +139,7 @@ is kept comes from claims and from records.
 | Action | Who | |
 |---|---|---|
 | `register(chainId, claim: DescentClaim) -> ChannelId` | Anyone | Adds a channel, UNNAMED: what the chain calls itself is proven afterwards (`setName`), never given by whoever registers. `claim`: that the chain `chainId` has the consensus `claim.consensus` in force after `claim.changes` changes of producers since its first block. The transaction carries the claim's digest |
-| `setName(channel, checkpoint: Option<CheckpointClaim>, events: EventsClaim, serial, time, name)` | Anyone | Sets what the channel's chain calls itself, on a proof: see [What a channel is called](#what-a-channel-is-called) |
+| `setName(channel, checkpoint: Option<CheckpointClaim>, events: EventsClaim, serial, time, name, description)` | Anyone | Sets what the channel's chain calls itself, on a proof: see [What a channel is called](#what-a-channel-is-called) |
 | `checkpoint(channel, claim: CheckpointClaim)` | Anyone | Takes a checkpoint with no message: how a channel's held consensus is brought current with its chain's changes of producers when nothing is being accepted |
 | `endorse(channel)` | This chain's producers (`producers+3`) | Marks the channel services use by default for its chain id. Once per chain id. (Unchanged; what replaces it is open) |
 | `void`, `notify` | Anyone | Above |
@@ -155,10 +155,10 @@ chain at (the plugin's provider).
 | | |
 |---|---|
 | The requirement on the other chain | The Branding service, a system service under the account `branding` (as `relay` is `relay`). It is in DevDefault, ProdDefault and PrivDefault today, and not in Minimal or the tester's set. A chain without it proves no name and its channels stay unnamed. The Branding package depends on the Merkle package, which every boot set has today |
-| The name event | Emitter `branding`, key the four bytes `name`, value the pssz of `NameEvent { serial: u32, time: i64, name: String }`: a count of these events on that chain from 1; the emitting block's time in seconds BY THAT CHAIN'S OWN CLOCK; the name, an account name (at most 10 bytes) |
+| The name event | Emitter `branding`, key the four bytes `name`, value the pssz of `NameEvent { serial: u32, time: i64, name: String, description: String }`: a count of these events on that chain from 1; the emitting block's time in seconds BY THAT CHAIN'S OWN CLOCK; the name, an account name (at most 10 bytes); what the chain says of itself, one line of plain text of at most 80 characters, empty for nothing (`branding.setDescription`, which emits the event again when it changes) |
 | When it is emitted | When the name is set (`branding.setNetworkName`); and on `branding.publishName()`, which anyone may call but which is refused unless the name was never emitted, or the last emission is at least seven days old, or the chain's producers have changed since it (and no change is under way). A proof is kept 30 days, so a week between emissions leaves four live; and a channel registered after a change of producers can prove only what was emitted under the producers it starts from |
-| `setName` | relay computes the leaf itself (emitter `branding`, key `name`, the pssz of the three) and requires it among the leaves `events` proves under a checkpoint of THAT channel, with the claims' digests in the transaction, as for `accept`. A higher serial replaces the name held. The same or a lower serial does nothing and is not a failure |
-| What the channel row holds | `name` (empty: none), `nameSerial`, `nameTime`: from the event's value, nothing of the proof |
+| `setName` | relay computes the leaf itself (emitter `branding`, key `name`, the pssz of the four) and requires it among the leaves `events` proves under a checkpoint of THAT channel, with the claims' digests in the transaction, as for `accept`. A higher serial replaces the name held. The same or a lower serial does nothing and is not a failure |
+| What the channel row holds | `name` (empty: none), `description` (empty: none), `nameSerial`, `nameTime`: from the event's value, nothing of the proof |
 | `time` | Shown ("as of"). NEVER used to decide anything: the order is the serial's |
 | WHAT A NAME SAYS | That this line of producers calls its chain so. NOT that the name is its alone: another channel, another chain, or a false line of the same chain can prove the same name, or a third chain's. NOT that it still is: nothing removes a name the chain has since changed and nobody has proven again |
 | So a page | Says "calls itself …" with the time; and where relay+1's `sameName` for the channel is not empty it never shows the name alone, but the provider's DNS name and a short chain id with it |
@@ -287,12 +287,13 @@ fn prove_from(tx: u64, proof: Vec<u8>, channel: Option<Vec<u8>>) -> Proven;
 fn export_proof(to_chain: Vec<u8>, seq: u64, changes_known: u32) -> Vec<u8>;
 fn own_claim() -> Vec<u8>;
 fn channel_with(chain: Vec<u8>, consensus: Vec<u8>) -> Option<Vec<u8>>;
-fn described(from_chain: Vec<u8>, channel: Option<Vec<u8>>) -> Described;   // { channel, chain, name, name_time, same_name, provider }
+fn described(from_chain: Vec<u8>, channel: Option<Vec<u8>>) -> Described;   // { channel, chain, name, description, name_time, same_name, provider }
 fn set_name(from_chain: Vec<u8>, channel: Option<Vec<u8>>);
 fn networks(first: u32, after: Option<Vec<u8>>) -> Networks;               // { rows: [Network], more }
+fn connected(channel: Vec<u8>) -> Connected;                               // { registered_by, registered_time, endorsed_time: Option }
 fn register_from(tx: u64, claim: Vec<u8>) -> Registered;                   // { channel, chain, held }
 fn export_name(changes_known: Option<u32>) -> Vec<u8>;                     // on the chain that is named
-fn set_name_from(tx: u64, name: Vec<u8>, channel: Vec<u8>) -> Named;       // { held, serial, time, name }
+fn set_name_from(tx: u64, name: Vec<u8>, channel: Vec<u8>) -> Named;       // { held, serial, time, name, description }
 fn void(from_chain: Vec<u8>, seq: u64);
 fn notify(from_chain: Vec<u8>, seq: u64);
 fn provider(chain: Vec<u8>) -> String;            // the root host entered for the chain; empty: none
@@ -377,7 +378,7 @@ to anyone with no session.
 | | |
 |---|---|
 | `chainId` | This chain's id |
-| `chains { channel chain start name nameTime nameSerial sameName consensus changes endorsed anyOneProducer descentProven }` | The registered channels. `name`: what the chain calls itself as last proven on the channel, or null. `nameTime`: when the other chain emitted it, seconds since 1970 by its clock, decimal text. `sameName`: the other channels here that hold the same name |
+| `chains { channel chain start name description nameTime nameSerial sameName consensus changes endorsed anyOneProducer descentProven }` | The registered channels. `name`: what the chain calls itself as last proven on the channel, or null. `nameTime`: when the other chain emitted it, seconds since 1970 by its clock, decimal text. `sameName`: the other channels here that hold the same name |
 | `knownSet(chain, channel)` | The consensus held for a chain on a channel, and the changes followed |
 | `hasCheckpoint(chain, number, channel)` | Whether that checkpoint's range root is held |
 | `listening(service, chain)` | The channel a service listens on for a chain, or null |
@@ -387,6 +388,7 @@ to anyone with no session.
 | `sent(toChain)` | How many messages this chain has sent to that chain |
 | `endorsed(chain)` | The endorsed channel, if any |
 | `networks(first, after) { rows { …as chains… latestCheckpoint { number time } } more }` | The registered channels a page at a time: at most `first` (and at most 100) after the channel `after`, in the order of their ids. `more`: ask again with the last row's `channel` |
+| `connected(channel) { registeredBy registeredBlock registeredTime endorsedBlock endorsedTime }` | When one channel was registered and by whom, and when it was endorsed: one read of relay's two history events for that channel. Null where the node no longer keeps the event |
 | `latestCheckpoint(chain, channel) { channel number time }` | The newest checkpoint of that chain held here (the highest number) and WHEN THIS CHAIN TOOK IT (seconds since 1970 by this chain's block time, decimal text); null when none is held. Checkpoints are kept 30 days |
 | `exportName(changesKnown) { proof by number }` | What THIS chain calls itself with its whole proof (hex of the pssz of `relay_core::NameProof`), for a page to hand to another chain's page |
 | `registrations(first, last, before, after) { edges { node { chain channel by block { blockNum blockTime } } } }` | The registrations made here, from relay's history event `chainRegistered`: the chain, the channel, the account whose action registered it, and its block |

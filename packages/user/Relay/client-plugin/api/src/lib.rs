@@ -148,6 +148,10 @@ pub struct Described {
     /// empty: nothing proven. Its own producers' word, attested and not
     /// unique: a page says "calls itself …", never the name as a fact.
     pub name: String,
+    /// WHAT THE CHAIN SAYS OF ITSELF, proven with the name: one line of
+    /// plain text, at most 80 characters; empty: nothing. Its own
+    /// producers' word, as the name is.
+    pub description: String,
     /// When the other chain emitted that name: seconds since 1970 by its
     /// own clock; 0 with no name. For "as of".
     pub name_time: i64,
@@ -174,6 +178,9 @@ pub struct Network {
     /// What the chain calls itself, as last proven on the channel; empty:
     /// nothing proven. Its own producers' word, attested and not unique.
     pub name: String,
+    /// What the chain says of itself, proven with the name: one line of
+    /// plain text, at most 80 characters; empty: nothing.
+    pub description: String,
     /// When the other chain emitted that name: seconds since 1970 by its
     /// own clock; 0 with no name.
     pub name_time: i64,
@@ -201,6 +208,22 @@ pub struct Networks {
     pub more: bool,
 }
 
+/// WHEN A NETWORK WAS CONNECTED HERE, AND BY WHOM ([`Api::connected`]):
+/// from the chain's history of relay's own events. A node keeps that
+/// history as long as it chooses to: what it no longer has is empty
+/// here, which is not "never".
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Connected {
+    /// The account whose action registered the channel; empty: not known.
+    pub registered_by: String,
+    /// When: the block's time, seconds since 1970 by this chain's clock;
+    /// 0: not known.
+    pub registered_time: i64,
+    /// When this chain's producers endorsed the channel; none: they have
+    /// not, or it is not known.
+    pub endorsed_time: Option<i64>,
+}
+
 /// WHAT [`Api::register_from`] DID, for the caller to show.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Registered {
@@ -226,6 +249,8 @@ pub struct Named {
     pub serial: u32,
     pub time: i64,
     pub name: String,
+    /// What the chain says of itself in that event; empty: nothing.
+    pub description: String,
 }
 
 interface! {
@@ -315,6 +340,10 @@ interface! {
         /// relay's own queries, the same for every user and every
         /// device: nobody outside is asked and nothing is kept here.
         fn networks(first: u32, after: Option<Vec<u8>>) -> Networks;
+        /// WHEN THE CHANNEL `channel` (32 bytes) WAS CONNECTED HERE AND BY
+        /// WHOM: one read of this chain's history, for one network's own
+        /// page. This chain's word; nobody outside is asked.
+        fn connected(channel: Vec<u8>) -> Connected;
         /// REGISTERS ANOTHER CHAIN HERE FROM BYTES handed over, IN THE
         /// CALLER'S TRANSACTION `tx`: `claim` is what that chain's
         /// `own_claim` gave, at most 32 KiB. This plugin attaches the
