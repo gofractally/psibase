@@ -257,4 +257,85 @@ namespace psibase::deltaAttest
       if (reveal)
          applyReveal(rows, num, producers, *reveal);
    }
+
+   std::vector<DeltaCommit> takeCommits(Rows&                    rows,
+                                        BlockNum                 irreversible,
+                                        const Producers&         producers,
+                                        std::vector<DeltaCommit> held)
+   {
+      // The newest checkpoint first; of one checkpoint, by the
+      // producer's number; what is equal stays in the order it was held
+      std::stable_sort(held.begin(), held.end(),
+                       [](const DeltaCommit& a, const DeltaCommit& b)
+                       {
+                          if (a.through != b.through)
+                             return a.through > b.through;
+                          return a.producer.value < b.producer.value;
+                       });
+      const auto               open = commits(rows);
+      std::vector<DeltaCommit> taken;
+      for (auto& commit : held)
+      {
+         if (std::ranges::any_of(taken, [&](const DeltaCommit& c)
+                                 { return c.producer == commit.producer; }))
+            continue;
+         // (the rows are in key order: the lowest checkpoint first)
+         std::size_t             own = 0;
+         std::optional<BlockNum> lowest;
+         for (const auto& row : open)
+         {
+            if (row.producer != commit.producer)
+               continue;
+            if (!lowest)
+               lowest = row.through;
+            ++own;
+         }
+         if (own >= maxOpenCommits && lowest && commit.through < *lowest)
+            continue;
+         try
+         {
+            applyCommit(rows, irreversible, producers, commit);
+         }
+         catch (const std::exception&)
+         {
+            // not valid in this block: it is not taken
+            continue;
+         }
+         taken.push_back(std::move(commit));
+      }
+      return taken;
+   }
+
+   std::optional<DeltaSetRef> newestRevealable(Rows&                        rows,
+                                               const Producers&             producers,
+                                               std::span<const DeltaSetRef> known)
+   {
+      std::optional<DeltaSetRef> best;
+      for (const auto& set : known)
+      {
+         if (best && best->through >= set.through)
+            continue;
+         try
+         {
+            checkReveal(rows, producers, set);
+         }
+         catch (const std::exception&)
+         {
+            continue;
+         }
+         best = set;
+      }
+      return best;
+   }
+
+   DeltaCommit makeCommit(AccountNumber      producer,
+                          BlockNum           through,
+                          const Checksum256& id,
+                          std::vector<char>  proof)
+   {
+      return DeltaCommit{.producer = producer,
+                         .through  = through,
+                         .commit   = deltaCommitHash(id, producer, through),
+                         .proof    = std::move(proof)};
+   }
 }  // namespace psibase::deltaAttest
