@@ -185,24 +185,32 @@ pub struct NameEvent {
     /// chain's own clock. SHOWN ("as of"), never used to decide anything.
     pub time: i64,
     pub name: String,
-    /// What the chain says of itself: one line of plain text, at most
-    /// [`MAX_DESCRIPTION`] characters; empty: nothing.
-    pub description: String,
-    /// The SHA-256 of the chain's logo, an image its `branding` site
-    /// serves at `/network_logo`; none: it has no logo. Whoever fetches
-    /// that image checks it against this.
-    pub logo: Option<Checksum256>,
+    /// The content id of the chain's profile document, 36 bytes
+    /// ([`is_content_id`]); empty: it has none. The document is pjson in
+    /// that chain's content store (the Branding service's `PROFILE.md`);
+    /// whoever fetches it checks it against this.
+    pub profile: Vec<u8>,
 }
 
-/// The most characters a network's description has (the Branding
-/// service's `MAX_DESCRIPTION`).
-pub const MAX_DESCRIPTION: usize = 80;
+/// The first four bytes of the content id of one raw chunk: CIDv1, codec
+/// `raw`, sha2-256, 32 bytes of digest. The SHA-256 of the content follows.
+pub const RAW_LEAF: [u8; 4] = [0x01, 0x55, 0x12, 0x20];
 
-/// Whether `text` may be a network's description: at most
-/// [`MAX_DESCRIPTION`] characters, none of them a control character.
-pub fn is_description(text: &str) -> bool {
-    text.chars().count() <= MAX_DESCRIPTION && !text.chars().any(char::is_control)
+/// Whether `id` is the content id of one raw chunk: 36 bytes that begin
+/// [`RAW_LEAF`]. The only form a profile or an icon is named by here, so
+/// that content is checked against its id by ONE hash.
+pub fn is_content_id(id: &[u8]) -> bool {
+    id.len() == 36 && id[..4] == RAW_LEAF
 }
+
+/// The content id of these bytes as one raw chunk.
+pub fn content_id(content: &[u8]) -> Vec<u8> {
+    [&RAW_LEAF[..], &psibase::sha256(content)[..]].concat()
+}
+
+/// The most bytes a profile document has, and an icon it names.
+pub const MAX_PROFILE: usize = 16 * 1024;
+pub const MAX_ICON: usize = 32 * 1024;
 
 /// The leaf hash a name event has under its block's event root: emitter
 /// `branding`, the key `name`, the pssz of the event.

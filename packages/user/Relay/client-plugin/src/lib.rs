@@ -182,7 +182,7 @@ async fn name_parts(given: &relay_core::NameProof, channel: &str) -> Result<Name
         evidence.push(piece(&given.root));
     }
     evidence.push(piece(&given.events));
-    let args = psio::to_pssz(&(channel_id, root, events, given.event.serial, given.event.time, given.event.name.clone(), given.event.description.clone(), given.event.logo));
+    let args = psio::to_pssz(&(channel_id, root, events, given.event.serial, given.event.time, given.event.name.clone(), given.event.profile.clone()));
     Ok(NameParts { held: false, evidence, args })
 }
 
@@ -267,6 +267,56 @@ fn needs_no_person(action: &str, bytes: usize) -> Result<()> {
         return Err(Error::new("what is handed over with its proof is at most 32 KiB"));
     }
     Ok(())
+}
+
+/// The channel `channel` (32 bytes) as this chain holds it.
+async fn network_of(channel: &[u8]) -> Result<api::Network> {
+    query::network(&channel_of(channel)?).await?.ok_or_else(|| Error::new("there is no such channel here"))
+}
+
+/// CONTENT BY ITS ID (36 bytes, one raw chunk), at most `most` bytes, for
+/// a network on the chain `chain` (32 bytes): the bytes, and whether THIS
+/// chain's own store had them. Looked for (a) in this chain's own content
+/// store, through relay's own query: no call outside; (b) at the network
+/// itself, `ipfs.<address>/ipfs/<id>`, with the address this device has
+/// for that chain, under the person's list of outside hosts. CHECKED
+/// EITHER WAY: only bytes whose content id is `id` are answered. None: no
+/// id, no address, or nothing that is the content was served.
+async fn content(id: &[u8], chain: &[u8], most: usize) -> Result<Option<(Vec<u8>, bool)>> {
+    if !relay_core::is_content_id(id) {
+        return Ok(None);
+    }
+    let is_it = |bytes: &[u8]| bytes.len() <= most && relay_core::content_id(bytes) == id;
+    if let Some(bytes) = query::stored(id).await?.filter(|bytes| is_it(bytes)) {
+        return Ok(Some((bytes, true)));
+    }
+    let Some(root) = provider_of(&relay_core::hex(chain)).await? else {
+        return Ok(None);
+    };
+    let text = ipfs_core::Cid::from_bytes(id).map(|id| id.to_string()).unwrap_or_default();
+    Ok(other::content(&root, &text, most).await?.filter(|bytes| is_it(bytes)).map(|bytes| (bytes, false)))
+}
+
+/// A network's profile document, fetched and checked, with its members
+/// read; and whether this chain's own store had it. None: no profile is
+/// proven for the channel, or the document could not be had.
+async fn profile_of(network: &api::Network) -> Result<Option<(api::Profile, bool)>> {
+    let Some((document, here)) = content(&network.profile, &network.chain, relay_core::MAX_PROFILE).await? else {
+        return Ok(None);
+    };
+    // Read as JSON text (every form pjson has for text and for a list of
+    // records comes out as one), which is also what a page is handed.
+    // Bytes that hash to the id and are not pjson are a document with no
+    // members: the id is still what was proven.
+    let json = psio::pjson_json::to_json(&document).unwrap_or_default();
+    let read: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+    let member = |name: &str| read[name].as_str().unwrap_or("").to_string();
+    let links = read["links"]
+        .as_array()
+        .map(|links| links.iter().filter_map(|link| Some(api::Link { label: link["label"].as_str()?.to_string(), url: link["url"].as_str()?.to_string() })).collect())
+        .unwrap_or_default();
+    let icon = ipfs_core::Cid::parse(&member("icon")).filter(|id| id.is_raw()).map(|id| id.to_bytes().to_vec()).unwrap_or_default();
+    Ok(Some((api::Profile { id: network.profile.clone(), document, json, name: member("name"), description: member("description"), icon, about: member("about"), links }, here)))
 }
 
 /// The request `id`, for relay's own page: this user's, and still open.
@@ -456,9 +506,9 @@ impl ApiHandler for Relay {
         let from = chain_of(&from_chain)?;
         let channel = channel.as_deref().map(channel_of).transpose()?;
         let (channel, _) = query::channel_for(&caller()?, &from, channel.as_deref()).await.map_err(|why| Error::of(failure::NO_CHANNEL, why))?;
-        let (name, name_time, _, same_name, description, logo) = query::name_of(&channel).await?;
+        let (name, name_time, _, same_name, profile) = query::name_of(&channel).await?;
         let same_name = same_name.iter().map(|other| id_of(other)).collect::<Result<Vec<_>>>()?;
-        Ok(api::Described { channel: id_of(&channel)?, chain: from_chain, name, description, logo, name_time, same_name, provider: provider_of(&from).await?.unwrap_or_default() })
+        Ok(api::Described { channel: id_of(&channel)?, chain: from_chain, name, profile, name_time, same_name, provider: provider_of(&from).await?.unwrap_or_default() })
     }
 
     async fn set_name(&self, from_chain: Vec<u8>, channel: Option<Vec<u8>>) -> Result<()> {
@@ -490,7 +540,7 @@ impl ApiHandler for Relay {
             tx.evidence(piece.verify_service, piece.claim, piece.proof);
         }
         tx.evidence(piece.verify_service, piece.claim, piece.proof);
-        tx.add("setName", psio::to_pssz(&(channel_id, checkpoint, events, event.serial, event.time, event.name, event.description, event.logo)));
+        tx.add("setName", psio::to_pssz(&(channel_id, checkpoint, events, event.serial, event.time, event.name, event.profile)));
         tx.submit().await.map(|_| ())
     }
 
@@ -627,28 +677,23 @@ impl ApiHandler for Relay {
         query::networks(first.clamp(1, 100), after.as_deref()).await
     }
 
+    async fn profile(&self, channel: Vec<u8>) -> Result<api::Profile> {
+        let network = network_of(&channel).await?;
+        Ok(match profile_of(&network).await? {
+            Some((profile, _)) => profile,
+            None => api::Profile { id: network.profile, ..api::Profile::default() },
+        })
+    }
+
     async fn logo(&self, channel: Vec<u8>) -> Result<api::Logo> {
-        // The most a logo is (Branding's own bound).
-        const MOST: usize = 32 * 1024;
-        let none = api::Logo::default();
-        // WHAT IS PROVEN: the hash in the channel's row. None: nobody is asked.
-        let Some(network) = query::network(&channel_of(&channel)?).await? else {
-            return Err(Error::new("there is no such channel here"));
+        let network = network_of(&channel).await?;
+        // The icon is the one the VERIFIED document names.
+        let Some((profile, _)) = profile_of(&network).await? else {
+            return Ok(api::Logo::default());
         };
-        if network.logo.len() != 32 {
-            return Ok(none);
-        }
-        // WHERE THAT NETWORK IS REACHED: this device's entry. None: nobody is asked.
-        let Some(root) = provider_of(&relay_core::hex(&network.chain)).await? else {
-            return Ok(none);
+        let Some((image, _)) = content(&profile.icon, &network.chain, relay_core::MAX_ICON).await? else {
+            return Ok(api::Logo::default());
         };
-        // What its site serves, checked against what is proven. Nothing is kept.
-        let Some(image) = other::logo(&root, MOST).await? else {
-            return Ok(none);
-        };
-        if psibase::sha256(&image)[..] != network.logo[..] {
-            return Ok(none);
-        }
         let content_type = match &image[..] {
             [0x89, b'P', b'N', b'G', ..] => "image/png",
             [0xff, 0xd8, 0xff, ..] => "image/jpeg",
@@ -656,6 +701,28 @@ impl ApiHandler for Relay {
             _ => "",
         };
         Ok(api::Logo { image, content_type: content_type.to_string() })
+    }
+
+    async fn keep_profile(&self, channel: Vec<u8>) -> Result<api::Kept> {
+        own_view()?;
+        let network = network_of(&channel).await?;
+        let Some((profile, document_here)) = profile_of(&network).await? else {
+            return Err(Error::of(failure::NOT_READY, "that network's profile cannot be had now: it has none, or no address is known for it"));
+        };
+        let icon = content(&profile.icon, &network.chain, relay_core::MAX_ICON).await?;
+        let icon_here = icon.as_ref().is_some_and(|(_, here)| *here);
+        let kept = api::Kept { profile: true, icon: icon.is_some() };
+        // What this chain's store has already is not stored again.
+        if document_here && (icon.is_none() || icon_here) {
+            return Ok(kept);
+        }
+        // Relay's own action, in relay's own transaction, from relay's
+        // own page: the chain checks each against its id.
+        let channel_id = relay_core::unhex32(&relay_core::hex(&network.channel)).ok_or_else(|| Error::new("the relay service's answer leaves out a channel's id"))?;
+        let mut tx = host::transaction();
+        tx.add("keep", psio::to_pssz(&(channel_id, profile.document.clone(), icon.filter(|(_, here)| !*here).map(|(image, _)| image))));
+        tx.submit().await?;
+        Ok(kept)
     }
 
     async fn connected(&self, channel: Vec<u8>) -> Result<api::Connected> {
@@ -700,7 +767,7 @@ impl ApiHandler for Relay {
             return Err(Error::new("those bytes are not a chain's name with its proof"));
         };
         let parts = name_parts(&given, &channel_of(&channel)?).await?;
-        let answer = |held: bool| api::Named { held, serial: given.event.serial, time: given.event.time, name: given.event.name.clone(), description: given.event.description.clone(), logo: given.event.logo.map(|logo| logo.to_vec()).unwrap_or_default() };
+        let answer = |held: bool| api::Named { held, serial: given.event.serial, time: given.event.time, name: given.event.name.clone(), profile: given.event.profile.clone() };
         if parts.held {
             return Ok(answer(true));
         }
@@ -814,8 +881,7 @@ impl ApiHandler for Relay {
                 return Err(Error::new("that name is not of the chain the claim is of"));
             }
             said.name = given.event.name;
-            said.description = given.event.description;
-            said.logo = given.event.logo.map(|logo| logo.to_vec()).unwrap_or_default();
+            said.profile = given.event.profile;
         }
         Ok(said)
     }
@@ -855,8 +921,7 @@ impl ApiHandler for Relay {
             };
             let parts = name_parts(&given, &channel_hex).await?;
             linked.name = given.event.name.clone();
-            linked.description = given.event.description.clone();
-            linked.logo = given.event.logo.map(|logo| logo.to_vec()).unwrap_or_default();
+            linked.profile = given.event.profile.clone();
             if !parts.held {
                 for (service, claim, proof) in parts.evidence {
                     tx.evidence(service, claim, proof);

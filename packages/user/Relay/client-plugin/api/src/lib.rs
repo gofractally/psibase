@@ -148,15 +148,11 @@ pub struct Described {
     /// empty: nothing proven. Its own producers' word, attested and not
     /// unique: a page says "calls itself …", never the name as a fact.
     pub name: String,
-    /// WHAT THE CHAIN SAYS OF ITSELF, proven with the name: one line of
-    /// plain text, at most 80 characters; empty: nothing. Its own
-    /// producers' word, as the name is.
-    pub description: String,
-    /// The SHA-256 of that chain's logo, 32 bytes, from the same name
-    /// event; empty: it has none. A page that fetches the image (from
-    /// `branding.<address>/network_logo`) shows it only if it hashes to
-    /// this.
-    pub logo: Vec<u8>,
+    /// The content id of the chain's profile document, 36 bytes, proven
+    /// with the name; empty: it has none. The document itself (a display
+    /// name, a description, an icon, links) is read with
+    /// [`Api::profile`].
+    pub profile: Vec<u8>,
     /// When the other chain emitted that name: seconds since 1970 by its
     /// own clock; 0 with no name. For "as of".
     pub name_time: i64,
@@ -183,14 +179,23 @@ pub struct Network {
     /// What the chain calls itself, as last proven on the channel; empty:
     /// nothing proven. Its own producers' word, attested and not unique.
     pub name: String,
-    /// What the chain says of itself, proven with the name: one line of
-    /// plain text, at most 80 characters; empty: nothing.
+    /// The content id of the chain's profile document, 36 bytes, proven
+    /// with the name; empty: it has none. The document itself (a display
+    /// name, a description, an icon, links) is read with
+    /// [`Api::profile`].
+    pub profile: Vec<u8>,
+    /// THIS CHAIN'S OWN CONTENT STORE HOLDS THE DOCUMENT (somebody kept
+    /// it here: [`Api::keep_profile`]). Then the three members below are
+    /// read from it, with no call outside; otherwise they are empty and
+    /// [`Api::profile`] fetches the document.
+    pub profile_held: bool,
+    /// The document's `name`: the network's name as it is displayed.
+    pub display_name: String,
+    /// The document's `description`.
     pub description: String,
-    /// The SHA-256 of that chain's logo, 32 bytes, from the same name
-    /// event; empty: it has none. A page that fetches the image (from
-    /// `branding.<address>/network_logo`) shows it only if it hashes to
-    /// this.
-    pub logo: Vec<u8>,
+    /// The document's `icon`: the content id of the network's icon, 36
+    /// bytes; empty: it names none. The image is read with [`Api::logo`].
+    pub icon: Vec<u8>,
     /// When the other chain emitted that name: seconds since 1970 by its
     /// own clock; 0 with no name.
     pub name_time: i64,
@@ -273,15 +278,14 @@ pub struct Offered {
     /// The channel here that holds those producers already; none: a
     /// connection would register one.
     pub channel: Option<Vec<u8>>,
-    /// What the name bytes say the network calls itself and says of
-    /// itself; empty where no name was given.
+    /// What the name bytes say the network calls itself; empty where no
+    /// name was given.
     pub name: String,
-    pub description: String,
-    /// The SHA-256 of that chain's logo, 32 bytes, from the same name
-    /// event; empty: it has none. A page that fetches the image (from
-    /// `branding.<address>/network_logo`) shows it only if it hashes to
-    /// this.
-    pub logo: Vec<u8>,
+    /// The content id of the chain's profile document, 36 bytes, proven
+    /// with the name; empty: it has none. The document itself (a display
+    /// name, a description, an icon, links) is read with
+    /// [`Api::profile`].
+    pub profile: Vec<u8>,
     /// The changes of producers since that chain's first block.
     pub changes: u32,
     /// Its producers are crash-tolerant: a proof from it is the word of
@@ -289,18 +293,59 @@ pub struct Offered {
     pub any_one_producer: bool,
 }
 
-/// A NETWORK'S LOGO, FETCHED AND CHECKED ([`Api::logo`]).
+/// A link of a profile document.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Link {
+    pub label: String,
+    pub url: String,
+}
+
+/// A NETWORK'S PROFILE DOCUMENT, FETCHED AND CHECKED ([`Api::profile`]):
+/// what the network says of itself. Its own producers' word: the id is
+/// proven, and the bytes here hash to it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Profile {
+    /// The document's content id, 36 bytes: the channel's `profile`.
+    /// Empty: no profile is proven for the channel.
+    pub id: Vec<u8>,
+    /// The document, pjson, as it is stored. Empty: it could not be had
+    /// (it is not in this chain's store and no address is known for that
+    /// network), or what was served is not the document proven.
+    pub document: Vec<u8>,
+    /// The same document as JSON text, for a page that reads JSON.
+    pub json: String,
+    /// The members pages read (Branding's `PROFILE.md`), each empty where
+    /// the document has none: the name as displayed, one line about the
+    /// network, the icon's content id (36 bytes), more about it, links.
+    pub name: String,
+    pub description: String,
+    pub icon: Vec<u8>,
+    pub about: String,
+    pub links: Vec<Link>,
+}
+
+/// A NETWORK'S ICON, FETCHED AND CHECKED ([`Api::logo`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Logo {
-    /// The image, whose SHA-256 is the hash this chain holds for the
-    /// channel. Empty: there is nothing to show (no logo is proven, no
-    /// address is known for that network, or what its site served is
-    /// not the image proven).
+    /// The image, whose content id is the one the network's profile
+    /// document names as its `icon`. Empty: there is nothing to show (no
+    /// profile, no icon named, the image cannot be had, or what was
+    /// served is not the image named).
     pub image: Vec<u8>,
     /// `image/png`, `image/jpeg` or `image/webp`, read from the image's
-    /// own first bytes (never from what the site said); empty with no
+    /// own first bytes (never from what a site said); empty with no
     /// image, or where the bytes are none of the three.
     pub content_type: String,
+}
+
+/// WHAT [`Api::keep_profile`] DID.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Kept {
+    /// The document is in this chain's store now (it was stored, or was
+    /// there already).
+    pub profile: bool,
+    /// So is the icon it names.
+    pub icon: bool,
 }
 
 /// WHAT [`Api::connect`] DID.
@@ -316,15 +361,14 @@ pub struct Linked {
     /// with its proof. False: no name was given, or the channel holds
     /// that one or a later one.
     pub named: bool,
-    /// The name and description of the name given, as that network says
-    /// them; empty where none was given.
+    /// The name of the name given, as that network says it; empty where
+    /// none was given.
     pub name: String,
-    pub description: String,
-    /// The SHA-256 of that chain's logo, 32 bytes, from the same name
-    /// event; empty: it has none. A page that fetches the image (from
-    /// `branding.<address>/network_logo`) shows it only if it hashes to
-    /// this.
-    pub logo: Vec<u8>,
+    /// The content id of the chain's profile document, 36 bytes, proven
+    /// with the name; empty: it has none. The document itself (a display
+    /// name, a description, an icon, links) is read with
+    /// [`Api::profile`].
+    pub profile: Vec<u8>,
 }
 
 /// Where the person goes back to after a request ([`Api::finish`]):
@@ -360,13 +404,11 @@ pub struct Named {
     pub serial: u32,
     pub time: i64,
     pub name: String,
-    /// What the chain says of itself in that event; empty: nothing.
-    pub description: String,
-    /// The SHA-256 of that chain's logo, 32 bytes, from the same name
-    /// event; empty: it has none. A page that fetches the image (from
-    /// `branding.<address>/network_logo`) shows it only if it hashes to
-    /// this.
-    pub logo: Vec<u8>,
+    /// The content id of the chain's profile document, 36 bytes, proven
+    /// with the name; empty: it has none. The document itself (a display
+    /// name, a description, an icon, links) is read with
+    /// [`Api::profile`].
+    pub profile: Vec<u8>,
 }
 
 interface! {
@@ -508,18 +550,32 @@ interface! {
         /// (connected or not): it is closed, and the person is returned
         /// to the app that asked, at the path it gave.
         fn finish(request: String) -> Back;
-        /// THE LOGO OF THE NETWORK ON `channel` (32 bytes), FETCHED FROM
-        /// THAT NETWORK AND CHECKED AGAINST THE HASH PROVEN HERE. The hash
-        /// is the channel's (`Network::logo`); the image is asked of the
-        /// network's own branding site, `branding.<address>` with the
-        /// address this device has for that chain (the calling app's
-        /// entry, else relay's own), through the host's `outside` call:
-        /// that host must be on the person's list for the app whose page
-        /// asks, else the call fails `not-allowed`, naming it. At most
-        /// 32 KiB; bytes that do not hash to what is proven are not
-        /// answered. NOTHING IS KEPT: every call fetches. No hash, or no
-        /// address: nothing is answered and nobody is asked.
+        /// THE PROFILE DOCUMENT OF THE NETWORK ON `channel` (32 bytes),
+        /// FETCHED AND CHECKED AGAINST THE ID PROVEN HERE. Where the bytes
+        /// are looked for, in this order: (a) THIS chain's own content
+        /// store, if it holds that id (no call outside: content is named
+        /// by its hash, whoever stored it); (b) the network itself, at
+        /// `ipfs.<address>/ipfs/<id>` with the address this device has
+        /// for that chain (the calling app's entry, else relay's own),
+        /// through the host's `outside` call: that host must be on the
+        /// person's list for the app whose page asks, else the call
+        /// fails `not-allowed`, naming it. At most 16 KiB, and only bytes
+        /// whose content id is the one proven are answered. NOTHING IS
+        /// KEPT by the plugin.
+        fn profile(channel: Vec<u8>) -> Profile;
+        /// THE ICON OF THE NETWORK ON `channel`: the image its verified
+        /// profile document names (`icon`), looked for in the same two
+        /// places in the same order, at most 32 KiB, and answered only
+        /// if its content id is the one named.
         fn logo(channel: Vec<u8>) -> Logo;
+        /// RELAY'S OWN PAGE ONLY: KEEPS THE NETWORK'S PROFILE HERE, in
+        /// one press: the verified document, and the icon it names if
+        /// that can be had, are stored in THIS chain's content store by
+        /// relay's own action (`relay.keep`), in relay's own
+        /// transaction; the person's account pays for the storage. From
+        /// then on every device reads them here with no call outside.
+        /// What is here already is not stored again.
+        fn keep_profile(channel: Vec<u8>) -> Kept;
         /// WHEN THE CHANNEL `channel` (32 bytes) WAS CONNECTED HERE AND BY
         /// WHOM: one read of this chain's history, for one network's own
         /// page. This chain's word; nobody outside is asked.

@@ -637,7 +637,7 @@ impl Net {
         let (from, to, channel) = (&self.chains[of], &self.chains[on], self.channels[&(on, of)]);
         from.produce_to(from.checkpoint_after(from.head()));
         let proof = relay_testing::name_proof(from, to, channel).expect("the name event, proven");
-        let naming = relay::Wrapper::pack_from(mallory()).setName(channel, proof.checkpoint.clone(), proof.events.clone(), proof.event.serial, proof.event.time, proof.event.name.clone(), proof.event.description.clone(), proof.event.logo);
+        let naming = relay::Wrapper::pack_from(mallory()).setName(channel, proof.checkpoint.clone(), proof.events.clone(), proof.event.serial, proof.event.time, proof.event.name.clone(), proof.event.profile.clone());
         assert_eq!(to.post(&proof.proofs, vec![naming]).error_text(), None);
     }
     /// The token's issuer on chain `on` names it, in the token ledger.
