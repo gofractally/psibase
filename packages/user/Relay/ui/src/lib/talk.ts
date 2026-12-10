@@ -24,7 +24,16 @@ export type Which = { relay: 1; type: "which"; id: string };
 export type Offer = { relay: 1; type: "offered"; id: string; claim: Uint8Array; name: Uint8Array; logo: Uint8Array };
 /** Window to asking page: it could not say (its relay app's sentence). */
 export type Failed = { relay: 1; type: "failed"; id: string; why: string };
-export type Message = Which | Offer | Failed;
+/**
+ * Asking page to window, repeated until answered: "connect MY network there too". `claim` and `name`: what the
+ * asking page's own network says of itself, each with its proof, as its relay app's plugin exported them. The window
+ * shows what they say, and the person there (signed in there) presses Connect: that network's relay app's own
+ * transaction. Which network asks is the origin the browser names, never a word of the message.
+ */
+export type Connect = { relay: 1; type: "connect"; id: string; claim: Uint8Array; name: Uint8Array };
+/** Window to asking page: it was connected there (or was already); what that network now calls the asker (may be empty). */
+export type Connected = { relay: 1; type: "connected"; id: string; name: string };
+export type Message = Which | Offer | Failed | Connect | Connected;
 
 const keys = (value: object, ...names: string[]) => Object.keys(value).length === names.length && names.every((name) => name in value);
 const bytes = (v: unknown, least: number): v is Uint8Array => v instanceof Uint8Array && v.length >= least && v.length <= MOST;
@@ -39,6 +48,10 @@ export const readMessage = (data: unknown): Message | null => {
             return keys(m, "relay", "type", "id") ? { relay: 1, type: "which", id: m.id } : null;
         case "offered":
             return keys(m, "relay", "type", "id", "claim", "name", "logo") && bytes(m.claim, 1) && bytes(m.name, 0) && bytes(m.logo, 0) ? { relay: 1, type: "offered", id: m.id, claim: m.claim, name: m.name, logo: m.logo } : null;
+        case "connect":
+            return keys(m, "relay", "type", "id", "claim", "name") && bytes(m.claim, 1) && bytes(m.name, 0) ? { relay: 1, type: "connect", id: m.id, claim: m.claim, name: m.name } : null;
+        case "connected":
+            return keys(m, "relay", "type", "id", "name") && typeof m.name === "string" && m.name.length <= 40 ? { relay: 1, type: "connected", id: m.id, name: m.name } : null;
         case "failed":
             return keys(m, "relay", "type", "id", "why") && typeof m.why === "string" && m.why.length <= 300 ? { relay: 1, type: "failed", id: m.id, why: m.why } : null;
         default:

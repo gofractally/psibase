@@ -836,8 +836,8 @@ if (process.env.CLAIM !== "0") {
 
 // THE TOKEN IS A CHOICE once the wallet lets the bridge see the person's
 // balances. HOW THAT GOES IN A BROWSER, the first time from this page:
-//   1. the Send form says "The bridge cannot see your balances yet." with
-//      the button "Let the bridge see your balances";
+//   1. the Send form's Token field has the button "Choose from my
+//      tokens";
 //   2. the press has the bridge's plugin ask the wallet's plugin, which
 //      puts its question on record and answers "needs-user"; the page
 //      opens the wallet's own approval page in ANOTHER TAB
@@ -859,7 +859,7 @@ await step("1e", "A lets the bridge see their balances: the wallet's own sentenc
     await line.waitFor({ timeout: T }).catch(async () => {
         throw new Error(`the form does not say that the bridge cannot see the balances; the plugin's sendable ${await askPlugin(a, "sendable")}`);
     });
-    if (!(await flat(line)).startsWith("The bridge cannot see your balances yet.")) throw new Error(`the form says: ${await flat(line)}`);
+    if (!(await flat(line)).startsWith("Choose from my tokens")) throw new Error(`the Token field offers: ${await flat(line)}`);
     if (!(await send.locator('[data-testid="send-token"]').count())) throw new Error("until the balances are seen there is no field to name the token in");
     await send.locator('[data-testid="ask-balances"]').click();
     // THE SAME BUTTON AND THE SAME WAY as for a send: the wallet's own sentence, "Decide in your wallet", this tab.

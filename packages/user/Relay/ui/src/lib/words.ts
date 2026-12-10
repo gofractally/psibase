@@ -83,8 +83,12 @@ export const connectedNotReady = (name: string) => `${name} is added. ${NOT_READ
 /** Why the person is here, where another app sent them (the owner's sentence, said by the page that can act on it). */
 export const askedBy = (app: string) => `No relay exists to this network yet. ${app} asked to create one.`;
 export const backTo = (app: string) => `Back to ${app}`;
-/** A connection is one way: for anything to arrive THERE, that network connects this one, by an account of its own. */
-export const otherWay = (name: string) => `To receive there, ${name} connects this network too.`;
+/** A connection is one way: the same visit offers the other, for a person with an account there. */
+export const connectThere = (name: string) => `Connect this network on ${name} too`;
+export const CONNECTING_THERE = "Waiting for its window…";
+export const bothWays = (name: string) => `${name} is connected, both ways.`;
+/** For a person with no account there: one line, and the way for somebody who has one. */
+export const otherWay = (name: string) => `No account on ${name}? Until it connects this network, nothing arrives there.`;
 export const otherWayLink = (address: string) => `Open ${address}`;
 export const SEE_ALL = "See all networks";
 export const APP_NAMES: Record<string, string> = { bridge: "Token Bridge", tokens: "Wallet" };
