@@ -261,10 +261,12 @@ namespace psibase::net
                 << "Message discarded for lack of a route to " << msg.destination.str();
          }
       }
+      // One envelope toward a producer. False: there is no route to it,
+      // and nothing was sent.
       template <typename Msg>
-      void sendto(producer_id producer, const Msg& msg)
+      bool sendto(producer_id producer, const Msg& msg)
       {
-         trySend(producer, RoutingEnvelope{producer, this->serialize_message(msg)});
+         return trySend(producer, RoutingEnvelope{producer, this->serialize_message(msg)});
       }
       template <typename Msg>
       void send_after_block(peer_id peer, const Checksum256& blockid, const Msg& msg)
@@ -621,12 +623,41 @@ namespace psibase::net
                                           auto selected = selectedRoutes.find(msg.destination);
                                           if (selected != selectedRoutes.end())
                                           {
-                                             if constexpr (std::is_same_v<decltype(id), bool>)
+                                             if constexpr (std::is_same_v<decltype(id),
+                                                                          ForwardNotBack>)
                                              {
+                                                // An envelope has no hop
+                                                // limit: what bounds its
+                                                // way is that the selected
+                                                // routes have no loop (the
+                                                // feasibility condition).
+                                                // A service's message for
+                                                // the producers comes once
+                                                // for every transaction,
+                                                // so for it one more thing
+                                                // is held: it never goes
+                                                // back to the peer it came
+                                                // from.
+                                                if (selected->second.peer == peer)
+                                                {
+                                                   ++producerMessagesNotReturned;
+                                                   PSIBASE_LOG(this->peers().logger(peer), debug)
+                                                       << "A producer message for "
+                                                       << msg.destination.str()
+                                                       << " is not sent back where it came from";
+                                                   return;
+                                                }
+                                                ++envelopesForwarded;
+                                                this->async_send(selected->second.peer, msg);
+                                             }
+                                             else if constexpr (std::is_same_v<decltype(id), bool>)
+                                             {
+                                                ++envelopesForwarded;
                                                 this->async_send(selected->second.peer, msg);
                                              }
                                              else
                                              {
+                                                ++envelopesForwarded;
                                                 send_after_block(selected->second.peer, *id, msg);
                                              }
                                           }
@@ -723,6 +754,13 @@ namespace psibase::net
       std::map<RouteKey, RouteData, std::less<>> routeTable;
       std::map<SourceKey, Feasibility>           sourceTable;
       std::map<producer_id, SelectedRoute>       selectedRoutes;
+      // Envelopes for another producer that this node passed on along
+      // its selected route (those held for a block are counted when they
+      // are taken)
+      std::uint64_t envelopesForwarded = 0;
+      // Envelopes with a service's message for the producers that were
+      // not passed on because the next hop is the peer they came from
+      std::uint64_t producerMessagesNotReturned = 0;
 
       std::map<producer_id, CachedSeqnoRequest> recentSeqnoRequests;
       boost::asio::steady_timer                 seqnoTimer;
