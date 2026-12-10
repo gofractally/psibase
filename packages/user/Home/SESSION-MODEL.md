@@ -1250,8 +1250,20 @@ system accounts, needs TWO THIRDS OF THE PRODUCERS to upgrade. That is the
 intended design. Head does not do it (next paragraph): **a gap that must be
 closed before a real network.**
 
-Which accounts belong in that class, as far as the packages show. **A
-PROPOSAL, to be corrected by whoever knows each service:**
+**DECIDED by the owner (12-10): the wallet, nft, symbol, the bridge and the
+relay are in the class.** By their accounts in the packages, each with the
+account that serves its queries:
+
+| Package | Accounts |
+|---|---|
+| Tokens (the wallet) | `tokens`, `r-tokens` |
+| Nft | `nft`, `r-nft` |
+| Symbol | `symbol`, `r-symbol` |
+| Bridge | `bridge`, `r-bridge` |
+| Relay | `relay`, `r-relay` (and its verify service `verify-rly`, with the verify services below) |
+
+The rest of the class, as far as the packages show. **A PROPOSAL, to be
+corrected by whoever knows each service:**
 
 | Account | Why it is in the class |
 |---|---|
@@ -1270,9 +1282,8 @@ PROPOSAL, to be corrected by whoever knows each service:**
 | `x-admin` and the other `x-` services | the node's own |
 | `home` | today, for as long as it is trusted by name; not after this part |
 
-Not in it by this reasoning, though widely used: the wallet (`tokens`) and
-the other apps: each is trusted for its own service only. **OPEN:** whether
-the wallet belongs in it because every payment's approval page is its page.
+Not in it: the other apps (Files, Exchange, Contacts, Profile, Favor, and
+any app a network adds): each is trusted for its own service only.
 
 **Established (i): who controls the supervisor's files TODAY, and what pins
 them.** A site's files and policies are rows of the sites service written
@@ -1342,7 +1353,8 @@ decides which accounts the origin that signs will frame).
     a served file): the mechanism, and the list of accounts, which is a
     proposal.
 19. `/dock` without its slash: which of the three ways (F4).
-20. Whether the wallet is in the critical class.
+20. (Settled: the wallet is in the critical class, with nft, symbol, the
+    bridge and the relay.)
 18. Points 2 and 6 of this list are answered by F3, if the supervisor's
     other pages lose `frame-src` for apps' hosts.
 
