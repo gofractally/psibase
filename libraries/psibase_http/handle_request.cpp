@@ -1102,6 +1102,32 @@ namespace psibase::http
                                        "}";
             send(builder.ok(std::vector<char>(text.begin(), text.end()), "application/json"));
          }
+         else if (req_target == stateDeltaSetTarget && server.http_config->delta_stream &&
+                  server.http_config->delta_stream->set)
+         {
+            if (req.method() != bhttp::verb::get)
+               return send(builder.methodNotAllowed(req.target(), req.method_string(), "GET"));
+            // A read of one file on this thread: nothing waits for the
+            // merge thread.
+            const std::string text = server.http_config->delta_stream->set();
+            send(builder.ok(std::vector<char>(text.begin(), text.end()), "application/json"));
+         }
+         else if (req_target == deltaSetAttestedTarget && server.http_config->delta_stream &&
+                  server.http_config->delta_stream->attested)
+         {
+            if (req.method() != bhttp::verb::get)
+               return send(builder.methodNotAllowed(req.target(), req.method_string(), "GET"));
+            // Read on this thread, from the state at the head: neither
+            // the chain nor a stream waits.
+            const std::string text = server.http_config->delta_stream->attested();
+            send(builder.ok(std::vector<char>(text.begin(), text.end()), "application/json"));
+         }
+         else if (req_target == rsStatusTarget && server.http_config->get_rs_status)
+         {
+            if (req.method() != bhttp::verb::get)
+               return send(builder.methodNotAllowed(req.target(), req.method_string(), "GET"));
+            runNativeHandlerGenericNoFail(server.http_config->get_rs_status, "application/json");
+         }
          else if (req_target.starts_with(deltaPrefix) && server.http_config->delta_stream &&
                   server.http_config->delta_stream->get)
          {
