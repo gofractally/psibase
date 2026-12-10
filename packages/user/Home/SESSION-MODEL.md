@@ -1171,9 +1171,26 @@ origin, by the dock page alone: which also answers how an app tells the
 dock page from another page of that origin. It need not: no other can frame
 it.
 
-**F4. The address form: `/dock.html#/@app/path`.** One path, one policy, no
-serving rule, and the app and its route are kept out of the request to the
-node.
+**F4. The address form: `/dock/#/@app/path` (the owner's answer, 12-10).**
+The file is `/dock/index.html`, with its own policy. One file, one policy,
+no serving rule, and the app and its route are kept out of the request to
+the node.
+- *How it is served.* The sites service, asked for a path that is no file,
+  tries that path as a directory and serves its `index.html`
+  (`packages/user/Sites/src/Sites.cpp:528-533`); the policy follows the file
+  served (below).
+- *`/dock` without the slash.* The same lines serve `/dock/index.html` for
+  it too, AS `/dock`: the node answers with the page, it does not redirect
+  to `/dock/`. The page then runs with `/` as the directory of its address,
+  so a RELATIVE asset path breaks there: `assets/main.js` is asked for as
+  `/assets/main.js`, not `/dock/assets/main.js`, and the small opener frame
+  the same. Three ways to close it, one to be taken when the page is built:
+  the dock page's assets and frames are referenced by absolute paths
+  (`/dock/assets/…`); or the page's first act at `/dock` is to replace its
+  address with `/dock/`; or the sites service redirects a directory asked
+  for without its slash (a change to it). **OPEN:** which; and that the
+  policy set for `/dock/index.html` is the one sent for `/dock` too (it
+  should be, since it is the file's: read, not run).
 - *Established (ii):* the sites service picks the content policy by the
   FILE SERVED, not the request's path: the policy is a field of the content
   row, else the site's, else the default
@@ -1183,7 +1200,7 @@ node.
   supervisor's site has one fallback page for the whole site, and the
   fragment form needs none.
 - *What it does to links:* `home.<network>/@app/path` redirects to
-  `supervisor.<network>/dock.html#/@app/path`. A fragment is not sent to the
+  `supervisor.<network>/dock/#/@app/path`. A fragment is not sent to the
   node, so the redirect must be made by a page's script at `home`, not by
   the node; or old links are let go.
 - *What it does to the back button:* the dock moves the fragment as the app
@@ -1227,7 +1244,37 @@ this bounds what the dock itself does, not what a person believes.
 step: the dock page of the supervisor's origin never frames an app that is
 not entered as the account, from its first version.
 
-**Established (i): who controls the supervisor's files, and what pins
+**WHO MAY CHANGE THE SUPERVISOR'S FILES: THE DESIGN (the owner's answer,
+12-10).** The account `supervisor`, like the vault and the other critical
+system accounts, needs TWO THIRDS OF THE PRODUCERS to upgrade. That is the
+intended design. Head does not do it (next paragraph): **a gap that must be
+closed before a real network.**
+
+Which accounts belong in that class, as far as the packages show. **A
+PROPOSAL, to be corrected by whoever knows each service:**
+
+| Account | Why it is in the class |
+|---|---|
+| `supervisor` | the origin that signs; the sign-in, switching and (after this part) dock pages |
+| `vault` | holds the keys |
+| `common-api` | serves `/common/*` on EVERY app's host: the entering page, the routes that set a host's session, the page library every app loads |
+| `http-server` | decides what is served to whom, and who a request is from |
+| `sites` | serves every site's files and policies, the supervisor's among them |
+| `transact`, `r-transact` | runs transactions; issues and reads sessions |
+| `accounts`, `auth-sig`, `auth-delegate`, `auth-dyn`, `auth-any`, `auth-none`, `auth-recover`, `credentials` | who may act as an account |
+| `verify-k1`, `verify-r1`, `verify-br1`, and the other verify services | what a valid signature is |
+| `setcode`, `staged-tx`, `packages`, `producers` | what code runs, and how any of this is changed |
+| `host`, `dyn-ld` | the supervisor's own plugins (login, the host's cookies), and which service provides each plugin a page loads |
+| `virtual-server`, `cpu-limit` | billing and the limit on a transaction's time |
+| `cli` | the terminal page: admitted by name to speak for any app (narrowly) |
+| `x-admin` and the other `x-` services | the node's own |
+| `home` | today, for as long as it is trusted by name; not after this part |
+
+Not in it by this reasoning, though widely used: the wallet (`tokens`) and
+the other apps: each is trusted for its own service only. **OPEN:** whether
+the wallet belongs in it because every payment's approval page is its page.
+
+**Established (i): who controls the supervisor's files TODAY, and what pins
 them.** A site's files and policies are rows of the sites service written
 by the account itself as sender (`Sites.cpp:893-912` for the policy). So:
 whoever can authorize as the account `supervisor`. A package's accounts are
@@ -1239,8 +1286,12 @@ records what was installed, with its owner and a manifest
 a published package has a hash (`:45-71`). **I found nothing that checks a
 file being served against a recorded hash:** the record says what was
 installed, it does not pin what is served. **OPEN:** whether the installer's
-authority on a production network is a single key or the producers, which
-decides how many must agree to replace the page that signs.
+authority on a production network is a single key or the producers; the
+design above says it must be two thirds of the producers for the accounts
+in the class. **OPEN:** by what mechanism (the accounts' authority set to
+the producers' at installation; a pin of each served file to the installed
+package's hash; both), and what an upgrade of the supervisor's page then
+looks like in practice.
 
 **Established (iv): what still uses `/index.html` of the supervisor.** The
 legacy supervisor's frame, loaded at the supervisor's root by the page
@@ -1286,8 +1337,12 @@ decides which accounts the origin that signs will frame).
 15. A fragment changed by typing (F4).
 16. The sites service cannot send a cross-origin-opener-policy header; it
     needs a change (F5).
-17. Whether the installer's authority on a production network is one key or
-    the producers (i).
+17. The gap between the design (two thirds of the producers to change a
+    critical account's files) and head (the installing account; nothing pins
+    a served file): the mechanism, and the list of accounts, which is a
+    proposal.
+19. `/dock` without its slash: which of the three ways (F4).
+20. Whether the wallet is in the critical class.
 18. Points 2 and 6 of this list are answered by F3, if the supervisor's
     other pages lose `frame-src` for apps' hosts.
 
