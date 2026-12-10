@@ -227,7 +227,7 @@ const lookUpAndConnect = async (within, there, opened) => {
 const cardOf = async (within) => {
     const card = t("network-card", within).first();
     const facts = {};
-    for (const name of ["secured", "heard", "connected", "address"]) facts[name] = await t(`fact-${name}`, card).locator("dd").innerText().then((x) => x.replace(/\s+/g, " ").replace(/ ?i$/, "").trim());
+    for (const name of ["secured", "heard", "connected", "address"]) facts[name] = await t(`fact-${name}`, card).locator("dd").innerText().then((x) => x.replace(/\s+/g, " ").replace(name === "secured" ? / ?i$/ : /$^/, "").trim());
     return { card, name: await flat(t("network-name", card)), description: await t("network-description", card).innerText().catch(() => ""), badge: await flat(t("network-status", card)), usable: (await t("network-status", card).getAttribute("data-usable")) === "true", facts };
 };
 
@@ -314,6 +314,11 @@ if (PHASE === "1") {
         await until("the other network's window did not connect this network there", async () => {
             if ((await flat(t("done-text")).catch(() => "")).endsWith("both ways.")) return true;
             if (thereTab.isClosed()) return false;
+            // (A round of signing in inside that window: what its pages ask is answered there.)
+            for (const frame of thereTab.frames()) {
+                const go = frame.getByRole("button", { name: /^Continue as / }).first();
+                if (await go.isVisible().catch(() => false)) await go.click().catch(() => {});
+            }
             const connect = t("offer-connect", thereTab);
             if (await connect.isVisible().catch(() => false)) {
                 if (!askedThere) {
@@ -326,7 +331,7 @@ if (PHASE === "1") {
                 await t("offer-sign-in", thereTab).click().catch(() => {});
             }
             return false;
-        }, 240000, thereTab).catch(async (e) => { throw new Error(`${e.message}; the window (${thereTab.isClosed() ? "closed" : thereTab.url()}): ${thereTab.isClosed() ? "" : (await flat(thereTab.locator("body")).catch(() => "")).slice(0, 300)}; this page: ${(await flat(t("add-done")).catch(() => "")).slice(0, 200)}`); });
+        }, 240000).catch(async (e) => { throw new Error(`${e.message}; the window (${thereTab.isClosed() ? "closed" : thereTab.url()}): ${thereTab.isClosed() ? "" : (await flat(thereTab.locator("body")).catch(() => "")).slice(0, 300)}; this page: ${(await flat(t("add-done")).catch(() => "")).slice(0, 200)}`); });
         context.off("request", seenThere);
         if (pushesThere.length !== 1) throw new Error(`connecting there pushed ${pushesThere.length} transactions`);
         if (!askedThere.includes(rootA)) throw new Error(`that network's window showed: ${askedThere}`);
