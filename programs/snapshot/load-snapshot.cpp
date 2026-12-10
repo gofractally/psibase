@@ -555,6 +555,16 @@ int main(int argc, const char* const* argv)
       return res;
    if (footer.hash)
    {
+      if (!footer.hash->isCanonical())
+      {
+         std::cerr << "Snapshot checksum is not in its one form\n";
+         return 1;
+      }
+      // The rows give the roots. What names the state delta of the head
+      // is not in the rows: the footer's word for it is under the
+      // signatures checked below (doc/consensus/state-deltas.md, section
+      // 6a, rule 9).
+      hash.headDelta = footer.hash->headDelta;
       if (*footer.hash != hash)
       {
          std::cerr << "Snapshot checksum failed\n";
@@ -563,8 +573,9 @@ int main(int argc, const char* const* argv)
    }
    else
    {
-      std::cerr << "Warning: snapshot does not include a checksum\n";
-      footer.hash = hash;
+      // Nothing in such a file names the state delta of its head.
+      std::cerr << "Snapshot does not include a checksum\n";
+      return 1;
    }
    auto newStatus = chain.kvGet<psibase::StatusRow>(DbId::native, psibase::statusKey());
    psibase::check(!!newStatus, "Missing status row");
@@ -600,6 +611,14 @@ int main(int argc, const char* const* argv)
       std::cerr << "Snapshot is not signed\n";
       return 1;
    }
+   // The node holds the header of the next block to this, and names the
+   // delta in the next block it produces: the reference is a part of the
+   // head's entry (section 6a, rule 9).
+   if (!footer.hash->headDelta)
+   {
+      std::cerr << "Snapshot does not name the state delta of its head\n";
+      return 1;
+   }
    if (newStatus->consensus.next)
       validator.writePrevAuthServices({handle});
    writeSnapshotRow({handle}, *newStatus, footer);
@@ -609,7 +628,12 @@ int main(int argc, const char* const* argv)
       std::cerr << "Failed to commit database changes" << std::endl;
       return 1;
    }
-   raw::commitState(handle);
+   // The state becomes the head, stored under the head's block id with
+   // the reference of its delta.
+   {
+      auto reference = psio::to_pssz(*footer.hash->headDelta);
+      raw::commitStateWithDelta(handle, reference.data(), reference.size());
+   }
    std::cerr << "Snapshot successfully loaded\n"
              << "Chain: " << psio::to_hex(newStatus->chainId.begin(), newStatus->chainId.end())
              << "\nHead: "

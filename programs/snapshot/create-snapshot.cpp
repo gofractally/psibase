@@ -17,6 +17,9 @@
 #include "LightValidator.hpp"
 #include "cli.hpp"
 
+#include <psio/to_hex.hpp>
+
+#include <optional>
 #include <tuple>
 
 using psibase::BlockNum;
@@ -241,6 +244,25 @@ void write_block_data(std::uint32_t                   chain,
    }
 }
 
+// What names the state delta of a block: a member of its entry in the
+// fork database (doc/consensus/state-deltas.md, section 6)
+std::optional<psibase::StateDeltaRef> delta_reference(std::uint32_t chain, const Checksum256& id)
+{
+   auto size = raw::getDeltaRef(chain, id);
+   if (size == 0xffffffffu)
+      return std::nullopt;
+   return psio::from_pssz<psibase::StateDeltaRef>(psibase::getResult(size));
+}
+
+// A block's id starts with its number
+BlockNum block_num(const Checksum256& id)
+{
+   BlockNum result = 0;
+   for (int i = 0; i < 4; ++i)
+      result = (result << 8) | static_cast<std::uint8_t>(id[i]);
+   return result;
+}
+
 void write_header(const SnapshotHeader& header, auto& stream)
 {
    write_u32(header.magic, stream);
@@ -305,6 +327,8 @@ int main(int argc, const char* const* argv)
    }
    psibase::TestChain chain(database_file, O_RDONLY);
    auto               handle = chain.nativeHandle();
+   // A member of the checksum the producers signed
+   std::optional<psibase::StateDeltaRef> headDelta;
    {
       auto key       = psio::encode(psio::key{}, psibase::snapshotPrefix());
       auto size      = raw::kvMax(handle, psibase::SnapshotRow::db, key.data(), key.size());
@@ -344,6 +368,17 @@ int main(int argc, const char* const* argv)
          }
          if (snapshot.state && signers >= threshold)
          {
+            // A state does not hold what names the delta of its block;
+            // the block's entry in the fork database does, and the file
+            // carries it (doc/consensus/state-deltas.md, section 6a, rule
+            // 7). A file without it is refused by every node.
+            headDelta = delta_reference(handle, snapshot.id);
+            if (!headDelta && block_num(snapshot.id) >= 2)
+            {
+               std::cerr << "This database has no reference of the state delta of block "
+                         << psio::to_hex(snapshot.id.begin(), snapshot.id.end()) << std::endl;
+               return 1;
+            }
             footer.signatures = std::move(snapshot.state->signatures);
             break;
          }
@@ -382,6 +417,7 @@ int main(int argc, const char* const* argv)
    }
    write_header({}, out);
    footer.hash.emplace();
+   footer.hash->headDelta = headDelta;
    KvMerkle merkle;
    write_db(handle, DbId::service, out, merkle);
    footer.hash->serviceRoot = std::move(merkle).root();

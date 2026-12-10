@@ -20,7 +20,7 @@ target_include_directories(test_shortest_path_routing PUBLIC ../include)
 target_link_libraries(test_shortest_path_routing PUBLIC Catch2::Catch2 psibase Threads::Threads Boost::headers)
 add_test(NAME test_shortest_path_routing COMMAND test_shortest_path_routing --log-filter "Severity >= debug")
 
-add_executable(test_consensus test_consensus.cpp test_cft_consensus.cpp test_bft_consensus.cpp test_consensus_record.cpp test_signatures.cpp test_block_parts.cpp test_state_deltas.cpp test_delta_join.cpp test_delta_attest.cpp test_exact_bytes.cpp test_claim_without_service.cpp test_consensus_change.cpp test_producer_message_routing.cpp test_producer_message_claim.cpp test_keys_in_running_chain.cpp test_relay_line.cpp connection_pair.cpp mock_timer.cpp test_util.cpp main.cpp)
+add_executable(test_consensus test_consensus.cpp test_cft_consensus.cpp test_bft_consensus.cpp test_consensus_record.cpp test_signatures.cpp test_block_parts.cpp test_state_deltas.cpp test_delta_join.cpp test_delta_attest.cpp test_exact_bytes.cpp test_claim_without_service.cpp test_consensus_change.cpp test_producer_message_routing.cpp test_producer_message_claim.cpp test_keys_in_running_chain.cpp test_relay_line.cpp test_snapshot_tools.cpp connection_pair.cpp mock_timer.cpp test_util.cpp main.cpp)
 target_include_directories(test_consensus PUBLIC ../include)
 # (test_delta_join.cpp gives a joiner the HTTP server's own stream session,
 # websocket_delta_stream_session.hpp, on a socket of the test's)
@@ -91,6 +91,18 @@ add_test(
     NAME test_consensus-consensus-change
     WORKING_DIRECTORY ${ROOT_BINARY_DIR}
     COMMAND test_consensus "[consensus-change]"
+)
+
+# (the snapshot tools on the directory of a node: the test runs them, wasm
+# programs of the wasm part of the build, in psitest processes)
+add_dependencies(test_consensus psitest)
+target_compile_definitions(test_consensus PRIVATE
+    PSIBASE_PSITEST_EXECUTABLE="$<TARGET_FILE:psitest>"
+    PSIBASE_SNAPSHOT_TOOLS_DIR="${ROOT_BINARY_DIR}/share/psibase/wasm")
+add_test(
+    NAME test_consensus-snapshot-tools
+    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
+    COMMAND test_consensus "[snapshot-tools]"
 )
 
 # (two producers that come to a relay after they were connected to each

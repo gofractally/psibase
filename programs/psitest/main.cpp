@@ -18,6 +18,7 @@
 #include <psibase/api.hpp>
 #include <psibase/blockStore.hpp>
 #include <psibase/crypto.hpp>
+#include <psibase/exactPssz.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/log.hpp>
 #include <psibase/prefix.hpp>
@@ -773,7 +774,11 @@ struct test_chain
       }
    }
 
-   void writeRevision()
+   // deltaRef: what names the state delta of the head block, for a state
+   // that was not made by running the block (a snapshot). It is a part of
+   // the head's entry in the fork database
+   // (doc/consensus/state-deltas.md, section 6a, rule 9).
+   void writeRevision(const std::optional<psibase::StateDeltaRef>& deltaRef = {})
    {
       psibase::check(!blockContext, "may not call writeRevision while building a block");
       if (altBlockContext)
@@ -781,10 +786,21 @@ struct test_chain
          auto status = altBlockContext->db.kvGet<psibase::StatusRow>(psibase::StatusRow::db,
                                                                      psibase::statusKey());
          psibase::check(status.has_value(), "missing status record");
-         auto revision = altBlockContext->session.writeRevision(status->head->blockId);
+         auto revision = altBlockContext->session.writeRevision(status->head->blockId, deltaRef);
          head          = revision;
          db.setHead(*writer, revision);
       }
+      else
+      {
+         psibase::check(!deltaRef, "no state to commit with the reference of a state delta");
+      }
+   }
+
+   // The reference of the state delta of a block, from the block's entry
+   // in the fork database
+   std::optional<psibase::StateDeltaRef> deltaRef(const psibase::Checksum256& id)
+   {
+      return db.getDeltaRef(*writer, id);
    }
 
    psibase::NativeFunctions& native()
@@ -2163,6 +2179,27 @@ struct callbacks
 
    void commitState(std::uint32_t chain_index) { assert_chain(chain_index).writeRevision(); }
 
+   // The packed StateDeltaRef of a block's entry in the fork database, for
+   // getResult; -1 when there is none
+   uint32_t getDeltaRef(std::uint32_t chain_index, wasm_ptr<psibase::Checksum256> id)
+   {
+      auto& chain = assert_chain(chain_index);
+      state.result_key.clear();
+      state.result_value.clear();
+      auto ref = chain.deltaRef(*id);
+      if (!ref)
+         return -1;
+      state.result_value = psio::to_pssz(*ref);
+      return state.result_value.size();
+   }
+
+   void commitStateWithDelta(std::uint32_t chain_index, span<const char> ref)
+   {
+      // (exactly its packing, or the test ends)
+      assert_chain(chain_index)
+          .writeRevision(psibase::exactPssz<psibase::StateDeltaRef>({ref.data(), ref.size()}));
+   }
+
    uint32_t kvGetStorageUsage(std::uint32_t chain_index)
    {
       auto& n      = native(chain_index);
@@ -2210,6 +2247,8 @@ void register_callbacks(wt::runtime<callbacks>& rt)
    rt.add<&callbacks::commitSubjective>("psibase", "commitSubjective");
    rt.add<&callbacks::abortSubjective>("psibase", "abortSubjective");
    rt.add<&callbacks::commitState>("psibase", "commitState");
+   rt.add<&callbacks::getDeltaRef>("psibase", "getDeltaRef");
+   rt.add<&callbacks::commitStateWithDelta>("psibase", "commitStateWithDelta");
    rt.add<&callbacks::testerRunAction>("psibase", "runAction");
    rt.add<&callbacks::testerPushTransaction>("psibase", "pushTransaction");
    rt.add<&callbacks::testerHttpRequest>("psibase", "httpRequest");
