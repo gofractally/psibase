@@ -286,6 +286,10 @@ namespace psibase
          auto                    session = db.startRead();
          snapshot::StateChecksum result{.serviceRoot = hash(db, DbId::service),
                                         .nativeRoot  = hash(db, DbId::native)};
+         // eventsRoots is absent: the databases of the index threads have
+         // no row on this node (it runs no index thread), and that is the
+         // form of a state without one
+         result.headDelta = headDelta;
          return result;
       }
       Checksum256 hash(Database& database, DbId db)
@@ -305,6 +309,10 @@ namespace psibase
       }
       ConstRevisionPtr revision;
       SharedDatabase   sharedDatabase;
+      // What names the state delta of the block this is the state of
+      // (doc/consensus/state-deltas.md, section 6a). The state does not
+      // hold it, so whoever asks for the checksum gives it.
+      std::optional<StateDeltaRef> headDelta = {};
    };
 
    class SnapshotLoader;
@@ -1703,8 +1711,18 @@ namespace psibase
          verifySnapshotSignatures(*loader.validator->producers, hash, signatures);
          // verify hash
          auto revision   = loader.revision;
-         auto actualHash = BuildStateChecksum{revision, systemContext->sharedDatabase}();
+         check(hash.isCanonical(), "State checksum is not in its one form");
+         // A state does not hold what names the delta of its head: the
+         // checksum's word for it is under the signatures verified above
+         // (doc/consensus/state-deltas.md, section 6a, 9)
+         auto actualHash =
+             BuildStateChecksum{revision, systemContext->sharedDatabase, hash.headDelta}();
          check(actualHash == hash, "State checksum does not match");
+         // A node that has state deltas holds the header of the next block
+         // to this, and names it in the next block it produces: without
+         // it the snapshot is refused
+         if (stateDeltas && !hash.headDelta && getBlockNum(loader.blockId) >= 2)
+            throw std::runtime_error("The snapshot does not name the state delta of its head");
          // The node's light records, made from the headers the snapshot
          // came with (each passed the light check). The first block that
          // was sent must be this chain's, and a node must not end up
@@ -1766,6 +1784,10 @@ namespace psibase
          }
          currentTerm = std::max(currentTerm, pos->second.info.header.term);
          set_subtree(&pos->second, "received snapshot");
+         // The reference of the head's delta is what the snapshot's
+         // checksum says. A peer has the bytes; this node names them.
+         if (stateDeltas && hash.headDelta)
+            deltaRefs[id] = *hash.headDelta;
          {
             Database database{systemContext->sharedDatabase, revision};
             auto     session = database.startWrite(writer);
@@ -2629,7 +2651,11 @@ namespace psibase
       {
          PSIBASE_LOG_CONTEXT_BLOCK(logger, state->info.header, state->info.blockId);
          PSIBASE_LOG(logger, info) << "Calculating state checksum";
-         return BuildStateChecksum{state->revision, systemContext->sharedDatabase};
+         // A producer takes headDelta from the reference it keeps of the
+         // block (section 6a, 6). A chain whose headers carry no
+         // previousDelta (blocks built by hand in tests) has none.
+         return BuildStateChecksum{state->revision, systemContext->sharedDatabase,
+                                   stateDeltas ? deltaOf(state) : std::nullopt};
       }
       bool should_make_snapshot(const BlockHeaderState* state)
       {
