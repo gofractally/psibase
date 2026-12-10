@@ -700,20 +700,20 @@ namespace psibase::state_delta
       return out;
    }
 
+   std::string hexOf(const Checksum256& id)
+   {
+      static const char digits[] = "0123456789abcdef";
+      std::string       out;
+      for (auto b : id)
+      {
+         out += digits[static_cast<unsigned char>(b) >> 4];
+         out += digits[static_cast<unsigned char>(b) & 15];
+      }
+      return out;
+   }
+
    namespace
    {
-      std::string hexOf(const Checksum256& id)
-      {
-         static const char digits[] = "0123456789abcdef";
-         std::string       out;
-         for (auto b : id)
-         {
-            out += digits[static_cast<unsigned char>(b) >> 4];
-            out += digits[static_cast<unsigned char>(b) & 15];
-         }
-         return out;
-      }
-
       std::string rankText(Rank rank)
       {
          return rank.base ? std::string("base") : std::to_string(rank.level);
