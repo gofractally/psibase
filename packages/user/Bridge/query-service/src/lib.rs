@@ -69,9 +69,8 @@ pub struct NetworkToken {
     pub totals: TokenTotals,
 }
 
-/// ANOTHER NETWORK THIS ONE KNOWS, as relay holds it: the one its
-/// producers accepted for that chain id where there is one, else the
-/// first registered.
+/// ANOTHER NETWORK AS THIS ONE HOLDS IT (what relay's `channel` answers
+/// of the channel, and what the bridge counted).
 #[derive(async_graphql::SimpleObject, Debug, Clone)]
 pub struct NetworkSeen {
     pub chain: String,
@@ -80,8 +79,6 @@ pub struct NetworkSeen {
     /// that event's time (seconds since 1970, its own clock).
     pub name: String,
     pub name_time: String,
-    /// Another network here holds the same name.
-    pub same_name: bool,
     /// This chain's producers accepted it: the bridge sends and receives.
     pub endorsed: bool,
     /// Its proofs are the word of any ONE of its producers.
@@ -420,64 +417,77 @@ mod service {
             Ok(relay::Wrapper::call().endorsed(chain_of(&chain)?).map(|channel| hex(&channel)))
         }
 
-        /// THE OTHER NETWORKS THIS ONE KNOWS (at most 50), each with the
-        /// tokens that crossed and their totals. PUBLIC: what relay+1
-        /// answers of a channel, and totals; nothing of who.
-        async fn networks(&self) -> Vec<NetworkSeen> {
-            let rows: Vec<relay::tables::Channel> = relay::tables::ChainTable::with_service(relay::SERVICE).get_index_pk().iter().take(200).collect();
-            let mut seen: Vec<relay::tables::Channel> = Vec::new();
-            for row in &rows {
-                match seen.iter_mut().find(|other| other.chain == row.chain) {
-                    // (One card a chain id: the accepted channel wins.)
-                    Some(other) => {
-                        if row.endorsed && !other.endorsed {
-                            *other = row.clone();
-                        }
-                    }
-                    None => seen.push(row.clone()),
+        /// THE CHAINS SOMETHING HAS CROSSED TO OR FROM (hex ids, at most
+        /// 50): the bridge's own record. A chain that is only known to
+        /// relay, with nothing crossed yet, is not among them: relay's
+        /// rows are relay's to list.
+        async fn crossed(&self) -> Vec<String> {
+            let mut chains: Vec<[u8; 32]> = Vec::new();
+            let table = TotalsTable::with_service(bridge::SERVICE);
+            let mut from = ([0u8; 32], 0u32);
+            // (One row is read for each chain: the next is looked for past the last token of the one before.)
+            while chains.len() < 50 {
+                let Some(row) = table.get_index_pk().range(from..).next() else { break };
+                chains.push(row.chain);
+                from = (row.chain, u32::MAX);
+                if row.token == u32::MAX {
+                    break;
                 }
+                let Some(next) = table.get_index_pk().range((row.chain, u32::MAX)..).find(|other| other.chain != row.chain) else { break };
+                from = (next.chain, 0);
             }
-            seen.truncate(50);
-            seen.iter()
-                .map(|row| NetworkSeen {
-                    chain: hex(&row.chain),
-                    channel: hex(&row.channel),
-                    name: row.name.clone(),
-                    name_time: row.nameTime.to_string(),
-                    same_name: !row.name.is_empty() && seen.iter().any(|other| other.chain != row.chain && other.name == row.name),
-                    endorsed: row.endorsed,
-                    any_one_producer: row.anyOneProducer,
-                    changes: row.changes,
-                    tokens: TotalsTable::with_service(bridge::SERVICE)
-                        .get_index_pk()
-                        .range((row.chain, 0u32)..=(row.chain, u32::MAX))
-                        .take(20)
-                        .map(|totals| {
-                            let home = table().get_index_pk().get(&totals.token).filter(|home| home.homeChain == row.chain);
-                            let heard = home.as_ref().and_then(|_| bridge::tables::HeardTable::with_service(bridge::SERVICE).get_index_pk().get(&totals.token));
-                            let standing = match &home {
-                                Some(_) => tokens::Wrapper::call()
-                                    .getToken(totals.token)
-                                    .map(|token| {
-                                        let pool = tokens::Wrapper::call().getEscrow(totals.token, bridge::chain::address(&bridge_core::pool(bridge::SERVICE.value)));
-                                        bridge_core::wrapped_supply(token.issued, token.retired, pool.amount.value)
-                                    })
-                                    .unwrap_or(0),
-                                None => tokens::Wrapper::call().getEscrow(totals.token, bridge::chain::address(&bridge_core::vault(bridge::SERVICE.value, &row.chain))).amount.value,
-                            };
-                            NetworkToken {
-                                token: totals.token,
-                                wrapped: home.is_some(),
-                                home_token: home.as_ref().map_or(0, |home| home.homeToken),
-                                home_name: heard.as_ref().map(|heard| heard.homeName.clone()).unwrap_or_default(),
-                                home_issuer: heard.filter(|heard| heard.homeIssuer.value != 0).map(|heard| heard.homeIssuer.to_string()).unwrap_or_default(),
-                                standing: standing.to_string(),
-                                totals: token_totals(&totals),
-                            }
-                        })
-                        .collect(),
-                })
-                .collect()
+            chains.iter().map(|chain| hex(chain)).collect()
+        }
+
+        /// ANOTHER NETWORK AS THIS ONE HOLDS IT: on the channel its
+        /// producers accepted for `chain` where there is one, else on
+        /// `channel` (hex) if that is a channel of that chain. With the
+        /// tokens that crossed (at most 20) and their totals. PUBLIC.
+        /// Null: relay holds no such channel.
+        async fn network(&self, chain: String, channel: Option<String>) -> async_graphql::Result<Option<NetworkSeen>> {
+            let id = chain_of(&chain)?;
+            let asked = match channel {
+                Some(channel) => Some(chain_of(&channel)?),
+                None => None,
+            };
+            let Some(row) = relay::Wrapper::call().endorsed(id).or(asked).and_then(|channel| relay::Wrapper::call().channel(channel)).filter(|row| row.chain == id) else { return Ok(None) };
+            Ok(Some(NetworkSeen {
+                chain: hex(&row.chain),
+                channel: hex(&row.channel),
+                name: row.name.clone(),
+                name_time: row.nameTime.to_string(),
+                endorsed: row.endorsed,
+                any_one_producer: row.anyOneProducer,
+                changes: row.changes,
+                tokens: TotalsTable::with_service(bridge::SERVICE)
+                    .get_index_pk()
+                    .range((row.chain, 0u32)..=(row.chain, u32::MAX))
+                    .take(20)
+                    .map(|totals| {
+                        let home = table().get_index_pk().get(&totals.token).filter(|home| home.homeChain == row.chain);
+                        let heard = home.as_ref().and_then(|_| bridge::tables::HeardTable::with_service(bridge::SERVICE).get_index_pk().get(&totals.token));
+                        let standing = match &home {
+                            Some(_) => tokens::Wrapper::call()
+                                .getToken(totals.token)
+                                .map(|token| {
+                                    let pool = tokens::Wrapper::call().getEscrow(totals.token, bridge::chain::address(&bridge_core::pool(bridge::SERVICE.value)));
+                                    bridge_core::wrapped_supply(token.issued, token.retired, pool.amount.value)
+                                })
+                                .unwrap_or(0),
+                            None => tokens::Wrapper::call().getEscrow(totals.token, bridge::chain::address(&bridge_core::vault(bridge::SERVICE.value, &row.chain))).amount.value,
+                        };
+                        NetworkToken {
+                            token: totals.token,
+                            wrapped: home.is_some(),
+                            home_token: home.as_ref().map_or(0, |home| home.homeToken),
+                            home_name: heard.as_ref().map(|heard| heard.homeName.clone()).unwrap_or_default(),
+                            home_issuer: heard.filter(|heard| heard.homeIssuer.value != 0).map(|heard| heard.homeIssuer.to_string()).unwrap_or_default(),
+                            standing: standing.to_string(),
+                            totals: token_totals(&totals),
+                        }
+                    })
+                    .collect(),
+            }))
         }
 
         /// WHAT HAS CROSSED BETWEEN THIS CHAIN AND `chain` (hex), by

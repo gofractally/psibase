@@ -7,7 +7,7 @@
 // (pure, tested); this file draws and calls this chain's own plugin.
 import { type ClientPluginState, account, clientPlugin } from "@psibase/common-lib";
 
-import { type Answer, type Fresh, type Heard, type Here, type Offered, type Post, type Posted, type Want, askerOfSite, dockFrom, newId, providerOfSite, readMessage, toText } from "@/lib/talk";
+import { type Answer, type Fresh, type Heard, type Here, type Offered, type Post, type Posted, type Want, askerOfSite, dockFrom, newId, providerOfSite, readMessage } from "@/lib/talk";
 
 import {
     ALREADY,
@@ -40,7 +40,7 @@ type Methods = {
     know_site: { args: { site: string }; result: null };
     follows: { args: { from_chain: string }; result: number };
     receive_given: { args: { from_chain: string; seq: number; body: string; proof: string }; result: { text: string; taken: boolean } };
-    offer: { args: Record<string, never>; result: { chain: string; name: string; claim: ArrayLike<number>; name_proof: ArrayLike<number> } };
+    offer: { args: Record<string, never>; result: { chain: string; name: string; claim: string; name_proof: string } };
 };
 type Events = { transfers_changed: Record<string, never> };
 
@@ -310,7 +310,7 @@ window.addEventListener("message", (event: MessageEvent) => {
         const answer = async () => {
             try {
                 const offer = await plugin.call("offer", {});
-                tell({ bridge: 1, type: "offered", id, chain: offer.chain, claim: toText(offer.claim), name: toText(offer.name_proof) });
+                tell({ bridge: 1, type: "offered", id, chain: offer.chain, claim: offer.claim, name: offer.name_proof });
                 toldWhich = TOLD_WHICH;
             } catch (error) {
                 toldWhich = plainWords(error);

@@ -193,9 +193,9 @@ export type Methods = {
     /** The other networks this one knows, as their cards show them: for anybody. */
     networks: { args: Record<string, never>; result: Network[] };
     /** What another network's page handed over says, before anything is signed. */
-    offered: { args: { claim: number[] }; result: Offered };
+    offered: { args: { claim: string }; result: Offered };
     /** Connects it here: one transaction of the relay app's own actions. */
-    connect: { args: { claim: number[]; name_proof: number[]; provider: string }; result: Connected };
+    connect: { args: { claim: string; name_proof: string; provider: string }; result: Connected };
     /** What the bridge says of a token, named by its number or its symbol. Anyone may ask. */
     about: { args: { token: string }; result: About };
     /** The sending chain: the transfer with its whole proof, from where the other chain is (`changes`). */
