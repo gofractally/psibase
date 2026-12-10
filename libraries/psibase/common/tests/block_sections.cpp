@@ -76,6 +76,18 @@ namespace
                    more)
    };
 
+   // A commit to a delta set with a place after `proof` that no node
+   // knows.
+   struct CommitOfLater
+   {
+      AccountNumber                producer;
+      BlockNum                     through = 0;
+      Checksum256                  commit  = {};
+      std::vector<char>            proof;
+      std::optional<std::uint32_t> later;
+      PSIO_REFLECT(CommitOfLater, producer, through, commit, proof, later)
+   };
+
    std::vector<std::vector<char>> list(const rapidjson::Value& v)
    {
       std::vector<std::vector<char>> result;
@@ -412,6 +424,195 @@ TEST_CASE("block sections: a member's bytes in a packed block are the member's o
    CHECK(withProofs >= 1);
    CHECK(withFailedEvents >= 2);
    CHECK(withCommits >= 2);
+}
+
+// P (doc/consensus/header-v2.md, L2 and section 4) for the block log row,
+// the body check and trxHash's part of commits: they are of the bytes
+// received. For every combination of the sections a block may have, the
+// row made from the block's packed bytes is the row made from the block
+// read, the members found in the bytes are the members' packings, and the
+// received body matches its header. And with a part of commits that is
+// not what packing gives (a reader that skips reads it; L3 refuses the
+// block, so this is seen only below L3), the row holds, and the hash is
+// over, the bytes that came, not the commits packed again. The twin of
+// a_row_and_the_hash_of_the_commits_are_of_the_bytes_received
+// (rust/psibase/src/block_store.rs).
+TEST_CASE("block sections: a row and the hash of the commits are of the bytes received",
+          "[block][block-sections][views][received]")
+{
+   auto vec    = [](std::span<const char> bytes) { return std::vector<char>(bytes.begin(), bytes.end()); };
+   auto commit = [](char n)
+   {
+      DeltaCommit c;
+      c.producer = AccountNumber{"prod"};
+      c.through  = 255;
+      c.commit.fill(static_cast<unsigned char>(n));
+      c.proof = {9, 8, n};
+      return c;
+   };
+   auto makeBlock = [](int count)
+   {
+      Block block;
+      block.header.blockNum = 9;
+      block.header.producer = AccountNumber{"prod"};
+      block.proofs.emplace();
+      for (int n = 0; n < count; ++n)
+      {
+         Transaction trx;
+         trx.actions.push_back(Action{.sender  = AccountNumber{"alice"},
+                                      .service = AccountNumber{"tokens"},
+                                      .method  = MethodNumber{"credit"},
+                                      .rawData = std::vector<char>(9, static_cast<char>(n))});
+         block.transactions.push_back(psio::shared_pssz<Transaction>{trx});
+         block.subjectiveData.push_back({std::vector<char>(8, 7), {}});
+         block.proofs->push_back({std::vector<char>(64, static_cast<char>(0xee))});
+      }
+      block.proofHash = Block::proofHashOf(*block.proofs);
+      return block;
+   };
+   auto viewed = [](const std::vector<char>& packed)
+   { return Block::bodyMatchesHeader(psio::pssz_view<Block>{std::span<const char>{packed}}); };
+
+   int seen = 0;
+   for (bool proofs : {false, true})
+      for (int failed = 0; failed < 3; ++failed)
+         for (int commits = 0; commits < 3; ++commits)
+            for (int count : {0, 2})
+            {
+               INFO("proofs " << proofs << ", failed events " << failed << ", commits " << commits
+                              << ", transactions " << count);
+               auto block = makeBlock(count);
+               if (!proofs)
+                  block.proofs.reset();
+               if (failed == 1)
+                  block.failedEvents.emplace();
+               if (failed == 2)
+                  block.failedEvents = std::vector<char>{1, 2, 3};
+               for (int n = 1; n <= commits; ++n)
+               {
+                  if (!block.deltaCommits)
+                     block.deltaCommits.emplace();
+                  block.deltaCommits->push_back(commit(static_cast<char>(n)));
+               }
+               block.header.trxHash =
+                   BlockHashes::trxHashOf(block.executionHash(), block.proofHash);
+               const auto packed = psio::to_pssz(block);
+               REQUIRE(isExactPssz<Block>(packed));
+               const auto parts = packedBlockParts(packed);
+               CHECK(vec(parts.header) == psio::to_pssz(block.header));
+               CHECK(parts.header.data() == packedBlockHeaderBytes(packed).data());
+               CHECK(parts.header.size() == packedBlockHeaderBytes(packed).size());
+               CHECK(vec(parts.transactions) == psio::to_pssz(block.transactions));
+               CHECK(vec(parts.subjectiveData) == psio::to_pssz(block.subjectiveData));
+               CHECK(std::equal(parts.proofHash.begin(), parts.proofHash.end(),
+                                block.proofHash.begin(), block.proofHash.end(),
+                                [](char a, unsigned char b)
+                                { return static_cast<unsigned char>(a) == b; }));
+               CHECK(!!parts.proofs == !!block.proofs);
+               if (parts.proofs && block.proofs)
+                  CHECK(vec(*parts.proofs) == psio::to_pssz(*block.proofs));
+               CHECK(!!parts.failedEvents == !!block.failedEvents);
+               if (parts.failedEvents && block.failedEvents)
+                  CHECK(vec(*parts.failedEvents) == *block.failedEvents);
+               CHECK(!!parts.deltaCommits == !!block.deltaCommits);
+               if (parts.deltaCommits && block.deltaCommits)
+                  CHECK(vec(*parts.deltaCommits) == psio::to_pssz(*block.deltaCommits));
+               // the row of the bytes is the row of the block, in each
+               // way a row is written
+               const auto row = storedFromPacked(packed, std::nullopt);
+               CHECK(row == toStored(block, std::nullopt));
+               CHECK(storedFromPacked(packed) == toStored(block));
+               CHECK(storedFromPacked(packed, 9) == toStored(block, 9));
+               CHECK(psio::to_pssz(fromStored(row)) == packed);
+               CHECK(viewed(packed));
+               CHECK(block.bodyMatchesHeader());
+               // every cut of the bytes is refused or read; none is read
+               // past its end
+               for (std::size_t cut = 0; cut < packed.size(); ++cut)
+               {
+                  // (a copy of its own, so that a read past the cut is
+                  // a read past an allocation)
+                  const std::vector<char> shorter(packed.begin(), packed.begin() + cut);
+                  try
+                  {
+                     const auto found = packedBlockParts(shorter);
+                     CHECK(found.header.size() <= cut);
+                  }
+                  catch (std::exception& e)
+                  {
+                     CHECK(std::string_view{e.what()} == "the bytes are not those of a block");
+                  }
+               }
+               ++seen;
+            }
+   CHECK(seen == 36);
+
+   // A part of commits with a place after `proof` that no node knows.
+   const std::vector<DeltaCommit> exact{commit(1)};
+   const auto other = psio::to_pssz(std::vector<CommitOfLater>{
+       CommitOfLater{exact[0].producer, exact[0].through, exact[0].commit, exact[0].proof, 7}});
+   // (a reader that skips reads it)
+   CHECK(psio::from_pssz<std::vector<DeltaCommit>>(std::span<const char>{other}) == exact);
+   const auto exactBytes = psio::to_pssz(exact);
+   CHECK(other != exactBytes);
+   auto block         = makeBlock(1);
+   block.deltaCommits = exact;
+   // the block's bytes with the other part in place of the exact one: the
+   // commits are the last member, so nothing else moves
+   const auto packed = psio::to_pssz(block);
+   REQUIRE(packed.size() > exactBytes.size());
+   REQUIRE(std::equal(exactBytes.begin(), exactBytes.end(), packed.end() - exactBytes.size()));
+   std::vector<char> received(packed.begin(), packed.end() - exactBytes.size());
+   received.insert(received.end(), other.begin(), other.end());
+   CHECK(psio::to_pssz(psio::from_pssz<Block>(std::span<const char>{received})) == packed);
+   CHECK(!isExactPssz<Block>(received));  // L3 refuses it
+   {
+      const auto parts = packedBlockParts(received);
+      REQUIRE(!!parts.deltaCommits);
+      CHECK(vec(*parts.deltaCommits) == other);
+      // (and a view of the block has the same bytes for the part)
+      const auto commits = psio::pssz_view<Block>{std::span<const char>{received}}.deltaCommits();
+      REQUIRE(!!commits);
+      CHECK(vec(psio::bytes(*commits)) == other);
+   }
+   // the hash over the bytes that came is not the hash of the commits
+   // packed again
+   BlockHashes hashes;
+   hashes.pushTransaction({block.transactions[0].data(), block.transactions[0].size()},
+                          block.subjectiveData[0]);
+   hashes.pushDeltaCommits(other);
+   const auto ofReceived = hashes.executionHash();
+   const auto ofRepacked = block.executionHash();
+   CHECK(ofReceived != ofRepacked);
+   // The header goes into the received bytes where the header lies (it
+   // keeps its length)
+   auto putHeader = [&]
+   {
+      const auto header = psio::to_pssz(block.header);
+      const auto lies   = packedBlockParts(received).header;
+      REQUIRE(lies.size() == header.size());
+      std::copy(header.begin(), header.end(), received.begin() + (lies.data() - received.data()));
+      CHECK(vec(packedBlockParts(received).header) == header);
+   };
+   // a header that names the commits packed again is not matched by the
+   // body that came, and the other way round
+   block.header.trxHash = BlockHashes::trxHashOf(ofRepacked, block.proofHash);
+   putHeader();
+   CHECK(block.bodyMatchesHeader());
+   CHECK(!viewed(received));
+   block.header.trxHash = BlockHashes::trxHashOf(ofReceived, block.proofHash);
+   putHeader();
+   CHECK(viewed(received));
+   CHECK(!block.bodyMatchesHeader());
+   // and the row holds the part as it came
+   for (const auto& row : {storedFromPacked(received, std::nullopt), storedFromPacked(received),
+                           storedFromPacked(received, 9)})
+   {
+      REQUIRE(row.size() > other.size());
+      CHECK(std::equal(other.begin(), other.end(), row.end() - other.size()));
+      CHECK(storedBlockId(row) == packedHeaderBlockId(psio::to_pssz(block.header)));
+   }
+   CHECK(storedFromPacked(received, std::nullopt) != toStored(block, std::nullopt));
 }
 
 // A node holds a block it receives to its header without unpacking it
