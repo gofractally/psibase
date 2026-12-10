@@ -302,8 +302,13 @@ namespace psibase
                            const Claim&             claim,
                            const std::vector<char>& signature)
       {
+         // A claim that names no service has exactly the empty proof
+         // (L4 of doc/consensus/header-v2.md)
          if (claim.service == psibase::AccountNumber{})
+         {
+            psibase::check(signature.empty(), psibase::noServiceProof);
             return;
+         }
          psibase::VerifyArgs args{hash, claim, signature};
          psibase::Action     act{.service = claim.service,
                                  .method  = MethodNumber{"verifySys"},
