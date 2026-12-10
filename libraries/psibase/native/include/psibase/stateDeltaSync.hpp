@@ -53,6 +53,8 @@ namespace psibase::state_delta
       // A set is asked for from before this block, where that is lower
       // than what the trusted head asks, and only a set below it is
       // taken: the set at this checkpoint was refused (setWithinChange).
+      // A set that is not below it is refused before anything of it is
+      // taken, whatever the node is.
       std::optional<BlockNum> setBefore;
    };
 
@@ -182,7 +184,11 @@ namespace psibase::state_delta
       void unmark();
       // The checkpoint of the set this join was given and refused because
       // it is within a change of consensus (setWithinChange): nothing of
-      // it was applied, and a database that had no state has no mark.
+      // it was applied, and a database that had no state has no mark. (A
+      // set that is refused when it is applied, for whatever reason,
+      // leaves nothing behind in such a database: its directory block,
+      // kept schedule, merge state and the files of its deltas are
+      // removed.)
       // Whoever runs the join takes the newest set before it
       // (JoinOptions::setBefore).
       std::optional<BlockNum> withinChange() const { return _withinChange; }
