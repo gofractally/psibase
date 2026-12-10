@@ -448,7 +448,7 @@ impl Node {
             Some(b) => {
                 self.production.blocks_produced += 1;
                 let data = self.make_block_data(&b)?;
-                self.chain.set_produced_block_data(b.block_id(), data);
+                self.chain.set_produced_block_data(b.block_id(), data)?;
                 // Calling start_leader first allows the other functions
                 // to rely on the invariant that there is an active block
                 // iff state == leader.
@@ -577,7 +577,7 @@ impl Node {
                 self.production.blocks_produced += 1;
                 let result = (|| -> ForkResult<()> {
                     let data = self.make_block_data(&b)?;
-                    self.chain.set_produced_block_data(b.block_id(), data);
+                    self.chain.set_produced_block_data(b.block_id(), data)?;
                     // This process has made the chain: its first block was
                     // produced here, on an empty database, a moment ago.
                     // Nothing was signed on this chain before, by this name

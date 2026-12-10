@@ -1204,11 +1204,15 @@ impl ForkDb {
                     let proof = db
                         .kv_get::<Vec<u8>, _>(DbId::BlockProof, &num)?
                         .unwrap_or_default();
+                    // With the proof that was kept for it
+                    // (`keep_block_proof`): the block is sent from this
+                    // copy until it is irreversible.
+                    let aux = this.get_block_data(&id)?;
                     this.blocks.entry(id).or_insert_with(|| {
                         StoredBlock::from_block(SignedBlock {
                             block,
                             signature: proof,
-                            auxConsensusData: None,
+                            auxConsensusData: aux,
                         })
                     });
                     // Find the previous block
@@ -3079,16 +3083,58 @@ impl ForkDb {
     }
 
     /// The `makeData(head)` of C++ `finish_block`: the `auxConsensusData`
-    /// of the block this node just produced.
-    pub fn set_produced_block_data(&mut self, id: &Checksum256, data: Option<Vec<u8>>) {
+    /// of the block this node just produced. (Also: the proof that came
+    /// with a later copy of a block that the node holds without one.)
+    pub fn set_produced_block_data(&mut self, id: &Checksum256, data: Option<Vec<u8>>) -> Result<()> {
         if data.is_none() {
-            return;
+            return Ok(());
         }
         if let Some(stored) = self.blocks.get(id) {
             let mut block = (*stored.block).clone();
             block.auxConsensusData = data;
             self.blocks.insert(*id, StoredBlock::from_block(block));
         }
+        self.keep_block_proof(id)
+    }
+
+    /// Whether the node holds the block in memory, and if so whether with
+    /// an `auxConsensusData`.
+    pub fn held_block_has_proof(&self, id: &Checksum256) -> Option<bool> {
+        self.blocks.get(id).map(|stored| stored.block.auxConsensusData.is_some())
+    }
+
+    /// Writes the `auxConsensusData` of a block that must carry one (the
+    /// block that ends a change of the producers,
+    /// `needs_irreversible_signature`) to the database, with the block's
+    /// id, as soon as the node has the block and has verified the proof,
+    /// or has made it.
+    ///
+    /// Before, it was written when the block became irreversible
+    /// ([`ForkDb::commit`]) from the copy in memory, and a node that was
+    /// stopped in between started with the block and without the proof
+    /// ([`ForkDb::new`] read the block log only): it wrote nothing at the
+    /// commit and sent the block without its proof ever after, which every
+    /// node refuses ("Missing irreversibility proof"). When every node
+    /// that had the block was restarted in that moment, nobody could take
+    /// the chain past it. (The C++ `ForkDb` reads and writes in the same
+    /// places.)
+    ///
+    /// A row that is there is left: it is this proof, or the proof that
+    /// the block itself is irreversible, which serves as well.
+    pub fn keep_block_proof(&mut self, id: &Checksum256) -> Result<()> {
+        let Some(state) = self.states.get(id) else {
+            return Ok(());
+        };
+        if !state.needs_irreversible_signature() {
+            return Ok(());
+        }
+        let Some(aux) = self.blocks.get(id).and_then(|stored| stored.block.auxConsensusData.clone()) else {
+            return Ok(());
+        };
+        if self.get_block_data(id)?.is_none() {
+            self.set_block_data(id, aux)?;
+        }
+        Ok(())
     }
 
     /// Whether the block being produced may take this transaction as well

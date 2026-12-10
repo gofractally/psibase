@@ -467,31 +467,28 @@ fn blocks_outside_the_tree_are_dropped_when_the_chain_passes_them() {
 }
 
 // ---------------------------------------------------------------------------
-// A DEFECT THAT THE FUZZER FOUND (`SIM_FUZZ_SEED=1131 SIM_FUZZ_KIND=joint`).
-// This test fails, and is kept failing until the node is fixed.
+// A proof of irreversibility stays with its block (found by the fuzzer:
+// `SIM_FUZZ_SEED=1131 SIM_FUZZ_KIND=joint`).
 // ---------------------------------------------------------------------------
 
 /// The block that ends a change of the producers must carry the proof that
 /// the block that began it is irreversible (`needs_irreversible_signature`;
 /// a node that is sent it without refuses it, "Missing irreversibility
-/// proof", and closes the connection). A node that has the block keeps the
-/// proof with it in memory, and writes it to its database when the block
-/// becomes irreversible (`ForkDb::commit`). A node that is stopped between
-/// the two starts again with the block and without the proof
-/// (`ForkDb::new` reads the block log, `auxConsensusData: None`), writes
-/// nothing when the block becomes irreversible, and from then on sends the
-/// block without its proof, to everybody and for good.
+/// proof", and closes the connection). A node that has verified the proof,
+/// or made it, keeps it in its database with the block from that moment
+/// (`ForkDb::keep_block_proof`) and reads it back when it starts
+/// (`ForkDb::new`): what it has sent with a proof it never sends without.
 ///
-/// Here every producer that has the block is stopped in that moment and
-/// started again (their databases and consensus records kept; nobody is
-/// byzantine). `e`, a producer of the new set that was not connected,
-/// can never take the block from any of them. Neither could a node that
-/// joins later.
+/// Here every producer that has the block is stopped while the block is
+/// not yet irreversible, and started again (nobody is byzantine). `e`, a
+/// producer of the new set that was not connected, and `z`, a node that
+/// joins later still, take the chain from them past that block.
 ///
-/// (The C++ `ForkDb` reads the block log in the same way at start-up and
-/// writes the proof in the same place; not run.)
+/// Before, the proof was written when the block became irreversible, from
+/// the copy in memory, which a node that had been stopped in between did
+/// not have: it sent the block without its proof for good.
 #[test]
-fn defect_a_block_that_ends_a_producer_change_is_sent_without_its_proof_after_a_restart() {
+fn a_block_that_ends_a_producer_change_keeps_its_proof_when_every_node_that_has_it_is_restarted() {
     let mut sim = Sim::new(seed_or(41));
     sim.default_latency = millis(200);
     sim.setup(&bft(&["a", "b", "c", "d"]));
@@ -509,19 +506,86 @@ fn defect_a_block_that_ends_a_producer_change_is_sent_without_its_proof_after_a_
         })
     });
     assert!(caught, "the test's premise: {}", sim.describe());
+    let ends = sim.nodes[0].head();
     for i in 0..old {
         sim.crash(i);
     }
     for i in 0..old {
         sim.restart(i, Record::Kept);
+        // It has the block, with its proof.
+        assert_eq!(sim.node(i).chain.held_block_has_proof(&ends.blockId), Some(true), "{}", sim.nodes[i].name);
     }
     let e = sim.add("e");
     sim.connect_all();
-    sim.run_for(secs(120));
-    let head = sim.nodes[0].head().header.blockNum;
-    assert!(
-        sim.nodes[e].head().header.blockNum + 5 >= head && sim.has_peers(e),
-        "e does not follow the chain: {}",
-        sim.describe()
-    );
+    sim.run_for(secs(60));
+    let follows = |sim: &Sim, index: usize| {
+        let head = sim.nodes[0].head().header.blockNum;
+        assert!(
+            sim.nodes[index].head().header.blockNum + 5 >= head && sim.has_peers(index) && head > ends.header.blockNum + 20,
+            "{} does not follow the chain: {}",
+            sim.nodes[index].name,
+            sim.describe()
+        );
+    };
+    follows(&sim, e);
+    // The block is irreversible and out of memory by now: a node that
+    // joins is sent it from the block log, with a proof still.
+    assert!(sim.nodes[0].commit_index() > ends.header.blockNum);
+    for i in 0..old {
+        sim.crash(i);
+        sim.restart(i, Record::Kept);
+    }
+    let z = sim.add("z");
+    sim.connect_all();
+    sim.run_for(secs(60));
+    follows(&sim, z);
+    follows(&sim, e);
+}
+
+/// A block's id does not cover its proof of irreversibility: the same
+/// block is sent with one and without. A node that holds a block without
+/// takes the proof from a copy that has it, verifies it and acts on it as
+/// if it had come with the block; a proof that does not verify changes
+/// nothing; and a copy without a proof takes nothing from a block that the
+/// node holds with one.
+#[test]
+fn a_proof_that_comes_with_a_later_copy_of_a_block_is_taken() {
+    let LeftFork {
+        mut node,
+        block2,
+        other1,
+        ..
+    } = left_fork();
+    let irreversible = node.sim.nodes[0].commit_index();
+    // c's next block, which says that other1 is irreversible: without the
+    // proof, with a proof of two producers, with the proof.
+    let without = make_block_committing(&other1, "c", 5, &other1);
+    let forged = make_block_confirming(&other1, "c", 5, make_block_confirm(&other1, &["b", "c"], None));
+    let with = make_block_confirming(&other1, "c", 5, make_block_confirm(&other1, &["b", "c", "e"], None));
+    assert_eq!(without.id(), with.id(), "the test's premise: one block");
+    assert_eq!(without.id(), forged.id());
+    let id = with.id();
+
+    node.send_block(&without);
+    assert_eq!(node.node().chain.held_block_has_proof(&id), Some(false));
+    assert_eq!(node.head_id(), block2.id());
+
+    node.send_block(&forged);
+    assert!(!node.failed());
+    assert_eq!(node.node().chain.held_block_has_proof(&id), Some(false), "a proof that does not verify was kept");
+    assert_eq!(node.head_id(), block2.id());
+    assert_eq!(node.sim.nodes[0].commit_index(), irreversible);
+
+    node.send_block(&with);
+    assert!(!node.failed());
+    assert_eq!(node.sim.nodes[0].commit_index(), other1.num(), "{}", node.sim.describe());
+    assert_eq!(node.head_id(), id);
+    assert_eq!(node.node().chain.held_block_has_proof(&id), Some(true));
+
+    // The reverse: the copy without, and the forged one, again.
+    node.send_block(&without);
+    node.send_block(&forged);
+    assert!(!node.failed());
+    assert_eq!(node.node().chain.held_block_has_proof(&id), Some(true), "the proof was replaced");
+    assert_eq!(node.head_id(), id);
 }
