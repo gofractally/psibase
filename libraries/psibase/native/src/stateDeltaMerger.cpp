@@ -1,0 +1,247 @@
+#include <psibase/stateDeltaMerger.hpp>
+
+#include <psibase/log.hpp>
+#include <psibase/nativeTables.hpp>
+
+#include <boost/log/attributes/constant.hpp>
+#include <psio/to_hex.hpp>
+
+#include <chrono>
+#include <fstream>
+#include <iterator>
+
+namespace psibase::state_delta
+{
+   namespace
+   {
+      // How much of a long merge is done before the thread looks for a
+      // checkpoint again
+      constexpr std::size_t step = 4 << 20;
+
+      std::optional<Bytes> readFile(const std::filesystem::path& path)
+      {
+         std::ifstream in{path, std::ios::binary};
+         if (!in)
+            return std::nullopt;
+         Bytes bytes{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+         if (in.bad())
+            throw Fault(path.string() + ": cannot be read");
+         return bytes;
+      }
+   }  // namespace
+
+   std::optional<Finished> Slot::get() const
+   {
+      std::lock_guard lock{_mutex};
+      return _finished;
+   }
+
+   std::optional<std::pair<std::uint32_t, Checksum256>> Slot::last() const
+   {
+      std::lock_guard lock{_mutex};
+      if (!_finished)
+         return std::nullopt;
+      return std::pair{_finished->set.checkpoint, _finished->set.id};
+   }
+
+   void Slot::put(Finished finished)
+   {
+      std::lock_guard lock{_mutex};
+      _finished = std::move(finished);
+   }
+
+   std::filesystem::path deltasDirectory(const std::filesystem::path& database)
+   {
+      return database / "state-deltas";
+   }
+   std::filesystem::path mergedDirectory(const std::filesystem::path& deltas)
+   {
+      return deltas / "merged";
+   }
+   std::filesystem::path setsDirectory(const std::filesystem::path& deltas)
+   {
+      return deltas / "sets";
+   }
+   std::filesystem::path stateFile(const std::filesystem::path& deltas)
+   {
+      return deltas / "merge-state.txt";
+   }
+   std::filesystem::path blockDeltaFile(const std::filesystem::path& deltas, const Checksum256& id)
+   {
+      return deltas / (psio::to_hex(id.begin(), id.end()) + ".delta");
+   }
+
+   std::optional<std::filesystem::path> blockDeltaByNumber(const std::filesystem::path& directory,
+                                                           std::uint32_t                number)
+   {
+      char prefix[16];
+      std::snprintf(prefix, sizeof(prefix), "%08X", number);
+      std::optional<std::filesystem::path> found;
+      std::error_code                      ec;
+      for (std::filesystem::directory_iterator it{directory, ec}, end; !ec && it != end;
+           it.increment(ec))
+      {
+         const auto name = it->path().filename().string();
+         if (name.size() == 70 && name.starts_with(prefix) && name.ends_with(".delta"))
+         {
+            if (found)
+               return std::nullopt;
+            found = it->path();
+         }
+      }
+      return found;
+   }
+
+   Parameters parametersOf(std::string_view text)
+   {
+      std::vector<std::uint64_t> numbers;
+      bool                       good = true;
+      for (;;)
+      {
+         auto end  = text.find(',');
+         auto word = text.substr(0, end);
+         while (!word.empty() && word.front() == ' ')
+            word.remove_prefix(1);
+         while (!word.empty() && word.back() == ' ')
+            word.remove_suffix(1);
+         std::uint64_t value = 0;
+         if (word.empty())
+            good = false;
+         for (char ch : word)
+         {
+            if (ch < '0' || ch > '9' || value > (~std::uint64_t{0} - (ch - '0')) / 10)
+            {
+               good = false;
+               break;
+            }
+            value = value * 10 + (ch - '0');
+         }
+         numbers.push_back(value);
+         if (end == std::string_view::npos)
+            break;
+         text = text.substr(end + 1);
+      }
+      if (!good || numbers.size() != 3 || numbers[0] > 0xffffffffu || numbers[1] > 0xffffffffu)
+         throw Fault("state delta merge: `" + std::string(text) +
+                     "` is not FAN-OUT,LOWEST-LEVEL,RATE");
+      Parameters params{static_cast<std::uint32_t>(numbers[0]),
+                        static_cast<std::uint32_t>(numbers[1]), numbers[2]};
+      params.check();
+      return params;
+   }
+
+   MergeThread::MergeThread(SharedDatabase database, std::filesystem::path deltas, Parameters params)
+       : _database(std::move(database)),
+         _deltas(std::move(deltas)),
+         _merger(params, mergedDirectory(_deltas), setsDirectory(_deltas), stateFile(_deltas))
+   {
+      publish();
+      _thread = std::thread{[this]
+                            {
+                               loggers::common_logger logger;
+                               logger.add_attribute(
+                                   "Channel", boost::log::attributes::constant(std::string("chain")));
+                               try
+                               {
+                                  run();
+                               }
+                               catch (std::exception& e)
+                               {
+                                  _stopped = true;
+                                  PSIBASE_LOG(logger, error)
+                                      << "The merge thread has stopped: " << e.what();
+                               }
+                            }};
+   }
+
+   MergeThread::~MergeThread()
+   {
+      {
+         std::lock_guard lock{_mutex};
+         _stop = true;
+      }
+      _wake.notify_all();
+      if (_thread.joinable())
+         _thread.join();
+   }
+
+   void MergeThread::publish()
+   {
+      if (auto set = _merger.set())
+         slot->put(Finished{std::move(*set), _merger.stateText()});
+   }
+
+   void MergeThread::run()
+   {
+      loggers::common_logger logger;
+      logger.add_attribute("Channel", boost::log::attributes::constant(std::string("chain")));
+      while (!_stop)
+      {
+         // What is irreversible, by the head's own header
+         const auto next = _merger.schedule.nextCheckpoint();
+         bool       done = false;
+         {
+            Database   reading{_database, _database.getHead()};
+            auto       session = reading.startRead();
+            const auto status  = reading.kvGet<StatusRow>(StatusRow::db, statusKey());
+            if (status && status->head && next <= status->head->header.commitNum)
+            {
+               const auto& head       = *status->head;
+               const auto  checkpoint = static_cast<std::uint32_t>(next);
+               bool        missing    = false;
+               auto        blockDelta = [&](std::uint32_t number) -> Bytes
+               {
+                  // The id of block N is what the header of N + 1 builds on
+                  std::optional<Checksum256> id;
+                  if (number == head.header.blockNum)
+                     id = head.blockId;
+                  else if (auto header = reading.getBlockHeader(number + 1))
+                     id = header->previous;
+                  std::optional<Bytes> bytes;
+                  if (id)
+                     bytes = readFile(blockDeltaFile(_deltas, *id));
+                  // A node that joined by deltas has the files of blocks
+                  // it never had in its block log
+                  else if (auto path = blockDeltaByNumber(_deltas, number))
+                     bytes = readFile(*path);
+                  if (!bytes)
+                  {
+                     missing = true;
+                     throw Fault("this node does not have the state delta of block " +
+                                 std::to_string(number));
+                  }
+                  return std::move(*bytes);
+               };
+               try
+               {
+                  const auto set = _merger.checkpoint(checkpoint, blockDelta);
+                  PSIBASE_LOG(logger, info)
+                      << "Delta set at block " << checkpoint << ": "
+                      << psio::to_hex(set.id.begin(), set.id.end()) << " (" << set.entries.size()
+                      << " deltas)";
+                  publish();
+                  done = true;
+               }
+               catch (std::exception& e)
+               {
+                  // (a file that is still being written: looked for again)
+                  if (!missing)
+                     throw Fault("checkpoint " + std::to_string(checkpoint) + ": " + e.what());
+                  PSIBASE_LOG(logger, debug) << "checkpoint " << checkpoint << " waits: " << e.what();
+               }
+            }
+         }
+         if (!done)
+         {
+            done = _merger.work(step);
+            if (done)
+               publish();
+         }
+         if (!done)
+         {
+            std::unique_lock lock{_mutex};
+            _wake.wait_for(lock, std::chrono::milliseconds(100), [this] { return _stop.load(); });
+         }
+      }
+   }
+}  // namespace psibase::state_delta
