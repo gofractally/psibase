@@ -293,6 +293,13 @@ struct NetworkBase
    void recv(const psibase::net::SnapshotPartMessage&) {}
    void recv(const psibase::net::SnapshotVerifyMessage&) {}
    void recv(const psibase::net::BlockHeaderMessage&) {}
+   // What producers that attest a delta set tell each other
+   // (doc/consensus/delta-set-attestation.md, section 10). The fuzzers
+   // check what nodes commit; a commit to a set that does not arrive is
+   // offered again and changes no block, so these are dropped as the
+   // state checksums are.
+   void recv(const psibase::net::DeltaCommitMessage&) {}
+   void recv(const psibase::net::DeltaRevealMessage&) {}
 
    template <typename T>
    static bool has_message(const psibase::net::SignedMessage<T>&              message,
