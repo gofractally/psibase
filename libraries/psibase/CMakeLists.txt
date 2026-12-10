@@ -193,10 +193,20 @@ function(add suffix)
             ../../packages/user/Symbol/include
             ../../packages/user/Tokens/include
         )
+        # A test module's own stack. Without --stack-first the linker puts
+        # it above the module's data and it grows down into it: a test that
+        # used more than it had (test_stack.cpp, 1000 frames deep and then a
+        # pushed transaction) overwrote statics and the module trapped in a
+        # destructor at exit, after "All tests passed". First in memory, an
+        # overflow traps where it happens. The size was whatever a linked
+        # service library asked for itself (32 KiB by way of the verify
+        # services); LINKER: comes after those, and the last one counts.
         target_link_options(psitestlib${suffix} PUBLIC
             -Wl,--entry,_start
             -nostdlib
+            -Wl,--stack-first
         )
+        target_link_libraries(psitestlib${suffix} PUBLIC -Wl,-z,stack-size=1048576)
     endif()
 
     if(DEFINED IS_NATIVE)
