@@ -203,6 +203,16 @@ namespace psibase
       // The sections are a block's that was given whole (start(Block&&)):
       // whether it has a proofs section is as it came
       bool receivedBody = false;
+      // Attesting delta sets (doc/consensus/delta-set-attestation.md,
+      // section 9, "The rules, as a block is applied"). start applies
+      // them before the block's first transaction (psibase/deltaAttest.hpp):
+      // C8 and C9's record for every block, and for a block that was
+      // given (start(Block&&)) its commits to delta sets and the set its
+      // header reveals; one that breaks a rule refuses the block. A block
+      // made here has neither commits nor a reveal.
+      //
+      // The block start(Block&&) was given, while it starts
+      const Block* receivedForAttest = nullptr;
       // State deltas (doc/consensus/state-deltas.md). A node sets
       // makeDelta before start: the block's header then names
       // previousDelta, this node's own delta of the block before (none
