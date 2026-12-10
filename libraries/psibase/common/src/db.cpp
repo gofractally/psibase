@@ -14,6 +14,12 @@ std::string psibase::to_string(DbId db)
          return "blockLog";
       case DbId::blockProof:
          return "blockProof";
+      case DbId::events1:
+         return "events1";
+      case DbId::events2:
+         return "events2";
+      case DbId::events3:
+         return "events3";
       case DbId::subjective:
          return "subjective";
       case DbId::nativeSubjective:
