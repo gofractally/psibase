@@ -60,7 +60,7 @@ import { accountsOf } from "./accounts-of";
 import { refusedAs } from "./call-as";
 import { freshFloor, recordFloor } from "./floor-record";
 import { DOCK_APP, serviceFromOrigin } from "./origin";
-import { viewOf } from "./shell";
+import { mustBeEntered, viewOf } from "./shell";
 import { type SessionRead, readSession } from "./session-reader";
 import { browserEnv } from "./token-reader";
 import workerUrl from "./worker.ts?worker&url";
@@ -122,6 +122,8 @@ type Page = {
     host: HostLike | undefined;
     /** Whom `host` runs as ("": nobody); undefined while there is no host. */
     user: string | undefined;
+    /** Why this channel is served nothing, where it is the dock's for an app that is not entered as the dock's account. */
+    needs?: string;
     closed: boolean;
     /**
      * What the store said of this page's app when the frame last read it
@@ -378,8 +380,23 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     const entered = enteredAs(accountFor, (line) => console.debug(`client host: ${line}`));
 
     // The token is read only if the host asks for it.
+    /** Whether `app` is entered as `as` by this origin's own record, read now. Nobody (""): no. */
+    const isEnteredAs = async (app: string, as: string) => as !== "" && entered(app, await sessionOf(app)) === as;
     const enter = async (page: Page, user?: string) => {
         const as = user ?? (await who(page));
+        // A CHANNEL THE DOCK OPENED AS AN APP'S VIEW is served only if THAT APP is entered as the dock's account
+        // (./shell.ts `mustBeEntered`): the dock's own entry gives an app nothing. Not attached to any host: nothing is
+        // read, called or signed for it, and its page is told why. (Read when the channel is opened; the dock loads
+        // the app's page anew after the person's round for it.)
+        page.needs = undefined;
+        for (const app of mustBeEntered(page.channel)) {
+            if (await isEnteredAs(app, as)) continue;
+            if (page.closed) return;
+            page.needs = `needs-entry: ${app} is not opened as ${as || "anybody"} in this browser`;
+            page.host = undefined;
+            page.user = undefined;
+            return page.channel.send({ kind: "state", state: { status: "stale", reason: page.needs, user: "", service: page.channel.app, session: 0 } });
+        }
         const host = await hostFor(as, page.origin);
         if (page.closed) return;
         page.host = host;
@@ -498,6 +515,15 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             if (page.closed) return;
             return post({ kind: "sign-out", id: request.id, done });
         }
+        if (request.action === "entered") {
+            // THE DOCK'S QUESTION, before it shows an app's page or tells it anything: is `app` entered as the account
+            // the dock is entered as? This origin's own record, read now; never a page's word. Answered yes only to
+            // the dock's origin; to any other page: no.
+            await seeded(event.origin);
+            const yes = app === DOCK_APP && (await isEnteredAs(request.app, entered(DOCK_APP, await sessionOf(DOCK_APP))));
+            if (page.closed) return;
+            return post({ kind: "entered", id: request.id, app: request.app, entered: yes });
+        }
         if (request.action === "switch-intent") {
             // THE APP'S OWN PAGE IS ABOUT TO SWITCH, for the app of the origin that posted (nothing in the message
             // names one): noted for the switching page, which skips its question only for a switch so noted
@@ -539,7 +565,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             post({ kind: "reply", id: request.id, ok: false, source: "host", code: "another-account", message: refused });
         else if (page.host) page.host.call(page.channel, request.id, request.method, request.args);
         else
-            post({ kind: "reply", id: request.id, ok: false, source: "host", code: "unavailable", message: "the host could not start" });
+            post({ kind: "reply", id: request.id, ok: false, source: "host", code: "unavailable", message: page.needs ?? "the host could not start" });
     };
     const entering = new Map<string, Promise<unknown>>();
 

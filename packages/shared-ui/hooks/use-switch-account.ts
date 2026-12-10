@@ -273,8 +273,15 @@ const useHostAgrees = (
             if (!ownsTab()) return;
             // (Nobody pressed for this, and it is no switch: the address
             // of the round, gone to as it is.)
-            if (mayReenter(shown))
-                window.location.assign(account.links.switchTo(shown));
+            // NOT MARKED AS A PRESS: the library's addresses say `asked=1`
+            // (a person pressed for the round), and nobody pressed for
+            // this one. Without the mark the sign-in page asks what it
+            // asks any visit it was not pressed for.
+            if (mayReenter(shown)) {
+                const to = new URL(account.links.switchTo(shown));
+                to.searchParams.delete("asked");
+                window.location.assign(to.href);
+            }
         };
         const seen = () => {
             if (document.visibilityState === "visible") void check();

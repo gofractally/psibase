@@ -91,6 +91,8 @@ export type Payload =
     | { kind: "dock-present"; session: number; app: string; request: string }
     /** TO THE DOCK ONLY: that request is decided (the plugin said so); the page shown for it is taken away. */
     | { kind: "dock-dismiss"; session: number; app: string; request: string }
+    /** TO THE DOCK ONLY (frame.ts, `entered`): whether `app` is entered as the account the dock is entered as. This origin's own record. */
+    | { kind: "entered"; id: number; app: string; entered: boolean }
     /** The frame's own answers (frame.ts): who the app is entered as and the accounts connected to it, read now. */
     | { kind: "session"; id: number; user: string | null; accounts: string[] }
     | { kind: "session"; id: number; unavailable: true }

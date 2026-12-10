@@ -10,7 +10,7 @@ import type { HostCall } from "./broker";
 import { type Claims, type ConsentStores, checkHostTransaction } from "./consent";
 import { type Channel, ClientHost, type HostDeps, type Payload, UNKNOWN_METHOD } from "./host";
 import { type FromHost, type ToHost, memoryPorts, serveHost } from "./remote";
-import { SHELL_APP, isShell, viewOf } from "./shell";
+import { SHELL_APP, isShell, mustBeEntered, viewOf } from "./shell";
 import { packTransaction } from "./transaction";
 
 describe("which app a channel is the view of", () => {
@@ -57,25 +57,37 @@ const check = async (actions: ReturnType<typeof act>[], change: Partial<Claims>,
 };
 
 describe("THE CHECK for the terminal page", () => {
-    it("THE DOCK: an app's page there has what its own page has, under the dock's ONE session: its own actions, a transaction several apps' plugins built, a standing permission, evidence; never an account-control service's action", async () => {
+    it("THE DOCK: an app's page there has what its own page has, where BOTH the dock and the app itself are entered as the user: its own actions, a transaction several apps' plugins built, a standing permission, evidence; never an account-control service's action", async () => {
+        const both = { home: "alice", tokens: "alice" };
         const asked: string[] = [];
-        expect(await check([act("tokens", "transfer")], { shell: "home" }, { home: "alice" }, asked)).toBe("own");
-        expect(asked).toEqual(["home"]);
+        expect(await check([act("tokens", "transfer")], { shell: "home" }, both, asked)).toBe("own");
+        expect(asked).toEqual(["home", "tokens"]);
         expect(await check([act("tokens")], { shell: "home" }, { tokens: "alice" })).toMatch(/^not-signed-in: home is not entered as alice/);
         // Another app's action with nobody's word: refused, as on the app's own page.
-        expect(await check([act("tokens"), act("symbol")], { shell: "home" }, { home: "alice" })).toMatch(/an action of another service is not signed for a page of tokens unasked/);
-        // JOINED: the bridge's page in the dock, the wallet's transfer allowed by the wallet's own plugin. The joined
-        // service's session is the dock's too: nothing is asked of the wallet's own host.
+        expect(await check([act("tokens"), act("symbol")], { shell: "home" }, both)).toMatch(/an action of another service is not signed for a page of tokens unasked/);
+        // JOINED: the bridge's page in the dock, the wallet's transfer allowed by the wallet's own plugin. The wallet
+        // must be entered as the user ITSELF, as outside the dock: the dock's entry does not stand in for it.
+        const three = { home: "alice", bridge: "alice", tokens: "alice" };
         const joined: string[] = [];
-        expect(await check([act("bridge"), act("tokens", "transfer")], { shell: "home", page: "bridge", opener: "bridge", joined: [{ service: "tokens", how: "once" }] }, { home: "alice" }, joined)).toBe("joined");
-        expect(joined).toEqual(["home", "home"]);
-        expect(await check([act("bridge"), act("tokens", "transfer")], { shell: "home", page: "bridge", opener: "bridge", joined: [{ service: "tokens", how: "standing" }] }, { home: "alice" })).toBe("joined");
-        // STANDING, and evidence.
-        expect(await check([act("tokens", "transfer")], { shell: "home", page: "shop", opener: "tokens", under: "tokens" }, { home: "alice" })).toBe("standing");
-        expect(await check([act("bridge")], { shell: "home", page: "bridge", opener: "bridge", evidence: [{ verifyService: "verify-x", claim: Uint8Array.of(1), proof: Uint8Array.of(2), by: "bridge" }] }, { home: "alice" })).toBe("own");
+        expect(await check([act("bridge"), act("tokens", "transfer")], { shell: "home", page: "bridge", opener: "bridge", joined: [{ service: "tokens", how: "once" }] }, three, joined)).toBe("joined");
+        expect(joined).toEqual(["home", "bridge", "tokens"]);
+        expect(await check([act("bridge"), act("tokens", "transfer")], { shell: "home", page: "bridge", opener: "bridge", joined: [{ service: "tokens", how: "standing" }] }, three)).toBe("joined");
+        expect(await check([act("bridge"), act("tokens", "transfer")], { shell: "home", page: "bridge", opener: "bridge", joined: [{ service: "tokens", how: "once" }] }, { home: "alice", bridge: "alice" })).toMatch(/^not-signed-in: tokens, whose plugin allowed its action, is not entered as alice/);
+        // STANDING (the keeper of the permission is entered itself), and evidence.
+        expect(await check([act("tokens", "transfer")], { shell: "home", page: "shop", opener: "tokens", under: "tokens" }, { home: "alice", shop: "alice", tokens: "alice" })).toBe("standing");
+        expect(await check([act("tokens", "transfer")], { shell: "home", page: "shop", opener: "tokens", under: "tokens" }, { home: "alice", shop: "alice" })).toMatch(/^not-signed-in: tokens, which keeps the permission, is not entered as alice/);
+        expect(await check([act("bridge")], { shell: "home", page: "bridge", opener: "bridge", evidence: [{ verifyService: "verify-x", claim: Uint8Array.of(1), proof: Uint8Array.of(2), by: "bridge" }] }, three)).toBe("own");
         // Never an account-control service's, and the dock has no actions of its own.
-        expect(await check([act("accounts", "setAuthServ")], { shell: "home", page: "accounts", opener: "accounts" }, { home: "alice" })).toMatch(/sent from its own page only, not from the dock/);
+        expect(await check([act("accounts", "setAuthServ")], { shell: "home", page: "accounts", opener: "accounts" }, { home: "alice", accounts: "alice" })).toMatch(/sent from its own page only, not from the dock/);
         expect(await check([act("home")], { shell: "home", page: "home", opener: "home" }, { home: "alice" })).toMatch(/has no actions of its own/);
+    });
+    it("THE DOCK'S ENTRY GIVES AN APP NOTHING: an app that was not entered as the dock's account (a site that serves visitors, or one entered at its own host as somebody else) has nothing signed there", async () => {
+        // Never entered: the dock is alice's, the app is nobody's.
+        expect(await check([act("tokens", "transfer")], { shell: "home" }, { home: "alice" })).toMatch(/^needs-entry: tokens is not opened as alice in this browser/);
+        // Entered at its own host as somebody else: it acts as neither.
+        expect(await check([act("tokens", "transfer")], { shell: "home" }, { home: "alice", tokens: "bob" })).toMatch(/^needs-entry: tokens is not opened as alice/);
+        // A guest there ("" is a record too).
+        expect(await check([act("evil")], { shell: "home", page: "evil", opener: "evil" }, { home: "alice", evil: "" })).toMatch(/^needs-entry: evil is not opened as alice/);
     });
     it("THE TERMINAL PAGE stays narrower than the dock: no joined transaction, no standing permission, no evidence", async () => {
         expect(await check([act("bridge"), act("tokens")], { shell: "cli", page: "bridge", opener: "bridge", joined: [{ service: "tokens", how: "once" }] }, { cli: "alice" })).toMatch(/not from the terminal page/);
@@ -323,11 +335,15 @@ describe("an app's terminal view is given to the terminal page, and to no other 
 
 describe("THE CHECK for the terminal page running IN THE DOCK (gofractally/psibase#2444)", () => {
     it("the dock's ONE session, and the terminal page's narrower rule: the named app's own actions only", async () => {
+        const all = { home: "alice", cli: "alice", tokens: "alice" };
         const asked: string[] = [];
-        expect(await check([act("tokens", "transfer")], { shell: "home", terminal: true }, { home: "alice" }, asked)).toBe("own");
-        expect(asked).toEqual(["home"]);
-        // Not the terminal page's own session, and not the named app's: where frames' storage is kept apart neither is there.
+        expect(await check([act("tokens", "transfer")], { shell: "home", terminal: true }, all, asked)).toBe("own");
+        expect(asked).toEqual(["home", "cli", "tokens"]);
+        // Each of the three is entered as the user itself: the dock, the terminal page, the app it names.
         expect(await check([act("tokens")], { shell: "home", terminal: true }, { cli: "alice", tokens: "alice" })).toMatch(/^not-signed-in: home is not entered as alice/);
+        expect(await check([act("tokens")], { shell: "home", terminal: true }, { home: "alice", tokens: "alice" })).toMatch(/^needs-entry: cli is not opened as alice/);
+        expect(await check([act("tokens")], { shell: "home", terminal: true }, { home: "alice", cli: "alice" })).toMatch(/^needs-entry: tokens is not opened as alice/);
+        expect(await check([act("tokens")], { shell: "home", terminal: true }, { home: "alice", cli: "alice", tokens: "bob" })).toMatch(/^needs-entry: tokens is not opened as alice/);
         // Narrower than an app's page in the dock: no joined transaction, no standing permission, no evidence.
         expect(await check([act("bridge"), act("tokens")], { shell: "home", terminal: true, page: "bridge", opener: "bridge", joined: [{ service: "tokens", how: "once" }] }, { home: "alice" })).toMatch(/not from the terminal page/);
         expect(await check([act("tokens")], { shell: "home", terminal: true, page: "shop", opener: "tokens", under: "tokens" }, { home: "alice" })).toMatch(/not used from the terminal page/);
@@ -339,5 +355,17 @@ describe("THE CHECK for the terminal page running IN THE DOCK (gofractally/psiba
         expect(await check([act("tokens")], { shell: "cli", terminal: true }, { cli: "alice" })).toMatch(rx);
         expect(await check([act("tokens")], { terminal: true }, { tokens: "alice" })).toMatch(rx);
         expect(await check([act("tokens")], { shell: "home", terminal: false as unknown as true }, { home: "alice" })).toMatch(rx);
+    });
+});
+
+describe("which apps must themselves be entered before the dock's channel is served (`mustBeEntered`)", () => {
+    it("the app the dock's channel is the view of; for the terminal page in the dock, the terminal page too", () => {
+        expect(mustBeEntered({ app: "tokens", shell: "home" })).toEqual(["tokens"]);
+        expect(mustBeEntered({ app: "tokens", shell: "home", terminal: true })).toEqual(["cli", "tokens"]);
+    });
+    it("none for a channel that is not the dock's: an app's own page, the terminal page at its own address, the dock's own channel", () => {
+        expect(mustBeEntered({ app: "tokens" })).toEqual([]);
+        expect(mustBeEntered({ app: "tokens", shell: "cli" })).toEqual([]);
+        expect(mustBeEntered({ app: "home" })).toEqual([]);
     });
 });

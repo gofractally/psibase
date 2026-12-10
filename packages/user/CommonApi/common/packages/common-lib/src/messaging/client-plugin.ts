@@ -117,6 +117,12 @@ export type ClientPluginRequest = {
      * request was shown on; from any other page it does nothing.
      */
     | { action: "undecided"; app: string; request: string }
+    /**
+     * THE DOCK ONLY, on its own channel: whether `app` is entered as the account the dock is entered as, by the
+     * supervisor's own record. Asked before the dock shows an app's page or tells it anything; from any other
+     * origin the answer is no.
+     */
+    | { action: "entered"; id: number; app: string }
     /** The person pressed: the page asks to go where its refusal pointed (`needsUser.hop`, as the frame gave it). */
     | { action: "proceed"; hop: string }
     | { action: "close" }
@@ -195,6 +201,7 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
             typeof data.id === "number") ||
         (data.action === "switch-intent" && typeof data.id === "number" && typeof data.account === "string" && typeof data.n === "string") ||
         (data.action === "undecided" && typeof data.app === "string" && typeof data.request === "string") ||
+        (data.action === "entered" && typeof data.id === "number" && typeof data.app === "string" && data.app.length <= 18) ||
         (data.action === "proceed" && typeof data.hop === "string" && data.hop.length <= 64) ||
         (data.action === "call" &&
             typeof data.id === "number" &&

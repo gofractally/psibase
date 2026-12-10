@@ -54,6 +54,8 @@ const BACK: ReadonlySet<string> = new Set(["state", "reply", "event", "network-n
 export const TERMINAL_APP = "cli";
 const CARRIED_FOR_TERMINAL: ReadonlySet<string> = new Set(["view-module", "views", "host-answer"]);
 const BACK_TO_TERMINAL: ReadonlySet<string> = new Set(["view-module", "views", "host-ask", "present"]);
+/** How long the supervisor's frame is given to say whether an app is entered. */
+export const ENTERED_WAIT_MS = 8000;
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const APP = /^[a-z][a-z0-9-]{0,17}$/;
 
@@ -73,7 +75,12 @@ export interface Carrier {
     /** The person closed the approval page for `asked` without deciding. */
     undecided(asked: Asked): void;
     /** The network's name, as the supervisor says it (its own question of the network, on a channel of the dock's own); undefined: it has none, or could not say. */
-    networkName(): Promise<string | undefined>;
+    networkName(): Promise<string | undefined>;    /**
+     * Whether `app` is entered as the dock's account, by THE SUPERVISOR'S OWN RECORD (asked on the dock's own
+     * channel, now). No answer in time: no. The dock shows an app's page, tells it who is signed in and carries
+     * its calls only after a yes.
+     */
+    entered(app: string): Promise<boolean>;
 }
 
 export const carrier = (deps: {
@@ -87,6 +94,13 @@ export const carrier = (deps: {
     present(asked: Asked): void;
     /** That request is decided: its page comes down. */
     dismiss(app: string, request: string): void;
+    /**
+     * Whether the dock may speak for `app` now: it is one of the dock's apps and the supervisor said it is entered
+     * as the dock's account. For any other page nothing is answered and nothing is carried.
+     */
+    serves(app: string): boolean;
+    /** The supervisor's frame says somebody else is signed in than the dock shows: the dock is to start again. */
+    changed(): void;
 }): Carrier => {
     /** The channel as the supervisor's frame knows it → the page it was opened by and the page's own name for it. */
     const channels = new Map<string, { page: PageId; app: string; own: string; terminal: boolean }>();
@@ -101,11 +115,28 @@ export const carrier = (deps: {
     const OWN = "dock";
     let named: ((name: string | undefined) => void) | undefined;
     let naming: Promise<string | undefined> | undefined;
+    let ownOpen = false;
+    const own = () => {
+        if (!ownOpen) deps.post({ type: REQUEST, channel: OWN, action: "open" });
+        ownOpen = true;
+    };
+    let lastAsked = 1;
+    const asked = new Map<number, (yes: boolean) => void>();
     return {
+        entered(app) {
+            return new Promise<boolean>((resolve) => {
+                if (!APP.test(app)) return resolve(false);
+                own();
+                const id = ++lastAsked;
+                asked.set(id, resolve);
+                setTimeout(() => asked.delete(id) && resolve(false), ENTERED_WAIT_MS);
+                deps.post({ type: REQUEST, channel: OWN, action: "entered", id, app });
+            });
+        },
         networkName() {
             return (naming ??= new Promise<string | undefined>((resolve) => {
                 named = resolve;
-                deps.post({ type: REQUEST, channel: OWN, action: "open" });
+                own();
                 deps.post({ type: REQUEST, channel: OWN, action: "network-name", id: 1 });
             }));
         },
@@ -114,6 +145,9 @@ export const carrier = (deps: {
             if (!m || m.type !== REQUEST) return false;
             const terminal = app === TERMINAL_APP;
             if (typeof m.channel !== "string" || m.channel.length > 64 || typeof m.action !== "string") return true;
+            // NOTHING FOR A PAGE THE DOCK DOES NOT SPEAK FOR: not who is signed in, not a channel, not a call. (The dock
+            // makes a frame only for such an app; this holds it here too, where the account's name and the calls go out.)
+            if (!deps.serves(app)) return true;
             // The dock's own answers: who is signed in here, for every app.
             if ((m.action === "session" || m.action === "accounts") && typeof m.id === "number") {
                 const user = deps.who();
@@ -155,7 +189,13 @@ export const carrier = (deps: {
             const m = data as { type?: unknown; channel?: unknown; payload?: { kind?: unknown; app?: unknown; request?: unknown } } | null;
             if (!m || m.type !== MESSAGE || typeof m.channel !== "string" || !m.payload || typeof m.payload.kind !== "string") return;
             if (m.channel === OWN) {
-                const said = m.payload as { kind?: unknown; ok?: unknown; name?: unknown };
+                const said = m.payload as { kind?: unknown; ok?: unknown; name?: unknown; id?: unknown; entered?: unknown };
+                if (said.kind === "entered" && typeof said.id === "number") {
+                    const answer = asked.get(said.id);
+                    asked.delete(said.id);
+                    answer?.(said.entered === true);
+                    return;
+                }
                 if (said.kind === "network-name") {
                     named?.(said.ok === true && typeof said.name === "string" && said.name.trim() ? said.name.trim().slice(0, 60) : undefined);
                     named = undefined;
@@ -165,6 +205,13 @@ export const carrier = (deps: {
             const channel = channels.get(m.channel);
             if (!channel) return;
             const { kind, app, request } = m.payload;
+            // SOMEBODY ELSE IS SIGNED IN than the dock shows (the account was switched in another tab, and the
+            // supervisor's frame follows at once): the page is NOT told, so that it never acts or draws as the new
+            // account inside the old one's dock; the dock starts again as whoever is signed in now.
+            if (kind === "state") {
+                const user = (m.payload as { state?: { user?: unknown } }).state?.user;
+                if (typeof user === "string" && user !== "" && user !== deps.who()) return deps.changed();
+            }
             if (kind === "dock-present" || kind === "dock-dismiss") {
                 // Whose page: the supervisor's word (its broker's stamp). Which request: that app's own id, in the form of one.
                 if (typeof app !== "string" || !APP.test(app) || typeof request !== "string" || !ID.test(request)) return;

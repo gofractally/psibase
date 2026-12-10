@@ -96,3 +96,13 @@ export const viewOf = (originApp: string, named: unknown): { app: string; shell:
 
 /** Whether `shell` (a channel's or a claim's) is the mark of a page that may speak for an app it names. */
 export const isShell = (shell: unknown): shell is string => typeof shell === "string" && SHELLS.has(shell);
+
+/**
+ * WHICH APPS MUST THEMSELVES BE ENTERED as the dock's account before a channel the dock opened is served at all
+ * (frame.ts) or has anything signed (consent.ts): the app the channel is the view of, and for the terminal page in
+ * the dock, the terminal page too. The dock's own entry gives an app nothing: "an app learns of an account only at
+ * the visitor's word" is each app's own entry, in the dock as at the app's own address. For a channel that is not
+ * the dock's: none (its own rule is its own).
+ */
+export const mustBeEntered = (channel: { app: string; shell?: string; terminal?: boolean }): string[] =>
+    channel.shell !== DOCK_APP ? [] : channel.terminal === true ? [SHELL_APP, channel.app] : [channel.app];

@@ -59,12 +59,15 @@
 //
 // THE DOCK (`shell` = `home`; ./shell.ts, gofractally/psibase#2444). For a
 // page of the dock, `p` is the app whose page the dock runs in a frame and
-// names by the window it made for it; the session is the dock's own, which
-// is the ONE session for every app there. Unlike the terminal page, all
-// four branches hold as for the app's own page (the app's page is what
-// runs there): OWN, STANDING, JOINED and evidence, with every "entered as
-// `u`" read of the dock's session. An account-control service's action is
-// still not sent from it.
+// names by the window it made for it. BOTH must be entered as `u`: the dock
+// (`home`), and `p` ITSELF, as on `p`'s own page; and every "entered as
+// `u`" of a joined or standing service is asked of that service's own
+// entry, as outside the dock. The dock's entry stands in for no app's.
+// Then all four branches hold as for the app's own page (the app's page is
+// what runs there): OWN, STANDING, JOINED and evidence. An account-control
+// service's action is still not sent from it. THE TERMINAL PAGE IN THE
+// DOCK (`terminal`): the dock, the terminal page (`cli`) and the named app
+// are each entered as `u`; only the named app's OWN actions are signed.
 //
 // EVIDENCE (a claim a verify service of the chain checks against a proof
 // before any action runs; the plugin's `submit_with`) is carried by an OWN
@@ -143,7 +146,7 @@
 // proof for proof, byte for byte.
 import { failure } from "./failure";
 import { DOCK_APP } from "./origin";
-import { isShell } from "./shell";
+import { SHELL_APP, isShell } from "./shell";
 import { NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, signedOf, transferOf } from "./transaction";
 
 /**
@@ -456,8 +459,17 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             if (!dock && evidence.length > 0) return no("evidence: a transaction with evidence is sent from the app's own page, not from the terminal page");
             if (denied(page)) return no(`an action of ${page} is sent from its own page only, not from ${dock ? "the dock" : "the terminal page"}`);
         }
-        /** Whose session says that `app` is the user's here: the app's own; in the dock, the dock's one session. */
-        const sessionOf = (app: string) => (dock ? session : app);
+        // IN THE DOCK THE APP ITSELF MUST BE ENTERED AS THE USER, beside the dock (above): the person entered THAT app
+        // as THAT account in this browser (the sign-in page's "Continue as"), as for the app's own page. The dock's
+        // session alone gives an app nothing: an app that serves visitors without one, or that is entered at its own
+        // host as somebody else, is nobody's here. For the terminal page in the dock: the terminal page, and the app it
+        // names. (What "entered" is: this origin's own record, never a page's word.)
+        if (shell === DOCK_APP) {
+            for (const app of claims.terminal === true ? [SHELL_APP, page] : [page])
+                if ((await stores.enteredAs(app)) !== user) return no(`needs-entry: ${app} is not opened as ${user} in this browser`);
+        }
+        /** Whose session says that `app` is the user's here: the app's own, in the dock as anywhere. */
+        const sessionOf = (app: string) => app;
 
         // EVIDENCE, for the two branches that carry it: the bounds again, then whose word each verify service is.
         // Answers the checked pieces, or the words of the refusal.
