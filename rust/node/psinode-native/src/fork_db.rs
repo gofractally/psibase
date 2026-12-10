@@ -66,6 +66,10 @@ pub struct ProducerSet {
     pub active_producers: BTreeMap<AccountNumber, Claim>,
     /// Holds the services that can be used to verify producer signatures.
     pub auth_state: RefCell<Option<Rc<BlockAuthState>>>,
+    /// The consensus the set is of (of a set made of producers alone:
+    /// those, with no verify service). What a header's change is held
+    /// against (header-v2.md, L5).
+    pub consensus: Consensus,
 }
 
 impl Default for ProducerSet {
@@ -76,6 +80,7 @@ impl Default for ProducerSet {
             algorithm: ConsensusAlgorithm::Cft,
             active_producers: BTreeMap::new(),
             auth_state: RefCell::new(None),
+            consensus: Consensus::default(),
         }
     }
 }
@@ -98,10 +103,16 @@ impl ProducerSet {
             algorithm,
             active_producers,
             auth_state: RefCell::new(None),
+            consensus: Consensus {
+                data: data.clone(),
+                ..Consensus::default()
+            },
         }
     }
     pub fn of_consensus(consensus: &Consensus) -> ProducerSet {
-        ProducerSet::new(&consensus.data)
+        let mut result = ProducerSet::new(&consensus.data);
+        result.consensus = consensus.clone();
+        result
     }
     pub fn is_producer(&self, producer: AccountNumber) -> bool {
         self.active_producers.contains_key(&producer)
@@ -429,6 +440,7 @@ impl BlockHeaderState {
             result.producers = result.next_producers.take().expect("ends joint consensus");
         }
         if let Some(new_consensus) = &result.info.header.newConsensus {
+            crate::header_validation::check_consensus_change(&result.producers.consensus, new_consensus)?;
             // The state the header changes is the one the producer
             // compared with when it listed `authCode`
             // (`update_auth_services`): the pending set's when a change

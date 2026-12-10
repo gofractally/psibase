@@ -101,6 +101,61 @@ fn verify_status_row(key: &[u8], value: &[u8]) -> Result<()> {
     )
 }
 
+/// A service writes the status row: what it may ask of the consensus
+/// (header-v2.md, L5). A change it asks for is one of the producers:
+/// the verify services are the node's to announce, from the state. Its
+/// claims are under verify services that the consensus has and the state
+/// still has. In a block that announces the verify services, no change of
+/// the producers is asked for. The genesis block sets both.
+fn verify_status_change(tc: &TransactionContext, value: &[u8], old_value: Option<&[u8]>) -> Result<()> {
+    use crate::header_validation::{check_claims, claimed_services, producers_differ, services_differ, CHANGES_BOTH, CLAIM_WITHOUT_SERVICE};
+    let bc = &tc.block_context;
+    if bc.is_genesis_block.get() {
+        return Ok(());
+    }
+    let status: StatusRow = psio::from_pssz_trusted(value);
+    let old = old_value.and_then(|old| psio::pssz::try_from_pssz_trusted::<StatusRow>(old).ok());
+    let Some(next) = &status.consensus.next else {
+        return Ok(());
+    };
+    if old.as_ref().is_some_and(|old| old.consensus.next.as_ref() == Some(next)) {
+        return Ok(());
+    }
+    let current = &status.consensus.current;
+    check(!services_differ(current, &next.consensus), CHANGES_BOTH)?;
+    check(
+        !(bc.services_change_due.get() && producers_differ(current, &next.consensus)),
+        CHANGES_BOTH,
+    )?;
+    check_claims(&next.consensus)?;
+    for service in claimed_services(&next.consensus) {
+        let row = bc.db.kv_get::<CodeRow, _>(CodeRow::DB, &nt::code_key(service))?;
+        check(
+            row.is_some_and(|row| row.flags & CodeRow::IS_VERIFY != 0),
+            CLAIM_WITHOUT_SERVICE,
+        )?;
+    }
+    Ok(())
+}
+
+/// A verify service that a producer's claim names, of the consensus or of
+/// the change that is pending, stays one (header-v2.md, L5).
+fn check_no_claim_names(tc: &TransactionContext, service: AccountNumber) -> Result<()> {
+    use crate::header_validation::{claimed_services, SERVICE_OF_A_CLAIM};
+    let bc = &tc.block_context;
+    if bc.is_genesis_block.get() {
+        return Ok(());
+    }
+    let Some(status) = bc.db.kv_get::<StatusRow, _>(StatusRow::DB, &nt::status_key())? else {
+        return Ok(());
+    };
+    let named = |consensus: &nt::Consensus| claimed_services(consensus).contains(&service);
+    check(
+        !named(&status.consensus.current) && !status.consensus.next.as_ref().is_some_and(|next| named(&next.consensus)),
+        SERVICE_OF_A_CLAIM,
+    )
+}
+
 fn verify_code_row(
     tc: &TransactionContext,
     key: &[u8],
@@ -119,6 +174,9 @@ fn verify_code_row(
         }
     }
     let is_auth = code.flags & CodeRow::IS_VERIFY != 0;
+    if old_is_auth && !is_auth {
+        check_no_claim_names(tc, code.codeNum)?;
+    }
     if old_is_auth || is_auth {
         tc.block_context
             .modified_auth_accounts
@@ -131,15 +189,17 @@ fn verify_code_row(
     )
 }
 
-fn verify_remove_code_row(tc: &TransactionContext, value: &[u8]) {
+fn verify_remove_code_row(tc: &TransactionContext, value: &[u8]) -> Result<()> {
     if let Ok(code) = psio::pssz::try_from_pssz_trusted::<CodeRow>(value) {
         if code.flags & CodeRow::IS_VERIFY != 0 {
+            check_no_claim_names(tc, code.codeNum)?;
             tc.block_context
                 .modified_auth_accounts
                 .borrow_mut()
                 .insert(code.codeNum);
         }
     }
+    Ok(())
 }
 
 fn verify_code_by_hash_row(key: &[u8], value: &[u8]) -> Result<()> {
@@ -310,7 +370,8 @@ fn verify_write_constrained(
     check(key.len() >= 2, "Unrecognized key in nativeConstrained")?;
     let table = native_table_of(key);
     if table == nt::STATUS_TABLE {
-        verify_status_row(key, value)
+        verify_status_row(key, value)?;
+        verify_status_change(tc, value, existing)
     } else if table == nt::CODE_TABLE {
         verify_code_row(tc, key, value, existing)
     } else if table == nt::CODE_BY_HASH_TABLE {
@@ -554,7 +615,7 @@ fn verify_remove_constrained(tc: &TransactionContext, key: &[u8], value: &[u8]) 
         "Unrecognized key in nativeConstrained",
     )?;
     if table == nt::CODE_TABLE {
-        verify_remove_code_row(tc, value);
+        verify_remove_code_row(tc, value)?;
     } else if table == nt::CODE_BY_HASH_TABLE {
         verify_remove_code_by_hash_row(tc, value);
     }

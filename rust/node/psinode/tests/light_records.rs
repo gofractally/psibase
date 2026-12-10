@@ -322,10 +322,10 @@ fn the_fork_database_reads_a_block_confirm_as_the_consensus_writes_it() {
 #[test]
 fn the_headers_the_records_hold_are_the_bytes_hashed_and_hash_to_the_blocks_id() {
     let new = ["a", "b", "e"];
-    // A CFT chain; block 4 announces {a, b, c} with a verify service and
-    // carries its code in authCode; block 6 ends the change.
+    // A CFT chain; block 4 announces a verify service and carries its
+    // code in authCode; block 6 ends the change.
     let (x, x_code) = verify_service("verify-x", b"code of x");
-    let mut announced = consensus(false, &["a", "b", "c"]);
+    let mut announced = consensus(false, &["a"]);
     announced.services = vec![x];
     let mut cft = Script::new();
     cft.block(Next {
@@ -1182,12 +1182,12 @@ fn replaced_chain() -> Script {
         new_consensus: Some(consensus(true, &["a", "b", "c", "e"])),
         ..commit(4)
     });
-    // The same producers again, announced by block 6. (The header carries
-    // `authCode`, with no code: none is new.)
+    // The same producers again, announced by block 6. (With another
+    // proof wasm configuration as well it would change both sides and be
+    // refused: header-v2.md, L5.)
     s.block(Next {
         aux: Some(confirm(5, &old, Some(&new))),
-        new_consensus: Some(with_wasm_config(consensus(true, &["a", "b", "c", "e"]), 7)),
-        auth_code: Some(Vec::new()),
+        new_consensus: Some(consensus(true, &["a", "b", "c", "e"])),
         ..commit(5)
     });
     // Block 7 commits 5, the first announcement: with one announcement it
@@ -1235,12 +1235,12 @@ fn a_replaced_change_and_the_light_validator() {
     assert_eq!((record.start, record.commit, record.end), (6, 7, 8));
     assert_eq!(
         read_light_header(&record.startHeader).unwrap().header.newConsensus,
-        Some(with_wasm_config(consensus(true, &["a", "b", "c", "e"]), 7))
+        Some(consensus(true, &["a", "b", "c", "e"]))
     );
     // Block 8 is still under both sets, block 9 under the new one.
     assert_eq!(source.header(8).consensusState, source.header(6).consensusState);
     assert_ne!(source.header(9).consensusState, source.header(8).consensusState);
-    assert_ne!(source.header(6).consensusState, source.header(5).consensusState);
+    assert_ne!(source.header(6).consensusState, source.header(4).consensusState);
 
     // Both announcements: refused at the second.
     let (_dir, chain, result) = join(&source, &headers_of(&source, &[2, 5, 6, 7, 8]), 10);
@@ -1266,26 +1266,23 @@ fn a_replaced_change_and_the_light_validator() {
     assert_eq!(joined.endHeader, record.endHeader);
 }
 
-/// A second announcement while a change is pending: `BlockHeaderState::next`
-/// works out the verify services from those of the *pending* consensus,
-/// which is what the producer that made the block compared with when it
-/// listed `authCode` (`update_auth_services`). So the header of a second
-/// announcement, as a producer makes it, is taken also when the first
-/// announcement brought in a verify service. (Judged against the current
-/// producers' services it was refused, "Missing required code".)
+/// A second announcement while a change of the verify services is
+/// pending: `BlockHeaderState::next` works out the verify services from
+/// those of the *pending* consensus, so the header of a second
+/// announcement is taken also when the first brought in a verify service.
 #[test]
 fn a_replaced_change_whose_first_announcement_added_a_verify_service() {
     let (x, x_code) = verify_service("verify-x", b"code of x");
     let (y, y_code) = verify_service("verify-y", b"code of y");
     let with_services = |services: &[&psibase::BlockHeaderAuthAccount]| {
-        let mut consensus = consensus(false, &["a", "b", "c"]);
+        let mut consensus = consensus(false, &["a"]);
         consensus.services = services.iter().map(|s| (*s).clone()).collect();
         consensus.services.sort_by_key(|s| s.codeNum);
         consensus
     };
-    // A CFT chain of one producer; block 4 announces {a, b, c} with the
-    // verify service x and carries its code. `second`: what block 5 then
-    // announces and carries. Block 5 commits 3: the change is pending.
+    // A CFT chain of one producer; block 4 announces the verify service x
+    // and carries its code. `second`: what block 5 then announces and
+    // carries. Block 5 commits 3: the change is pending.
     let run = |second: Consensus, code: Vec<psibase::BlockHeaderCode>| -> Result<(), String> {
         let mut s = Script::new();
         s.block(Next {
@@ -1306,8 +1303,8 @@ fn a_replaced_change_whose_first_announcement_added_a_verify_service() {
         .map(|_| ())
     };
 
-    // As a producer makes it: y is new against the pending consensus, so
-    // the header carries the code of y alone.
+    // y is new against the pending consensus, so the header carries the
+    // code of y alone.
     run(with_services(&[&x, &y]), vec![y_code.clone()]).unwrap();
     // The same for a change of the proof wasm configuration alone: no
     // code is new against the pending consensus.
@@ -1323,6 +1320,92 @@ fn a_replaced_change_whose_first_announcement_added_a_verify_service() {
     assert!(error.contains("Missing required code"), "{error}");
     let error = run(with_services(&[&x, &y]), vec![x_code.clone()]).expect_err("the code of x alone");
     assert!(error.contains("Missing required code"), "{error}");
+}
+
+fn keyed(mut consensus: Consensus, service: &str) -> Consensus {
+    let producers = match &mut consensus.data {
+        ConsensusData::BftConsensus(c) => &mut c.producers,
+        ConsensusData::CftConsensus(c) => &mut c.producers,
+    };
+    for producer in producers {
+        producer.auth = Claim { service: account(service), rawData: producer.name.to_string().into_bytes().into() };
+    }
+    consensus
+}
+
+/// header-v2.md, L5, for a node that follows the chain block by block: a
+/// header that changes the producers and the verify services is refused,
+/// and one whose claims are under a service that is not a verify service
+/// of it; a header that changes one side is taken.
+#[test]
+fn a_node_that_follows_takes_a_header_that_changes_one_thing() {
+    let (x, x_code) = verify_service("verify-x", b"code of x");
+    let (y, y_code) = verify_service("verify-y", b"code of y");
+    let with_services = |mut consensus: Consensus, services: &[&psibase::BlockHeaderAuthAccount]| {
+        consensus.services = services.iter().map(|s| (*s).clone()).collect();
+        consensus.services.sort_by_key(|s| s.codeNum);
+        consensus
+    };
+    // A CFT chain of one producer with the verify service x (announced by
+    // block 3, in force from block 5). `change`: what block 5 announces.
+    let run = |change: Consensus, code: Option<Vec<psibase::BlockHeaderCode>>| -> Result<(), String> {
+        let mut s = Script::new();
+        // (the first change of a chain sets both sides)
+        s.block(Next {
+            new_consensus: Some(consensus(false, &["a"])),
+            ..commit(2)
+        });
+        s.block(Next {
+            new_consensus: Some(with_services(consensus(false, &["a"]), &[&x])),
+            auth_code: Some(vec![x_code.clone()]),
+            ..commit(2)
+        });
+        s.block(commit(3));
+        s.try_block(Next {
+            new_consensus: Some(change),
+            auth_code: code,
+            ..commit(4)
+        })
+        .map(|_| ())
+    };
+    let one = || consensus(false, &["a"]);
+    let three = || consensus(false, &["a", "b", "c"]);
+    // the verify services alone
+    run(with_services(one(), &[&x, &y]), Some(vec![y_code.clone()])).unwrap();
+    run(with_wasm_config(with_services(one(), &[&x]), 7), Some(Vec::new())).unwrap();
+    // the producers alone, with claims under the service that is there
+    run(with_services(three(), &[&x]), None).unwrap();
+    run(keyed(with_services(three(), &[&x]), "verify-x"), None).unwrap();
+    // both
+    let error = run(with_services(three(), &[&x, &y]), Some(vec![y_code.clone()])).expect_err("both");
+    assert!(error.contains(psinode_native::header_validation::CHANGES_BOTH), "{error}");
+    let error = run(keyed(with_services(one(), &[&x, &y]), "verify-y"), Some(vec![y_code.clone()])).expect_err("both");
+    assert!(error.contains(psinode_native::header_validation::CHANGES_BOTH), "{error}");
+    // the producers, with claims under a service that is not there
+    let error = run(keyed(with_services(three(), &[&x]), "verify-y"), None).expect_err("a claim under y");
+    assert!(error.contains(psinode_native::header_validation::CLAIM_WITHOUT_SERVICE), "{error}");
+}
+
+/// The same for a node that joins from a snapshot (the light validator):
+/// the headers of a chain whose block 5 changes the producers, with that
+/// header as the chain has it, and changed to announce more.
+#[test]
+fn a_node_that_joins_takes_a_header_that_changes_one_thing() {
+    let source = bft_chain(None, 10);
+    let (_dir, _chain, result) = join(&source, &headers_for_a_new_node(&source), 9);
+    result.unwrap();
+    let changed = |change: &dyn Fn(&mut Consensus)| {
+        let mut headers = headers_for_a_new_node(&source);
+        change(headers[1].block.header.newConsensus.as_mut().expect("block 5 announces"));
+        let (_dir, chain, result) = join(&source, &headers, 9);
+        let error = result.expect_err("the header is not the chain's");
+        nothing_recorded(&chain);
+        error
+    };
+    let error = changed(&|consensus| consensus.wasmConfig.numExecutionMemories = 7);
+    assert!(error.contains(psinode_native::header_validation::CHANGES_BOTH), "{error}");
+    let error = changed(&|consensus| *consensus = keyed(consensus.clone(), "verify-x"));
+    assert!(error.contains(psinode_native::header_validation::CLAIM_WITHOUT_SERVICE), "{error}");
 }
 
 fn hex(bytes: &[u8]) -> String {

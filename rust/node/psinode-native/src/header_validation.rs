@@ -14,8 +14,83 @@ use crate::error::{check, Error, Result};
 use psibase as nt;
 use psibase::{
     AccountNumber, BlockHeaderAuthAccount, BlockHeaderCode, BlockHeaderWasmConfig, CodeByHashRow,
-    CodeRow, WasmConfigRow,
+    CodeRow, Consensus, ConsensusData, Producer, WasmConfigRow,
 };
+
+/// A change of consensus that changes both sides (header-v2.md, L5).
+pub const CHANGES_BOTH: &str = "a change of consensus changes the producers or the verify services, not both";
+/// A claim under a service that is not one of the verify services
+/// (header-v2.md, L5).
+pub const CLAIM_WITHOUT_SERVICE: &str = "a producer's claim names a verify service the chain does not have yet";
+/// A verify service that a claim names is taken away (header-v2.md, L5: what keeps a change of the services inside the rule).
+pub const SERVICE_OF_A_CLAIM: &str = "a producer's claim names this verify service";
+
+fn producers_of(data: &ConsensusData) -> &[Producer] {
+    match data {
+        ConsensusData::CftConsensus(c) => &c.producers,
+        ConsensusData::BftConsensus(c) => &c.producers,
+    }
+}
+
+/// The verify services that the claims of `consensus` name: of each
+/// producer's key, of its key for finality, and the service of aggregate
+/// finality. A claim with no service names none.
+pub fn claimed_services(consensus: &Consensus) -> Vec<AccountNumber> {
+    let none = AccountNumber::default();
+    let mut result: Vec<AccountNumber> = Vec::new();
+    for producer in producers_of(&consensus.data) {
+        result.push(producer.auth.service);
+        if let Some(finality) = &producer.finality {
+            result.push(finality.service);
+        }
+    }
+    if let Some(service) = consensus.aggregateFinality {
+        result.push(service);
+    }
+    result.retain(|service| *service != none);
+    result.sort();
+    result.dedup();
+    result
+}
+
+/// Whether the two differ on the side of the producers: their names,
+/// claims, order, the algorithm, how finality is proved.
+pub fn producers_differ(a: &Consensus, b: &Consensus) -> bool {
+    a.data != b.data || a.aggregateFinality != b.aggregateFinality
+}
+
+/// Whether the two differ on the side of the verify services: the
+/// services, the wasm configuration their code runs under.
+pub fn services_differ(a: &Consensus, b: &Consensus) -> bool {
+    a.services != b.services || a.wasmConfig != b.wasmConfig
+}
+
+/// Every claim of `consensus` is under one of its verify services.
+pub fn check_claims(consensus: &Consensus) -> Result<()> {
+    for service in claimed_services(consensus) {
+        check(
+            consensus.services.iter().any(|s| s.codeNum == service),
+            CLAIM_WITHOUT_SERVICE,
+        )?;
+    }
+    Ok(())
+}
+
+/// header-v2.md, L5: what a header's `newConsensus` may be, against
+/// the consensus `current` it changes from. It changes the producers or
+/// the verify services, not both, and every claim is under a verify
+/// service it lists. The first change of a chain, from the consensus
+/// with no producers that a chain starts with, is not held to it.
+pub fn check_consensus_change(current: &Consensus, announced: &Consensus) -> Result<()> {
+    if producers_of(&current.data).is_empty() {
+        return Ok(());
+    }
+    check(
+        !(producers_differ(current, announced) && services_differ(current, announced)),
+        CHANGES_BOTH,
+    )?;
+    check_claims(announced)
+}
 
 type CodeKey = (nt::NativeTable, nt::NativeIndex, psibase::Checksum256, u8, u8);
 
@@ -201,5 +276,131 @@ mod tests {
         assert!(includes::<u8>(&[1], &[]));
         assert!(!includes(&[1, 3], &[2]));
         assert!(!includes(&[1], &[1, 2]));
+    }
+}
+
+#[cfg(test)]
+mod consensus_change_tests {
+    use super::*;
+    use psibase::{CftConsensus, Claim};
+
+    fn service(name: &str, code: u8) -> BlockHeaderAuthAccount {
+        BlockHeaderAuthAccount {
+            codeNum: name.parse().unwrap(),
+            codeHash: psibase::sha256(&[code]),
+            vmType: 0,
+            vmVersion: 0,
+        }
+    }
+    fn producer(name: &str, under: Option<&str>) -> Producer {
+        Producer {
+            name: name.parse().unwrap(),
+            auth: match under {
+                Some(service) => Claim { service: service.parse().unwrap(), rawData: name.as_bytes().to_vec().into() },
+                None => Claim::default(),
+            },
+            finality: None,
+        }
+    }
+    fn consensus(producers: Vec<Producer>, services: Vec<BlockHeaderAuthAccount>) -> Consensus {
+        Consensus {
+            data: ConsensusData::CftConsensus(CftConsensus { producers }),
+            services,
+            ..Consensus::default()
+        }
+    }
+    fn text(result: Result<()>) -> String {
+        result.err().map(|e| e.to_string()).unwrap_or_default()
+    }
+
+    const VECTORS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../doc/consensus/vectors/consensus-change.json");
+
+    /// The cases of doc/consensus/vectors/consensus-change.json: the
+    /// consensus a header changes from, the one it announces, and the
+    /// text it is refused with ("": taken).
+    fn cases() -> Vec<(&'static str, Consensus, Consensus, &'static str)> {
+        let plain = || vec![producer("a", None), producer("b", None)];
+        let x = || vec![service("verify-x", 1)];
+        let current = consensus(plain(), x());
+        let keyed = consensus(vec![producer("a", Some("verify-x")), producer("b", Some("verify-x"))], x());
+        let with = |change: &dyn Fn(&mut Consensus), from: &Consensus| {
+            let mut consensus = from.clone();
+            change(&mut consensus);
+            consensus
+        };
+        let y: AccountNumber = "verify-y".parse().unwrap();
+        let finality_under_y = |c: &mut Consensus| {
+            if let ConsensusData::CftConsensus(cft) = &mut c.data {
+                cft.producers[1].finality = Some(Claim { service: y, rawData: Vec::new().into() });
+            }
+        };
+        vec![
+            ("the verify services alone: one more", current.clone(), consensus(plain(), vec![service("verify-x", 1), service("verify-y", 2)]), ""),
+            ("the verify services alone: the code of one", current.clone(), consensus(plain(), vec![service("verify-x", 3)]), ""),
+            ("the verify services alone: the wasm configuration", current.clone(), with(&|c| c.wasmConfig.numExecutionMemories = 7, &current), ""),
+            ("the producers alone: claims under a verify service that is there", current.clone(), keyed.clone(), ""),
+            ("the producers alone: their order", current.clone(), consensus(vec![producer("b", None), producer("a", None)], x()), ""),
+            ("the producers alone: the algorithm", current.clone(), with(&|c| c.data = ConsensusData::BftConsensus(psibase::BftConsensus { producers: plain() }), &current), ""),
+            ("the producers alone: aggregate finality under a verify service that is there", current.clone(), with(&|c| c.aggregateFinality = Some("verify-x".parse().unwrap()), &current), ""),
+            ("nothing", current.clone(), current.clone(), ""),
+            ("both: a producer less and a verify service more", current.clone(), consensus(vec![producer("a", None)], vec![service("verify-x", 1), service("verify-y", 2)]), CHANGES_BOTH),
+            ("both: claims and the wasm configuration", current.clone(), with(&|c| c.wasmConfig.numExecutionMemories = 7, &keyed), CHANGES_BOTH),
+            (
+                "both: a verify service more and aggregate finality under it",
+                current.clone(),
+                with(&|c| c.aggregateFinality = Some(y), &consensus(plain(), vec![service("verify-x", 1), service("verify-y", 2)])),
+                CHANGES_BOTH,
+            ),
+            ("the producers: a claim under a service that is not there", current.clone(), consensus(vec![producer("a", Some("verify-y")), producer("b", None)], x()), CLAIM_WITHOUT_SERVICE),
+            ("the producers: a claim for finality under a service that is not there", current.clone(), with(&finality_under_y, &current), CLAIM_WITHOUT_SERVICE),
+            ("the producers: aggregate finality under a service that is not there", current.clone(), with(&|c| c.aggregateFinality = Some(y), &current), CLAIM_WITHOUT_SERVICE),
+            ("the verify services: less one that a claim names", keyed.clone(), with(&|c| c.services.clear(), &keyed), CLAIM_WITHOUT_SERVICE),
+            ("the first change of a chain sets both", Consensus::default(), keyed.clone(), ""),
+            ("the first change of a chain is not held to the claims", Consensus::default(), consensus(vec![producer("a", Some("verify-y"))], x()), ""),
+        ]
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// The cases end as the rule says, and the file has them: the two
+    /// consensuses packed, the outcome, the text. (Run with
+    /// `PSIBASE_WRITE_VECTORS` set to write the file from the cases.)
+    #[test]
+    fn a_change_of_consensus_changes_one_thing() {
+        let mut rows = Vec::new();
+        for (name, current, announced, expected) in cases() {
+            assert_eq!(text(check_consensus_change(&current, &announced)), expected, "{name}");
+            rows.push(serde_json::json!({
+                "name": name,
+                "current": hex(&psio::to_pssz(&current)),
+                "announced": hex(&psio::to_pssz(&announced)),
+                "outcome": if expected.is_empty() { "taken" } else { "refused" },
+                "why": if expected.is_empty() { serde_json::Value::Null } else { expected.into() },
+            }));
+        }
+        let file = serde_json::json!({
+            "definition": "doc/consensus/header-v2.md, section 4, L5: a header's newConsensus against the consensus it changes from.",
+            "note": [
+                "`current` and `announced` are the PSSZ of a Consensus, hex. `current` is the consensus in force for the block (not a pending one); `announced` is the header's newConsensus.",
+                "`outcome`: whether a header that announces it is taken or refused. `why` is the text it is refused with; the text is not consensus.",
+                "The producers side is `data` and `aggregateFinality`; the verify services side is `services` and `wasmConfig`.",
+            ],
+            "cases": rows,
+        });
+        if std::env::var_os("PSIBASE_WRITE_VECTORS").is_some() {
+            std::fs::write(VECTORS, serde_json::to_string_pretty(&file).unwrap() + "\n").unwrap();
+        }
+        let stored: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(VECTORS).expect("the vectors")).unwrap();
+        assert_eq!(stored, file);
+        // and read back from the file, each ends as the file says
+        for case in stored["cases"].as_array().unwrap() {
+            let unhex = |text: &str| (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap()).collect::<Vec<u8>>();
+            let current: Consensus = psio::from_pssz(&unhex(case["current"].as_str().unwrap())).unwrap();
+            let announced: Consensus = psio::from_pssz(&unhex(case["announced"].as_str().unwrap())).unwrap();
+            let why = text(check_consensus_change(&current, &announced));
+            assert_eq!(why, case["why"].as_str().unwrap_or(""), "{}", case["name"]);
+        }
     }
 }

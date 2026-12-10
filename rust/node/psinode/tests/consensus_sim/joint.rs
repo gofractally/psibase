@@ -386,13 +386,11 @@ fn verify_code(tag: u8) -> Vec<u8> {
     code
 }
 
-/// C++ "a pending change replaced by a change of the verify services"
-/// (gofractally/psibase#2462). A change that is pending is replaced when a
-/// later block changes the auth services again. The producer lists in
-/// authCode the code that is new against the pending change; a node that
-/// follows the chain must judge the header against the same.
+/// The verify services change again while a change of them is pending:
+/// the second change is announced when the first has ended
+/// (header-v2.md, L5), by the first block after it.
 #[test]
-fn a_pending_change_replaced_by_a_change_of_the_verify_services() {
+fn a_change_of_the_verify_services_while_one_is_pending_waits() {
     // true: the second verify service is installed in the block after the
     // first, while that change is pending. false (the control): after the
     // first change has ended.
@@ -413,6 +411,20 @@ fn a_pending_change_replaced_by_a_change_of_the_verify_services() {
             assert_eq!(second, first + 1);
         }
         sim.run_for(secs(6));
+        // each change has its own header; the second is not in the block
+        // that installed its service where the first was pending then
+        let announced: Vec<(u32, Vec<psibase::AccountNumber>)> = (2..=sim.nodes[0].head().header.blockNum)
+            .filter(|num| *num >= first)
+            .filter_map(|num| Some((num, header_of(&sim, 0, num).newConsensus?.services.iter().map(|service| service.codeNum).collect())))
+            .collect();
+        assert_eq!(announced.len(), 2, "replaced={replaced}: {announced:?}");
+        assert_eq!(announced[0], (first, vec![account("verify-x")]), "replaced={replaced}");
+        assert_eq!(announced[1].1, vec![account("verify-x"), account("verify-y")], "replaced={replaced}");
+        if replaced {
+            assert!(announced[1].0 > second, "replaced={replaced}: {announced:?}");
+        } else {
+            assert_eq!(announced[1].0, second);
+        }
 
         let state = sim.node(0).chain.get_head_state();
         // the producer went on from its own block
@@ -428,7 +440,7 @@ fn a_pending_change_replaced_by_a_change_of_the_verify_services() {
     }
 }
 
-// ---- a change that brings the verify service its own claims need ----
+// ---- producers that take claims under a verify service ----
 
 /// A prover with a key for every claim of `verify-x`.
 struct KeysOfVerifyX;
@@ -460,14 +472,31 @@ fn keyed(names: &[&str], bft: bool) -> ConsensusData {
     }
 }
 
-/// One block both installs a verify service and moves the producers to
-/// claims under it. While that change is pending, what the producers sign
-/// under their next claims (view changes, confirmations, votes: messages
-/// that name no block) can be verified only with the auth state of the
-/// next set: the current set's does not have the service. Verified with
-/// the current set's alone they were all dropped ("unknown service
-/// account"), and the chain stopped at the block of the change.
-fn a_change_that_installs_the_verify_service_of_its_own_claims(before: ConsensusData, after: ConsensusData, names: &[&str], seed: u64) {
+fn has_service(set: &ProducerSet, service: &str) -> bool {
+    set.consensus.services.iter().any(|s| s.codeNum == account(service))
+}
+
+/// Installs the verify service `verify-x` and waits until it is one of
+/// the consensus of the first `nodes` nodes, with no change pending.
+fn install_verify_x(sim: &mut Sim, nodes: usize) {
+    sim.run_until(secs(10), millis(50), |sim| sim.producing().is_some());
+    let leader = sim.producing().expect("a block is being built");
+    sim.set_verify(leader, "verify-x", verify_code(1));
+    let there = sim.run_until(secs(60), millis(100), |sim| {
+        (0..nodes).all(|index| {
+            let state = sim.node(index).chain.get_head_state();
+            state.next_producers.is_none() && has_service(&state.producers, "verify-x")
+        })
+    });
+    assert!(there, "the verify service did not become one of the consensus:\n{}", sim.describe());
+}
+
+/// A chain takes a verify service, and when that change has ended moves
+/// its producers to claims under it (two changes: header-v2.md,
+/// L5). While the second is pending, the producers sign under their next
+/// claims what names no block (view changes, confirmations, votes), and
+/// the chain goes on.
+fn a_change_to_claims_under_a_verify_service(before: ConsensusData, after: ConsensusData, names: &[&str], seed: u64) {
     let mut sim = Sim::new(seed_or(seed));
     // (every node of `names`, whether `before` has it as a producer or not)
     sim.add_all(names);
@@ -482,10 +511,9 @@ fn a_change_that_installs_the_verify_service_of_its_own_claims(before: Consensus
     }
     sim.run_for(secs(5));
     sim.assert_progress(secs(10), 2);
+    install_verify_x(&mut sim, names.len());
     sim.run_until(secs(10), millis(50), |sim| sim.producing().is_some());
     let leader = sim.producing().expect("a block is being built");
-    // (the two in the same block)
-    sim.set_verify(leader, "verify-x", verify_code(1));
     sim.set_producers(leader, &after);
     let changed_at = sim.nodes[leader].head().header.blockNum + 1;
     let ended = sim.run_until(secs(120), millis(500), |sim| {
@@ -502,24 +530,129 @@ fn a_change_that_installs_the_verify_service_of_its_own_claims(before: Consensus
 }
 
 #[test]
-fn bft_producers_take_keys_in_the_block_that_installs_their_verify_service() {
+fn bft_producers_take_keys_under_a_verify_service() {
     let names = ["a", "b", "c", "d"];
-    a_change_that_installs_the_verify_service_of_its_own_claims(bft(&names), keyed(&names, true), &names, 501);
+    a_change_to_claims_under_a_verify_service(bft(&names), keyed(&names, true), &names, 501);
 }
 
 #[test]
-fn cft_producers_take_keys_in_the_block_that_installs_their_verify_service() {
+fn cft_producers_take_keys_under_a_verify_service() {
     let names = ["a", "b", "c"];
-    a_change_that_installs_the_verify_service_of_its_own_claims(cft(&names), keyed(&names, false), &names, 502);
+    a_change_to_claims_under_a_verify_service(cft(&names), keyed(&names, false), &names, 502);
 }
 
 /// The same with producers that are in the next set alone: one producer,
 /// then three with keys. The two new ones have no claim but their next
 /// one, so every confirmation and vote of theirs is under it.
 #[test]
-fn cft_producers_of_the_next_set_alone_take_part_in_the_change_that_installs_their_verify_service() {
+fn cft_producers_of_the_next_set_alone_take_part_in_a_change_to_keys() {
     let names = ["a", "b", "c"];
-    a_change_that_installs_the_verify_service_of_its_own_claims(cft(&["a"]), keyed(&names, false), &names, 503);
+    a_change_to_claims_under_a_verify_service(cft(&["a"]), keyed(&names, false), &names, 503);
+}
+
+/// One block is asked for a verify service and for producers with claims
+/// under it: the service is taken, the change of the producers is not
+/// (the transaction fails), and is taken when asked for again after the
+/// change of the services has ended.
+#[test]
+fn producers_are_not_moved_to_claims_under_a_verify_service_in_the_block_that_installs_it() {
+    let names = ["a", "b", "c"];
+    let mut sim = Sim::new(seed_or(505));
+    sim.add_all(&names);
+    sim.connect_all();
+    sim.boot(0, &cft(&names));
+    for index in 0..names.len() {
+        sim.with_node(index, |node| {
+            let prover = psinode_prover::CompoundProver::new();
+            prover.add(std::sync::Arc::new(KeysOfVerifyX));
+            node.set_prover(std::sync::Arc::new(prover));
+        });
+    }
+    sim.run_for(secs(5));
+    sim.run_until(secs(10), millis(50), |sim| sim.producing().is_some());
+    let leader = sim.producing().expect("a block is being built");
+    sim.set_verify(leader, "verify-x", verify_code(1));
+    let refused = sim.try_set_producers(leader, &keyed(&names, false)).expect_err("the two in one block");
+    assert!(refused.contains(psinode_native::header_validation::CLAIM_WITHOUT_SERVICE), "{refused}");
+    let changed_at = sim.nodes[leader].head().header.blockNum + 1;
+    let ended = sim.run_until(secs(60), millis(100), |sim| {
+        (0..names.len()).all(|index| {
+            let state = sim.node(index).chain.get_head_state();
+            state.block_num() > changed_at && state.next_producers.is_none() && has_service(&state.producers, "verify-x")
+        })
+    });
+    assert!(ended, "{}", sim.describe());
+    let state = sim.node(0).chain.get_head_state();
+    assert_eq!(state.producers.get_claim(account("a")), Some(psibase::Claim::default()));
+    let header = header_of(&sim, 0, changed_at);
+    let announced = header.newConsensus.expect("the block announces the service");
+    assert_eq!(announced.data, cft(&names));
+    // asked for again, it is taken
+    sim.run_until(secs(10), millis(50), |sim| sim.producing().is_some());
+    let leader = sim.producing().expect("a block is being built");
+    sim.set_producers(leader, &keyed(&names, false));
+    let ended = sim.run_until(secs(60), millis(100), |sim| {
+        (0..names.len()).all(|index| {
+            let state = sim.node(index).chain.get_head_state();
+            state.next_producers.is_none() && state.producers.get_claim(account("a")).is_some_and(|claim| claim.service == account("verify-x"))
+        })
+    });
+    assert!(ended, "{}", sim.describe());
+    sim.assert_progress(secs(20), 3);
+    sim.assert_one_head();
+}
+
+fn header_of(sim: &Sim, index: usize, num: u32) -> BlockHeader {
+    let block = sim.node(index).chain.get_block_by_num(num).expect("the block log").expect("the block");
+    block.block.block.header.clone()
+}
+
+/// One block is asked for new producers and then for a verify service:
+/// it announces the producers alone. The service is announced by the
+/// first block after that change has ended, and that block takes no
+/// change of the producers.
+#[test]
+fn a_verify_service_installed_in_the_block_that_changes_the_producers_waits() {
+    let names = ["a", "b", "c"];
+    let mut sim = Sim::new(seed_or(506));
+    sim.add_all(&names);
+    sim.connect_all();
+    sim.boot(0, &cft(&names));
+    sim.run_for(secs(5));
+    sim.run_until(secs(10), millis(50), |sim| sim.producing().is_some());
+    let leader = sim.producing().expect("a block is being built");
+    sim.set_producers(leader, &cft(&["a", "b"]));
+    sim.set_verify(leader, "verify-x", verify_code(1));
+    let changed_at = sim.nodes[leader].head().header.blockNum + 1;
+    // the block that announces the service is being built: it takes no
+    // change of the producers
+    let due = sim.run_until(secs(60), millis(20), |sim| {
+        sim.producing().is_some_and(|index| sim.node(index).chain.get_block_context().is_some_and(|bc| bc.services_change_due.get()))
+    });
+    assert!(due, "{}", sim.describe());
+    let leader = sim.producing().expect("a block is being built");
+    let announced_at = sim.nodes[leader].head().header.blockNum + 1;
+    let refused = sim.try_set_producers(leader, &cft(&names)).expect_err("the block announces the services");
+    assert!(refused.contains(psinode_native::header_validation::CHANGES_BOTH), "{refused}");
+    let ended = sim.run_until(secs(60), millis(100), |sim| {
+        (0..names.len()).all(|index| {
+            let state = sim.node(index).chain.get_head_state();
+            state.block_num() > announced_at && state.next_producers.is_none() && has_service(&state.producers, "verify-x")
+        })
+    });
+    assert!(ended, "{}", sim.describe());
+    let first = header_of(&sim, 0, changed_at).newConsensus.expect("the block announces the producers");
+    assert_eq!(first.data, cft(&["a", "b"]));
+    assert!(first.services.is_empty());
+    assert!(announced_at > changed_at);
+    let second = header_of(&sim, 0, announced_at).newConsensus.expect("the block announces the service");
+    assert_eq!(second.data, cft(&["a", "b"]));
+    assert_eq!(second.services.len(), 1);
+    for num in changed_at + 1..announced_at {
+        assert!(header_of(&sim, 0, num).newConsensus.is_none(), "block {num}");
+    }
+    sim.assert_progress(secs(20), 3);
+    sim.assert_one_head();
 }
 
 /// A line a - r - b that a and b come to after they were connected to
@@ -552,9 +685,9 @@ fn a_line_through_a_relay_goes_on() {
             sim.crash(2);
         }
         if change {
+            install_verify_x(&mut sim, 2);
             sim.run_until(secs(10), millis(50), |sim| sim.producing().is_some());
             let leader = sim.producing().expect("a block is being built");
-            sim.set_verify(leader, "verify-x", verify_code(1));
             sim.set_producers(leader, &keyed(&names, false));
             let ended = sim.run_until(secs(60), millis(500), |sim| {
                 (0..2).all(|index| {

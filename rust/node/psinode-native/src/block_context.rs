@@ -105,6 +105,33 @@ enum DeltaAttest {
 }
 
 /// C++ `singleProducer(status, producer)`.
+impl BlockContext {
+    /// Marks every verify service, of the state and of the consensus, as
+    /// one this block touched, so that `update_auth_services` compares the
+    /// whole state with the consensus. Gives whether they differ now.
+    fn note_all_auth_services(&self, status: &StatusRow) -> Result<bool> {
+        let current = &status.consensus.current;
+        let mut modified = self.modified_auth_accounts.borrow_mut();
+        let mut removed = self.removed_code.borrow_mut();
+        for service in &current.services {
+            modified.insert(service.codeNum);
+        }
+        removed.extend(nt::get_code_keys(&current.services));
+        let prefix = psio::to_key(&nt::code_prefix());
+        let mut key = prefix.clone();
+        while let Some(row) = self.db.kv_greater_equal_raw(CodeRow::DB, &key, prefix.len())? {
+            if let Ok(code) = psio::pssz::try_from_pssz_trusted::<CodeRow>(&row.value) {
+                if code.flags & CodeRow::IS_VERIFY != 0 {
+                    modified.insert(code.codeNum);
+                }
+            }
+            key = row.key;
+            key.push(0);
+        }
+        auth_services_differ(&self.db, current, &modified, &removed)
+    }
+}
+
 fn single_producer(status: &StatusRow) -> bool {
     let prods = producers_of(&status.consensus.current.data);
     if prods.len() == 1 {
@@ -153,6 +180,11 @@ pub struct BlockContext {
     /// reverted when a transaction fails.
     pub modified_auth_accounts: RefCell<BTreeSet<AccountNumber>>,
     pub removed_code: RefCell<BTreeSet<CodeByHashKeyType>>,
+    /// The block follows the end of a change of consensus, and the verify
+    /// services of the state are not the ones of the consensus: the block
+    /// announces them, so it announces no change of the producers
+    /// (header-v2.md, L5).
+    pub services_change_due: Cell<bool>,
 
     /// Initialized on first use
     verify_context_id: Cell<Option<Checksum256>>,
@@ -376,6 +408,7 @@ impl BlockContext {
             events: RefCell::new(Vec::new()),
             modified_auth_accounts: RefCell::new(BTreeSet::new()),
             removed_code: RefCell::new(BTreeSet::new()),
+            services_change_due: Cell::new(false),
             verify_context_id: Cell::new(None),
             defer_uncompiled_code: Cell::new(false),
             deferral: RefCell::new(None),
@@ -562,6 +595,10 @@ impl BlockContext {
             status.consensus.current = next.consensus;
             if !self.is_read_only {
                 self.db.set_prev_auth_services(None)?;
+                // What the state did to its verify services while the
+                // change was pending was not announced: this block is
+                // the first that can.
+                self.services_change_due.set(self.note_all_auth_services(&status)?);
             }
         }
         if single_producer(&status) {
@@ -1096,13 +1133,21 @@ impl BlockContext {
                 "the block's record of failed events does not match its index requests",
             )?;
         }
-        update_auth_services(
-            &self.db,
-            &mut status,
-            &mut current,
-            &self.modified_auth_accounts.borrow(),
-            &self.removed_code.borrow(),
-        )?;
+        // A change of consensus changes one thing (header-v2.md, L5):
+        // with a change pending, or with a change of the producers
+        // asked for in this block, the verify services of the state are
+        // not announced. The first block after the change has ended
+        // announces them (`note_all_auth_services`). The genesis block
+        // sets both.
+        if self.is_genesis_block.get() || status.consensus.next.is_none() {
+            update_auth_services(
+                &self.db,
+                &mut status,
+                &mut current,
+                &self.modified_auth_accounts.borrow(),
+                &self.removed_code.borrow(),
+            )?;
+        }
 
         if let Some(next) = &mut status.consensus.next {
             if next.blockNum == status.current.blockNum {
@@ -1115,6 +1160,9 @@ impl BlockContext {
                         auth: Claim::default(),
                         finality: None,
                     });
+                }
+                if !self.is_genesis_block.get() {
+                    crate::header_validation::check_consensus_change(&status.consensus.current, &next.consensus)?;
                 }
                 current.header.newConsensus = Some(next.consensus.clone());
                 status.current.newConsensus = Some(next.consensus.clone());
@@ -2136,6 +2184,26 @@ impl BlockContext {
             None => BlockTime::default(),
         })
     }
+}
+
+/// The verify services of the state against those of `consensus`, with
+/// nothing known of what changed: whether they differ.
+fn auth_services_differ(
+    db: &Database,
+    consensus: &Consensus,
+    modified_auth_accounts: &BTreeSet<AccountNumber>,
+    removed_code: &BTreeSet<CodeByHashKeyType>,
+) -> Result<bool> {
+    let mut status = StatusRow {
+        consensus: JointConsensus {
+            current: consensus.clone(),
+            next: None,
+        },
+        ..default_status()
+    };
+    let mut block = Block::default();
+    update_auth_services(db, &mut status, &mut block, modified_auth_accounts, removed_code)?;
+    Ok(status.consensus.next.is_some())
 }
 
 /// C++ `updateAuthServices`: computes the list of verify services from the

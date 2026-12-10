@@ -1460,6 +1460,14 @@ impl Sim {
     /// C++ tests do (`pushTransaction(ctx, trx)`): not through the queue of
     /// a service.
     pub fn push_transaction(&mut self, index: usize, actions: Vec<Action>) {
+        if let Err(e) = self.try_push_transaction(index, actions) {
+            panic!("transaction: {e}");
+        }
+    }
+
+    /// The same; a transaction that fails gives its error (and leaves
+    /// nothing in the block).
+    pub fn try_push_transaction(&mut self, index: usize, actions: Vec<Action>) -> Result<(), String> {
         let node = self.nodes[index].node();
         let bc = node.chain.get_block_context().expect("a block is being built").clone();
         let tapos = {
@@ -1479,9 +1487,12 @@ impl Sim {
         });
         set_host(&self.nodes[index].name.to_string());
         let (trace, result) = bc.push_transaction(trx, true, true);
-        if let Err(e) = result {
-            panic!("transaction: {e}\n{trace}");
-        }
+        result.map_err(|e| format!("{e}\n{trace}"))
+    }
+
+    /// `set_producers`, of a transaction that may fail.
+    pub fn try_set_producers(&mut self, index: usize, producers: &ConsensusData) -> Result<(), String> {
+        self.try_push_transaction(index, vec![set_consensus_action(producers)])
     }
 
     /// Calls into a node as an event of the simulation does: what the

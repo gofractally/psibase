@@ -378,25 +378,21 @@ dd dd dd                     confirm (to the end)
   counts it, and the node goes on.
 * On a node that joins from a snapshot: see the next section.
 
-**A change that is replaced.** While a change is pending, a block that
-changes a verify service's code or the proof wasm configuration announces
-`newConsensus` again and the change starts over at that block
-(`update_auth_services`, `block_context.rs`). The record is of the last
-announcement: `start` is the later block. The earlier announcement has no
-record.
+**A change that is replaced.** A producer does not make one: while a
+change is pending, a block whose state changes a verify service's code or
+the proof wasm configuration announces nothing, and the first block after
+the change has ended announces the difference (`doc/consensus/header-v2.md`,
+L5; `block_context.rs`, `write_revision`). So each change has one
+announcement and one record.
 
-A node that joins from a snapshot refuses the headers if it is sent both
-announcements ("Already in joint consensus"). It joins if it is sent the
-last one alone, which is what a sender sends for a change that has ended
-(the consensus change row starts at the last announcement). Shown by a
-test and not changed here: it is the consensus code's, and the C++ node's.
-
-(Until the fix that goes with this note, the header of a second
-announcement was refused, "Missing required code", when the first one had
-brought in a verify service: the producer listed in `authCode` the code new
-against the *pending* consensus and `BlockHeaderState::next` wanted the
-code new against the *current* producers'. It now judges against the
-pending consensus too.)
+A header that announces `newConsensus` again while a change is pending,
+if a node is sent one that is within L5: a node that follows block by
+block takes it, the change starts over at that block and the record is of
+the last announcement (`start` is the later block; `BlockHeaderState::next`
+works out the verify services from those of the pending consensus). A node
+that joins from a snapshot refuses the headers if it is sent both
+announcements ("Already in joint consensus"), and joins if it is sent the
+last one alone.
 
 ## `firstBlock` (98)
 

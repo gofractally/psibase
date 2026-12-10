@@ -213,6 +213,7 @@ impl<'a> LightValidator<'a> {
         check(header.blockNum > self.current.blockNum, "Blocks must be added in order")?;
         if let Some(new_consensus) = &header.newConsensus {
             check(self.state.next.is_none(), "Already in joint consensus")?;
+            native(psinode_native::header_validation::check_consensus_change(&self.state.current, new_consensus))?;
             self.state.next = Some(nt::PendingConsensus {
                 consensus: new_consensus.clone(),
                 blockNum: header.blockNum,

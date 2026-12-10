@@ -418,6 +418,7 @@ impl ForkDb {
         state.maybe_advance();
         if let Some(new_consensus) = &info.header.newConsensus {
             check(state.next_producers.is_none(), "Already in joint consensus")?;
+            crate::header_validation::check_consensus_change(&state.state.current, new_consensus)?;
             let next_producers = Rc::new(ProducerSet::of_consensus(new_consensus));
             // (C++ dereferences `producers->authState`.)
             let auth_state = state

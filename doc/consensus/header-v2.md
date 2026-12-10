@@ -383,6 +383,67 @@ the fix where the rule is new:
 signature was taken), `a_transactions_claim_that_names_no_service_is_refused`
 (`native_functions.rs`: passed before, the rule is not new there).
 
+**L5. A change of consensus changes one thing.** A header's
+`newConsensus` is held against the consensus it changes from (the
+current one: the one in force for the block, not one that is pending).
+A `Consensus` has two sides:
+
+| Side | Members |
+|---|---|
+| The producers | `data` (the algorithm; each producer's name, `auth` claim and `finality` claim; their order) and `aggregateFinality` |
+| The verify services | `services` (each account with the hash of its code) and `wasmConfig` (the configuration their code runs under) |
+
+1. A header changes one side or neither. A header whose `newConsensus`
+   differs from the current consensus on both sides is refused: "a change
+   of consensus changes the producers or the verify services, not both".
+2. Every claim of `newConsensus` (each producer's `auth`, each
+   `finality` that is present, and `aggregateFinality`) names one of the
+   accounts in its `services`, or names no service (L4). Otherwise the
+   header is refused: "a producer's claim names a verify service the
+   chain does not have yet". This holds for a change of either side, so
+   a change of the services does not take away one that a claim names.
+3. The first change of a chain is not held to 1 and 2: the change from
+   the consensus with no producers that a chain starts with, which the
+   chain's first block (block 2) announces. It sets both sides.
+
+The reason: the verification of what the next set signs never depends
+on code that the pending change brings.
+
+Where it is checked: where a header's state is made from the header
+(`BlockHeaderState::next`, every node, before the block is run), when a
+block is closed (`BlockContext::write_revision`), and in both light
+validators (`push_light_header`; the loader of a snapshot's headers).
+The one function is `check_consensus_change`
+(`psinode-native/src/header_validation.rs`).
+
+What a producer does so that it never makes such a block:
+
+| What is asked of a block | What the block does |
+|---|---|
+| A service writes the status row with a pending consensus whose services side is not the current one | the write fails with the text of 1 (the services side is the node's to announce, from the state) |
+| ... whose claims name an account that is not one of the current verify services, or that the state no longer has as a verify service | the write fails with the text of 2 |
+| A service takes the verify flag from an account, or removes its code row, while a claim of the current consensus or of the pending one names it | the write fails: "a producer's claim names this verify service" |
+| The verify services of the state change (code set, flag set or cleared, the proof wasm configuration) in a block where a change is pending, or that is asked for a change of the producers | the block announces nothing of it. The first block after the pending change has ended compares the verify services of the whole state with the consensus and announces the difference, as a change of the services alone |
+| A change of the producers is asked of that first block, when it has a difference to announce | the write fails with the text of 1; asked again in a later block it is taken when the change of the services has ended |
+
+So of two changes that meet, the one that is pending or was asked for
+first in a block goes first, and a change of the services that has
+waited goes before a change of the producers asked for in the block
+that announces it. The services of the state and of the consensus
+differ while a change of them waits; what verifies a producer's
+signature is the consensus's (the auth state keeps its own copy of the
+code, by hash), as it is during any pending change.
+
+Vectors: `vectors/consensus-change.json` (the two consensuses packed,
+taken or refused, the text). Tests: `a_change_of_consensus_changes_one_thing`
+(`header_validation.rs`, the vectors), `tests/replaced_change.rs`
+(blocks made by a block context: what is announced and when, the writes
+that fail), `consensus_sim/joint.rs`
+(`producers_are_not_moved_to_claims_under_a_verify_service_in_the_block_that_installs_it`,
+`a_verify_service_installed_in_the_block_that_changes_the_producers_waits`,
+`a_change_of_the_verify_services_while_one_is_pending_waits`),
+`tests/light_records.rs` (a node that follows, and one that joins).
+
 **A test reads a block's header by number.** The Rust tester has
 `Chain::block_header_bytes(num)` (the header's packed bytes as the block
 has it), `Chain::block_header(num)` (decoded) and
@@ -510,9 +571,9 @@ changed. What did:
 4. **The block context keeps its header after its block is finished.**
    Block sections moved the finished block out of the context
    (`ForkDb::finish_block`, to save a copy of the body), leaving an empty
-   header there; the test of a replaced producer change
-   (`tests/replaced_change.rs`) reads the header from the context after
-   the fork database has refused the block. The body is still moved; the
+   header there; the tests of `tests/replaced_change.rs` read the
+   header from the context after the block is finished, also when the
+   fork database has refused it. The body is still moved; the
    header is copied and stays.
 5. **Where the head moves, both happen, the delta first.** Push levels
    hold what `onBlock` answered until the block is the head

@@ -55,6 +55,7 @@ impl Net {
             algorithm: ConsensusAlgorithm::Cft,
             active_producers: BTreeMap::new(),
             auth_state: RefCell::new(None),
+            consensus: Default::default(),
         };
         for name in names {
             set.active_producers.insert(account(name), Default::default());
