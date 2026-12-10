@@ -290,6 +290,13 @@ fn channel_with(chain: Vec<u8>, consensus: Vec<u8>) -> Option<Vec<u8>>;
 fn described(from_chain: Vec<u8>, channel: Option<Vec<u8>>) -> Described;   // { channel, chain, name, description, name_time, same_name, provider }
 fn set_name(from_chain: Vec<u8>, channel: Option<Vec<u8>>);
 fn networks(first: u32, after: Option<Vec<u8>>) -> Networks;               // { rows: [Network], more }
+fn network(channel: Vec<u8>) -> Option<Network>;
+fn network_at(address: String) -> Reached;                                 // { address, chain, networks }
+fn need(address: String, back: String) -> Network;                         // another app: a connection is needed; `needs-user` where there is none
+fn wanted(request: String) -> Wanted;                                      // relay's own page: { id, asker, address, made }
+fn offered(claim: Vec<u8>, name: Option<Vec<u8>>) -> Offered;              // relay's own page: { chain, this_network, channel: Option, name, description, changes, any_one_producer }
+fn connect(claim: Vec<u8>, name: Option<Vec<u8>>, provider: String) -> Linked;   // relay's own page: { channel, chain, held, named, name, description }
+fn finish(request: String) -> Back;                                        // relay's own page: closes the request and returns the person
 fn connected(channel: Vec<u8>) -> Connected;                               // { registered_by, registered_time, endorsed_time: Option }
 fn register_from(tx: u64, claim: Vec<u8>) -> Registered;                   // { channel, chain, held }
 fn export_name(changes_known: Option<u32>) -> Vec<u8>;                     // on the chain that is named
@@ -370,6 +377,23 @@ So they are allowed for any calling app. No other action of relay's is
 added to another app's transaction; one that needed the person would be
 asked about on relay's own page, never by the host.
 
+### Networks belong to relay's own page; another app asks for one
+
+Which networks this chain is connected to is relay's to show and relay's
+to change. Another app (the token bridge) reads them and, where one is
+missing, asks relay for it; it never connects one itself.
+
+| | |
+|---|---|
+| `networks`, `network`, `connected`, `described` | Read by any app's plugin or page: the list, one network, when and by whom it was connected. This chain's word, the same for every user and device |
+| `network_at(address)` | The network at an address (a root host, as after the `@` of `bob@example.org`): which chain answers there, by its own relay's word, and this chain's connections to it. Asked outside only where this device has no entry for that address; `not-allowed:` names the host to put on the list |
+| `need(address, back)` | ANOTHER APP'S ASK. A connection exists: it is answered (the endorsed one first). None exists: relay's plugin writes the request down (who asked as the broker stamped it, the user, the address, the path to return to), asks the client for relay's own page (`present("add", id)`), and fails with `needs-user: relay <id>: …`. The asking app tells the person relay will ask them, sends them to relay's page with the id (in a browser on relay's own host: `/add?request=<id>&user=<account>`; in the dock relay's page comes up on top), and calls `need` again when they are back |
+| `wanted(request)` | Relay's own page only: the request as written down, if it is this user's and less than an hour old. Anything else is "there is no such request here" |
+| `offered(claim, name)` | Relay's own page only, read only: what the exported bytes say, for showing before anything is signed: the chain, whether it is this network itself, the channel here that already holds those producers, the name and description the name bytes carry, the count of producer changes, and whether its producers are crash-tolerant. That network's own word |
+| `connect(claim, name, provider)` | Relay's own page only. RELAY'S OWN TRANSACTION, so no rule about another app's transaction is involved. The page hands over what the other network's own page exported (`own_claim`; `export_name`, or none where that network could prove no name yet: connected unnamed, not a failure); `register` and `setName` go in one transaction with the evidence; nothing to submit, nothing signed. `provider`, the root host that network is reached at, is kept for its chain on this device and serves any app's page that has entered none. Nobody outside is asked |
+| `finish(request)` | Relay's own page only: closes the request and has the host return the person to the asking app at the path in the record (`dismiss`, `dismiss_to`). Where the host does not navigate, the path is answered for the page |
+| A request | 128 random bits, kept on the device for an hour at most, at most 8 open for an asking app. It grants nothing: it names the record. The return path is one on the asking app's own site, read from the record, never from an address |
+
 ## Queries
 
 `relay+1` (`query-service/`), GraphQL at `relay.<host>/graphql`, answered
@@ -388,6 +412,7 @@ to anyone with no session.
 | `sent(toChain)` | How many messages this chain has sent to that chain |
 | `endorsed(chain)` | The endorsed channel, if any |
 | `networks(first, after) { rows { …as chains… latestCheckpoint { number time } } more }` | The registered channels a page at a time: at most `first` (and at most 100) after the channel `after`, in the order of their ids. `more`: ask again with the last row's `channel` |
+| `networksOf(chain) { …a row… }`, `network(channel) { …a row… }` | The channels of one chain (the endorsed one first, at most 100), and one channel or null |
 | `connected(channel) { registeredBy registeredBlock registeredTime endorsedBlock endorsedTime }` | When one channel was registered and by whom, and when it was endorsed: one read of relay's two history events for that channel. Null where the node no longer keeps the event |
 | `latestCheckpoint(chain, channel) { channel number time }` | The newest checkpoint of that chain held here (the highest number) and WHEN THIS CHAIN TOOK IT (seconds since 1970 by this chain's block time, decimal text); null when none is held. Checkpoints are kept 30 days |
 | `exportName(changesKnown) { proof by number }` | What THIS chain calls itself with its whole proof (hex of the pssz of `relay_core::NameProof`), for a page to hand to another chain's page |

@@ -42,6 +42,150 @@ pub struct Provider {
 }
 table!(Provider, persistent, (String, String), |row| (row.app.clone(), row.chain.clone()));
 
+/// A REQUEST TO CONNECT A NETWORK, made for the user by another app
+/// (`need`): kept on this device until relay's own page has finished it
+/// or it is an hour old.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Asked {
+    /// 128 random bits as hex. It grants nothing: it names this record.
+    pub id: String,
+    /// The app whose page started the request, as the broker stamped it.
+    pub asker: String,
+    /// The user it was made as.
+    pub user: String,
+    /// The address asked for: a root host.
+    pub address: String,
+    /// A path on the asker's own site to return to.
+    pub back: String,
+    /// Seconds since 1970, by this device's clock.
+    pub made: i64,
+}
+table!(Asked, persistent, String, |row| row.id.clone());
+
+/// How long a request to connect stays open, in seconds.
+const ASKED_FOR: i64 = 3600;
+/// The most open requests kept for one asking app.
+const ASKED_MOST: usize = 8;
+
+fn now_seconds() -> i64 {
+    (psibase_client_plugin::rt::now_ms() / 1000) as i64
+}
+
+/// 16 bytes of the host's randomness.
+#[cfg(target_os = "wasi")]
+fn random_bytes() -> Result<[u8; 16]> {
+    #[link(wasm_import_module = "wasi_snapshot_preview1")]
+    extern "C" {
+        fn random_get(buffer: *mut u8, length: usize) -> i32;
+    }
+    let mut bytes = [0u8; 16];
+    if unsafe { random_get(bytes.as_mut_ptr(), bytes.len()) } != 0 || bytes == [0u8; 16] {
+        return Err(Error::new("the host gave no randomness"));
+    }
+    Ok(bytes)
+}
+#[cfg(not(target_os = "wasi"))]
+fn random_bytes() -> Result<[u8; 16]> {
+    use std::io::Read;
+    let mut bytes = [0u8; 16];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).map_err(|_| Error::new("no randomness"))?;
+    Ok(bytes)
+}
+
+/// RELAY'S OWN PAGE: the stamped sender a view and the stamped origin
+/// this app. No other app's plugin or view, and not relay's own plugin on
+/// somebody else's request.
+fn own_view() -> Result<()> {
+    if host::origin() != host::service() || !psibase_client_plugin::envelope::is_view(&host::sender()) {
+        return Err(Error::new("that is done on relay's own page"));
+    }
+    Ok(())
+}
+
+/// Where to return is a path on the asker's own site: one leading `/`, no
+/// `//`, no backslash, no control character.
+fn is_path(back: &str) -> bool {
+    back.starts_with('/') && !back.starts_with("//") && !back.contains("//") && !back.contains('\\') && !back.chars().any(char::is_control) && back.len() <= 512
+}
+
+/// The chain (hex) at an address: from what this device has entered for
+/// that address (for the asking app, or on relay's own page), else asked
+/// of the network there.
+async fn chain_at(root: &str) -> Result<String> {
+    let entered = Table::<Provider>::new().range(psibase_client_plugin::Page::first(psibase_client_plugin::page::MAX_PAGE)).await?;
+    let (origin, service) = (host::origin(), host::service());
+    if let Some(row) = entered.nodes().find(|row| row.root == root && (row.app == origin || row.app == service)) {
+        return Ok(row.chain.clone());
+    }
+    other::identity(root).await
+}
+
+/// What a name's proof adds to a transaction for one channel: nothing
+/// (`held`), or the evidence and the arguments of `relay.setName`.
+struct NameParts {
+    held: bool,
+    evidence: Vec<(String, Vec<u8>, Vec<u8>)>,
+    args: Vec<u8>,
+}
+
+/// Reads a name's proof for the channel `channel` (hex), which this chain
+/// holds or which the same transaction registers. Nothing is trusted and
+/// nothing is attached here.
+async fn name_parts(given: &relay_core::NameProof, channel: &str) -> Result<NameParts> {
+    use relay_core::{name_leaf, ClaimProof, RelayClaim, VERIFY_RELAY};
+    let channel_id = relay_core::unhex32(channel).ok_or_else(|| Error::new("a channel is named by its id: 32 bytes"))?;
+    // WHAT THE BYTES CLAIM: the name event's leaf under a root of one
+    // chain, and that root.
+    let (events, by_block) = match &given.events.claim {
+        RelayClaim::Events(claim) => (claim.clone(), false),
+        RelayClaim::BlockEvents(claim) => (claim.clone(), true),
+        _ => return Err(Error::new("the proof's second claim is not of events")),
+    };
+    let of_root = match (&given.root.claim, by_block) {
+        (RelayClaim::Checkpoint(claim), false) | (RelayClaim::Block(claim), true) => claim.clone(),
+        _ => return Err(Error::new("the proof's first claim is not of the root its events are under")),
+    };
+    if of_root.chain != events.chain || of_root.checkpoint != events.checkpoint || of_root.rangeRoot != events.rangeRoot || !events.leaves.contains(&name_leaf(&given.event)) {
+        return Err(Error::new("the proof is not of that name"));
+    }
+    let from = relay_core::hex(&events.chain);
+    if from == query::chain_id().await? {
+        return Err(Error::new("a channel is of another chain"));
+    }
+    // A CHANNEL THIS CHAIN HOLDS is asked about. ONE IT DOES NOT HOLD is
+    // taken to be registered earlier in the same transaction: the root's
+    // claim goes with the name, and the chain refuses the whole
+    // transaction if the channel is not there or the proof does not start
+    // from its producers.
+    let mut root = Some(of_root.clone());
+    if let Some((chain, consensus, serial)) = query::channel(channel).await? {
+        if chain != from {
+            return Err(Error::new("that channel is of another chain than the name's"));
+        }
+        if serial >= given.event.serial {
+            return Ok(NameParts { held: true, evidence: Vec::new(), args: Vec::new() });
+        }
+        let held = match by_block {
+            true => query::has_block_root(&from, channel, events.checkpoint).await?,
+            false => query::has_checkpoint(&from, channel, events.checkpoint).await?,
+        };
+        if held {
+            root = None;
+        } else if relay_core::hex(&of_root.fromConsensus) != consensus {
+            let (_, changes) = query::known_set(&from, channel).await?;
+            return Err(Error::of(failure::NOT_READY, format!("the proof starts from another consensus than this chain holds for the channel: ask for it again with {changes} changes known")));
+        }
+    }
+    let piece = |part: &ClaimProof| (VERIFY_RELAY.to_string(), part.claim.digest().to_vec(), ClaimProof::pack(&part.claim, &part.proof));
+    let mut evidence = Vec::new();
+    if root.is_some() {
+        evidence.push(piece(&given.root));
+    }
+    evidence.push(piece(&given.events));
+    let args = psio::to_pssz(&(channel_id, root, events, given.event.serial, given.event.time, given.event.name.clone(), given.event.description.clone()));
+    Ok(NameParts { held: false, evidence, args })
+}
+
 /// AN ID AS THE INTERFACE CARRIES IT IS 32 BYTES. Inside this plugin it is
 /// hex text, lower case, because that is what it is in the text of a
 /// query to `relay+1` and in that service's answers (GraphQL): these two
@@ -67,8 +211,14 @@ fn id_of(hex: &str) -> Result<Vec<u8>> {
 }
 
 /// The provider entered for `chain`, for pages of the app that asks.
+/// Where the asking app has entered none: the one entered on relay's own
+/// page, which is where a network is connected.
 async fn provider_of(chain: &str) -> Result<Option<String>> {
-    Ok(Table::<Provider>::new().get(&(host::origin(), chain.to_string())).await?.map(|row| row.root))
+    let table = Table::<Provider>::new();
+    match table.get(&(host::origin(), chain.to_string())).await? {
+        Some(row) => Ok(Some(row.root)),
+        None => Ok(table.get(&(host::service(), chain.to_string())).await?.map(|row| row.root)),
+    }
 }
 
 /// WHOSE MESSAGE: the app whose plugin (or view) calls, by the broker's
@@ -117,6 +267,20 @@ fn needs_no_person(action: &str, bytes: usize) -> Result<()> {
         return Err(Error::new("what is handed over with its proof is at most 32 KiB"));
     }
     Ok(())
+}
+
+/// The request `id`, for relay's own page: this user's, and still open.
+/// ONE refusal for everything else (never asked, finished, expired,
+/// another account's, nobody signed in).
+async fn asked(id: &str) -> Result<Asked> {
+    own_view()?;
+    let none = || Error::new("there is no such request here");
+    let user = host::user();
+    let Some(row) = Table::<Asked>::new().get(&id.to_string()).await? else { return Err(none()) };
+    if user.is_empty() || row.user != user || now_seconds() >= row.made + ASKED_FOR {
+        return Err(none());
+    }
+    Ok(row)
 }
 
 fn no_provider(chain: &str) -> Error {
@@ -500,67 +664,197 @@ impl ApiHandler for Relay {
     }
 
     async fn set_name_from(&self, tx: u64, name: Vec<u8>, channel: Vec<u8>) -> Result<api::Named> {
-        use relay_core::{name_leaf, ClaimProof, NameProof, RelayClaim, VERIFY_RELAY};
         needs_no_person("setName", name.len())?;
-        let Ok(given) = psio::from_pssz::<NameProof>(&name) else {
+        let Ok(given) = psio::from_pssz::<relay_core::NameProof>(&name) else {
             return Err(Error::new("those bytes are not a chain's name with its proof"));
         };
-        let channel = channel_of(&channel)?;
-        let channel_id = relay_core::unhex32(&channel).unwrap();
-        // WHAT THE BYTES CLAIM, read before anything is attached: the
-        // name event's leaf under a root of one chain, and that root.
-        let (events, by_block) = match &given.events.claim {
-            RelayClaim::Events(claim) => (claim.clone(), false),
-            RelayClaim::BlockEvents(claim) => (claim.clone(), true),
-            _ => return Err(Error::new("the proof's second claim is not of events")),
-        };
-        let of_root = match (&given.root.claim, by_block) {
-            (RelayClaim::Checkpoint(claim), false) | (RelayClaim::Block(claim), true) => claim.clone(),
-            _ => return Err(Error::new("the proof's first claim is not of the root its events are under")),
-        };
-        if of_root.chain != events.chain || of_root.checkpoint != events.checkpoint || of_root.rangeRoot != events.rangeRoot || !events.leaves.contains(&name_leaf(&given.event)) {
-            return Err(Error::new("the proof is not of that name"));
-        }
-        let from = relay_core::hex(&events.chain);
-        if from == query::chain_id().await? {
-            return Err(Error::new("a channel is of another chain"));
-        }
+        let parts = name_parts(&given, &channel_of(&channel)?).await?;
         let answer = |held: bool| api::Named { held, serial: given.event.serial, time: given.event.time, name: given.event.name.clone(), description: given.event.description.clone() };
-        // A CHANNEL THIS CHAIN HOLDS is asked about. ONE IT DOES NOT HOLD
-        // is taken to be registered earlier in the caller's transaction:
-        // the root's claim goes with the name, and the chain refuses the
-        // whole transaction if the channel is not there or the proof
-        // does not start from its producers.
-        let mut root = Some(of_root.clone());
-        if let Some((chain, consensus, serial)) = query::channel(&channel).await? {
-            if chain != from {
-                return Err(Error::new("that channel is of another chain than the name's"));
-            }
-            if serial >= given.event.serial {
-                return Ok(answer(true));
-            }
-            let held = match by_block {
-                true => query::has_block_root(&from, &channel, events.checkpoint).await?,
-                false => query::has_checkpoint(&from, &channel, events.checkpoint).await?,
-            };
-            if held {
-                root = None;
-            } else if relay_core::hex(&of_root.fromConsensus) != consensus {
-                let (_, changes) = query::known_set(&from, &channel).await?;
-                return Err(Error::of(failure::NOT_READY, format!("the proof starts from another consensus than this chain holds for the channel: ask for it again with {changes} changes known")));
-            }
+        if parts.held {
+            return Ok(answer(true));
         }
-        let piece = |part: &ClaimProof| (VERIFY_RELAY.to_string(), part.claim.digest().to_vec(), ClaimProof::pack(&part.claim, &part.proof));
         let joined = host::join_transaction(tx);
-        if root.is_some() {
-            let (service, claim, proof) = piece(&given.root);
+        for (service, claim, proof) in parts.evidence {
             joined.evidence(service, claim, proof).await?;
         }
-        let (service, claim, proof) = piece(&given.events);
-        joined.evidence(service, claim, proof).await?;
         // Relay's own action, on relay's own rule (`needs_no_person`).
-        joined.add_allowed("setName", psio::to_pssz(&(channel_id, root, events, given.event.serial, given.event.time, given.event.name.clone(), given.event.description.clone())), host::Allowed::Once).await?;
+        joined.add_allowed("setName", parts.args, host::Allowed::Once).await?;
         Ok(answer(false))
+    }
+
+    async fn network(&self, channel: Vec<u8>) -> Result<Option<api::Network>> {
+        query::network(&channel_of(&channel)?).await
+    }
+
+    async fn network_at(&self, address: String) -> Result<api::Reached> {
+        let root = other::root_of(&address)?;
+        let chain = chain_at(&root).await?;
+        if chain == query::chain_id().await? {
+            return Err(Error::new("that address is this network's own"));
+        }
+        Ok(api::Reached { address: root, chain: id_of(&chain)?, networks: query::networks_of(&chain).await? })
+    }
+
+    async fn need(&self, address: String, back: String) -> Result<api::Network> {
+        // Asked by another app's plugin, for the person on its page.
+        let asker = caller()?;
+        let origin = host::origin();
+        if origin.is_empty() || origin == host::service() {
+            return Err(Error::new("a connection is asked for by another app's page: relay's own page connects"));
+        }
+        if !is_path(&back) {
+            return Err(Error::new("where to return to is a path on the asking app's own site"));
+        }
+        let root = other::root_of(&address)?;
+        let chain = chain_at(&root).await?;
+        if chain == query::chain_id().await? {
+            return Err(Error::new("that address is this network's own"));
+        }
+        // ONE IS HERE: the endorsed one first.
+        if let Some(network) = query::networks_of(&chain).await?.into_iter().next() {
+            return Ok(network);
+        }
+        // NONE: written down for relay's own page, which is asked for.
+        let user = host::user();
+        if user.is_empty() {
+            return Err(Error::new("sign in first: a network is connected by an account"));
+        }
+        let table = Table::<Asked>::new();
+        let now = now_seconds();
+        let rows = table.range(psibase_client_plugin::Page::first(psibase_client_plugin::page::MAX_PAGE)).await?;
+        let mut open = Vec::new();
+        for row in rows.nodes() {
+            match now >= row.made + ASKED_FOR {
+                true => table.erase(&row.id).await?,
+                false if row.asker == origin && row.user == user => open.push(row.clone()),
+                false => {}
+            }
+        }
+        let id = match open.iter().find(|row| row.address == root && row.back == back) {
+            Some(row) => row.id.clone(),
+            None => {
+                // (A request table is not a place another app can fill.)
+                open.sort_by_key(|row| row.made);
+                while open.len() >= ASKED_MOST {
+                    table.erase(&open.remove(0).id).await?;
+                }
+                let id = relay_core::hex(&random_bytes()?);
+                table.put(&Asked { id: id.clone(), asker: origin.clone(), user, address: root.clone(), back, made: now }).await?;
+                id
+            }
+        };
+        let _ = host::present("add", id.clone()).await;
+        let _ = asker;
+        Err(Error::needs_user(&host::service(), &id, format!("There is no connection to {root} yet. Relay can make one: it will ask you.")))
+    }
+
+    async fn wanted(&self, request: String) -> Result<api::Wanted> {
+        let row = asked(&request).await?;
+        Ok(api::Wanted { id: row.id, asker: row.asker, address: row.address, made: row.made })
+    }
+
+    async fn offered(&self, claim: Vec<u8>, name: Option<Vec<u8>>) -> Result<api::Offered> {
+        use relay_core::{name_leaf, ClaimProof, NameProof, RelayClaim, MAX_MESSAGE_PROOF};
+        own_view()?;
+        if claim.len() > MAX_MESSAGE_PROOF || name.as_ref().is_some_and(|name| name.len() > MAX_MESSAGE_PROOF) {
+            return Err(Error::new("what is handed over with its proof is at most 32 KiB"));
+        }
+        let Ok(ClaimProof { claim: RelayClaim::Descent(descent), .. }) = psio::from_pssz::<ClaimProof>(&claim) else {
+            return Err(Error::new("those bytes are not a chain's claim of descent with its proof"));
+        };
+        let channel = relay_core::channel_id(&descent.chain, &descent.consensus);
+        let mut said = api::Offered {
+            chain: descent.chain.to_vec(),
+            this_network: relay_core::hex(&descent.chain) == query::chain_id().await?,
+            channel: query::channel(&relay_core::hex(&channel)).await?.map(|_| channel.to_vec()),
+            changes: descent.changes,
+            any_one_producer: descent.anyOneProducer,
+            ..api::Offered::default()
+        };
+        if let Some(name) = name {
+            let Ok(given) = psio::from_pssz::<NameProof>(&name) else {
+                return Err(Error::new("those bytes are not a chain's name with its proof"));
+            };
+            // The name shown is the one the bytes prove, of the same chain.
+            let (RelayClaim::Events(events) | RelayClaim::BlockEvents(events)) = &given.events.claim else {
+                return Err(Error::new("the proof's second claim is not of events"));
+            };
+            if events.chain != descent.chain || !events.leaves.contains(&name_leaf(&given.event)) {
+                return Err(Error::new("that name is not of the chain the claim is of"));
+            }
+            said.name = given.event.name;
+            said.description = given.event.description;
+        }
+        Ok(said)
+    }
+
+    async fn connect(&self, claim: Vec<u8>, name: Option<Vec<u8>>, provider: String) -> Result<api::Linked> {
+        use relay_core::{ClaimProof, NameProof, RelayClaim, MAX_MESSAGE_PROOF, VERIFY_RELAY};
+        own_view()?;
+        if claim.len() > MAX_MESSAGE_PROOF || name.as_ref().is_some_and(|name| name.len() > MAX_MESSAGE_PROOF) {
+            return Err(Error::new("what is handed over with its proof is at most 32 KiB"));
+        }
+        let root = match provider.trim().is_empty() {
+            true => None,
+            false => Some(other::root_of(&provider)?),
+        };
+        // WHAT THAT NETWORK EXPORTED: its own word until this chain has
+        // checked the proofs.
+        let Ok(ClaimProof { claim: RelayClaim::Descent(descent), proof }) = psio::from_pssz::<ClaimProof>(&claim) else {
+            return Err(Error::new("those bytes are not a chain's claim of descent with its proof"));
+        };
+        let chain = relay_core::hex(&descent.chain);
+        if chain == query::chain_id().await? {
+            return Err(Error::new("a chain does not register itself"));
+        }
+        let channel = relay_core::channel_id(&descent.chain, &descent.consensus);
+        let channel_hex = relay_core::hex(&channel);
+        let mut linked = api::Linked { channel: channel.to_vec(), chain: descent.chain.to_vec(), ..api::Linked::default() };
+        let mut tx = host::transaction();
+        linked.held = query::channel(&channel_hex).await?.is_some();
+        if !linked.held {
+            let of = RelayClaim::Descent(descent.clone());
+            tx.evidence(VERIFY_RELAY.to_string(), of.digest().to_vec(), ClaimProof::pack(&of, &proof));
+            tx.add("register", psio::to_pssz(&(descent.chain, descent.clone())));
+        }
+        if let Some(name) = name {
+            let Ok(given) = psio::from_pssz::<NameProof>(&name) else {
+                return Err(Error::new("those bytes are not a chain's name with its proof"));
+            };
+            let parts = name_parts(&given, &channel_hex).await?;
+            linked.name = given.event.name.clone();
+            linked.description = given.event.description.clone();
+            if !parts.held {
+                for (service, claim, proof) in parts.evidence {
+                    tx.evidence(service, claim, proof);
+                }
+                tx.add("setName", parts.args);
+                linked.named = true;
+            }
+        }
+        // Relay's own transaction, from relay's own page. Nothing to
+        // submit: nothing is signed.
+        if !linked.held || linked.named {
+            tx.submit().await?;
+        }
+        // Where that chain is reached, kept on this device.
+        if let Some(root) = root {
+            Table::<Provider>::new().put(&Provider { app: host::service(), chain, root }).await?;
+        }
+        Ok(linked)
+    }
+
+    async fn finish(&self, request: String) -> Result<api::Back> {
+        let row = asked(&request).await?;
+        Table::<Asked>::new().erase(&row.id).await?;
+        let _ = host::dismiss(row.id.clone()).await;
+        // WHERE THE PERSON GOES BACK TO is said to the host from this
+        // record: the app whose page asked, and the path it gave. A host
+        // that does not take it: the page is given the path.
+        if host::dismiss_to(row.id.clone(), row.asker.clone(), row.back.clone()).await.is_ok() {
+            return Ok(api::Back::default());
+        }
+        Ok(api::Back { back: row.back })
     }
 
     async fn void(&self, from_chain: Vec<u8>, seq: u64) -> Result<()> {
@@ -626,7 +920,7 @@ impl api::app::ApiHandler for App {
 
 psibase_client_plugin::export! {
     interfaces: [api::api::Tag, api::app::api::Tag],
-    tables: [Provider],
+    tables: [Provider, Asked],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         match api::api_dispatch(&Relay, &m.method, &m.body).await {
             Err(e) if e.is_unknown_method() => api::app::api_dispatch(&App, &m.method, &m.body).await,
