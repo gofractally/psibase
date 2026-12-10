@@ -32,19 +32,28 @@ namespace psibase::net
       return exactPssz<WireMessage<T>>(body);
    }
 
+   /// The bytes of a message as it is sent without a signature, and as
+   /// it is signed: its type, then its PSSZ. (For code that has no
+   /// network: message_serializer::serialize_unsigned_message is this.)
+   template <typename Msg>
+   std::vector<char> serializeUnsignedMessage(const Msg& msg)
+   {
+      static_assert(Msg::type < 128);
+      std::vector<char> result;
+      result.reserve(psio::pssz_size(msg) + 1);
+      result.push_back(static_cast<char>(Msg::type));
+      psio::to_pssz(msg, result);
+      return result;
+   }
+
    template <typename Derived>
    struct message_serializer
    {
       template <typename Msg>
       static std::vector<char> serialize_unsigned_message(const Msg& msg)
       {
-         static_assert(Msg::type < 128);
          // The type of the message, then its PSSZ
-         std::vector<char> result;
-         result.reserve(psio::pssz_size(msg) + 1);
-         result.push_back(static_cast<char>(Msg::type));
-         psio::to_pssz(msg, result);
-         return result;
+         return serializeUnsignedMessage(msg);
       }
       template <NeedsSignature Msg>
       SignedMessage<Msg> sign_message(const Msg& msg)
