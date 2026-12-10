@@ -388,9 +388,19 @@ end of this section). `VS` = `packages/system/VirtualServer/service/src`.
 | THE RESOURCE SERVICE | Claim gas as a rate-limited resource beside size and CPU: a third `ResourceType` (`VS/resource_type.rs:4-7`) with its own `RateLimitPricing` row and `DiffAdjust` controller, so its own price, moving by the SAME rule with its OWN parameters; its capacity in gas per block as a variable beside CPU's (`NetworkVariables`, `VS/tables.rs:105-130`); the actions that set them (`claim_thresholds`, `claim_rates`, `claim_blocks_avg`, `claim_min_unit`, as CPU's); `claim_units` and `claim_cost` in the `Billed` record, counted in `cost` (`VS/events.rs:27-56`); taken from the same fuel; shown on the Resources page beside the others; "full" by the same test |
 | CLIENTS | State the gas WITHOUT the browser meter: the measured constant for each kind of key on the vault's signing path; the relay's plugin computing its proof's figure, with headroom. The host's attach calls and `Evidence` gain the figure (`rust/psibase_client_plugin/src/host.rs:91`, `:575`, `:723`), and the broker, both hosts and the signing check carry it |
 
-**PROPOSED to the owner (he asked for it; the node side checked it and has
-no objection; NOT yet decided): the claim's stated gas is a 16-bit code,
-`gas16`.**
+**DECIDED by the owner (12-09): "roger that, use the non-linear scale". The
+16-bit code `gas16` (a 5-bit exponent and an 11-bit mantissa, decoded as
+below, rounded up) is the form for BOTH the claim's stated gas and the
+recorded CPU nanoseconds.**
+
+- **The alternative not taken:** a linear scale of one second in 65,536
+  steps. Its 15 µs steps overbill small transactions: one of 60 µs by up to
+  27%.
+- **The saving for a transaction with one signature, against today:** the
+  CPU entry goes from 8 bytes to 2 (6 saved); the claim gains 2 bytes it
+  does not have today; so about 4 bytes saved against today, and 12 against
+  a plain 64-bit gas field. Exact fractions when the node side has measured
+  a real block.
 
 - **Where it is used: only in the Claim**, the one place a stated gas is
   signed and stored for each transaction. Every counter, limit, sum and
@@ -444,9 +454,11 @@ no objection; NOT yet decided): the claim's stated gas is a 16-bit code,
   services' own C++ and Rust sources that read `claims`, which are the node
   session's and the services' builders' to list.
 
-**PROPOSED (the owner asked "could we do the same thing with CPU
-measurements?"; facts from the node session, not read by me unless a file
-is named): the producer's measured time, recorded as the same 16-bit code.**
+**DECIDED with the above (the owner asked "could we do the same thing with
+CPU measurements?"; facts from the node session, not read by me unless a
+file is named): the producer's measured time is recorded as the same 16-bit
+code.** `getCpuTime` returns the 2-byte code; `Transact` bills
+`decode(code)`.
 
 - **What is recorded today (node side's fact).** A block carries, for each
   transaction, a list of byte strings: one for each mode-changing call the
@@ -461,7 +473,7 @@ is named): the producer's measured time, recorded as the same 16-bit code.**
   `packages/system/Transact/src/Transact.cpp:1346` (`cpuLimit.getCpuTime()`),
   passed at once to `useCpuSys` (`:1347`). The call is the `CpuLimit`
   service's (`packages/system/CpuLimit/src/CpuLimit.cpp:13-18`).
-- **The proposal.** `getCpuTime` returns the 2-byte `gas16` code of the
+- **The change.** `getCpuTime` returns the 2-byte `gas16` code of the
   nanoseconds, rounded up, and `Transact` bills `decode(code)`. The
   producer's `Transact` receives the same bytes that are recorded and that
   every other node reads, so producer and validators bill the same value by
@@ -477,17 +489,17 @@ is named): the producer's measured time, recorded as the same 16-bit code.**
   (`VS/tables/rate_limit_pricing.rs:164-180`), the payer's balance for the
   transaction (`VS/tx_cache/balance_cache.rs:277`) and `cpu_ns` in `Billed`
   (`VS/events.rs:32`). None of those changes.
-- **A second reader of the raw figure, to be dealt with:** the resource
+- **A second reader of the raw figure, with the node side:** the resource
   service's `bill_to_sub` also calls `getCpuTime` and writes the figure to
   the console (`VS/lib.rs:538-539`). It bills nothing with it. If the return
   becomes a code, that line prints a code (or decodes it), and a
   transaction that calls `bill_to_sub` records a second entry: **NOT
   ESTABLISHED** whether that call is recorded in the block as the first is;
   the node side said the transaction path has one such call.
-- **NOT ESTABLISHED:** on this head the C++ `CpuLimit` service reads the
-  process's CPU clock (`CpuLimit.cpp:15`), while the node side says the Rust
-  node's figure is watchdog time; which of the two a producer records
-  depends on the node, and I did not reconcile them.
+- **NOT ESTABLISHED, with the node side:** on this head the C++ `CpuLimit`
+  service reads the process's CPU clock (`CpuLimit.cpp:15`), while the node
+  side says the Rust node's figure is watchdog time; which of the two a
+  producer records depends on the node, and I did not reconcile them.
 - **AN OPTION, NOT PROPOSED: removing the framing** (one fixed 2-byte slot
   for each transaction in place of a list of byte strings). It saves up to
   8 bytes more, but it is a node format change and removes the generality
