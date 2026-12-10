@@ -45,7 +45,7 @@ type Asked = { app: string; request: string; asker: PageId; askerApp: string; ch
 // THIS PAGE IS THE DOCK'S ENTRY TO THE SUPERVISOR'S CORE (../core.ts; SESSION-MODEL.md, Part E). It runs only as
 // the TOP window: in any frame it does nothing at all.
 const TOP = window.top === window;
-/** The name the dock's own entry is kept under: the supervisor's own (../host/origin.ts `DOCK_APP`). Who that is entered as is the account for every app here. */
+/** The account the dock's own entry is kept under (../host/origin.ts `DOCK_APP`, which says the gap in it). Who that is entered as is the account for every app here. */
 const DOCK_ENTRY = DOCK_APP;
 import type { OpenedWindow } from "./opener";
 import { type Outside, outsideAddress } from "./outside";
@@ -431,17 +431,17 @@ const sheet = (...kids: (Node | string)[]) => {
     $("veil").classList.toggle("on", kids.length > 0);
 };
 
-// THE DOCK'S OWN ROUNDS. The dock's account is who the supervisor's own entry (`DOCK_ENTRY`) is entered as, a record
-// of this origin; signing in, switching and signing out are the sign-in page's, a page of this same origin, asked
-// for that entry. The round ends HERE, at this origin's `/dock/`: no other host is passed through.
-/** Where the round comes back to: this page's own address, with the app in front and its route. */
-const backPath = () => dockAddress(active, active ? (desk.routes[active] ?? "/") : "/");
+// THE DOCK'S OWN ROUNDS. The dock's account is who the dock's entry (`DOCK_ENTRY`) is entered as, a record of this
+// origin; signing in, switching and signing out are the sign-in page's, a page of this same origin, asked for that
+// entry. The round ends at `home`'s host, whose page sends the tab back here: the known gap said at `DOCK_APP`.
+/** Where the round comes back to, as a path at the dock's entry's host: the app in front and its route. */
+const backPath = () => (active ? address(active, desk.routes[active] ?? "/") : "/");
 const round = (params: Record<string, string>, path = backPath()) => location.assign(`/sign-in.html?${new URLSearchParams({ ...params, app: DOCK_ENTRY, path, asked: "1" })}`);
 const account = {
     signIn: () => round({}),
-    switchTo: (name?: string) => round(name ? { step: "account", switch: name } : { step: "account" }, dockAddress()),
+    switchTo: (name?: string) => round(name ? { step: "account", switch: name } : { step: "account" }, "/"),
     manage: () => round({ step: "manage" }),
-    signOut: () => round({ step: "account", intent: "guest" }, dockAddress()),
+    signOut: () => round({ step: "account", intent: "guest" }, "/"),
 };
 
 const accountSheet = () => {
@@ -887,7 +887,7 @@ const start = (account_: string | null) => {
     draw();
     drawDesktop();
     if (!who) return;
-    void core?.networkName(who).then((name) => {
+    void core?.networkName(who, originOf(DOCK_ENTRY, here)).then((name) => {
         if (!name || who !== account_) return;
         networkName = name;
         draw();

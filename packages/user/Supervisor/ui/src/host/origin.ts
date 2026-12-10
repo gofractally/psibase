@@ -53,8 +53,11 @@ export const ofThisNetwork = (origin: string, mine: string = window.origin): boo
 // supervisor is "embedded" by this origin's own page. There is no rule here for a dock at another origin.)
 
 /**
- * THE NAME THE DOCK'S OWN ENTRY IS KEPT UNDER: the supervisor's own. The dock is a page of this origin; who it is
- * "entered as" (the account for every app it shows) is the supervisor's own entry, and the sign-in page's round for
- * it ends at this origin's `/dock/`. No other account's name or site has a part in it.
+ * THE ACCOUNT THE DOCK'S OWN ENTRY IS KEPT UNDER, FOR NOW: `home`. The dock is a page of this origin; who it is
+ * "entered as" (the account for every app it shows) is recorded as the entry of this account, as any app's entry is,
+ * and the sign-in page enters it as it enters an app: its round ends at `home`'s host, whose page sends the tab on to
+ * `/dock/` here. A KNOWN GAP (SESSION-MODEL.md, Part E): that keeps `home`'s site in the path of every sign-in to
+ * the dock. The sign-in page refuses the supervisor itself as a destination (sign-in/destination.ts), and closing the
+ * gap means changing that rule or keeping the dock's account another way; neither is done.
  */
-export const DOCK_APP = "supervisor";
+export const DOCK_APP = "home";

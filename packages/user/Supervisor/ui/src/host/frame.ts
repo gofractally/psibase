@@ -60,6 +60,7 @@ import { accountsOf } from "./accounts-of";
 import { refusedAs } from "./call-as";
 import { freshFloor, recordFloor } from "./floor-record";
 import { serviceFromOrigin } from "./origin";
+import { askerOf } from "./asker";
 import { viewOf } from "./shell";
 import { type SessionRead, readSession } from "./session-reader";
 import { browserEnv } from "./token-reader";
@@ -170,12 +171,15 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     }
 
     /** Has a client plugin's transaction signed by the key store, for the page at `origin`. */
-    const sign = (origin: string, user: string) => async (request: SubmitRequest) => {
+    const sign = (_first: string, user: string) => async (request: SubmitRequest) => {
         if (!user) throw new Error(failure("not-signed-in", "sign in to do this"));
-        // The page the host found to have asked must be a page of THIS
-        // frame, which has one page: the one at `origin`.
-        if (![...pages.values()].some((p) => p.channel === request.channel && p.origin === origin))
-            throw new Error(failure("host", "the page that asked for this is not this frame's"));
+        // The page the host found to have asked must be a page of THIS frame: one it made the channel for. WHOSE
+        // PAGE IT IS is that page's own origin, as the browser gave it when the channel was opened: under an app's
+        // own page this frame has the one page; in the dock it has a page for each app's frame, and a transaction
+        // is checked and signed for the app whose frame asked, never for the first one that happened to open.
+        const asker = askerOf(pages.values(), request.channel);
+        if (!asker) throw new Error(failure("host", "the page that asked for this is not this frame's"));
+        const origin = asker.origin;
         // THE CHECK (consent.ts) once more, where the key is reached: on
         // the transaction's packed bytes, with the page's app read from
         // the origin the browser gave for the page, and this origin's own
@@ -651,19 +655,24 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                     page.host?.detach(page.channel);
                 }
         },
-        /** The network's name, as the user's host reads it from the network (for the dock's own header). Undefined: it has none, or could not be read. */
-        networkName: (user: string): Promise<string | undefined> =>
+        /**
+         * The network's name, as the user's host reads it from the network (for the dock's own header). Undefined:
+         * it has none, or could not be read. `origin`: the origin of an app that IS entered as `user` (the dock's
+         * own entry's): a user's host is started with the token of the first page that asks, so the page that asks
+         * first must be one whose app has a token.
+         */
+        networkName: (user: string, origin: string): Promise<string | undefined> =>
             new Promise((resolve) => {
                 const timer = setTimeout(() => resolve(undefined), 15000);
                 const channel: Channel = {
-                    app: serviceFromOrigin(window.location.origin) ?? "supervisor",
+                    app: serviceFromOrigin(origin) ?? "",
                     send: (payload) => {
                         if (payload.kind !== "network-name") return;
                         clearTimeout(timer);
                         resolve(payload.ok && payload.name.trim() ? payload.name.trim().slice(0, 60) : undefined);
                     },
                 };
-                void hostFor(user, window.location.origin).then((host) => host.networkName(channel, 1), () => resolve(undefined));
+                void hostFor(user, origin).then((host) => host.networkName(channel, 1), () => resolve(undefined));
             }),
         /** Who `app` is entered as, by this origin's own record, read now ("": nobody). For the dock's page: which account it is, and whether an app is entered as that account. */
         enteredAs: async (app: string) => entered(app, await sessionOf(app)),

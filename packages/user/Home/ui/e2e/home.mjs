@@ -212,7 +212,8 @@ await step(p, "an address kept from before (home.<network>/@tokens/…) is sent 
     await page.goto(`${originOf("supervisor")}/dock`);
     await carryOn(p, A, atHome(A), 60000);
     await page.waitForSelector('#dock [data-open="tokens"]', { timeout: T });
-    const missing = p.log.filter((l) => /\[http 404\]|\[failed\]/.test(l) && /supervisor\./.test(l));
+    // (A request the browser itself gave up as the page moved on is not a file that is missing.)
+    const missing = p.log.filter((l) => /\[http 404\]|\[failed\]/.test(l) && /supervisor\./.test(l) && !/ERR_ABORTED/.test(l));
     check(missing.length === 0, `at /dock without its slash the page failed to load: ${missing.join(" | ")}`);
     check(await page.evaluate(() => !!document.getElementById("opener")?.contentWindow), "the dock's small opener frame is not there");
     await loadDock(page);
@@ -666,10 +667,38 @@ for (const each of LISTED)
         return `${asked}; "${text.slice(0, 70)}"`;
     }, false);
 
+// TWO APPS OPEN, AND THE SECOND SIGNS. One core serves every app's frame here. A transaction is the app's whose frame
+// asked: checked by that app's rules and its own entry, whichever app was opened first. (It was once checked as the
+// first app opened, which refused the second's own action, or would have signed for the wrong app.)
+await step(p, "two apps open in the dock, the Wallet first and Profile second: Profile's own transaction (a display name saved) is signed as Profile's and applied; the Wallet being open first changes nothing", async () => {
+    await loadDock(page, "#/@tokens/");
+    await carryOn(p, A, atHome(A), 60000);
+    await open("tokens", () => !!document.querySelector('[data-testid="token-row"]'));
+    await open("profiles", () => /Display name/.test(document.body?.innerText ?? ""));
+    const state = await dockState(page);
+    check(state.frames.includes("tokens") && state.frames.includes("profiles") && state.active === "profiles", `the dock: ${JSON.stringify(state)}`);
+    const f = frameOf(page, "profiles");
+    const from = pushes.length;
+    const name = `Walker ${A.slice(-4)}`;
+    const input = f.getByLabel("Display name").first();
+    await input.fill(name, { timeout: T });
+    await f.getByRole("button", { name: "Save" }).first().click({ timeout: T });
+    const end = Date.now() + T;
+    while (pushes.length === from) {
+        if (Date.now() > end) throw new Error(`nothing was signed for Profile: "${(await f.evaluate(() => document.body.innerText)).replace(/\s+/g, " ").slice(0, 240)}"; ${p.log.filter((l) => /host|not-signed|refused|error/i.test(l)).slice(-4).join(" | ")}`);
+        await page.waitForTimeout(200);
+    }
+    const pushed = pushes[pushes.length - 1];
+    check(pushes.length === from + 1, `pushed ${pushes.length - from} transactions`);
+    const text = (await f.evaluate(() => document.body.innerText)).replace(/\s+/g, " ");
+    check(!/could not|refused|signed-out|not-signed-in/i.test(text), `Profile says: ${text.slice(0, 200)}`);
+    return `one transaction pushed for Profile (${JSON.stringify(pushed).slice(0, 80)}); the Wallet was opened first`;
+}, false);
+
 // SWITCHING ACCOUNTS. A second account of the same person in the SAME browser. When the dock's account changes,
 // every app's frame goes with it: none goes on showing or acting as the account that was left.
 const C = `dm${rand()}`;
-const toAccounts = () => page.goto(`${originOf("supervisor")}/sign-in.html?${new URLSearchParams({ step: "account", app: "supervisor", path: "/dock/", asked: "1" })}`);
+const toAccounts = () => page.goto(`${originOf("supervisor")}/sign-in.html?${new URLSearchParams({ step: "account", app: "home", path: "/", asked: "1" })}`);
 const noTrace = async (of, where) => {
     for (const f of page.frames().filter((x) => x.parentFrame() === page.mainFrame())) {
         const text = await f.evaluate(() => document.body?.innerText ?? "").catch(() => "");

@@ -170,7 +170,7 @@ export default defineConfig((config) => ({
                     // left in, every arrival of a new account asked for the
                     // stylesheet, was refused it, and logged a violation
                     // (gofractally/psibase#2404, the wallet e2e's step 4a).
-                    if (ctx.path.endsWith("arrive.html") || ctx.path.endsWith("outside.html")) return html.replace(/\s*<link rel="stylesheet"[^>]*>/g, "");
+                    if (ctx.path.endsWith("arrive.html") || ctx.path.endsWith("outside.html") || ctx.path.endsWith("dock/opener.html")) return html.replace(/\s*<link rel="stylesheet"[^>]*>/g, "");
                     if (!ctx.path.endsWith("host.html")) return html;
                     // The shared worker's script is asked for WITH the frame's
                     // script, not after the frame has run: the file is named

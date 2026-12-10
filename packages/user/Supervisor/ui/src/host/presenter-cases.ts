@@ -7,7 +7,8 @@
 import { describe, expect, it } from "vitest";
 
 import type { HostCall, Outcome } from "./broker";
-import { type Channel, ClientHost, type HostDeps, type Payload, REQUEST_WAITING } from "./host";
+import { type Channel, ClientHost, type HostDeps, type Payload, REQUEST_WAITING, type SubmitRequest } from "./host";
+import { memoryVouches } from "./vouches";
 import type { Presenter, Shown } from "./presenter";
 
 export type Made = {
@@ -41,11 +42,19 @@ const core = (made: Made) => {
         account: (app, user) => inner.account(app, user),
     };
     const answers: { id: number; method: string; json: string }[] = [];
+    const submitted: SubmitRequest[] = [];
+    const enteredAsked: string[] = [];
+    /** app -> who it is entered as, for the core's own check; an app not named is nobody's. */
+    const entered: Record<string, string> = {};
     const host = new ClientHost({
         presenter,
         user: "alice",
         chain: "c0ffee",
         session: 7,
+        vouches: memoryVouches(),
+        submit: async (request: SubmitRequest) => (submitted.push(request), { id: "tx" }),
+        enteredAs: async (app: string) => (enteredAsked.push(app), entered[app]),
+        query: async () => new TextEncoder().encode("{}"),
         now: () => 0,
         setTimeout: () => undefined,
         clearTimeout: () => undefined,
@@ -72,7 +81,7 @@ const core = (made: Made) => {
         h.hostCall({ from: stamps.app, notification: false, confirm: false, method, json: JSON.stringify(args), ...stamps, ...extra, id });
         return id;
     };
-    return { host, h, asked, answers, attach, call, answerTo: (id: number) => answers.filter((a) => a.id === id) };
+    return { host, h, asked, answers, submitted, entered, enteredAsked, attach, call, answerTo: (id: number) => answers.filter((a) => a.id === id) };
 };
 
 export const presenterCases = (name: string, make: () => Made) => {
@@ -99,6 +108,41 @@ export const presenterCases = (name: string, make: () => Made) => {
             const said = made.presenter.account("shop", "alice");
             expect(said === undefined || said === "alice").toBe(true);
         });
+
+        // TWO APPS IN ONE CORE. One core serves every page of a user: under an app's own page that is one app, in the
+        // dock it is one for each frame. Whichever opened first, a transaction is the app's whose page asked.
+        for (const order of [["tokens", "shop"], ["shop", "tokens"]] as const)
+            it(`two apps open in one core (${order.join(" first, then ")}): what shop's page asks to have signed is checked as SHOP's, with shop's own entry, and handed on with shop's channel; tokens being open, or entered, gives it nothing`, async () => {
+                const made = make();
+                const c = core(made);
+                // (An app's own page under this presenter: in the dock a frame it shows for, elsewhere a plain page.)
+                const pages = Object.fromEntries(order.map((app) => [app, c.attach(made.shows ?? made.plain, app)]));
+                c.h.open.set(7, { channel: pages.tokens.channel, id: 1 });
+                c.h.open.set(8, { channel: pages.shop.channel, id: 1 });
+                const turns = () => new Promise((r) => setTimeout(r, 5));
+                const submit = (service: string) => c.call("submit", { app: "shop", origin: "shop", root: 8 }, { actions: [{ service, method: "act", data: "010203" }] });
+                // Shop is not entered, though tokens is: nothing of shop's is signed.
+                c.entered.tokens = "alice";
+                let id = submit("shop");
+                await turns();
+                expect(c.answerTo(id)[0]?.method).toBe("error");
+                expect(c.answerTo(id)[0]?.json).toMatch(/not-signed-in: shop is not entered as alice/);
+                expect(c.submitted).toEqual([]);
+                expect(c.enteredAsked).toEqual(["shop"]);
+                // Shop entered: its OWN action goes on, with shop's channel and no other.
+                c.entered.shop = "alice";
+                id = submit("shop");
+                await turns();
+                expect(c.submitted).toHaveLength(1);
+                expect(c.submitted[0].channel).toBe(pages.shop.channel);
+                expect(c.submitted[0].channel).not.toBe(pages.tokens.channel);
+                expect(c.submitted[0].app).toBe("shop");
+                // An action of tokens' service asked for by shop's page: refused, whichever opened first.
+                id = submit("tokens");
+                await turns();
+                expect(c.answerTo(id)[0]?.method).toBe("error");
+                expect(c.submitted).toHaveLength(1);
+            });
 
         const shows = make().shows;
         const forShown = shows ? it : it.skip;
