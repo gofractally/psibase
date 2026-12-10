@@ -108,6 +108,39 @@ TEST_CASE("state deltas: every header names the delta of the block before", "[de
    // (the boot block's delta has the services)
    CHECK(withRows >= 1);
 
+   // Section 6: what names a block's delta is in the block's entry in the
+   // node's store, on every node, for as long as the entry is there: the
+   // id and the size of the file. The head has it.
+   for (int i = 0; i < 3; ++i)
+   {
+      INFO("node " << i);
+      auto&       shared = nodes.nodes[i]->system->sharedDatabase;
+      auto        writer = shared.createWriter();
+      std::size_t kept   = 0;
+      for (BlockNum num = 2; num <= last; ++num)
+      {
+         INFO("block " << num);
+         auto id     = nodes[0].chain().get_block_id(num);
+         auto stored = shared.getDeltaRef(*writer, id);
+         if (!shared.getRevision(*writer, id))
+         {
+            // the reference went with the entry
+            CHECK(!stored.has_value());
+            continue;
+         }
+         ++kept;
+         auto file = fileOf(nodes[i].chain(), id);
+         REQUIRE(file);
+         auto ref = state_delta::fileId(*file).ref;
+         REQUIRE(stored.has_value());
+         CHECK(stored->id == ref.id);
+         CHECK(stored->size == ref.size);
+      }
+      CHECK(kept >= 1);
+      CHECK(kept < last - 1);
+      CHECK(shared.getDeltaRef(*writer, final_state->blockId()).has_value());
+   }
+
    // Section 5, rule 3: the deltas alone, applied in order to a database
    // with no state, give the state of the head, row for row. So a delta
    // holds every change its block made to `native` and `service`.
@@ -254,4 +287,196 @@ TEST_CASE("state deltas: a block whose header names another delta is refused", "
    send(good);
    CHECK(head() == BlockInfo{good.block->block().header().unpack()}.blockId);
    CHECK(fileOf(chain, head()).has_value());
+}
+
+namespace
+{
+   // Stops a node as a kill does and starts it again on its database.
+   // `between` runs while the node is down.
+   template <typename Node>
+   void restart(NodeSet<Node>&               nodes,
+                std::size_t                  index,
+                AccountNumber                producer,
+                const std::function<void()>& between)
+   {
+      auto& ctx = nodes.ctx;
+      nodes[index].async_shutdown(false);
+      nodes[index].consensus().cancel();
+      nodes[index]._record_timer.cancel();
+      for (std::size_t i = 0; i < nodes.nodes.size(); ++i)
+         if (i != index)
+            NodeSet<Node>::adjust_connection(nodes[index], nodes[i], false, {});
+      ctx.restart();
+      ctx.poll();
+      ctx.restart();
+      TempDatabase db = nodes.nodes[index]->db;
+      nodes.nodes[index].reset();
+      between();
+      // (psinode turns deltas on before the node has its name: a node that
+      // is the chain's only producer opens a block as soon as it has it)
+      nodes.nodes[index] = std::make_unique<TestNode<Node>>(
+          ctx, producer, std::make_shared<CompoundProver>(), std::move(db),
+          std::filesystem::path{}, [](Node& node) { node.chain().stateDeltas = true; });
+   }
+}  // namespace
+
+// Section 6, "At start": the head's entry has the reference and the file of
+// the delta is gone. The node goes on: it holds the header of the next
+// block to the reference in its store.
+TEST_CASE("state deltas: after a stop a node checks the next header by the reference in its store",
+          "[deltas]")
+{
+   TEST_START(logger);
+
+   boost::asio::io_context ctx;
+   NodeSet<cft_node>       nodes(ctx);
+   auto                    producers = makeAccounts({"a", "b", "c"});
+   for (auto prod : producers)
+      nodes.add(prod);
+   for (int i = 0; i < 3; ++i)
+      nodes[i].chain().stateDeltas = true;
+   nodes.connect_all();
+   boot<CftConsensus>(nodes[0], producers);
+   runFor(ctx, 30s);
+
+   const std::size_t stopped = 2;
+   const auto        headId  = nodes[stopped].chain().get_head_state()->blockId();
+   const auto        headNum = nodes[stopped].chain().get_head_state()->blockNum();
+   REQUIRE(headNum > 5);
+   const auto ref = nodes[stopped].chain().deltaOf(nodes[stopped].chain().get_head_state());
+   REQUIRE(ref.has_value());
+   const auto file = nodes[stopped].chain().deltaFile(headId);
+   REQUIRE(std::filesystem::exists(file));
+
+   // the file of the head's delta is lost while the node is down
+   restart(nodes, stopped, producers[stopped], [&] { std::filesystem::remove(file); });
+
+   auto& chain = nodes[stopped].chain();
+   REQUIRE(chain.get_head_state()->blockId() == headId);
+   CHECK(!fileOf(chain, headId).has_value());
+   // nothing in memory and no file: the store
+   auto named = chain.deltaOf(chain.get_head_state());
+   REQUIRE(named.has_value());
+   CHECK(*named == *ref);
+
+   nodes.connect_all();
+   runFor(ctx, 30s);
+   auto final_state = nodes[0].chain().get_head_state();
+   CHECK(final_state->blockNum() > headNum + 5);
+   CHECK(chain.get_head_state()->blockId() == final_state->blockId());
+   // the block it stopped on is in its chain, and the next one names the
+   // delta the store named
+   CHECK(chain.get_block_id(headNum) == headId);
+   auto next = chain.get_block_by_num(headNum + 1);
+   REQUIRE(next);
+   auto previousDelta = (*next)->block().header().previousDelta().unpack();
+   REQUIRE(previousDelta.has_value());
+   CHECK(*previousDelta == *ref);
+}
+
+// The same for a producer: the block it makes after the stop names the
+// delta of its head by the reference in its store.
+TEST_CASE("state deltas: after a stop a producer names its head's delta by the reference in its store",
+          "[deltas]")
+{
+   TEST_START(logger);
+
+   boost::asio::io_context ctx;
+   NodeSet<cft_node>       nodes(ctx);
+   auto                    producers = makeAccounts({"a"});
+   nodes.add(producers[0]);
+   nodes[0].chain().stateDeltas = true;
+   boot<CftConsensus>(nodes[0], producers);
+   runFor(ctx, 10s);
+
+   const auto headId  = nodes[0].chain().get_head_state()->blockId();
+   const auto headNum = nodes[0].chain().get_head_state()->blockNum();
+   REQUIRE(headNum > 5);
+   const auto ref = nodes[0].chain().deltaOf(nodes[0].chain().get_head_state());
+   REQUIRE(ref.has_value());
+   const auto file = nodes[0].chain().deltaFile(headId);
+   REQUIRE(std::filesystem::exists(file));
+
+   restart(nodes, 0, producers[0], [&] { std::filesystem::remove(file); });
+
+   auto& chain = nodes[0].chain();
+   REQUIRE(chain.get_head_state()->blockId() == headId);
+   runFor(ctx, 30s);
+   CHECK(chain.get_head_state()->blockNum() > headNum + 5);
+   CHECK(chain.get_block_id(headNum) == headId);
+   auto next = chain.get_block_by_num(headNum + 1);
+   REQUIRE(next);
+   auto previousDelta = (*next)->block().header().previousDelta().unpack();
+   REQUIRE(previousDelta.has_value());
+   CHECK(*previousDelta == *ref);
+   // (the file of the head's delta was not made again: nothing asks it)
+   CHECK(!fileOf(chain, headId).has_value());
+}
+
+// Section 1, rule 6: a node that has no reference of the delta of its head
+// neither runs nor produces the next block. No way of getting a state
+// leaves a node there; here the chain so far was run without deltas, so
+// its entries have none.
+TEST_CASE("state deltas: a node without the reference of its head's delta does not run the next block",
+          "[deltas]")
+{
+   TEST_START(logger);
+
+   boost::asio::io_context ctx;
+   NodeSet<bft_node>       nodes{ctx};
+   nodes.add(makeAccounts({"a", "main"}));
+   nodes.partition(NetworkPartition::all());
+   boot<BftConsensus>(nodes[0], makeAccounts({"a", "b", "c", "d"}));
+   runFor(ctx, 1s);
+
+   auto& chain  = nodes[0].chain();
+   auto  head   = [&] { return chain.get_head_state()->info.blockId; };
+   auto  rootId = head();
+   chain.stateDeltas = true;
+   const auto text = "this node has no reference of the state delta of block " +
+                     loggers::to_string(rootId);
+   CHECK_THROWS_WITH(chain.deltaOf(chain.get_head_state()),
+                     Catch::Matchers::ContainsSubstring(text));
+
+   // a block on it is not run, whatever its header names
+   auto bare = makeBlock(nodes.nodes[0]->head(), "b", 5);
+   auto with = [&](std::optional<StateDeltaRef> ref)
+   {
+      SignedBlock copy                = bare.block.block->unpack();
+      copy.block.header.previousDelta = ref;
+      return BlockMessage{copy};
+   };
+   auto send = [&](const auto& message)
+   {
+      nodes[1].sendto(nodes[0].producer_name(), message);
+      ctx.poll();
+      nodes[1].sendto(nodes[0].producer_name(), makeViewChange("b", 5));
+      nodes[1].sendto(nodes[0].producer_name(), makeViewChange("d", 5));
+      ctx.poll();
+   };
+   send(with(std::nullopt));
+   CHECK(head() == rootId);
+   send(with(StateDeltaRef{Checksum256{}, 14}));
+   CHECK(head() == rootId);
+}
+
+TEST_CASE("state deltas: a producer without the reference of its head's delta does not produce",
+          "[deltas]")
+{
+   TEST_START(logger);
+
+   boost::asio::io_context ctx;
+   NodeSet<cft_node>       nodes(ctx);
+   auto                    producers = makeAccounts({"a"});
+   nodes.add(producers[0]);
+   boot<CftConsensus>(nodes[0], producers);
+   runFor(ctx, 10s);
+
+   auto& chain = nodes[0].chain();
+   // (a block may be open: the one being made closes as a block without a delta)
+   chain.stateDeltas = true;
+   const auto text = "this node has no reference of the state delta of block ";
+   CHECK_THROWS_WITH(runFor(ctx, 10s), Catch::Matchers::ContainsSubstring(text));
+   // no block is left open
+   CHECK(chain.getBlockContext() == nullptr);
 }
