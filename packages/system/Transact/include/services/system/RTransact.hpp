@@ -17,10 +17,14 @@ namespace SystemService
    // UnverifiedTransactionRecord with hasError == false for the id.
    struct TransactionData
    {
-      psibase::Checksum256       id;
+      psibase::Checksum256 id;
+      // It came from another producer (`recv`), not from a client of this
+      // node: this node does not send it to the producers
+      // (gofractally/psibase#2478; see RTransact::recv).
+      bool                       received = false;
       psibase::SignedTransaction trx;
    };
-   PSIO_REFLECT(TransactionData, id, trx)
+   PSIO_REFLECT(TransactionData, id, received, trx)
 
    using TransactionDataTable = psibase::Table<TransactionData, &TransactionData::id>;
    PSIO_REFLECT_TYPENAME(TransactionDataTable)
@@ -30,9 +34,10 @@ namespace SystemService
    struct TransactionDataView
    {
       psibase::Checksum256                        id;
+      bool                                        received = false;
       psio::pssz_view<psibase::SignedTransaction> trx;
    };
-   PSIO_REFLECT(TransactionDataView, id, trx)
+   PSIO_REFLECT(TransactionDataView, id, received, trx)
 
    struct PendingTransactionRecord
    {
