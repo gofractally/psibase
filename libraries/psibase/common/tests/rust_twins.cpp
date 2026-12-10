@@ -308,7 +308,25 @@ namespace
          two.proofs         = {{{{'\xa1'}}, {}}};
          auto bare          = two;
          bare.proofs.reset();
-         f.add<Block>("Block", {Block{}, empty, two, bare});
+         // The record of failed events and the commits to delta sets
+         // (doc/consensus/header-v2.md, section 10;
+         // delta-set-attestation.md, section 3): each alone, and both on
+         // a block without its proofs section, where the place of the
+         // proofs stays
+         DeltaCommit commit{.producer = AccountNumber{"prod"}, .through = 255};
+         commit.commit[0]  = 0xc0;
+         commit.commit[31] = 0x0c;
+         commit.proof      = {'\x09', '\x08', '\x07'};
+         DeltaCommit unsignedCommit{.producer = AccountNumber{"other"}, .through = 255};
+         f.add<DeltaCommit>("DeltaCommit", {DeltaCommit{}, commit, unsignedCommit});
+         auto withRecord           = two;
+         withRecord.failedEvents   = std::vector<char>{0, 12, 0, 3, 0x44, 4};
+         auto withCommits          = two;
+         withCommits.deltaCommits  = std::vector{commit};
+         auto bareWithBoth         = bare;
+         bareWithBoth.failedEvents = std::vector<char>{};
+         bareWithBoth.deltaCommits = std::vector{commit, unsignedCommit};
+         f.add<Block>("Block", {Block{}, empty, two, bare, withRecord, withCommits, bareWithBoth});
          f.add<SignedBlock>("SignedBlock",
                             {SignedBlock{}, SignedBlock{two, {'\x5b', '\x5b'}, {}},
                              SignedBlock{bare, {'\x5b'}, std::vector<char>{'\x0a'}}});
