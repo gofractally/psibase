@@ -43,14 +43,14 @@ page.
    opened as you on this device, and one press takes you through
    "Continue as" and back. A new account is sent 100 PSI, which waits in
    the wallet: accept it.
-3. **Open the Bridge** from the list. The first time, press **Let the
+3. **Open the Token Bridge** from the list. The first time, press **Let the
    bridge see your balances**: the wallet's own page comes up on top, and
    **Approve** there lets the bridge list what you can send.
 4. **Send.** Choose PSI, type an amount, and in **To** type
    `bobbydemo@closed.localhost:8843`. Press **Send**.
    - The first time you send to a network, the page shows its name and
      asks you to **Continue**.
-   - A bar at the top of the home page says **Bridge wants to open
+   - A bar at the top of the home page says **Token Bridge wants to open
      bridge.closed.localhost:8843 in a new window**. Press **Open**.
      (A page inside the home page cannot open a window itself: the home
      page asks you, so that nothing opens unasked.)
@@ -68,7 +68,7 @@ page.
      pays the little it costs there. The tokens go to the receiver you
      named, whoever delivers.
 5. **On the other network**, as the receiver, open
-   https://home.closed.localhost:8843/ and the **Bridge**: the tokens
+   https://home.closed.localhost:8843/ and the **Token Bridge**: the tokens
    are under **Arrived for you**. **Take into balance** brings the
    wallet's page up on top (twice the first time for a token you have
    not held before: to hold it, then to move it).
@@ -144,7 +144,7 @@ does.
 - You can also start in the **Wallet**: in its **Send** form type
   `bobbydemo@closed.localhost:8843` in **To**. It says that the account
   is on another network and that the bridge takes it there; **Continue**
-  opens the Bridge with the form filled.
+  opens the Token Bridge with the form filled.
 
 ## 2. The terminal views, in the browser's Terminal app
 
@@ -152,7 +152,7 @@ Every app has a text screen (keyboard only). In the browser they run in
 the **Terminal** app, in the home page's list. It opens on a list of
 your apps, each with a line of what you have there (the Wallet's line is
 your PSI balance). An app's number, or the arrow keys and Enter, opens
-its screen: the Bridge is in the list. Esc goes back.
+its screen: the Token Bridge is in the list. Esc goes back.
 
 What the bridge's screen does there today:
 
@@ -161,7 +161,7 @@ What the bridge's screen does there today:
   Enter. It sends, and says `It is on its way. Finish it on the
   bridge's page:` with the page's address. A text screen cannot open the
   other network's window, so the transfer is finished on the page: open
-  the Bridge and press **Finish on closed.localhost:8843** on the
+  the Token Bridge and press **Finish on closed.localhost:8843** on the
   transfer's row. One press.
 - **Send to a network for the first time:** it sends nothing and shows
   the bridge's page's address with the form already filled
@@ -169,7 +169,7 @@ What the bridge's screen does there today:
   the form is filled, and **Send** goes on as in the first way. The
   address is shown as text: copy it.
 - A send that needs the wallet's approval is told so on the text screen
-  and is not shown the approval there: send from the Bridge's page instead.
+  and is not shown the approval there: send from the Token Bridge's page instead.
 - Everything else on the screen (what arrived, taking it into the
   balance, what you sent, taking back) works as in a real terminal.
 
@@ -243,7 +243,7 @@ In the bridge:
 - A network is written with its port (`closed.localhost:8843`) wherever
   it is named, because that is its address on this machine.
 - Sending from the Terminal app's text screen is finished on the
-  Bridge's page (see the second way).
+  Token Bridge's page (see the second way).
 - The demo does not run the carrier program. With `CARRIER=1` the start
   script runs it both ways: it then delivers what nobody finished.
   Nothing above needs it.
