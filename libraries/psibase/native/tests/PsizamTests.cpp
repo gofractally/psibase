@@ -23,6 +23,7 @@
 #include <psibase/Watchdog.hpp>
 #include <psibase/serviceEntry.hpp>
 #include <psibase/finally.hpp>
+#include <psibase/indexRequests.hpp>
 #include <psio/pssz.hpp>
 #include <psio/pssz_view.hpp>
 #include <psibase/VmEngine.hpp>
@@ -820,6 +821,85 @@ TEST_CASE("A service's writes to the rows of attesting are as the vectors say",
    CHECK(refused >= 7);
    CHECK(nothing >= 2);
    CHECK(refused + nothing == cases.Size());
+}
+
+// The row of the settings of index requests (native table 24,
+// IndexConfigRow) is a row a privileged service writes and removes: its
+// put is held to the row's write check, whose words are the Rust node's
+// (verify_index_config_row in rust/node/psinode-native/src/
+// native_functions.rs), and its removal is taken, after which the
+// defaults hold (7, 1,000, no root service).
+TEST_CASE("A service writes and removes the row of the index settings",
+          "[index-config][service-writes]")
+{
+   NativeService               fixture;
+   auto                        mode = psibase::DbMode::transaction();
+   psibase::TransactionContext transaction{fixture.block, fixture.signedTransaction, fixture.trace,
+                                           mode};
+   auto                        action = fixture.action();
+   psibase::ActionTrace        trace;
+   psibase::ActionContext      context{transaction, action, trace};
+   psibase::NativeFunctions    host{
+       fixture.block.db,
+       transaction,
+       mode,
+          {.codeNum = fixture.service, .flags = psibase::CodeRow::isPrivileged},
+       &context};
+   auto       handle = host.kvOpen(static_cast<uint32_t>(psibase::DbId::native), {},
+                                   static_cast<uint32_t>(psibase::KvMode::write));
+   const auto stored = [&](const std::vector<char>& key) -> std::optional<std::vector<char>>
+   {
+      auto row = fixture.block.db.kvGetRaw(psibase::DbId::native, key);
+      if (!row)
+         return std::nullopt;
+      return std::vector<char>(row->begin(), row->end());
+   };
+   const auto refusal = [&](const std::vector<char>& key,
+                            const std::vector<char>& value) -> std::string
+   {
+      try
+      {
+         host.kvPut(handle, key, value);
+      }
+      catch (std::exception& e)
+      {
+         return e.what();
+      }
+      return "";
+   };
+   const std::vector<char> key{0, 24, 0};
+   REQUIRE(!stored(key));
+
+   // The row with a root service named and other limits is taken
+   psibase::IndexConfigRow row{.maxCannotFailEventsPerTransaction = 3,
+                               .maxCannotFailEventsPerBlock       = psibase::maxBlockIndexEvents,
+                               .eventRootService = psibase::AccountNumber{"merkle"}};
+   const auto              packed = psio::to_pssz(row);
+   CHECK(packed.size() == 16);
+   CHECK(refusal(key, packed) == "");
+   CHECK(stored(key) == std::optional{packed});
+
+   // What is not the row leaves the row there as it was
+   auto shorter = packed;
+   shorter.resize(12);
+   auto longer = packed;
+   longer.push_back(0);
+   CHECK(refusal(key, shorter) == "IndexConfigRow has invalid format");
+   CHECK(refusal(key, longer) == "IndexConfigRow has invalid format");
+   CHECK(refusal(key, {}) == "IndexConfigRow has invalid format");
+   CHECK(refusal({0, 24, 0, 0}, packed) == "IndexConfigRow has incorrect key");
+   CHECK(refusal({0, 24, 1}, packed) == "IndexConfigRow has incorrect key");
+   row.maxCannotFailEventsPerBlock = psibase::maxBlockIndexEvents + 1;
+   CHECK(refusal(key, psio::to_pssz(row)) ==
+         "maxCannotFailEventsPerBlock is more than the index requests a block may hold");
+   CHECK(stored(key) == std::optional{packed});
+   CHECK(!stored({0, 24, 0, 0}));
+   CHECK(!stored({0, 24, 1}));
+
+   // Its removal is taken, and so is the removal of a key with no row
+   CHECK_NOTHROW(host.kvRemove(handle, key));
+   CHECK(!stored(key));
+   CHECK_NOTHROW(host.kvRemove(handle, key));
 }
 
 // A service's ordinary write does not check what a row declares

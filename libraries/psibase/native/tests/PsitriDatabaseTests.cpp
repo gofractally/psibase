@@ -22,6 +22,7 @@
 #include <psibase/Socket.hpp>
 #include <psibase/api.hpp>
 #include <psibase/db.hpp>
+#include <psibase/indexRequests.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/stateDelta.hpp>
 #include <psibase/stateDeltaMerger.hpp>
@@ -1770,8 +1771,6 @@ TEST_CASE("the deltas of the vectors with events0 are refused when they are appl
 // it wrote. The row is held to the write check of the table its key names
 // (verifyNativeRowOfDelta), and the refusal is that check's own text after
 // the table. A record of another database is not looked at.
-// (Table 24, the configuration of the index threads, gets its line when
-// that table is here: it is not among the tables tried below.)
 TEST_CASE("a record of native in a delta is held to the write check of its table",
           "[storage][psitri][state-delta][native-rows]")
 {
@@ -1872,6 +1871,11 @@ TEST_CASE("a record of native in a delta is held to the write check of its table
         packed(WasmConfigRow{})},
        {7, "ConfigRow", configKey, packed(ConfigRow{})},
        {12, "ScheduledSnapshotRow", keyOf(snapshot.key()), packed(snapshot)},
+       // (the settings of index requests: 16 bytes, every member a number.
+       // Bytes that are all ones are a row whose limit for a block is
+       // more than a block may hold)
+       {24, "IndexConfigRow", keyOf(IndexConfigRow{}.key()), packed(IndexConfigRow{}), {},
+        "maxCannotFailEventsPerBlock is more than the index requests a block may hold"},
        // (a row of one length, every member a number: any bytes of that
        // length are a row, of another checkpoint and producer)
        {25, "DeltaCommitRow", keyOf(commit.key()), packed(commit), {},
@@ -1955,6 +1959,26 @@ TEST_CASE("a record of native in a delta is held to the write check of its table
       const auto got    = after(putOf(sd::dbNative, configKey, packed(limits)), configKey);
       CHECK(got.refusal == text(7, "maxKeySize too big for the storage engine"));
       CHECK(got.row == std::optional{packed(ConfigRow{})});
+   }
+   {
+      // (the settings of index requests: a root service named, the most a
+      // block may hold, and one more)
+      const auto key = keyOf(IndexConfigRow{}.key());
+      CHECK(key == sd::Bytes{0, 24, 0});
+      IndexConfigRow row;
+      row.eventRootService            = AccountNumber{"merkle"};
+      row.maxCannotFailEventsPerBlock = maxBlockIndexEvents;
+      {
+         const auto got = after(putOf(sd::dbNative, key, packed(row)), key);
+         CHECK(got.refusal == "");
+         CHECK(got.row == std::optional{packed(row)});
+      }
+      row.maxCannotFailEventsPerBlock = maxBlockIndexEvents + 1;
+      const auto got                  = after(putOf(sd::dbNative, key, packed(row)), key);
+      CHECK(
+          got.refusal ==
+          text(24, "maxCannotFailEventsPerBlock is more than the index requests a block may hold"));
+      CHECK(!got.row);
    }
    for (auto table : {transactionWasmConfigTable, proofWasmConfigTable})
    {
