@@ -543,7 +543,7 @@ namespace psibase::http
                       ", the block before the trusted block");
       // The join is at the block it was for, and every header after what
       // it applied led to the trusted block: the state is one a node
-      // starts on.
+      // starts on. (Join::finish has removed the mark.)
       pauseFor("unmark");
       join.unmark();
       {
