@@ -514,6 +514,30 @@ fails."
        same message, or goes back to the person with the higher figure,
        which is a new question; it never states more than the person was
        shown, and never pushes a claim it knows will fail.
+       **Accepted by the owner (12-09):** "I suppose a client could run the
+       signature several times to see which one costs the least gas... that
+       is a client side optimization." Signing more than once, to pick the
+       cheapest or one at or under the figure shown, is ALLOWED and is the
+       CLIENT's optimization, not a rule of the design. The rule stays:
+       billed what the claim states; fails only if understated. Two limits:
+       - *A key held by a passkey or other hardware* signs once for each
+         press, so the client cannot loop. There the figure shown must be
+         the BOUND (the measured maximum with its headroom), and a signature
+         that meters above it is a new question.
+       - *A software key with deterministic signing* gives the same
+         signature every time. The vault's signer is that today: "ECDSA
+         over the 32 bytes given, with no further hashing. Deterministic
+         nonce (RFC 6979), low S"
+         (`packages/user/Vault/ui/src/core.ts:261-264`; the call,
+         `packages/user/Vault/ui/src/keystore-codec.ts:97-99`, takes only
+         `lowS`). So as it is it cannot produce a second signature of the
+         same message. The library it uses (`@noble/curves`) can mix extra
+         randomness into the nonce; the vault's signer does not pass any.
+         Doing so would be a change to the vault's signing path, and
+         **NOT ESTABLISHED:** whether anything relies on the vault's
+         signatures being repeatable. Without it, the only other way to a
+         different signature is a different message (the transaction built
+         again, for example with another expiration).
      - *The spread is not small:* the figure shown is the measured maximum
        (with its stated headroom), the claim states that, and the person
        usually pays more than the check used; or the question is asked in
