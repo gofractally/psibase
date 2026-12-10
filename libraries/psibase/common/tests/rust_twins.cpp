@@ -389,6 +389,21 @@ namespace
                .proof        = {'\xcc', '\xcc', '\xcc', '\xcc'},
                .finality     = ProducerChangeFinality{
                    9, {{'\x08', '\x08'}, {'\x09'}}, {'\xdd', '\xdd', '\xdd'}}}});
+      {
+         DeltaRevealRecord unproven{.reveal = 13, .through = 9};
+         unproven.id[0]  = 0x99;
+         unproven.id[31] = 0x09;
+         auto byConfirm      = unproven;
+         byConfirm.headers   = {{'\x0d', '\x0d', '\x0d'}, {'\x0e'}};
+         byConfirm.proofKind = DeltaRevealRecord::blockConfirm;
+         byConfirm.proof     = {'\xcc', '\xcc', '\xcc', '\xcc'};
+         auto bySignature      = unproven;
+         bySignature.headers   = {{'\x0d', '\x0d', '\x0d'}};
+         bySignature.proofKind = DeltaRevealRecord::endSignature;
+         bySignature.proof     = {'\x5b', '\x5b'};
+         f.add<DeltaRevealRecord>("DeltaRevealRecord",
+                                  {DeltaRevealRecord{}, unproven, byConfirm, bySignature});
+      }
       f.add<ScheduledSnapshotRow>("ScheduledSnapshotRow",
                                   {ScheduledSnapshotRow{}, ScheduledSnapshotRow{77}});
       f.add<LogTruncateRow>("LogTruncateRow", {LogTruncateRow{}, LogTruncateRow{9}});
