@@ -257,7 +257,7 @@ impl StateDeltas {
             totals.written_bytes += made.written_bytes;
             totals.thread_time += made.thread_time;
             log::debug!(
-                target: "state-delta",
+                target: "psinode",
                 "block {}: delta {} bytes ({} put, {} remove, {} part) of {} writes, {} bytes; {:?}",
                 psibase::get_block_num(block_id),
                 made.reference.size,

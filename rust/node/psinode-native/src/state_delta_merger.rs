@@ -92,7 +92,7 @@ impl MergeThread {
             .name("state-delta-merge".to_string())
             .spawn(move || {
                 if let Err(e) = run(database, &deltas, params, &thread_slot, &thread_stop) {
-                    log::error!(target: "state-delta", "The merge thread has stopped: {e}");
+                    log::error!(target: "psinode", "The merge thread has stopped: {e}");
                 }
             })
             .map_err(|e| format!("state delta merge thread: {e}"))?;
@@ -171,12 +171,12 @@ fn run(database: SharedDatabaseRef, deltas: &Path, params: Params, slot: &Slot, 
                 };
                 match merger.checkpoint(checkpoint, &mut block_delta) {
                     Ok(set) => {
-                        log::info!(target: "state-delta", "Delta set at block {checkpoint}: {} ({} deltas)", psio::hex::to_hex(&set.id), set.entries.len());
+                        log::info!(target: "psinode", "Delta set at block {checkpoint}: {} ({} deltas)", psio::hex::to_hex(&set.id), set.entries.len());
                         publish(slot, &merger);
                         done = true;
                     }
                     // (a file that is still being written: looked for again)
-                    Err(e) if missing => log::debug!(target: "state-delta", "checkpoint {checkpoint} waits: {e}"),
+                    Err(e) if missing => log::debug!(target: "psinode", "checkpoint {checkpoint} waits: {e}"),
                     Err(e) => return Err(format!("checkpoint {checkpoint}: {e}")),
                 }
             }
