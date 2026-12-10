@@ -540,18 +540,35 @@ pub fn keep_schedule(sets: &Path, schedule: &Schedule) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The checkpoint a file of the sets directory is named for: `name` is
+/// exactly what [`schedule_file`] writes, eight lower-case hex digits and
+/// `suffix`. Any other name is not a file of ours and names no checkpoint:
+/// a number is not read out of it (a reader of numbers takes `+0000007`,
+/// and the file `00000007` is another file).
+pub fn checkpoint_of_name(name: &str, suffix: &str) -> Option<u32> {
+    let digits = name.strip_suffix(suffix)?;
+    let number = u32::from_str_radix(digits, 16).ok()?;
+    (format!("{number:08x}") == digits).then_some(number)
+}
+
+/// The block a file among the block deltas is named for: `name` is exactly
+/// a block id in upper-case hex and `.delta`, as the node writes it, and a
+/// block's id begins with its number. Any other name names no block.
+pub fn block_of_delta_name(name: &str) -> Option<u32> {
+    let id = name.strip_suffix(".delta")?;
+    if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b)) {
+        return None;
+    }
+    u32::from_str_radix(&id[..8], 16).ok()
+}
+
 /// The newest checkpoint below `before` whose schedule is kept in `sets`
 /// ([`keep_schedule`]), with that schedule. `None`: there is none.
 pub fn schedule_before(sets: &Path, before: u32) -> Option<Schedule> {
     let mut found: Option<u32> = None;
     for file in std::fs::read_dir(sets).ok()?.flatten() {
         let name = file.file_name();
-        let Some(checkpoint) = name
-            .to_str()
-            .and_then(|name| name.strip_suffix(".state"))
-            .filter(|digits| digits.len() == 8)
-            .and_then(|digits| u32::from_str_radix(digits, 16).ok())
-        else {
+        let Some(checkpoint) = name.to_str().and_then(|name| checkpoint_of_name(name, ".state")) else {
             continue;
         };
         if checkpoint < before && found.is_none_or(|best| checkpoint > best) {

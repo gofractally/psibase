@@ -63,12 +63,11 @@ pub fn state_file(deltas: &Path) -> PathBuf {
 /// `directory`, found by its name alone: a block's id begins with its
 /// number. `None`: there is none, or more than one (forks).
 pub fn block_delta_by_number(directory: &Path, number: u32) -> Option<PathBuf> {
-    let prefix = format!("{number:08X}");
     let mut found = None;
     for file in std::fs::read_dir(directory).ok()?.flatten() {
         let name = file.file_name();
         let name = name.to_string_lossy();
-        if name.len() == 70 && name.starts_with(&prefix) && name.ends_with(".delta") {
+        if crate::state_delta_set::block_of_delta_name(&name) == Some(number) {
             if found.is_some() {
                 return None;
             }

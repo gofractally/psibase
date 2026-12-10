@@ -33,7 +33,7 @@
 //! is counted again from the restart: longer, never shorter).
 
 use crate::state_delta_merger::{merged_directory, sets_directory};
-use crate::state_delta_set::{schedule_file, set_id, Schedule};
+use crate::state_delta_set::{block_of_delta_name, checkpoint_of_name, schedule_file, set_id, Schedule};
 use psibase::Checksum256;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -234,12 +234,7 @@ pub fn kept_schedules(sets: &Path) -> BTreeMap<u32, (BTreeSet<Checksum256>, u64,
     let Ok(files) = std::fs::read_dir(sets) else { return found };
     for file in files.flatten() {
         let name = file.file_name();
-        let Some(checkpoint) = name
-            .to_str()
-            .and_then(|name| name.strip_suffix(".state"))
-            .filter(|digits| digits.len() == 8)
-            .and_then(|digits| u32::from_str_radix(digits, 16).ok())
-        else {
+        let Some(checkpoint) = name.to_str().and_then(|name| checkpoint_of_name(name, ".state")) else {
             continue;
         };
         let Some(schedule) = std::fs::read_to_string(file.path())
@@ -256,8 +251,19 @@ pub fn kept_schedules(sets: &Path) -> BTreeMap<u32, (BTreeSet<Checksum256>, u64,
     found
 }
 
-fn id_of_name(name: &str) -> Option<Checksum256> {
+/// The id of the block a block delta's file is named for
+/// ([`block_of_delta_name`]: exactly the name the node writes).
+fn block_id_of_name(name: &str) -> Option<Checksum256> {
+    block_of_delta_name(name)?;
     Checksum256::try_from(psio::hex::from_hex(name.strip_suffix(".delta")?).ok()?).ok()
+}
+
+/// The id a merged delta's file is named for: exactly what the merger
+/// writes. Any other name names none.
+fn id_of_name(name: &str) -> Option<Checksum256> {
+    let id = Checksum256::try_from(psio::hex::from_hex(name.strip_suffix(".delta")?).ok()?).ok()?;
+    let written = crate::state_delta_set::file_of(Path::new(""), &id);
+    (written.file_name().and_then(|n| n.to_str()) == Some(name)).then_some(id)
 }
 
 /// What [`check`] found of one set that is kept.
@@ -464,7 +470,7 @@ impl Pruner {
             if let Ok(files) = std::fs::read_dir(&sets) {
                 for file in files.flatten() {
                     let name = file.file_name();
-                    let Some(checkpoint) = name.to_str().and_then(|n| n.strip_suffix(".set")).and_then(|d| u32::from_str_radix(d, 16).ok()) else {
+                    let Some(checkpoint) = name.to_str().and_then(|n| checkpoint_of_name(n, ".set")) else {
                         continue;
                     };
                     if attested.is_some_and(|a| checkpoint < a) && !schedule_file(&sets, checkpoint).exists() {
@@ -501,8 +507,8 @@ impl Pruner {
             for file in files.flatten() {
                 let path = file.path();
                 let name = file.file_name();
-                let Some(name) = name.to_str().filter(|n| n.len() == 70 && n.ends_with(".delta")) else { continue };
-                let Some(number) = u32::from_str_radix(&name[..8], 16).ok() else { continue };
+                let Some(name) = name.to_str() else { continue };
+                let Some(number) = block_of_delta_name(name) else { continue };
                 let bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
                 match block_delta(number, &view) {
                     Ok(()) => self.remove(&path, &mut freed, &mut removed),
@@ -510,7 +516,7 @@ impl Pruner {
                     Err(keep) => {
                         // A block of a fork that was abandoned.
                         let foreign = number <= irreversible
-                            && id_of_name(name).is_some_and(|id| canonical(number).is_some_and(|own| own != id));
+                            && block_id_of_name(name).is_some_and(|id| canonical(number).is_some_and(|own| own != id));
                         if foreign {
                             let deadline = *self.forks.entry(path.clone()).or_insert(now + grace(bytes, self.rate));
                             if deadline <= now && !leases.iter().any(|l| number >= l.from_block.min(l.set.unwrap_or(u32::MAX))) {
@@ -731,7 +737,7 @@ mod tests {
             format!("{number:08X}{}.delta", format!("{fork:02X}").repeat(28))
         }
         fn block_id(number: u32, fork: u8) -> Checksum256 {
-            id_of_name(&Files::block(number, fork)).unwrap()
+            block_id_of_name(&Files::block(number, fork)).unwrap()
         }
         fn attested_id(&self, checkpoint: u32) -> Checksum256 {
             kept_schedules(&sets_directory(&self.deltas))[&checkpoint].2
@@ -891,5 +897,52 @@ mod tests {
         assert!(!files.deltas.join(Files::block(17, 0xAB)).exists());
         assert!(files.deltas.join(Files::block(17, 0)).exists(), "this chain's block 17");
         assert!(files.deltas.join(Files::block(25, 0xAB)).exists(), "block 25 is not irreversible");
+    }
+
+    /// A file whose name is not exactly what this node writes is not a
+    /// file of ours: no number is read out of it, and it is left alone.
+    #[test]
+    fn a_name_that_is_not_exactly_the_digits_names_nothing() {
+        assert_eq!(checkpoint_of_name("00000007.state", ".state"), Some(7));
+        assert_eq!(checkpoint_of_name("0000001f.set", ".set"), Some(31));
+        for name in ["+0000007.state", "-0000007.state", "7.state", "000000007.state", "0000001F.state", " 0000007.state", "00000007.set", "00000007.state.state"] {
+            assert_eq!(checkpoint_of_name(name, ".state"), None, "{name}");
+        }
+        let block = Files::block(6, 0);
+        assert_eq!(block_of_delta_name(&block), Some(6));
+        let plus = format!("+{}", &block[1..]);
+        let lower = block.replace("0000", "000a").to_lowercase();
+        // Seventy bytes, and the eighth is in the middle of a letter.
+        let letter = format!("0000000\u{e9}{}", &block[9..]);
+        assert_eq!(letter.len(), 70);
+        for name in [&plus, &lower, &letter, &block[1..].to_string(), &format!("{block}.delta")] {
+            assert_eq!(block_of_delta_name(name), None, "{name}");
+        }
+        assert!(block_id_of_name(&block).is_some());
+        assert_eq!(block_id_of_name(&plus), None);
+        // A merged delta's file: exactly the name the merger writes.
+        let merged = crate::state_delta_set::file_of(Path::new(""), &id(3));
+        let merged = merged.file_name().unwrap().to_str().unwrap();
+        assert_eq!(id_of_name(merged), Some(id(3)));
+        let other_case = if merged.to_uppercase() != merged { merged.to_uppercase().replace(".DELTA", ".delta") } else { merged.to_lowercase() };
+        for name in [format!("+{}", &merged[1..]), merged[1..].to_string(), format!(" {merged}"), other_case] {
+            assert_eq!(id_of_name(&name), None, "{name}");
+        }
+
+        let files = Files::new("names");
+        let sets = sets_directory(&files.deltas);
+        std::fs::rename(sets.join("00000007.state"), sets.join("+0000007.state")).unwrap();
+        assert!(!kept_schedules(&sets).contains_key(&7), "+0000007.state is not the schedule of the set at block 7");
+        assert!(crate::state_delta_set::schedule_before(&sets, 11).is_none());
+        std::fs::write(files.deltas.join(&plus), vec![0u8; 100]).unwrap();
+        std::fs::write(files.deltas.join(&letter), vec![0u8; 100]).unwrap();
+        let mut pruner = Pruner::new(&files.deltas, 0);
+        assert!(files.pass(&mut pruner, Some((15, files.attested_id(15)))));
+        assert!(!files.deltas.join(Files::block(6, 0)).exists(), "the delta of block 6 goes");
+        assert!(files.deltas.join(&plus).exists(), "a file that is not a block's delta stays");
+        assert!(files.deltas.join(&letter).exists());
+        assert_eq!(crate::state_delta_merger::block_delta_by_number(&files.deltas, 16), Some(files.deltas.join(Files::block(16, 0))));
+        std::fs::write(files.deltas.join(format!("00000010{}.delta", "+".repeat(56))), b"").unwrap();
+        assert_eq!(crate::state_delta_merger::block_delta_by_number(&files.deltas, 16), Some(files.deltas.join(Files::block(16, 0))));
     }
 }
