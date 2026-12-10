@@ -227,24 +227,8 @@ if (PHASE === "2") {
         await plainWords();
         return `${rows.join(" || ")}; facts: ${(await flat(t("network-facts"))).slice(0, 240)}; ${await shot("network-connected")}`;
     });
-    await step("Q3", "IN THE DOCK: the Bridge opens on its front page in a frame, with the same cards; History and Send are one press away and the dock's address follows", async () => {
-        await page.goto(`https://home.${rootA}/@bridge/`);
-        const frame = () => page.frames().find((f) => f.parentFrame() === page.mainFrame() && hostOf(f.url()) === `bridge.${rootA}`);
-        await until("the Bridge did not come up in the dock", async () => {
-            const connect = page.locator('#note:not([hidden]) [data-do="connect"]');
-            if (await connect.isVisible().catch(() => false)) await connect.click().catch(() => {});
-            const signIn = page.locator('#welcome:not([hidden]) [data-do="sign-in"]');
-            if (!frame() && (await signIn.isVisible().catch(() => false))) return false;
-            return !!frame() && (await frame().locator('[data-testid="networks"][data-loaded="true"]').count()) > 0;
-        }, 120000).catch(async (e) => { throw new Error(`${e.message}; the dock shows: ${(await flat(page.locator("body"))).slice(0, 300)}`); });
-        const f = frame();
-        const cards = await t("network-card", f).count();
-        const shotDock = await shot("dock-front");
-        await t("to-send", f).click();
-        await until("Send did not come up in the dock's frame", async () => (await frame()?.locator('main[data-testid="bridge"]').count()) > 0, 60000);
-        const address = page.url();
-        return `${cards} card(s) in the dock's frame; after Send the dock's address is ${address}; ${shotDock}; ${await shot("dock-send")}`;
-    });
+    // (The bridge inside the dock needs somebody signed in at the home page: ui/e2e/bridge.mjs walks it there, steps D1 to D4:
+    // the Bridge opens on this front page in its frame, and Send is one press from it.)
     await step("Q4", "EVERY ADDRESS GIVEN OUT BEFORE still lands where it did: another app's link on Send, the wallet's return, /account and a transfer's link on History, the page about a token, and the window another network opens", async () => {
         const seen = [];
         const at = async (address, check, what) => {
