@@ -8,6 +8,9 @@
 // address. In the dock the wallet's page is shown on top and the call
 // simply waits. Back here the page asks its plugin again, the same.
 
+/** The addresses such a visit arrives at: `/` (as they were given out while that was the whole bridge), Send and History. */
+const ownPath = (pathname: string) => pathname === "/" || pathname === "/send" || pathname === "/history";
+
 /** Where the wallet returns the person after a send's request is decided: the path the bridge's plugin gave it (`BACK_TO_SEND`). */
 export const BACK_TO_SEND = "back=send";
 /** Whether the page was opened at that return address. */
@@ -21,7 +24,7 @@ export const backToSend = (where: { pathname: string; search: string }): boolean
  */
 export const backToTake = (where: { pathname: string; search: string }): number | null => {
     const found = /^take-([0-9]{1,10})$/.exec(new URLSearchParams(where.search).get("back") ?? "");
-    return where.pathname === "/" && found ? Number(found[1]) : null;
+    return ownPath(where.pathname) && found ? Number(found[1]) : null;
 };
 
 /**
@@ -32,7 +35,7 @@ export const backToTake = (where: { pathname: string; search: string }): number 
  */
 export const handedOver = (where: { pathname: string; search: string }): { to: string; token: string; amount: string } | null => {
     const asked = new URLSearchParams(where.search);
-    if (where.pathname !== "/" || asked.has("back")) return null;
+    if (!ownPath(where.pathname) || asked.has("back")) return null;
     const short = (name: string, most: number) => (asked.get(name) ?? "").trim().slice(0, most);
     const [to, token, amount] = [short("to", 300), short("token", 32), short("amount", 40)];
     return to || token || amount ? { to, token, amount } : null;

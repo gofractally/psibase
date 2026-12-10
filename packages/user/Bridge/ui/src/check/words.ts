@@ -16,6 +16,7 @@ export type Asked = {
 };
 
 export const NOTHING_ASKED = "This window is opened by the bridge of another network, to check a transfer before it is sent and to receive it after. Nothing has asked yet.";
+export const TOLD_WHICH = "It asked which network this is, to connect it there, and was told. Nothing is signed here. You can go back to it.";
 export const NO_OPENER = "This window was not opened by another network's bridge. There is nothing to do here: close it.";
 export const SIGN_IN_FIRST = "Sign in here to answer: the answer is given as you, on this network.";
 export const FIRST_TIME = "You have not answered this site before. It learns from the answer whether that account can receive this here.";

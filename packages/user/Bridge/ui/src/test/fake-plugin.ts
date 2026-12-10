@@ -13,6 +13,8 @@ import {
     type Events,
     type Holdings,
     type Methods,
+    type Network,
+    type Offered,
     OWN_BALANCE,
     type Progress,
     STATE,
@@ -100,6 +102,9 @@ export class FakePlugin implements BridgePlugin {
     chainId = HERE;
     /** What a test adds to what the bridge says of token 12. */
     aboutMore: Partial<About> = {};
+    /** The networks this one knows, as their cards show them; and what an offer says beyond the played default. */
+    networkRows: Network[] = [];
+    offeredMore: Partial<Offered> = {};
     /** How many times `export` still answers that the transfer cannot be proven yet. */
     notReady = 0;
     /** What each chain has proven of its name, and what the relay app could not say of one. */
@@ -283,6 +288,23 @@ export class FakePlugin implements BridgePlugin {
                 if (!this.user) return done([]);
                 const ids = [...new Set([...this.sentRows.map((row) => row.to_chain), ...this.waitingRows.map((row) => row.from_chain)])];
                 return done(ids.map((id) => this.seen(id)));
+            }
+            case "networks":
+                return done(this.networkRows);
+            case "offered": {
+                // (Played: an offer's claim is the bytes of the chain's id as text.)
+                const chain = String.fromCharCode(...(a.claim as number[]));
+                const known = this.networkRows.find((row) => row.chain === chain);
+                return done({ chain, this_network: chain === HERE, known: known?.status ?? "", name_here: known?.name ?? "", changes: 2, any_one_producer: false, ...this.offeredMore });
+            }
+            case "connect": {
+                this.own();
+                const chain = String.fromCharCode(...(a.claim as number[]));
+                const name = String.fromCharCode(...(a.name_proof as number[]));
+                this.networkRows = [...this.networkRows, { chain, name, name_time: 1_797_000_000, same_name: false, provider: String(a.provider), status: "proposed", changes: 2, tokens: [], sent: "0", received: "0" }];
+                this.changed();
+                const called = name || String(a.provider);
+                return done({ chain, name, held: false, text: `${called} is now known to this network. It waits for this network's block producers to accept it; until then nothing can be sent to it or received from it.` });
             }
             case "about": {
                 // Token 12 is the wrapped token of the tests; 7 a token of this chain; no other exists.
