@@ -12,7 +12,7 @@ use psibase_client_plugin::host::{Action, Applied, Evidence, OutsideResponse};
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::store::Store;
 use relay_client_plugin::__dispatcher as plugin;
-use relay_client_plugin::api::{state, Carried, Connected, Described, Named, Network, Networks, Proven, Registered};
+use relay_client_plugin::api::{state, Back, Carried, Connected, Described, Linked, Named, Network, Networks, Offered, Proven, Reached, Registered, Wanted};
 use relay_core::{hex, message_key, CheckpointClaim, CheckpointProof, ClaimProof, EventsClaim, EventsProof, NameEvent, Record, RelayClaim, RelayProof};
 use std::collections::BTreeMap;
 
@@ -66,6 +66,10 @@ struct Other {
     /// message's block, whether its node can prove that block final).
     /// No entry: it keeps nothing of the message's block.
     by_block: BTreeMap<u64, (u32, bool)>,
+    /// What its relay answers `ownClaim` and `exportName` (none: it can
+    /// prove no name yet).
+    own_claim: Vec<u8>,
+    export_name: Option<Vec<u8>>,
 }
 
 struct Host {
@@ -113,6 +117,10 @@ struct Host {
     added: Vec<(u64, Vec<Action>, u8)>,
     /// Every transaction of its own it submitted.
     submitted: Vec<(Vec<Action>, Vec<Evidence>)>,
+    /// The views the plugin asked for: (route, request).
+    presented: Vec<(String, String)>,
+    /// Where it had the person returned to: (request, asker, path).
+    returned: Vec<(String, String, String)>,
     /// Everything else the plugin asked the host for.
     unplayed: Vec<String>,
     /// The app whose page's call is open.
@@ -153,13 +161,15 @@ impl Host {
             sent: Vec::new(),
             now: NOW,
             allowed: Vec::new(),
-            other: Other { id: there(), messages: BTreeMap::new(), irreversible: 100, claims_about: id(0xbb), name: None, by_block: BTreeMap::new() },
+            other: Other { id: there(), messages: BTreeMap::new(), irreversible: 100, claims_about: id(0xbb), name: None, by_block: BTreeMap::new(), own_claim: Vec::new(), export_name: None },
             tables: Store::default(),
             queries: Vec::new(),
             asked: Vec::new(),
             attached: Vec::new(),
             added: Vec::new(),
             submitted: Vec::new(),
+            presented: Vec::new(),
+            returned: Vec::new(),
             unplayed: Vec::new(),
             page: String::new(),
             next: 10,
@@ -217,6 +227,27 @@ impl Host {
                 })
                 .collect();
             fields.push(format!(r#""networks":{{"rows":[{}],"more":{}}}"#, rows.join(","), from + rows.len() < all.len()));
+        }
+        if query.contains("networksOf(chain: \"") || query.contains("network(channel: \"") {
+            // The channels here, as rows: what services declared, then the others.
+            let row = |channel: &String, chain: &String| {
+                let (name, time, _) = self.names.get(channel).cloned().unwrap_or_default();
+                let named = match name.is_empty() {
+                    true => r#""name":null,"description":"","nameTime":null"#.to_string(),
+                    false => format!(r#""name":"{name}","description":"what {name} says","nameTime":"{time}""#),
+                };
+                format!(r#"{{"channel":"{channel}","chain":"{chain}",{named},"sameName":[],"endorsed":false,"anyOneProducer":false,"changes":3,"latestCheckpoint":null}}"#)
+            };
+            let mut all: Vec<(String, String)> = self.listens.iter().map(|((_, chain), (channel, _))| (channel.clone(), chain.clone())).collect();
+            all.extend(self.channels.iter().map(|(channel, _, _)| (channel.clone(), there())));
+            if query.contains("networksOf(chain: \"") {
+                let of = quoted(query, "networksOf(chain: \"");
+                let rows: Vec<String> = all.iter().filter(|(_, chain)| *chain == of).map(|(channel, chain)| row(channel, chain)).collect();
+                fields.push(format!(r#""networksOf":[{}]"#, rows.join(",")));
+            } else {
+                let asked = quoted(query, "network(channel: \"");
+                fields.push(format!(r#""network":{}"#, all.iter().find(|(channel, _)| *channel == asked).map_or("null".to_string(), |(channel, chain)| row(channel, chain))));
+            }
         }
         if query.contains("connected(channel: \"") {
             // The bridge's channel was registered by carol and endorsed; another by dave, not endorsed; a third the node keeps nothing of.
@@ -299,6 +330,15 @@ impl Host {
         if at == RELAY_HOST {
             if query.contains("chainId") {
                 fields.push(format!(r#""chainId":"{}""#, other.id));
+            }
+            if query.contains("ownClaim") {
+                fields.push(format!(r#""ownClaim":"{}""#, hex(&other.own_claim)));
+            }
+            if query.contains("exportName") {
+                match &other.export_name {
+                    Some(bytes) => fields.push(format!(r#""exportName":{{"proof":"{}"}}"#, hex(bytes))),
+                    None => return r#"{"errors":[{"message":"not-ready: no name of this chain can be proven yet"}],"data":null}"#.to_string(),
+                }
             }
             if query.contains("sent(toChain: \"") {
                 assert_eq!(quoted(query, "sent(toChain: \""), here());
@@ -401,6 +441,21 @@ impl Host {
                         let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
                         (OK, psio::to_pssz(&self.tables.get(&a.table, &a.key)))
                     }
+                    (HOST, "table_range") => {
+                        let a: args::table_range = psio::from_pssz(&envelope.body).unwrap();
+                        (OK, psio::to_pssz(&self.tables.range(&a.table, &a.page).unwrap()))
+                    }
+                    (HOST, "present") => {
+                        let a: args::present = psio::from_pssz(&envelope.body).unwrap();
+                        self.presented.push((a.route, a.request));
+                        (OK, Vec::new())
+                    }
+                    (HOST, "dismiss") => (OK, Vec::new()),
+                    (HOST, "dismiss_to") => {
+                        let a: args::dismiss_to = psio::from_pssz(&envelope.body).unwrap();
+                        self.returned.push((a.request, a.asker, a.back));
+                        (OK, Vec::new())
+                    }
                     (HOST, "table_apply") => {
                         let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
                         (OK, psio::to_pssz(&self.tables.apply(&a.writes)))
@@ -472,6 +527,20 @@ impl Host {
         }
     }
 
+    /// A request of RELAY'S OWN PAGE: its view, on a chain of requests
+    /// relay's page started.
+    fn own(&mut self, method: &str, body: Vec<u8>) -> Result<Vec<u8>, String> {
+        self.next += 1;
+        let request = self.next;
+        self.page = "relay".to_string();
+        let envelope = Envelope { instance: rt::instance(), request, from: "relay/view".to_string(), origin: Some("relay".to_string()), method: method.to_string(), body, ..Envelope::default() };
+        rt::deliver(envelope, plugin);
+        let reply = self.serve(Some(request)).expect("an answer");
+        match reply.method == OK {
+            true => Ok(reply.body),
+            false => Err(psio::from_pssz::<String>(&reply.body).unwrap()),
+        }
+    }
     fn carried(&mut self, from: &str, to: &str, seq: u64) -> Result<Carried, String> {
         self.call("bridge", "carried", psio::to_pssz(&(b(from), b(to), seq))).map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
@@ -1306,4 +1375,131 @@ fn when_a_network_was_connected_and_by_whom_is_one_read_of_this_chain() {
     assert!(host.connected("bridge", "55").unwrap_err().contains("32 bytes"));
     assert_eq!(host.queries.iter().filter(|query| query.contains("connected(")).count(), 3, "one read each");
     assert_eq!((host.asked.len(), host.attached.len(), host.added.len(), host.submitted.len()), (0, 0, 0, 0));
+}
+
+/// ANOTHER APP NEEDS A CONNECTION TO THE NETWORK AT AN ADDRESS. Where this
+/// chain has one it is answered. Where it has none, relay's plugin writes
+/// the request down, asks for relay's own page, and refuses with
+/// `needs-user`; ON RELAY'S OWN PAGE the person connects it (relay's own
+/// transaction: the registration and the name, with their evidence, from
+/// what that network's relay exports) and is returned to the app that
+/// asked. No other app's page connects, and nothing of a request is shown
+/// to anybody but relay's own page.
+#[test]
+fn another_app_asks_for_a_connection_and_relays_own_page_makes_it() {
+    let reached = |bytes: Vec<u8>| psio::from_pssz::<Reached>(&bytes).unwrap();
+    let network = |bytes: Vec<u8>| psio::from_pssz::<Network>(&bytes).unwrap();
+    let at = |address: &str| psio::to_pssz(&(address.to_string(),));
+    let need = |address: &str, back: &str| psio::to_pssz(&(address.to_string(), back.to_string()));
+
+    // A NETWORK THIS CHAIN IS CONNECTED TO, at an address this device has
+    // for it: nobody outside is asked, and the connection is answered.
+    let mut host = Host::start("alice").with_provider();
+    let known = reached(host.call("bridge", "network_at", at(ROOT)).unwrap());
+    assert_eq!((known.address.as_str(), known.chain.clone(), known.networks.len(), known.networks[0].channel.clone()), (ROOT, b(&there()), 1, b(&channel())));
+    assert_eq!(network(host.call("bridge", "need", need(ROOT, "/send")).unwrap()).channel, b(&channel()));
+    assert_eq!((host.asked.len(), host.presented.len()), (0, 0));
+    assert_eq!(psio::from_pssz::<Option<Network>>(&host.call("bridge", "network", psio::to_pssz(&(b(&channel()),))).unwrap()).unwrap().map(|row| row.chain), Some(b(&there())));
+    assert_eq!(psio::from_pssz::<Option<Network>>(&host.call("bridge", "network", psio::to_pssz(&(b(&chain(0x77)),))).unwrap()).unwrap(), None);
+
+    // A NETWORK IT IS NOT CONNECTED TO, at an address nobody entered: the
+    // network there is asked which chain it is (one host, which must be on
+    // the user's list for the asking app).
+    let mut host = Host::start("alice");
+    let (of, consensus) = (id(0xcc), id(0x71));
+    host.other.id = hex(&of);
+    let said = host.call("bridge", "network_at", at(ROOT)).unwrap_err();
+    assert!(said.starts_with("not-allowed: ") && said.contains(RELAY_HOST), "{said}");
+    host.allowed.push(("bridge".into(), "relay".into(), RELAY_HOST.into()));
+    assert_eq!(reached(host.call("bridge", "network_at", at(ROOT)).unwrap()), Reached { address: ROOT.into(), chain: of.to_vec(), networks: vec![] });
+
+    // NEEDED: written down, relay's page asked for, and the caller refused
+    // with the id. Asked again: the same request, not another.
+    let refused = host.call("bridge", "need", need(ROOT, "/send?to=bob")).unwrap_err();
+    assert!(refused.starts_with("needs-user: relay "), "{refused}");
+    let request = refused.strip_prefix("needs-user: relay ").unwrap().split(':').next().unwrap().to_string();
+    assert_eq!(request.len(), 32);
+    assert_eq!(host.presented, vec![("add".to_string(), request.clone())]);
+    assert!(host.call("bridge", "need", need(ROOT, "/send?to=bob")).unwrap_err().contains(&request));
+    // Where to return to is a path of the asker's; the asker is another app.
+    for bad in ["https://evil.example/", "//evil.example", "send"] {
+        assert!(host.call("bridge", "need", need(ROOT, bad)).unwrap_err().contains("a path on the asking app's own site"), "{bad}");
+    }
+    assert!(host.own("need", need(ROOT, "/x")).unwrap_err().contains("asked for by another app's page"));
+
+    // THE REQUEST IS RELAY'S OWN PAGE'S TO SHOW: who asked, for which address.
+    let asked: Wanted = psio::from_pssz(&host.own("wanted", psio::to_pssz(&(request.clone(),))).unwrap()).unwrap();
+    assert_eq!((asked.id.as_str(), asked.asker.as_str(), asked.address.as_str()), (request.as_str(), "bridge", ROOT));
+    assert!(host.call("bridge", "wanted", psio::to_pssz(&(request.clone(),))).unwrap_err().contains("relay's own page"));
+    assert!(host.own("wanted", psio::to_pssz(&("00".repeat(16),))).unwrap_err().contains("no such request"));
+
+    // CONNECT, ON RELAY'S OWN PAGE, FROM WHAT THAT NETWORK'S PAGE EXPORTED
+    // (the bytes are handed over: nobody outside is asked): ONE
+    // transaction of relay's own registers and names, and the address is
+    // kept for the chain.
+    let claim = descent_of(of, consensus);
+    let name = name_handed(of, consensus, 2, "gammanet");
+    let with = |name: Option<&relay_core::NameProof>, provider: &str| psio::to_pssz(&(psio::to_pssz(&claim), name.map(|name| psio::to_pssz(name)), provider.to_string()));
+    // WHAT THE BYTES SAY, shown before anything is signed: read only.
+    let look = |claim: &relay_core::ClaimProof, name: Option<&relay_core::NameProof>| psio::to_pssz(&(psio::to_pssz(claim), name.map(|name| psio::to_pssz(name))));
+    let said: Offered = psio::from_pssz(&host.own("offered", look(&claim, Some(&name))).unwrap()).unwrap();
+    assert_eq!(said, Offered { chain: of.to_vec(), this_network: false, channel: None, name: "gammanet".into(), description: "gammanet, described".into(), changes: 4, any_one_producer: false });
+    let said: Offered = psio::from_pssz(&host.own("offered", look(&descent_of(id(0xbb), id(0x55)), None)).unwrap()).unwrap();
+    assert_eq!((said.channel, said.name.as_str()), (None, ""), "no name given; the played chain has no channel of that id yet");
+    let said: Offered = psio::from_pssz(&host.own("offered", look(&descent_of(id(0xaa), id(0x71)), None)).unwrap()).unwrap();
+    assert!(said.this_network);
+    assert!(host.own("offered", look(&claim, Some(&name_handed(id(0xbb), consensus, 2, "betanet")))).unwrap_err().contains("not of the chain the claim is of"));
+    assert!(host.call("bridge", "offered", look(&claim, None)).unwrap_err().contains("relay's own page"));
+    assert_eq!((host.attached.len(), host.added.len(), host.submitted.len()), (0, 0, 0));
+    assert!(host.call("bridge", "connect", with(Some(&name), ROOT)).unwrap_err().contains("relay's own page"));
+    let outside = host.asked.len();
+    let linked: Linked = psio::from_pssz(&host.own("connect", with(Some(&name), ROOT)).unwrap()).unwrap();
+    let new = relay_core::channel_id(&of, &consensus);
+    assert_eq!(linked, Linked { channel: new.to_vec(), chain: of.to_vec(), held: false, named: true, name: "gammanet".into(), description: "gammanet, described".into() });
+    assert_eq!(host.submitted.len(), 1);
+    let (actions, evidence) = &host.submitted[0];
+    let RelayClaim::Descent(descent) = &claim.claim else { unreachable!() };
+    assert_eq!(actions.iter().map(|action| action.method.as_str()).collect::<Vec<_>>(), ["register", "setName"]);
+    assert_eq!(actions[0].data, psio::to_pssz(&(of, descent.clone())));
+    assert_eq!(evidence.iter().map(|piece| piece.claim.clone()).collect::<Vec<_>>(), vec![claim.claim.digest().to_vec(), name.root.claim.digest().to_vec(), name.events.claim.digest().to_vec()]);
+    assert_eq!((host.attached.len(), host.added.len(), host.asked.len()), (0, 0, outside), "relay's own transaction: nothing joined, nobody outside asked");
+    // The address is kept for that chain, for relay's own page and for an
+    // app's page that has entered none: which chain is there is not asked
+    // outside again.
+    host.other.id = "not asked".into();
+    assert_eq!(reached(host.own("network_at", at(ROOT)).unwrap()).chain, of.to_vec());
+    assert_eq!(reached(host.call("shop", "network_at", at(ROOT)).unwrap()).chain, of.to_vec());
+    assert_eq!(host.asked.len(), outside);
+    // NO NAME GIVEN (that network could prove none yet): connected
+    // unnamed, which is not a failure. No address given: none is kept.
+    let linked: Linked = psio::from_pssz(&host.own("connect", with(None, "")).unwrap()).unwrap();
+    assert_eq!((linked.held, linked.named, linked.name.as_str()), (false, false, ""));
+    assert_eq!(host.submitted[1].0.iter().map(|action| action.method.as_str()).collect::<Vec<_>>(), ["register"]);
+    // A CHANNEL HERE ALREADY, holding that name: nothing to submit, so
+    // nothing is signed. (The played chain's own channel of the other chain.)
+    let theirs = descent_of(id(0xbb), id(0x55));
+    let on = hex(&relay_core::channel_id(&id(0xbb), &id(0x55)));
+    host.listens.insert(("bridge".to_string(), there()), (on.clone(), 3));
+    host.names.insert(on.clone(), ("betanet".into(), NOW - 50, 3));
+    let held = psio::to_pssz(&(psio::to_pssz(&theirs), Some(psio::to_pssz(&name_handed(id(0xbb), id(0x55), 3, "betanet"))), String::new()));
+    let linked: Linked = psio::from_pssz(&host.own("connect", held).unwrap()).unwrap();
+    assert_eq!((linked.held, linked.named, linked.name.as_str(), host.submitted.len()), (true, false, "betanet", 2));
+    let said: Offered = psio::from_pssz(&host.own("offered", look(&theirs, None)).unwrap()).unwrap();
+    assert_eq!(said.channel, Some(b(&on)), "a channel here already is said");
+    // Refused: bytes that are no claim; this chain's own; more than 32 KiB; an address that is none.
+    let bad = |claim: Vec<u8>, provider: &str| psio::to_pssz(&(claim, None::<Vec<u8>>, provider.to_string()));
+    assert!(host.own("connect", bad(b"x".to_vec(), "")).unwrap_err().contains("not a chain's claim of descent"));
+    assert!(host.own("connect", bad(psio::to_pssz(&descent_of(id(0xaa), id(0x71))), "")).unwrap_err().contains("does not register itself"));
+    assert!(host.own("connect", bad(vec![0u8; relay_core::MAX_MESSAGE_PROOF + 1], "")).unwrap_err().contains("at most 32 KiB"));
+    assert!(host.own("connect", bad(psio::to_pssz(&claim), "not a host")).is_err());
+    assert_eq!(host.submitted.len(), 2);
+
+    // FINISHED: the request is closed and the person returned to the
+    // asking app at the path it gave. Then there is no such request.
+    assert!(host.call("bridge", "finish", psio::to_pssz(&(request.clone(),))).unwrap_err().contains("relay's own page"));
+    assert_eq!(psio::from_pssz::<Back>(&host.own("finish", psio::to_pssz(&(request.clone(),))).unwrap()).unwrap(), Back::default());
+    assert_eq!(host.returned, vec![(request.clone(), "bridge".to_string(), "/send?to=bob".to_string())]);
+    assert!(host.own("wanted", psio::to_pssz(&(request.clone(),))).unwrap_err().contains("no such request"));
+    assert!(host.own("finish", psio::to_pssz(&(request,))).unwrap_err().contains("no such request"));
+    assert!(host.unplayed.is_empty(), "{:?}", host.unplayed);
 }

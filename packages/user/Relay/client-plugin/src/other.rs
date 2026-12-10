@@ -96,6 +96,14 @@ fn other_chain(root: &str, chain: &str) -> Error {
     Error::new(format!("{root} is not a provider of chain {chain}: it says it is another chain"))
 }
 
+/// WHICH CHAIN IS AT AN ADDRESS: what the relay of the network at `root`
+/// says its chain id is (hex, lower case). Its own word.
+pub async fn identity(root: &str) -> Result<String> {
+    let at = relay_host(root);
+    let data = ask(&at, root, "chainId").await?;
+    data["chainId"].as_str().map(str::to_lowercase).filter(|id| relay_core::unhex32(id).is_some()).ok_or_else(|| left_out(&at, "its chain id"))
+}
+
 /// What the other chain's relay says: that it is `chain`, and how many
 /// messages it has sent to `to`.
 pub async fn sent(root: &str, chain: &str, to: &str) -> Result<u64> {
