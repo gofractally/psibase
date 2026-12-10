@@ -220,9 +220,12 @@ is decided is `core/src/stats.rs` (`counted`). What was chosen where that left r
    transfer the issuer's contract handled itself) are not in the totals: this service
    moved nothing. Not chosen: counting what an issuer says moved.
 8. **A cancelled token's holders are not counted down as it is swept.**
-9. **A volume is a 128-bit number**, kept as two 64-bit halves in the record and in what
-   `getStats` answers (as an address's tag is), and written as digits in the stored event
-   and by the query.
+9. **A volume is a 128-bit number**, kept as two 64-bit halves in the record (as an
+   address's tag is), and written as digits in the stored event and by the query. The
+   service has NO action that answers the totals (another service reads the record's
+   table); one was written and taken out to keep the service's data within its limit.
+   What was issued and retired is where it was (the totals row); the token's page already
+   shows both ("Ever minted", "Destroyed").
 10. **The totals are not part of a page's live wallet**: they change with every transfer
     and no event says each change. A page reads them when it shows them
     (`token_stats`), and again when the window is looked at.
