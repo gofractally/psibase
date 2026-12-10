@@ -389,6 +389,74 @@ is where the change is.
 
 ---
 
+## Part B, corrected: what a review of this note found (12-09), and what the tightening changes
+
+A reviewer read Part B against the code and found the three findings at the
+top right and worse than ranked. Each line below was checked in the code.
+Lines are of `210e831ed5`.
+
+**More that was true on head:**
+
+- **A link reaches another app's approval page with no "Continue as"**
+  (entries 3 and 4 together). Any account can build a site, name `home` in
+  its own frame policy and make itself public. `home.<network>/@<account>/`
+  was framed and told the dock's account; `session` and `accounts` were
+  answered to any framed page without even a hello (`dock/carry.ts:118-122`).
+  That page could then call the wallet's plugin, and the wallet's approval
+  page was put on top at a moment the page chose.
+- **It came back every time.** `show` wrote the app into the dock's saved
+  state before anything was checked (`dock/main.ts:217`), so such a site was
+  loaded again whenever the dock opened.
+- **A background frame went on working.** The carrier did not test that an
+  app was in front (`dock/main.ts:433`): a frame the person was not looking
+  at could call, sign, and bring itself forward with an approval page
+  (`dock/main.ts:616`, "the app that asked comes to the front").
+- **The approval page on top is loaded with ITS host's own session** and is
+  told the dock's account in its address (`dock/main.ts:589`). If the
+  wallet's host is entered as another account, it can show one account's
+  figures while approving for another. The wallet's page compares the
+  account with the plugin's state (`packages/user/Tokens/ui/src/approve/main.ts:297`),
+  which in the dock is the dock's account, not with its own host's `whoami`.
+- **Entry 7:** the library adds `asked=1` to every sign-in address, pressed
+  or not (`lib/account.ts:269-270`). It tells nothing apart; only a caller
+  that leaves it off is "not pressed".
+- **Entry 8:** the Terminal in the dock names any app and has that app's own
+  actions signed under the dock's session: it rests on `home`'s entry, no
+  longer on `cli`'s (`host/consent.ts:452-460`).
+- **Entries 1 and 2** rest on the NAME `home` (Part D, 15).
+
+**What the tightening landing changes** (branch `claude/dock-apps-framed`;
+each only narrows):
+
+| Change | Where | What it stops |
+|---|---|---|
+| The dock frames ONLY the apps of its list. Any other account in the address gets a line and a link to a tab of its own: no frame, nothing told | `dock/main.ts` `show`, `isListed` | the link attack above |
+| What was kept from before is held to the list; an unlisted account is never kept | `dock/main.ts` `start` | it coming back |
+| Nothing is answered or carried for a page that is not a listed app's, or whose own host says it is entered as somebody else | `dock/carry.ts` `serves` | `session` and `accounts` to any frame |
+| An app whose own host is entered as another account has its page TAKEN AWAY, not covered | `dock/main.ts`, `session` | one account's figures behind a note that names another |
+| The approval page is raised only for the app IN FRONT, never brings an app forward, and takes no press for 1.2 s after it appears | `dock/main.ts` `ask`, `ASK_HOLD_MS` | a background app raising it; a press landing on it |
+| If the supervisor's frame says somebody else is signed in than the dock shows, the app's page is not told; every frame is discarded and the dock starts again | `dock/carry.ts` `changed`, `dock/main.ts` `accountChanged` | a frame acting as the new account inside the old one's dock |
+| The shared account menu's unpressed re-entry does not carry `asked=1` | `packages/shared-ui/hooks/use-switch-account.ts` | an unpressed round passing for a pressed one |
+| Resources may be framed by `home`, as the other nine | `packages/system/VirtualServer/site-settings/_csp` | (a widening, approved by the owner 12-09) |
+
+**Background frames, as decided:** nothing is raised for a frame that is not
+in front; its calls are still carried, so a wallet keeps its balance current
+in the background. Under the owner's rule (Part C) nothing is signed for an
+app the person has not trusted, and one they trust may sign in the
+background.
+
+**NOT in that landing, and still true on head after it:** the three
+findings at the top, for the apps OF THE LIST. A listed app whose page loads
+without the person's round for it (it is public), or that is entered at its
+own host as another account and lies about it, still acts as the dock's
+account. Closing that is the entry check, which is built and held
+(`claude/dock-entry-wip`): it cannot land before the dock can enter an app
+itself, because in kept-apart browsers the supervisor's frame cannot read an
+entry made at the sign-in page (Part D, 11). The Terminal (entry 8) and the
+approval page's own `whoami` (the wallet's page) wait with it.
+
+---
+
 ## Part C. The proposed rule (NOT built): look freely, ask before the first transaction
 
 The owner's rule of 12-09, written out against the code. Nothing of it is
