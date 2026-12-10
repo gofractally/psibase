@@ -1,5 +1,6 @@
 #include <psibase/deltaJoin.hpp>
 
+#include <psibase/deltaProof.hpp>
 #include <psibase/exactPssz.hpp>
 #include <psibase/http_types.hpp>
 #include <psibase/log.hpp>
@@ -248,6 +249,12 @@ namespace psibase::http
          // (a handle of the calling thread)
          auto handle = shared;
          return state_delta::adminRead(handle, deltas, rest);
+      };
+      config->proof = [shared](std::string_view rest)
+      {
+         // (a handle of the calling thread)
+         auto handle = shared;
+         return delta_proof::adminRead(handle, rest);
       };
       config->read = [] { return state_delta::streamMessagesRead(); };
       return config;
