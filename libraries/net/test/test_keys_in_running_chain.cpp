@@ -29,6 +29,10 @@
 //          change has begun, so the others must elect (CFT) or change
 //          view (BFT) while the change is under way
 //
+// The second case has chains whose producers have keys from the first
+// block: the boot is itself a change to producers with keys, from no
+// producers at all, under a verify service that comes in with it.
+//
 // The twin of the three tests of
 // a_change_that_installs_the_verify_service_of_its_own_claims in
 // rust/node/psinode/tests/consensus_sim/joint.rs (the rows of service
@@ -310,4 +314,86 @@ TEST_CASE("producers take keys in a running chain", "[keyed-change]")
    if (keys)
       CHECK_THAT(takes(net[watch], net[watch], AccountNumber{names[watch]}, Claim{}),
                  ContainsSubstring("is not an active producer at block"));
+}
+
+// Producers with keys from the chain's first block, three under CFT and
+// four under BFT. The node that boots makes block 2 alone; from there
+// nothing is irreversible without what the others sign under their keys,
+// and the verify service of those keys is in the next set's auth state
+// alone until the first change ends. Then the producer that made the
+// head is cut off: the others elect (CFT) or change view (BFT) with
+// messages that name no block, signed under keys, and the chain goes on.
+TEST_CASE("producers with keys from the first block", "[keyed-change][keyed-boot]")
+{
+   TEST_START(logger);
+   const bool bft = GENERATE(false, true);
+   INFO((bft ? "BFT" : "CFT"));
+   const std::vector<std::string_view> names =
+       bft ? std::vector<std::string_view>{"a", "b", "c", "d"}
+           : std::vector<std::string_view>{"a", "b", "c"};
+   Net                                         net;
+   std::vector<std::shared_ptr<OpenSSLProver>> held;
+   std::vector<Producer>                       producers;
+   for (auto name : names)
+   {
+      auto ecc    = std::make_shared<OpenSSLProver>(verifierFor(KeyType::secp256k1));
+      auto prover = std::make_shared<CompoundProver>();
+      prover->add(ecc);
+      held.push_back(ecc);
+      net.add(name, prover);
+      producers.push_back(Producer{AccountNumber{name}, ecc->get()});
+   }
+   net.mesh();
+   Logged logged;
+   boot(net[0],
+        bft ? ConsensusData{BftConsensus{producers}} : ConsensusData{CftConsensus{producers}},
+        true);
+   runFor(net.ctx, 20s);
+   const auto before = net[0].chain().commit_index();
+   REQUIRE(before > 5);
+   for (std::size_t n = 0; n < names.size(); ++n)
+   {
+      REQUIRE(net[n].chain().commit_index() + 2 >= before);
+      const auto* head = net[n].chain().get_head_state();
+      REQUIRE(!head->nextProducers);
+      for (std::size_t p = 0; p < names.size(); ++p)
+         REQUIRE(head->producers->getClaim(AccountNumber{names[p]}) ==
+                 std::optional{held[p]->get()});
+   }
+   CHECK(held[0]->get().service != AccountNumber{});
+
+   // The producer that made the head is cut off
+   std::optional<std::size_t> leader;
+   for (std::size_t p = 0; p < names.size(); ++p)
+      if (AccountNumber{names[p]} == net[0].chain().get_head_state()->info.header.producer)
+         leader = p;
+   REQUIRE(leader.has_value());
+   INFO("the head is a block of " << names[*leader]);
+   const std::size_t watch = *leader == 0 ? 1 : 0;
+   const auto        at    = net[watch].chain().commit_index();
+   net.cutOff(*leader);
+   bool went = false;
+   for (int i = 0; i < 180 && !went; ++i)
+   {
+      runFor(net.ctx, 1s);
+      went = net[watch].chain().commit_index() > at + 5 &&
+             net[watch].chain().get_head_state()->info.header.producer !=
+                 AccountNumber{names[*leader]};
+   }
+   const auto unknownService = logged.count("unknown service account");
+   WARN((bft ? "BFT" : "CFT") << ", keys from the first block: " << before
+                              << " blocks irreversible after 20 s; with " << names[*leader]
+                              << " cut off the chain "
+                              << (went ? "goes on" : "DOES NOT GO ON in 180 s") << ", "
+                              << net[watch].chain().commit_index() - at
+                              << " more blocks irreversible on " << names[watch]
+                              << "; messages dropped for an unknown service: " << unknownService
+                              << "; signed messages not taken, of any kind: " << net.dropped());
+   REQUIRE(went);
+   // No message was dropped for want of a verify service
+   CHECK(unknownService == 0);
+   // The others agree
+   for (std::size_t n = 0; n < names.size(); ++n)
+      if (n != *leader)
+         CHECK(net[n].chain().commit_index() + 2 >= net[watch].chain().commit_index());
 }
