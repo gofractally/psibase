@@ -1705,3 +1705,92 @@ fn relays_own_query_answers_a_messages_proof_from_the_merkle_service(_chain: psi
     assert!(said.contains("this node holds no proof yet that the block is irreversible"), "{said}");
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// What a portal page needs: a chain registered and named in one
+// transaction, the newest checkpoint held, and who registered
+// ---------------------------------------------------------------------------
+
+/// ONE TRANSACTION REGISTERS A CHAIN AND NAMES ITS CHANNEL: the descent
+/// claim with `register`, and the name's two claims with `setName` on the
+/// channel the same transaction makes. (What relay's plugin puts in a
+/// page's transaction from the bytes the other chain's page exported.)
+/// Then what a page reads back: the name, the newest checkpoint held with
+/// the time this chain took it, and the history events of the
+/// registration and of the producers' endorsement.
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest", "Branding"))]
+fn a_chain_is_registered_and_named_in_one_transaction(_chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (a, b, c) = (named_chain(1), named_chain(2), named_chain(3));
+    let hex = relay_core::hex;
+    // WHAT A'S OWN RELAY SAYS OF ITS NAME, asked on chain of its merkle
+    // service. (A tester chain keeps none of a node's records of commits:
+    // what is shown here is that the question is asked and answered. The
+    // proof itself is shown on a live pair.)
+    let ask = || -> String {
+        let reply: serde_json::Value = a.chain.graphql(relay::SERVICE, "query { exportName(changesKnown: 0) { proof by number } }").unwrap();
+        reply["errors"][0]["message"].as_str().map(str::to_string).unwrap_or_else(|| reply["data"].to_string())
+    };
+    assert!(ask().starts_with("not-ready: no name of this chain can be proven yet"), "{}", ask());
+    call_it(&a, "alphanet");
+    assert!(ask().starts_with("not-ready: the name's block "), "{}", ask());
+    a.produce_to(a.checkpoint_after(a.head()));
+
+    // The name's proof for a channel that holds a's producers as its
+    // descent names them: made here for chain c, where a is registered,
+    // and posted on b, where it is not yet.
+    let on_c = register(&c, &a, ALICE)?;
+    let name = relay_testing::name_proof(&a, &c, on_c).expect("the name event, proven");
+    let (descent, descent_proof) = a.descent();
+    let channel = relay_core::channel_id(&a.id, &descent.consensus);
+    assert_eq!(channel, on_c);
+    assert!(b.channel_of(&a.id).is_none());
+    let nothing: serde_json::Value = b.chain.graphql(relay::SERVICE, &format!("query {{ latestCheckpoint(chain: \"{}\") {{ number }} }}", hex(&a.id))).unwrap();
+    assert_eq!(nothing["errors"][0]["message"], "that chain is not registered");
+
+    // The name alone, on a channel that is not there: refused.
+    refused(b.post(&name.proofs, vec![naming(channel, &name)]), "there is no such channel");
+    let before = b.now();
+    let mut proofs = vec![(RelayClaim::Descent(descent.clone()), RelayProof::Descent(descent_proof))];
+    proofs.extend(name.proofs.clone());
+    b.post(&proofs, vec![relay::Wrapper::pack_from(ALICE).register(a.id, descent), naming(channel, &name)]).ok()?;
+    assert_eq!(b.channel_of(&a.id), Some(channel));
+    assert_eq!(named(&b, channel).0.as_deref(), Some("alphanet"));
+
+    // THE NEWEST CHECKPOINT HELD: the one the name came under, taken now.
+    let latest = b.query(relay::SERVICE, &format!("latestCheckpoint(chain: \"{}\") {{ channel number time }}", hex(&a.id)))["latestCheckpoint"].clone();
+    assert_eq!((latest["channel"].as_str().unwrap(), latest["number"].as_u64().unwrap() as u32), (hex(&channel).as_str(), name.events.checkpoint));
+    let taken: i64 = latest["time"].as_str().unwrap().parse().unwrap();
+    assert!(taken >= before && taken <= b.now(), "{taken} is when b took it ({before}..{})", b.now());
+
+    // THE NETWORKS THIS CHAIN KNOWS, A PAGE AT A TIME: c is registered
+    // here as well, so there are two channels.
+    let other = register(&b, &c, ALICE)?;
+    let page = |after: Option<&ChannelId>| {
+        let after = after.map(|after| format!(", after: \"{}\"", hex(after))).unwrap_or_default();
+        b.query(relay::SERVICE, &format!("networks(first: 1{after}) {{ rows {{ channel chain name latestCheckpoint {{ number time }} }} more }}"))["networks"].clone()
+    };
+    let (low, high) = if channel < other { (channel, other) } else { (other, channel) };
+    let first = page(None);
+    assert_eq!((first["rows"].as_array().unwrap().len(), first["rows"][0]["channel"].as_str().unwrap(), first["more"].as_bool().unwrap()), (1, hex(&low).as_str(), true));
+    let second = page(Some(&low));
+    assert_eq!((second["rows"][0]["channel"].as_str().unwrap(), second["more"].as_bool().unwrap()), (hex(&high).as_str(), false));
+    assert!(page(Some(&high))["rows"].as_array().unwrap().is_empty());
+    let ours = if low == channel { &first["rows"][0] } else { &second["rows"][0] };
+    assert_eq!((ours["name"].as_str(), ours["latestCheckpoint"]["number"].as_u64().map(|n| n as u32)), (Some("alphanet"), Some(name.events.checkpoint)));
+    let theirs = if low == channel { &second["rows"][0] } else { &first["rows"][0] };
+    assert!(theirs["name"].is_null() && theirs["latestCheckpoint"].is_null(), "{theirs}");
+
+    // WHO REGISTERED, AND THE ENDORSEMENT: history events, each with its block.
+    b.as_producers(vec![relay::Wrapper::pack_from(services::producers::PRODUCER_ACCOUNT_STRONG).endorse(channel)]).ok()?;
+    b.chain.finish_block();
+    let events = b.query(relay::SERVICE, "registrations(first: 10) { edges { node { chain channel by block { blockNum } } } } endorsements(first: 10) { edges { node { chain channel block { blockNum } } } }");
+    let registered = events["registrations"]["edges"].as_array().unwrap();
+    assert_eq!(registered.len(), 2, "{events}");
+    let row = &registered[0]["node"];
+    assert_eq!((row["chain"].as_str().unwrap(), row["channel"].as_str().unwrap(), row["by"].as_str().unwrap()), (hex(&a.id).as_str(), hex(&channel).as_str(), "alice"));
+    let endorsed = events["endorsements"]["edges"].as_array().unwrap();
+    assert_eq!(endorsed.len(), 1, "{events}");
+    assert_eq!(endorsed[0]["node"]["channel"].as_str().unwrap(), hex(&channel));
+    assert!(endorsed[0]["node"]["block"]["blockNum"].as_u64().unwrap() > row["block"]["blockNum"].as_u64().unwrap());
+    Ok(())
+}

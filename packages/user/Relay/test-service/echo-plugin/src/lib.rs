@@ -32,7 +32,7 @@ struct Echo;
 impl ApiHandler for Echo {
     async fn receive(&self, from_chain: String, seq: u64, body: Vec<u8>) -> Result<String> {
         let tx = host::open_transaction().await?;
-        let proven = carrier::api::Proxy(Remote::new(carrier::SERVICE)).prove_into(tx.handle(), from_chain, seq, None).await?;
+        let proven = carrier::api::Proxy(Remote::new(carrier::SERVICE)).prove_into(tx.handle(), relay_core::unhex(&from_chain).unwrap_or_default(), seq, None).await?;
         if proven.state != carrier::state::READY {
             tx.drop().await?;
             return Ok(proven.state);
@@ -48,7 +48,7 @@ impl ApiHandler for Echo {
     }
 
     async fn set_provider(&self, chain: String, root: String) -> Result<()> {
-        carrier::api::Proxy(Remote::new(carrier::SERVICE)).set_provider(chain, root).await
+        carrier::api::Proxy(Remote::new(carrier::SERVICE)).set_provider(relay_core::unhex(&chain).unwrap_or_default(), root).await
     }
 
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {

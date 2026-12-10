@@ -349,8 +349,20 @@ pub mod service {
                 verifiers: proven.verifiers,
             })
             .unwrap();
+        Wrapper::emit().history().chainRegistered(proven.chain, channel, get_sender());
         channel
     }
+
+    /// A CHAIN WAS REGISTERED: the channel it made, and the account that
+    /// sent the action that registered it (a service, where a service's
+    /// action called `register`). When: the event's block.
+    #[event(history)]
+    pub fn chainRegistered(chain: ChainId, channel: ChannelId, by: AccountNumber) {}
+
+    /// THIS CHAIN'S PRODUCERS ENDORSED A CHANNEL for its chain. When: the
+    /// event's block.
+    #[event(history)]
+    pub fn channelEndorsed(chain: ChainId, channel: ChannelId) {}
 
     /// MARKS THE CHANNEL SERVICES USE BY DEFAULT for its chain id. Only
     /// this chain's producers may. Once for a chain id: a second is
@@ -375,6 +387,7 @@ pub mod service {
         }
         row.endorsed = true;
         table.put(&row).unwrap();
+        Wrapper::emit().history().channelEndorsed(row.chain, channel);
     }
 
     /// A SERVICE DECLARES THE CHANNEL IT LISTENS ON for a chain: the
