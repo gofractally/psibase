@@ -1,0 +1,19 @@
+[package]
+name = "todo-query"
+description = "The to-do app's query service: an account's own list, to that account only"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The service crate: the table's declaration is taken from there, so the two
+# cannot disagree about what a row is.
+todo-service = { path = "../service" }
+psibase.workspace = true
+psibase_macros.workspace = true
+psibase_service.workspace = true
+psio.workspace = true
+async-graphql.workspace = true
+serde.workspace = true
+serde_json.workspace = true
