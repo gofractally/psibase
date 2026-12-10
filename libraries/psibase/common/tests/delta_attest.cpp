@@ -660,6 +660,34 @@ TEST_CASE("delta attest: blocks with commits", "[delta-attest][block-sections][s
       }
       CHECK_THROWS_WITH(fromStored(emptyRow), Equals(emptyList));
       CHECK(storedParts(emptyRow)[4] == StoredPart{storedPartPlain, 0});
+
+      // A commits part too short for a table of offsets, or with a table
+      // that is not one (doc/consensus/delta-set-attestation.md, section
+      // 9, the forms of a list of no entries): one to three bytes, a
+      // table whose length is not a multiple of four, and a table longer
+      // than the bytes. Each after 00, the place of a record of failed
+      // events the block does not have. The tails of the Rust test
+      // (delta_attest_vectors.rs).
+      block.deltaCommits.reset();
+      block.failedEvents.reset();
+      const auto plain = toStored(block, std::nullopt);
+      CHECK(storedParts(plain)[3] == StoredPart{});
+      CHECK(storedParts(plain)[4] == StoredPart{});
+      CHECK_NOTHROW(fromStored(plain));
+      const std::vector<std::vector<unsigned char>> tails{
+          {0, 1, 1, 0, 0, 0, 0},
+          {0, 1, 2, 0, 0, 0, 4, 0},
+          {0, 1, 3, 0, 0, 0, 4, 0, 0},
+          {0, 1, 4, 0, 0, 0, 2, 0, 0, 0},
+          {0, 1, 4, 0, 0, 0, 8, 0, 0, 0}};
+      for (const auto& tail : tails)
+      {
+         INFO("tail of " << tail.size() << " bytes");
+         auto bad = plain;
+         bad.insert(bad.end(), tail.begin(), tail.end());
+         CHECK_THROWS_WITH(fromStored(bad), Equals(notAList));
+         CHECK_THROWS_WITH(fromStoredWithin(bad, 16 * 1024 * 1024), Equals(notAList));
+      }
    }
 }
 
