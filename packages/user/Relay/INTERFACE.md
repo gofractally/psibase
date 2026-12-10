@@ -281,15 +281,36 @@ holds the producer's key.
 app's plugin asks through the broker.
 
 ```rust
-fn carried(from_chain: String, to_chain: String, seq: u64) -> Carried;      // { state, ready_at_block, from_service, body_hash, expires }
-fn prove_into(tx: u64, from_chain: String, seq: u64, channel: Option<String>) -> Proven;   // { state, channel, checkpoint: Option<bytes>, events: bytes, record: bytes }
-fn described(from_chain: String, channel: Option<String>) -> Described;   // { channel, chain, name, name_time, same_name, provider }
-fn set_name(from_chain: String, channel: Option<String>);
-fn void(from_chain: String, seq: u64);
-fn notify(from_chain: String, seq: u64);
-fn provider(chain: String) -> String;            // the root host entered for the chain; empty: none
-fn set_provider(chain: String, root: String);    // empty root: removes it
+fn carried(from_chain: Vec<u8>, to_chain: Vec<u8>, seq: u64) -> Carried;      // { state, ready_at_block, from_service, body_hash, expires }
+fn prove_into(tx: u64, from_chain: Vec<u8>, seq: u64, channel: Option<Vec<u8>>) -> Proven;   // { state, channel, checkpoint: Option<bytes>, events: bytes, record: bytes }
+fn prove_from(tx: u64, proof: Vec<u8>, channel: Option<Vec<u8>>) -> Proven;
+fn export_proof(to_chain: Vec<u8>, seq: u64, changes_known: u32) -> Vec<u8>;
+fn own_claim() -> Vec<u8>;
+fn channel_with(chain: Vec<u8>, consensus: Vec<u8>) -> Option<Vec<u8>>;
+fn described(from_chain: Vec<u8>, channel: Option<Vec<u8>>) -> Described;   // { channel, chain, name, name_time, same_name, provider }
+fn set_name(from_chain: Vec<u8>, channel: Option<Vec<u8>>);
+fn networks(first: u32, after: Option<Vec<u8>>) -> Networks;               // { rows: [Network], more }
+fn register_from(tx: u64, claim: Vec<u8>) -> Registered;                   // { channel, chain, held }
+fn export_name(changes_known: Option<u32>) -> Vec<u8>;                     // on the chain that is named
+fn set_name_from(tx: u64, name: Vec<u8>, channel: Vec<u8>) -> Named;       // { held, serial, time, name }
+fn void(from_chain: Vec<u8>, seq: u64);
+fn notify(from_chain: Vec<u8>, seq: u64);
+fn provider(chain: Vec<u8>) -> String;            // the root host entered for the chain; empty: none
+fn set_provider(chain: Vec<u8>, root: String);    // empty root: removes it
 ```
+
+IDS AND HASHES ARE BYTES in this interface, in and out: a chain's id, a
+channel's id and a consensus are 32 bytes each, and a claim or a proof is
+its packed bytes. Nothing here takes or gives hex text; a page turns an id
+into hex only where it shows it to a person. (Inside, the plugin's reads
+of `relay+1` and of another chain's provider are GraphQL, where an id is
+hex text in the query and in the answer: that is the one place it is
+turned. What goes into a transaction, actions and evidence, is binary.)
+
+`networks` is every channel registered here, a page of at most 100 at a
+time in the order of the channels' ids: the chain's own list, the same for
+every user and device (`relay+1`'s `networks`).
+
 
 | | |
 |---|---|
@@ -313,6 +334,41 @@ against relay's own package. A transaction with evidence is signed only
 as the page's own app's, so the caller's transaction holds the caller's
 own actions and nothing else.
 
+### Registering and naming a network from a page: relay's own actions, and relay's rule
+
+A page of another app (the bridge's) registers a network here and names
+its channel in ONE transaction, with nothing fetched from a provider. The
+other network's page gives it two things, each asked of that network's own
+relay: `own_claim()` (its claim of descent with the proof) and
+`export_name()` (what it calls itself with the proof). On this side the
+calling app's plugin opens a transaction and passes its handle:
+
+| | |
+|---|---|
+| `register_from(tx, claim)` | Attaches the descent's evidence and ADDS RELAY'S OWN `register` to the caller's transaction. Answers the channel (which the registration will make), the chain, and `held`: the channel is here already and nothing was added |
+| `set_name_from(tx, name, channel)` | Attaches the evidence of the name (the root's claim unless this chain holds that root on the channel, and the leaf's) and ADDS RELAY'S OWN `setName`. The channel may be the one `register_from` just answered, registered by the same transaction. `held`: the channel holds that name event or a later one and nothing was added. `not-ready:` when the proof starts from another consensus than the channel holds |
+| `export_name(changes_known)` | On the chain that is named: `relay+1`'s `exportName`. Without a count: all of this chain's producer changes, which is what a channel registered with `own_claim` as it is now has followed. `not-ready:` while no name can be proven: a name is provable only under the producers that were in office when it was emitted, and `branding.publishName` emits it again |
+
+The caller adds nothing of relay's and submits. NOBODY OUTSIDE IS ASKED,
+AND NO PERSON IS ASKED. The actions are added with the plugin's word that
+no question is needed (`SharedTransaction::add_allowed`), and that word
+rests on RELAY'S OWN RULE, which the plugin consults before each
+(`needs_no_person` in `client-plugin/src/lib.rs`):
+
+- `register` and `setName` move nothing of the signer's and change
+  nothing that is the signer's;
+- anyone may send either, and the proof decides, not the sender: an
+  unproven claim fails the transaction, a proven one says the same
+  whoever carries it. Registering endorses nothing, and no service hears
+  a channel it has not declared itself;
+- what they cost is the signer's fuel, and that is bounded: at most 32 KiB
+  handed over for each call, and at most 256 signatures checked for a
+  claim.
+
+So they are allowed for any calling app. No other action of relay's is
+added to another app's transaction; one that needed the person would be
+asked about on relay's own page, never by the host.
+
 ## Queries
 
 `relay+1` (`query-service/`), GraphQL at `relay.<host>/graphql`, answered
@@ -330,6 +386,11 @@ to anyone with no session.
 | `times { now voidWindow maxDays clockMargin }` | This chain's block time and relay's fixed times |
 | `sent(toChain)` | How many messages this chain has sent to that chain |
 | `endorsed(chain)` | The endorsed channel, if any |
+| `networks(first, after) { rows { …as chains… latestCheckpoint { number time } } more }` | The registered channels a page at a time: at most `first` (and at most 100) after the channel `after`, in the order of their ids. `more`: ask again with the last row's `channel` |
+| `latestCheckpoint(chain, channel) { channel number time }` | The newest checkpoint of that chain held here (the highest number) and WHEN THIS CHAIN TOOK IT (seconds since 1970 by this chain's block time, decimal text); null when none is held. Checkpoints are kept 30 days |
+| `exportName(changesKnown) { proof by number }` | What THIS chain calls itself with its whole proof (hex of the pssz of `relay_core::NameProof`), for a page to hand to another chain's page |
+| `registrations(first, last, before, after) { edges { node { chain channel by block { blockNum blockTime } } } }` | The registrations made here, from relay's history event `chainRegistered`: the chain, the channel, the account whose action registered it, and its block |
+| `endorsements(...) { edges { node { chain channel block { blockNum blockTime } } } }` | The endorsements by this chain's producers, from the history event `channelEndorsed` |
 
 A sending service's own query answers `relayBody(toChain, seq)`: see
 [Sending](#sending).
