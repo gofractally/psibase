@@ -40,6 +40,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -97,10 +98,17 @@ namespace psibase::state_delta
       // that are not allowed, or other parameters than the node's merged
       // deltas were made with, are refused here (Fault). `slowestRate`:
       // the slowest supported rate, bits a second (prune::Pruner::rate).
+      //
+      // `onStopped`: called once, on the merge thread, with why, if the
+      // thread ends by itself later (an error of a file or of the
+      // database). A node stops on it: without the thread it would make
+      // no set, commit to none and remove no file.
+      using OnStopped = std::function<void(const std::string&)>;
       MergeThread(SharedDatabase        database,
                   std::filesystem::path deltas,
                   Parameters            params,
-                  std::uint64_t         slowestRate = prune::defaultRate);
+                  std::uint64_t         slowestRate = prune::defaultRate,
+                  OnStopped             onStopped   = {});
       // The thread ends at its next step. What it had not finished is
       // made again when the node starts.
       ~MergeThread();
@@ -110,6 +118,8 @@ namespace psibase::state_delta
       const std::shared_ptr<Slot> slot = std::make_shared<Slot>();
       // Whether the thread has stopped for an error (logged)
       bool stopped() const { return _stopped.load(); }
+      // Why the thread ended by itself, if it did
+      std::optional<std::string> failure() const;
 
      private:
       void run();
@@ -121,7 +131,10 @@ namespace psibase::state_delta
       prune::Pruner           _pruner;
       std::atomic<bool>       _stop{false};
       std::atomic<bool>       _stopped{false};
-      std::mutex              _mutex;
+      OnStopped               _onStopped;
+      // (with _mutex)
+      std::optional<std::string> _failure;
+      mutable std::mutex         _mutex;
       std::condition_variable _wake;
       std::thread             _thread;
    };
