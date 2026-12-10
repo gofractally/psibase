@@ -772,6 +772,23 @@ pub(crate) mod stored {
     use psibase::AccountNumber;
     use tokens_core::events::Event;
 
+    /// A 128-bit number as its digits. (Written out here: the standard
+    /// library's formatting of one brought its own data into the
+    /// service's one page.)
+    fn digits(mut v: u128) -> String {
+        let mut out = [0u8; 39];
+        let mut at = out.len();
+        loop {
+            at -= 1;
+            out[at] = b'0' + (v % 10) as u8;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        out[at..].iter().map(|b| *b as char).collect()
+    }
+
     pub fn record(event: &Event) {
         let kind = event.index();
         let n = AccountNumber::new;
@@ -793,7 +810,7 @@ pub(crate) mod stored {
                 log.tokenLog(token, kind, deadline as u64, n(0));
             }
             Event::DayClosed { token, day, transfers, volume, moves, moved, holders, issued, retired } => {
-                log.dayclosed(token, day as u32, transfers, volume.to_string(), moves, moved.to_string(), holders, issued, retired);
+                log.dayclosed(token, day as u32, transfers, digits(volume), moves, digits(moved), holders, issued, retired);
             }
             Event::Transferred { token, from, to, amount, flags, memo, data, by, .. } => {
                 log.transferred(
