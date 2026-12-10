@@ -1083,6 +1083,18 @@ mod tests {
         other.extend_from_slice(&longer);
         other.extend_from_slice(&packed[consensus..]);
         let read: StatusRow = psio::from_pssz(&other).expect("a reader that skips reads it");
+        // A strict reader refuses the row, and the header alone, as the
+        // exact one does: every reader that holds bytes to a type's
+        // packing descends into the header inside the row. (So a delta
+        // that brings this row is refused for the row's format before
+        // its head's id is looked at: `state_deltas::apply`, 3a.)
+        use psio::pssz::Pssz;
+        assert!(psio::pssz::validate_strict::<Pssz, StatusRow>(&other).is_err());
+        assert!(psio::pssz::decode_strict::<Pssz, StatusRow>(&other).is_err());
+        assert!(super::exact_pssz::<StatusRow>(&other).is_err());
+        assert!(psio::pssz::validate_strict::<Pssz, BlockHeader>(&longer).is_err());
+        assert!(psio::pssz::decode_strict::<Pssz, BlockHeader>(&longer).is_err());
+        assert!(psio::validate_pssz::<StatusRow>(&other).is_ok(), "the validator that is not strict takes it");
         let read = read.head.expect("a head");
         assert_eq!(read.header, header);
         assert_eq!(super::block_id(&read.header), read.blockId, "packed again, the header has the id the row gives");

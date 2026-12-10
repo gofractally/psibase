@@ -1170,6 +1170,78 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
         refused(psio::to_key(&code.key()), psio::to_pssz(&code)),
         "state delta: native table 3: CodeByHashRow has incorrect codeHash"
     );
+    // A byte after a code row is one more byte of its code (the code is
+    // the row's last member): the row is of the right form and its hash
+    // is another.
+    let hashed_code = nt::CodeByHashRow { codeHash: psibase::sha256(b"not this"), ..code.clone() };
+    let mut longer = psio::to_pssz(&hashed_code);
+    longer.push(0);
+    assert_eq!(
+        refused(psio::to_key(&hashed_code.key()), longer),
+        "state delta: native table 3: CodeByHashRow has incorrect codeHash"
+    );
+    // Any 44 bytes are a row of a commit (it has no member of variable size).
+    assert_eq!(psio::to_pssz(&commit).len(), 44);
+    assert_eq!(
+        refused(psio::to_key(&nt::delta_commit_key(commit.through, commit.producer)), vec![1u8; 44]),
+        "state delta: native table 25: DeltaCommitRow has incorrect key"
+    );
+    for wrong in [vec![1u8; 43], vec![1u8; 45]] {
+        assert_eq!(
+            refused(psio::to_key(&nt::delta_commit_key(commit.through, commit.producer)), wrong),
+            "state delta: native table 25: DeltaCommitRow has invalid format"
+        );
+    }
+    // The wasm configuration: the row's form, its key, the memories of an
+    // execution, the ceilings, then the two policies, in that order.
+    let mut wasm = nt::WasmConfigRow::default();
+    let wasm_key = psio::to_key(&nt::WasmConfigRow::key(nt::TRANSACTION_WASM_CONFIG_TABLE));
+    assert!(put(wasm_key.clone(), psio::to_pssz(&wasm)).is_ok(), "the default configuration");
+    wasm.vmOptions.max_pages = u32::MAX;
+    let refusal = refused(wasm_key.clone(), psio::to_pssz(&wasm));
+    assert!(
+        refusal.starts_with("state delta: native table 5: wasm configuration: ") && refusal.contains(", above its ceiling of "),
+        "{refusal}"
+    );
+    // A status row whose head's header has three more places, each
+    // holding nothing: a reader that skips reads it as a status row whose
+    // head has the id of its header packed again. The strict reader of
+    // the row descends into the header and refuses the row, so it does
+    // not come to the check of the head's id.
+    let mut header = psibase::BlockHeader::default();
+    header.blockNum = 3;
+    header.newConsensus = Some(Default::default());
+    header.authCode = Some(Default::default());
+    let status = nt::StatusRow {
+        chainId: [3u8; 32].into(),
+        current: header.clone(),
+        head: Some(psibase::BlockInfo { header: header.clone(), blockId: psibase::block_id(&header) }),
+        consensus: Default::default(),
+    };
+    let packed = psio::to_pssz(&status);
+    let plain = psio::to_pssz(&header);
+    let mut more = (156u32 + 8 + 12).to_le_bytes().to_vec();
+    more.extend_from_slice(&plain[4..4 + 156]);
+    for place in 0..2 {
+        let at = 4 + 156 + 4 * place;
+        more.extend_from_slice(&(u32::from_le_bytes(plain[at..at + 4].try_into().unwrap()) + 12).to_le_bytes());
+    }
+    for _ in 0..3 {
+        more.extend_from_slice(&((plain.len() - 4 + 12) as u32).to_le_bytes());
+    }
+    more.extend_from_slice(&plain[4 + 156 + 8..]);
+    let at = |n: usize| u32::from_le_bytes(packed[n..n + 4].try_into().unwrap()) as usize;
+    let (head, consensus) = (4 + at(4 + 36), 4 + at(4 + 40));
+    let mut other_row = packed[..4 + 40].to_vec();
+    other_row.extend_from_slice(&((consensus - 4 + 12) as u32).to_le_bytes());
+    other_row.extend_from_slice(&packed[4 + 44..head + 4 + 36]);
+    other_row.extend_from_slice(&more);
+    other_row.extend_from_slice(&packed[consensus..]);
+    let read: nt::StatusRow = psio::from_pssz(&other_row).expect("a reader that skips reads it");
+    assert_eq!(read, status);
+    assert_eq!(refused(psio::to_key(&nt::status_key()), other_row), "state delta: native table 1: StatusRow has invalid format");
+    assert!(put(psio::to_key(&nt::status_key()), packed).is_ok(), "the row as it is packed");
+
     // A table that is no table of `native`, written or removed; a key too short to name one.
     assert_eq!(refused(key_of(nt::SNAPSHOT_TABLE), b"row".to_vec()), "state delta: native table 11: Unrecognized key in nativeConstrained");
     assert_eq!(
