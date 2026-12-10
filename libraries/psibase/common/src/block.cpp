@@ -236,6 +236,41 @@ namespace psibase
       return packedBlockHeaderBytes(packedSignedBlockBlockBytes(signedBlock));
    }
 
+   std::optional<PackedStatusHead> packedStatusHead(std::span<const char> row)
+   {
+      static constexpr const char* notARow = "the bytes are not those of a status row";
+      auto le32 = [](std::span<const char> bytes, std::size_t at) -> std::size_t
+      {
+         if (bytes.size() < 4 || at > bytes.size() - 4)
+            abortMessage(notARow);
+         std::uint32_t value;
+         std::memcpy(&value, bytes.data() + at, 4);
+         return value;
+      };
+      // chainId (32 bytes, in place), current, head, consensus
+      if (row.size() < 4)
+         abortMessage(notARow);
+      const auto body  = row.subspan(4);
+      const auto start = le32(body, 36);
+      const auto end   = le32(body, 40);
+      if (end < start || end > body.size())
+         abortMessage(notARow);
+      const auto info = body.subspan(start, end - start);
+      if (info.empty())
+         return std::nullopt;
+      // header, blockId (32 bytes, in place)
+      if (info.size() < 4 + 36)
+         abortMessage(notARow);
+      const auto inner  = info.subspan(4);
+      const auto offset = le32(inner, 0);
+      if (offset > inner.size())
+         abortMessage(notARow);
+      PackedStatusHead head;
+      head.header = inner.subspan(offset);
+      std::memcpy(head.blockId.data(), inner.data() + 4, head.blockId.size());
+      return head;
+   }
+
    PackedBlockParts packedBlockParts(std::span<const char> block)
    {
       static constexpr const char* notABlock = "the bytes are not those of a block";
