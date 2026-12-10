@@ -353,7 +353,7 @@ impl Chain {
 }
 
 fn options(trusted: Checksum256, batch: usize) -> JoinOptions {
-    JoinOptions { from_set: true, trusted_head: Some(trusted), batch: Batch { deltas: batch, bytes: 8 << 20 } }
+    JoinOptions { from_set: true, trusted_head: Some(trusted), batch: Batch { deltas: batch, bytes: 8 << 20 }, attested: None }
 }
 
 /// Feeds `frames` to `join` until it needs no more or `stop_after` of

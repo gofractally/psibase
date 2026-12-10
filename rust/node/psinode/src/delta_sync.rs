@@ -183,6 +183,10 @@ pub struct JoinOptions {
     /// it.
     pub trusted_head: Option<Checksum256>,
     pub batch: Batch,
+    /// The only delta set that is taken: the one of this checkpoint with
+    /// this id, which a header of an irreversible block names
+    /// (`crate::delta_proof`). Then `trusted_head` is that block.
+    pub attested: Option<(BlockNum, Checksum256)>,
 }
 
 /// What a [`Join`] has just done, for whoever watches it.
@@ -335,7 +339,12 @@ impl Join {
                 after: 1,
                 id: None,
                 set: self.options.from_set,
-                before: self.trusted_num().filter(|_| self.options.from_set),
+                before: match self.options.attested {
+                    // (the newest set before the block after the checkpoint)
+                    Some((through, _)) => Some(through + 1),
+                    None => self.trusted_num(),
+                }
+                .filter(|_| self.options.from_set),
             },
         }
     }
@@ -437,6 +446,13 @@ impl Join {
                     return Err("a delta set that is cut short".to_string());
                 }
                 let block = &frame[41..41 + block_len];
+                if let Some((through, attested)) = self.options.attested.filter(|a| *a != (checkpoint, id)) {
+                    return Err(format!(
+                        "the delta set is the one at block {checkpoint}, {}, not the attested one at block {through}, {}: nothing of it is applied",
+                        psio::hex::to_hex(&id).to_lowercase(),
+                        psio::hex::to_hex(&attested).to_lowercase()
+                    ));
+                }
                 if set_id(block) != id {
                     return Err("the delta set's block is not the one its id names".to_string());
                 }
@@ -573,6 +589,9 @@ impl Join {
                 Ok(found)
             }
             Some(&FRAME_DELTA) => {
+                if self.options.attested.is_some() && self.local_head.is_none() && self.head.is_none() {
+                    return Err("the node gave no delta set where the attested one comes: nothing is applied".to_string());
+                }
                 let delta = read_delta_frame(frame)?;
                 let expected = self.expected;
                 if delta.block_num != expected {
@@ -718,7 +737,7 @@ pub fn delta_sync_stream(
     progress: &mut dyn FnMut(BlockNum, u64),
 ) -> Result<Synced, String> {
     let config = DatabaseConfig::with_sizes(32 * 1024 * 1024);
-    let mut join = Join::open(database, &config, JoinOptions { from_set, trusted_head, batch })?;
+    let mut join = Join::open(database, &config, JoinOptions { from_set, trusted_head, batch, attested: None })?;
     run_stream(&mut join, address, host, None, &mut |event| {
         if let Progress::Group { head, deltas } = event {
             progress(head, deltas);

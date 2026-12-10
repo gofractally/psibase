@@ -711,9 +711,9 @@ mod tests {
         assert_eq!(read_all(&with(&[1, 0, 0, 0, 0, 2, 1, b'a', 0, 1, 1, 0, 0, 0, 2, 1, b'a', 0, 1, 5, 0, 0, 0, 3, 1, b'a', 0])), Ok(3));
         assert_eq!((number_of(DbId::Native), number_of(DbId::Service), number_of(DbId::WriteOnly), number_of(DbId::BlockLog)), (Some(0), Some(1), Some(2), None));
         assert_eq!([DbId::Events1, DbId::Events2, DbId::Events3].map(number_of), [Some(3), Some(4), Some(5)]);
-        // The node's record databases (96 to 98, LIGHT-RECORDS.md) are
+        // The node's record databases (96 to 99, LIGHT-RECORDS.md) are
         // in no delta, and no number of the form is theirs.
-        for db in [DbId::BlockConfirm, DbId::ProducerChange, DbId::FirstBlock] {
+        for db in [DbId::BlockConfirm, DbId::ProducerChange, DbId::FirstBlock, DbId::DeltaReveal] {
             assert_eq!(number_of(db), None);
             assert!(!is_covered(db));
             assert!(!is_defined(db as u32) && database_of(db as u32).is_none());

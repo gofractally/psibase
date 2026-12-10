@@ -89,6 +89,11 @@ pub const STATE_DELTA_SET_TARGET: &str = "/native/admin/rs/state-delta-set";
 /// The newest attested delta set, as the state at the head has it
 /// (doc/consensus/delta-set-attestation.md, C8).
 pub const DELTA_SET_ATTESTED_TARGET: &str = "/native/admin/rs/delta-set-attested";
+/// `GET /native/admin/rs/delta-set-proof/newest`: the PSSZ of a
+/// `psibase::DeltaSetProof` for the newest revealing block this node
+/// holds a proof of finality of (`crate::delta_proof`), for a node that
+/// joins by the attested set. 404: the node has none.
+pub const DELTA_SET_PROOF_TARGET: &str = "/native/admin/rs/delta-set-proof/";
 /// How many sockets the node has (the socket set, WebSockets, outgoing
 /// requests): what a test looks at to see that nothing leaks.
 pub const SOCKETS_TARGET: &str = "/native/admin/rs/sockets";
@@ -428,6 +433,21 @@ fn hub_config(args: &HubArgs, system: &Rc<SystemContext>, events: &mpsc::Unbound
         Box::new(|_: &HttpNode| crate::delta_stream::streams_status()),
     ));
     http.extra_get.push((DELTA_SET_ATTESTED_TARGET, Box::new(|node: &HttpNode| delta_set_attested_status(node))));
+    http.extra_get_under.push((
+        DELTA_SET_PROOF_TARGET,
+        Box::new(|node: &HttpNode, rest: &[u8]| {
+            if rest != b"newest" {
+                return None;
+            }
+            match crate::delta_proof::build(&node.system.shared_database) {
+                Ok(proof) => proof.map(|proof| psio::to_pssz(&proof)),
+                Err(e) => {
+                    log::warn!(target: "psinode", "No proof of an attested delta set is given: {e}");
+                    None
+                }
+            }
+        }),
+    ));
     http.extra_get.push((STATE_DELTA_SET_TARGET, {
         let directory = psinode_native::state_deltas::directory_of(&system.shared_database.directory());
         Box::new(move |_: &HttpNode| state_delta_set_status(&directory))

@@ -826,6 +826,7 @@ it names the delta of its head).
 |---|---|
 | `--delta-sync-from ADDRESS` | The node to take deltas from. It must answer this node's requests for its admin targets (section 5, "Who can fetch") |
 | `--trusted-head BLOCK-ID` | Required with it: a block of the chain that the operator vouches for, 64 hexadecimal digits. No delta of that block or a later one is applied; those blocks are run |
+| `--trusted-genesis BLOCK-ID` | Instead of `--trusted-head`, or with it: the id of the chain's first block. An empty database then takes only a set the producers attested, proven from that block (`delta-set-attestation.md`, section 10) |
 | `--delta-sync-threshold BLOCKS` | Default 256. A database that has a state takes deltas only if its head is more than this many blocks before the block before the trusted one |
 | `--delta-sync-host NAME` | The host name of `x-admin` on that node. Default: `x-admin.` and the address, or `x-admin.psibase.localhost` for a unix socket |
 

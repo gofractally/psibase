@@ -512,7 +512,7 @@ class Live:
         ahead = '%08X' % (trusted[0] + 100000) + trusted[1][8:]
         self.refused(w, self.join_options(a, (trusted[0], ahead)), ['does not have block', 'Nothing was applied'])
         # no trusted block at all
-        self.refused(w, ['--delta-sync-from', a.socket], ['delta-sync-from needs trusted-head'])
+        self.refused(w, ['--delta-sync-from', a.socket], ['delta-sync-from needs trusted-genesis or trusted-head'])
         self.nodes.remove(w)
 
         # b serves; a trusted block that is a checkpoint, 12 blocks or more back

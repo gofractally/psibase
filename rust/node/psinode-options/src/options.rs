@@ -661,6 +661,11 @@ pub fn rust_only_options() -> OptionsDescription {
         "With --delta-sync-from: the id of a block of the chain that the operator vouches for, 64 hexadecimal digits. The headers that come with the deltas must lead to it, and no delta of that block or a later one is applied",
     );
     add(
+        TRUSTED_GENESIS,
+        value("block id", validate_block_id),
+        "With --delta-sync-from: the id of the chain's first block (the chain id), 64 hexadecimal digits. A database with no state then takes only a delta set that the chain's producers attested: the node at --delta-sync-from must show, from that first block on, every change of the producers and an irreversible block whose header names the set. Nothing else is trusted. If that node has no attested set, --trusted-head is used when it is given too",
+    );
+    add(
         DELTA_SYNC_THRESHOLD,
         with_default(value("blocks", validate_u32), "256", "256"),
         "With --delta-sync-from: a database that has a state takes deltas only if its head is more than this many blocks before the block before --trusted-head; otherwise it catches up by running blocks",
@@ -678,6 +683,7 @@ pub fn rust_only_options() -> OptionsDescription {
 /// (`doc/consensus/state-deltas.md`, section 12, "In the node").
 pub const DELTA_SYNC_FROM: &str = "delta-sync-from";
 pub const TRUSTED_HEAD: &str = "trusted-head";
+pub const TRUSTED_GENESIS: &str = "trusted-genesis";
 pub const DELTA_SYNC_THRESHOLD: &str = "delta-sync-threshold";
 pub const DELTA_SYNC_HOST: &str = "delta-sync-host";
 
@@ -703,6 +709,8 @@ pub struct DeltaSync {
     pub from: Option<String>,
     /// `--trusted-head`
     pub trusted_head: Option<[u8; 32]>,
+    /// `--trusted-genesis`
+    pub trusted_genesis: Option<[u8; 32]>,
     /// `--delta-sync-threshold`
     pub threshold: u32,
     /// `--delta-sync-host`
@@ -711,7 +719,7 @@ pub struct DeltaSync {
 
 impl Default for DeltaSync {
     fn default() -> Self {
-        DeltaSync { from: None, trusted_head: None, threshold: 256, host: None }
+        DeltaSync { from: None, trusted_head: None, trusted_genesis: None, threshold: 256, host: None }
     }
 }
 
@@ -1324,6 +1332,7 @@ fn notify(vm: &VariablesMap, env: &Environment, out: &mut Options) -> Result<(),
             "stop-at-block" => out.rust.stop_at_block = Some(cast(name, 32) as u32),
             "delta-sync-from" => out.rust.delta_sync.from = Some(text(name)),
             "trusted-head" => out.rust.delta_sync.trusted_head = parse_block_id(&text(name)),
+            "trusted-genesis" => out.rust.delta_sync.trusted_genesis = parse_block_id(&text(name)),
             "delta-sync-threshold" => out.rust.delta_sync.threshold = cast(name, 32) as u32,
             "delta-sync-host" => out.rust.delta_sync.host = Some(text(name)),
             "confirm-retention" => out.rust.confirm_retention = cast(name, 64),

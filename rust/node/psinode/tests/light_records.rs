@@ -125,6 +125,7 @@ fn executor(system_context: Rc<SystemContext>) -> TestExecutor {
 /// `consensusState` is what the blocks before imply.
 struct Script {
     _dir: tempfile::TempDir,
+    shared: psinode_native::db::SharedDatabase,
     harness: Harness,
     previous: Checksum256,
     previous_commit: u32,
@@ -139,6 +140,7 @@ struct Next<'a> {
     aux: Option<Vec<u8>>,
     signature: &'a [u8],
     auth_code: Option<Vec<psibase::BlockHeaderCode>>,
+    delta_set: Option<psibase::DeltaSetRef>,
 }
 
 fn commit(commit: u32) -> Next<'static> {
@@ -148,6 +150,7 @@ fn commit(commit: u32) -> Next<'static> {
         aux: None,
         signature: &[],
         auth_code: None,
+        delta_set: None,
     }
 }
 
@@ -155,12 +158,13 @@ impl Script {
     fn new() -> Script {
         common::record_log();
         let dir = tempfile::tempdir().unwrap();
-        let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
+        let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
         let chain = ForkDb::new_for_test(system_context.clone(), executor(system_context)).unwrap();
         let mut harness = Harness::new(chain);
         harness.connect(PEER).unwrap();
         Script {
             _dir: dir,
+            shared,
             harness,
             previous: Checksum256::default(),
             previous_commit: 0,
@@ -217,6 +221,7 @@ impl Script {
                         id: psibase::sha256(&self.num.to_le_bytes()),
                         size: u64::from(self.num),
                     }),
+                    deltaSet: next.delta_set,
                     ..Default::default()
                 },
                 ..Default::default()
@@ -1489,4 +1494,248 @@ fn the_worked_examples_of_the_write_up() {
     let signed = psinode_net::commit_signed_bytes(&psibase::block_id(&header), account("a"), &Claim::default());
     assert_eq!(signed[0], 0x27);
     assert_eq!(&psibase::BlockSignatureInfo::new(&[0x55; 32]).data[..5], [0x00, 0xce, 0xa8, 0x42, 0x55]);
+}
+
+// ---- the proof of an attested delta set (delta-set-attestation.md, L1 and section 10) ----
+
+fn reveal_record(s: &Script, num: u32) -> psibase::DeltaRevealRecord {
+    let bytes = s.harness.node.chain.light_record(DbId::DeltaReveal, num).unwrap().expect("the record of the revealing block");
+    psio::from_pssz(&bytes).unwrap()
+}
+
+fn a_set(through: u32) -> psibase::DeltaSetRef {
+    psibase::DeltaSetRef { through, id: psibase::sha256(&through.to_be_bytes()) }
+}
+
+/// `bft_chain` to block 12 (the producers are a, b, c, e from block 8),
+/// then: block 13 reveals the set at 9 and block 14 carries its confirm;
+/// block 16 reveals the set at 13, no block carries a confirm of it, and
+/// block 18 carries the confirm of 17.
+fn attested_bft_chain() -> Script {
+    let new = ["a", "b", "e"];
+    let mut s = bft_chain(None, 12);
+    s.block(Next { aux: Some(confirm(12, &new, None)), delta_set: Some(a_set(9)), ..commit(12) });
+    s.block(Next { aux: Some(confirm(13, &new, None)), ..commit(13) });
+    s.block(Next { aux: Some(confirm(14, &new, None)), ..commit(14) });
+    s.block(Next { aux: Some(confirm(15, &new, None)), delta_set: Some(a_set(13)), ..commit(15) });
+    // (17 carries nothing: 16 becomes irreversible with 17, by 18)
+    s.block(commit(15));
+    s.block(Next { aux: Some(confirm(17, &new, None)), ..commit(17) });
+    assert_eq!(s.chain().commit_index(), 17);
+    s.no_errors();
+    s
+}
+
+/// A new node, with no state.
+fn empty_node() -> (tempfile::TempDir, ForkDb) {
+    let dir = tempfile::tempdir().unwrap();
+    let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
+    let chain = ForkDb::new(system_context).unwrap();
+    (dir, chain)
+}
+
+fn checked(genesis: &Checksum256, proof: &psibase::DeltaSetProof) -> Result<psinode::delta_proof::Attested, String> {
+    let (_dir, chain) = empty_node();
+    psinode::delta_proof::verify(&chain, genesis, proof)
+}
+
+/// L1: a revealing block has a record; the record gets the proof of the
+/// first irreversible block at or after it that the node holds a confirm
+/// of, with the headers in between; no retention removes it.
+#[test]
+fn a_revealing_block_is_recorded_with_its_proof_of_finality() {
+    let s = attested_bft_chain();
+    assert_eq!(s.keys(DbId::DeltaReveal), [13, 16]);
+    let first = reveal_record(&s, 13);
+    assert_eq!((first.reveal, first.through, first.id), (13, 9, a_set(9).id));
+    assert_eq!(first.proofKind, psibase::DeltaRevealRecord::BLOCK_CONFIRM);
+    assert_eq!(first.headers, [light_header_bytes(s.header(13))]);
+    assert_eq!(first.proof, confirm(13, &["a", "b", "e"], None));
+    // No block carried a confirm of 16: the proof is the confirm of 17.
+    let second = reveal_record(&s, 16);
+    assert_eq!((second.reveal, second.through), (16, 13));
+    assert_eq!(second.headers, [light_header_bytes(s.header(16)), light_header_bytes(s.header(17))]);
+    assert_eq!(second.proof, confirm(17, &["a", "b", "e"], None));
+    assert_eq!(s.harness.node.chain.delta_reveals_recorded, 2);
+
+    // With a retention of five seconds (blocks are a second apart) the
+    // confirms go and the records stay whole.
+    let mut s = bft_chain(Some(Duration::from_secs(5)), 12);
+    let new = ["a", "b", "e"];
+    s.block(Next { aux: Some(confirm(12, &new, None)), delta_set: Some(a_set(9)), ..commit(12) });
+    for num in 14..=40 {
+        s.block(Next { aux: Some(confirm(num - 1, &new, None)), ..commit(num - 1) });
+    }
+    assert!(!s.keys(DbId::BlockConfirm).contains(&13));
+    assert_eq!(reveal_record(&s, 13).proof, confirm(13, &new, None));
+    s.no_errors();
+}
+
+/// A reveal inside a change of the producers gets no proof (a joiner is
+/// given another reveal), and a reveal with no confirm yet has none.
+#[test]
+fn a_reveal_inside_a_change_of_the_producers_has_no_proof() {
+    let old = ["a", "b", "c"];
+    let mut s = Script::new();
+    s.block(Next { new_consensus: Some(consensus(true, &["a", "b", "c", "d"])), ..commit(2) });
+    s.block(commit(2));
+    s.block(Next { aux: Some(confirm(3, &old, None)), ..commit(3) });
+    // Block 5 starts a change and reveals.
+    s.block(Next {
+        aux: Some(confirm(4, &old, None)),
+        new_consensus: Some(consensus(true, &["a", "b", "c", "e"])),
+        delta_set: Some(a_set(3)),
+        ..commit(4)
+    });
+    s.block(commit(4));
+    s.block(Next { aux: Some(confirm(6, &old, Some(&["a", "b", "e"]))), ..commit(5) });
+    s.block(Next { aux: Some(confirm(7, &old, Some(&["a", "b", "e"]))), ..commit(7) });
+    for num in 9..=12 {
+        s.block(Next { aux: Some(confirm(num - 1, &["a", "b", "e"], None)), ..commit(num - 1) });
+    }
+    let record = reveal_record(&s, 5);
+    assert_eq!((record.proofKind, record.headers.len()), (psibase::DeltaRevealRecord::NONE, 0));
+    // So this node has nothing to give a joiner.
+    assert_eq!(psinode::delta_proof::build(&s.shared).unwrap(), None);
+    s.no_errors();
+}
+
+/// Steps 1 and 2 of a join by an attested set: the proof a node makes is
+/// accepted by a node that knows the id of the chain's first block and
+/// nothing else, and refused when any part of it is not the chain's.
+#[test]
+fn the_proof_of_an_attested_set_from_the_chains_first_block() {
+    let s = attested_bft_chain();
+    let genesis = psibase::block_id(s.header(2));
+    let proof = psinode::delta_proof::build(&s.shared).unwrap().expect("a proof");
+    // The newest reveal that has a proof, and the headers of both
+    // changes of the producers: 2, and 5, 6, 7.
+    assert_eq!(proof.reveal, reveal_record(&s, 16));
+    let nums: Vec<u32> = proof
+        .changes
+        .iter()
+        .map(|bytes| psio::from_pssz::<SignedBlock>(bytes).unwrap().block.header.blockNum)
+        .collect();
+    assert_eq!(nums, [2, 5, 6, 7]);
+
+    let found = checked(&genesis, &proof).unwrap();
+    assert_eq!(found.reveal, 16);
+    assert_eq!(found.reveal_id, psibase::block_id(s.header(16)));
+    assert_eq!(found.set, a_set(13));
+    assert_eq!((found.proven, found.changes), (17, 2));
+
+    // An older reveal is as true (it costs a longer tail).
+    let older = psibase::DeltaSetProof { changes: proof.changes.clone(), reveal: reveal_record(&s, 13) };
+    assert_eq!(checked(&genesis, &older).unwrap().set, a_set(9));
+
+    let refused = |proof: &psibase::DeltaSetProof, genesis: &Checksum256, why: &str| {
+        let e = checked(genesis, proof).expect_err(why);
+        assert!(e.contains(why), "{e}: expected {why}");
+    };
+    // Another chain.
+    refused(&proof, &psibase::sha256(b"another chain"), "not at the chain's first block");
+    // A change of the producers left out: the revealing block is not
+    // under the producers the headers lead to.
+    let mut short = proof.clone();
+    short.changes.truncate(1);
+    refused(&short, &genesis, "a change of the producers is missing or under way");
+    // The headers stop inside the change.
+    let mut inside = proof.clone();
+    inside.changes.truncate(2);
+    refused(&inside, &genesis, "end inside a change of the producers");
+    // The change's end without its confirm.
+    let mut unproven = proof.clone();
+    let mut end: SignedBlock = psio::from_pssz(&unproven.changes[3]).unwrap();
+    end.auxConsensusData = None;
+    unproven.changes[3] = psio::to_pssz(&end);
+    refused(&unproven, &genesis, "Consensus data missing");
+    // The change's end with a confirm of the old producers alone.
+    end.auxConsensusData = Some(confirm(6, &["a", "b", "c"], None));
+    unproven.changes[3] = psio::to_pssz(&end);
+    refused(&unproven, &genesis, "nextCommits required");
+    // A confirm of the revealing chain by too few, by the producers
+    // before the change, by one named twice, of another block.
+    for (wrong, why) in [
+        (confirm(17, &["a", "b"], None), "Not enough confirmations"),
+        (confirm(17, &["a", "b", "d"], None), "Not a valid producer"),
+        (confirm(17, &["a", "a", "b"], None), "Confirmations must be ordered"),
+        (confirm(16, &["a", "b", "e"], None), "of another block"),
+    ] {
+        let mut bad = proof.clone();
+        bad.reveal.proof = wrong;
+        refused(&bad, &genesis, why);
+    }
+    // No proof at all, or the kind of another consensus.
+    let mut bad = proof.clone();
+    bad.reveal.proofKind = psibase::DeltaRevealRecord::END_SIGNATURE;
+    refused(&bad, &genesis, "not of the kind");
+    // Another set than the header names.
+    let mut bad = proof.clone();
+    bad.reveal.id = psibase::sha256(b"another set");
+    refused(&bad, &genesis, "does not name the delta set");
+    let mut bad = proof.clone();
+    bad.reveal.through = 12;
+    refused(&bad, &genesis, "does not name the delta set");
+    // A header that reveals nothing.
+    let mut bad = proof.clone();
+    bad.reveal.reveal = 17;
+    bad.reveal.headers.remove(0);
+    refused(&bad, &genesis, "does not name the delta set");
+    // Headers that are not a chain.
+    let mut bad = proof.clone();
+    bad.reveal.headers[1] = light_header_bytes(s.header(15));
+    refused(&bad, &genesis, "does not build on");
+    // A revealing block from before the last change (its producers are
+    // not the ones the headers lead to).
+    let mut bad = proof.clone();
+    let mut early = s.header(4).clone();
+    early.authCode = None;
+    early.deltaSet = Some(a_set(2));
+    bad.reveal = psibase::DeltaRevealRecord {
+        reveal: 4,
+        through: 2,
+        id: a_set(2).id,
+        headers: vec![light_header_bytes(&early)],
+        proofKind: psibase::DeltaRevealRecord::BLOCK_CONFIRM,
+        proof: confirm(4, &["a", "b", "c"], None),
+    };
+    refused(&bad, &genesis, "not after the last change of the producers");
+    // A database with a state is not checked from the first block.
+    assert!(psinode::delta_proof::verify(&s.harness.node.chain, &genesis, &proof)
+        .unwrap_err()
+        .contains("the database has a state"));
+}
+
+/// Under CFT the proof is the signature of a block whose header commits
+/// the revealing block.
+#[test]
+fn the_proof_of_an_attested_set_under_cft() {
+    let mut s = Script::new();
+    s.block(Next { new_consensus: Some(consensus(false, &["a"])), ..commit(2) });
+    for num in 3..=5 {
+        s.block(commit(num - 1));
+    }
+    s.block(Next { delta_set: Some(a_set(3)), ..commit(5) });
+    // Block 7 does not commit 6; block 8 does; block 9 makes 8 irreversible.
+    s.block(commit(5));
+    s.block(commit(7));
+    assert_eq!(reveal_record(&s, 6).proofKind, psibase::DeltaRevealRecord::NONE);
+    s.block(commit(8));
+    let record = reveal_record(&s, 6);
+    assert_eq!(record.proofKind, psibase::DeltaRevealRecord::END_SIGNATURE);
+    assert_eq!(record.headers, [6, 7, 8].map(|num| light_header_bytes(s.header(num))));
+    s.no_errors();
+
+    let genesis = psibase::block_id(s.header(2));
+    let proof = psinode::delta_proof::build(&s.shared).unwrap().expect("a proof");
+    let found = checked(&genesis, &proof).unwrap();
+    assert_eq!((found.reveal, found.proven, found.set.clone()), (6, 8, a_set(3)));
+    // Without the header that commits it.
+    let mut bad = proof.clone();
+    bad.reveal.headers.pop();
+    assert!(checked(&genesis, &bad).unwrap_err().contains("does not commit the revealing block"));
+    // The kind of the other consensus.
+    let mut bad = proof.clone();
+    bad.reveal.proofKind = psibase::DeltaRevealRecord::BLOCK_CONFIRM;
+    assert!(checked(&genesis, &bad).unwrap_err().contains("not of the kind"));
 }

@@ -1344,6 +1344,11 @@ pub struct ForkDb {
     light_verify: Option<LightVerifyFn>,
     confirm_verify: Option<ConfirmVerifyFn>,
     awaiting_finality: Option<BTreeMap<BlockNum, BlockNum>>,
+    /// The revealing blocks whose record has no proof yet
+    /// (`fork_db_light_records`). Read once, then kept up to date.
+    pub(crate) awaiting_reveal: Option<BTreeSet<BlockNum>>,
+    /// How many records of a revealing block got their proof.
+    pub delta_reveals_recorded: u64,
     pub producer_change_finalities_recorded: u64,
     /// `confirm-retention`; `None`: confirms are kept for good.
     confirm_retention: Option<std::time::Duration>,
@@ -1425,6 +1430,8 @@ impl ForkDb {
             light_verify: None,
             confirm_verify: None,
             awaiting_finality: None,
+            awaiting_reveal: None,
+            delta_reveals_recorded: 0,
             producer_change_finalities_recorded: 0,
             confirm_retention: Some(std::time::Duration::from_secs(DEFAULT_CONFIRM_RETENTION_SECS)),
             confirm_prune_from: 0,

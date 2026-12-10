@@ -559,6 +559,60 @@ pub struct ProducerChangeFinality {
     pub confirm: Vec<u8>,
 }
 
+/// A block that reveals a delta set, with what proves it irreversible to
+/// someone who knows the producers of that block: a row of
+/// [`DbId::DeltaReveal`], under the key `reveal`
+/// (`doc/consensus/delta-set-attestation.md`, rule L1 and section 10).
+///
+/// * `reveal`: the block whose header has `deltaSet`; `through` and `id`
+///   are that member's.
+/// * `headers`: the headers of the blocks `reveal ..= proven`, in order,
+///   each `pssz(BlockHeader)` with `authCode` absent (the bytes a block's
+///   id is the hash of); each names the id of the one before it as
+///   `previous`. Empty until the node has the proof.
+/// * `proofKind` [`DeltaRevealRecord::NONE`]: the node has no proof yet
+///   (or the reveal is inside a change of the producers, of which none is
+///   kept). [`DeltaRevealRecord::END_SIGNATURE`]: the producers are CFT;
+///   the last header's `commitNum` is at least `reveal` and `proof` is
+///   that block's signature by its producer.
+///   [`DeltaRevealRecord::BLOCK_CONFIRM`]: the producers are BFT; `proof`
+///   is the `BlockConfirm` of the last header's block.
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct DeltaRevealRecord {
+    pub reveal: BlockNum,
+    pub through: BlockNum,
+    pub id: Checksum256,
+    pub headers: Vec<Vec<u8>>,
+    pub proofKind: u8,
+    pub proof: Vec<u8>,
+}
+
+impl DeltaRevealRecord {
+    pub const DB: DbId = DbId::DeltaReveal;
+    /// No proof is held.
+    pub const NONE: u8 = 0;
+    /// `proof` is the signature of the last header's block.
+    pub const END_SIGNATURE: u8 = 1;
+    /// `proof` is the `BlockConfirm` of the last header's block.
+    pub const BLOCK_CONFIRM: u8 = 2;
+}
+
+/// What a node gives a node that joins by an attested delta set
+/// (`doc/consensus/delta-set-attestation.md`, section 5, steps 1 and 2):
+///
+/// * `changes`: every header that starts, commits or ends a change of
+///   the producers from the chain's first block to before the reveal, in
+///   order: each a `SignedBlock` without transactions, with the block's
+///   signature and the `BlockConfirm` the node holds for it, and with
+///   `authCode` where the header has it (the verify services of the
+///   producers it brings in).
+/// * `reveal`: the record of the revealing block.
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct DeltaSetProof {
+    pub changes: Vec<Vec<u8>>,
+    pub reveal: DeltaRevealRecord,
+}
+
 impl ProducerChangeRecord {
     pub const DB: DbId = DbId::ProducerChange;
     /// `proof` is the `end` block's signature.

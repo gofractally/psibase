@@ -44,6 +44,7 @@ pub mod consensus_record;
 pub mod create_snapshot;
 pub mod delta_attest;
 pub mod delta_join;
+pub mod delta_proof;
 pub mod delta_stream;
 pub mod delta_sync;
 pub mod http;

@@ -50,7 +50,7 @@ pub const IMPLEMENTED: [&str; 20] = [
 ];
 
 /// The options of `psinode-rs` only (`options::rust_only_options`).
-const RUST_ONLY: [&str; 13] = [
+const RUST_ONLY: [&str; 14] = [
     "artifacts",
     "block-compression",
     "block-log-compression",
@@ -60,6 +60,7 @@ const RUST_ONLY: [&str; 13] = [
     "delta-sync-host",
     "delta-sync-threshold",
     "trusted-head",
+    "trusted-genesis",
     "dump-dbs",
     "dump-state",
     "reconnect-seconds",

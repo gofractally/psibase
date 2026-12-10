@@ -12,11 +12,17 @@ Phases (each boots a chain of its own):
 
   one    one producer: every checkpoint it makes is attested, with the
          id of the set it made; a node that follows has the same attested
-         set in its state and never made a commit
+         set in its state and never made a commit. A node with an empty
+         database joins by the attested set, trusting the id of the
+         chain's first block and nothing else (--trusted-genesis): once
+         from the producer, once from the node that follows it; a wrong
+         id of the first block is refused
   seven  three, then seven producers (BFT) under load: every checkpoint
          made after the seven took over is attested, on every node, with
-         the id every node's own set has; one producer is stopped (six
-         of seven: still attested) and started again
+         the id every node's own set has; an eighth node joins by the
+         attested set from one of them, trusting the chain's first block
+         alone, and follows; one producer is stopped (six of seven: still
+         attested) and started again
 
   delta_attest_live.py --build <cmake build dir> --psinode-rs <binary> --work <empty dir> [--phases one,seven]
 
@@ -92,6 +98,37 @@ class Live(delta_join_live.Live):
         except Exception as e:
             self.check(False, '%s: %r: %s' % (what, e, [attested_of(n) for n in nodes]))
 
+    def attested_join(self, name, source, peers, follow, what):
+        """A node with an empty database joins from `source` with the id
+        of the chain's first block and nothing else."""
+        genesis = source.api().get_block_header(3)['previous']
+        node = self.node(name, peers=[p.socket for p in peers])
+        started = time.time()
+        node.start(extra=['--delta-sync-from', source.socket, '--trusted-genesis', genesis])
+        up = time.time() - started
+        text = node.log_text()
+        proof = re.search(r'Delta join: ATTESTED: the delta set at block (\d+) is ([0-9a-f]{64}); block (\d+) \S+ names it and is irreversible \(proven at block (\d+), (\d+) changes', text)
+        line = self.joined_line(node)
+        ok = bool(proof and line and line[2] == proof.group(1) and 'UNATTESTED' not in text)
+        self.check(ok, '%s: %s, with an empty database and the id of block 2 alone, joins from %s by the attested set: %s'
+                   % (what, name, source.name,
+                      'the set at block %s (%s), named by block %s, proven irreversible at block %s through %s changes of the producers; at block %s in %s s, %s block deltas'
+                      % (proof.group(1), proof.group(2)[:16], proof.group(3), proof.group(4), proof.group(5), line[0], line[1], line[5])
+                      if ok else node.log_tail()))
+        if ok:
+            mine = set_ids(source).get(int(proof.group(1)))
+            self.check(mine == proof.group(2), '%s: that set is the one %s made at that checkpoint' % (what, source.name))
+            self.times.append(('%s: %s from %s' % (what, name, source.name), float(line[1]), up, int(line[4]) + int(line[6])))
+        self.follows(node, follow, what, blocks=8)
+        return node
+
+    def wrong_genesis(self, name, source, what):
+        node = self.node(name, peers=[source.socket])
+        self.refused(node, ['--delta-sync-from', source.socket, '--trusted-genesis', 'ab' * 32],
+                     ['the proof of the attested delta set is refused', "not at the chain's first block", 'Nothing was applied'])
+        merged = os.path.join(node.dir, 'state', 'state-deltas', 'merged')
+        self.check(not os.path.exists(merged) or not os.listdir(merged), '%s: %s took no delta' % (what, name))
+
     def phase_one(self):
         print('--- one: one producer', flush=True)
         self.chain('one')
@@ -108,6 +145,12 @@ class Live(delta_join_live.Live):
         self.check('Delta commit: a commits' in a.log_text() and 'Delta commit:' not in b.log_text(),
                    'a committed and b, which is not a producer, did not')
         self.check(same_state(a, b), 'a and b have the same state')
+        j = self.attested_join('j', a, [a], a, 'one producer')
+        k = self.attested_join('k', b, [a, b], a, 'one producer, from the node that follows')
+        self.wrong_genesis('w', a, 'one producer')
+        at = attested_of(a)[0]
+        wait('attested after the joins', lambda: min((attested_of(n) or (0,))[0] for n in [a, b, j, k]) >= at + 3 * SPAN, limit=240)
+        self.same_attested([a, b, j, k], 'after the joins')
         self.end_load()
         self.stop_all()
 
@@ -142,6 +185,17 @@ class Live(delta_join_live.Live):
         self.same_sets(producers, 'the seven producers', least=10)
         committed = [p.name for p in producers if 'Delta commit: %s commits' % p.name in p.log_text()]
         self.check(committed == names, 'every producer committed: %s' % committed)
+
+        # an eighth node, which trusts the chain's first block alone
+        before = self.transfers[0]
+        h = self.attested_join('h', producers[4], producers, a, 'seven producers')
+        self.check(same_state(producers[6], h), 'and h has g\'s state')
+        self.wrong_genesis('w', producers[2], 'seven producers')
+        at = attested_of(a)[0]
+        wait('attested after the join', lambda: min((attested_of(n) or (0,))[0] for n in producers + [h]) >= at + 3 * SPAN, limit=300)
+        self.same_attested(producers + [h], 'after h joined')
+        self.same_sets(producers + [h], 'the seven producers and h, since h joined', least=3, since=at)
+        self.check(self.transfers[0] > before, '%d transfers were applied while h joined and followed' % (self.transfers[0] - before))
 
         # six of seven
         producers[6].stop()
@@ -194,6 +248,10 @@ def main():
                 live.stop_all()
     finally:
         live.stop_all()
+    if live.times:
+        print('join times (what; the join itself; from the start of the process to its first answer; bytes of deltas taken):')
+        for what, join, up, size in live.times:
+            print('      %-60s %6.2f s %6.1f s %12d' % (what, join, up, size))
     print('FAILED: %d' % len(live.failures) if live.failures else 'PASSED')
     sys.exit(1 if live.failures else 0)
 

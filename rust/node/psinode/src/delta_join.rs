@@ -21,6 +21,11 @@
 //! signatures; above it applying is some hundred times faster than
 //! running (`state-deltas.md`, section 9).
 //!
+//! With `--trusted-genesis ID` (the id of the chain's first block) an
+//! empty database takes only a set the producers attested: [`attested`]
+//! (`delta-set-attestation.md`, section 10). The rest of this text is of
+//! `--trusted-head`.
+//!
 //! UNATTESTED. What is checked is what `psinode-rs-delta-sync` checks
 //! ([`crate::delta_sync::Join`]): every block delta is the one the next
 //! header names, the headers link to each other and to the trusted block,
@@ -69,6 +74,65 @@ pub enum Outcome {
     Near { behind: u32 },
     /// Deltas were applied; the head is the block before the trusted one.
     Joined { head: u32, from_set: Option<u32>, deltas: u64 },
+    /// `--trusted-genesis` alone, and the database has a state: it goes
+    /// on by running blocks.
+    HasState,
+}
+
+/// What [`attested`] found.
+enum Found {
+    Attested(crate::delta_proof::Attested),
+    /// The database has a state: the attested path is for an empty one.
+    HasState,
+    /// The peer has no attested set it can prove.
+    Nothing,
+}
+
+/// Steps 1 and 2 of `doc/consensus/delta-set-attestation.md`, section 5:
+/// asks the peer for its proof of an attested delta set and checks it
+/// from the chain's first block. The database is opened for the check
+/// (the verify services of the producers run in it) and closed again;
+/// no state is written.
+fn attested(settings: &Settings, address: &str, host: &str, genesis: &Checksum256) -> Result<Found, String> {
+    use psinode_native::db::{Database, SharedDatabase};
+    let state = settings.database.join("state");
+    if state.exists() {
+        let _ = psinode_storage::wait_unlocked(&state, Duration::from_secs(2));
+    }
+    std::fs::create_dir_all(&settings.database).map_err(|e| format!("{}: {e}", settings.database.display()))?;
+    let shared = SharedDatabase::open(&settings.database, &settings.db, psinode_storage::OpenMode::Resize)
+        .map_err(|e| format!("{}: {e}", settings.database.display()))?;
+    let has_state = {
+        let db = Database::new(shared.clone(), shared.get_head());
+        let _reading = db.start_read().map_err(|e| e.to_string())?;
+        db.kv_get::<psibase::StatusRow, _>(psibase::StatusRow::DB, &psibase::status_key())
+            .map_err(|e| e.to_string())?
+            .is_some_and(|status| status.head.is_some())
+    };
+    if has_state {
+        return Ok(Found::HasState);
+    }
+    let Some(bytes) = http_get(address, host, &format!("{}newest", crate::http::DELTA_SET_PROOF_TARGET))? else {
+        return Ok(Found::Nothing);
+    };
+    let proof: psibase::DeltaSetProof =
+        psio::from_pssz(&bytes).map_err(|e| format!("{address}: the proof of the attested delta set: {e}"))?;
+    let artifacts = settings.artifacts.as_ref().map(psizam::engine::ArtifactCache::in_directory);
+    let wasm_cache = psinode_native::vm_engine::WasmCache::new(16, artifacts).map_err(|e| e.to_string())?;
+    let system_context = std::rc::Rc::new(psinode_native::system_context::SystemContext::new(shared.clone(), wasm_cache));
+    let chain = psinode_native::fork_db::ForkDb::new(system_context).map_err(|e| e.to_string())?;
+    let found = crate::delta_proof::verify(&chain, genesis, &proof)
+        .map_err(|e| format!("{address}: the proof of the attested delta set is refused: {e}. Nothing was applied"))?;
+    log::info!(target: "psinode",
+        "Delta join: ATTESTED: the delta set at block {} is {}; block {} {} names it and is irreversible (proven at block {}, {} changes of the producers from the chain's first block {})",
+        found.set.through,
+        psio::hex::to_hex(&found.set.id).to_lowercase(),
+        found.reveal,
+        psio::hex::to_hex(&found.reveal_id).to_lowercase(),
+        found.proven,
+        found.changes,
+        psio::hex::to_hex(genesis).to_lowercase());
+    Ok(Found::Attested(found))
 }
 
 fn pause_for(stage: &str) {
@@ -94,22 +158,52 @@ pub fn admin_host(address: &str, given: Option<&str>) -> String {
 /// database is closed again when this returns.
 pub fn join(settings: &Settings, options: &DeltaSync) -> Result<Outcome, String> {
     let Some(address) = options.from.as_deref() else {
-        if options.trusted_head.is_some() {
-            return Err("trusted-head is given without delta-sync-from: there is nothing to hold to it".to_string());
+        if options.trusted_head.is_some() || options.trusted_genesis.is_some() {
+            return Err("trusted-head or trusted-genesis is given without delta-sync-from: there is nothing to hold to it".to_string());
         }
         return Ok(Outcome::NotAsked);
     };
+    let host = admin_host(address, options.host.as_deref());
+    if let Some(genesis) = options.trusted_genesis {
+        match attested(settings, address, &host, &genesis)? {
+            // The revealing block is the trusted block: the set is the
+            // one its header names, and the headers after the set must
+            // lead to it.
+            Found::Attested(found) => {
+                return join_from(settings, address, &host, found.reveal_id, options.threshold, Some((found.set.through, found.set.id)));
+            }
+            Found::HasState if options.trusted_head.is_none() => {
+                log::info!(target: "psinode", "Delta join: the database has a state: an attested delta set is for an empty database. It catches up by running blocks");
+                return Ok(Outcome::HasState);
+            }
+            Found::HasState => {}
+            Found::Nothing if options.trusted_head.is_none() => {
+                return Err(format!(
+                    "{address}: the node has no attested delta set it can prove from the chain's first block (none is attested yet, or it joined after the first producers). Nothing was applied. With --trusted-head the node's newest set before that block is taken, unattested"
+                ));
+            }
+            Found::Nothing => {
+                log::warn!(target: "psinode", "Delta join: {address} has no attested delta set it can prove: trusted-head is used");
+            }
+        }
+    }
     let Some(trusted) = options.trusted_head else {
         return Err(
-            "delta-sync-from needs trusted-head: the id of a block of the chain that the operator vouches for. Without it the chain would be the word of the node the deltas come from"
+            "delta-sync-from needs trusted-genesis or trusted-head: the id of the chain's first block, or of a block of the chain that the operator vouches for. Without one the chain would be the word of the node the deltas come from"
                 .to_string(),
         );
     };
-    let host = admin_host(address, options.host.as_deref());
-    join_from(settings, address, &host, trusted, options.threshold)
+    join_from(settings, address, &host, trusted, options.threshold, None)
 }
 
-fn join_from(settings: &Settings, address: &str, host: &str, trusted: Checksum256, threshold: u32) -> Result<Outcome, String> {
+fn join_from(
+    settings: &Settings,
+    address: &str,
+    host: &str,
+    trusted: Checksum256,
+    threshold: u32,
+    attested: Option<(u32, Checksum256)>,
+) -> Result<Outcome, String> {
     let hex = |id: &Checksum256| psio::hex::to_hex(id);
     let number = psibase::get_block_num(&trusted);
     if number < 3 {
@@ -130,7 +224,7 @@ fn join_from(settings: &Settings, address: &str, host: &str, trusted: Checksum25
     let mut join = Join::open(
         &settings.database,
         &settings.db,
-        JoinOptions { from_set: true, trusted_head: Some(trusted), batch },
+        JoinOptions { from_set: true, trusted_head: Some(trusted), batch, attested },
     )?;
     let from = join.head();
     if let Some((head, _)) = from {
@@ -175,6 +269,7 @@ fn join_from(settings: &Settings, address: &str, host: &str, trusted: Checksum25
     }
     match from {
         Some((head, _)) => log::info!(target: "psinode", "Delta join: from block {head} to block {target} by the block deltas of {address}"),
+        None if attested.is_some() => log::info!(target: "psinode", "Delta join: an empty database; to block {target} by the attested delta set and the block deltas after it, from {address}"),
         None => log::info!(target: "psinode", "Delta join: an empty database; to block {target} by a delta set and block deltas of {address}. UNATTESTED: the set is that node's word"),
     }
     let mut last_logged = Instant::now();
