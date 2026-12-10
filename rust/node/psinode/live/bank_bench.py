@@ -3,15 +3,52 @@
 transfers from several client processes, and what the chain's state
 deltas, their merging and joining cost (doc/consensus/state-deltas.md).
 
-    B="python3 rust/node/psinode/live/bank_bench.py --build <prefix> \\
-        --bin <dir of psinode-rs and its tools> --bank <psibase-bank> --work <dir>"
-    $B start                    # a producer `prod` on a new dev chain (or the chain of --work again)
+    B="rust/node/psinode/live/bank.sh <work dir>"     # (bank.sh names the paths of this checkout)
+    $B start                    # a producer `prod` on a new dev chain (or the chain of the work directory again)
     $B setup --accounts 1000000 # the issuer, its token, the accounts (psibase-bank setup)
     $B load --clients 5 --connections 512 --seconds 60     # one load, what the blocks hold
-    $B load --clients 5 --rate 3000 --seconds 4200 --monitor 10   # a long one, the merge thread watched
+    $B load --clients 5 --rate 800 --seconds 7100 --monitor 10   # a long one, the merge thread watched
     $B sizes                    # block deltas, the delta set, blocks, the database
     $B sync --ways set,deltas,replay-noproofs,replay       # a fresh node to the producer's head, four ways
     $B stop
+
+Phase 1 (one producer) from a clean checkout, on macOS or Linux:
+
+    # 1. Build. The service packages and the `psibase` command come from the
+    #    CMake build (doc: the repository's build instructions); the node and
+    #    the load tool from cargo, release:
+    cmake --build build                      # share/psibase/packages, rust/release/psibase
+    (cd rust/node && cargo build --release -p psinode -p psinode-replay)
+    (cd rust && cargo build --release -p psibase-load)     # psibase-bank
+    # 2. The chain and the accounts (about 10 minutes for a million; a dev
+    #    chain's treasury pays for about 900,000: see "Accounts" below).
+    W=/some/empty/scratch/bank-p1; L=rust/node/psinode/live
+    $L/bank.sh $W start
+    $L/bank.sh $W setup --accounts 1000000 --chunk 100 --parallel 96
+    # 3. The sweep: offered rates, 5 clients of 1000 connections, 30 s each;
+    #    then a closed loop with 8000 in flight and a profile (macOS `sample`).
+    uptime
+    $L/bank_sweep.sh $W sweep 1000 30 600 900 1100 1300 1500 1800 2200
+    $L/bank.sh $W load --clients 5 --connections 1600 --seconds 40 --sample 10 --label closed | tail -1 >> $W/sweep.jsonl
+    python3 $L/bank_show.py $W/sweep.jsonl
+    python3 $L/tps_bench.py --work /tmp/x profile $W/sample-closed-*.txt   # the threads of the profile
+    # 4. The long run (two hours), sizes, the merge thread, four ways to sync.
+    $L/bank.sh $W load --clients 5 --connections 400 --rate 800 --seconds 7100 --monitor 10 --label long
+    $L/bank.sh $W sizes
+    python3 $L/bank_analyze.py $W <first block of the long run> <its last>     # ("blocks" of the load's result)
+    $L/bank.sh $W sync --ways set,deltas,replay-noproofs,replay --from-block <first> --to-block <last>
+    $L/bank.sh $W stop
+    $L/bank.sh $W offline --ways deltas,set          # psinode-rs-delta-bench on the stopped node
+
+Accounts. `setup` reports `failed_chunks`. On a dev chain the producer's
+treasury (about 1e11 units of the billing token) runs out near 900,000
+accounts: creating an account is billed to the `accounts` service at a
+price that rises with the state. `setup` prints each failed chunk on
+stderr (`# create from N: ...`); when they are the last ones, write
+"accounts": 1000000 and "existing": <the first account that was not made>
+into <work dir>/chain.json: the clients then draw from the million and
+draw again when an account does not exist (psibase-bank client
+--existing). A smaller `--accounts` (500000) needs none of this.
 
 The chain stays in --work between commands; the producer runs detached
 (its pid is in <work>/chain.json) until `stop`. `<prefix>` has
