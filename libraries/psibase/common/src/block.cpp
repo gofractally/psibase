@@ -236,6 +236,60 @@ namespace psibase
       return packedBlockHeaderBytes(packedSignedBlockBlockBytes(signedBlock));
    }
 
+   PackedBlockParts packedBlockParts(std::span<const char> block)
+   {
+      static constexpr const char* notABlock = "the bytes are not those of a block";
+      // header, transactions, subjectiveData, proofHash (32 bytes, in
+      // place), proofs, failedEvents, deltaCommits
+      static constexpr std::size_t slots[6] = {0, 4, 8, 44, 48, 52};
+      static constexpr std::size_t required = 44;
+      auto le32 = [](std::span<const char> bytes, std::size_t at) -> std::size_t
+      {
+         if (bytes.size() < 4 || at > bytes.size() - 4)
+            abortMessage(notABlock);
+         std::uint32_t value;
+         std::memcpy(&value, bytes.data() + at, 4);
+         return value;
+      };
+      const auto fixed = le32(block, 0);
+      const auto body  = block.subspan(4);
+      if (fixed < required || fixed > body.size() || fixed > slots[5] + 4 ||
+          (fixed - required) % 4 != 0)
+         abortMessage(notABlock);
+      std::size_t present = 0;
+      for (auto slot : slots)
+         present += slot + 4 <= fixed;
+      std::optional<std::span<const char>> members[6];
+      for (std::size_t index = 0; index < present; ++index)
+      {
+         const auto start = le32(body, slots[index]);
+         const auto end   = index + 1 < present ? le32(body, slots[index + 1]) : body.size();
+         if (start < fixed || end < start || end > body.size())
+            abortMessage(notABlock);
+         members[index] = body.subspan(start, end - start);
+      }
+      // An optional list: 00, or 01 and the list's packing
+      auto optional = [](const std::optional<std::span<const char>>& member)
+          -> std::optional<std::span<const char>>
+      {
+         if (!member || (member->size() == 1 && (*member)[0] == 0))
+            return std::nullopt;
+         if (member->empty() || (*member)[0] != 1)
+            abortMessage(notABlock);
+         return member->subspan(1);
+      };
+      PackedBlockParts parts;
+      // (present is at least three: fixed is at least `required`)
+      parts.header         = *members[0];
+      parts.transactions   = *members[1];
+      parts.subjectiveData = *members[2];
+      parts.proofHash      = body.subspan(12, 32);
+      parts.proofs         = optional(members[3]);
+      parts.failedEvents   = optional(members[4]);
+      parts.deltaCommits   = optional(members[5]);
+      return parts;
+   }
+
    BlockInfo BlockInfo::fromPacked(std::span<const char> header)
    {
       BlockInfo result;
@@ -393,8 +447,10 @@ namespace psibase
          hashes.pushTransaction(psio::bytes(transactions[i]), subjectiveData[i]);
       if (const auto record = packed.failedEvents())
          hashes.pushFailedEvents(std::span<const char>{*record});
+      // P: the part of commits is hashed as it lies in the block's
+      // bytes, not unpacked and packed again
       if (const auto commits = packed.deltaCommits())
-         hashes.pushDeltaCommits(psio::to_pssz(commits->unpack()));
+         hashes.pushDeltaCommits(psio::bytes(*commits));
       return BlockHashes::trxHashOf(hashes.executionHash(), proofHash) ==
              packed.header().trxHash().unpack();
    }

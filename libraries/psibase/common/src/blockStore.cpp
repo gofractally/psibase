@@ -304,6 +304,57 @@ namespace psibase
       return out;
    }
 
+   namespace
+   {
+      void putHead(std::vector<char>& out, const PackedBlockParts& parts)
+      {
+         out.push_back(static_cast<char>(storedBlockForm));
+         putLe32(out, parts.header.size());
+         out.insert(out.end(), parts.header.begin(), parts.header.end());
+         out.insert(out.end(), parts.proofHash.begin(), parts.proofHash.end());
+      }
+
+      // (as putProofs: the proofs, the record of failed events and the
+      // commits as they are)
+      void putProofs(std::vector<char>& out, const PackedBlockParts& parts)
+      {
+         if (parts.proofs)
+            putPlain(out, *parts.proofs);
+         else
+            out.push_back(static_cast<char>(storedPartAbsent));
+         if (parts.failedEvents)
+            putPlain(out, *parts.failedEvents);
+         else if (parts.deltaCommits)
+            out.push_back(static_cast<char>(storedPartAbsent));
+         if (parts.deltaCommits)
+            putPlain(out, *parts.deltaCommits);
+      }
+   }  // namespace
+
+   std::vector<char> storedFromPacked(std::span<const char> block)
+   {
+      const auto        parts = packedBlockParts(block);
+      std::vector<char> out;
+      putHead(out, parts);
+      putPartAsThisNodeDoes(out, parts.transactions);
+      putPartAsThisNodeDoes(out, parts.subjectiveData);
+      putProofs(out, parts);
+      return out;
+   }
+
+   std::vector<char> storedFromPacked(std::span<const char> block, std::optional<int> level)
+   {
+      const auto        parts = packedBlockParts(block);
+      std::vector<char> out;
+      if (!level)
+         out.reserve(block.size() + 32);
+      putHead(out, parts);
+      putPart(out, parts.transactions, level);
+      putPart(out, parts.subjectiveData, level);
+      putProofs(out, parts);
+      return out;
+   }
+
    std::span<const char> storedHeaderBytes(std::span<const char> row)
    {
       return Reader{row}.header();

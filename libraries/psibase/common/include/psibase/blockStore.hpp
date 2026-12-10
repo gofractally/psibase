@@ -72,6 +72,18 @@ namespace psibase
    /// deflated at `level` (1 to 9) where that is shorter; no level: every
    /// part as it is.
    std::vector<char> toStored(const Block& block, std::optional<int> level);
+   /// The row of a block that was received, from the bytes received (those
+   /// of the packed Block, held to isExactPssz): the header and every part
+   /// are the bytes as they came, none is packed again (P of
+   /// doc/consensus/header-v2.md). For bytes that are exactly a block's
+   /// packing it is the row `toStored` gives of the block read from them:
+   /// the transactions and the subjective data deflated as
+   /// `toStored(block)` deflates them, or with `level` as
+   /// `toStored(block, level)` does (no level: every part as it is, the
+   /// Rust node's stored_from_packed). Bytes that are not those of a block
+   /// are refused. Nothing is unpacked.
+   std::vector<char> storedFromPacked(std::span<const char> block);
+   std::vector<char> storedFromPacked(std::span<const char> block, std::optional<int> level);
 
    /// The PSSZ of the header of a stored block: bytes of the row, nothing
    /// inflated (S2)
