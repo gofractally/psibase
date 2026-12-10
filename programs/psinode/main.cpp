@@ -2167,6 +2167,23 @@ void run(const std::string&              db_path,
    // and refuses a block whose header names another
    // (doc/consensus/state-deltas.md)
    node.chain().stateDeltas = true;
+   // The merge thread (doc/consensus/state-deltas.md, section 12): it
+   // merges block deltas as their blocks become irreversible and writes
+   // the delta set of each checkpoint. Nothing of the node waits for it.
+   // What it finished last is read by the node after each block: a
+   // producer commits to it (doc/consensus/delta-set-attestation.md).
+   // PROVISIONAL: the three parameters are the node's (the design has
+   // them in chain state), and the rate's default is not approved.
+   // PSINODE_STATE_DELTA_MERGE=F,L,R gives others (tests: small ranges).
+   // A node started with other parameters than its merged deltas were
+   // made with does not start.
+   psibase::state_delta::Parameters mergeParameters;
+   if (const char* text = std::getenv("PSINODE_STATE_DELTA_MERGE"))
+      mergeParameters = psibase::state_delta::parametersOf(text);
+   psibase::state_delta::MergeThread mergeThread{
+       system->sharedDatabase,
+       psibase::state_delta::deltasDirectory(system->sharedDatabase.directory()), mergeParameters};
+   node.delta_set_slot = mergeThread.slot;
    node.chain().setProofWatchdogLimit(std::chrono::milliseconds(proof_timeout_ms));
    // What this node's producers have voted for and signed. It is not chain
    // state (it is not in the state checksum or in a snapshot, and a fork
