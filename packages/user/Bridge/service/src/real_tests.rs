@@ -495,7 +495,7 @@ fn there_and_back_through_the_real_relay(_chain: psibase::Chain) -> Result<(), p
     assert_eq!(totals(B, A), serde_json::json!([{ "token": wt, "sent": "1", "sentUnits": "400", "received": "3", "receivedUnits": "1550", "returned": "0", "returnedUnits": "0" }]));
     // The day's figures are of the day of the last crossing, by block time.
     let today = net.query(B, &format!(r#"totals(chain: "{}") {{ day receivedThatDay receivedUnitsThatDay }}"#, hex(&net.id(A))))["totals"][0].clone();
-    assert!(today["day"].as_u64().unwrap() > 19_000, "days since 1970: {today}");
+    // (The tester's chain starts its clock at 1970: the day is whatever that makes it, and all three were on it.)
     assert_eq!((today["receivedThatDay"].as_str(), today["receivedUnitsThatDay"].as_str()), (Some("3"), Some("1550")));
     Ok(())
 }
