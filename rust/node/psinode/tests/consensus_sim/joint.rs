@@ -655,6 +655,114 @@ fn a_verify_service_installed_in_the_block_that_changes_the_producers_waits() {
     sim.assert_one_head();
 }
 
+fn with_keys_of_verify_x(sim: &mut Sim, nodes: usize) {
+    for index in 0..nodes {
+        sim.with_node(index, |node| {
+            let prover = psinode_prover::CompoundProver::new();
+            prover.add(std::sync::Arc::new(KeysOfVerifyX));
+            node.set_prover(std::sync::Arc::new(prover));
+        });
+    }
+}
+
+fn claim_under(service: &str, name: &str, key: &str) -> psibase::Producer {
+    psibase::Producer {
+        name: account(name),
+        auth: psibase::Claim { service: account(service), rawData: format!("the {key} of {name}").into_bytes().into() },
+        finality: None,
+    }
+}
+
+/// CFT counts what a producer confirms for a set when it is signed under
+/// the claim that set has for the producer. Two of three producers are
+/// given claims that no node holds a key for: what they sign under the
+/// claims they have does not count for the next set, and the change does
+/// not end.
+#[test]
+fn a_cft_change_to_claims_whose_keys_no_node_holds_does_not_end() {
+    let names = ["a", "b", "c"];
+    let mut sim = Sim::new(seed_or(507));
+    sim.add_all(&names);
+    sim.connect_all();
+    sim.boot(0, &cft(&names));
+    with_keys_of_verify_x(&mut sim, names.len());
+    sim.run_for(secs(5));
+    // (verify-y is a verify service; the nodes have keys for verify-x)
+    sim.run_until(secs(10), millis(50), |sim| sim.producing().is_some());
+    let leader = sim.producing().expect("a block is being built");
+    sim.set_verify(leader, "verify-y", verify_code(2));
+    let there = sim.run_until(secs(60), millis(100), |sim| {
+        (0..names.len()).all(|index| {
+            let state = sim.node(index).chain.get_head_state();
+            state.next_producers.is_none() && has_service(&state.producers, "verify-y")
+        })
+    });
+    assert!(there, "{}", sim.describe());
+    sim.run_until(secs(10), millis(50), |sim| sim.producing().is_some());
+    let leader = sim.producing().expect("a block is being built");
+    let next = ConsensusData::CftConsensus(psibase::CftConsensus {
+        producers: vec![
+            psibase::Producer { name: account("a"), auth: psibase::Claim::default(), finality: None },
+            claim_under("verify-y", "b", "key"),
+            claim_under("verify-y", "c", "key"),
+        ],
+    });
+    sim.set_producers(leader, &next);
+    let changed_at = sim.nodes[leader].head().header.blockNum + 1;
+    sim.run_for(secs(40));
+    let rows: Vec<String> = (0..names.len())
+        .map(|index| {
+            let state = sim.node(index).chain.get_head_state();
+            format!(
+                "{}: head {}, irreversible {}, the change is {}",
+                names[index],
+                state.block_num(),
+                sim.nodes[index].commit_index(),
+                if state.next_producers.is_some() { "pending" } else { "ended" }
+            )
+        })
+        .collect();
+    eprintln!("the change was announced by block {changed_at}; 40 s later: {}", rows.join("; "));
+    for index in 0..names.len() {
+        let state = sim.node(index).chain.get_head_state();
+        assert!(state.next_producers.is_some(), "the change ended:\n{}", rows.join("\n"));
+        assert!(sim.nodes[index].commit_index() < changed_at, "{}", rows.join("\n"));
+    }
+}
+
+/// The control: the producers go from one key to another and every node
+/// holds its new key. Each signs under both claims while the change is
+/// pending, and the change ends.
+#[test]
+fn cft_producers_that_hold_their_new_keys_change_keys() {
+    let names = ["a", "b", "c"];
+    let mut sim = Sim::new(seed_or(508));
+    sim.add_all(&names);
+    sim.connect_all();
+    sim.boot(0, &cft(&names));
+    with_keys_of_verify_x(&mut sim, names.len());
+    sim.run_for(secs(5));
+    install_verify_x(&mut sim, names.len());
+    for key in ["first key", "second key"] {
+        sim.run_until(secs(10), millis(50), |sim| sim.producing().is_some());
+        let leader = sim.producing().expect("a block is being built");
+        let next = ConsensusData::CftConsensus(psibase::CftConsensus {
+            producers: names.iter().map(|name| claim_under("verify-x", name, key)).collect(),
+        });
+        sim.set_producers(leader, &next);
+        let expected = claim_under("verify-x", "a", key).auth;
+        let ended = sim.run_until(secs(120), millis(500), |sim| {
+            (0..names.len()).all(|index| {
+                let state = sim.node(index).chain.get_head_state();
+                state.next_producers.is_none() && state.producers.get_claim(account("a")).as_ref() == Some(&expected)
+            })
+        });
+        assert!(ended, "the change to the {key} did not end:\n{}", sim.describe());
+        sim.assert_progress(secs(20), 3);
+    }
+    sim.assert_one_head();
+}
+
 /// A line a - r - b that a and b come to after they were connected to
 /// each other: the relay r was there all the time, or was away and comes
 /// back when the link between a and b is gone; and the producers took
