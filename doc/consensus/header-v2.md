@@ -300,13 +300,31 @@ crate's unit-test build (`cfg(test)`): a build of the library for a
 node has no flag and no read of one (`nm psinode-rs` shows no
 `EXACT_GUARD` symbol).
 
-Cost of L3, measured (`the_cost_of_exactness_on_a_block_of_a_thousand_transactions`,
-release build, an M-series Mac): a `SignedBlock` of 1,000 transactions,
-302,342 bytes, is read in 72 us and read and held to its packing in
-94 us: 22 us more a block, against 98 us for one SHA-256 of its bytes
-with the processor's SHA instructions (3.3 GB/s; the node's build. An
-earlier figure here, 620 us, was of a test build that hashed with the
-portable code). So every object is checked whole, always.
+Cost of L3, measured (release builds, an M-series Mac). The rule is
+read, pack, compare; `psibase::exact_pssz` first reads with psio's
+exact reader (`decode_strict`: it refuses a place the type does not
+have as it reads, and costs what the read costs), and only for bytes
+that reader refuses falls back to the rule. The exact reader also looks
+inside a packed value (a transaction) and L3 does not, so a block with
+a transaction that has a place nobody knows is refused by the exact
+reader and taken by the rule: L3 is unchanged. The two are held to
+each other over the vectors, the refused forms, a block with
+transactions and every one-byte neighbour, cut and tail of each
+(`the_exact_reader_and_packing_again_answer_the_same`, 41,000 inputs:
+whatever the exact reader takes is its own packing), and on every call
+in a build with debug assertions.
+
+| A `SignedBlock` of 1,000 transactions | |
+|---|---|
+| read (a reader that skips) | 94 us (363,289 bytes) |
+| read, pack, compare (the rule, and what the node did) | 122 us: 28 us more |
+| `exact_pssz` now | 97 us: 3 us more |
+| one SHA-256 of its bytes, for scale | 110 us (3.3 GB/s, the processor's SHA instructions) |
+
+(`the_cost_of_the_exact_reader` in `rust/psibase/src/block_id.rs`. An
+earlier figure here, 620 us for the hash, was of a test build that
+hashed with the portable code.) So every object is checked whole,
+always.
 
 **L4. A claim that names no service has exactly the empty proof.** A
 claim is `{service, rawData}`; a proof is the bytes that are checked

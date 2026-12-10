@@ -36,6 +36,27 @@ pub fn exact_pssz<T>(bytes: &[u8]) -> psio::pssz::PsszResult<T>
 where
     T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>,
 {
+    // The rule is `exact_by_packing_again`: read, pack, compare. psio's
+    // exact reader (`decode_strict`) refuses a place the type does not
+    // have as it reads, at the cost of the read alone, and whatever it
+    // takes is its own packing (held to the rule over the vectors and
+    // every one-byte neighbour of them by this crate's tests, and on every
+    // call in a build with debug assertions). It also looks inside a
+    // packed value (a transaction), which the rule does not: so what it
+    // refuses is not refused here, but decided by the rule.
+    if let Ok(value) = psio::pssz::decode_strict::<psio::pssz::Pssz, T>(bytes) {
+        debug_assert!(psio::to_pssz(&value) == bytes, "psio's exact reader took bytes that are not a packing");
+        return Ok(value);
+    }
+    exact_by_packing_again(bytes)
+}
+
+/// L3 as it is defined: the bytes are read and must be what packing the
+/// value read gives. [`exact_pssz`] answers the same for every input.
+fn exact_by_packing_again<T>(bytes: &[u8]) -> psio::pssz::PsszResult<T>
+where
+    T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>,
+{
     let value: T = psio::from_pssz(bytes)?;
     if !exact_guard_is_off() && psio::to_pssz(&value) != bytes {
         return Err(NOT_EXACT);
@@ -889,4 +910,167 @@ mod tests {
         // And taken apart it is the transactions it was made of.
         assert_eq!(block.take_transactions().collect::<Vec<_>>(), vec![trx]);
     }
+
+    /// `exact_pssz` reads with psio's exact reader and falls back to the
+    /// rule (read, pack, compare). Over the vectors, the refused forms, a
+    /// block with transactions and every one-byte neighbour, cut and tail
+    /// of each: whatever the exact reader takes the rule takes, and
+    /// `exact_pssz` answers as the rule does. A transaction with a place
+    /// nobody knows inside it is the one input the exact reader refuses
+    /// and the rule takes: L3 does not reach inside a packed value.
+    #[test]
+    fn the_exact_reader_and_packing_again_answer_the_same() {
+        use crate::{Block, SignedBlock};
+        use psio::pssz::{Pssz, PsszPack, PsszUnpack};
+        // (inputs, taken by both, taken by the rule alone)
+        type Counts = (usize, usize, usize);
+        fn compare<T>(what: &str, bytes: &[u8], counts: &mut Counts)
+        where
+            T: PsszPack<Pssz> + PsszUnpack<Pssz> + PartialEq + std::fmt::Debug,
+        {
+            let rule = super::exact_by_packing_again::<T>(bytes);
+            let reader = psio::pssz::decode_strict::<Pssz, T>(bytes);
+            let ours = super::exact_pssz::<T>(bytes);
+            counts.0 += 1;
+            assert!(reader.is_err() || rule.is_ok(), "{what}: the exact reader took bytes that are not a packing");
+            assert_eq!(ours.is_ok(), rule.is_ok(), "{what}");
+            if let (Ok(ours), Ok(rule)) = (&ours, &rule) {
+                assert_eq!(ours, rule, "{what}");
+                if reader.is_ok() { counts.1 += 1 } else { counts.2 += 1 }
+            }
+        }
+        fn neighbours<T>(what: &str, bytes: &[u8], counts: &mut Counts)
+        where
+            T: PsszPack<Pssz> + PsszUnpack<Pssz> + PartialEq + std::fmt::Debug,
+        {
+            compare::<T>(what, bytes, counts);
+            for at in 0..bytes.len() {
+                for change in [1u8, 4, 0x80, 0xff] {
+                    let mut other = bytes.to_vec();
+                    other[at] ^= change;
+                    compare::<T>(what, &other, counts);
+                }
+            }
+            for cut in 0..bytes.len() {
+                compare::<T>(what, &bytes[..cut], counts);
+            }
+            for tail in [&[0u8][..], &[1], &[0, 0, 0, 0], &[4, 0, 0, 0]] {
+                let mut other = bytes.to_vec();
+                other.extend_from_slice(tail);
+                compare::<T>(what, &other, counts);
+            }
+        }
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../doc/consensus/vectors/block-header-v2.json");
+        let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut counts = (0, 0, 0);
+        for form in file["refused"].as_array().unwrap() {
+            neighbours::<BlockHeader>("a refused header", &unhex(form["bytes"].as_str().unwrap()), &mut counts);
+        }
+        for case in file["cases"].as_array().unwrap() {
+            let bytes = unhex(case["header"].as_str().unwrap());
+            neighbours::<BlockHeader>("a header", &bytes, &mut counts);
+            let header: BlockHeader = psio::from_pssz(&bytes).unwrap();
+            let signed = psio::to_pssz(&SignedBlock {
+                block: Block { header, proofs: Some(Vec::new()), ..Default::default() },
+                signature: vec![1],
+                auxConsensusData: Some(vec![2]),
+            });
+            neighbours::<SignedBlock>("a signed block", &signed, &mut counts);
+        }
+
+        // A block with transactions, each with a claim and a proof.
+        let transaction = |n: u32| crate::Transaction {
+            tapos: Default::default(),
+            actions: vec![crate::Action {
+                sender: crate::AccountNumber::from(11u64),
+                service: crate::AccountNumber::from(12u64),
+                method: crate::MethodNumber::from("credit"),
+                rawData: n.to_le_bytes().repeat(40).into(),
+            }],
+            claims: vec![crate::Claim { service: crate::AccountNumber::from(13u64), rawData: vec![7; 33].into() }],
+        };
+        let block_of = |transactions: Vec<psio::pssz::Nested<crate::Transaction>>| {
+            let count = transactions.len();
+            SignedBlock {
+                block: Block {
+                    header: BlockHeader::default(),
+                    transactions,
+                    subjectiveData: (0..count).map(|n| vec![vec![n as u8; 3]]).collect(),
+                    proofs: Some((0..count).map(|_| vec![vec![9; 64]]).collect()),
+                    failedEvents: Some(vec![1, 2, 3]),
+                    ..Default::default()
+                },
+                signature: vec![5; 64],
+                auxConsensusData: None,
+            }
+        };
+        let packed = |n: u32| psio::pssz::Nested::new(&transaction(n)).unwrap();
+        neighbours::<SignedBlock>("a block with transactions", &psio::to_pssz(&block_of(vec![packed(0), packed(1)])), &mut counts);
+        assert_eq!(counts.2, 0, "no neighbour is taken by the rule and not by the exact reader");
+        assert!(counts.0 > 40_000 && counts.1 > 20, "{counts:?}");
+
+        // A transaction with a place nobody knows inside it.
+        #[derive(psio::PsszPack, psio::PsszUnpack)]
+        struct TransactionOfLater {
+            tapos: crate::Tapos,
+            actions: Vec<crate::Action>,
+            claims: Vec<crate::Claim>,
+            later: Option<u32>,
+        }
+        let of_now = transaction(3);
+        let of_later = psio::to_pssz(&TransactionOfLater {
+            tapos: of_now.tapos.clone(),
+            actions: of_now.actions.clone(),
+            claims: of_now.claims.clone(),
+            later: Some(7),
+        });
+        assert_ne!(of_later, psio::to_pssz(&of_now));
+        let block = psio::to_pssz(&block_of(vec![packed(0), psio::pssz::Nested::unchecked(of_later.clone())]));
+        assert!(psio::pssz::decode_strict::<Pssz, SignedBlock>(&block).is_err());
+        let read: SignedBlock = crate::exact_pssz(&block).expect("L3 does not reach inside a transaction");
+        assert_eq!(read.block.transactions[1].bytes(), of_later);
+        let mut inside = (0, 0, 0);
+        compare::<SignedBlock>("a transaction of later", &block, &mut inside);
+        assert_eq!(inside, (1, 0, 1));
+    }
+
+    /// What the exact reader costs against read, pack and compare. Printed:
+    /// `cargo test --release -p psibase the_cost_of_the_exact_reader -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn the_cost_of_the_exact_reader() {
+        use crate::{Block, SignedBlock};
+        let transaction = |n: u32| psio::pssz::Nested::new(&crate::Transaction {
+            tapos: Default::default(),
+            actions: vec![crate::Action {
+                sender: crate::AccountNumber::from(11u64),
+                service: crate::AccountNumber::from(12u64),
+                method: crate::MethodNumber::from("credit"),
+                rawData: n.to_le_bytes().repeat(40).into(),
+            }],
+            claims: vec![crate::Claim { service: crate::AccountNumber::from(13u64), rawData: vec![7; 33].into() }],
+        }).unwrap();
+        let big = psio::to_pssz(&SignedBlock {
+            block: Block {
+                transactions: (0..1000).map(transaction).collect(),
+                subjectiveData: (0..1000).map(|n| vec![vec![n as u8; 3]]).collect(),
+                proofs: Some((0..1000).map(|_| vec![vec![9; 64]]).collect()),
+                ..Default::default()
+            },
+            signature: vec![5; 64],
+            auxConsensusData: None,
+        });
+        let best = |f: &dyn Fn()| {
+            (0..300).map(|_| { let t = std::time::Instant::now(); f(); t.elapsed().as_secs_f64() * 1e6 }).fold(f64::MAX, f64::min)
+        };
+        println!(
+            "a signed block of 1,000 transactions, {} bytes: read {:.0} us; read, pack, compare {:.0} us; exact_pssz {:.0} us; psio validate_strict alone {:.0} us",
+            big.len(),
+            best(&|| { std::hint::black_box(psio::from_pssz::<SignedBlock>(&big).unwrap()); }),
+            best(&|| { std::hint::black_box(super::exact_by_packing_again::<SignedBlock>(&big).unwrap()); }),
+            best(&|| { std::hint::black_box(crate::exact_pssz::<SignedBlock>(&big).unwrap()); }),
+            best(&|| { psio::pssz::validate_strict::<psio::pssz::Pssz, SignedBlock>(&big).unwrap(); }),
+        );
+    }
+
 }
