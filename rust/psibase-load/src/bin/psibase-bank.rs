@@ -137,6 +137,17 @@ struct SetupArgs {
 
     #[clap(long, default_value_t = 60)]
     expire_seconds: i64,
+
+    /// Only the chunks this file names, one a line: `create|fuel|fund BEGIN`
+    /// (what failed and the chunk's first account, as a setup that failed
+    /// printed them). Each is done from that step on. --chunk as it was
+    #[clap(long)]
+    redo: Option<std::path::PathBuf>,
+
+    /// How often a transaction that fails is tried
+    #[clap(long, default_value_t = 6)]
+    attempts: u64,
+
 }
 
 #[derive(clap::Args, Debug, Clone)]
@@ -147,6 +158,12 @@ struct ClientArgs {
     /// Number of accounts `setup` made
     #[clap(long, default_value_t = 1_000_000)]
     accounts: u64,
+
+    /// Only the accounts below this number exist (a setup that stopped
+    /// short): a draw of another is drawn again, so the accounts that
+    /// exist keep their shares relative to each other. 0: all exist
+    #[clap(long, default_value_t = 0)]
+    existing: u64,
 
     #[clap(long)]
     token_id: u32,
@@ -279,6 +296,7 @@ fn gcd(a: u64, b: u64) -> u64 {
 /// (seed, client, n) alone.
 struct Picker {
     accounts: u64,
+    existing: u64,
     dist: Dist,
     seed: u64,
     // zipf: cumulative[r] = P(rank <= r), and rank -> account is
@@ -305,7 +323,7 @@ impl Picker {
         while multiplier < 2 || gcd(multiplier, accounts) != 1 {
             multiplier += 1;
         }
-        Picker { accounts, dist, seed: splitmix(seed ^ ((client as u64) << 40)), cumulative, multiplier }
+        Picker { accounts, existing: accounts, dist, seed: splitmix(seed ^ ((client as u64) << 40)), cumulative, multiplier }
     }
 
     /// The probability that a draw is `account` (zipf).
@@ -341,11 +359,15 @@ impl Picker {
 
     fn pair(&self, n: u64) -> (u64, u64) {
         let mut x = splitmix(self.seed ^ n.wrapping_mul(0x2545_f491_4f6c_dd1d));
-        let from = self.draw(x, splitmix(x ^ 1));
+        let mut from = self.draw(x, splitmix(x ^ 1));
+        while from >= self.existing {
+            x = splitmix(x ^ 0x2127_599b_f432_5c37);
+            from = self.draw(x, splitmix(x ^ 1));
+        }
         loop {
             x = splitmix(x ^ 0x5851_f42d_4c95_7f2d);
             let to = self.draw(x, splitmix(x ^ 1));
-            if to != from {
+            if to != from && to < self.existing {
                 return (from, to);
             }
         }
@@ -463,9 +485,10 @@ async fn push_actions(
     actions: Vec<psibase::Action>,
     keys: &[AnyPrivateKey],
     expire_seconds: i64,
+    attempts: u64,
 ) -> Result<(), String> {
     let mut last = String::new();
-    for attempt in 0..6 {
+    for attempt in 0..attempts.max(1) {
         if attempt > 0 {
             tokio::time::sleep(Duration::from_millis(500 * attempt)).await;
         }
@@ -501,20 +524,17 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
     let tapos_url = service_url(&args.node.api, "transact", "/common/tapos/head")?;
     let started = Instant::now();
     let total = args.accounts - args.first;
-    // The issuer mints what it will give away
-    if args.first == 0 {
-        let amount = args.balance.checked_mul(args.accounts).ok_or_else(|| anyhow!("--balance x --accounts is too much"))?;
-        push_actions(
-            &client,
-            &push_url,
-            &tapos_url,
-            vec![Tokens::pack_from(args.issuer).mint(args.token_id, Quantity::from(amount), "bank".to_string().try_into()?)],
-            std::slice::from_ref(&args.sign),
-            args.expire_seconds,
-        )
-        .await
-        .map_err(|e| anyhow!("mint: {e}"))?;
-    }
+    let redo: Option<Vec<(String, u64)>> = match &args.redo {
+        Some(path) => Some(
+            std::fs::read_to_string(path)?
+                .lines()
+                .filter_map(|line| line.split_once(' ').and_then(|(step, begin)| Some((step.to_string(), begin.trim().parse().ok()?))))
+                .collect(),
+        ),
+        None => None,
+    };
+    let redo = Arc::new(redo);
+    let redo_next = Arc::new(AtomicUsize::new(0));
     let shares = Arc::new((args.hot_fuel > 0).then(|| Picker::new(args.accounts, Dist::Zipf, args.skew, 0, 0)));
     let args = Arc::new(args);
     let next = Arc::new(AtomicU64::new(args.first));
@@ -523,10 +543,17 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
     let mut tasks = Vec::new();
     for _ in 0..args.parallel.max(1) {
         let (args, next, done, failed, shares) = (args.clone(), next.clone(), done.clone(), failed.clone(), shares.clone());
+        let (redo, redo_next) = (redo.clone(), redo_next.clone());
         let (client, push_url, tapos_url) = (client.clone(), push_url.clone(), tapos_url.clone());
         tasks.push(tokio::spawn(async move {
             loop {
-                let begin = next.fetch_add(args.chunk, Ordering::Relaxed);
+                let (from_step, begin) = match &*redo {
+                    Some(list) => match list.get(redo_next.fetch_add(1, Ordering::Relaxed)) {
+                        Some((step, begin)) => (["create", "fuel", "fund"].iter().position(|s| s == step).unwrap_or(0), *begin),
+                        None => break,
+                    },
+                    None => (0, next.fetch_add(args.chunk, Ordering::Relaxed)),
+                };
                 if begin >= args.accounts {
                     break;
                 }
@@ -560,7 +587,14 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
                     .collect();
                 // Each account accepts the token and takes deposits at once;
                 // the issuer gives it its balance
-                let mut fund = Vec::new();
+                // (the issuer first: the sender of a transaction's first
+                // action pays for it, and the issuer has the fuel. It
+                // mints what this transaction gives away)
+                let mut fund = vec![Tokens::pack_from(args.issuer).mint(
+                    args.token_id,
+                    Quantity::from(args.balance * names.len() as u64),
+                    "bank".to_string().try_into().unwrap(),
+                )];
                 for name in &names {
                     fund.push(Tokens::pack_from(*name).accept(args.token_id));
                     fund.push(Tokens::pack_from(*name).setState(args.token_id, 1));
@@ -575,16 +609,21 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
                         0,
                     ));
                 }
-                let mut steps: Vec<(&str, Vec<psibase::Action>, Vec<AnyPrivateKey>)> =
-                    vec![("create", create, vec![args.block_key.clone()])];
-                if args.fuel > 0 {
+                let mut steps: Vec<(&str, Vec<psibase::Action>, Vec<AnyPrivateKey>)> = Vec::new();
+                if from_step == 0 {
+                    steps.push(("create", create, vec![args.block_key.clone()]));
+                }
+                if args.fuel > 0 && from_step <= 1 {
                     steps.push(("fuel", fuel, vec![]));
                 }
                 steps.push(("fund", fund, vec![args.sign.clone()]));
                 let mut ok = true;
                 for (what, actions, keys) in steps {
-                    if let Err(e) = push_actions(&client, &push_url, &tapos_url, actions, &keys, args.expire_seconds).await {
-                        *failed.lock().unwrap().entry(format!("{what} from {begin}: {e}")).or_default() += 1;
+                    if let Err(e) = push_actions(&client, &push_url, &tapos_url, actions, &keys, args.expire_seconds, args.attempts).await {
+                        // (counted by what failed and why; the chunks themselves are on stderr)
+                        eprintln!("# {what} from {begin}: {e}");
+                        let e: String = e.chars().filter(|c| !c.is_ascii_digit()).take(90).collect();
+                        *failed.lock().unwrap().entry(format!("{what}: {e}")).or_default() += 1;
                         ok = false;
                         break;
                     }
@@ -616,7 +655,11 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
 // ---- client ----------------------------------------------------------------
 
 async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
-    let picker = Arc::new(Picker::new(args.accounts, args.dist, args.skew, args.seed, args.client));
+    let mut picker = Picker::new(args.accounts, args.dist, args.skew, args.seed, args.client);
+    if args.existing > 0 {
+        picker.existing = args.existing.min(args.accounts);
+    }
+    let picker = Arc::new(picker);
     if args.show > 0 {
         for n in 0..args.show {
             let (from, to) = picker.pair(n);
@@ -778,7 +821,7 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
     let failed: usize = total.failures.values().sum();
     Ok(serde_json::json!({
         "command": "client", "client": args.client, "seed": args.seed, "run_id": format!("{:08x}", args.run_id),
-        "accounts": args.accounts, "dist": format!("{:?}", args.dist).to_lowercase(), "skew": args.skew,
+        "accounts": args.accounts, "existing": args.existing, "dist": format!("{:?}", args.dist).to_lowercase(), "skew": args.skew,
         "connections": args.connections, "offered_rate": args.rate, "wait_for": wait_for_name(args.wait_for),
         "signers": args.signers, "seconds": seconds,
         "submitted": total.submitted, "accepted": total.accepted, "failed": failed, "failures": total.failures,

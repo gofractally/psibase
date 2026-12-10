@@ -22,6 +22,7 @@ What is counted as included is read from the blocks (`psibase-bank scan`),
 not from what the clients were answered. Only the Python standard library.
 """
 import argparse
+import ctypes
 import json
 import os
 import random
@@ -101,6 +102,37 @@ def du(path):
             blocks += st.st_blocks * 512
             count += 1
     return {'bytes': length, 'on_disk': blocks, 'files': count}
+
+
+class _ThreadInfo(ctypes.Structure):
+    _fields_ = [('user', ctypes.c_uint64), ('system', ctypes.c_uint64), ('cpu_usage', ctypes.c_int32), ('policy', ctypes.c_int32),
+                ('run_state', ctypes.c_int32), ('flags', ctypes.c_int32), ('sleep_time', ctypes.c_int32), ('curpri', ctypes.c_int32),
+                ('priority', ctypes.c_int32), ('maxpriority', ctypes.c_int32), ('name', ctypes.c_char * 64)]
+
+
+def thread_cpu(pid):
+    """{thread name: CPU seconds so far (user + system)} of a process, the
+    threads of one name summed (macOS: proc_pidinfo). {} where it cannot
+    be read."""
+    try:
+        lib = ctypes.CDLL('/usr/lib/libproc.dylib')
+        ids = (ctypes.c_uint64 * 4096)()
+        n = lib.proc_pidinfo(pid, 6, ctypes.c_uint64(0), ids, ctypes.sizeof(ids))
+        out = {}
+        for i in range(max(0, n) // 8):
+            info = _ThreadInfo()
+            if lib.proc_pidinfo(pid, 5, ctypes.c_uint64(ids[i]), ctypes.byref(info), ctypes.sizeof(info)) == ctypes.sizeof(info):
+                name = info.name.decode(errors='replace') or 'main'
+                out[name] = out.get(name, 0.0) + (info.user + info.system) / 1e9
+        return out
+    except Exception:
+        return {}
+
+
+def thread_cores(before, after, wall):
+    """Cores each thread used between two readings, the busiest first."""
+    used = {name: (after[name] - before.get(name, 0.0)) / wall for name in after}
+    return {name: round(v, 3) for name, v in sorted(used.items(), key=lambda kv: -kv[1]) if v >= 0.001}
 
 
 def load_average():
@@ -330,7 +362,7 @@ class Chain:
             self.push([{'sender': 'prod', 'service': 'tokens', 'method': 'transfer',
                         'data': {'token_id': 1, 'from': address('prod', 'prod', 0), 'to': address('vserver', name, 31),
                                  'amount': {'value': 500000 * 10000}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}
-                       for name in [ISSUER, 'transact']], name='fuel')
+                       for name in [ISSUER, 'transact', 'accounts']], name='fuel')
             self.push([{'sender': ISSUER, 'service': 'tokens', 'method': 'create',
                         'data': {'precision': 4, 'max_issued': {'value': 9 * 10 ** 15}}}], sign=wif, name='create')
             token = None
@@ -355,9 +387,9 @@ class Chain:
                     '--token-id', str(s['token']), '--balance', str(a.balance), '--fuel', str(a.fuel),
                     '--hot-fuel', str(a.hot_fuel), '--chunk', str(a.chunk), '--parallel', str(a.parallel)]
             head0, cpu0, t = self.head(), cpu_seconds(s['pid']), time.time()
-            r = subprocess.run(argv, capture_output=True, text=True, preexec_fn=raise_files)
+            r = subprocess.run(argv, stdout=subprocess.PIPE, text=True, preexec_fn=raise_files)
             if r.returncode != 0 or not r.stdout.strip():
-                raise Exception('psibase-bank setup: exit %d: %s' % (r.returncode, r.stderr[-1500:]))
+                raise Exception('psibase-bank setup: exit %d' % r.returncode)
             made = json.loads(r.stdout.strip().splitlines()[-1])
             cpu1 = cpu_seconds(s['pid'])
             out.update(made)
@@ -394,7 +426,8 @@ class Chain:
         deltas = os.path.join(self.dir, 'state', 'state-deltas')
         while not stop.wait(every):
             try:
-                row = {'t': time.time(), 'head': self.head(), 'cpu': cpu_seconds(pid), 'load': load_average()[0]}
+                row = {'t': time.time(), 'head': self.head(), 'cpu': cpu_seconds(pid), 'load': load_average()[0],
+                       'threads': thread_cpu(pid)}
                 the_set = self.delta_set()
                 if the_set:
                     row['checkpoint'] = the_set.get('checkpoint')
@@ -417,14 +450,15 @@ class Chain:
         run_id = random.getrandbits(31) | 1
         out = {'command': 'load', 'label': a.label, 'clients': a.clients, 'connections': a.connections, 'rate': a.rate,
                'seconds': a.seconds, 'warmup': a.warmup, 'wait_for': a.wait_for, 'dist': a.dist, 'skew': a.skew,
-               'accounts': s['accounts'], 'seed': a.seed, 'run_id': '%08x' % run_id, 'load_before': load_average()}
+               'accounts': s['accounts'], 'existing': s.get('existing') or s['accounts'], 'seed': a.seed, 'run_id': '%08x' % run_id, 'load_before': load_average()}
         total = a.warmup + a.seconds
         head0 = self.head()
         start = time.time()
         children = []
         for i in range(a.clients):
             argv = [self.bank, 'client', '-a', self.url(), '--connect', '127.0.0.1:%d' % s['port'],
-                    '--accounts', str(s['accounts']), '--token-id', str(s['token']), '--sign', s['account_pem'],
+                    '--accounts', str(s['accounts']), '--existing', str(s.get('existing', 0)),
+                    '--token-id', str(s['token']), '--sign', s['account_pem'],
                     '--seed', str(a.seed), '--client', str(i), '--run-id', str(run_id), '--dist', a.dist,
                     '--skew', str(a.skew), '-c', str(a.connections), '--rate', str(a.rate / a.clients if a.rate else 0),
                     '--duration', str(total), '--wait-for', a.wait_for, '--signers', str(a.signers),
@@ -438,7 +472,7 @@ class Chain:
             watcher.start()
         # (the clients fill their queues of signed transfers first: up to a few seconds)
         time.sleep(a.warmup + 2)
-        cpu0, wall0 = cpu_seconds(s['pid']), time.time()
+        cpu0, wall0, threads0 = cpu_seconds(s['pid']), time.time(), thread_cpu(s['pid'])
         out['load_start'] = load_average()
         sampler = None
         if a.sample:
@@ -447,7 +481,7 @@ class Chain:
             sampler = subprocess.Popen(['sample', str(s['pid']), str(a.sample), '-file', out['sample']],
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(max(0, start + total - 1 - time.time()))
-        cpu1, wall1 = cpu_seconds(s['pid']), time.time()
+        cpu1, wall1, threads1 = cpu_seconds(s['pid']), time.time(), thread_cpu(s['pid'])
         out['load_end'] = load_average()
         clients = []
         for i, child in enumerate(children):
@@ -479,6 +513,7 @@ class Chain:
         }
         user, system = cpu1[0] - cpu0[0], cpu1[1] - cpu0[1]
         out['node_cpu'] = {'user': user, 'system': system, 'wall': wall1 - wall0, 'cores_used': (user + system) / (wall1 - wall0)}
+        out['node_threads_cores'] = thread_cores(threads0, threads1, wall1 - wall0)
         # What the blocks hold
         blocks, whole = self.scan(head0 + 1, head1, run_id)
         out['blocks'] = [head0 + 1, head1]
@@ -513,6 +548,12 @@ class Chain:
                 'lag_note': '(head - last finished checkpoint) / blocks a checkpoint, sampled every %g s; below 1 the merge thread is at the newest checkpoint there is' % a.monitor,
                 'samples': len(ok), 'errors': len(rows) - len(ok),
             }
+            if len(ok) >= 2:
+                span = ok[-1]['t'] - ok[0]['t']
+                out['merge']['threads_cores_whole_run'] = thread_cores(ok[0]['threads'], ok[-1]['threads'], span)
+                busy = ok[-1]['threads'].get('state-delta-merge', 0) - ok[0]['threads'].get('state-delta-merge', 0)
+                out['merge']['merge_thread_cpu_seconds'] = busy
+                out['merge']['delta_thread_cpu_seconds'] = ok[-1]['threads'].get('state-delta', 0) - ok[0]['threads'].get('state-delta', 0)
             with open(os.path.join(self.work, 'monitor-%08x.json' % run_id), 'w') as f:
                 json.dump(rows, f)
         self.result(out)
