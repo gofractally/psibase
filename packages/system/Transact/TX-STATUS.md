@@ -945,6 +945,244 @@ fails."
 **NOT ESTABLISHED:** how the node enforces "runs out and fails" for a check
 that runs off the main thread; the node session's.
 
+## (h) What each node reports back
+
+Added 12-10. A design, no code. From the owner (12-10): "when forwarding the
+message on it is each node's job to report back that they have relayed it,
+each level of the relay needs to report back... so we can see how many hops
+and what each layer said... a provisional accepted is really, looks good to
+me I'll forward it and see what the producer thinks."
+
+Read from `claude/rtransact-relay` (b31a5a36a4, on `claude/rs-sync`
+6c2a7eae2f); nothing was run for this section. What is not settled is
+marked **OPEN**; what is the node's to answer is marked **NODE QUESTION**.
+The routing facts are the Rust node session's correction of my first
+reading (I had read the sending side only).
+
+### How a transaction travels between nodes TODAY
+
+- The origin (the node a client pushed to) tries the transaction, checks
+  its signatures, and calls `sendProds` with `recv(transaction)`
+  (`RT.cpp`, `forwardStoredTransaction`). The node signs that as a
+  `WasmProducerMessage { data, producer, signer }` and sends one
+  `RoutingEnvelope { destination, data }` for each producer it has a route
+  to (`rust/node/psinode/src/producer.rs`, `send_producer_messages`,
+  `multicast_producers`).
+- **It goes ONE HOP.** A node that receives an envelope for another
+  producer passes on only consensus messages; an envelope that holds a
+  service's message is refused as the wrong type and dropped
+  (`shortest_path_routing.rs`, `recv_routing_envelope`: `Verdict::WrongType`;
+  the C++ node the same). A producer with no route is skipped without a
+  word. So a service's message reaches exactly the producers the sender is
+  DIRECTLY connected to.
+- **What covered the rest until now:** every producer that received a
+  transaction sent it to the producers again. On a full mesh that is N - 1
+  copies of every transaction at every node (gofractally/psibase#2478); on
+  any other network it is what got a transaction to a producer the origin
+  has no connection to.
+- **What the envelope carries:** the destination and the bytes. No origin,
+  no id to answer to, no hop count, no path back. The message inside is
+  signed by the origin producer (`producer`, `signer`), so a receiving
+  producer knows which producer's node sent it; the service is not told
+  (`x-http::recv` hands `RTransact::recv` the transaction and nothing else).
+- **A node that is not a producer** cannot be addressed (a destination is a
+  producer's name), and what its services send to the producers is dropped
+  (`producer.rs`, `send_producer_messages`), unless it runs embedded with a
+  forwarder.
+- **Nothing is reported back, at any level.** The origin learns that a
+  transaction was included when the block that holds it arrives, like
+  every node.
+
+### What it must become, for the trail
+
+1. **The node relays a service's message over more than one hop.** The
+   node session's to build, with a three-node line as its proof. Until it
+   does, origin-only forwarding (`claude/rtransact-relay`) is held: it would
+   strand a transaction on any network that is not a full mesh.
+2. **Something to answer to.** A report has to name the transaction and
+   find its way to the origin. Proposed: the origin gives each transaction
+   it forwards a NUMBER in its own sequence (one counter per origin node,
+   starting again at every start of the node), and the message carries the
+   origin's name and that number. Reports name `(origin, number)`, never
+   the transaction's id: 8 bytes instead of 32, and a node on the way
+   learns nothing it did not already hold. **NODE QUESTION:** whether the
+   node hands the service the origin's name with `recv` (it has it, from
+   the signed message), or the service writes it into its own message.
+3. **A way back.** A report goes to ONE node, the origin. Today a service
+   can only send to all producers. **NODE QUESTION:** a send to one
+   producer (the node's `sendto` exists and nothing calls it), and what the
+   origin's address is when the origin is not a producer (see OPEN 1).
+
+### The trail: who says what
+
+In the order a transaction meets them. Each line is added to the
+transaction's record at the origin (`TxStatus`, section (b)); the client
+sees how many hops there were and what each layer said.
+
+| Layer | What it says | Who says it, and how it gets to the origin |
+|---|---|---|
+| The origin | the trial passed here (or failed, and why); the signatures are checked; handed to the producers, and WHICH producers this node reaches directly | the origin's own service. The list of producers the node reaches directly: the node publishes it as a node-local row a service can read (the node session's offer). This is the trail's first line. |
+| Each node on the way (the hop) | received; passed on, and to whom; or not passed on | the node's routing layer, not the service: see "The hop report". |
+| Each producer | received; its own trial passed, or it BLOCKED the transaction and why (followers keep their trial run: the owner's decision of 12-10) | that producer's service (`RTransact`), to the origin: see "The producer's report". |
+| The leader | queued here (its own trial passed: the same report as any producer's); then included in block N | queued: the producer's report. Included: NO report. The origin applies the block itself and sees the transaction in it (`onTrx`, `onBlock`: section (b), `in_block`). |
+| The chain | block N is irreversible | no report: the origin works it out in `onBlock`, as today. |
+
+### The hop report (the node's)
+
+The node session's cheapest form, which I take as given:
+
+- A connection between two nodes is ordered. The receiver answers ON THE
+  SAME CONNECTION: "received through N, failures [indexes]", where N counts
+  the service messages that connection has carried. About 8 bytes for a
+  batch, once per pass of the node's loop or once per block. NOTHING for
+  each transaction that went through.
+- The sender maps N back to its own transactions (it knows the order it
+  sent them in), so "received by my neighbour" costs no id on the wire.
+- **For a hop further out** the same report has to travel one more step
+  back. Proposed: a relaying node answers its upstream with TWO marks,
+  "received through N" and "passed on through M, not passed on
+  [indexes]", so that each node hears of the next hop only, and the origin
+  hears of every hop by the marks moving back one connection at a time.
+  **NODE QUESTION / OPEN:** whether marks that move back hop by hop are
+  enough for "how many hops and what each layer said" (each layer then
+  speaks of the layer after it, and the origin is told by its neighbour
+  what the neighbour was told), or each relaying node must be heard from
+  by name, which needs the way back of point 3 for nodes that are not
+  producers.
+- What a hop report says is "this node HAS it" (in memory) and "this node
+  sent it on". It says nothing of a trial.
+
+### The producer's report (the service's)
+
+- **Fields.** `{ origin's number: 8 bytes, outcome: 1 byte (received and
+  queued | blocked), reason: words, only when blocked }`. Sent by the
+  producer's `RTransact` when its own trial and signature check of a
+  received transaction are both done (the places it queues or drops it
+  today: `onVerify`, `onSpecTrx`).
+- **Who vouches for it.** It travels as a producer message, which the
+  node signs with that producer's key (the same `WasmProducerMessage`
+  envelope a forwarded transaction is in). So the origin can tell that
+  producer P said it, and no node on the way can say it for P.
+- **Batched, with failures at once.** A producer sends an origin ONE
+  message for each block (or each pass of its loop): "of your
+  transactions, tried through number N; blocked: [(number, reason)]".
+  That is about 12 bytes and nothing for each transaction that passed.
+  Trials do not finish in order, so N is "every number up to N is done";
+  a transaction that is slow holds N back and nothing else. A BLOCKED
+  transaction is reported at once, by itself: it is the one a person is
+  waiting to hear about.
+- **Needs** the multi-hop relay (1), the number (2) and the way back (3).
+
+### What it costs
+
+The relay fix took a validator from 6.1 peer messages for each transfer to
+0.98 (the node session's measure, seven producers, full mesh). The reports
+add, for each transfer:
+
+| Report | Messages | Bytes |
+|---|---|---|
+| Hop, as marks on the connection | none for a transfer; one small message for each connection for each loop pass or block | about 8 for a batch |
+| Producer, batched | none for a transfer; N - 1 messages for each ORIGIN for each block, whatever the load | about 12 for a batch |
+| Producer, a blocked transaction | 1, at once | 9 and its reason |
+| The origin's number in the forwarded message | none | 8 (and the origin's name, 8, if the service writes it) |
+
+So at load the reports add almost nothing to the 0.98; on an idle network
+they add a few small messages for each block for each origin that sent
+anything, and none where nothing was sent. What must NOT be built is a
+report for every transaction from every producer: that is N - 1 messages a
+transfer, the 6.1 again.
+
+### What the wait levels become
+
+- **`speculative` is the provisional accepted, and it does not wait.** It
+  is answered when this node's trial has passed and the signatures are
+  checked, with the hand-off to the producers queued before the answer
+  (`claude/rtransact-relay`): "looks good to this node; forwarded; waiting
+  to hear from the producers". It does not wait for the send to leave the
+  node, nor for any report. Everything after it fills the record in.
+- **The record gets a trail** (section (b)): `sent` (when; the producers
+  reached directly), `hops` (what each layer said of the next), and for
+  each producer `received | passed | blocked (reason) | not heard from`.
+  The states of (b) are unchanged; `queued` now means queued HERE, and the
+  trail says where else.
+- **Is "a producer other than this node has it" worth a level?
+  Recommended: not yet.** It is a line of the record, pushed or asked for
+  like any change of status (section (d)). As a level it would be answered
+  by the first hop report from a producer's node, which is quick (a loop
+  pass), and it is the first moment the transaction survives this node
+  stopping; that is its worth. Against it: it promises only that another
+  node holds it in memory, a client that needs more waits for `block`, and
+  a fifth level is one more thing every caller must understand. **OPEN 2**
+  for the owner; if wanted, its name should say what it is (`relayed`).
+
+### What a lying or silent node can make the client believe
+
+- **The origin** can tell its client anything about the trail: the client
+  hears all of it through the origin. What the origin cannot fake to a
+  client that checks elsewhere is that the transaction is in a block, and
+  that the block is irreversible.
+- **A node on the way** can say "received" and "passed on" and do neither:
+  a hop report is that node's word and nothing more. It cannot make a
+  producer appear to have passed or blocked the transaction: the
+  producer's report is signed by the producer. It can WITHHOLD or delay a
+  producer's report that passes through it.
+- **A producer** can lie about its own trial: say "queued" and never
+  include it, or say "blocked" with a made-up reason. Nobody else can say
+  it for that producer.
+- **Silence** is shown as "not heard from", never as passed and never as
+  blocked. A trail with no word from the producers after the transaction's
+  expiration is `expired`, as today.
+- **Cannot be faked by anyone but the origin itself:** inclusion in a
+  block and irreversibility, which the origin reads from the chain it
+  verifies.
+
+### Privacy
+
+- The trail is part of the transaction's record: read by the submitter
+  only, with the id AND the status token or by the session that pushed it
+  (section (d)). It is in no event, no query and no block.
+- Reports name the origin's number, not the transaction's id, and not the
+  submitter. A node on the way learns nothing from a report that it did
+  not learn from carrying the transaction.
+- A producer learns which node a transaction came from (it does today:
+  the message is signed by the origin producer). **OPEN 3:** whether that
+  is acceptable where the origin is a provider's node that only one
+  customer uses.
+- Why a producer blocked a transaction is told to the origin only.
+
+### Whose work
+
+- **The node's routing layer (the node session):** relaying a service's
+  message over more than one hop; the hop report as marks on the
+  connection; the node-local row of the producers a node reaches directly;
+  a send to one producer; the origin's name given to the service with a
+  received message; the same in the C++ node.
+- **The service (`RTransact`):** the origin's number and its counter; the
+  producer's report (batched, a blocked one at once) and taking reports
+  in; the trail in `TxStatus` and in what `tx_status` answers; the wording
+  of the levels (`PUSH-LEVELS.md`).
+- **Not needed:** a report of inclusion or of finality. The chain says it.
+
+### Open
+
+1. **An origin that is not a producer.** It cannot be addressed and its
+   producer messages are dropped today. Either such a node hands the
+   transaction to a producer it is connected to and that producer is the
+   origin for the trail (one more layer: "provider's node → producer"), or
+   the node gives every node an address. **NODE QUESTION.**
+2. Whether "another node has it" becomes a wait level (above).
+3. Whether a producer may learn which node a transaction came from where
+   that names a customer (above).
+4. Whether hop marks that move back one connection at a time are what the
+   owner means by "each level of the relay needs to report back", or each
+   relaying node is to be named in the trail.
+5. How long a producer keeps "tried through N" for an origin that went
+   away, and what an origin does with marks that arrive after it has
+   started again with a new counter (proposed: the counter's first value
+   is a random 32 bits in its high half, so old marks match nothing).
+6. Whether the leader's "queued" is worth telling apart from any other
+   producer's in what the client is shown, given that the leader changes.
+
 ## (g) What changes, and in what order
 
 | Step | Where | Whose | Consensus |
