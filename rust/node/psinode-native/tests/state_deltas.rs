@@ -415,8 +415,21 @@ fn a_producer_whose_heads_delta_has_no_file_makes_it_again_at_start() {
     let Produced { node, blocks, .. } = produced("restart");
     let head = id_of(blocks.last().unwrap());
     let bytes = node.deltas().bytes(&head).unwrap().expect("the file");
+    // The window a kill can fall in: the head is a block this node
+    // produced and no block was started after it. Closing it waited for
+    // nothing, so its entry has no reference of its delta yet; the block
+    // before it has one, written when the head was started.
+    let writer = node.shared.create_writer();
+    assert_eq!(node.shared.get_delta_reference(&writer, &head).unwrap(), None);
+    let before = id_of(&blocks[blocks.len() - 2]);
+    assert_eq!(
+        node.shared.get_delta_reference(&writer, &before).unwrap(),
+        blocks.last().unwrap().block.header.previousDelta
+    );
+    drop(writer);
     let Node { scratch, shared, system_context, db } = node;
     let directory = state_deltas::directory_of(&shared.directory());
+    // (no clean stop: nothing is written for the head here)
     drop(db);
     drop(system_context);
     drop(shared);
@@ -428,6 +441,12 @@ fn a_producer_whose_heads_delta_has_no_file_makes_it_again_at_start() {
     db.set_term(1);
     assert_eq!(*db.get_head_state().block_id(), head);
     assert_eq!(std::fs::read(&file).unwrap(), bytes, "the delta made again is the delta");
+    // The head was run again on the state kept beside it: the reference
+    // is in its entry now
+    assert_eq!(
+        shared.get_delta_reference(&shared.create_writer(), &head).unwrap(),
+        Some(state_delta::reference(&bytes))
+    );
     let mut node = Node { scratch, shared, system_context, db };
     let state = node.state();
     let next = node.produce(Vec::new());

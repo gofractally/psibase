@@ -322,9 +322,28 @@ block's entry and moves the head to it:
 A clean stop waits for the delta thread before it goes on stopping
 (`run.rs`, `StateDeltas::finish`).
 
-Why the produced head is the one exception: the owner's design says
+**The rule for a block the node produced.** The owner's rule is
 "Closing block N waits for nothing" (`doc/src/psibase/state-deltas.md`
-of the design pages, the table of threads). The reference of a block
+of the design pages, the table of threads), and it stands above the
+rule that the reference is written with the entry:
+
+1. The close of a produced block writes no reference and waits for
+   nothing.
+2. The same publication keeps the state the block was produced on,
+   beside the head.
+3. The reference is written when the next block starts, or at a clean
+   stop.
+4. A node killed between 1 and 3 starts with a head that has no
+   reference. It runs the head again on the kept state and writes the
+   reference (and the file) before it does anything else.
+
+Tests of the window: `a_producer_whose_heads_delta_has_no_file_makes_it_again_at_start`
+(the entry of a produced head has no reference; after a start it has,
+and the next block names it), and on real nodes
+`state_deltas_restart_live.py` (a producer killed just after a block,
+with the delta thread made late).
+
+Why: the reference of a block
 exists only when the delta thread has sorted and hashed the block's
 records, so writing it with the entry of a block the node closes would
 make the close wait for that. A block the node was given is published
