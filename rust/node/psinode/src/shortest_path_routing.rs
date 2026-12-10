@@ -89,7 +89,7 @@ pub struct RoutingState {
 impl RoutingState {
     pub fn new() -> RoutingState {
         RoutingState {
-            router_id: rand::random::<u64>(),
+            router_id: crate::clock::random_u64(),
             seqno: SequenceNumber { value: 0 },
             neighbor_table: BTreeMap::new(),
             route_table: BTreeMap::new(),
@@ -493,7 +493,7 @@ impl Node {
     /// C++ `incrementSeqno`: at most once per
     /// [`MIN_SEQNO_UPDATE_INTERVAL`]; otherwise when the interval is over.
     fn increment_seqno(&mut self) {
-        let now = Instant::now();
+        let now = crate::clock::now();
         let due = self
             .routing
             .last_seqno_update
@@ -520,7 +520,7 @@ impl Node {
     /// does, several times a second). When the next one is due is
     /// [`Node::next_timer`].
     pub fn poll_timers(&mut self) {
-        if self.routing.seqno_timer.is_some_and(|at| at <= Instant::now()) {
+        if self.routing.seqno_timer.is_some_and(|at| at <= crate::clock::now()) {
             self.routing.seqno_timer = None;
             self.increment_seqno();
         }
@@ -531,7 +531,7 @@ impl Node {
     }
 
     fn cache_seqno_request(&mut self, msg: &RouteSeqnoRequest) -> bool {
-        let now = Instant::now();
+        let now = crate::clock::now();
         match self.routing.recent_seqno_requests.get_mut(&msg.producer) {
             None => {
                 self.routing.recent_seqno_requests.insert(

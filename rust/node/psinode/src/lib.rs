@@ -39,6 +39,7 @@ pub mod admin_config;
 pub mod bft;
 pub mod blocknet;
 pub mod cft;
+pub mod clock;
 pub mod consensus_record;
 pub mod create_snapshot;
 pub mod delta_join;

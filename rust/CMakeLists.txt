@@ -310,6 +310,25 @@ set_tests_properties(rust-node-psizam-no-dependencies PROPERTIES
     TIMEOUT 3600
 )
 
+# The consensus simulation (psinode/tests/consensus_sim): several nodes on
+# one thread over a network and a clock that the test owns; the cases of the
+# C++ libraries/net/test suites, and the fuzzer with its fixed seeds (the
+# long run, fuzz_many_seeds, is ignored and is not run here). Part of
+# rust-node-crates too; an entry of its own so that it has a name. It uses
+# the build's MockTransact.wasm (PSINODE_CPP_BUILD) rather than the copy
+# beside the tests.
+add_test(
+    NAME rust-node-consensus-sim
+    COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env}
+            cargo test -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target}
+            -p psinode --features psinode/crash-points --test consensus_sim
+)
+set_tests_properties(rust-node-consensus-sim PROPERTIES
+    RESOURCE_LOCK rust-node-target
+    LABELS rust-node
+    TIMEOUT 3600
+)
+
 # The ignored tests named live_* of psizam's admission: the C++ admission run
 # on every input, line against line.
 add_test(

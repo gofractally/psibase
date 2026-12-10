@@ -28,6 +28,8 @@ import {
     standingOffer,
     standingWords,
     switchFirst,
+    mayDraw,
+    notOpenAs,
 } from "./ask";
 
 const HOST = "tokens.psibase.localhost:8080";
@@ -648,5 +650,29 @@ describe("what the approval page calls a token", () => {
     it("is in the question itself", () => {
         const words = `${"1.5000"} ${labelOf({ label: "maker.#3", symbol: "" }, 3)}`;
         expect(words).toBe("1.5000 maker.#3");
+    });
+});
+
+describe("whose session the approval page is under", () => {
+    it("draws a request only when the wallet's own host is entered as the account the request was made as", () => {
+        expect(mayDraw("alice", "alice")).toBe(true);
+        // Another account, nobody, a host that could not be asked, an address that names nobody.
+        expect(mayDraw("bob", "alice")).toBe(false);
+        expect(mayDraw(null, "alice")).toBe(false);
+        expect(mayDraw(undefined, "alice")).toBe(false);
+        expect(mayDraw("", "alice")).toBe(false);
+        expect(mayDraw("alice", undefined)).toBe(false);
+        expect(mayDraw(null, undefined)).toBe(false);
+        // Exact: no case folding, no prefix.
+        expect(mayDraw("alice", "Alice")).toBe(false);
+        expect(mayDraw("alice2", "alice")).toBe(false);
+    });
+    it("says one line instead: who the wallet is open as here, and who was asked for", () => {
+        const text = (words: ReturnType<typeof notOpenAs>) =>
+            words.map((w) => (typeof w === "string" ? w : `@${w.account}`)).join("");
+        expect(text(notOpenAs("bob", "alice"))).toBe("The wallet is open as @bob here, not as @alice.");
+        expect(text(notOpenAs(null, "alice"))).toBe("The wallet is open as nobody here, not as @alice.");
+        expect(text(notOpenAs(undefined, "alice"))).toBe("The wallet is open as nobody here, not as @alice.");
+        expect(text(notOpenAs(null, undefined))).toBe("The wallet is open as nobody here.");
     });
 });

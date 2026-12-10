@@ -779,7 +779,9 @@ impl Shell {
         for (i, app) in self.available.iter().enumerate() {
             let open = self.open.iter().any(|o| o == app);
             let mark = if i == self.home_selected { "▸" } else { " " };
-            let text = format!("{mark} {}  {app:<14}{}", i + 1, if open { "open, live in the background" } else { "" });
+            // (By the name a person reads, where the app has one: the one list, psibase_client_plugin::apps.)
+            let name = psibase_client_plugin::apps::name_of(app);
+            let text = format!("{mark} {}  {name:<14}{}", i + 1, if open { "open, live in the background" } else { "" });
             line(HOME_FIRST_ROW + i as u16, text, 0, if i == self.home_selected { term::style::BOLD } else { 0 });
         }
         let below = HOME_FIRST_ROW + self.available.len().max(1) as u16 + 1;

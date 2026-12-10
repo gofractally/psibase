@@ -38,6 +38,7 @@ pub mod block_context;
 pub mod block_store_stats;
 pub mod bucket_set;
 pub mod budget;
+pub mod clock;
 pub mod db;
 pub mod db_mode;
 pub mod error;

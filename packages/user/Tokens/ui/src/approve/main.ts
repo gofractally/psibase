@@ -28,6 +28,8 @@ import {
     isReadAsk,
     labelOf,
     mayApprove,
+    mayDraw,
+    notOpenAs,
     meaningWords,
     minutesLeft,
     readDecidedWords,
@@ -409,11 +411,57 @@ let reading = 0;
 // browser: Exchange e2e/grant.mjs, G4). What the user decided stays on the
 // page until the wallet is another account's.
 let decidedHere = false;
+/**
+ * Who THIS PAGE'S OWN HOST says the session is for: the account, `null`
+ * for nobody, `undefined` where it could not be asked. Asked of the node
+ * each time, never kept: the session is a cookie this page cannot read.
+ */
+const hostAccount = async (): Promise<string | null | undefined> => {
+    try {
+        const reply = await fetch("/common/whoami", { cache: "no-store" });
+        if (!reply.ok) return undefined;
+        const said = ((await reply.json()) as { account?: unknown } | null)?.account;
+        if (typeof said === "string") return said || null;
+        return said === null ? null : undefined;
+    } catch {
+        return undefined;
+    }
+};
+
+/**
+ * The wallet's host is not entered as the account the request was made
+ * as: ONE LINE, and nothing of the request, of a balance or of anybody's
+ * figures. At the top of its own window the person may open the wallet
+ * as that account; in a frame the library has told the dock already.
+ */
+const drawNotOpenAs = (who: string | null | undefined, user: string | undefined) => {
+    asked = null;
+    askedAs = "";
+    have = {};
+    other(
+        notOpenAs(who, user),
+        [],
+        framed()
+            ? undefined
+            : {
+                  label: user ? `Open the wallet as @${user}` : "Choose the account",
+                  run: () => void account.switchTo(user),
+              },
+    );
+};
+
 const read = async () => {
     if (!id) return draw({ kind: "unknown" });
     if (state.status === "starting") return;
     if (decidedHere) return;
     const mine = ++reading;
+    // BEFORE ANYTHING OF THE REQUEST: the wallet's own host must be
+    // entered as the account the request was made as (`mayDraw`). The
+    // plugin's state is not that: under the dock it is the dock's account.
+    const who = await hostAccount();
+    if (mine !== reading) return;
+    const expected = hinted ?? (state.user || undefined);
+    if (!mayDraw(who, expected)) return drawNotOpenAs(who, expected);
     // The wallet has to be open as the account the request was made as
     // before anything of it is read.
     if (hinted && hinted !== state.user) {

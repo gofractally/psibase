@@ -114,8 +114,10 @@ describe("the landing page's own terminal view in the web terminal", () => {
         expect(text).toContain("▸ Sign in");
         expect(text).toContain("Create an account");
         expect(text).toContain("Apps on this network");
-        expect(text).toMatch(/1 {2}tokens/);
-        expect(text).toMatch(/2 {2}profiles/);
+        // (By the name a person reads, the one list's: never the account's name where the app has a name.)
+        expect(text).toMatch(/1 {2}Wallet/);
+        expect(text).not.toMatch(/1 {2}tokens/);
+        expect(text).toMatch(/2 {2}Profile/);
         expect(lines[29]).toContain("s sign in");
         expect(lines[29]).toContain("Ctrl-C leaves");
         // Enter on "Sign in": the browser's own round, asked of the page.
@@ -133,7 +135,8 @@ describe("the landing page's own terminal view in the web terminal", () => {
         expect(text.split("\n")[0]).toContain("│ alice @ net.example");
         expect(text).toContain("signed in as alice");
         expect(text).toContain("Your apps");
-        expect(text).toMatch(/1 {2}Wallet +tokens/);
+        expect(text).toMatch(/1 {2}Wallet/);
+        expect(text).not.toMatch(/Wallet +tokens/);
         expect(text).toContain("96.5000 PSI");
         expect(text).toContain("⚑ 2 transfers wait for you");
         // The head moves: the plugin's event, as JSON, reaches the view packed.

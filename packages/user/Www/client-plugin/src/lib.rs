@@ -176,7 +176,7 @@ fn start_cards() {
 /// The one query of the installed apps: for each candidate, whether its
 /// site has a front page.
 pub fn installed_query() -> String {
-    let fields: String = CANDIDATES.iter().enumerate().map(|(i, (app, _, _))| format!(r#" a{i}: installed(account: "{app}")"#)).collect();
+    let fields: String = CANDIDATES.iter().enumerate().map(|(i, app)| format!(r#" a{i}: installed(account: "{app}")"#)).collect();
     format!("query {{{fields} }}")
 }
 
@@ -186,10 +186,10 @@ pub fn installed_of(answer: &str) -> Option<Vec<NetworkApp>> {
     let answer: serde_json::Value = serde_json::from_str(answer).ok()?;
     let data = answer.get("data")?.as_object()?;
     let mut apps = Vec::new();
-    for (i, (app, name, about)) in CANDIDATES.iter().enumerate() {
+    for (i, app) in CANDIDATES.iter().enumerate() {
         // Every candidate was asked about: an answer that leaves one out is not the answer.
         if data.get(&format!("a{i}"))?.as_bool()? {
-            apps.push(NetworkApp { app: app.to_string(), name: name.to_string(), about: about.to_string() });
+            apps.push(api::candidate(app));
         }
     }
     Some(apps)

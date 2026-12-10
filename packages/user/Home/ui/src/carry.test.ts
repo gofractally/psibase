@@ -9,14 +9,18 @@ const made = (who: string | null = "alice") => {
     const told: { page: number; message: Record<string, unknown> }[] = [];
     const presented: Asked[] = [];
     const dismissed: string[] = [];
+    const unserved = new Set<string>();
+    const changes: number[] = [];
     const carry = carrier({
         post: (m) => void posted.push(m as Record<string, unknown>),
         tell: (page, message) => void told.push({ page, message: message as Record<string, unknown> }),
         who: () => who,
         present: (asked) => void presented.push(asked),
         dismiss: (app, request) => void dismissed.push(`${app} ${request}`),
+        serves: (app) => !unserved.has(app),
+        changed: () => void changes.push(1),
     });
-    return { carry, posted, told, presented, dismissed };
+    return { carry, posted, told, presented, dismissed, unserved, changes };
 };
 const ask = (action: string, more: object = {}, channel = "c1") => ({ type: REQUEST, channel, action, ...more });
 const back = (channel: string, payload: object) => ({ type: MESSAGE, channel, payload });
@@ -204,5 +208,34 @@ describe("the network's terminal page in the dock", () => {
         carry.back(back("cli:4:c1", { kind: "dock-dismiss", app: "tokens", request: "abc" }));
         expect(presented).toEqual([]);
         expect(dismissed).toEqual([]);
+    });
+});
+
+describe("CONTAINMENT: the dock speaks only for an app in its list", () => {
+    it("a page of an app the dock does not speak for is told nothing and has nothing carried: not who is signed in, not a channel, not a call", () => {
+        const d = made();
+        d.unserved.add("evil");
+        expect(d.carry.from(7, "evil", ask("session", { id: 1 }))).toBe(true);
+        expect(d.carry.from(7, "evil", ask("accounts", { id: 2 }))).toBe(true);
+        expect(d.carry.from(7, "evil", ask("open"))).toBe(true);
+        expect(d.carry.from(7, "evil", ask("call", { id: 3, method: "m", args: "{}" }))).toBe(true);
+        expect(d.told).toEqual([]);
+        expect(d.posted).toEqual([]);
+    });
+});
+
+describe("A CHANGE OF ACCOUNT under the frames", () => {
+    it("the supervisor says somebody else than the dock shows: the page is not told, and the dock is told to start again", () => {
+        const d = made();
+        d.carry.from(1, "tokens", ask("open"));
+        const channel = d.posted.find((m) => m.action === "open")!.channel as string;
+        d.carry.back(back(channel, { kind: "state", state: { status: "live", reason: "", user: "bob", service: "tokens", session: 2 } }));
+        expect(d.told).toEqual([]);
+        expect(d.changes).toEqual([1]);
+        // The same account, or nobody yet (starting): passed on as ever.
+        d.carry.back(back(channel, { kind: "state", state: { status: "live", reason: "", user: "alice", service: "tokens", session: 2 } }));
+        d.carry.back(back(channel, { kind: "state", state: { status: "starting", reason: "", user: "", service: "tokens", session: 0 } }));
+        expect(d.told.length).toBe(2);
+        expect(d.changes).toEqual([1]);
     });
 });

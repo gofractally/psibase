@@ -31,6 +31,10 @@ crash-points = ["psinode-http/test-faults"]
 # embedder. No crate of the node workspace enables it, so the psinode
 # binary is built without it and has none of that code.
 embedding = ["psinode-native/embedding"]
+# psinode-native's switch that weakens a safety rule, for
+# `cargo test -p psinode --features consensus-mutations --test consensus_sim`.
+# Never in a node.
+consensus-mutations = ["psinode-native/consensus-mutations"]
 
 [dependencies]
 psibase = { path = "../../psibase" }

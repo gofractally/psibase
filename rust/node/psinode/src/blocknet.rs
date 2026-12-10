@@ -757,6 +757,38 @@ impl Node {
             self.execute_what_waits()?;
         } else if let Some(id) = state {
             self.update_last_received(origin, &Xid::of(id))?;
+            self.take_late_proof(&id, request)?;
+        }
+        Ok(())
+    }
+
+    /// A copy of a block that the node holds, with a proof of
+    /// irreversibility where the node's copy has none (a block's id does
+    /// not cover its `auxConsensusData`: the same block is sent with and
+    /// without). The proof is verified and acted on as when it comes with
+    /// the block (`validate_aux_consensus_data`), and the node's copy has
+    /// it from then on. A copy without a proof changes nothing about a
+    /// block that the node holds with one: `ForkDb::insert` leaves the
+    /// block it has.
+    fn take_late_proof(&mut self, id: &Checksum256, request: &BlockMessage) -> ForkResult<()> {
+        if self.chain.held_block_has_proof(id) != Some(false) || self.catch_up_unsettled.contains(id) {
+            return Ok(());
+        }
+        let Some(state) = self.chain.get_state(id).cloned() else {
+            return Ok(());
+        };
+        if state.producers.algorithm != psinode_native::fork_db::ConsensusAlgorithm::Bft || state.invalid {
+            return Ok(());
+        }
+        let Ok(block) = psio::from_pssz::<psibase::SignedBlock>(request.block.bytes()) else {
+            return Ok(());
+        };
+        let Some(aux) = block.auxConsensusData else {
+            return Ok(());
+        };
+        if self.validate_aux_consensus_data(&state, &aux)? {
+            self.chain.set_produced_block_data(id, Some(aux))?;
+            self.switch_fork()?;
         }
         Ok(())
     }
@@ -802,7 +834,7 @@ impl Node {
         if state.info.header.previous == Checksum256::default() {
             return false;
         }
-        let now = std::time::SystemTime::now()
+        let now = crate::clock::system_now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_micros() as i64);
         if now - state.info.header.time.ticks() < CATCH_UP_AGE.as_micros() as i64 {
@@ -816,8 +848,8 @@ impl Node {
         if state.info.header.commitNum < self.chain.get_head().blockNum {
             return false;
         }
-        let (since, waiting) = self.catch_up_waiting.unwrap_or((std::time::Instant::now(), 0));
-        if waiting + 1 >= self.catch_up_run() || since.elapsed() >= CATCH_UP_WAIT {
+        let (since, waiting) = self.catch_up_waiting.unwrap_or((crate::clock::now(), 0));
+        if waiting + 1 >= self.catch_up_run() || crate::clock::now().saturating_duration_since(since) >= CATCH_UP_WAIT {
             return false;
         }
         self.catch_up_waiting = Some((since, waiting + 1));
@@ -893,7 +925,7 @@ impl Node {
         // after whatever else waits for this thread (a signal to stop
         // first of all).
         if std::mem::take(&mut self.chain.more_waits) && result.is_ok() {
-            let now = std::time::Instant::now();
+            let now = crate::clock::now();
             self.catch_up_waiting = Some((now.checked_sub(CATCH_UP_WAIT).unwrap_or(now), 0));
         }
         result
