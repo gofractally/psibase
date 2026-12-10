@@ -288,6 +288,9 @@ pub struct NetworkRow {
     pub channel: String,
     pub name: String,
     pub name_time: i64,
+    /// (The two below are the relay app's to say: its plugin's `networks`.)
+    pub same_name: bool,
+    pub checkpoint_time: i64,
     pub endorsed: bool,
     pub any_one_producer: bool,
     pub changes: u32,
@@ -330,6 +333,8 @@ pub async fn networks(asked: &[(String, Option<String>)]) -> Result<Vec<Option<N
                 channel: row["channel"].as_str().unwrap_or_default().to_lowercase(),
                 name: row["name"].as_str().unwrap_or_default().to_string(),
                 name_time: row["nameTime"].as_str().and_then(|text| text.parse().ok()).unwrap_or(0),
+                same_name: false,
+                checkpoint_time: 0,
                 endorsed: row["endorsed"].as_bool().unwrap_or(false),
                 any_one_producer: row["anyOneProducer"].as_bool().unwrap_or(false),
                 changes: row["changes"].as_u64().unwrap_or(0) as u32,

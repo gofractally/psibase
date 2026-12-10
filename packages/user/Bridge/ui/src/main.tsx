@@ -1,4 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 
 import { clientPlugin } from "@psibase/common-lib";
@@ -15,7 +16,7 @@ import { useConnectAccount } from "@shared/hooks/use-connect-account";
 import { dock } from "@psibase/common-lib";
 
 import { browserWindows, dockWindows } from "@/lib/other";
-import { routeOf } from "@/lib/routes";
+import { leftFor, routeOf } from "@/lib/routes";
 
 import { AboutPage, aboutToken } from "./about";
 import { App } from "./app";
@@ -31,6 +32,12 @@ const windows = framed ? dockWindows((address) => dock.window(address)) : browse
 const Pages = () => {
     const { mutate: signIn } = useConnectAccount();
     const route = routeOf(window.location);
+    // BACK FROM ANOTHER APP that had only the bridge's site to return to: on to the page the person left, once.
+    const [goingOn] = useState(() => (route.page === "home" ? leftFor() : null));
+    useEffect(() => {
+        if (goingOn) window.location.replace(goingOn);
+    }, [goingOn]);
+    if (goingOn) return null;
     switch (route.page) {
         case "send":
             return <App plugin={plugin} view="send" windows={windows} />;
