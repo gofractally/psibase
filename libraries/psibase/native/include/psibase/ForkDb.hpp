@@ -298,13 +298,22 @@ namespace psibase
          auto                    session = db.startRead();
          snapshot::StateChecksum result{.serviceRoot = hash(db, DbId::service),
                                         .nativeRoot  = hash(db, DbId::native)};
-         // eventsRoots is absent: the databases of the index threads have
-         // no row on this node (it runs no index thread), and that is the
-         // form of a state without one
+         // The databases of index threads 1 to 3
+         // (rust/node/psinode-native/INDEX-THREADS.md, "The state
+         // checksum"): the member is there when any of the three has a
+         // row and only then, so a chain that makes no index request
+         // signs the bytes it signed before.
+         bool                  any = false;
+         snapshot::EventsRoots events{.events1 = hash(db, DbId::events1, &any),
+                                      .events2 = hash(db, DbId::events2, &any),
+                                      .events3 = hash(db, DbId::events3, &any)};
+         if (any)
+            result.eventsRoots = events;
          result.headDelta = headDelta;
          return result;
       }
-      Checksum256 hash(Database& database, DbId db)
+      // `any` is set if the database has a row.
+      Checksum256 hash(Database& database, DbId db, bool* any = nullptr)
       {
          KvMerkle       merkle;
          KvMerkle::Item item{{}, {}};
@@ -314,6 +323,8 @@ namespace psibase
             auto kv  = database.kvGreaterEqualRaw(db, key, 0);
             if (!kv)
                return std::move(merkle).root();
+            if (any)
+               *any = true;
             item.from(kv->key, kv->value);
             merkle.push(item);
             item.nextKey();
