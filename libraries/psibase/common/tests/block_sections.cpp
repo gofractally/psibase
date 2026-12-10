@@ -12,6 +12,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <fstream>
 #include <psio/pssz.hpp>
+#include <psio/pssz_view.hpp>
 #include <rapidjson/document.h>
 #include <string>
 #include <vector>
@@ -295,6 +296,100 @@ TEST_CASE("block sections: the stored block", "[block][block-sections][stored]")
 // (doc/consensus/header-v2.md, section 10: M2, M3 and M4), from the
 // file's bytes alone: the hash covers it after the last transaction, and
 // every form of the block carries it, with or without the proofs.
+// A member's bytes inside a packed block are the member's own packing. So a
+// reader that does not unpack a block (a view of it) can copy a member's
+// bytes into the block's stored row, or hash them, and gets what toStored
+// and the hashes make from the unpacked members. For an optional member it
+// is the bytes of the value in it: the member's own bytes may begin with a
+// byte that says it is there.
+TEST_CASE("block sections: a member's bytes in a packed block are the member's own packing",
+          "[block][block-sections][views]")
+{
+   auto doc   = loadVectors();
+   auto bytes = [](const auto& view)
+   {
+      auto b = psio::bytes(view);
+      return std::vector<char>(b.begin(), b.end());
+   };
+   std::size_t withProofs = 0, withTransactions = 0, withFailedEvents = 0, withCommits = 0;
+   auto        check = [&](const std::vector<char>& packed)
+   {
+      auto                   block = psio::from_pssz<Block>(std::span<const char>{packed});
+      psio::pssz_view<Block> view{std::span<const char>{packed}};
+      CHECK(bytes(view.header()) == psio::to_pssz(block.header));
+      CHECK(bytes(view.transactions()) == psio::to_pssz(block.transactions));
+      CHECK(bytes(view.subjectiveData()) == psio::to_pssz(block.subjectiveData));
+      // each transaction: the bytes its id is the hash of
+      std::size_t i = 0;
+      for (auto trx : view.transactions())
+      {
+         REQUIRE(i < block.transactions.size());
+         auto own = block.transactions[i].bytes();
+         CHECK(bytes(trx) == std::vector<char>(own.begin(), own.end()));
+         ++i;
+      }
+      CHECK(i == block.transactions.size());
+      withTransactions += i != 0;
+      if (block.proofs)
+      {
+         auto proofs = view.proofs();
+         REQUIRE(!!proofs);
+         CHECK(bytes(*proofs) == psio::to_pssz(*block.proofs));
+         ++withProofs;
+      }
+      else
+         CHECK(!view.proofs());
+      if (block.failedEvents)
+      {
+         auto record = view.failedEvents();
+         REQUIRE(!!record);
+         CHECK(bytes(*record) == *block.failedEvents);
+         ++withFailedEvents;
+      }
+      else
+         CHECK(!view.failedEvents());
+      if (block.deltaCommits)
+      {
+         auto commits = view.deltaCommits();
+         REQUIRE(!!commits);
+         CHECK(bytes(*commits) == psio::to_pssz(*block.deltaCommits));
+         ++withCommits;
+      }
+      else
+         CHECK(!view.deltaCommits());
+   };
+   for (const auto& c : doc["blocks"].GetArray())
+   {
+      INFO("block: " << c["name"].GetString());
+      check(unhex(c["block"]));
+      check(unhex(c["blockWithoutProofs"]));
+   }
+   check(unhex(doc["stored"]["block"]));
+   // a block with every optional section
+   {
+      auto block = psio::from_pssz<Block>(std::span<const char>{unhex(doc["stored"]["block"])});
+      if (!block.proofs)
+         block.proofs.emplace(block.transactions.size());
+      block.failedEvents = std::vector<char>{1, 2, 3, 4, 5};
+      DeltaCommit commit;
+      commit.producer = AccountNumber{"prod"};
+      commit.through  = 16;
+      commit.commit   = Checksum256{1, 2, 3};
+      commit.proof    = std::vector<char>{9, 8, 7};
+      block.deltaCommits.emplace().push_back(commit);
+      block.deltaCommits->push_back(commit);
+      check(psio::to_pssz(block));
+      // (sections that are there and empty)
+      block.failedEvents->clear();
+      block.deltaCommits->clear();
+      check(psio::to_pssz(block));
+   }
+   CHECK(withTransactions >= 1);
+   CHECK(withProofs >= 1);
+   CHECK(withFailedEvents >= 2);
+   CHECK(withCommits >= 2);
+}
+
 TEST_CASE("block sections: the record of failed events", "[block][block-sections][failed-events]")
 {
    using Catch::Matchers::Equals;
