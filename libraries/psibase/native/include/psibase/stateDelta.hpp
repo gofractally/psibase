@@ -181,6 +181,38 @@ namespace psibase::state_delta
    // `changes` in the order of the delta.
    Bytes blockDelta(std::uint32_t block, std::span<const Change> changes);
 
+   // ---- the mark of a join that did not finish (section 12) ----
+   //
+   // The file `<database>/join-unfinished`, at the root of the database's
+   // directory wherever a node keeps its deltas (the Rust node opens the
+   // same database: the name and the moments are the same). It is there,
+   // and synced, before the first thing of a join by deltas is applied
+   // (the set, or the first group of block deltas), and is removed when
+   // the join has ended at the block it was for. While it is there the
+   // state is not one a node starts on: what was applied is the word of
+   // the node it came from until the headers after it have led to the
+   // block the operator trusts. A file and not a row: it is there before
+   // the first transaction of the store and gone after the last, and it
+   // is no state of the chain.
+   //
+   // What a database with the mark is refused with by everything that
+   // opens it but the join (SharedDatabase, db.hpp; prune::check)
+   inline constexpr const char joinUnfinished[] =
+       "this database holds a join by deltas that did not finish: start with --delta-sync-from "
+       "to continue it";
+   std::filesystem::path joinMark(const std::filesystem::path& database);
+   bool                  joinIsUnfinished(const std::filesystem::path& database);
+   // Fault(joinUnfinished) if `database` holds a join that did not finish
+   void refuseUnfinishedJoin(const std::filesystem::path& database);
+   // Puts the mark and syncs it. One line, for the operator: the trusted
+   // head in upper-case hex, or `-`. It is not read back. Putting it
+   // again is no error. Fault: it cannot be written.
+   void markJoin(const std::filesystem::path&      database,
+                 const std::optional<Checksum256>& trustedHead);
+   // Removes the mark; nothing if there is none. Fault: it cannot be
+   // removed.
+   void unmarkJoin(const std::filesystem::path& database);
+
    // ---- applying (section 5, rule 3) ----
 
    struct Applied
