@@ -934,6 +934,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "event-wire"
+version = "0.29.0"
+
+[[package]]
 name = "fast_chemail"
 version = "0.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1474,6 +1478,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a37b2691796cffeb8a8cd305ac66e65841559f147f4e63231d0eafa4db5384d1"
 dependencies = [
  "rustversion",
+]
+
+[[package]]
+name = "ipfs"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "event-wire",
+ "ipfs-core",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ipfs-core"
+version = "0.29.0"
+dependencies = [
+ "brotli",
+ "psio",
+ "sha2",
 ]
 
 [[package]]
@@ -2213,6 +2242,7 @@ dependencies = [
  "ryu",
  "serde",
  "serde_json",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -2390,6 +2420,8 @@ name = "relay"
 version = "0.29.0"
 dependencies = [
  "async-graphql",
+ "ipfs",
+ "ipfs-core",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_macros",
@@ -3851,6 +3883,12 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+
+[[package]]
+name = "xxhash-rust"
+version = "0.8.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "yoke"

@@ -71,9 +71,10 @@ pub async fn channel_for(service: &str, chain: &str, given: Option<&str>) -> std
 
 /// What this chain holds of a channel's name: (name or empty, its
 /// time, its serial, the other channels with the same name, the
-/// description and the logo's hash that came with it).
-pub async fn name_of(channel: &str) -> Result<(String, i64, u32, Vec<String>, String, Vec<u8>)> {
-    let data = data("query { chains { channel name description logo nameTime nameSerial sameName } }".to_string()).await?;
+/// content id of the profile document that came with it, 36 bytes or
+/// none).
+pub async fn name_of(channel: &str) -> Result<(String, i64, u32, Vec<String>, Vec<u8>)> {
+    let data = data("query { chains { channel name profile nameTime nameSerial sameName } }".to_string()).await?;
     let row = data["chains"]
         .as_array()
         .and_then(|rows| rows.iter().find(|row| row["channel"].as_str().map(str::to_lowercase).as_deref() == Some(channel)))
@@ -83,8 +84,7 @@ pub async fn name_of(channel: &str) -> Result<(String, i64, u32, Vec<String>, St
         row["nameTime"].as_str().and_then(|n| n.parse().ok()).unwrap_or(0),
         row["nameSerial"].as_u64().unwrap_or(0) as u32,
         row["sameName"].as_array().map(|all| all.iter().filter_map(|c| c.as_str().map(str::to_lowercase)).collect()).unwrap_or_default(),
-        row["description"].as_str().unwrap_or("").to_string(),
-        row["logo"].as_str().and_then(relay_core::unhex32).map(|logo| logo.to_vec()).unwrap_or_default(),
+        content_id(&row["profile"]),
     ))
 }
 
@@ -127,8 +127,25 @@ pub async fn own_claim() -> Result<Vec<u8>> {
     data["ownClaim"].as_str().and_then(relay_core::unhex).ok_or_else(|| left_out("this chain's claim of descent"))
 }
 
+/// A content id as `relay+1` gives one (text, `bafkrei…`), as its 36
+/// bytes; empty: none, or not the id of one raw chunk.
+fn content_id(value: &Value) -> Vec<u8> {
+    value.as_str().and_then(ipfs_core::Cid::parse).filter(|id| id.is_raw()).map(|id| id.to_bytes().to_vec()).unwrap_or_default()
+}
+
+/// CONTENT OF THIS CHAIN'S OWN CONTENT STORE, by its content id (36
+/// bytes), as `relay+1` reads it: the bytes, or none where the store does
+/// not hold it. UNCHECKED here: the caller hashes it.
+pub async fn stored(id: &[u8]) -> Result<Option<Vec<u8>>> {
+    let answer = host::query_as("application/x-relay-content", id.to_vec()).await?;
+    Ok(match answer.split_first() {
+        Some((1, bytes)) => Some(bytes.to_vec()),
+        _ => None,
+    })
+}
+
 /// The members of a channel's row the plugin asks `relay+1` for.
-const NETWORK_ROW: &str = "channel chain name description logo nameTime sameName endorsed anyOneProducer changes latestCheckpoint { number time }";
+const NETWORK_ROW: &str = "channel chain name profile profileHeld displayName description icon nameTime sameName endorsed anyOneProducer changes latestCheckpoint { number time }";
 
 /// A channel's row as `relay+1` gives it. (The service's answer is
 /// GraphQL: an id is hex text in it.)
@@ -139,8 +156,11 @@ fn network_row(row: &Value) -> Result<crate::api::Network> {
         channel: id(&row["channel"]).ok_or_else(|| left_out("a channel's id"))?,
         chain: id(&row["chain"]).ok_or_else(|| left_out("a channel's chain"))?,
         name: row["name"].as_str().unwrap_or("").to_string(),
+        profile: content_id(&row["profile"]),
+        profile_held: row["profileHeld"].as_bool().unwrap_or(false),
+        display_name: row["displayName"].as_str().unwrap_or("").to_string(),
         description: row["description"].as_str().unwrap_or("").to_string(),
-        logo: id(&row["logo"]).unwrap_or_default(),
+        icon: content_id(&row["icon"]),
         name_time: seconds(&row["nameTime"]),
         same_name: row["sameName"].as_array().map(|all| all.iter().filter_map(id).collect()).unwrap_or_default(),
         endorsed: row["endorsed"].as_bool().unwrap_or(false),

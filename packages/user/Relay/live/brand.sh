@@ -6,11 +6,13 @@
 #   brand.sh <build-dir> <work-dir> <a|b> <name> [description] [logo-file]
 #
 # Each is an act of the chain's own account `branding`, which answers to
-# the producer's key; the producer's account pays. The name is an account
-# name (at most 10 characters: a to z, 0 to 9); the description one line
-# of at most 80 characters; the logo a PNG, JPEG or WebP file of at most
-# 32 KiB. Each change emits the name event again, so that another chain
-# can be shown a proof of all three.
+# the producer's key; the producer's account pays (the storage too). The
+# name is an account name (at most 10 characters: a to z, 0 to 9). The
+# description and the logo (a PNG, JPEG or WebP file of at most 32 KiB) go
+# into the network's PROFILE DOCUMENT (Branding's PROFILE.md), which is
+# stored in the chain's content store; the chain keeps the document's
+# content id and emits it with the name, so that another chain can be
+# shown a proof of which document it is.
 set -euo pipefail
 BUILD=$(cd "${1:?usage: brand.sh <build-dir> <work-dir> <a|b> <name> [description] [logo-file]}" && pwd -P)
 WORK=${2:?usage: brand.sh <build-dir> <work-dir> <a|b> <name> [description] [logo-file]}
@@ -39,17 +41,34 @@ print(json.dumps({sys.argv[1]: sys.argv[2]}))
 PY
 }
 act setNetworkName "$(member name "$NAME")"
-if [ -n "$DESCRIPTION" ]; then
-    act setDescription "$(member description "$DESCRIPTION")"
-fi
+# The profile document, as JSON text: the name as displayed, the
+# description, and the icon by its content id. `setLogo` stores the image
+# and proves nothing by itself: the document names it.
+ICON=
 if [ -n "$LOGO" ]; then
-    case $LOGO in
-        *.png) KIND=image/png ;;
-        *.jpg|*.jpeg) KIND=image/jpeg ;;
-        *.webp) KIND=image/webp ;;
-        *) echo "a logo is a .png, .jpg or .webp file" >&2; exit 2 ;;
-    esac
-    act setLogo "{\"contentType\":\"$KIND\",\"content\":\"$(xxd -p "$LOGO" | tr -d '\n')\"}"
+    act setLogo "{\"content\":\"$(xxd -p "$LOGO" | tr -d '\n')\"}"
+    # The content id of one raw chunk, in text: `b`, then the base32 (lower
+    # case, no padding) of 01 55 12 20 and the SHA-256 of the file.
+    ICON=$(python3 - "$LOGO" <<'PY'
+import base64, hashlib, sys
+image = open(sys.argv[1], "rb").read()
+print("b" + base64.b32encode(bytes([1, 0x55, 0x12, 0x20]) + hashlib.sha256(image).digest()).decode().lower().rstrip("="))
+PY
+)
 fi
-curl -sS --unix-socket "$DIR/socket" "http://branding.$HOST/graphql" -H 'Content-Type: application/graphql' -d 'query { networkName networkDescription networkLogo }'
+if [ -n "$DESCRIPTION" ] || [ -n "$ICON" ]; then
+    DOCUMENT=$(python3 - "$NAME" "$DESCRIPTION" "$ICON" <<'PY'
+import json, sys
+name, description, icon = sys.argv[1:4]
+document = {"name": name}
+if description:
+    document["description"] = description
+if icon:
+    document["icon"] = icon
+print(json.dumps(document))
+PY
+)
+    act setProfileJson "$(member text "$DOCUMENT")"
+fi
+curl -sS --unix-socket "$DIR/socket" "http://branding.$HOST/graphql" -H 'Content-Type: application/graphql' -d 'query { networkName networkProfile }'
 echo

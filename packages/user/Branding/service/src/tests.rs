@@ -89,101 +89,86 @@ mod tests {
         Ok(())
     }
 
-    // WHAT THE NETWORK SAYS OF ITSELF GOES OUT WITH ITS NAME: one line of
-    // plain text, at most 80 characters, set by the branding account. A
-    // change emits the name event again, at once, with the description
-    // in it; the same text again emits nothing; the empty text removes
-    // it. A later name carries the description that is set.
-    #[psibase::test_case(packages("Branding", "Merkle"))]
-    fn the_description_is_emitted_with_the_name(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    // THE NETWORK'S PROFILE IS ONE DOCUMENT, PROVEN BY ITS CONTENT ID. The
+    // branding account sets a pjson document of at most 16 KiB; this
+    // service stores it in the content store and the name event carries
+    // its id (one raw chunk: 01 55 12 20 and the SHA-256 of the
+    // document). A change is emitted at once; the same document again
+    // emits nothing; from JSON text it is the same document; removing it
+    // emits an event with no profile. The logo is stored for convenience
+    // and proves nothing by itself.
+    #[psibase::test_case(packages("Branding", "Merkle", "Ipfs"))]
+    fn the_profiles_id_is_emitted_with_the_name(chain: psibase::Chain) -> Result<(), psibase::Error> {
         chain.new_account(account!("alice"))?;
-        let describe = |who: AccountNumber, text: &str| Wrapper::push_from(&chain, who).setDescription(text.to_string()).get();
-        let said = || -> String {
-            let reply: serde_json::Value = chain.graphql(Wrapper::SERVICE, "query { networkDescription }").unwrap();
-            reply["data"]["networkDescription"].as_str().unwrap().to_string()
-        };
-        Wrapper::push_from(&chain, Wrapper::SERVICE).setNetworkName("renamed1".to_string()).get()?;
-        chain.finish_block();
-        let events = name_events(&chain);
-        assert_eq!((events.len(), events[0].description.as_str(), said().as_str()), (1, "", ""), "none is the default");
-
-        // Refused: another account; more than 80 characters; a second line.
-        assert!(describe(account!("alice"), "mine").unwrap_err().to_string().contains("Only the 'branding' account"));
-        for bad in ["x".repeat(81), "two\nlines".to_string()] {
-            assert!(describe(Wrapper::SERVICE, &bad).unwrap_err().to_string().contains("one line of plain text, at most 80 characters"), "{bad}");
-        }
-        // Eighty characters, counted as characters, not bytes.
-        let eighty = "é".repeat(80);
-        describe(Wrapper::SERVICE, &eighty)?;
-        chain.finish_block();
-        let events = name_events(&chain);
-        assert_eq!((events.len(), events[1].serial, events[1].name.as_str(), events[1].description.as_str()), (2, 2, "renamed1", eighty.as_str()));
-        assert_eq!(said(), eighty);
-        // The same again: nothing is emitted.
-        describe(Wrapper::SERVICE, &eighty)?;
-        chain.finish_block();
-        assert_eq!(name_events(&chain).len(), 2);
-        // A later name carries it; the empty text removes it.
-        Wrapper::push_from(&chain, Wrapper::SERVICE).setNetworkName("renamed2".to_string()).get()?;
-        chain.finish_block();
-        describe(Wrapper::SERVICE, "")?;
-        chain.finish_block();
-        let events = name_events(&chain);
-        assert_eq!(events.len(), 4);
-        assert_eq!((events[2].name.as_str(), events[2].description.as_str()), ("renamed2", eighty.as_str()));
-        assert_eq!((events[3].serial, events[3].name.as_str(), events[3].description.as_str(), said().as_str()), (4, "renamed2", "", ""));
-        Ok(())
-    }
-
-    // THE NETWORK'S LOGO IS PROVEN BY ITS HASH: the branding account sets
-    // an image of at most 32 KiB (PNG, JPEG or WebP), which this service
-    // stores on its own site, and the name event carries the image's
-    // SHA-256. A change is emitted at once; the same image again emits
-    // nothing; removing it emits an event with no logo.
-    #[psibase::test_case(packages("Branding", "Merkle"))]
-    fn the_logos_hash_is_emitted_with_the_name(chain: psibase::Chain) -> Result<(), psibase::Error> {
-        chain.new_account(account!("alice"))?;
-        let set = |who: AccountNumber, kind: &str, image: &[u8]| Wrapper::push_from(&chain, who).setLogo(kind.to_string(), image.to_vec()).get();
+        let id_of = |bytes: &[u8]| -> Vec<u8> { [&[1u8, 0x55, 0x12, 0x20][..], &psibase::sha256(bytes)[..]].concat() };
         let said = || -> Option<String> {
-            let reply: serde_json::Value = chain.graphql(Wrapper::SERVICE, "query { networkLogo }").unwrap();
-            reply["data"]["networkLogo"].as_str().map(str::to_string)
+            let reply: serde_json::Value = chain.graphql(Wrapper::SERVICE, "query { networkProfile }").unwrap();
+            reply["data"]["networkProfile"].as_str().map(str::to_string)
         };
-        let hex = |hash: &psibase::Checksum256| -> String { hash.iter().map(|b| format!("{b:02x}")).collect() };
+        // What the content store serves by an id (its own door: a GET of /ipfs/<id>).
+        let served = |id: &str| -> Option<Vec<u8>> {
+            let reply = chain.get(account!("ipfs"), &format!("/ipfs/{id}")).ok()?;
+            (reply.status == 200).then(|| reply.body.clone())
+        };
         Wrapper::push_from(&chain, Wrapper::SERVICE).setNetworkName("renamed1".to_string()).get()?;
         chain.finish_block();
-        assert_eq!((name_events(&chain)[0].logo, said()), (None, None), "none is the default");
+        assert_eq!((name_events(&chain)[0].profile.clone(), said()), (vec![], None), "none is the default");
 
-        // Refused: another account; not an image of the three kinds; none; more than 32 KiB.
-        let image = b"\x89PNG a small picture".to_vec();
-        assert!(set(account!("alice"), "image/png", &image).unwrap_err().to_string().contains("Only the 'branding' account"));
-        assert!(set(Wrapper::SERVICE, "image/gif", &image).unwrap_err().to_string().contains("a PNG, JPEG or WebP image"));
-        assert!(set(Wrapper::SERVICE, "text/html", &image).unwrap_err().to_string().contains("a PNG, JPEG or WebP image"));
-        assert!(set(Wrapper::SERVICE, "image/png", &[]).unwrap_err().to_string().contains("at most 32 KiB"));
-        assert!(set(Wrapper::SERVICE, "image/png", &vec![7u8; crate::MAX_LOGO + 1]).unwrap_err().to_string().contains("at most 32 KiB"));
+        let text = r#"{"name":"Renamed One","description":"A network for tests","links":[{"label":"Home","url":"https://example.org"}]}"#;
+        let document = psio::pjson_json::from_json(text).unwrap();
+        // Refused: another account; bytes that are not pjson; more than 16 KiB; text that is not JSON.
+        let set = |who: AccountNumber, document: &[u8]| Wrapper::push_from(&chain, who).setProfile(document.to_vec()).get();
+        assert!(set(account!("alice"), &document).unwrap_err().to_string().contains("Only the 'branding' account"));
+        assert!(set(Wrapper::SERVICE, b"\xff\xfe not a frame").unwrap_err().to_string().contains("a pjson document"));
+        let large = psio::pjson_json::from_json(&format!("{{\"about\":\"{}\"}}", "x".repeat(crate::MAX_PROFILE))).unwrap();
+        assert!(set(Wrapper::SERVICE, &large).unwrap_err().to_string().contains("at most 16 KiB"));
+        assert!(Wrapper::push_from(&chain, Wrapper::SERVICE).setProfileJson("{not json".to_string()).get().unwrap_err().to_string().contains("not JSON text"));
         assert_eq!(said(), None);
 
-        set(Wrapper::SERVICE, "image/png", &image)?;
+        set(Wrapper::SERVICE, &document)?;
         chain.finish_block();
         let events = name_events(&chain);
-        assert_eq!((events.len(), events[1].serial, events[1].name.as_str(), events[1].logo), (2, 2, "renamed1", Some(psibase::sha256(&image))));
-        assert_eq!(said(), Some(hex(&psibase::sha256(&image))));
-        // The same image again: nothing is emitted. Exactly 32 KiB: taken.
-        set(Wrapper::SERVICE, "image/png", &image)?;
+        assert_eq!((events.len(), events[1].serial, events[1].name.as_str(), events[1].profile.clone()), (2, 2, "renamed1", id_of(&document)));
+        // The document is in the content store under the id said, as it was given.
+        let id = said().expect("the profile's id");
+        assert!(id.starts_with("bafkrei") && id.len() == 59, "{id}");
+        assert_eq!(served(&id), Some(document.clone()));
+        // The same again, as bytes and as the JSON text it was made from: nothing is emitted.
+        set(Wrapper::SERVICE, &document)?;
+        Wrapper::push_from(&chain, Wrapper::SERVICE).setProfileJson(text.to_string()).get()?;
         chain.finish_block();
         assert_eq!(name_events(&chain).len(), 2);
-        let largest = vec![7u8; crate::MAX_LOGO];
-        set(Wrapper::SERVICE, "image/webp", &largest)?;
+
+        // THE LOGO: a PNG, JPEG or WebP image of at most 32 KiB, stored, its
+        // id answered; nothing is emitted for it. The document names it.
+        let image = [&[0x89u8, b'P', b'N', b'G'][..], b" a small picture"].concat();
+        let logo = |who: AccountNumber, image: &[u8]| Wrapper::push_from(&chain, who).setLogo(image.to_vec()).get();
+        assert!(logo(account!("alice"), &image).unwrap_err().to_string().contains("Only the 'branding' account"));
+        assert!(logo(Wrapper::SERVICE, b"<svg/>").unwrap_err().to_string().contains("a PNG, JPEG or WebP image"));
+        assert!(logo(Wrapper::SERVICE, &[&image[..], &vec![0u8; crate::MAX_LOGO][..]].concat()).unwrap_err().to_string().contains("at most 32 KiB"));
+        let icon = logo(Wrapper::SERVICE, &image)?;
         chain.finish_block();
-        assert_eq!(name_events(&chain)[2].logo, Some(psibase::sha256(&largest)));
-        // Removed: an event with no logo; removed again: nothing.
-        Wrapper::push_from(&chain, Wrapper::SERVICE).removeLogo().get()?;
+        assert_eq!(name_events(&chain).len(), 2, "a logo alone proves nothing");
+        assert_eq!(served(&icon), Some(image.clone()));
+        let with_icon = format!(r#"{{"name":"Renamed One","icon":"{icon}"}}"#);
+        Wrapper::push_from(&chain, Wrapper::SERVICE).setProfileJson(with_icon.clone()).get()?;
         chain.finish_block();
         let events = name_events(&chain);
-        assert_eq!((events.len(), events[3].logo, said()), (4, None, None));
-        Wrapper::push_from(&chain, Wrapper::SERVICE).removeLogo().get()?;
+        assert_eq!((events.len(), events[2].profile.clone()), (3, id_of(&psio::pjson_json::from_json(&with_icon).unwrap())));
+
+        // A later name carries the profile; removing it emits an event with none.
+        Wrapper::push_from(&chain, Wrapper::SERVICE).setNetworkName("renamed2".to_string()).get()?;
         chain.finish_block();
-        assert_eq!(name_events(&chain).len(), 4);
-        assert!(Wrapper::push_from(&chain, account!("alice")).removeLogo().get().unwrap_err().to_string().contains("Only the 'branding' account"));
+        Wrapper::push_from(&chain, Wrapper::SERVICE).removeProfile().get()?;
+        chain.finish_block();
+        let events = name_events(&chain);
+        assert_eq!(events.len(), 5);
+        assert_eq!((events[3].name.as_str(), events[3].profile.clone()), ("renamed2", events[2].profile.clone()));
+        assert_eq!((events[4].serial, events[4].profile.clone(), said()), (5, vec![], None));
+        Wrapper::push_from(&chain, Wrapper::SERVICE).removeProfile().get()?;
+        chain.finish_block();
+        assert_eq!(name_events(&chain).len(), 5);
+        assert!(Wrapper::push_from(&chain, account!("alice")).removeProfile().get().unwrap_err().to_string().contains("Only the 'branding' account"));
         Ok(())
     }
 }

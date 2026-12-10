@@ -477,6 +477,9 @@ version = "0.29.0"
 dependencies = [
  "async-graphql",
  "branding-pkg",
+ "ipfs",
+ "ipfs-core",
+ "ipfs-pkg",
  "merkle-pkg",
  "psibase",
  "psibase-user-workspace-hack",
@@ -3779,6 +3782,7 @@ name = "r-relay"
 version = "0.29.0"
 dependencies = [
  "async-graphql",
+ "ipfs-core",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_service",
@@ -3997,6 +4001,8 @@ name = "relay"
 version = "0.29.0"
 dependencies = [
  "async-graphql",
+ "ipfs",
+ "ipfs-core",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_macros",
@@ -4018,6 +4024,7 @@ dependencies = [
 name = "relay-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "ipfs-core",
  "psibase",
  "psibase_client_plugin",
  "psio",
@@ -4151,6 +4158,8 @@ version = "0.29.0"
 dependencies = [
  "async-graphql",
  "branding-pkg",
+ "ipfs-core",
+ "ipfs-pkg",
  "merkle-core",
  "merkle-pkg",
  "psibase",

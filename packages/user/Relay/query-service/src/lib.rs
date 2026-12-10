@@ -17,14 +17,22 @@ pub struct ChannelSeen {
     /// nothing. Its own producers' word: attested, not unique. A page
     /// says "calls itself …", with `nameTime`.
     pub name: Option<String>,
-    /// WHAT THE CHAIN SAYS OF ITSELF, proven with the name: one line of
-    /// plain text, at most 80 characters; empty: nothing. Its own
-    /// producers' word, as the name is.
-    pub description: String,
-    /// THE SHA-256 OF THE CHAIN'S LOGO (hex), proven with the name; null:
-    /// it has none. The image is fetched from that chain
-    /// (`branding.<its address>/network_logo`) and checked against this.
-    pub logo: Option<String>,
+    /// THE CONTENT ID OF THE CHAIN'S PROFILE DOCUMENT (text, `bafkrei…`),
+    /// proven with the name; null: it has none. The document is pjson
+    /// (Branding's `PROFILE.md`), fetched from anywhere and checked
+    /// against this id.
+    pub profile: Option<String>,
+    /// THIS CHAIN'S OWN CONTENT STORE HOLDS THAT DOCUMENT. Then the three
+    /// members below are read from it; otherwise they are null and the
+    /// document has to be fetched.
+    pub profile_held: bool,
+    /// The document's `name`: the network's name as it is displayed.
+    pub display_name: Option<String>,
+    /// The document's `description`.
+    pub description: Option<String>,
+    /// The document's `icon`: the content id (text) of the network's
+    /// icon, an image of at most 32 KiB.
+    pub icon: Option<String>,
     /// When the other chain emitted that name: seconds since 1970 by ITS
     /// clock, as decimal text. For "as of"; with no name, nothing.
     pub name_time: Option<String>,
@@ -134,16 +142,71 @@ pub struct Times {
     pub clock_margin: u32,
 }
 
+/// The content type of a request for content of this chain's own store:
+/// a POST whose body is the 36 bytes of a content id. The answer is one
+/// byte and the content: `01` then the bytes, or `00` alone where the
+/// store does not hold it.
+pub const CONTENT_REQUEST: &str = "application/x-relay-content";
+
+/// `ipfs+1`, this chain's content store's query service, as this service
+/// calls it: the one action that serves its requests.
+mod ipfs_queries {
+    #[psibase::service(name = "ipfs+1", dispatch = false)]
+    #[allow(non_snake_case, unused_variables)]
+    pub mod service {
+        #[action]
+        fn serveSys(request: psibase::HttpRequest, socket: Option<i32>, user: Option<psibase::AccountNumber>) -> Option<psibase::HttpReply> {
+            unimplemented!()
+        }
+    }
+}
+
+/// CONTENT OF THIS CHAIN'S OWN CONTENT STORE (`ipfs`), by the content id
+/// of one raw chunk (36 bytes), at most `most` bytes: a profile document
+/// or an icon somebody stored here. ASKED OF THE STORE'S OWN QUERY
+/// SERVICE, on chain (its door for one chunk's bytes): a service does not
+/// read another service's rows. Nothing: the store does not hold it, or
+/// it is larger. The bytes are checked against the id.
+pub fn stored(id: &[u8], most: usize) -> Option<Vec<u8>> {
+    let content = ipfs_core::Cid::from_bytes(id).filter(|id| id.is_raw())?;
+    let request = psibase::HttpRequest {
+        host: String::new(),
+        method: "POST".into(),
+        target: "/graphql".to_string().into(),
+        contentType: "application/x-ipfs-chunk".into(),
+        headers: Vec::new(),
+        body: content.to_string().into_bytes().into(),
+    };
+    let reply = <ipfs_queries::Wrapper as psibase::ServiceWrapper>::call().serveSys(request, None, None)?;
+    let bytes: Vec<u8> = reply.body.into();
+    (reply.status == 200 && bytes.len() <= most && psibase::sha256(&bytes) == content.digest).then_some(bytes)
+}
+
+/// The display members of a profile document kept here: (`name`,
+/// `description`, `icon`). None: this chain's store does not hold it.
+fn shown(profile: &[u8]) -> Option<(Option<String>, Option<String>, Option<String>)> {
+    let document = stored(profile, relay_core::MAX_PROFILE)?;
+    // (Read as JSON text: every form pjson has for text and lists comes
+    // out as one.)
+    let read: Option<serde_json::Value> = psio::pjson_json::to_json(&document).ok().and_then(|text| serde_json::from_str(&text).ok());
+    let member = |name: &str| read.as_ref().and_then(|document| document[name].as_str()).map(str::to_string);
+    Some((member("name"), member("description"), member("icon").filter(|id| ipfs_core::Cid::parse(id).is_some_and(|id| id.is_raw()))))
+}
+
 fn seen(channel: Channel) -> ChannelSeen {
     let named = !channel.name.is_empty();
+    let shown = shown(&channel.profile);
     let same_name = if named { channels().into_iter().filter(|other| other.channel != channel.channel && other.name == channel.name).map(|other| hex(&other.channel)).collect() } else { Vec::new() };
     ChannelSeen {
         channel: hex(&channel.channel),
         chain: hex(&channel.chain),
         start: hex(&channel.start),
         name: named.then(|| channel.name.clone()),
-        description: channel.description.clone(),
-        logo: channel.logo.as_ref().map(|logo| hex(logo)),
+        profile: ipfs_core::Cid::from_bytes(&channel.profile).map(|id| id.to_string()),
+        profile_held: shown.is_some(),
+        display_name: shown.as_ref().and_then(|shown| shown.0.clone()),
+        description: shown.as_ref().and_then(|shown| shown.1.clone()),
+        icon: shown.as_ref().and_then(|shown| shown.2.clone()),
         name_time: named.then(|| channel.nameTime.to_string()),
         name_serial: channel.nameSerial,
         same_name,
@@ -672,6 +735,20 @@ mod service {
     /// at install). Nothing but these queries is served: no page, no file.
     #[action]
     fn serveSys(request: HttpRequest) -> Option<HttpReply> {
+        // CONTENT OF THIS CHAIN'S STORE, AS BYTES (how relay's client
+        // plugin, which reaches only this door, reads a profile or an
+        // icon kept here): the body is a content id, the answer the
+        // content. Read by the client's host, a page of another origin.
+        if request.method == "POST" && request.contentType == CONTENT_REQUEST {
+            // The answer is always 200: one byte, `01` and then the
+            // content where the store holds it, `00` alone where it does
+            // not. (Not here is an answer, not a failure.)
+            let body = match stored(&request.body, relay_core::MAX_ICON) {
+                Some(bytes) => [&[1u8][..], &bytes[..]].concat(),
+                None => vec![0u8],
+            };
+            return Some(HttpReply { status: 200, contentType: "application/octet-stream".into(), body: body.into(), headers: psibase::allow_cors_with_origin("*") });
+        }
         serve_graphql(&request, Query)
     }
 }
