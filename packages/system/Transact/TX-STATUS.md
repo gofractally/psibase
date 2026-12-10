@@ -444,6 +444,56 @@ no objection; NOT yet decided): the claim's stated gas is a 16-bit code,
   services' own C++ and Rust sources that read `claims`, which are the node
   session's and the services' builders' to list.
 
+**PROPOSED (the owner asked "could we do the same thing with CPU
+measurements?"; facts from the node session, not read by me unless a file
+is named): the producer's measured time, recorded as the same 16-bit code.**
+
+- **What is recorded today (node side's fact).** A block carries, for each
+  transaction, a list of byte strings: one for each mode-changing call the
+  transaction made, each the raw return value as the producer got it
+  (`Block.subjectiveData`). In the path of an ordinary transaction the only
+  such call is `Transact`'s reading of the time, so one entry: the packed
+  nanoseconds, 8 bytes. With framing (INFERRED by the node side from the
+  list's form, not read off a block: 4 bytes for the transaction's slot and
+  4 for the entry) about 16 bytes a transaction. The entry's bytes are
+  defined by the SERVICE; the node records and replays them as opaque.
+- **Where that reading is on this head:**
+  `packages/system/Transact/src/Transact.cpp:1346` (`cpuLimit.getCpuTime()`),
+  passed at once to `useCpuSys` (`:1347`). The call is the `CpuLimit`
+  service's (`packages/system/CpuLimit/src/CpuLimit.cpp:13-18`).
+- **The proposal.** `getCpuTime` returns the 2-byte `gas16` code of the
+  nanoseconds, rounded up, and `Transact` bills `decode(code)`. The
+  producer's `Transact` receives the same bytes that are recorded and that
+  every other node reads, so producer and validators bill the same value by
+  construction. A change to services only: no node format change, though it
+  changes what blocks contain. It saves 6 of about 16 bytes a transaction.
+  The unit stays nanoseconds; the largest value is about 73 minutes. The
+  figure is the node's watchdog time (elapsed less pauses; node side's
+  fact), whose own noise is far above the 0.05% of rounding.
+- **Where the decode is applied: ONE place,** in `Transact`, on the value
+  just returned (`Transact.cpp:1346`), so that everything after it has
+  64-bit nanoseconds as today: `useCpuSys(user, amount_ns)`
+  (`VS/lib.rs:823-831`), the pricing's `consume`
+  (`VS/tables/rate_limit_pricing.rs:164-180`), the payer's balance for the
+  transaction (`VS/tx_cache/balance_cache.rs:277`) and `cpu_ns` in `Billed`
+  (`VS/events.rs:32`). None of those changes.
+- **A second reader of the raw figure, to be dealt with:** the resource
+  service's `bill_to_sub` also calls `getCpuTime` and writes the figure to
+  the console (`VS/lib.rs:538-539`). It bills nothing with it. If the return
+  becomes a code, that line prints a code (or decodes it), and a
+  transaction that calls `bill_to_sub` records a second entry: **NOT
+  ESTABLISHED** whether that call is recorded in the block as the first is;
+  the node side said the transaction path has one such call.
+- **NOT ESTABLISHED:** on this head the C++ `CpuLimit` service reads the
+  process's CPU clock (`CpuLimit.cpp:15`), while the node side says the Rust
+  node's figure is watchdog time; which of the two a producer records
+  depends on the node, and I did not reconcile them.
+- **AN OPTION, NOT PROPOSED: removing the framing** (one fixed 2-byte slot
+  for each transaction in place of a list of byte strings). It saves up to
+  8 bytes more, but it is a node format change and removes the generality
+  that any service may record a subjective result. Only with the Claim
+  change, and only if the owner wants it.
+
 **A QUESTION FOR THE OWNER: is USED gas recorded?** Billing needs only the
 stated gas, which every node reads from the claims; so by itself phase 1
 records nothing new in a block. The owner's rule was "even if we use
