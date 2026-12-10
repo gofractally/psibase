@@ -135,11 +135,13 @@ namespace psibase::state_delta
    MergeThread::MergeThread(SharedDatabase        database,
                             std::filesystem::path deltas,
                             Parameters            params,
-                            std::uint64_t         slowestRate)
+                            std::uint64_t         slowestRate,
+                            OnStopped             onStopped)
        : _database(std::move(database)),
          _deltas(std::move(deltas)),
          _merger(params, mergedDirectory(_deltas), setsDirectory(_deltas), stateFile(_deltas)),
-         _pruner(_deltas, slowestRate)
+         _pruner(_deltas, slowestRate),
+         _onStopped(std::move(onStopped))
    {
       publish();
       auto late = [](const char* name) -> std::optional<std::chrono::milliseconds>
@@ -170,11 +172,26 @@ namespace psibase::state_delta
                                }
                                catch (std::exception& e)
                                {
-                                  _stopped = true;
                                   PSIBASE_LOG(logger, error)
                                       << "The merge thread has stopped: " << e.what();
+                                  // Whoever runs the node reads this, or
+                                  // is told, and stops the node.
+                                  const std::string why = e.what();
+                                  {
+                                     std::lock_guard lock{_mutex};
+                                     _failure = why;
+                                  }
+                                  _stopped = true;
+                                  if (_onStopped)
+                                     _onStopped(why);
                                }
                             }};
+   }
+
+   std::optional<std::string> MergeThread::failure() const
+   {
+      std::lock_guard lock{_mutex};
+      return _failure;
    }
 
    MergeThread::~MergeThread()
@@ -198,6 +215,9 @@ namespace psibase::state_delta
    {
       loggers::common_logger logger;
       logger.add_attribute("Channel", boost::log::attributes::constant(std::string("chain")));
+      // For the tests of a merge thread that ends by itself
+      if (std::getenv("PSINODE_TEST_STATE_DELTA_MERGE_FAILS"))
+         throw Fault("PSINODE_TEST_STATE_DELTA_MERGE_FAILS is set");
       while (!_stop)
       {
          // What is irreversible, by the head's own header
