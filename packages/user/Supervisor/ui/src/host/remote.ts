@@ -41,7 +41,7 @@ export type ToHost =
      */
     | { t: "hello"; user: string; token: string | undefined; chain: string; siblingTemplate: string; lock: string; floor?: number }
     /** `shell`: the frame made this channel as the network's terminal page's (./shell.ts), the view of `app`. Said by a frame, which read the page's origin. */
-    | { t: "attach"; ch: string; app: string; shell?: string; terminal?: boolean }
+    | { t: "attach"; ch: string; app: string; shell?: string; docked?: boolean }
     /** For a terminal page's channel: its app's terminal view (`view-module`), or which of `apps` have one (`views`). */
     | { t: "view-module"; ch: string; id: number }
     | { t: "views"; ch: string; id: number; apps: string[] }
@@ -341,7 +341,8 @@ export const serveHost = (
                     app: message.app,
                     // (Only the one mark is taken: ./shell.ts.)
                     ...(isShell(message.shell) ? { shell: message.shell } : {}),
-                    ...(message.terminal === true ? { terminal: true } : {}),
+                    // (The dock's entry page's mark, said by its frame code: ./presenter.ts `isDocked`.)
+                    ...(message.docked === true ? { docked: true } : {}),
                     send: (payload) => port.post({ t: "payload", ch, payload }),
                 };
                 frame.channels.set(ch, channel);
@@ -481,7 +482,7 @@ export const remoteHost = (
             const ch = `${++last}`;
             channels.set(ch, channel);
             names.set(channel, ch);
-            port.post({ t: "attach", ch, app: channel.app, ...(channel.shell ? { shell: channel.shell } : {}), ...(channel.terminal ? { terminal: true } : {}) });
+            port.post({ t: "attach", ch, app: channel.app, ...(channel.shell ? { shell: channel.shell } : {}), ...(channel.docked ? { docked: true } : {}) });
         },
         detach(channel) {
             const ch = names.get(channel);

@@ -47,34 +47,18 @@
 // Nothing else differs: the token, the key and every other app's data
 // stay where they are for every page.
 
-import { DOCK_APP } from "./origin";
 
 /** The account of the network's terminal page. One name, said here only. */
 export const SHELL_APP = "cli";
 
-// THE DOCK AS A SECOND HOST OF VIEWS (gofractally/psibase#2444). The dock
-// (`home.<network>`, packages/user/Home) holds ONE frame of this host for
-// every app it shows, and carries each app's page's requests on a channel
-// it opens as that app's view: it names the app, by the window it made for
-// the app's own origin (Home ui/src/carry.ts). It is admitted for the
-// terminal page's reason (the network's own client, at an account no app
-// can take). WHAT DIFFERS from the terminal page:
-//   - the code that asks is THE APP'S OWN PAGE in a frame, so what the
-//     app's own page may have signed, its page in the dock may: its own
-//     actions, a transaction several apps' plugins built (JOINED), a
-//     standing permission, evidence (consent.ts, "THE DOCK"). Never an
-//     account-control service's action;
-//   - the session is the dock's own: who `home` is entered as is the ONE
-//     account for every app there, and every "entered as" the check asks
-//     is asked of it;
-//   - a request made on a dock's channel is one for which ANOTHER app's
-//     view can be shown: the dock puts that app's approval page on top
-//     and nobody navigates (host.ts `dock-present`).
-// The dock carries only `open`, `call`, `close`, `network-name` and its
-// own `undecided`; it is admitted here by name.
+// THE DOCK IS NOT ADMITTED HERE. It is a page of this origin that shows
+// apps' pages in frames (gofractally/psibase#2444); each of those frames
+// speaks to the core as its own app's page, by its own origin, and names no
+// app. The terminal page is the ONE page that names the app a channel is
+// the view of, at its own address and in a frame of the dock alike.
 
-/** The pages of the network's own that may name the app a channel is the view of. */
-const SHELLS: ReadonlySet<string> = new Set([SHELL_APP, DOCK_APP]);
+/** The pages of the network's own that may name the app a channel is the view of: the terminal page, alone. */
+const SHELLS: ReadonlySet<string> = new Set([SHELL_APP]);
 
 const APP = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const isApp = (name: unknown): name is string => typeof name === "string" && name.length <= 10 && APP.test(name) && !name.startsWith("x-");
@@ -82,8 +66,7 @@ const isApp = (name: unknown): name is string => typeof name === "string" && nam
 /**
  * The app a channel is the view of: for a request that names none, the
  * app of the origin that posted, as for every page. For one that names a
- * view: that app, IF the origin's app is `SHELL_APP` (or, the spike, the
- * dock's); undefined (the request is refused) from every other origin,
+ * view: that app, IF the origin's app is `SHELL_APP`; undefined (the request is refused) from every other origin,
  * and for a name that cannot be an app's.
  */
 export const viewOf = (originApp: string, named: unknown): { app: string; shell: string | undefined } | undefined => {

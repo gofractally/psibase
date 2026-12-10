@@ -57,14 +57,10 @@
 // service's actions stay with its own app's page). A `shell` that is any
 // other name is refused.
 //
-// THE DOCK (`shell` = `home`; ./shell.ts, gofractally/psibase#2444). For a
-// page of the dock, `p` is the app whose page the dock runs in a frame and
-// names by the window it made for it; the session is the dock's own, which
-// is the ONE session for every app there. Unlike the terminal page, all
-// four branches hold as for the app's own page (the app's page is what
-// runs there): OWN, STANDING, JOINED and evidence, with every "entered as
-// `u`" read of the dock's session. An account-control service's action is
-// still not sent from it.
+// IN THE DOCK (the supervisor's own page that shows apps' pages in frames,
+// gofractally/psibase#2444) nothing here differs: an app's frame speaks to
+// the core as that app's own page, by its own origin, and is held to this
+// same rule with ITS OWN entry. There is no allowance for the dock.
 //
 // EVIDENCE (a claim a verify service of the chain checks against a proof
 // before any action runs; the plugin's `submit_with`) is carried by an OWN
@@ -142,7 +138,6 @@
 // to send with them (`whyNotSigned`): action for action, claim for claim,
 // proof for proof, byte for byte.
 import { failure } from "./failure";
-import { DOCK_APP } from "./origin";
 import { isShell } from "./shell";
 import { NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, signedOf, transferOf } from "./transaction";
 
@@ -262,12 +257,6 @@ export type Claims = {
      * page's origin's app is `page`, as for every other page.
      */
     shell?: string;
-    /**
-     * Set only with `shell` = the dock: the page is THE NETWORK'S TERMINAL PAGE, run by the dock in a frame, and
-     * `page` is the app whose terminal view it carries. The session is the dock's; what is signed is what the
-     * terminal page has signed at its own address (the named app's own actions, the pinned fuel prefix, nothing else).
-     */
-    terminal?: boolean;
 };
 
 /** The user's own auto-fill setting on the chain (the resource service's `userResources` and `getBillingConfig`). */
@@ -443,21 +432,14 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         if (confirm) return no("declined: this needs your confirmation, which this client cannot ask for yet");
         if ((await stores.enteredAs(session)) !== user) return no(`not-signed-in: ${session} is not entered as ${user} in this browser`);
         // The terminal page: the named app's OWN actions only, and never an account-control service's.
-        // THE DOCK (`home`) is where an app's page RUNS: what an app's own page may have signed, its page in
-        // the dock may (a standing permission, a transaction several apps' plugins built, evidence), under the
-        // dock's one session for every app. The terminal page stays narrower. Neither sends an account-control
-        // service's action.
-        // (THE TERMINAL PAGE RUNNING IN THE DOCK, `terminal`: the dock's session, and the terminal page's narrower rule.)
-        if (claims.terminal !== undefined && (claims.terminal !== true || shell !== DOCK_APP)) return no("only the dock says that a page it runs is the terminal page");
-        const dock = shell === DOCK_APP && claims.terminal !== true;
         if (shell !== undefined) {
-            if (!dock && under !== undefined) return no("a standing permission is not used from the terminal page");
-            if (!dock && joined.length > 0) return no("a transaction that several apps' plugins built is sent from the app's own page, not from the terminal page");
-            if (!dock && evidence.length > 0) return no("evidence: a transaction with evidence is sent from the app's own page, not from the terminal page");
-            if (denied(page)) return no(`an action of ${page} is sent from its own page only, not from ${dock ? "the dock" : "the terminal page"}`);
+            if (under !== undefined) return no("a standing permission is not used from the terminal page");
+            if (joined.length > 0) return no("a transaction that several apps' plugins built is sent from the app's own page, not from the terminal page");
+            if (evidence.length > 0) return no("evidence: a transaction with evidence is sent from the app's own page, not from the terminal page");
+            if (denied(page)) return no(`an action of ${page} is sent from its own page only, not from the terminal page`);
         }
-        /** Whose session says that `app` is the user's here: the app's own; in the dock, the dock's one session. */
-        const sessionOf = (app: string) => (dock ? session : app);
+        /** Whose session says that `app` is the user's here: the app's own. */
+        const sessionOf = (app: string) => app;
 
         // EVIDENCE, for the two branches that carry it: the bounds again, then whose word each verify service is.
         // Answers the checked pieces, or the words of the refusal.
@@ -724,8 +706,6 @@ export type HostTransaction = {
     fuel: number;
     /** The broker's `joined`: see `Claims`. Absent: none. */
     joined?: Joined[];
-    /** See `Claims.terminal`: said by the frame that made the channel for the dock. */
-    terminal?: boolean;
     /** The plugin that submitted. */
     opener: string;
     /** The broker's `evidence` (the plugin's `submit_with`). Absent: none. */
@@ -757,7 +737,6 @@ export const checkSubmit = async (request: HostTransaction, page: string, user: 
             ...(request.joined?.length ? { joined: request.joined } : {}),
             evidence: request.evidence,
             ...(shell !== undefined ? { shell } : {}),
-            ...(request.terminal === true ? { terminal: true } : {}),
         },
         stores,
     );

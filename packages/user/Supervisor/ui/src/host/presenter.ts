@@ -32,10 +32,9 @@
 // owner's rule needs (SESSION-MODEL.md, Part C) and are not called by the
 // core yet: the headless answers are given here so that the day they are
 // called an app on its own host behaves as it does now.
-import { DOCK_APP } from "./origin";
 
 /** A page's channel, as much of it as a presenter needs: which app, under which of the network's own pages, and the way to tell it something. */
-export type Shown = { app: string; shell?: string; terminal?: boolean; send(payload: never): void };
+export type Shown = { app: string; shell?: string; docked?: boolean; send(payload: never): void };
 
 /** A transaction the supervisor sent for a page of `app`, and how it ended. */
 export type Told = { app: string; id: string; block: number; error?: string };
@@ -69,18 +68,34 @@ export interface Presenter {
 }
 
 /**
- * Whether a channel is one the DOCK ON `home` carries for an app's page (not the terminal page there). While that
- * dock exists it draws for the headless presenter: it is told, by a message on the asking page's own channel, whose
- * approval page to put on top (`dock-present`) and when to take it down (`dock-dismiss`). This is the one place
- * that knows of it; it goes when the dock becomes a page of this origin with a presenter of its own.
+ * Whether a channel is of AN APP'S PAGE IN A FRAME OF THE DOCK. The mark is set by the frame code of the dock's
+ * entry page on every channel it makes (frame.ts: the entry page says it once, when the core is made), never by a
+ * message and never by a page. Not the terminal page's channels there: a screen in the terminal that needs another
+ * app's approval is told so, and the person decides it in that app.
  */
-export const isDocked = (channel: { shell?: string; terminal?: boolean }) => channel.shell === DOCK_APP && channel.terminal !== true;
+export const isDocked = (channel: { shell?: string; docked?: boolean }) => channel.docked === true && channel.shell === undefined;
 
 type DockPayload = { kind: "dock-present" | "dock-dismiss"; session: number; app: string; request: string };
 const tell = (asked: Shown, payload: DockPayload) => (asked.send as (payload: DockPayload) => void)(payload);
 
-/** THE HEADLESS PRESENTER: draws nothing. (For a channel of the dock on `home`, that dock is told what to draw: see `isDocked`.) */
+/** THE HEADLESS PRESENTER: draws nothing, shows nothing, asks nobody. */
 export const headlessPresenter: Presenter = {
+    showsFor: () => false,
+    showApproval: () => false,
+    endApproval: () => undefined,
+    askFirstWrite: async () => "not-asked",
+    transaction: () => undefined,
+    account: () => undefined,
+};
+
+/**
+ * THE DOCK'S PRESENTER, the core's side of it. The dock's page draws; the core (which may run in a worker shared by
+ * the user's tabs) tells it what, on the asking page's own channel: whose approval page to put on top
+ * (`dock-present`) and when to take it down (`dock-dismiss`). The dock's entry takes those two before they reach
+ * any app's frame (frame.ts `present`), so no app's page is ever sent them. The other three are declared and not
+ * built (SESSION-MODEL.md, Part C).
+ */
+export const dockPresenter: Presenter = {
     showsFor: (channel) => isDocked(channel),
     showApproval(asked, app, request, session) {
         if (!isDocked(asked)) return false;
@@ -94,3 +109,6 @@ export const headlessPresenter: Presenter = {
     transaction: () => undefined,
     account: () => undefined,
 };
+
+/** Which presenter a channel has: the dock's for a channel the dock's entry page made, the headless one for every other. */
+export const presenterFor = (channel: { shell?: string; docked?: boolean }): Presenter => (channel.docked === true ? dockPresenter : headlessPresenter);

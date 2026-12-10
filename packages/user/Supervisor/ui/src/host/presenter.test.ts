@@ -7,25 +7,26 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { headlessPresenter, isDocked } from "./presenter";
+import { dockPresenter, headlessPresenter, isDocked, presenterFor } from "./presenter";
 import { presenterCases } from "./presenter-cases";
 
 presenterCases("headless", () => ({
     presenter: headlessPresenter,
-    // (The one channel it "shows" for: an app's page carried by the dock on `home`, which does the drawing.)
-    shows: (app, send) => ({ app, shell: "home", send }),
+    // (It shows for no channel.)
     plain: (app, send) => ({ app, send }),
 }));
 
+presenterCases("the dock's", () => ({
+    presenter: dockPresenter,
+    // A channel the dock's entry page made for an app's frame.
+    shows: (app, send) => ({ app, docked: true, send }),
+    // (The terminal page's channel there: nothing is shown for it.)
+    plain: (app, send) => ({ app, shell: "cli", docked: true, send }),
+}));
+
 describe("the headless presenter", () => {
-    it("draws nothing and asks nobody: no first-write question, no telling, no word on the account", async () => {
-        const page = { app: "shop", send: () => undefined };
-        expect(await headlessPresenter.askFirstWrite(page, "shop", "alice")).toBe("not-asked");
-        expect(headlessPresenter.transaction(page, { app: "shop", id: "ab", block: 3 })).toBeUndefined();
-        expect(headlessPresenter.account("shop", "alice")).toBeUndefined();
-    });
-    it("shows nothing for an app's page on its own host, nor for the terminal page (at its own address or in the dock)", () => {
-        for (const channel of [{ app: "shop" }, { app: "tokens", shell: "cli" }, { app: "tokens", shell: "home", terminal: true }]) {
+    it("draws nothing and asks nobody: no approval shown for any channel, no first-write question, no telling, no word on the account", async () => {
+        for (const channel of [{ app: "shop" }, { app: "tokens", shell: "cli" }, { app: "shop", docked: true }]) {
             const sent: unknown[] = [];
             const on = { ...channel, send: (payload: unknown) => void sent.push(payload) };
             expect(headlessPresenter.showsFor(on)).toBe(false);
@@ -33,17 +34,39 @@ describe("the headless presenter", () => {
             headlessPresenter.endApproval(on, "tokens", "abc", 7);
             expect(sent).toEqual([]);
         }
+        const page = { app: "shop", send: () => undefined };
+        expect(await headlessPresenter.askFirstWrite(page, "shop", "alice")).toBe("not-asked");
+        expect(headlessPresenter.transaction(page, { app: "shop", id: "ab", block: 3 })).toBeUndefined();
+        expect(headlessPresenter.account("shop", "alice")).toBeUndefined();
     });
-    it("for an app's page carried by the dock on `home`: that dock is told whose page to put on top and when to take it down, on the asking page's own channel", () => {
+});
+
+describe("the dock's presenter, and which channel has which", () => {
+    it("for a channel of an app's frame in the dock: the dock's page is told whose page to put on top and when to take it down, on the asking page's own channel", () => {
         const sent: unknown[] = [];
-        const on = { app: "shop", shell: "home", send: (payload: unknown) => void sent.push(payload) };
+        const on = { app: "shop", docked: true, send: (payload: unknown) => void sent.push(payload) };
         expect(isDocked(on)).toBe(true);
-        expect(headlessPresenter.showApproval(on, "tokens", "abc", 7)).toBe(true);
-        headlessPresenter.endApproval(on, "tokens", "abc", 7);
+        expect(dockPresenter.showApproval(on, "tokens", "abc", 7)).toBe(true);
+        dockPresenter.endApproval(on, "tokens", "abc", 7);
         expect(sent).toEqual([
             { kind: "dock-present", session: 7, app: "tokens", request: "abc" },
             { kind: "dock-dismiss", session: 7, app: "tokens", request: "abc" },
         ]);
+    });
+    it("nothing is shown for the terminal page's channels there, nor for a channel the dock's entry did not make", () => {
+        for (const channel of [{ app: "tokens", shell: "cli", docked: true }, { app: "shop" }, { app: "shop", docked: "yes" as unknown as boolean }]) {
+            const sent: unknown[] = [];
+            const on = { ...channel, send: (payload: unknown) => void sent.push(payload) };
+            expect(dockPresenter.showsFor(on)).toBe(false);
+            expect(dockPresenter.showApproval(on, "tokens", "abc", 7)).toBe(false);
+            dockPresenter.endApproval(on, "tokens", "abc", 7);
+            expect(sent).toEqual([]);
+        }
+    });
+    it("a channel has the dock's presenter only if the dock's entry page made it: one host serves the user's every tab", () => {
+        expect(presenterFor({ docked: true })).toBe(dockPresenter);
+        expect(presenterFor({})).toBe(headlessPresenter);
+        expect(presenterFor({ shell: "home" })).toBe(headlessPresenter);
     });
 });
 

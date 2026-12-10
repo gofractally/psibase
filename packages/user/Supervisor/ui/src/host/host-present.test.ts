@@ -179,7 +179,7 @@ describe("present, for a request made through THE DOCK (gofractally/psibase#2444
     /** A page of `app` in the dock: its channel is the dock's (the frame said so from the page's origin). */
     const docked = (h: ReturnType<typeof made>, app: string) => {
         const got: Payload[] = [];
-        const channel: Channel = { app, shell: "home", send: (payload) => void got.push(payload) };
+        const channel: Channel = { app, docked: true, send: (payload) => void got.push(payload) };
         h.inner.channels.add(channel);
         return { channel, got };
     };
@@ -348,7 +348,7 @@ describe("ON A PAGE OF ITS OWN: the hop to the owning app's approval page, and b
         expect(wallet.got).toHaveLength(1);
         // In the dock nobody navigates: answered, and the page is told nothing.
         const docked: Payload[] = [];
-        const channel: Channel = { app: "tokens", shell: "home", send: (payload) => void docked.push(payload) };
+        const channel: Channel = { app: "tokens", docked: true, send: (payload) => void docked.push(payload) };
         h.inner.channels.add(channel);
         h.inner.open.set(8, { channel, id: 1 });
         expect(h.answerTo(h.call("dismiss_to", { ...OWN, root: 8 }, { request: ID, asker: "shop", back: "/" }))[0].method).toBe("ok");
@@ -356,11 +356,11 @@ describe("ON A PAGE OF ITS OWN: the hop to the owning app's approval page, and b
     });
 });
 
-describe("the terminal page running in the dock: a channel the dock marked `terminal`", () => {
+describe("the terminal page running in a frame of the dock: its channels are the terminal page's, as at its own address", () => {
     it("no approval page is asked of the dock for it: another app's `present` on its chain is not shown, as on any page of its own", () => {
         const h = made();
         const got: Payload[] = [];
-        const terminal: Channel = { app: "shop", shell: "home", terminal: true, send: (payload) => void got.push(payload) };
+        const terminal: Channel = { app: "shop", shell: "cli", docked: true, send: (payload) => void got.push(payload) };
         h.inner.channels.add(terminal);
         h.inner.open.set(5, { channel: terminal, id: 1 });
         const id = h.call("present", ACROSS, presentation(ID));
@@ -371,10 +371,10 @@ describe("the terminal page running in the dock: a channel the dock marked `term
         const h = made();
         const term: Payload[] = [];
         const app: Payload[] = [];
-        h.host.views({ app: "cli", shell: "home", terminal: true, send: (p) => void term.push(p) }, 1, []);
-        h.host.views({ app: "tokens", shell: "home", send: (p) => void app.push(p) }, 2, ["tokens"]);
-        h.host.viewModule({ app: "tokens", shell: "home", send: (p) => void app.push(p) }, 3);
-        h.host.viewModule({ app: "cli", shell: "home", terminal: true, send: (p) => void term.push(p) }, 4);
+        h.host.views({ app: "cli", shell: "cli", docked: true, send: (p) => void term.push(p) }, 1, []);
+        h.host.views({ app: "tokens", docked: true, send: (p) => void app.push(p) }, 2, ["tokens"]);
+        h.host.viewModule({ app: "tokens", docked: true, send: (p) => void app.push(p) }, 3);
+        h.host.viewModule({ app: "cli", shell: "cli", docked: true, send: (p) => void term.push(p) }, 4);
         expect(app).toEqual([
             { kind: "views", id: 2, apps: [] },
             { kind: "view-module", id: 3, ok: false, message: "only the network's terminal page runs an app's terminal view" },

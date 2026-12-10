@@ -40,8 +40,7 @@ import { type ConsentStores, type Evidence, FUEL_APP, WALLET_APP, checkSubmit, d
 import { readVerifiers } from "./verifiers";
 import { type EventSocket, type EventSocketDeps, PREPARED_MS, type SocketState, createEventSocket, failure } from "./events";
 import { FLOOR_STATED_MS } from "./floor-record";
-import { DOCK_APP } from "./origin";
-import { type Presenter, headlessPresenter } from "./presenter";
+import { type Presenter, presenterFor } from "./presenter";
 import { SHELL_APP } from "./shell";
 import { REREAD_EVERY_MS, askAgain, blockNumber, judge, wanted } from "./floor";
 import type { Page, TableStore, Write } from "./tables";
@@ -154,11 +153,11 @@ export type RequestWaiting = {
  * dock (`home`). `terminal`: a channel of THE TERMINAL PAGE RUNNING IN THE DOCK: the dock named the app for it,
  * and it is held to the terminal page's narrower rule (`isTerminal`).
  */
-export type Channel = { app: string; shell?: string; terminal?: boolean; send(payload: Payload): void };
-/** Whether `channel` is the terminal page's, at its own address or in the dock: what only the terminal page is served, it is served. */
-export const isTerminal = (channel: { shell?: string; terminal?: boolean }) => channel.shell === SHELL_APP || (channel.shell === DOCK_APP && channel.terminal === true);
-/** Whether `channel` is an APP'S PAGE in the dock (not the terminal page there): another app's view is shown for its requests. */
-// (Whether a channel is the dock's for an app's page: ./presenter.ts `isDocked`, which is where the dock is known.)
+export type Channel = { app: string; shell?: string; docked?: boolean; send(payload: Payload): void };
+/** Whether `channel` is the terminal page's (at its own address, or in a frame of the dock): what only the terminal page is served, it is served. */
+export const isTerminal = (channel: { shell?: string }) => channel.shell === SHELL_APP;
+// (Whether a channel is of an app's page in a frame of the dock: ./presenter.ts `isDocked`. The mark is the ENTRY
+// page's, set by the frame code for every channel it makes there; no message carries it.)
 
 /**
  * An answer's bytes with the block the node says they are as of (`block` 0: it did not say; `id` "" where only the number is known).
@@ -398,12 +397,19 @@ export class ClientHost {
     /** The network's name and the block it is as of: asked once, and again after the socket is made again. */
     private network: Promise<{ name: string; block: number }> | undefined;
     private deps: HostDeps;
-    /** What a person sees and answers: the one part that differs between the entry pages (./presenter.ts). */
-    private presenter: Presenter;
+    /**
+     * What a person sees and answers: the one part that differs between the entry pages (./presenter.ts). BY
+     * CHANNEL: one host is one user's, shared by their tabs, and a channel made by the dock's page has the dock's
+     * presenter while one made under an app's own page has the headless one. (`given`: a test's.)
+     */
+    private given: Presenter | undefined;
+    private presenterOf(channel: Channel): Presenter {
+        return this.given ?? presenterFor(channel);
+    }
 
     constructor(deps: HostDeps) {
         this.deps = deps;
-        this.presenter = deps.presenter ?? headlessPresenter;
+        this.given = deps.presenter;
     }
 
     // ----------------------------------------------------------- pages
@@ -494,7 +500,7 @@ export class ClientHost {
     /** A hop for `channel`'s page to `need.app`'s approval page: its token, good once, for five minutes. */
     private offer(channel: Channel, need: { app: string; request: string }): string | undefined {
         // (Not for the dock, where the request is shown; nor for the terminal page, which has its own way.)
-        if (channel.shell !== undefined) return undefined;
+        if (channel.shell !== undefined || channel.docked) return undefined;
         const now = this.deps.now();
         for (const [token, hop] of this.hops) if (hop.until < now || hop.channel === channel) this.hops.delete(token);
         const bytes = new Uint8Array(16);
@@ -527,7 +533,7 @@ export class ClientHost {
                 if (!there) return fail("unavailable", `${channel.app} has no client plugin`);
                 // THROUGH THE DOCK another app's view can be shown over the one that asked, with nobody
                 // navigating: a request made on a dock's channel is carried so (`Broker::show_others_for`).
-                const outcome = this.presenter.showsFor(channel) ? this.broker!.callShown(channel.app, method, args, this.deps.now()) : this.broker!.call(channel.app, method, args, this.deps.now());
+                const outcome = this.presenterOf(channel).showsFor(channel) ? this.broker!.callShown(channel.app, method, args, this.deps.now()) : this.broker!.call(channel.app, method, args, this.deps.now());
                 if (outcome.error !== null) {
                     const none = /no method|has no method|unknown method/i.test(outcome.error);
                     fail(none ? "no-method" : "bad-arguments", outcome.error);
@@ -858,7 +864,7 @@ export class ClientHost {
                 return void settle(
                     // The floor holds for a WRITE as for a read: not sent while the node's head is below it.
                     this.reachedFloor()
-                        .then(() => checkSubmit({ ...request, opener: call.app, ...(channel.terminal ? { terminal: true } : {}) }, channel.app, this.deps.user, this.deps.chain, this.stores(), channel.shell))
+                        .then(() => checkSubmit({ ...request, opener: call.app }, channel.app, this.deps.user, this.deps.chain, this.stores(), channel.shell))
                         .then(() => this.deps.submit(request))
                         .then(({ id, block, floor }) => {
                             // The session's floor: nothing is read below the block of its own last applied transaction.
@@ -1031,10 +1037,10 @@ export class ClientHost {
                 // (`dismiss`), or the dock says the person closed it (`undecided`).
                 const asked = call.origin !== call.app && !call.notification ? this.open.get(call.root)?.channel : undefined;
                 // (WHO SHOWS IT is the presenter's: ./presenter.ts. The core holds the call and knows what is shown where.)
-                if (asked && this.channels.has(asked) && this.presenter.showsFor(asked)) {
+                if (asked && this.channels.has(asked) && this.presenterOf(asked).showsFor(asked)) {
                     const request = String(args.request);
                     if (!/^[A-Za-z0-9_-]{1,64}$/.test(request)) return this.fail(id, failure("host", "the request to show has no id a page can be asked for"));
-                    if (this.presenter.showApproval(asked, call.app, request, this.deps.session)) {
+                    if (this.presenterOf(asked).showApproval(asked, call.app, request, this.deps.session)) {
                         this.shown.set(`${call.app}\n${request}`, asked);
                         return this.reply(id, "ok", null);
                     }
@@ -1095,7 +1101,7 @@ export class ClientHost {
                 if (call.origin !== call.app) return call.notification || this.fail(id, failure("host", "where to go back to is said on a request the app's own page made"));
                 if (typeof asker !== "string" || !/^[a-z][a-z0-9-]{0,17}$/.test(asker) || asker.endsWith("-") || !isPath)
                     return call.notification || this.fail(id, failure("host", "where to go back to is an app's name and a path on its site"));
-                if (page && page.app === call.app && page.shell === undefined && this.channels.has(page)) page.send({ kind: "go", app: asker, path: back as string });
+                if (page && page.app === call.app && page.shell === undefined && !page.docked && this.channels.has(page)) page.send({ kind: "go", app: asker, path: back as string });
                 return call.notification || this.reply(id, "ok", null);
             }
             case "dismiss": {
@@ -1104,7 +1110,7 @@ export class ClientHost {
                 const asked = this.shown.get(key);
                 if (asked) {
                     this.shown.delete(key);
-                    this.presenter.endApproval(asked, call.app, String(args.request), this.deps.session);
+                    this.presenterOf(asked).endApproval(asked, call.app, String(args.request), this.deps.session);
                 }
                 return call.notification || this.reply(id, "ok", null);
             }

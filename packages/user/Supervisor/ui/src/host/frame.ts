@@ -59,7 +59,7 @@ import { failure } from "./failure";
 import { accountsOf } from "./accounts-of";
 import { refusedAs } from "./call-as";
 import { freshFloor, recordFloor } from "./floor-record";
-import { DOCK_APP, serviceFromOrigin } from "./origin";
+import { serviceFromOrigin } from "./origin";
 import { viewOf } from "./shell";
 import { type SessionRead, readSession } from "./session-reader";
 import { browserEnv } from "./token-reader";
@@ -143,7 +143,21 @@ const SEALED_NAME = /^[0-9a-f]{64}$/;
  * `chainIdPromise` is the network's chain id, from whoever made this frame
  * (each entry has its own way to it; this file starts no request of its own).
  */
-export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<string>) => {
+/**
+ * WHAT THE ENTRY PAGE SAYS OF ITSELF, once, when the core is made (never a message, never a parameter of an
+ * address): ./presenter.ts.
+ *  - `docked`: this is the DOCK's page. Every channel made here is of a page in a frame the dock made (its listener
+ *    hears no other window), and is marked so for the core's presenter.
+ *  - `present`: what the dock's page draws at the core's word, for the page `key` (the key `handle` made for the
+ *    asking channel): another app's approval page to put on top, or to take down. Taken here, before it could
+ *    reach an app's frame.
+ */
+export type Entry = {
+    docked?: boolean;
+    present?(key: string, payload: { kind: "dock-present" | "dock-dismiss"; app: string; request: string }): void;
+};
+
+export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<string>, entry: Entry = {}) => {
     const pages = new Map<string, Page>();
     /** One host per user ("": nobody). */
     const hosts = new Map<string, HostLike>();
@@ -185,7 +199,6 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             opener: request.app,
             ...(request.evidence ? { evidence: request.evidence } : {}),
             ...(shell !== undefined ? { view: page } : {}),
-            ...(request.channel.terminal ? { terminal: true } : {}),
         };
         // (Loaded when the first transaction comes: a page that only reads does not pay for it.)
         const { checkSubmit } = await import("./consent");
@@ -412,7 +425,9 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         if (!app || !from) return;
         // A channel belongs to the window and origin that opened it.
         const key = `${event.origin} ${request.channel}`;
-        const post = (payload: Payload) =>
+        const post = (payload: Payload) => {
+            // WHAT THE DOCK'S PAGE DRAWS, at the core's word: taken by the entry, never sent to an app's frame.
+            if (payload.kind === "dock-present" || payload.kind === "dock-dismiss") return entry.present?.(key, { kind: payload.kind, app: payload.app, request: payload.request });
             from.postMessage(
                 {
                     type: CLIENT_PLUGIN_MESSAGE,
@@ -423,6 +438,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 },
                 event.origin,
             );
+        };
         if (request.action === "open") {
             if (pages.has(key)) return;
             // WHICH APP'S VIEW THE CHANNEL IS: the origin's own app; or, for the network's terminal page ONLY,
@@ -435,9 +451,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             }
             const page: Page = {
                 key,
-                // (THE TERMINAL PAGE IN THE DOCK: the dock's word, taken only on a channel this frame made as the dock's,
-                // which it did because the ORIGIN that posted is the dock's.)
-                channel: { app: viewed.app, ...(viewed.shell ? { shell: viewed.shell } : {}), ...(viewed.shell === DOCK_APP && request.terminal === true ? { terminal: true } : {}), send: post },
+                // (`docked`: the entry page is the dock's. Its word about itself, for every channel made here.)
+                channel: { app: viewed.app, ...(viewed.shell ? { shell: viewed.shell } : {}), ...(entry.docked ? { docked: true } : {}), send: post },
                 sessionApp: app,
                 origin: event.origin,
                 window: from,
@@ -521,11 +536,6 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         }
         if (request.action === "proceed") {
             page.host?.proceed(page.channel, request.hop);
-            return;
-        }
-        if (request.action === "undecided") {
-            // THE DOCK'S WORD, on a channel this frame made as the dock's (the origin was the dock's): no other page's.
-            if (page.channel.shell === DOCK_APP && !page.channel.terminal) page.host?.undecided(page.channel, request.app, request.request);
             return;
         }
         if (request.action === "network-name") {
@@ -622,6 +632,17 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     };
 
     return {
+        /**
+         * THE DOCK'S PAGE SAYS the approval page it put on top for `app`'s `request`, at the core's word for the
+         * page `key`, was closed with nothing decided. Called by the dock's entry, in this document; no message
+         * leads here.
+         */
+        undecided: (key: string, app: string, request: string) => {
+            const page = pages.get(key);
+            if (page && !page.closed) page.host?.undecided(page.channel, app, request);
+        },
+        /** Who `app` is entered as, by this origin's own record, read now ("": nobody). For the dock's page: which account it is, and whether an app is entered as that account. */
+        enteredAs: async (app: string) => entered(app, await sessionOf(app)),
         handle: (event: MessageEvent) => void (isClientPluginRequest(event.data) && handle(event)),
         reread,
         /** The apps of the pages this frame serves. */
