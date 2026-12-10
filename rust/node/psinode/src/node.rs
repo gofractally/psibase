@@ -495,7 +495,17 @@ impl Node {
                 Ok(())
             }
             Message::WasmProducer(msg) => {
-                if self.verify_signature(peer, &msg, None) {
+                // (bare from a neighbour, or out of an envelope for this
+                // node: both come here)
+                let checked = self.check_producer_message(&msg);
+                match &checked {
+                    Ok(()) => self.stats.signed_verified += 1,
+                    Err(e) => {
+                        self.stats.signed_dropped += 1;
+                        log::debug!(target: "p2p", "[peer {peer}] A service's message for the producers dropped: {e}");
+                    }
+                }
+                if checked.is_ok() {
                     // T23. C++ `blocknet::recv(WasmProducerMessage)` hands
                     // the data to the `x-http` service on the producer
                     // socket. A node without local services has nobody to
@@ -549,6 +559,90 @@ impl Node {
             }
             None => self.chain.verify_head(&raw, &claim, &msg.signature),
         }
+    }
+}
+
+impl Node {
+    /// A service's message for the producers is taken, and carried on, only
+    /// from a producer of the head's schedule or of the one that is coming,
+    /// under the claim that schedule has for it. The signature alone says
+    /// nothing: the claim is the message's own, and a claim that names no
+    /// service needs no signature at all. The cheap check is first.
+    pub(crate) fn check_producer_message(&self, msg: &SignedMessage<psinode_net::WasmProducerMessage>) -> Result<(), Error> {
+        let data = msg.unpack().map_err(|e| Error::msg(e.to_string()))?;
+        producer_claim_check(
+            self.active_producers[0].as_deref(),
+            self.active_producers[1].as_deref(),
+            data.producer,
+            &data.signer,
+        )
+        .map_err(Error::msg)?;
+        self.check_signature(msg, None)
+    }
+}
+
+/// Whether `claim` is the claim `producer` has in the current schedule or
+/// in the next one. The error says which of the two things failed.
+pub(crate) fn producer_claim_check(
+    current: Option<&ProducerSet>,
+    next: Option<&ProducerSet>,
+    producer: AccountNumber,
+    claim: &Claim,
+) -> Result<(), String> {
+    let theirs: Vec<Claim> = [current, next].into_iter().flatten().filter_map(|set| set.get_claim(producer)).collect();
+    if theirs.is_empty() {
+        return Err(format!("{producer} is not a producer of the head's schedule nor of the next"));
+    }
+    if !theirs.contains(claim) {
+        return Err(format!("the claim it names is not the one the schedule has for {producer}"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod producer_claim_tests {
+    use super::*;
+    use psibase::{CftConsensus, ConsensusData, Producer};
+
+    fn key(tag: u8) -> Claim {
+        Claim { service: "verify-sig".parse().unwrap(), rawData: vec![tag; 33].into() }
+    }
+
+    fn set(producers: &[(&str, Claim)]) -> ProducerSet {
+        ProducerSet::new(&ConsensusData::CftConsensus(CftConsensus {
+            producers: producers
+                .iter()
+                .map(|(name, auth)| Producer { name: name.parse().unwrap(), auth: auth.clone(), finality: None })
+                .collect(),
+        }))
+    }
+
+    #[test]
+    fn a_producer_message_is_taken_under_the_schedules_claim_alone() {
+        let name = |text: &str| -> AccountNumber { text.parse().unwrap() };
+        let current = set(&[("a", key(1)), ("b", key(2))]);
+        // The change that is coming: b has a new key, c is new.
+        let next = set(&[("a", key(1)), ("b", key(7)), ("c", key(3))]);
+        let check = |next: Option<&ProducerSet>, producer: &str, claim: &Claim| producer_claim_check(Some(&current), next, name(producer), claim);
+        // The producer's own claim, in the current set or the next.
+        assert_eq!(check(None, "a", &key(1)), Ok(()));
+        assert_eq!(check(Some(&next), "b", &key(2)), Ok(()));
+        assert_eq!(check(Some(&next), "b", &key(7)), Ok(()));
+        assert_eq!(check(Some(&next), "c", &key(3)), Ok(()));
+        // Not a producer: whatever the claim, its own valid key too.
+        let not_one = "mallory is not a producer of the head's schedule nor of the next".to_string();
+        assert_eq!(check(Some(&next), "mallory", &key(9)), Err(not_one.clone()));
+        assert_eq!(check(Some(&next), "mallory", &Claim::default()), Err(not_one));
+        assert_eq!(check(None, "c", &key(3)), Err("c is not a producer of the head's schedule nor of the next".to_string()));
+        // A producer's name with another key, or with the key b has only after the change.
+        let wrong = |who: &str| Err(format!("the claim it names is not the one the schedule has for {who}"));
+        assert_eq!(check(Some(&next), "a", &key(9)), wrong("a"));
+        assert_eq!(check(None, "b", &key(7)), wrong("b"));
+        // A producer's name with the claim that names no service (which
+        // needs no signature): not the schedule's claim.
+        assert_eq!(check(Some(&next), "a", &Claim::default()), wrong("a"));
+        // Nothing is known of the schedule yet: nothing is taken.
+        assert!(producer_claim_check(None, None, name("a"), &key(1)).is_err());
     }
 }
 

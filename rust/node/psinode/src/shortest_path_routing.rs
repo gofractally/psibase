@@ -644,13 +644,19 @@ impl Node {
             // A service's message for the producers is forwarded toward
             // its destination as a consensus message is, so that it
             // reaches a producer this node's peer is not connected to.
-            // Its signature is checked here as theirs is: a relay does
-            // not carry what no producer signed. (The C++ node has no
-            // `validate_message` for it and forwards it to nobody: there
-            // it reaches neighbours only.)
-            Message::WasmProducer(m) => {
-                if self.check_signature(m, None).is_ok() { Verdict::Now } else { Verdict::Drop }
-            }
+            // It is held here to what it is held to where it arrives
+            // (`check_producer_message`): a relay does not carry what
+            // names no producer of the schedule, or a claim that is not
+            // that producer's. (The C++ node has no `validate_message`
+            // for it and forwards it to nobody: there it reaches
+            // neighbours only.)
+            Message::WasmProducer(m) => match self.check_producer_message(m) {
+                Ok(()) => Verdict::Now,
+                Err(e) => {
+                    log::debug!(target: "p2p", "[peer {peer}] A service's message for the producers is not carried on: {e}");
+                    Verdict::Drop
+                }
+            },
             // (C++: no `validate_message` for these, so an envelope with a
             // view change or anything else is not forwarded. See NOTES.md,
             // "In the C++".)
