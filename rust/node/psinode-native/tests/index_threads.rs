@@ -1372,6 +1372,30 @@ fn threads_the_chain_thread_and_a_node_that_follows_reach_the_same_result() {
 /// with threads or on the chain thread, on nodes that follow, and on a
 /// node that applies the whole chain afterwards. Naming
 /// the service holds from the block after the one that names it.
+/// A block that is open when everything is dropped (the node thread
+/// panicked in the middle of it) is the last to have the index threads.
+/// Dropping it ends them: the block's logs are given up before the threads
+/// are waited for.
+#[test]
+fn a_block_dropped_open_and_last_of_all_does_not_wait_for_its_index_threads() {
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut node = Node::new("dropped-open", Mode::Threads);
+        node.produce_genesis(Load::Standard);
+        node.produce(2);
+        let bc = node.begin();
+        node.next += 1;
+        let (trace, result) = bc.push_transaction(transaction(node.next), true, true);
+        result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
+        drop(node);
+        drop(bc);
+        let _ = done.send(());
+    });
+    ended
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the open block was dropped within 60 s");
+}
+
 #[test]
 fn the_root_service_ends_every_block_and_its_root_is_the_headers() {
     let mut threads = Node::new("tree", Mode::Threads);

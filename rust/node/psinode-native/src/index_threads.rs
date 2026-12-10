@@ -1568,7 +1568,6 @@ pub struct Joined {
 
 /// The index work of the block a `BlockContext` builds or applies.
 pub struct BlockIndex {
-    threads: Rc<IndexThreads>,
     shared: Arc<BlockShared>,
     requests: [Option<Stream<IndexRequest>>; NUM_INDEX_THREADS],
     history: Option<Stream<HistoryRecord>>,
@@ -1584,6 +1583,12 @@ pub struct BlockIndex {
     admitted: [VecDeque<(u32, u64)>; NUM_INDEX_THREADS],
     backlog_ns: [u64; NUM_INDEX_THREADS],
     admissions: [u64; NUM_INDEX_THREADS],
+    /// THE LAST FIELD, so the last dropped: a block that is dropped open
+    /// may be the last to have the threads, and dropping them waits for
+    /// each thread to end. A thread that reads this block's logs ends
+    /// only once they are given up, which dropping `requests` and
+    /// `history` above does.
+    threads: Rc<IndexThreads>,
 }
 
 impl BlockIndex {

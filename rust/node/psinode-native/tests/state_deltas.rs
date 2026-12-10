@@ -475,6 +475,27 @@ fn a_producer_whose_heads_delta_has_no_file_makes_it_again_at_start() {
 
 /// `block` with a header that names another delta of the block before:
 /// what a producer that lies would send.
+/// A node that is dropped with a block open (its thread panicked in the
+/// middle of one) ends: the delta thread does not wait for the rest of a
+/// block that will not come while the drop waits for the thread.
+#[test]
+fn a_node_dropped_with_a_block_open_does_not_wait_for_the_blocks_delta() {
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut node = Node::new("open-block-drop");
+        node.produce(vec![]);
+        node.produce(vec![script(1, &[Op::Put(b"a", b"1".to_vec())])]);
+        let head = node.db.get_head_state().block_num();
+        node.db.start_block(time(head), "prod".parse().unwrap(), 1, head).unwrap();
+        let _ = node.db.push_transaction(script(2, &[Op::Put(b"b", b"2".to_vec())]));
+        drop(node);
+        let _ = done.send(());
+    });
+    ended
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the node was dropped within 60 s, with a block open");
+}
+
 fn lying(block: &SignedBlock) -> SignedBlock {
     let mut lying = block.clone();
     let mut named = lying.block.header.previousDelta.expect("a header with the member");
