@@ -6,6 +6,7 @@
 #include <psibase/MethodNumber.hpp>
 #include <psibase/check.hpp>
 #include <psibase/crypto.hpp>
+#include <psibase/exactPssz.hpp>
 #include <psibase/time.hpp>
 #include <psio/buffer.hpp>
 #include <psio/invariant.hpp>
@@ -498,14 +499,34 @@ namespace psibase
    // header is exactly these bytes): the header with authCode absent and
    // every other member as it is. Not "the code cut out": with
    // previousDelta or deltaSet present the place of authCode stays and
-   // holds one byte 00. A member this program does not know, after the
-   // ones it does, is kept as it is. Throws if the bytes are not a packed header.
+   // holds one byte 00. Nothing is unpacked and packed again: the answer
+   // is made of the bytes given. They must be exactly the packing of the
+   // header (isExactPssz, L3): a member this program does not know (a
+   // place after deltaSet) is refused, as a place at the end that holds
+   // nothing is. Throws if the bytes are not that.
    // The twin of header_without_auth_code in rust/psibase/src/block_id.rs.
    std::vector<char> headerWithoutAuthCode(std::span<const char> packed);
+   // The same bytes without a copy where they are `packed` itself (a
+   // header with no place for authCode, as a light record's and the
+   // first block's; one whose place holds 00): the answer is `packed` or
+   // lies in `storage`.
+   std::span<const char> headerWithoutAuthCode(std::span<const char> packed,
+                                               std::vector<char>&    storage);
    // The block number of a packed header, and its id (the hash of the
-   // bytes above, the number over the first four bytes)
+   // bytes above, the number over the first four bytes). L2: this is the
+   // id of a header that came as bytes, wherever they lie.
    BlockNum    packedHeaderBlockNum(std::span<const char> packed);
    Checksum256 packedHeaderBlockId(std::span<const char> packed);
+   // Where the header's bytes lie in a packed Block (its first member,
+   // up to where `transactions` begins), where the block's lie in a
+   // packed SignedBlock (up to where `signature` begins), and the
+   // header's in a packed SignedBlock. Nothing is copied; the bytes are
+   // not held to anything but their own offsets. The twins of
+   // packed_block_header_bytes, packed_signed_block_block_bytes and
+   // packed_signed_block_header_bytes.
+   std::span<const char> packedBlockHeaderBytes(std::span<const char> block);
+   std::span<const char> packedSignedBlockBlockBytes(std::span<const char> signedBlock);
+   std::span<const char> packedSignedBlockHeaderBytes(std::span<const char> signedBlock);
 
    struct TransactionInfo
    {
@@ -642,6 +663,61 @@ namespace psibase
       PSIO_REFLECT(SignedBlock, block, signature, auxConsensusData)
    };
 
+   // What the exactness of a block's bytes is that of (exactPssz.hpp):
+   // the block with each transaction as the list of bytes it is on the
+   // wire. The inside of a transaction is held to its own validation,
+   // and its id and signatures are over its bytes as carried; the lists
+   // around the transactions, the header and every other part are held
+   // to their packing. Member for member the records above.
+   namespace detail
+   {
+      struct BlockExactShape
+      {
+         BlockHeader                                                header;
+         std::vector<std::vector<char>>                             transactions;
+         std::vector<std::vector<std::vector<char>>>                subjectiveData;
+         Checksum256                                                proofHash = {};
+         std::optional<std::vector<std::vector<std::vector<char>>>> proofs;
+         std::optional<std::vector<char>>                           failedEvents;
+         std::optional<std::vector<DeltaCommit>>                    deltaCommits;
+         PSIO_REFLECT(BlockExactShape,
+                      header,
+                      transactions,
+                      subjectiveData,
+                      proofHash,
+                      proofs,
+                      failedEvents,
+                      deltaCommits)
+      };
+      struct SignedBlockExactShape
+      {
+         BlockExactShape                  block;
+         std::vector<char>                signature;
+         std::optional<std::vector<char>> auxConsensusData;
+         PSIO_REFLECT(SignedBlockExactShape, block, signature, auxConsensusData)
+      };
+      static_assert(psio::reflect<BlockExactShape>::member_count ==
+                    psio::reflect<Block>::member_count);
+      static_assert(psio::reflect<SignedBlockExactShape>::member_count ==
+                    psio::reflect<SignedBlock>::member_count);
+   }  // namespace detail
+   template <>
+   struct ExactShape<Block>
+   {
+      using type = detail::BlockExactShape;
+   };
+   template <>
+   struct ExactShape<SignedBlock>
+   {
+      using type = detail::SignedBlockExactShape;
+   };
+   // (a block's transactions as a part of their own: a stored block's)
+   template <>
+   struct ExactShape<std::vector<psio::shared_pssz<Transaction>>>
+   {
+      using type = std::vector<std::vector<char>>;
+   };
+
    struct BlockInfo
    {
       BlockHeader header;
@@ -659,6 +735,13 @@ namespace psibase
       }
 
       BlockInfo(const Block& b) : BlockInfo{b.header} {}
+      // L2: the header and id of a header that came as bytes (a block's,
+      // a stored row's, a record's). The id is the hash of THOSE bytes,
+      // with authCode cut out of them if it is there
+      // (packedHeaderBlockId); the header is read from them and never
+      // packed again. Refused unless the bytes are exactly a packed
+      // header (L3). The twin of BlockInfo::from_packed.
+      static BlockInfo   fromPacked(std::span<const char> header);
       static Checksum256 makeBlockId(BlockHeader header);
       PSIO_REFLECT(BlockInfo, header, blockId)
    };
