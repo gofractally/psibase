@@ -141,6 +141,15 @@ namespace psibase
       /// `blockConfirm` is.
       firstBlock,
 
+      /// Node records: one row for each block that reveals a delta set
+      ///
+      /// Key: the number of the block whose header has `deltaSet`. Value:
+      /// `DeltaRevealRecord`: the headers from that block to one the node
+      /// holds a proof of finality of, and the proof. Kept for good
+      /// (doc/consensus/delta-set-attestation.md, rule L1). Written and
+      /// read as `blockConfirm` is.
+      deltaReveal,
+
       /// [[doc(hidden)]]
       endNodeRecords,
    };
@@ -164,7 +173,8 @@ namespace psibase
                      temporary,
                      blockConfirm,
                      producerChange,
-                     firstBlock)
+                     firstBlock,
+                     deltaReveal)
 
    /// Whether the database is one of the node's records: written by the
    /// node alone, read by privileged services outside blocks.

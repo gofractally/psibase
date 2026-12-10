@@ -273,7 +273,80 @@ TEST_CASE("bytes that are not a stored block")
       auto longer = with;
       longer.push_back('\x00');
       CHECK(!readStoredRow(longer).has_value());
+
+      // A FIFTH PART: the commits to delta sets the block includes
+      // (doc/consensus/delta-set-attestation.md, section 9). After the
+      // record of failed events, or after `00` where the block has none.
+      // (A list of one record of one byte: a table of one offset, 4,
+      // and the record.)
+      const std::vector<char> commits{'\x01', '\x05', '\x00', '\x00', '\x00',
+                                      '\x04', '\x00', '\x00', '\x00', '\x07'};
+      auto                    both = with;
+      both.insert(both.end(), commits.begin(), commits.end());
+      auto fifth = readStoredRow(both);
+      REQUIRE(fifth.has_value());
+      REQUIRE(fifth->failedEvents.has_value());
+      REQUIRE(fifth->deltaCommits.has_value());
+      CHECK(fifth->failedEvents->size == 3);
+      CHECK(fifth->deltaCommits->kind == 1);
+      CHECK(fifth->deltaCommits->size == 5);
+      CHECK(fifth->deltaCommits->stored == 10);
+      CHECK(fifth->parts == read->parts);
+      CHECK(storedRowHeaderBytes(both) == unhex(vector.header));
+      // No record of failed events, and commits: `00` holds its place.
+      auto only = plain;
+      only.push_back('\x00');
+      // A row does not end with that `00`.
+      CHECK(!readStoredRow(only).has_value());
+      only.insert(only.end(), commits.begin(), commits.end());
+      auto alone = readStoredRow(only);
+      REQUIRE(alone.has_value());
+      CHECK(!alone->failedEvents.has_value());
+      REQUIRE(alone->deltaCommits.has_value());
+      CHECK(alone->deltaCommits->size == 5);
+      // Not the commits part: another first byte, the empty list, a
+      // length that is not the rest of the row, a byte after it.
+      for (char kind : {'\x00', '\x02', '\x03'})
+      {
+         auto other         = both;
+         other[with.size()] = kind;
+         CHECK(!readStoredRow(other).has_value());
+      }
+      auto empty = with;
+      for (char byte : {'\x01', '\x00', '\x00', '\x00', '\x00'})
+         empty.push_back(byte);
+      CHECK(!readStoredRow(empty).has_value());
+      // The empty list as PSSZ writes one: a table of no length.
+      auto none = with;
+      for (char byte : {'\x01', '\x04', '\x00', '\x00', '\x00', '\x00', '\x00', '\x00', '\x00'})
+         none.push_back(byte);
+      CHECK(!readStoredRow(none).has_value());
+      auto cut = both;
+      cut.pop_back();
+      CHECK(!readStoredRow(cut).has_value());
+      auto more = both;
+      more.push_back('\x00');
+      CHECK(!readStoredRow(more).has_value());
    }
+
+   // THE NODE'S OWN ROWS with these parts
+   // (doc/consensus/vectors/delta-attest.json: blocks[].stored, notStored).
+   for (const auto& vector : stored_row_vectors::withCommits)
+   {
+      auto row  = unhex(vector.row);
+      auto read = readStoredRow(row);
+      REQUIRE(read.has_value());
+      CHECK(read->failedEvents.has_value() == (vector.failedEvents >= 0));
+      CHECK(read->deltaCommits.has_value() == (vector.deltaCommits >= 0));
+      if (read->failedEvents)
+         CHECK(static_cast<int>(read->failedEvents->size) == vector.failedEvents);
+      if (read->deltaCommits)
+         CHECK(static_cast<int>(read->deltaCommits->size) == vector.deltaCommits);
+      // The header is the first thing of the row, as in any row.
+      CHECK(storedRowHeaderBytes(row).size() == read->header.size());
+   }
+   for (const auto& row : stored_row_vectors::notWithCommits)
+      CHECK(!readStoredRow(unhex(row)).has_value());
 }
 
 

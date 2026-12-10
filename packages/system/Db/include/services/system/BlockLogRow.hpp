@@ -14,7 +14,8 @@ namespace SystemService
    // ------------------------------------------------------------------
    // The stored block (doc/consensus/block-sections.md, section 11)
    //
-   //   row  = 01  le32(n) header  proofHash(32)  part part part  [01 le32(n) bytes]
+   //   row  = 01  le32(n) header  proofHash(32)  part part part
+   //              [ failedEvents  [ deltaCommits ] ]
    //   part = 00 | 01 le32(n) bytes | 02 le32(n) le32(m) bytes
    //
    // The three parts are the block's transactions, its subjective data and
@@ -22,10 +23,20 @@ namespace SystemService
    // inflated. Nothing here inflates or decodes a part: the header is plain
    // and each part says how long it is.
    //
-   // A FOURTH PART may follow the proofs: the block's record of failed
-   // index events (doc/consensus/header-v2.md, section 10, S8). It is
-   // there only for a block that has one, and is always `01` (as it is):
-   // `00` and `02` are not forms of it. Nothing follows it.
+   // A FOURTH AND A FIFTH PART may follow the proofs
+   // (doc/consensus/delta-set-attestation.md, section 9, "The stored
+   // block row"):
+   //
+   // 1. A row ends after the proofs part, after the failed events part,
+   //    or after the commits part. Nothing follows the last part.
+   // 2. The failed events part (the block's record of failed index
+   //    events) is `01 le32(n) bytes` or, only when the commits part
+   //    follows, `00`: the block has no record. A row that ends with
+   //    that `00` is not a stored block.
+   // 3. The commits part (the commits to delta sets the block includes)
+   //    is `01 le32(n) bytes`: the PSSZ of a list that is never empty.
+   //    Any other first byte there is refused.
+   // 4. Neither is ever deflated.
    //
    // This is the form of every row of the block log. blockLogHeaderSlice
    // below is what the block log's headers are read through.
@@ -48,16 +59,19 @@ namespace SystemService
       std::span<const char> header;
       // transactions, subjective data, proofs
       std::array<StoredRowPart, 3> parts;
-      // The record of failed index events, if the row has one
+      // The record of failed index events, if the block has one
       std::optional<StoredRowPart> failedEvents;
+      // The commits to delta sets, if the block includes any
+      std::optional<StoredRowPart> deltaCommits;
    };
 
    /// The layout of a stored block's row, or nothing if the bytes are not
    /// one: another form byte (a block's PSSZ, as rows were before, among
    /// them), a row that ends in the middle of anything, a part of an
    /// unknown kind, bytes after the last part. A row ends after its proofs
-   /// part, or after a fourth part of kind 01. What is inside the header
-   /// and the parts is not looked at.
+   /// part, after the failed events part, or after the commits part (the
+   /// rule is above). What is inside the header and the parts is not
+   /// looked at.
    inline std::optional<StoredRow> readStoredRow(std::span<const char> row)
    {
       std::size_t pos  = 0;
@@ -112,17 +126,60 @@ namespace SystemService
          pos += bytes;
          part.stored = static_cast<std::uint32_t>(pos - start);
       }
+      // One of the two parts that may follow the proofs: `01 le32(n)
+      // bytes`.
+      auto asItIs = [&](StoredRowPart& part)
+      {
+         const auto start = pos;
+         part.kind        = 1;
+         ++pos;
+         if (!le32(part.size) || left() < part.size)
+            return false;
+         pos += part.size;
+         part.stored = static_cast<std::uint32_t>(pos - start);
+         return true;
+      };
       if (left() != 0)
       {
-         // The fourth part: `01 le32(n) bytes`, and nothing after it.
+         // The failed events: the record, or `00` when only the commits
+         // follow.
+         const auto kind = static_cast<std::uint8_t>(row[pos]);
+         if (kind == 1)
+         {
+            StoredRowPart part;
+            if (!asItIs(part))
+               return std::nullopt;
+            result.failedEvents = part;
+         }
+         else if (kind == 0)
+         {
+            ++pos;
+            // A row does not end with it.
+            if (left() == 0)
+               return std::nullopt;
+         }
+         else
+         {
+            return std::nullopt;
+         }
+      }
+      if (left() != 0)
+      {
+         // The commits: as they are, never the empty list, and the last.
+         // The bytes are the PSSZ of a list of records of varying length,
+         // which begins with the length of its table of offsets: four
+         // bytes for each record. No bytes, or a table of no length, is
+         // the empty list.
          const auto    start = pos;
          StoredRowPart part;
-         part.kind = static_cast<std::uint8_t>(row[pos++]);
-         if (part.kind != 1 || !le32(part.size) || left() != part.size)
+         if (static_cast<std::uint8_t>(row[pos]) != 1 || !asItIs(part) || left() != 0)
             return std::nullopt;
-         pos += part.size;
-         part.stored         = static_cast<std::uint32_t>(pos - start);
-         result.failedEvents = part;
+         std::uint32_t table = 0;
+         for (int i = 0; part.size >= 4 && i < 4; ++i)
+            table |= std::uint32_t{static_cast<std::uint8_t>(row[start + 5 + i])} << (8 * i);
+         if (table == 0)
+            return std::nullopt;
+         result.deltaCommits = part;
       }
       return result;
    }
