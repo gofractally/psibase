@@ -56,30 +56,15 @@ export type Fresh = { bridge: 1; type: "fresh"; id: string };
  */
 export type Posted = { bridge: 1; type: "posted"; id: string; ok: boolean; by: string };
 const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+export type Message = Ask | Heard | Answer | Post | Want | Posted | Here | Fresh;
 /**
- * Sending page to window: "which network are you?", asked to CONNECT that
- * network here (the front page's "Add a network"). No account is needed
- * to answer: what is answered is that network's own public word.
- */
-export type WhichNetwork = { bridge: 1; type: "network"; id: string };
-/**
- * Window to sending page: its network's id; `claim`: that its block
- * producers are its own, with the proof (BYTES), which this
- * network's relay checks when the person connects it; `name`: its proven
- * name the same way (no bytes where it has none it can prove yet). Advice
- * until relay has checked it.
- */
-export type Offered = { bridge: 1; type: "offered"; id: string; chain: string; claim: Uint8Array; name: Uint8Array };
-export type Message = Ask | Heard | Answer | Post | Want | Posted | Here | Fresh | WhichNetwork | Offered;
-/**
- * BYTES STAY BYTES between the pages: a proof, a claim, a name's proof
- * cross from window to window as a `Uint8Array` (a window message copies
+ * BYTES STAY BYTES between the pages: a proof
+ * crosses from window to window as a `Uint8Array` (a window message copies
  * one as it is). Nothing here makes text of them.
  */
 const bytes = (v: unknown, most: number, least = 1): v is Uint8Array => v instanceof Uint8Array && v.length >= least && v.length <= most;
-/** The most a transfer's proof may be (relay's 32 KiB), and the most of what a network says of itself. */
+/** The most a transfer's proof may be (relay's 32 KiB). */
 const MOST_PROOF = 32 * 1024;
-const MOST_CLAIM = 1024 * 1024;
 
 const keys = (value: object, ...names: string[]) => Object.keys(value).length === names.length && names.every((name) => name in value);
 
@@ -113,12 +98,6 @@ export const readMessage = (data: unknown): Message | null => {
         case "want":
             return keys(m, "bridge", "type", "id", "changes") && typeof m.changes === "number" && Number.isInteger(m.changes) && m.changes >= 0 && m.changes <= 0xffffffff
                 ? { bridge: 1, type: "want", id: m.id, changes: m.changes }
-                : null;
-        case "network":
-            return keys(m, "bridge", "type", "id") ? { bridge: 1, type: "network", id: m.id } : null;
-        case "offered":
-            return keys(m, "bridge", "type", "id", "chain", "claim", "name") && chain(m.chain) && bytes(m.claim, MOST_CLAIM) && bytes(m.name, MOST_CLAIM, 0)
-                ? { bridge: 1, type: "offered", id: m.id, chain: m.chain, claim: m.claim, name: m.name }
                 : null;
         case "posted":
             return keys(m, "bridge", "type", "id", "ok", "by") && typeof m.ok === "boolean" && typeof m.by === "string" && (m.by === "" || ACCOUNT.test(m.by))

@@ -14,13 +14,21 @@ server = "r-relay"
 # chains are registered, the consensus held for one, whether a checkpoint is
 # held, whether a message is delivered and the next number not delivered,
 # and this chain's id. Besides them the host serves the app's client plugin.
-# The site: the client plugin (`/client/client-plugin.wasm`), which the build
-# puts in ../client-plugin/dist.
+# The site: the page (../ui: the networks this one is connected to, and
+# adding one; a view of the client plugin) and the client plugin
+# (`/client/client-plugin.wasm`), which the build puts in ../client-plugin/dist.
 data = [
+    { src = "../ui/dist", dst = "/" },
     { src = "../client-plugin/dist", dst = "/" },
 ]
 postinstall = [
     { sender = "relay", service = "http", method = "setPublic", data = { isPublic = true } },
+    # The page is one document for every address under it (`/add`,
+    # `/network/<name>`), which are no files of the site.
+    { sender = "relay", service = "sites", method = "enablespa", data = { enable = true } },
+    # The Bridge page's policy (Bridge/service/Cargo.toml): the default
+    # policy with the key vault's frame and the dock as the one ancestor.
+    { sender = "relay", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}};frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';" } },
 ]
 
 [dependencies]

@@ -23,6 +23,7 @@
             "packages/user/Ipfs/ui",
             "packages/user/AppStore/ui",
             "packages/user/Bridge/ui",
+            "packages/user/Relay/ui",
             "packages/user/Contacts/ui",
             "packages/user/Profiles/ui",
             "packages/user/Www/ui",
