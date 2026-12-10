@@ -6,7 +6,7 @@
 //! the rules' READS (`bridge_core::judge`) over this same binding.
 
 use crate::tables::*;
-use bridge_core::{Account, Addr, Amount, Chain, ChainId, ChannelId, Event, Heard, Look, Received, Result, Tid, TokenInfo, Wrapped};
+use bridge_core::{Account, Addr, Amount, Chain, ChainId, ChannelId, Event, Heard, Look, Received, Result, Tally, Tid, TokenInfo, Totals, Wrapped};
 use relay::core::{CheckpointClaim, EventsClaim};
 use relay::Record;
 use psibase::services::token_types::Precision;
@@ -81,6 +81,40 @@ impl Chain for OnChain {
     }
     fn set_vault_chain(&mut self, tag: u128, chain: &ChainId) {
         VaultTable::read_write().put(&VaultRow { tagHi: (tag >> 64) as u64, tagLo: tag as u64, chain: *chain }).unwrap();
+    }
+    fn totals(&self, chain: &ChainId, token: Tid) -> Totals {
+        TotalsTable::with_service(crate::SERVICE).get_index_pk().get(&(*chain, token)).map(|row| totals_of(&row)).unwrap_or_default()
+    }
+    fn put_totals(&mut self, chain: &ChainId, token: Tid, totals: &Totals) {
+        let (sent, received, returned, sent_day, received_day) = (hi_lo(totals.sent.units), hi_lo(totals.received.units), hi_lo(totals.returned.units), hi_lo(totals.sent_that_day.units), hi_lo(totals.received_that_day.units));
+        TotalsTable::read_write()
+            .put(&TotalsRow {
+                chain: *chain,
+                token,
+                sent: totals.sent.transfers,
+                sentHi: sent.0,
+                sentLo: sent.1,
+                received: totals.received.transfers,
+                receivedHi: received.0,
+                receivedLo: received.1,
+                returned: totals.returned.transfers,
+                returnedHi: returned.0,
+                returnedLo: returned.1,
+                day: totals.day,
+                sentDay: totals.sent_that_day.transfers,
+                sentDayHi: sent_day.0,
+                sentDayLo: sent_day.1,
+                receivedDay: totals.received_that_day.transfers,
+                receivedDayHi: received_day.0,
+                receivedDayLo: received_day.1,
+            })
+            .unwrap();
+    }
+    fn day(&mut self) -> u32 {
+        // This chain's block time, as relay reads it: the one clock.
+        let native = psibase::KvHandle::new(psibase::DbId::Native, &[], psibase::KvMode::Read);
+        let seconds = psibase::kv_get::<psibase::StatusRow, _>(&native, &psibase::status_key()).unwrap().unwrap().current.time.floor::<psio::time::Seconds>().ticks();
+        (seconds / 86_400).max(0) as u32
     }
     fn voided(&self, channel: &ChannelId, seq: u64) -> Option<bridge_core::VoidedRow> {
         VoidedTable::with_service(crate::SERVICE).get_index_pk().get(&(*channel, seq)).map(|row| bridge_core::VoidedRow { chain: row.chain, hash: row.bodyHash, paid: row.paid })
@@ -192,4 +226,21 @@ pub fn home_name(token: Tid) -> Option<String> {
     let record = Tokens::call().getToken(token)?;
     let symbol = (record.symbol.value != 0).then(|| record.symbol.to_string().to_uppercase()).filter(|symbol| bridge_core::payload::is_name(symbol));
     symbol.or_else(|| Tokens::call().getName(token).map(|named| named.name).filter(|name| bridge_core::payload::is_name(name)))
+}
+
+fn hi_lo(units: u128) -> (u64, u64) {
+    ((units >> 64) as u64, units as u64)
+}
+
+/// A totals row, as the rules count it.
+pub fn totals_of(row: &TotalsRow) -> Totals {
+    let tally = |transfers: u64, hi: u64, lo: u64| Tally { transfers, units: ((hi as u128) << 64) | lo as u128 };
+    Totals {
+        sent: tally(row.sent, row.sentHi, row.sentLo),
+        received: tally(row.received, row.receivedHi, row.receivedLo),
+        returned: tally(row.returned, row.returnedHi, row.returnedLo),
+        day: row.day,
+        sent_that_day: tally(row.sentDay, row.sentDayHi, row.sentDayLo),
+        received_that_day: tally(row.receivedDay, row.receivedDayHi, row.receivedDayLo),
+    }
 }

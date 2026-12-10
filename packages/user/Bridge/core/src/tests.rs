@@ -1113,6 +1113,50 @@ fn a_memo_names_no_network_where_none_is_confirmed_and_cuts_a_long_name_never_it
 }
 
 #[test]
+fn the_totals_of_a_network_and_token_count_every_crossing_each_way_and_the_day_of_the_last() {
+    let mut w = all_endorsed(2);
+    let t = w.home_token(A);
+    let tally = |transfers: u64, units: u128| Tally { transfers, units };
+    // Nothing crossed: all zero, on both.
+    assert_eq!(w.nodes[A].totals(&chain_id(B), t), Totals::default());
+    // 1. Two transfers A -> B on one day: counted as SENT on A when they leave, as RECEIVED on B when they arrive.
+    w.nodes[A].deposit_and_send(ALICE, t, 400, &chain_id(B), BOB).unwrap();
+    w.nodes[A].deposit_and_send(ALICE, t, 100, &chain_id(B), BOB).unwrap();
+    let day = (w.nodes[A].now / DAY) as u32;
+    assert_eq!(w.nodes[A].totals(&chain_id(B), t), Totals { sent: tally(2, 500), day, sent_that_day: tally(2, 500), ..Totals::default() });
+    let wt_none = w.wrapped_on(B, A, t);
+    assert_eq!(wt_none, None);
+    w.carry_all(A, B);
+    let wt = w.wrapped_on(B, A, t).unwrap();
+    assert_eq!(w.nodes[B].totals(&chain_id(A), wt), Totals { received: tally(2, 500), day, received_that_day: tally(2, 500), ..Totals::default() });
+    // 2. THE NEXT DAY one goes back: the day's figures are of that day; the totals keep everything.
+    w.pass(DAY);
+    w.nodes[B].tx(|n| send(n, BOB, wt, 300, &chain_id(A), ALICE, 2)).unwrap();
+    assert_eq!(w.nodes[B].totals(&chain_id(A), wt), Totals { sent: tally(1, 300), received: tally(2, 500), day: day + 1, sent_that_day: tally(1, 300), ..Totals::default() });
+    // 3. NOT RECEIVED IN TIME, voided and given back: it stays counted as sent, and is counted as returned.
+    let body = w.nodes[B].outbox[0].body.clone();
+    w.pass(2 * DAY);
+    let notice = w.void(B, 0, A).unwrap();
+    assert_eq!(w.receive(A, notice, B), Ok(Outcome::Voided));
+    assert_eq!(w.nodes[B].refund(&channel_id(B, A, 0), 0, &body), Ok(Outcome::Refunded));
+    let after = w.nodes[B].totals(&chain_id(A), wt);
+    assert_eq!((after.sent, after.returned, after.received), (tally(1, 300), tally(1, 300), tally(2, 500)));
+    // (It came back two days later: the day is that day, on which nothing was sent or received.)
+    assert_eq!((after.day, after.sent_that_day, after.received_that_day), (day + 3, tally(0, 0), tally(0, 0)));
+    // A refused transaction counts nothing.
+    let before = w.nodes[A].totals(&chain_id(B), t);
+    assert!(w.nodes[A].tx(|n| send(n, ALICE, t, 0, &chain_id(B), BOB, 7)).is_err());
+    assert_eq!(w.nodes[A].totals(&chain_id(B), t), before);
+    // Amounts are 128 bits wide: the largest 64-bit amount, many times, is exact.
+    let mut big = Totals::default();
+    for _ in 0..3 {
+        big = big.with(Crossing::Sent, u64::MAX, 5);
+    }
+    assert_eq!(big.sent, tally(3, 3 * (u64::MAX as u128)));
+    w.check();
+}
+
+#[test]
 fn two_notices_of_one_void_record_once_and_one_refund_pays() {
     let mut w = all_endorsed(2);
     let t = w.home_token(A);

@@ -123,6 +123,44 @@ pub mod tables {
             (self.channel, self.seq)
         }
     }
+
+    /// WHAT HAS CROSSED BETWEEN THIS CHAIN AND ONE OTHER, OF ONE TOKEN
+    /// (`bridge_core::Totals`): how many transfers and how much, each way,
+    /// since the first and on the day of the last. ONE ROW for a (chain,
+    /// token), written in place by every crossing; no row and no event is
+    /// added for a transfer. For display only: no rule reads it. An amount
+    /// is 128 bits, as two halves.
+    #[table(name = "TotalsTable", index = 6)]
+    #[derive(Debug, Clone, PartialEq, Eq, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct TotalsRow {
+        pub chain: Checksum256,
+        /// The token's number here.
+        pub token: u32,
+        pub sent: u64,
+        pub sentHi: u64,
+        pub sentLo: u64,
+        pub received: u64,
+        pub receivedHi: u64,
+        pub receivedLo: u64,
+        pub returned: u64,
+        pub returnedHi: u64,
+        pub returnedLo: u64,
+        /// Days since 1970, by block time: the day of the last crossing,
+        /// which the four below are of.
+        pub day: u32,
+        pub sentDay: u64,
+        pub sentDayHi: u64,
+        pub sentDayLo: u64,
+        pub receivedDay: u64,
+        pub receivedDayHi: u64,
+        pub receivedDayLo: u64,
+    }
+    impl TotalsRow {
+        #[primary_key]
+        fn pk(&self) -> (Checksum256, u32) {
+            (self.chain, self.token)
+        }
+    }
 }
 
 #[psibase::service(name = "bridge", tables = "tables")]
