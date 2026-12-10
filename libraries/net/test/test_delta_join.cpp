@@ -2120,9 +2120,11 @@ TEST_CASE("delta join: a joiner given a set within a change of consensus takes t
              http::deltaJoin(sharedOf(none),
                              {.from = firstServer.address, .trustedHead = first.id(6)});
           });
+      // (the node has removed nothing: it never had an older set)
       CHECK(why == firstServer.address +
-                       ": this node's delta sets below block 3 have been removed: a newer set is "
-                       "attested and has replaced them");
+                       ": this node has no delta set below block 3: its oldest is the one at "
+                       "block 3, and it has removed none since it started. There is no older "
+                       "set to join from here");
       CHECK(!stored(none).first.has_value());
       CHECK(stored(none).second.rows == 0);
       CHECK(!sd::joinIsUnfinished(sharedOf(none).root()));
@@ -2194,6 +2196,32 @@ TEST_CASE("delta join: a set that is not below the block asked for is refused",
    REQUIRE(feed(join, frames, ~std::size_t{0}));
    std::vector<std::string> notes;
    CHECK(join.finish(notes).head == std::optional{std::pair{trusted - 1, chain.id(trusted - 1)}});
+}
+
+// A joiner that asks for a set from before a node's oldest one is told
+// the true reason: the node has removed nothing, it has no older set.
+// (What a node says that did remove its older sets: test_state_deltas.cpp,
+// "the merge thread".)
+TEST_CASE("delta join: a node asked for a set before its oldest says it has none",
+          "[deltas][delta-join][fallback][no-older]")
+{
+   TEST_START(logger);
+   Chain chain{30};
+   REQUIRE(!chain.sets().empty());
+   const BlockNum oldest = chain.sets().begin()->first;
+   TempDatabase   db;
+   auto           asks = options(chain.id(26), 3);
+   asks.setBefore      = oldest;
+   sd::Join   join{sharedOf(db), asks};
+   const auto frames = chain.serve(join.request());
+   REQUIRE(frames.size() == 1);
+   REQUIRE(!frames[0].empty());
+   CHECK(frames[0][0] == sd::frameError);
+   CHECK(std::string(frames[0].begin() + 1, frames[0].end()) ==
+         "this node has no delta set below block " + std::to_string(oldest) +
+             ": its oldest is the one at block " + std::to_string(oldest) +
+             ", and it has removed none since it started. There is no older set to join from "
+             "here");
 }
 
 // The same case from the file of doc/consensus/vectors, join-fallback.json:
