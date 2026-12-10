@@ -5,6 +5,7 @@
 #include <psibase/ForkDb.hpp>
 #include <psibase/Socket.hpp>
 #include <psibase/net_base.hpp>
+#include <psibase/stateDeltaMerger.hpp>
 #include <psio/reflect.hpp>
 #include <psibase/finally.hpp>
 #include <psio/to_hex.hpp>
@@ -2454,12 +2455,18 @@ namespace psibase::net
          std::vector<BlockNum> told;
          // The checkpoints this node has committed to
          std::vector<BlockNum> committed;
+         // What the merge thread's slot held when it was read last
+         std::optional<std::pair<std::uint32_t, Checksum256>> slotSeen;
          std::uint64_t         commitsMade     = 0;
          std::uint64_t         commitsReceived = 0;
          std::uint64_t         revealsSent     = 0;
          std::uint64_t         revealsReceived = 0;
       };
       DeltaAttestState deltaAttestState;
+      // The slot of this node's merge thread, if it has one: the last
+      // checkpoint it finished and its set. Read after each block, never
+      // waited for.
+      std::shared_ptr<state_delta::Slot> delta_set_slot;
 
       // The newest set that became attested while this node ran
       const std::optional<std::pair<BlockNum, DeltaSetRef>>& delta_set_attested() const
@@ -2521,6 +2528,16 @@ namespace psibase::net
       // ids the producers can now be told
       void delta_attest_tick()
       {
+         // The merge thread's slot: read, never waited for
+         if (delta_set_slot)
+         {
+            auto finished = delta_set_slot->last();
+            if (finished && finished != deltaAttestState.slotSeen)
+            {
+               deltaAttestState.slotSeen = finished;
+               delta_set_finished(finished->first, finished->second);
+            }
+         }
          for (const auto& [block, set] : chain().takeDeltaSetsAttested())
          {
             PSIBASE_LOG(logger, info)
