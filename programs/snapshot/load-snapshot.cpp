@@ -50,11 +50,12 @@ void read_footer_row(SnapshotFooter& footer, std::span<const char> key, std::spa
 {
    if (key.size() == 3 && key[0] == 0 && key[1] == StateChecksum::table && key[2] == 0)
    {
-      footer.hash = psio::from_pssz<StateChecksum>(value);
+      // (exactly its packing: L3 of doc/consensus/header-v2.md)
+      footer.hash = psibase::exactPssz<StateChecksum>(value);
    }
    else if (key.size() >= 3 && key[0] == 0 && key[1] == StateSignature::table && key[2] == 0)
    {
-      footer.signatures.push_back(psio::from_pssz<StateSignature>(value));
+      footer.signatures.push_back(psibase::exactPssz<StateSignature>(value));
    }
 }
 
@@ -346,6 +347,11 @@ int read(std::uint32_t          chain,
             // form.
             psibase::check(psio::validate_pssz<psibase::Block>(value).ok(),
                            "blockLog: not a block");
+            // ... and exactly the packing of the block it holds (L3 of
+            // doc/consensus/header-v2.md): the row written is made of
+            // the block read
+            psibase::check(psibase::isExactPssz<psibase::Block>(value),
+                           "blockLog: its bytes are not exactly the packing of what they hold");
             auto block = psio::from_pssz<psibase::Block>(psio::trusted{value});
             psibase::check(block.header.blockNum == num, "wrong key in blockLog");
             auto row = psibase::toStored(block);

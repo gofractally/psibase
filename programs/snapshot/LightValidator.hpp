@@ -239,7 +239,10 @@ namespace psibase
                                   const SignedBlock&    block)
       {
          check(!!block.auxConsensusData, "BFT requires auxConsensusData to prove irreversibility");
-         auto confirms = psio::from_pssz<BlockConfirm>(*block.auxConsensusData);
+         // (exactly a packed BlockConfirm: L3 of
+         // doc/consensus/header-v2.md)
+         auto confirms =
+             psibase::exactPssz<BlockConfirm>(std::span<const char>{*block.auxConsensusData});
          auto blockId  = getBlockId(confirms.blockNum);
 
          check(confirms.commits.size() >= strongThreshold(consensus), "Not enough confirmations");
