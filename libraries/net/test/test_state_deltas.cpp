@@ -11,6 +11,7 @@
 #include <psibase/node.hpp>
 #include <psibase/stateDelta.hpp>
 #include <psibase/stateDeltaMerger.hpp>
+#include <psibase/stateDeltaStream.hpp>
 
 #include <boost/asio/io_context.hpp>
 
@@ -692,6 +693,25 @@ TEST_CASE("state deltas: the merge thread makes each checkpoint's set and the pr
          INFO("block " << number);
          CHECK(std::filesystem::exists(sd::blockDeltaFile(deltas, chain.get_block_id(number))));
       }
+      // A joiner that asks this node for a set from before the attested
+      // one is told what became of the older ones. (A node that removed
+      // nothing and has no older set says that: test_delta_join.cpp.)
+      CHECK(sd::prune::heldOf(deltas).removedFiles > 0);
+      std::vector<sd::Bytes> frames;
+      sd::serve(
+          shared, deltas, sd::Request{1, std::nullopt, true, through},
+          [&](sd::Bytes frame)
+          {
+             frames.push_back(std::move(frame));
+             return true;
+          },
+          std::chrono::milliseconds{0});
+      REQUIRE(frames.size() == 1);
+      REQUIRE(!frames[0].empty());
+      CHECK(frames[0][0] == sd::frameError);
+      CHECK(std::string(frames[0].begin() + 1, frames[0].end()) ==
+            "this node's delta sets below block " + std::to_string(through) +
+                " have been removed: a newer set is attested and has replaced them");
    }
 
    // Other parameters than the node's merged deltas were made with: the
