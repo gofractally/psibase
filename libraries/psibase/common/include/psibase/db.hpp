@@ -57,6 +57,23 @@ namespace psibase
       /// [[doc(hidden)]]
       numChainDatabases,
 
+      /// The `events` database of index thread 1
+      ///
+      /// Written only by the index services that run on that thread, which
+      /// see it as their standard database and never by this number; read
+      /// by everything else, by this number, as the block before left it.
+      ///
+      /// The database of index thread `t` (1 to 3) has the number
+      /// `16 + t`. Thread 0 is the history index and its database is
+      /// `writeOnly`; 16 is not a database, and not one a service may open.
+      events1 = 17,
+
+      /// The `events` database of index thread 2
+      events2,
+
+      /// The `events` database of index thread 3
+      events3,
+
       /// [[doc(hidden)]]
       beginIndependent = 64,
 
@@ -137,6 +154,9 @@ namespace psibase
                      blockLog,
                      blockProof,
                      prevAuthServices,
+                     events1,
+                     events2,
+                     events3,
                      subjective,
                      nativeSubjective,
                      session,
