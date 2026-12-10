@@ -27,12 +27,15 @@
 // it names are there. A node that starts again goes on from its state
 // file; a merge that was under way is made again from its inputs.
 //
-// Not here yet: the removal of the files an attested set has replaced
-// (doc/consensus/delta-set-attestation.md, section 11). Nothing is
-// removed.
+// Between its other work the thread removes the delta files that an
+// attested set has replaced (stateDeltaPrune.hpp: the rule, and why a
+// stop at any point is safe). The attested set is read from the state
+// at the head; that its revealing block is irreversible is the node's
+// own word (prune::noteIrreversible), not a header's.
 
 #include <psibase/db.hpp>
 #include <psibase/stateDelta.hpp>
+#include <psibase/stateDeltaPrune.hpp>
 
 #include <atomic>
 #include <condition_variable>
@@ -92,8 +95,12 @@ namespace psibase::state_delta
       // `deltas`: the directory of the node's block deltas. The state
       // that is there is taken up before the thread starts: parameters
       // that are not allowed, or other parameters than the node's merged
-      // deltas were made with, are refused here (Fault).
-      MergeThread(SharedDatabase database, std::filesystem::path deltas, Parameters params);
+      // deltas were made with, are refused here (Fault). `slowestRate`:
+      // the slowest supported rate, bits a second (prune::Pruner::rate).
+      MergeThread(SharedDatabase        database,
+                  std::filesystem::path deltas,
+                  Parameters            params,
+                  std::uint64_t         slowestRate = prune::defaultRate);
       // The thread ends at its next step. What it had not finished is
       // made again when the node starts.
       ~MergeThread();
@@ -111,6 +118,7 @@ namespace psibase::state_delta
       SharedDatabase          _database;
       std::filesystem::path   _deltas;
       Merger                  _merger;
+      prune::Pruner           _pruner;
       std::atomic<bool>       _stop{false};
       std::atomic<bool>       _stopped{false};
       std::mutex              _mutex;
