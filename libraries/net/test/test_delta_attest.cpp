@@ -18,6 +18,7 @@
 #include <psibase/deltaAttest.hpp>
 #include <psibase/deltaJoin.hpp>
 #include <psibase/deltaProof.hpp>
+#include <psibase/deltaProofVerify.hpp>
 #include <psibase/log.hpp>
 #include <psibase/message_serializer.hpp>
 #include <psibase/mock_routing.hpp>
@@ -395,6 +396,59 @@ namespace
          return e.what();
       }
       return {};
+   }
+
+   // Steps 1 and 2 of a join by an attested set
+   // (psibase/deltaProofVerify.hpp): what a node with no state finds in
+   // `proof`, knowing the id of the chain's first block and nothing
+   // else; or what it refuses the proof with.
+   struct Checked
+   {
+      std::optional<delta_proof::Attested> found;
+      std::string                          refused;
+   };
+   Checked checked(const Checksum256& genesis, const DeltaSetProof& proof)
+   {
+      TempDatabase db;
+      auto         system = db.getSystemContext();
+      WasmMemoryCache::instance().init(*system);
+      Checked result;
+      {
+         ForkDb chain{system.get()};
+         try
+         {
+            result.found = verifyDeltaProof(chain, genesis, proof);
+         }
+         catch (std::exception& e)
+         {
+            result.refused = e.what();
+            // (a refusal says why)
+            CHECK(!result.refused.empty());
+         }
+      }
+      WasmMemoryCache::instance().cleanup(*system);
+      db.sharedState->addSystemContext(std::move(system));
+      return result;
+   }
+   // The proof is refused, and for this reason
+   void refusedFor(const Checksum256&   genesis,
+                   const DeltaSetProof& proof,
+                   std::string_view     why,
+                   std::string_view     what)
+   {
+      INFO(what);
+      const auto result = checked(genesis, proof);
+      CHECK(!result.found.has_value());
+      INFO("refused with: " << result.refused);
+      CHECK(result.refused.find(why) != std::string::npos);
+   }
+   // The header of a node's block as a record holds it
+   template <typename Node>
+   std::vector<char> lightHeader(Node& node, BlockNum num)
+   {
+      const auto block = node.chain().get_block_by_num(num);
+      REQUIRE(block.has_value());
+      return ForkDb::lightHeaderBytes((*block)->block().header().unpack());
    }
 }  // namespace
 
@@ -1411,6 +1465,215 @@ TEST_CASE("delta attest: the proof a node gives a joiner", "[delta-attest][node]
    REQUIRE(first.has_value());
    const auto& proof = *first;
 
+   // Steps 1 and 2 of a join by the attested set: a node with no state
+   // that knows the id of the chain's first block, and nothing else,
+   // accepts the proof a node made.
+   const auto genesis = nodes[0].chain().get_block_id(2);
+   const auto proven  = ForkDb::readLightHeader(proof.reveal.headers.back()).header.blockNum;
+   {
+      const auto result = checked(genesis, proof);
+      INFO("refused with: " << result.refused);
+      REQUIRE(result.found.has_value());
+      CHECK(result.found->reveal == proof.reveal.reveal);
+      CHECK(result.found->revealId == nodes[0].chain().get_block_id(proof.reveal.reveal));
+      CHECK(result.found->set == ref);
+      CHECK(result.found->proven == proven);
+      CHECK(result.found->changes == 2);
+   }
+   // And refuses it when any part of it is not the chain's.
+   {
+      auto refused = [&](const DeltaSetProof& bad, std::string_view why, std::string_view what)
+      { refusedFor(genesis, bad, why, what); };
+      refusedFor(sha256("another chain", 13), proof, "not at the chain's first block",
+                 "another chain");
+      // A change of the producers left out: the revealing block is not
+      // under the producers the headers lead to.
+      {
+         auto bad = proof;
+         bad.changes.resize(1);
+         refused(bad, "a change of the producers is missing or under way", "a change left out");
+         bad.changes.clear();
+         refused(bad, "the proof has no header of the chain's first block", "no header at all");
+      }
+      // The headers stop inside the change.
+      {
+         auto bad = proof;
+         bad.changes.resize(2);
+         refused(bad, "end inside a change of the producers", "the headers stop in the change");
+      }
+      // Headers out of order, a header that is not exactly a block, a
+      // first header that is not the first block.
+      {
+         auto bad = proof;
+         bad.changes.push_back(bad.changes.back());
+         refused(
+             bad,
+             "the headers of the proof are out of order at block " + std::to_string(changed.end),
+             "a header twice");
+         // (a byte after a block would be a byte of its signature: the
+         // bytes of another block, and exactly its packing)
+         bad = proof;
+         bad.changes[1].resize(bad.changes[1].size() / 2);
+         refused(bad, "header 1 of the proof: ", "half a header");
+         bad            = proof;
+         bad.changes[1] = {1, 2, 3};
+         refused(bad, "header 1 of the proof: ", "bytes that are no block");
+         bad = proof;
+         bad.changes.erase(bad.changes.begin());
+         refused(bad, "the proof begins at block " + std::to_string(changed.start),
+                 "without the first block");
+      }
+      // The end of the change without what proves it.
+      if (bftFirst)
+      {
+         auto bad = proof;
+         auto end = psio::from_pssz<SignedBlock>(bad.changes.back());
+         REQUIRE(end.auxConsensusData.has_value());
+         auto confirm = psio::from_pssz<BlockConfirm>(*end.auxConsensusData);
+         REQUIRE(confirm.nextCommits.has_value());
+         // (a confirm of the old producers alone)
+         confirm.nextCommits.reset();
+         end.auxConsensusData = psio::to_pssz(confirm);
+         bad.changes.back()   = psio::to_pssz(end);
+         refused(bad, "nextCommits required during joint consensus",
+                 "a confirm of the old producers alone");
+         end.auxConsensusData.reset();
+         bad.changes.back() = psio::to_pssz(end);
+         refused(bad, "Consensus data missing for producer change", "the end without a confirm");
+      }
+      // The proof of the revealing block.
+      if (proof.reveal.proofKind == DeltaRevealRecord::blockConfirm)
+      {
+         const auto real = psio::from_pssz<BlockConfirm>(proof.reveal.proof);
+         REQUIRE(real.blockNum == proven);
+         REQUIRE(real.commits.size() >= 3);
+         auto with = [&](const BlockConfirm& confirm)
+         {
+            auto bad         = proof;
+            bad.reveal.proof = psio::to_pssz(confirm);
+            return bad;
+         };
+         // By too few, by one that is no producer, by one named twice,
+         // out of order, of another block, and bytes that are no confirm
+         auto few = real;
+         few.commits.resize(2);
+         refused(with(few), "Not enough confirmations", "a confirm by two of four");
+         auto stranger                    = real;
+         stranger.commits.back().producer = AccountNumber{"zz"};
+         refused(with(stranger), "Not a valid producer: zz", "a confirm by a stranger");
+         auto twice       = real;
+         twice.commits[1] = twice.commits[0];
+         refused(with(twice), "Confirmations must be ordered by producer", "one producer twice");
+         auto unordered = real;
+         std::swap(unordered.commits[0], unordered.commits[1]);
+         refused(with(unordered), "Confirmations must be ordered by producer", "out of order");
+         auto other = real;
+         --other.blockNum;
+         refused(with(other), "the BlockConfirm of the proof is of another block",
+                 "a confirm of the block before");
+         auto bad         = proof;
+         bad.reveal.proof = {1, 2, 3};
+         refused(bad, "BlockConfirm: ", "bytes that are no confirm");
+         // The kind of the other consensus, and none
+         bad                  = proof;
+         bad.reveal.proofKind = DeltaRevealRecord::endSignature;
+         refused(bad, "the proof is not of the kind the producers' consensus gives",
+                 "a signature where a confirm is due");
+      }
+      else
+      {
+         // Under CFT the last header commits the revealing block
+         auto bad = proof;
+         if (bad.reveal.headers.size() > 1)
+         {
+            bad.reveal.headers.pop_back();
+            refused(bad,
+                    "block " + std::to_string(proven - 1) +
+                        " does not commit the revealing block " +
+                        std::to_string(proof.reveal.reveal),
+                    "without the header that commits it");
+         }
+         bad                  = proof;
+         bad.reveal.proofKind = DeltaRevealRecord::blockConfirm;
+         refused(bad, "the proof is not of the kind the producers' consensus gives",
+                 "a confirm where a signature is due");
+      }
+      {
+         auto bad             = proof;
+         bad.reveal.proofKind = DeltaRevealRecord::none;
+         refused(bad, "the proof is not of the kind the producers' consensus gives",
+                 "a record without a proof");
+         bad.reveal.proofKind = 7;
+         refused(bad, "the proof is not of the kind the producers' consensus gives",
+                 "a kind there is none of");
+      }
+      // Another set than the header names.
+      {
+         auto bad      = proof;
+         bad.reveal.id = sha256("another set", 11);
+         refused(bad, "does not name the delta set the proof is for", "another set id");
+         bad = proof;
+         ++bad.reveal.through;
+         refused(bad, "does not name the delta set the proof is for", "another checkpoint");
+      }
+      // A header that reveals nothing, headers that are not a chain, no
+      // headers, too many.
+      {
+         auto bad = proof;
+         bad.reveal.headers.clear();
+         refused(bad, "the proof has no headers from its revealing block, or too many",
+                 "no header");
+         bad = proof;
+         bad.reveal.headers.resize(ProducerChangeRecord::maxFinalityDistance + 2,
+                                   bad.reveal.headers.back());
+         refused(bad, "the proof has no headers from its revealing block, or too many",
+                 "258 headers");
+         bad                   = proof;
+         bad.reveal.reveal     = proof.reveal.reveal + 1;
+         bad.reveal.headers[0] = lightHeader(nodes[0], proof.reveal.reveal + 1);
+         refused(bad, "does not name the delta set the proof is for",
+                 "from the block after the revealing one");
+         bad = proof;
+         bad.reveal.headers.push_back(bad.reveal.headers.front());
+         refused(bad,
+                 "the header of block " + std::to_string(proof.reveal.reveal) +
+                     " does not build on the one before it",
+                 "headers that are not a chain");
+         bad = proof;
+         bad.reveal.headers.insert(bad.reveal.headers.begin() + 1,
+                                   lightHeader(nodes[0], proof.reveal.reveal + 2));
+         refused(bad,
+                 "the header of block " + std::to_string(proof.reveal.reveal + 2) +
+                     " does not build on the one before it",
+                 "a header left out");
+      }
+      // A revealing block that is not after the last change: its
+      // producers are not the ones the headers lead to.
+      {
+         auto bad           = proof;
+         bad.reveal.reveal  = changed.end;
+         bad.reveal.headers = {lightHeader(nodes[0], changed.end)};
+         refused(bad,
+                 "the revealing block " + std::to_string(changed.end) +
+                     " is not after the last change of the producers (block " +
+                     std::to_string(changed.end) + ")",
+                 "a reveal at the end of the change");
+      }
+      // A header of the right number under other producers
+      {
+         auto bad             = proof;
+         auto other           = psio::from_pssz<BlockHeader>(bad.reveal.headers[0]);
+         other.consensusState = sha256("other producers", 15);
+         bad.reveal.headers.resize(1);
+         bad.reveal.headers[0] = psio::to_pssz(other);
+         refused(bad, "a change of the producers is missing or under way",
+                 "a header under other producers");
+      }
+      // A database with a state is not checked from the first block.
+      CHECK(refusal([&] { verifyDeltaProof(nodes[0].chain(), genesis, proof); }) ==
+            "the database has a state: the headers are checked from the chain's first block");
+   }
+
    // A node that joined by it keeps it: the headers it was given under
    // the key of block 0, the record under its block. It has it again as
    // it was given, for a join that is continued; it gives none on, having
@@ -1437,6 +1700,12 @@ TEST_CASE("delta attest: the proof a node gives a joiner", "[delta-attest][node]
       logBlock(joiner, through + 1);
       CHECK(delta_proof::build(joiner) == std::optional{proof});
       CHECK(delta_proof::kept(joiner) == std::optional{proof});
+      // (and the next joiner accepts it from this node as from the first)
+      {
+         const auto passedOn = delta_proof::build(joiner);
+         REQUIRE(passedOn.has_value());
+         CHECK(checked(genesis, *passedOn).found.has_value());
+      }
       // A joiner that takes an older set forgets the one it kept
       delta_proof::forgetKept(joiner);
       CHECK(revealRows(joiner) == 0);
