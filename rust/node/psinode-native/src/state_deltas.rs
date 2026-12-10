@@ -50,7 +50,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -161,6 +162,9 @@ struct Shared {
 pub struct StateDeltas {
     shared: Rc<Shared>,
     jobs: Option<Sender<Job>>,
+    /// Set when this is dropped: the thread gives up a block that is not
+    /// complete by then (see `Drop`).
+    stopping: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -172,9 +176,11 @@ impl StateDeltas {
     pub fn new(database: SharedDatabaseRef, directory: Option<PathBuf>) -> Result<StateDeltas> {
         let (jobs, queue) = channel::<Job>();
         let thread_directory = directory.clone();
+        let stopping = Arc::new(AtomicBool::new(false));
+        let thread_stopping = stopping.clone();
         let thread = std::thread::Builder::new()
             .name("state-delta".to_string())
-            .spawn(move || delta_thread(database, thread_directory, queue))
+            .spawn(move || delta_thread(database, thread_directory, queue, thread_stopping))
             .map_err(|e| Error::msg(format!("state delta thread: {e}")))?;
         Ok(StateDeltas {
             shared: Rc::new(Shared {
@@ -186,6 +192,7 @@ impl StateDeltas {
                 totals: RefCell::default(),
             }),
             jobs: Some(jobs),
+            stopping,
             thread: Some(thread),
         })
     }
@@ -358,9 +365,13 @@ impl StateDeltas {
 
 impl Drop for StateDeltas {
     /// The thread finishes the blocks it has (their files are written)
-    /// and ends.
+    /// and ends. A block that is not complete is given up: its session or
+    /// its `PendingDelta` may be dropped only after this (a block context
+    /// that is open when the node thread panics is), and the thread would
+    /// wait for it for ever while this waits for the thread.
     fn drop(&mut self) {
         self.jobs = None;
+        self.stopping.store(true, Ordering::SeqCst);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -372,7 +383,20 @@ struct Row {
     after: Option<Vec<u8>>,
 }
 
-fn delta_thread(database: SharedDatabaseRef, directory: Option<PathBuf>, queue: Receiver<Job>) {
+/// The next message of a block's channel. `None`: the sender is gone, or
+/// the `StateDeltas` is being dropped and nothing has come since.
+fn next_of<T>(channel: &Receiver<T>, stopping: &AtomicBool) -> Option<T> {
+    loop {
+        match channel.recv_timeout(Duration::from_millis(50)) {
+            Ok(message) => return Some(message),
+            Err(RecvTimeoutError::Disconnected) => return None,
+            Err(RecvTimeoutError::Timeout) if stopping.load(Ordering::SeqCst) => return None,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
+fn delta_thread(database: SharedDatabaseRef, directory: Option<PathBuf>, queue: Receiver<Job>, stopping: Arc<AtomicBool>) {
     let shared = match database.attach() {
         Ok(shared) => shared,
         Err(e) => {
@@ -391,7 +415,7 @@ fn delta_thread(database: SharedDatabaseRef, directory: Option<PathBuf>, queue: 
         .map(Duration::from_millis);
     for job in queue {
         let slot = job.slot.clone();
-        let made = make(&shared, job);
+        let made = make(&shared, job, &stopping);
         if let (Some(late), Ok(Some(_))) = (late, &made) {
             std::thread::sleep(late);
         }
@@ -422,7 +446,7 @@ fn publish(slot: &Slot, result: std::result::Result<(Made, Option<Arc<Vec<u8>>>)
 /// One block: the records behind the mark as they come, the value before
 /// each row once, and at the close the canonical bytes and what names
 /// them.
-fn make(shared: &crate::db::SharedDatabase, job: Job) -> Result<Option<(Made, Vec<u8>, Checksum256)>> {
+fn make(shared: &crate::db::SharedDatabase, job: Job, stopping: &AtomicBool) -> Result<Option<(Made, Vec<u8>, Checksum256)>> {
     let before = Database::new(shared.clone(), job.base);
     let _reading = before.start_read()?;
     let mut rows: BTreeMap<(u32, Vec<u8>), Row> = BTreeMap::new();
@@ -430,7 +454,7 @@ fn make(shared: &crate::db::SharedDatabase, job: Job) -> Result<Option<(Made, Ve
     let (mut writes, mut written_bytes) = (0u64, 0u64);
     let mut failed: Option<Error> = None;
     // (ends when the session has ended: the log's sender is gone)
-    while let Ok(segment) = job.records.recv() {
+    while let Some(segment) = next_of(&job.records, stopping) {
         let started = Instant::now();
         crate::db::read_write_log(&segment, |database, key, value| {
             writes += 1;
@@ -453,7 +477,7 @@ fn make(shared: &crate::db::SharedDatabase, job: Job) -> Result<Option<(Made, Ve
         });
         time += started.elapsed();
     }
-    let Ok(block_id) = job.closed.recv() else {
+    let Some(block_id) = next_of(&job.closed, stopping) else {
         return Ok(None);
     };
     if let Some(e) = failed {

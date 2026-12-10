@@ -332,7 +332,7 @@ class Capture:
         # The node the material is captured from: the Rust node when
         # --psinode-rs names it (the fixtures are then what that node
         # wrote: regression vectors, not a comparison with another node).
-        self.rust = bool(args.psinode_rs)
+        self.rust = bool(getattr(args, 'psinode_rs', None))
         self.psinode = os.path.abspath(args.psinode_rs) if self.rust else os.path.join(self.build, 'psinode')
         if self.rust:
             # (where the Rust node finds the packages and services of the build)
@@ -553,11 +553,11 @@ class Capture:
                     if m and not re.fullmatch(r'\d+ bytes', m.group(1)):
                         messages.add(m.group(1))
         with open(os.path.join(self.out, scenario, 'messages-logged.txt'), 'w') as f:
-            f.write('# peer messages as the C++ nodes logged them (Sending message: / Received message:), each once\n')
+            f.write('# peer messages as the nodes logged them (Sending message: / Received message:), each once\n')
             for text in sorted(messages):
                 f.write(text + '\n')
         with open(os.path.join(self.out, scenario, 'block-ids.txt'), 'w') as f:
-            f.write('# block ids as the C++ nodes logged them: number, id, where\n')
+            f.write('# block ids as the nodes logged them: number, id, where\n')
             for ident in sorted(reported):
                 f.write('%d %s %s\n' % (int(ident[:8], 16), ident, ','.join(sorted(reported[ident]))))
 
@@ -951,7 +951,13 @@ class Capture:
         self.step('create-snapshot --blocks %s' % source.hostname,
                   lambda: self.snapshot(source, os.path.join(out, source.hostname + '.snapshot')))
         e = self.node(cluster, 'e', start=False)
-        self.step('load-snapshot into e', lambda: e.run_psibase(['load-snapshot', e.dir, snap]), required=True)
+        def load():
+            if self.rust:
+                # (beside the node: psinode-rs-load-snapshot)
+                subprocess.run([self.psinode + '-load-snapshot', e.dir, snap], check=True, timeout=300)
+            else:
+                e.run_psibase(['load-snapshot', e.dir, snap])
+        self.step('load-snapshot into e', load, required=True)
         # (e is a name of this capture, on a database that was loaded a
         # moment ago: nothing was ever signed as e. The harness does not say
         # so by itself for a directory that is not empty, psinode.py

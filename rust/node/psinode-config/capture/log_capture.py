@@ -177,7 +177,13 @@ class Capture:
     def __init__(self, args):
         self.args = args
         self.build = os.path.abspath(args.build)
-        self.psinode = os.path.join(self.build, 'psinode')
+        # The node whose log is captured: the Rust node when --psinode-rs
+        # names it (the fixtures are then what that node wrote: regression
+        # vectors, not a comparison with another node).
+        self.psinode = os.path.abspath(args.psinode_rs) if args.psinode_rs else os.path.join(self.build, 'psinode')
+        if args.psinode_rs:
+            # (where the Rust node finds the packages and services of the build)
+            os.environ['PSINODE_RS_PREFIX'] = self.build
         self.psibase = os.path.join(self.build, 'rust', 'release', 'psibase')
         self.out = os.path.abspath(args.out)
         self.work = args.work
@@ -385,6 +391,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True)
     parser.add_argument('--out', required=True, help='directory for the full capture')
+    parser.add_argument('--psinode-rs', help='capture from this Rust node instead of the C++ psinode of --build')
     parser.add_argument('--work')
     parser.add_argument('--keep', action='store_true')
     parser.add_argument('--seconds', type=int, default=12, help='how long the workload goes on after it is set up')

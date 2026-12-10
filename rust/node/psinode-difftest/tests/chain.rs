@@ -1,5 +1,6 @@
-//! T01 and T02 against what the C++ node stored (fixture F1: the snapshot
-//! files `psibase create-snapshot --blocks` writes).
+//! T01 and T02 against what the node of the capture stored (the Rust node
+//! since 2026-12-09, `NOTES.md`; fixture F1: the snapshot files
+//! `create-snapshot --blocks` writes).
 //!
 //! Runs over the fixtures stored in `fixtures/` and, when
 //! `PSINODE_DIFFTEST_CORPUS` names a directory, over a full capture too.

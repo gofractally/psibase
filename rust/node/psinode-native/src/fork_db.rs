@@ -1754,6 +1754,15 @@ impl ForkDb {
             Ok(header) if psibase::block_id(&header) == *id => {}
             _ => return Ok(None),
         }
+        // A block still in memory goes out with the signature and the
+        // consensus data it has there, as `get` gives them: a block this
+        // node produced carries the commits of the block it commits
+        // (`set_produced_block_data`), which no row holds. Without them a
+        // BFT block that ends a joint consensus is refused by every peer
+        // ("Missing irreversibility proof").
+        if let Some(block) = self.blocks.get(id) {
+            return Ok(Some((row, block.block.signature.clone(), block.block.auxConsensusData.clone())));
+        }
         let proof = db.kv_get::<Vec<u8>, _>(DbId::BlockProof, &block_num)?.unwrap_or_default();
         Ok(Some((row, proof, self.get_block_data(id)?)))
     }

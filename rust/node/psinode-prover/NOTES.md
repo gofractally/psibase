@@ -199,7 +199,7 @@ boot` did not get its next transaction out in 4 s and the boot failed
 
 330 checks passed, 0 failed, 24 notes.
 
-**Signatures made by C++, verified in Rust** (`tests/cpp_signatures.rs`):
+**Signatures a node made, verified in Rust** (`tests/node_signatures.rs`; the recordings are of the Rust node since 2026-12-09, of the C++ node before: the numbers below are of the C++ run):
 
 | Source | Count |
 |---|---|

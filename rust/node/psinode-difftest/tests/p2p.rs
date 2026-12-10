@@ -1,4 +1,5 @@
-//! T05 against what C++ nodes sent each other (fixture F2: the recordings
+//! T05 against what the nodes of the capture sent each other (the Rust node
+//! since 2026-12-09, `NOTES.md`; fixture F2: the recordings
 //! `p2p-tap` and `ws-relay` make), and T02's ids and signature preimages
 //! against the same traffic.
 //!
@@ -246,11 +247,11 @@ fn a_tap_receives_the_chain_in_order() {
     assert!(taps > 0, "no tap recording");
 }
 
-/// The ids Rust computes for captured blocks are the ids the C++ nodes
-/// logged ("Produced block", "Accepted block", ...): `block-ids.txt` beside
+/// The ids Rust computes for captured blocks are the ids the nodes of the
+/// capture logged ("Produced block", "Accepted block", ...): `block-ids.txt` beside
 /// the recordings.
 #[test]
-fn block_ids_are_the_ids_cpp_logged() {
+fn block_ids_are_the_ids_the_nodes_logged() {
     let mut compared = 0;
     let mut dirs: BTreeSet<PathBuf> = BTreeSet::new();
     for (path, _) in recordings() {

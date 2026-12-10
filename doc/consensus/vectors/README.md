@@ -29,7 +29,8 @@ implementations.
 ## `peer-messages.json`
 
 One JSON array of objects. Every object has a `name` (its own), a `kind` and
-a `source`: `captured` (bytes a C++ psinode 0.29.0 sent, possibly followed by
+a `source`: `captured` (bytes a node sent: the Rust node on 2026-12-09, since the
+block header has `trxHash` and `previousDelta`; a C++ psinode 0.29.0 before; possibly followed by
 where in the stored capture) or `constructed` (built by the generator from
 fixed values; none today). Bytes and checksums are lower-case hex, account
 names are text, 64-bit integers are decimal text, smaller integers are JSON

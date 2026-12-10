@@ -51,6 +51,38 @@ pub const MAX_BLOCK_INDEX_EVENTS: u32 = 65_535;
 /// merkle event's key (PB-E-O28).
 pub const MAX_INDEX_KEY: usize = 64;
 
+/// What an `indexEvent` call must be whatever the block holds: the first
+/// of the two parts of the rule of which calls are refused (the second,
+/// which needs the block, is `BlockContext::emit_index_event`). The same
+/// on every node and in a trial run. The lengths are those of the call's
+/// arguments; the value's is held to its limit for a tombstone too.
+/// `tests/data/index-refusal-vectors.txt` has both parts for a second
+/// implementation.
+pub fn check_index_request(thread: u32, gas: u64, key_len: u32, value_len: u32, flags: u32) -> crate::error::Result<()> {
+    use crate::error::{check, Error};
+    check(flags <= 1, "unknown index request flags")?;
+    check(thread < DbId::NUM_INDEX_THREADS, "no such index thread")?;
+    // (`events0` is the history index's until `x-index` takes index
+    // requests: INDEX-THREADS.md)
+    check(thread != 0, "index thread 0 takes no index requests")?;
+    check(key_len as usize <= MAX_INDEX_KEY, "index request key too long")?;
+    check(value_len as usize <= crate::native_functions::MAX_UI_EVENT_SIZE, "index request value too large")?;
+    // The work of a service that cannot fail is bounded by the number
+    // of its events and by their size: the same on every node.
+    if thread == psibase::IndexConfigRow::CANNOT_FAIL_INDEX_THREAD && value_len > psibase::IndexConfigRow::MAX_CANNOT_FAIL_EVENT_VALUE {
+        return Err(Error::msg(format!(
+            "index request value exceeds MAX_CANNOT_FAIL_EVENT_VALUE ({}): the value of an index request to the services that cannot fail",
+            psibase::IndexConfigRow::MAX_CANNOT_FAIL_EVENT_VALUE
+        )));
+    }
+    // The thread of the services that cannot fail takes no gas: its
+    // events are limited by their number.
+    check(
+        thread != psibase::IndexConfigRow::CANNOT_FAIL_INDEX_THREAD || gas == 0,
+        "an index request to the thread of the services that cannot fail states no gas",
+    )
+}
+
 /// The index thread of the index services that cannot fail (PB-E12,
 /// `CodeRow::INDEX_CANNOT_FAIL`). Its engine counts no gas.
 pub const CANNOT_FAIL_THREAD: usize = psibase::IndexConfigRow::CANNOT_FAIL_INDEX_THREAD as usize;
@@ -1568,7 +1600,6 @@ pub struct Joined {
 
 /// The index work of the block a `BlockContext` builds or applies.
 pub struct BlockIndex {
-    threads: Rc<IndexThreads>,
     shared: Arc<BlockShared>,
     requests: [Option<Stream<IndexRequest>>; NUM_INDEX_THREADS],
     history: Option<Stream<HistoryRecord>>,
@@ -1584,6 +1615,12 @@ pub struct BlockIndex {
     admitted: [VecDeque<(u32, u64)>; NUM_INDEX_THREADS],
     backlog_ns: [u64; NUM_INDEX_THREADS],
     admissions: [u64; NUM_INDEX_THREADS],
+    /// THE LAST FIELD, so the last dropped: a block that is dropped open
+    /// may be the last to have the threads, and dropping them waits for
+    /// each thread to end. A thread that reads this block's logs ends
+    /// only once they are given up, which dropping `requests` and
+    /// `history` above does.
+    threads: Rc<IndexThreads>,
 }
 
 impl BlockIndex {

@@ -638,6 +638,28 @@ fn a_proof_of_distinct_producers_is_accepted() {
     assert_eq!(offer_proof(&["a", "b", "c", "d"]), (true, 3));
 }
 
+/// A block the node still has in memory goes to a peer in compressed parts
+/// with the consensus data the block came with (or, for a block the node
+/// produced, was given: the commits of the block it commits). The block
+/// log's row has none, and the data stored under the block's own id is of
+/// its own commits, which do not exist yet. Without it the next BFT block
+/// that ends a joint consensus is refused by every peer ("Missing
+/// irreversibility proof"): found with four Rust producers going from BFT
+/// to CFT, 2026-12-09.
+#[test]
+fn a_block_in_memory_is_sent_with_the_consensus_data_it_has() {
+    let (mut script, root) = script_with(true);
+    let (b1, _) = siblings(&root);
+    let id1 = script.block(&b1);
+    let b2 = block_with_proof(&id1, 4, 3, &["a", "c", "d"]);
+    let id2 = script.block(&b2);
+    assert_eq!(script.node.chain.commit_index(), 3);
+    assert_eq!(*script.node.chain.get_head_state().block_id(), id2);
+    let (_row, _signature, aux) = script.node.chain.get_stored(&id2).unwrap().expect("block 4 is in the block log");
+    assert!(aux.is_some());
+    assert_eq!(aux, b2.auxConsensusData);
+}
+
 /// The node after every other producer's view change to term 3 named the
 /// second sibling as prepared by `who`: whether it then prepares the new
 /// leader's block on that fork (it does when the leader's view change is
