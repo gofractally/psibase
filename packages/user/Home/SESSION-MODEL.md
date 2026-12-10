@@ -578,19 +578,27 @@ The owner's addition of 12-09. Not built.
   never nothing. Bounded: the last 500 entries or 90 days for an account,
   whichever is less (a proposal). Never leaves the device; removed with the
   account's other data there. Not on chain.
-- **CANNOT AS STATED: the transaction's id.** The supervisor's frame is not
-  told it: "The key store does not say the transaction's id; the node said
-  its block" (`host/frame.ts:200-201`). The entry can hold the block. The id
-  needs the signing path to hand it back; that path is the legacy
-  supervisor's (`legacy.submit`, `host/frame.ts:193`), and I did not read
-  whether it has the id to give.
-- **CANNOT AS STATED: the cost, joined by transaction id.** The billing
-  history the chain keeps for an account that opted in is by BLOCK and time
-  and has no transaction id
-  (`packages/system/VirtualServer/client-plugin/src/disk.rs:689-712`). So the
-  join would be by block: exact when the account had one transaction in that
-  block, "one of N in this block" otherwise. Where the account keeps no
-  history: "cost not recorded".
+- **The transaction's id (corrected 12-09): the node says it, the
+  supervisor drops it.** The node's reply to a push names the id; the
+  supervisor reads only the block from it
+  (`packages/user/Supervisor/ui/src/supervisor.ts:90-100`, `:1116`) and the
+  host hands on an empty id (`host/frame.ts:200-201`). Keeping it is a
+  change in the browser host alone, and the first step of `TX-STATUS.md`.
+- **The cost (corrected 12-09).** A per-transaction figure exists: at the
+  settlement of every transaction the resource service sends its payer one
+  record, `Billed`, with size, time and storage, each one's cost, the total
+  and the fuel left
+  (`packages/system/VirtualServer/service/src/events.rs:60-72`,
+  `rust/psibase/src/services/virtual_server.rs:1010-1035`). It is sent as a
+  UI event to the payer, stored nowhere, unless the account turned it off;
+  an account that asked for a kept history also gets it as a history event.
+  (An earlier version of this note said the chain's record is "by block,
+  opt-in and of disk": that is the disk history the Resources page lists,
+  not this record.) What is missing is the way from that record to the
+  dock's entry for the same transaction: the supervisor is not handed it
+  with the push's answer. `packages/system/Transact/TX-STATUS.md` (branch
+  `claude/tx-status`) is the design for that. Until it is built: "cost not
+  recorded".
 - **Who may read it.** One app: Resources (`vserver`), and only in the dock.
   The rule: the supervisor answers the question only to a host call the
   broker stamps as made by `vserver`'s own plugin, on a channel the dock
@@ -687,9 +695,11 @@ plugin hands the supervisor says what a transaction is in words: an action
 arrives as a service, a method and packed bytes. The lines would read
 service · method, until plugins describe their actions: (G).
 
-**CANNOT AS STATED: fuel on each line.** As in (E): the supervisor is told
-the block, not the cost; the chain's history is by block, opt-in, and is of
-disk. Where there is none the line says so.
+**Fuel on each line: not yet.** As in (E): the figure exists for every
+transaction (the payer's `Billed` record) but does not reach the dock's
+entry today; the node's reply also carries the transaction's id, which the
+supervisor drops (`packages/user/Supervisor/ui/src/supervisor.ts:90-100`).
+Both are in `TX-STATUS.md`. Until then a line says "cost not recorded".
 
 **The tab is the dock's own page**, not a framed app: it asks the
 supervisor's frame on the dock's own channel. No app can read any of it;
