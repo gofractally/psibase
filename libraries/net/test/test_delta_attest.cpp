@@ -1711,6 +1711,23 @@ TEST_CASE("delta attest: the proof a node gives a joiner", "[delta-attest][node]
       CHECK(revealRows(joiner) == 0);
       CHECK(!delta_proof::kept(joiner).has_value());
       CHECK(!delta_proof::build(joiner).has_value());
+      // A joiner keeps one proof, the one it was given last: what it
+      // kept before, of a newer set too, is gone with its headers. (The
+      // older proof is made of this one: an earlier revealing block and
+      // other headers before it. Nothing here checks a proof.)
+      auto older = proof;
+      REQUIRE(older.reveal.reveal > 2);
+      --older.reveal.reveal;
+      if (older.changes.size() > 1)
+         older.changes.pop_back();
+      else
+         older.changes.push_back(older.changes.front());
+      REQUIRE(older.changes != proof.changes);
+      delta_proof::keepAlone(joiner, proof);
+      CHECK(delta_proof::kept(joiner) == std::optional{proof});
+      delta_proof::keepAlone(joiner, older);
+      CHECK(delta_proof::kept(joiner) == std::optional{older});
+      CHECK(revealRows(joiner) == 2);
    }
    // A node that holds the record and not the headers before it: it
    // joined after the chain's first producers, and says so
