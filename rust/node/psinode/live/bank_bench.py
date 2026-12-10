@@ -62,12 +62,19 @@ Latency. `load --latency`: each transfer's memo ends with the wall-clock
 time read immediately before it was signed (psibase-bank client
 --memo-time: each is signed when it is due and sent at once), and two
 observers (psibase-bank observe), each on one node's unix socket, note
-when each new block is first readable at that node and subtract the time
-in the memo of each transfer in it. One observer is on a node the clients
+when each new block is first readable at that node, and when that node
+first says it is irreversible (the `irreversible` of
+/native/admin/rs/status, the node's commit index, which its loop
+publishes after every event), and subtract the time in the memo of each
+transfer in it: signing to the block, and signing to finality. On a
+chain started with `start --consensus-log` the nodes also log when they
+sign their prepare and their commit of a block (BFT), and the load
+reports where the time from a block being closed to its being
+irreversible goes at each observed node (`timeline_ms`). One observer is on a node the clients
 push to, the other on a node they do not push to: another producer
 (`--target` names fewer than all), or a node that produces nothing
 (`start --followers 1`). A node tells a client of a new block only
-through a service; the observers ask for the next block every 2 ms
+through a service; the observers ask for the status every 2 ms
 (--observe-poll-us), and `resolution_ms` of each says how long before a
 block was received the node last had said "not yet". All on one machine:
 one clock, no network between the nodes.
@@ -101,6 +108,8 @@ from tps_bench import ADMIN_ENROLL_PASSWORD, ADMIN_ENROLL_VARIABLE, CONFIG, LOG_
 
 ADMIN = 'x-admin.psibase.localhost'
 ISSUER = 'bankissuer'
+VALIDATED = re.compile(r'^\[(\S+?)Z?\] \[info\] \[block\]: Validated block: (\d+) transactions, ([0-9.]+) ms ([0-9A-F]{64})', re.M)
+SIGNED = re.compile(r'^\[(\S+?)Z?\] \[debug\] \[consensus\]: Signed (prepare|commit): term=\d+ id=([0-9A-Fa-f]{64})', re.M)
 DELTA_SET = re.compile(r'^\[(\S+?)Z?\] \[info\][^\n]*?: Delta set at block (\d+): ([0-9a-f]{64}) \((\d+) deltas\)', re.M)
 
 
@@ -265,7 +274,8 @@ class Chain:
         path = os.path.join(directory, 'config')
         if not os.path.exists(path):
             with open(path, 'x') as f:
-                f.write(CONFIG % (self.args.service_threads, LOG_FILTER, LOG_FORMAT))
+                log_filter = LOG_FILTER + (' or Channel = consensus' if getattr(self.args, 'consensus_log', False) else '')
+                f.write(CONFIG % (self.args.service_threads, log_filter, LOG_FORMAT))
 
     def psibase_cli(self, args, timeout=900, check=True):
         if '-a' in args:
@@ -689,7 +699,7 @@ class Chain:
                     raise SystemExit('--latency: %s is %d blocks behind' % (n[0], behind))
                 listed = os.path.join(self.work, 'latency-%08x-%s.txt' % (run_id, n[0]))
                 argv = [self.bank, 'observe', '--socket', sock, '--run-id', str(run_id), '--seconds', str(total + a.settle + 4),
-                        '--poll-us', str(a.observe_poll_us), '--list', listed]
+                        '--poll-us', str(a.observe_poll_us), '--list', listed, '--blocks', listed[:-4] + '-blocks.txt']
                 err = open(os.path.join(self.work, 'observe-%s.err' % n[0]), 'w')
                 observers.append((n[0], 'pushed to' if n[0] in pushed else 'not pushed to', listed,
                                   subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=err, text=True)))
@@ -778,25 +788,75 @@ class Chain:
                 return {'count': len(ms), 'min': round(ms[0], 3), 'p50': at(50), 'p90': at(90), 'p99': at(99), 'max': round(ms[-1], 3),
                         'mean': round(statistics.mean(ms), 3)}
             out['latency'], seen = {}, {}
+            in_window = lambda signed: wall0 * 1e6 < signed <= wall1 * 1e6  # noqa: E731
+            closed = {}
+            for n in nodes:
+                for m in PRODUCED.finditer(open(os.path.join(n[1], 'log'), errors='replace').read()):
+                    closed[int(m.group(2)[:8], 16)] = (parse_time(m.group(1)), n[0])
             for name, role, listed, child in observers:
                 text, _ = child.communicate(timeout=120)
                 if child.returncode != 0 or not text.strip():
                     raise Exception('observer of %s: exit %s: %s' % (name, child.returncode, open(os.path.join(self.work, 'observe-%s.err' % name)).read()[-600:]))
                 whole = json.loads(text.strip().splitlines()[-1])
                 timed = [[int(x) for x in line.split()] for line in open(listed)]
-                seen[name] = {(c, n): received for c, n, _, signed, received in timed if wall0 * 1e6 < signed <= wall1 * 1e6}
+                timed = [t for t in timed if in_window(t[3])]
+                seen[name] = {(t[0], t[1]): (t[4], t[5]) for t in timed}
+                # Where the time of a block goes at this node, by its log
+                # (milliseconds; the log's times are whole milliseconds)
+                # and by the observer (received, irreversible)
+                directory = [n[1] for n in nodes + [(o['name'], o['dir']) for o in s.get('followers', [])] if n[0] == name][0]
+                log = open(os.path.join(directory, 'log'), errors='replace').read()
+                at = {}
+                for m in VALIDATED.finditer(log):
+                    b = at.setdefault(int(m.group(4)[:8], 16), {})
+                    b['validated'], b['validation'], b['transactions'] = parse_time(m.group(1)), float(m.group(3)) / 1000, int(m.group(2))
+                    b['validation_start'] = b['validated'] - b['validation']
+                for m in SIGNED.finditer(log):
+                    at.setdefault(int(m.group(3)[:8], 16), {}).setdefault('signed_' + m.group(2), parse_time(m.group(1)))
+                for line in open(listed[:-4] + '-blocks.txt'):
+                    number, received, final, _ = [int(x) for x in line.split()]
+                    b = at.setdefault(number, {})
+                    b['received'] = received / 1e6
+                    if final:
+                        b['irreversible'] = final / 1e6
+                for number, (t, by) in closed.items():
+                    at.setdefault(number, {}).update({'closed': t, 'by': by})
+                mine = [b for b in at.values() if 'closed' in b and wall0 < b['closed'] <= wall1]
+                steps = [('closed_to_validation_start', 'closed', 'validation_start'), ('validation', 'validation_start', 'validated'),
+                         ('validated_to_signed_prepare', 'validated', 'signed_prepare'), ('closed_to_signed_prepare', 'closed', 'signed_prepare'),
+                         ('signed_prepare_to_signed_commit', 'signed_prepare', 'signed_commit'),
+                         ('signed_commit_to_irreversible', 'signed_commit', 'irreversible'),
+                         ('closed_to_received', 'closed', 'received'), ('received_to_irreversible', 'received', 'irreversible'),
+                         ('closed_to_irreversible', 'closed', 'irreversible')]
+                timeline = {}
+                for whose, chosen in (('blocks_it_produced', [b for b in mine if b['by'] == name]), ('blocks_of_others', [b for b in mine if b['by'] != name])):
+                    if chosen:
+                        timeline[whose] = {'blocks': len(chosen)}
+                        for step, x, y in steps:
+                            values = [1000 * (b[y] - b[x]) for b in chosen if x in b and y in b]
+                            if values:
+                                timeline[whose][step] = spread(values)
                 out['latency'][name] = {
-                    'node': role, 'signed_to_block_received_ms': spread([(received - signed) / 1000 for c, n, _, signed, received in timed
-                                                                         if wall0 * 1e6 < signed <= wall1 * 1e6]),
+                    'node': role,
+                    'signed_to_block_received_ms': spread([(t[4] - t[3]) / 1000 for t in timed]),
+                    'signed_to_final_ms': spread([(t[5] - t[3]) / 1000 for t in timed if t[5]]),
+                    'not_final_when_the_observer_ended': len([t for t in timed if not t[5]]),
+                    'timeline_ms': timeline,
                     'whole_run': {k: whole[k] for k in ('blocks', 'transfers', 'without_time', 'received_before_signed', 'in_a_block_again',
-                                                        'failed_requests', 'connections_made', 'latency_ms', 'block_interval_ms', 'resolution_ms')}}
+                                                        'failed_requests', 'connections_made', 'not_final_at_the_end', 'latency_ms', 'final_ms',
+                                                        'block_received_to_final_ms', 'block_interval_ms', 'resolution_ms', 'final_resolution_ms')}}
             names = [o[0] for o in observers]
             if len(names) >= 2:
                 both = set(seen[names[0]]) & set(seen[names[1]])
-                out['latency']['%s after %s ms' % (names[1], names[0])] = spread([(seen[names[1]][k] - seen[names[0]][k]) / 1000 for k in both])
+                out['latency']['%s after %s ms' % (names[1], names[0])] = {
+                    'block_received': spread([(seen[names[1]][k][0] - seen[names[0]][k][0]) / 1000 for k in both]),
+                    'final': spread([(seen[names[1]][k][1] - seen[names[0]][k][1]) / 1000 for k in both if seen[names[1]][k][1] and seen[names[0]][k][1]])}
             out['latency_note'] = ('signed_to_block_received_ms: for each transfer signed in the measured window, the time the block that holds it '
                                    'was first read at that node minus the time in its memo (read immediately before it was signed); '
-                                   'the node is asked for the next block every %d us (resolution_ms: for each block, from the last "not yet" being asked to the block being received)' % a.observe_poll_us)
+                                   'signed_to_final_ms: the same for the time that node\'s status first named the block or a later one as irreversible; '
+                                   'the node is asked for its status every %d us (resolution_ms, final_resolution_ms: for each block, from the last status that did not show it being asked for to the one that shows it being received); '
+                                   'timeline_ms: per block closed in the window, between the lines of that node\'s log (closed: the producer\'s "Produced block"; validation: the "Validated block" time, its start that long before the line; '
+                                   'signed_prepare, signed_commit: with start --consensus-log, BFT) and the observer\'s received and irreversible' % a.observe_poll_us)
         head1 = self.head()
         failures = {}
         for c in clients:
@@ -1224,6 +1284,8 @@ def main():
     p.add_argument('--merge', default='', help='F,L,R of the merge thread (PSINODE_RS_STATE_DELTA_MERGE); default: the node\'s')
     p.add_argument('--node-option', action='append', default=[], help='one more word of the node\'s command line (repeatable)')
     p.add_argument('--producers', type=int, default=1, help='a new chain: this many producers on this machine')
+    p.add_argument('--consensus-log', action='store_true',
+                   help='a new chain: the nodes also log the debug lines of the consensus channel (BFT: "Signed prepare", "Signed commit"), for the timeline of load --latency')
     p.add_argument('--followers', type=int, default=0, help='a new chain: this many nodes that produce nothing, peers of every producer (load --latency observes one)')
     p.add_argument('--consensus', default='bft', help='with more than one producer: bft or cft')
     p.add_argument('--defer-consensus', action='store_true',

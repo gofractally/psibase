@@ -25,7 +25,9 @@
 //           run whose memo carries the time it was signed (`client
 //           --memo-time`), records: the time the block was first seen at
 //           that node minus the time in the memo. The latency a user sees
-//           between signing and receiving the block, at that node.
+//           between signing and receiving the block, at that node. And the
+//           same for the time that node first says the block is
+//           irreversible: signing to finality.
 //
 // The model of the accounts is psitri's bank benchmark
 // (psitri/benchmarks/bank_compare_bench.cpp, `pick`: accounts, transfers of
@@ -286,17 +288,24 @@ struct ObserveArgs {
     #[clap(long, default_value_t = 60.0)]
     seconds: f64,
 
-    /// The node is asked for the block after the last one seen this often
-    /// (microseconds between a reply and the next question). The node has
-    /// nothing that tells a client of a new block without a service's
-    /// part, so this is the resolution of the time a block was received
+    /// The node is asked for its status (`/native/admin/rs/status`: the
+    /// numbers of its head and of its last irreversible block, which its
+    /// loop publishes after every event) this often: microseconds between
+    /// a reply and the next question. The node has nothing that tells a
+    /// client of a new block without a service's part, so this is the
+    /// resolution of the times a block was received and was final
     #[clap(long, default_value_t = 2000)]
     poll_us: u64,
 
-    /// Write `client number block signed_us received_us` of every transfer
-    /// of the run that carries a time to this file
+    /// Write `client number block signed_us received_us final_us` of every
+    /// transfer of the run that carries a time to this file (final_us 0:
+    /// not irreversible when the watch ended)
     #[clap(long)]
     list: Option<std::path::PathBuf>,
+
+    /// Write `block received_us final_us transactions` of every block to this file
+    #[clap(long)]
+    blocks: Option<std::path::PathBuf>,
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -1128,11 +1137,13 @@ fn summary_us(values: &mut [u64]) -> serde_json::Value {
 
 fn observe(args: ObserveArgs) -> Result<serde_json::Value, anyhow::Error> {
     let mut admin = Admin { socket: args.socket.clone(), host: args.host.clone(), stream: None, buffer: Vec::new(), connects: 0 };
-    let (status, body) = admin.get("/native/admin/rs/status")?;
-    if status != 200 {
-        return Err(anyhow!("status: HTTP {status}"));
+    // (head, last irreversible) of the node's status
+    fn numbers(reply: Result<(u16, Vec<u8>), anyhow::Error>) -> Option<(u32, u32)> {
+        let (status, body) = reply.ok()?;
+        let status: serde_json::Value = (status == 200).then(|| serde_json::from_slice(&body).ok())??;
+        Some((status["head"]["blockNum"].as_u64()? as u32, status["irreversible"]["blockNum"].as_u64()? as u32))
     }
-    let head = serde_json::from_slice::<serde_json::Value>(&body)?["head"]["blockNum"].as_u64().ok_or_else(|| anyhow!("status names no head"))? as u32;
+    let (head, _) = numbers(admin.get("/native/admin/rs/status")).ok_or_else(|| anyhow!("the node's status names no head"))?;
     let needle: Vec<u8> = if args.run_id == 0 { b"bank ".to_vec() } else { format!("bank {:08x} ", args.run_id).into_bytes() };
     let tokens = psibase::account!("tokens");
     let transfer = psibase::MethodNumber::from("transfer");
@@ -1140,90 +1151,131 @@ fn observe(args: ObserveArgs) -> Result<serde_json::Value, anyhow::Error> {
     let length = Duration::from_secs_f64(args.seconds);
     let mut next = head + 1;
     let mut seen = std::collections::HashSet::<(u64, u64)>::new();
-    let (mut listed, mut latencies, mut block_gaps, mut poll_gaps) = (String::new(), Vec::<u64>::new(), Vec::<u64>::new(), Vec::<u64>::new());
-    let (mut blocks, mut of_run, mut untimed, mut negative, mut again, mut errors) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    /// A block that was received and is not irreversible yet
+    struct Held {
+        number: u32,
+        received: u64,
+        transactions: usize,
+        /// (client, number, signed)
+        transfers: Vec<(u64, u64, u64)>,
+    }
+    let mut held = std::collections::VecDeque::<Held>::new();
+    let (mut listed, mut block_list) = (String::new(), String::new());
+    let (mut latencies, mut finals, mut block_gaps, mut poll_gaps, mut final_gaps, mut block_to_final) =
+        (Vec::<u64>::new(), Vec::<u64>::new(), Vec::<u64>::new(), Vec::<u64>::new(), Vec::<u64>::new(), Vec::<u64>::new());
+    let (mut blocks, mut of_run, mut untimed, mut negative, mut again, mut errors, mut not_final) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
     let mut last_block_at = None;
-    // (when the question that was answered "no such block yet" was sent:
-    // the block came between that and the time it was received)
+    // (when the status that did not yet show a block, or show it final,
+    // was asked for: the change came between that and the reply that shows it)
     let mut asked_before = unix_us();
     while started.elapsed() < length {
         let asked = unix_us();
-        let reply = admin.get(&format!("/native/admin/rs/state-delta/{next}/block"));
+        let reply = numbers(admin.get("/native/admin/rs/status"));
         let received = unix_us();
-        let body = match reply {
-            Ok((200, body)) => body,
-            Ok((404, _)) => {
-                asked_before = asked;
-                std::thread::sleep(Duration::from_micros(args.poll_us));
-                continue;
-            }
-            _ => {
-                errors += 1;
-                std::thread::sleep(Duration::from_micros(args.poll_us.max(1000)));
-                continue;
-            }
+        let Some((head, irreversible)) = reply else {
+            errors += 1;
+            std::thread::sleep(Duration::from_micros(args.poll_us.max(1000)));
+            continue;
         };
-        poll_gaps.push(received.saturating_sub(asked_before));
-        asked_before = asked;
-        let block: psibase::Block = psio::pssz::try_from_pssz_trusted(&body).map_err(|e| anyhow!("block {next}: {e}"))?;
-        if let Some(last) = last_block_at {
-            block_gaps.push(received.saturating_sub(last));
-        }
-        last_block_at = Some(received);
-        for packed in &block.transactions {
-            let transaction: psibase::Transaction =
-                psio::pssz::try_from_pssz_trusted(packed.bytes()).map_err(|e| anyhow!("block {next}: a transaction: {e}"))?;
-            let [action] = &transaction.actions[..] else { continue };
-            if action.service != tokens || action.method != transfer {
-                continue;
-            }
-            let raw = &action.rawData[..];
-            let Some(at) = raw.windows(needle.len()).position(|w| w == &needle[..]) else { continue };
-            of_run += 1;
-            // `bank <run> <client> <number> t=<microseconds>`
-            let memo: String = raw[at..].iter().take_while(|c| c.is_ascii_graphic() || **c == b' ').map(|c| *c as char).collect();
-            let words: Vec<&str> = memo.split(' ').collect();
-            let numbers = (|| Some((words.get(2)?.parse::<u64>().ok()?, words.get(3)?.parse::<u64>().ok()?)))();
-            let signed = words.get(4).and_then(|w| w.strip_prefix("t=")).and_then(|w| {
-                w.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<u64>().ok()
-            });
-            let (Some((client, number)), Some(signed)) = (numbers, signed) else {
-                untimed += 1;
-                continue;
+        while next <= head {
+            let body = match admin.get(&format!("/native/admin/rs/state-delta/{next}/block")) {
+                Ok((200, body)) => body,
+                // (the status is ahead of what can be read for a moment)
+                Ok((404, _)) => break,
+                _ => {
+                    errors += 1;
+                    break;
+                }
             };
-            // (a transfer in two blocks: the first is when it was received)
-            if !seen.insert((client, number)) {
-                again += 1;
-                continue;
+            poll_gaps.push(received.saturating_sub(asked_before));
+            let block: psibase::Block = psio::pssz::try_from_pssz_trusted(&body).map_err(|e| anyhow!("block {next}: {e}"))?;
+            if let Some(last) = last_block_at {
+                block_gaps.push(received.saturating_sub(last));
             }
-            if received < signed {
-                negative += 1;
-                continue;
+            last_block_at = Some(received);
+            let mut transfers = Vec::new();
+            for packed in &block.transactions {
+                let transaction: psibase::Transaction =
+                    psio::pssz::try_from_pssz_trusted(packed.bytes()).map_err(|e| anyhow!("block {next}: a transaction: {e}"))?;
+                let [action] = &transaction.actions[..] else { continue };
+                if action.service != tokens || action.method != transfer {
+                    continue;
+                }
+                let raw = &action.rawData[..];
+                let Some(at) = raw.windows(needle.len()).position(|w| w == &needle[..]) else { continue };
+                of_run += 1;
+                // `bank <run> <client> <number> t=<microseconds>`
+                let memo: String = raw[at..].iter().take_while(|c| c.is_ascii_graphic() || **c == b' ').map(|c| *c as char).collect();
+                let words: Vec<&str> = memo.split(' ').collect();
+                let numbers = (|| Some((words.get(2)?.parse::<u64>().ok()?, words.get(3)?.parse::<u64>().ok()?)))();
+                let signed = words.get(4).and_then(|w| w.strip_prefix("t=")).and_then(|w| {
+                    w.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<u64>().ok()
+                });
+                let (Some((client, number)), Some(signed)) = (numbers, signed) else {
+                    untimed += 1;
+                    continue;
+                };
+                // (a transfer in two blocks: the first is when it was received)
+                if !seen.insert((client, number)) {
+                    again += 1;
+                    continue;
+                }
+                if received < signed {
+                    negative += 1;
+                    continue;
+                }
+                latencies.push(received - signed);
+                transfers.push((client, number, signed));
             }
-            latencies.push(received - signed);
-            if args.list.is_some() {
-                listed.push_str(&format!("{client} {number} {next} {signed} {received}\n"));
+            held.push_back(Held { number: next, received, transactions: block.transactions.len(), transfers });
+            blocks += 1;
+            next += 1;
+        }
+        while held.front().is_some_and(|block| block.number <= irreversible) {
+            let block = held.pop_front().unwrap();
+            final_gaps.push(received.saturating_sub(asked_before));
+            block_to_final.push(received - block.received);
+            block_list.push_str(&format!("{} {} {} {}\n", block.number, block.received, received, block.transactions));
+            for (client, number, signed) in block.transfers {
+                finals.push(received - signed);
+                listed.push_str(&format!("{client} {number} {} {signed} {} {received}\n", block.number, block.received));
             }
         }
-        blocks += 1;
-        next += 1;
+        asked_before = asked;
+        std::thread::sleep(Duration::from_micros(args.poll_us));
+    }
+    for block in held {
+        block_list.push_str(&format!("{} {} 0 {}\n", block.number, block.received, block.transactions));
+        for (client, number, signed) in block.transfers {
+            not_final += 1;
+            listed.push_str(&format!("{client} {number} {} {signed} {} 0\n", block.number, block.received));
+        }
     }
     if let Some(path) = &args.list {
         std::fs::write(path, listed)?;
+    }
+    if let Some(path) = &args.blocks {
+        std::fs::write(path, block_list)?;
     }
     Ok(serde_json::json!({
         "command": "observe", "socket": args.socket, "run_id": format!("{:08x}", args.run_id), "seconds": started.elapsed().as_secs_f64(),
         "poll_us": args.poll_us, "first_block": head + 1, "blocks": blocks, "transfers": of_run,
         "without_time": untimed, "received_before_signed": negative, "in_a_block_again": again, "failed_requests": errors,
-        "connections_made": admin.connects,
-        // received minus signed, each transfer once
+        "not_final_at_the_end": not_final, "connections_made": admin.connects,
+        // the block received here minus signed, each transfer once
         "latency_ms": summary_us(&mut latencies),
+        // the block irreversible here (the node's status says so) minus signed
+        "final_ms": summary_us(&mut finals),
+        // a block: irreversible here minus received here
+        "block_received_to_final_ms": summary_us(&mut block_to_final),
         // between two blocks being received here
         "block_interval_ms": summary_us(&mut block_gaps),
-        // for each block: from the last question answered "not yet" being
-        // sent to the block being received. The block became visible at
-        // the node inside that span: the resolution of `received`
+        // for each block: from the last status that did not show it being
+        // asked for to the status that shows it being received. The block
+        // became visible at the node inside that span: the resolution of
+        // `received`; `final_resolution_ms` is the same for irreversible
         "resolution_ms": summary_us(&mut poll_gaps),
+        "final_resolution_ms": summary_us(&mut final_gaps),
     }))
 }
 

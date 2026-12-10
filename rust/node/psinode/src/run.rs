@@ -643,7 +643,6 @@ async fn event_loop(
         }
         publish_health(node);
         if let Some(http) = &http {
-            http.set_status(Status::of(node).json());
             if http.shutdown_requested() {
                 log::info!(target: "psinode", "Shutdown requested by a service");
                 break Exit::Signal;
@@ -702,6 +701,14 @@ async fn event_loop(
             Err(e) => Err(e),
         };
         drain_actions(node, &peers, &mut service_peers, &sent_tx);
+        // The status (`/native/admin/rs/status`), at the end of the turn:
+        // after the messages of the services' peers and the production
+        // above, which are where a head and an irreversible block come
+        // from. (Published before them, it was one turn of the loop old:
+        // on a node with nothing else to do, a whole block interval.)
+        if let Some(http) = &http {
+            http.set_status(Status::of(node).json());
+        }
         if node.embedded_follower_became_producer() {
             crate::logging::critical("psinode", crate::producer::EMBEDDED_FOLLOWER);
             break Exit::ConsensusFailure;
