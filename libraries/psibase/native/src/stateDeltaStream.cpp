@@ -123,6 +123,15 @@ namespace psibase::state_delta
                   // deltas alone)
                   if (!scheduleBefore(sets, std::numeric_limits<std::uint32_t>::max()))
                      return std::nullopt;
+                  // Whether this node removed sets (since it started:
+                  // the pruner's count), or never had one that old.
+                  const auto kept = prune::keptSchedules(sets);
+                  if (prune::heldOf(deltas).removedFiles == 0 && !kept.empty())
+                     throw Fault("this node has no delta set below block " +
+                                 std::to_string(*before) + ": its oldest is the one at block " +
+                                 std::to_string(kept.begin()->first) +
+                                 ", and it has removed none since it started. There is no "
+                                 "older set to join from here");
                   throw Fault("this node's delta sets below block " + std::to_string(*before) +
                               " have been removed: a newer set is attested and has replaced them");
                }
