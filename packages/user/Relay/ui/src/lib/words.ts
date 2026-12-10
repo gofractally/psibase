@@ -80,7 +80,12 @@ export const askedAs = (asked: string, open: string) => `This was asked for as @
 export const openAs = (account: string) => `Open Networks as @${account}`;
 export const connectedNow = (name: string) => `${name} is connected.`;
 export const connectedNotReady = (name: string) => `${name} is added. ${NOT_READY_LINE}`;
+/** Why the person is here, where another app sent them (the owner's sentence, said by the page that can act on it). */
+export const askedBy = (app: string) => `No relay exists to this network yet. ${app} asked to create one.`;
 export const backTo = (app: string) => `Back to ${app}`;
+/** A connection is one way: for anything to arrive THERE, that network connects this one, by an account of its own. */
+export const otherWay = (name: string) => `To receive there, ${name} connects this network too.`;
+export const otherWayLink = (address: string) => `Open ${address}`;
 export const SEE_ALL = "See all networks";
 export const APP_NAMES: Record<string, string> = { bridge: "Token Bridge", tokens: "Wallet" };
 export const appName = (app: string) => APP_NAMES[app] ?? app;
