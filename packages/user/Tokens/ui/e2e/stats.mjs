@@ -16,7 +16,9 @@ const { page } = p;
 
 await step(p, `${A} signs up and opens the wallet's page of the network's token`, async () => {
     await signUpAtWww(p, A);
-    await page.goto(`${originOf("tokens")}/token/1`);
+    // (The wallet may send a newcomer to log in: a navigation cut short is not a fault.)
+    const open = () => page.goto(`${originOf("tokens")}/token/1`).catch(() => {});
+    await open();
     const up = async () => new URL(page.url()).host === `tokens.${root}` && (await page.locator('[data-testid="token-title"]').isVisible().catch(() => false));
     const end = Date.now() + T;
     while (!(await up())) {
@@ -25,7 +27,7 @@ await step(p, `${A} signs up and opens the wallet's page of the network's token`
         if (new URL(page.url()).host === `tokens.${root}` && (await logIn.isVisible().catch(() => false))) {
             await logIn.click();
             await carryOn(p, A, async () => new URL(page.url()).host === `tokens.${root}`, 60000);
-            await page.goto(`${originOf("tokens")}/token/1`);
+            await open();
         }
         await page.waitForTimeout(300);
     }
