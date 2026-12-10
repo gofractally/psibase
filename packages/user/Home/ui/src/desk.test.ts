@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_ICON, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown } from "./desk";
+import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
+
+import { MAX_ICON, appsOf, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -84,9 +86,11 @@ describe("why an app's page is not showing in its frame (`whyNotShown`)", () => 
     it("the browser does not say which page asks: the app's host refused the dock, and the press would lead back here", () => {
         expect(whyNotShown({ saidWhoAsked: false, entered: false })).toBe("no-referer");
     });
-    it("the person already went through the round for this app and it still does not show: the same", () => {
-        expect(whyNotShown({ saidWhoAsked: true, entered: true })).toBe("no-referer");
-        expect(whyNotShown({ saidWhoAsked: undefined, entered: true })).toBe("no-referer");
+    it("the person already went through the round for this app and it still does not show: refused, and the browser is not blamed", () => {
+        expect(whyNotShown({ saidWhoAsked: true, entered: true })).toBe("refused");
+        expect(whyNotShown({ saidWhoAsked: undefined, entered: true })).toBe("refused");
+        // (Both signs: the browser's is the one that is known.)
+        expect(whyNotShown({ saidWhoAsked: false, entered: true })).toBe("no-referer");
     });
 });
 
@@ -103,5 +107,22 @@ describe("an app's own icon, as its page told the dock", () => {
         expect(readIcons(kept)).toEqual({ tokens: svg });
         expect(readIcons("not json")).toEqual({});
         expect(readIcons(null)).toEqual({});
+    });
+});
+
+describe("what each app is called (`appsOf`): the one list every client reads", () => {
+    it("reads an account, a name and one line from each line, in order, and leaves remarks and bad lines out", () => {
+        const apps = appsOf("# a remark\n\ntokens | Wallet | Your tokens.\nipfs|Files|Keep files and folders.\nBad Name | X | y\nnoname\ntokens | Twice | again\n");
+        expect(apps).toEqual([
+            { app: "tokens", name: "Wallet", about: "Your tokens." },
+            { app: "ipfs", name: "Files", about: "Keep files and folders." },
+        ]);
+    });
+    it("the list itself: the wallet first, and the names a person reads in the dock, the Terminal and clpsi alike", () => {
+        const apps = appsOf(names);
+        expect(apps[0]).toMatchObject({ app: "tokens", name: "Wallet" });
+        const called = Object.fromEntries(apps.map((a) => [a.app, a.name]));
+        expect(called).toMatchObject({ bridge: "Bridge", symbol: "Symbols", ipfs: "Files", favor: "Favor", exchange: "Exchange", contacts: "Contacts", profiles: "Profile", cli: "Terminal", vserver: "Resources" });
+        for (const app of apps) expect(app.about.length).toBeGreaterThan(10);
     });
 });

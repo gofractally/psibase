@@ -535,7 +535,10 @@ await step(p, "a browser that does not say where a request comes from: the app's
     // Back in the dock with the app still refused: the round was not what it lacked, and the dock says what is.
     await page.waitForFunction(() => /cannot open here/.test(document.getElementById("note")?.textContent ?? ""), null, { timeout: T });
     const words = (await note.innerText()).replace(/\s+/g, " ");
-    check(words.includes("Your browser is set not to tell sites where a request comes from, so Files cannot open here."), `the dock says: ${words}`);
+    // (This browser does say who asks for the dock's own small frame, so the dock cannot know the request was stripped
+    // on the way: it says the app cannot open here, and does not blame the browser. The browser's own sentence is
+    // for one that says nothing anywhere: desk.test.ts.)
+    check(words.includes("Files cannot open inside this page."), `the dock says: ${words}`);
     const link = note.locator("a");
     check((await link.innerText()) === "Open Files in its own tab" && (await link.getAttribute("href"))?.startsWith(`${files}/`) && (await link.getAttribute("target")) === "_blank", `the link: ${await link.evaluate((a) => a.outerHTML)}`);
     check((await note.locator("button").count()) === 0, "the note still has a button that leads back to the same thing");

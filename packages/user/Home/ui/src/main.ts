@@ -28,24 +28,20 @@
 import { account, withDockReturn } from "@psibase/common-lib/account";
 
 import { type Asked, type Carrier, type PageId, startCarrier } from "./carry";
-import { type Desk, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, deskOf, isIcon, readIcons, whyNotShown, isApp, isRoute, opened, originOf, parse, read, said, widthClass } from "./desk";
+// (The one list of what each app is called: read as text, as it is written.)
+import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
+
+import { type Desk, type Named, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, isIcon, readIcons, whyNotShown, isApp, isRoute, opened, originOf, parse, read, said, widthClass } from "./desk";
 import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { type Outside, outsideAddress } from "./outside";
 
-/** The wallet first, then what the landing page lists (packages/user/Www/client-plugin/api: CANDIDATES), then Resources. */
-const CANDIDATES: readonly { app: string; name: string; about: string }[] = [
-    { app: "tokens", name: "Wallet", about: "Your tokens: send, receive, and what is waiting for you." },
-    { app: "bridge", name: "Bridge", about: "Send tokens to an account on another network." },
-    { app: "symbol", name: "Symbols", about: "Buy a short name for a token you made." },
-    { app: "ipfs", name: "Files", about: "Keep files and folders on the network, and share them by a link." },
-    { app: "favor", name: "Favor", about: "Pay people through credit you and they give each other." },
-    { app: "exchange", name: "Exchange", about: "Trade tokens with other accounts, at prices you set." },
-    { app: "contacts", name: "Contacts", about: "Accounts you gave a name of your own, kept on this device." },
-    { app: "profiles", name: "Profile", about: "Your name and picture, as other accounts see them." },
-    { app: "cli", name: "Terminal", about: "Every app as a text screen, for people who like a keyboard." },
-    { app: "vserver", name: "Resources", about: "Your fuel, and what the network charges for it." },
-];
+/**
+ * The apps the dock may show and what each is called: the one list every client reads (the landing page, the
+ * Terminal and clpsi read the same file), so a person reads the same name everywhere. Which of them this network
+ * HAS is asked of the network (`readApps`).
+ */
+const CANDIDATES: readonly Named[] = appsOf(names);
 type App = (typeof CANDIDATES)[number];
 
 const here = { protocol: location.protocol, host: location.host };
@@ -319,9 +315,10 @@ const draw = () => {
         );
         // THE APP'S HOST REFUSED THE DOCK, because this browser does not say which page asks (desk.ts `whyNotShown`):
         // said in words, with the one thing that works. No button that leads back to the same thing.
-        if (other === null && whyNotShown({ saidWhoAsked: $<HTMLIFrameElement>("opener").contentWindow?.saidWhoAsked, entered: enteredHere(active) }) === "no-referer")
+        const why = other === null ? whyNotShown({ saidWhoAsked: $<HTMLIFrameElement>("opener").contentWindow?.saidWhoAsked, entered: enteredHere(active) }) : "not-opened";
+        if (why !== "not-opened")
             note.replaceChildren(
-                el("p", {}, `Your browser is set not to tell sites where a request comes from, so ${name} cannot open here.`),
+                el("p", {}, why === "no-referer" ? `Your browser is set not to tell sites where a request comes from, so ${name} cannot open here.` : `${name} cannot open inside this page.`),
                 el("a", { class: "press", href: `${originOf(active, here)}${desk.routes[active] ?? "/"}`, target: "_blank", rel: "noopener" }, `Open ${name} in its own tab`),
             );
     }
