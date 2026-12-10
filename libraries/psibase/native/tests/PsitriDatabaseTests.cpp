@@ -28,6 +28,9 @@
 #include <psibase/stateDeltaPrune.hpp>
 #include <psibase/storageLayout.hpp>
 #include <psio/key.hpp>
+#include <rapidjson/document.h>
+#include <iterator>
+#include <tuple>
 // The engine's test seam for a system that refuses address space
 #include <sal/block_allocator.hpp>
 #include <thread>
@@ -1656,6 +1659,110 @@ TEST_CASE("a delta with events0 is refused when it is applied", "[storage][psitr
          CHECK(std::string(e.what()) == "not a chain database");
       }
    }
+}
+
+// The same rule over the cases both nodes run: `refusedWhenApplied` of
+// doc/consensus/vectors/state-deltas.json (the Rust node:
+// a_delta_with_events0_is_refused_when_applied in
+// rust/node/psinode-native/tests/state_deltas.rs). Each is refused with
+// the rule's words, whatever kind its record of database 2 is and
+// whatever else it holds, and the store is as it was. (The part record's
+// row is not there: the refusal comes before the row is looked for.)
+TEST_CASE("the deltas of the vectors with events0 are refused when they are applied",
+          "[storage][psitri][state-delta][vectors]")
+{
+   namespace sd = psibase::state_delta;
+   SharedDatabase    shared(directory("delta-events0-vectors"), config,
+                            psibase::storage::open_mode::create_new);
+   auto              writer = shared.createWriter();
+   const std::string refusal =
+       "state delta: database 2 (events0) is in the delta and is no part of the chain's state";
+
+   // The state the deltas are applied to: a row in `service`
+   ConstRevisionPtr base;
+   {
+      Database db(shared, shared.emptyRevision());
+      auto     session = db.startWrite(writer);
+      put(db, DbId::service, "old", "row");
+      base = db.getModifiedRevision();
+   }
+
+   std::ifstream in{PSIBASE_STATE_DELTA_VECTORS, std::ios::binary};
+   REQUIRE(in.good());
+   const std::string   text{std::istreambuf_iterator<char>{in}, {}};
+   rapidjson::Document doc;
+   doc.Parse(text.data(), text.size());
+   REQUIRE(!doc.HasParseError());
+   REQUIRE(doc.HasMember("refusedWhenApplied"));
+   const auto unhex = [](std::string_view hex)
+   {
+      const auto digit = [](char c) -> unsigned
+      { return c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10; };
+      sd::Bytes out;
+      for (std::size_t i = 0; i + 1 < hex.size(); i += 2)
+         out.push_back(static_cast<unsigned char>(digit(hex[i]) << 4 | digit(hex[i + 1])));
+      return out;
+   };
+   // What the store holds in the databases a delta writes, by reading
+   const auto held = [&](const ConstRevisionPtr& revision)
+   {
+      Database                                               db(shared, revision);
+      auto                                                   reading = db.startRead();
+      std::vector<std::tuple<int, std::string, std::string>> rows;
+      for (auto id : {DbId::native, DbId::service, DbId::writeOnly})
+      {
+         std::vector<char> key;
+         while (auto row = db.kvGreaterEqualRaw(id, key, 0))
+         {
+            rows.emplace_back(static_cast<int>(id), std::string(row->key.begin(), row->key.end()),
+                              std::string(row->value.begin(), row->value.end()));
+            key.assign(row->key.begin(), row->key.end());
+            key.push_back(0);
+         }
+      }
+      return rows;
+   };
+   const auto before = held(base);
+   REQUIRE(before.size() == 1);
+   std::size_t cases = 0;
+   for (const auto& v : doc["refusedWhenApplied"].GetArray())
+   {
+      INFO(v["name"].GetString());
+      const auto file = unhex(v["delta"].GetString());
+      {
+         Database db(shared, base);
+         auto     session = db.startWrite(writer);
+         try
+         {
+            sd::apply(db, file);
+            FAIL_CHECK("the delta was applied");
+         }
+         catch (sd::Fault& e)
+         {
+            CHECK(e.what() == refusal);
+         }
+         CHECK(!db.kvGetRaw(DbId::writeOnly, span("e")));
+         // (the session is dropped, as the caller drops it)
+      }
+      CHECK(held(base) == before);
+      ++cases;
+   }
+   CHECK(cases >= 4);
+   // A case a node applies holds no such record, and is applied
+   bool applied = false;
+   for (const auto& v : doc["vectors"].GetArray())
+   {
+      if (std::string_view{v["name"].GetString()} != "put: a row that was not there")
+         continue;
+      Database   db(shared, base);
+      auto       session = db.startWrite(writer);
+      const auto result  = sd::apply(db, unhex(v["delta"].GetString()));
+      CHECK(result.records[0] == 1);
+      CHECK(result.records[1] == 0);
+      CHECK(result.records[2] == 0);
+      applied = true;
+   }
+   CHECK(applied);
 }
 
 // doc/consensus/state-deltas.md, section 12: a record of `native` in a
