@@ -45,6 +45,21 @@ mod tables {
         fn by_key(&self) {}
     }
 
+    /// THE NETWORK'S LOGO, AS IT IS PROVEN: the SHA-256 of the image this
+    /// service stored at `/network_logo` on its own site. No row: no logo.
+    /// It goes out with the name, in the name event, so that whoever
+    /// fetches the image elsewhere can check it.
+    #[table(name = "LogoTable", index = 3)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Logo {
+        pub hash: psibase::Checksum256,
+    }
+
+    impl Logo {
+        #[primary_key]
+        fn by_key(&self) {}
+    }
+
     impl Default for NetworkName {
         fn default() -> Self {
             NetworkName {
@@ -71,7 +86,16 @@ pub struct NameEvent {
     /// What the network says of itself: plain text, at most
     /// [`MAX_DESCRIPTION`] characters; empty: nothing.
     pub description: String,
+    /// The SHA-256 of the network's logo (the image at `/network_logo` on
+    /// the `branding` site); none: it has no logo.
+    pub logo: Option<psibase::Checksum256>,
 }
+
+/// The most bytes a network's logo has.
+pub const MAX_LOGO: usize = 32 * 1024;
+
+/// Where the logo is served, on the `branding` account's site.
+pub const LOGO_PATH: &str = "/network_logo";
 
 /// The most characters a network's description has.
 pub const MAX_DESCRIPTION: usize = 80;
@@ -173,6 +197,51 @@ mod service {
         emit_name(&name);
     }
 
+    /// Sets the network's logo: a PNG, JPEG or WebP image of at most 32
+    /// KiB, stored at `/network_logo` on this account's site. Only the
+    /// `branding` account. Its SHA-256 is kept and is emitted at once
+    /// with the name, as a new name event, so that another chain can be
+    /// shown a proof of which image it is. The same image again emits
+    /// nothing.
+    #[action]
+    #[allow(non_snake_case)]
+    fn setLogo(contentType: String, content: Vec<u8>) {
+        assert_eq!(get_sender(), SERVICE, "Only the 'branding' account is authorized to set network branding");
+        use psibase::image_content_type as image;
+        let kind = image::parse(&contentType).filter(|kind| [image::PNG, image::JPEG, image::WEBP].contains(kind)).and_then(image::mime);
+        let Some(kind) = kind else {
+            abort_message("a network's logo is a PNG, JPEG or WebP image");
+        };
+        if content.is_empty() || content.len() > crate::MAX_LOGO {
+            abort_message("a network's logo is at most 32 KiB");
+        }
+        let hash = sha256(&content);
+        Sites::call().storeSys(crate::LOGO_PATH.to_string().into(), kind.to_string(), None, content.into());
+        let table = LogoTable::new();
+        if table.get_index_pk().get(&()).is_some_and(|held| held.hash == hash) {
+            return;
+        }
+        table.put(&Logo { hash }).unwrap();
+        let name = NetworkNameTable::read().get_index_pk().get(&()).unwrap_or_default().name;
+        emit_name(&name);
+    }
+
+    /// Removes the network's logo. Only the `branding` account. Emitted
+    /// at once with the name; with no logo set it does nothing.
+    #[action]
+    #[allow(non_snake_case)]
+    fn removeLogo() {
+        assert_eq!(get_sender(), SERVICE, "Only the 'branding' account is authorized to set network branding");
+        let table = LogoTable::new();
+        if table.get_index_pk().get(&()).is_none() {
+            return;
+        }
+        Sites::call().remove(crate::LOGO_PATH.to_string().into());
+        table.erase(&());
+        let name = NetworkNameTable::read().get_index_pk().get(&()).unwrap_or_default().name;
+        emit_name(&name);
+    }
+
     fn status() -> StatusRow {
         let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
         kv_get::<StatusRow, _>(&native, &status_key()).unwrap().unwrap()
@@ -194,7 +263,7 @@ mod service {
         let status = status();
         let time = status.current.time.floor::<psio::time::Seconds>().ticks();
         let description = DescriptionTable::read().get_index_pk().get(&()).unwrap_or_default().description;
-        services::merkle::Wrapper::call().emit(0, crate::NAME_KEY.to_vec(), psio::to_pssz(&crate::NameEvent { serial, time, name: name.to_string(), description }), crate::NAME_DAYS);
+        services::merkle::Wrapper::call().emit(0, crate::NAME_KEY.to_vec(), psio::to_pssz(&crate::NameEvent { serial, time, name: name.to_string(), description, logo: LogoTable::read().get_index_pk().get(&()).map(|logo| logo.hash) }), crate::NAME_DAYS);
         table.put(&Emitted { serial, time, consensus: consensus_now(&status) }).unwrap();
     }
 
@@ -235,6 +304,12 @@ mod service {
 
     #[Object]
     impl Query {
+        /// The SHA-256 of the network's logo (hex), the image at
+        /// `/network_logo` on this site; null: it has none.
+        async fn network_logo(&self) -> Option<String> {
+            LogoTable::read().get_index_pk().get(&()).map(|logo| logo.hash.iter().map(|b| format!("{b:02x}")).collect())
+        }
+
         /// What the network says of itself; empty: nothing.
         async fn network_description(&self) -> String {
             DescriptionTable::read().get_index_pk().get(&()).unwrap_or_default().description
