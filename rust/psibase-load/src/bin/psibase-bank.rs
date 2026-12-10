@@ -867,6 +867,8 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 fn scan(args: ScanArgs) -> Result<serde_json::Value, anyhow::Error> {
+    let mut seen = std::collections::HashSet::<[u8; 32]>::new();
+    let mut repeated = 0u64;
     let needle: Vec<u8> = if args.run_id == 0 { b"bank ".to_vec() } else { format!("bank {:08x} ", args.run_id).into_bytes() };
     let tokens = psibase::account!("tokens");
     let transfer = psibase::MethodNumber::from("transfer");
@@ -889,6 +891,11 @@ fn scan(args: ScanArgs) -> Result<serde_json::Value, anyhow::Error> {
                 psio::pssz::try_from_pssz_trusted(packed.bytes()).map_err(|e| anyhow!("block {num}: a transaction: {e}"))?;
             if let [action] = &transaction.actions[..] {
                 if action.service == tokens && action.method == transfer && contains(&action.rawData, &needle) {
+                    // (a transfer of a run is one action with one memo: the same
+                    // bytes twice are one transfer in two places)
+                    if !seen.insert(psibase::sha256(&action.rawData[..])) {
+                        repeated += 1;
+                    }
                     of_run += 1;
                 }
             }
@@ -916,7 +923,7 @@ fn scan(args: ScanArgs) -> Result<serde_json::Value, anyhow::Error> {
     }
     Ok(serde_json::json!({
         "command": "scan", "from": args.from, "to": num - 1, "blocks": blocks, "transactions": transactions,
-        "transfers": transfers, "block_bytes": block_bytes, "proof_bytes": proof_bytes,
+        "transfers": transfers, "repeated": repeated, "block_bytes": block_bytes, "proof_bytes": proof_bytes,
         "first_time": first_time, "last_time": last_time,
     }))
 }

@@ -663,6 +663,16 @@ class Chain:
         time.sleep(a.warmup + 2)
         cpu0, wall0, threads0 = cpu_seconds(s['pid']), time.time(), thread_cpu(s['pid'])
         all0 = {n[0]: (cpu_seconds(n[3]), thread_cpu(n[3])) for n in nodes}
+        def messages():
+            found = {}
+            for n in nodes:
+                try:
+                    st = admin_get(os.path.join(n[1], 'socket'), '/native/admin/rs/status', timeout=10)
+                    found[n[0]] = (st['messagesReceived'], st['messagesSent'])
+                except Exception:
+                    pass
+            return found
+        messages0 = messages()
         out['load_start'] = load_average()
         sampler = None
         if a.sample:
@@ -677,9 +687,14 @@ class Chain:
             for n in nodes:
                 c0, t0 = all0[n[0]]
                 c1, t1 = cpu_seconds(n[3]), thread_cpu(n[3])
+                if not c0 or not c1:
+                    # (the node was stopped while the load ran)
+                    out['every_node'][n[0]] = {'cores_used': 0, 'threads_cores': {}, 'stopped': True}
+                    continue
                 out['every_node'][n[0]] = {'cores_used': (sum(c1) - sum(c0)) / (wall1 - wall0),
                                            'threads_cores': dict(list(thread_cores(t0, t1, wall1 - wall0).items())[:8])}
             out['all_nodes_cores_used'] = sum(v['cores_used'] for v in out['every_node'].values())
+        messages1 = messages()
         out['load_end'] = load_average()
         clients = []
         for i, child in enumerate(children):
@@ -716,6 +731,8 @@ class Chain:
         blocks, whole = self.scan(head0 + 1, head1, run_id)
         out['blocks'] = [head0 + 1, head1]
         out['included'] = whole['transfers']
+        out['repeated'] = whole.get('repeated')
+        out['repeated_note'] = 'transfers of this run that are in the blocks more than once'
         out['included_note'] = 'transfers of this run in the blocks of the run, counted from the blocks'
         produced = {}
         for n in nodes:
@@ -738,6 +755,10 @@ class Chain:
                                            'mean': statistics.mean(gaps)} if gaps else None,
                 'node_cpu_ms_per_transfer': 1000 * (user + system) * (span / (wall1 - wall0)) / max(1, transfers),
             }
+        if len(nodes) > 1 and window and transfers:
+            out['messages_per_transfer'] = {n: {'received': (messages1[n][0] - messages0[n][0]) / transfers, 'sent': (messages1[n][1] - messages0[n][1]) / transfers}
+                                            for n in messages1 if n in messages0}
+            out['messages_note'] = 'p2p messages of each node in the measured window / the transfers in the blocks of that window (the blocks\' own messages are in it)'
         log = open(self.log, errors='replace').read()
         out['log'] = {'warnings': len(re.findall(r'\] \[warning\]', log)), 'errors': len(re.findall(r'\] \[(?:error|critical)\]', log))}
         if rows:
