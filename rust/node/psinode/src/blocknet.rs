@@ -757,7 +757,7 @@ impl Node {
             self.execute_what_waits()?;
         } else if let Some(id) = state {
             self.update_last_received(origin, &Xid::of(id))?;
-            self.take_late_proof(&id, request)?;
+            self.take_late_proof(&id, packed)?;
         }
         Ok(())
     }
@@ -770,7 +770,7 @@ impl Node {
     /// it from then on. A copy without a proof changes nothing about a
     /// block that the node holds with one: `ForkDb::insert` leaves the
     /// block it has.
-    fn take_late_proof(&mut self, id: &Checksum256, request: &BlockMessage) -> ForkResult<()> {
+    fn take_late_proof(&mut self, id: &Checksum256, packed: &[u8]) -> ForkResult<()> {
         if self.chain.held_block_has_proof(id) != Some(false) || self.catch_up_unsettled.contains(id) {
             return Ok(());
         }
@@ -780,7 +780,7 @@ impl Node {
         if state.producers.algorithm != psinode_native::fork_db::ConsensusAlgorithm::Bft || state.invalid {
             return Ok(());
         }
-        let Ok(block) = psio::from_pssz::<psibase::SignedBlock>(request.block.bytes()) else {
+        let Ok(block) = psio::from_pssz::<psibase::SignedBlock>(packed) else {
             return Ok(());
         };
         let Some(aux) = block.auxConsensusData else {
