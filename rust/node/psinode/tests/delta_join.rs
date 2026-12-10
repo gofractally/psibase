@@ -749,6 +749,27 @@ fn a_set_that_is_not_below_the_block_asked_for_is_refused() {
     assert_eq!(join.finish(&mut Vec::new()).unwrap().head, Some((trusted - 1, chain.id(trusted - 1))));
 }
 
+/// A joiner that asks for a set from before a node's oldest one is told
+/// the true reason: the node has removed nothing, it has no older set.
+#[test]
+fn a_node_asked_for_a_set_before_its_oldest_says_it_has_none() {
+    let chain = Chain::new(30);
+    let oldest = *chain.node.sets().keys().next().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let directory = scratch.path().join("node");
+    let asks = JoinOptions { set_before: Some(oldest), ..options(chain.id(26), 3) };
+    let join = Join::open(&directory, &config(), asks).unwrap();
+    let frames = chain.node.serve(&join.request());
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0][0], psinode::delta_stream::FRAME_ERROR);
+    assert_eq!(
+        String::from_utf8_lossy(&frames[0][1..]),
+        format!(
+            "this node has no delta set below block {oldest}: its oldest is the one at block {oldest}, and it has removed none since it started. There is no older set to join from here"
+        )
+    );
+}
+
 // ---- the case both nodes run (the C++ test chain's sets and deltas) ----
 
 /// The file of the shared case: where the C++ side commits it, or the

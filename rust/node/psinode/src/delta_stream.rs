@@ -454,9 +454,18 @@ fn send_set(
                 // (a node that has made no set yet gives the blocks' deltas alone)
                 None if schedule_before(&sets, u32::MAX).is_none() => return Ok(None),
                 None => {
-                    return Err(Some(format!(
-                        "this node's delta sets below block {before} have been removed: a newer set is attested and has replaced them"
-                    )))
+                    // Whether this node removed sets (since it started:
+                    // the pruner's count), or never had one that old.
+                    let removed = psinode_native::state_delta_prune::shared(directory).lock().map(|shared| shared.held.removed_files).unwrap_or(0);
+                    let oldest = psinode_native::state_delta_prune::kept_schedules(&sets).keys().next().copied();
+                    return Err(Some(match (removed, oldest) {
+                        (0, Some(oldest)) => format!(
+                            "this node has no delta set below block {before}: its oldest is the one at block {oldest}, and it has removed none since it started. There is no older set to join from here"
+                        ),
+                        _ => format!(
+                            "this node's delta sets below block {before} have been removed: a newer set is attested and has replaced them"
+                        ),
+                    }));
                 }
             },
             None => {

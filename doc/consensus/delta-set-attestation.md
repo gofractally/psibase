@@ -670,6 +670,7 @@ merged deltas that nothing names.
 |---|---|
 | It asks for a set that is there | As before |
 | It asks for the set below block N (`before`) and the node has removed every set below N | Refused: `this node's delta sets below block N have been removed: a newer set is attested and has replaced them`. Nothing is applied; the joiner asks for the proof again and is given the newer set |
+| It asks for the set below block N and the node, which has removed no file of a set or delta since it started, has none below N (its oldest is at block O) | Refused: `this node has no delta set below block N: its oldest is the one at block O, and it has removed none since it started. There is no older set to join from here` |
 | A node with state that is behind every kept set asks for the blocks' deltas from its head | Refused (`this node does not have the state delta of block N`): it runs the blocks from a peer instead, or starts from an empty database |
 
 ### Proofs
