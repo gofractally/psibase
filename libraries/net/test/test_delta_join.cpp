@@ -13,7 +13,11 @@
 // (Chain::large): its block's delta is of several chunks, its header has
 // the code as authCode, and the consensus changes with it.
 
+#include <psibase/OpenSSLProver.hpp>
 #include <psibase/cft.hpp>
+#include <psibase/deltaProof.hpp>
+#include <psibase/deltaProofVerify.hpp>
+#include <psibase/verifier.hpp>
 
 #include <psibase/log.hpp>
 #include <psibase/mock_routing.hpp>
@@ -209,12 +213,32 @@ namespace
       // The blocks whose state is within a change of the consensus
       std::set<BlockNum> within;
 
-      explicit Chain(BlockNum last, std::set<BlockNum> large = {}, std::set<BlockNum> changes = {})
+      // The producer's key, on a chain whose producer has one
+      std::shared_ptr<OpenSSLProver> key;
+
+      // `keyed`: the producer signs its blocks with a key, under a verify
+      // service the chain has from its first block
+      explicit Chain(BlockNum           last,
+                     std::set<BlockNum> large   = {},
+                     std::set<BlockNum> changes = {},
+                     bool               keyed   = false)
           : large(std::move(large)), changes(std::move(changes))
       {
-         nodes.add(producers);
-         nodes[0].chain().stateDeltas = true;
-         boot<CftConsensus>(nodes[0], producers);
+         if (keyed)
+         {
+            key         = std::make_shared<OpenSSLProver>(verifierFor(KeyType::secp256k1));
+            auto prover = std::make_shared<CompoundProver>();
+            prover->add(key);
+            nodes.add(producers[0], prover);
+            nodes[0].chain().stateDeltas = true;
+            boot(nodes[0], ConsensusData{CftConsensus{{Producer{producers[0], key->get()}}}}, true);
+         }
+         else
+         {
+            nodes.add(producers);
+            nodes[0].chain().stateDeltas = true;
+            boot<CftConsensus>(nodes[0], producers);
+         }
          extend(last);
       }
       ForkDb&               chain() { return nodes[0].chain(); }
@@ -284,6 +308,31 @@ namespace
                  { return readBytes(sd::blockDeltaFile(directory, id(number))); });
       }
       std::map<std::uint32_t, sd::Bytes> sets() { return setsOf(deltas()); }
+      // The id of the producer's set at `checkpoint`
+      Checksum256 setId(std::uint32_t checkpoint)
+      {
+         const auto all = sets();
+         REQUIRE(all.contains(checkpoint));
+         return sha256(all.at(checkpoint).data(), all.at(checkpoint).size());
+      }
+      // The producer is told it has its set at `checkpoint`, as its merge
+      // thread tells it, and the chain goes on until the block that
+      // reveals the set has its proof of finality: the proof the node
+      // then gives a joiner
+      DeltaSetProof attest(std::uint32_t checkpoint)
+      {
+         nodes[0].delta_set_finished(checkpoint, setId(checkpoint));
+         auto database = shared();
+         for (int i = 0; i < 20; ++i)
+         {
+            if (auto proof = delta_proof::build(database);
+                proof && proof->reveal.through == checkpoint)
+               return *proof;
+            extend(headNum() + 1);
+         }
+         FAIL("the set at block " << checkpoint << " was not attested and proven");
+         return {};
+      }
       // The node that was added last is stopped, as a process that ends:
       // nothing of it waits in the io_context when it is gone. Its store.
       TempDatabase stopLast()
@@ -1627,9 +1676,9 @@ TEST_CASE("delta join: a node joins over a socket as psinode does at its start",
       TempDatabase db;
       CHECK(http::deltaJoin(sharedOf(db), {}).kind == http::DeltaJoined::notAsked);
       CHECK(failed([&] { http::deltaJoin(sharedOf(db), {.trustedHead = chain.id(trusted)}); })
-                .starts_with("trusted-head is given without delta-sync-from"));
+                .starts_with("trusted-head or trusted-genesis is given without delta-sync-from"));
       CHECK(failed([&] { http::deltaJoin(sharedOf(db), {.from = address}); })
-                .starts_with("delta-sync-from needs trusted-head"));
+                .starts_with("delta-sync-from needs trusted-genesis or trusted-head: "));
       CHECK(failed([&] { http::deltaJoin(sharedOf(db), {.from = address, .trustedHead = chain.id(2)}); })
                 .ends_with("is block 2: a block after the chain's first is needed"));
       CHECK(!stored(db).first.has_value());
@@ -2387,4 +2436,298 @@ TEST_CASE("delta join: the request", "[deltas][delta-join]")
    CHECK_THROWS_WITH(Request::fromText("{\"after\":1,\"before\":9}"), "before: only with set");
    CHECK_THROWS_WITH(Request::fromText("{\"after\":1,\"set\":true,\"before\":\"9\"}"),
                      "before: not a block number");
+}
+
+// The join by a set the producers attested
+// (doc/consensus/delta-set-attestation.md, sections 5 and 10;
+// psibase/deltaJoin.hpp, ATTESTED), as psinode makes it at its start with
+// --trusted-genesis: over a socket, from a chain whose producer has a key
+// and attests a set its merges made. The twin of `join`, `attested` and
+// `unfinished` in rust/node/psinode/src/delta_join.rs, which the Rust
+// node tests on live nodes (rust/node/psinode/live/delta_attest_live.py).
+//
+// Not here: the fallback from an attested set within a change of the
+// producers to an older attested one. A chain that follows C9 attests no
+// such set, so no chain makes the case (the Rust node has no test of it
+// either); the fallback's bound and its refusals are tested on the
+// --trusted-head path, which shares them (deltaFallBack).
+TEST_CASE("delta join: a node joins by the set the producers attested",
+          "[deltas][delta-join][attested]")
+{
+   TEST_START(logger);
+   Chain       chain{30, {}, {}, true};
+   const auto  genesis = chain.id(2);
+   DeltaServer server{chain.shared(), chain.deltas()};
+   const auto& address = server.address;
+   const auto  with    = [&](std::optional<Checksum256> head = {})
+   {
+      return http::DeltaSync{.from           = address,
+                             .trustedHead    = head,
+                             .trustedGenesis = genesis,
+                             .verifyProof    = verifyDeltaProofOn};
+   };
+   // Nothing was applied to the database and nothing is kept in it
+   const auto untouched = [&](TempDatabase& db)
+   {
+      CHECK(!stored(db).first.has_value());
+      auto shared = sharedOf(db);
+      CHECK(!sd::joinIsUnfinished(shared.root()));
+      CHECK(!delta_proof::kept(shared).has_value());
+      holdsNothingOfASet(db);
+   };
+   const auto proofTarget = std::string(http::deltaSetProofTarget);
+   const auto scratchOf   = [](const std::filesystem::path& root)
+   { return root / "join-unfinished.proof-check"; };
+
+   // Without the address of a node there is nothing to hold to it.
+   {
+      TempDatabase db;
+      CHECK(failed([&] { http::deltaJoin(sharedOf(db), {.trustedGenesis = genesis}); })
+                .starts_with("trusted-head or trusted-genesis is given without delta-sync-from"));
+   }
+   // Nothing is attested yet: the node has no proof. With the first block
+   // alone the start is refused; with a trusted block as well the join is
+   // the one of --trusted-head, and says that it is unattested.
+   {
+      CHECK(!http::deltaHttpGet(address, adminHost, proofTarget + "newest").has_value());
+      TempDatabase db;
+      CHECK(failed([&] { http::deltaJoin(sharedOf(db), with()); }) ==
+            address +
+                ": the node has no attested delta set it can prove from the chain's first block "
+                "(none is attested yet; or it joined by --trusted-head; or it joined by an "
+                "attested set and no later set is proven yet). Nothing was applied. With "
+                "--trusted-head the node's newest set before that block is taken, unattested");
+      untouched(db);
+      Logged     logged;
+      const auto joined = http::deltaJoin(sharedOf(db), with(chain.id(26)));
+      CHECK(joined.kind == http::DeltaJoined::joined);
+      CHECK(joined.head == 25);
+      CHECK(joined.fromSet.has_value());
+      CHECK(logged.count("has no attested delta set it can prove: trusted-head is used") == 1);
+      CHECK(logged.count("UNATTESTED: the set is that node's word") == 1);
+      CHECK(logged.count("ATTESTED: the delta set at block") == 0);
+      CHECK(stored(db) ==
+            std::pair{std::optional{std::pair{BlockNum{25}, chain.id(25)}}, chain.state(25)});
+      // (it kept no proof: it joined by none)
+      auto shared = sharedOf(db);
+      CHECK(!delta_proof::kept(shared).has_value());
+   }
+
+   // The producer attests its set at block 27, and the block that
+   // reveals it is proven.
+   const std::uint32_t checkpoint = 27;
+   const auto          proof      = chain.attest(checkpoint);
+   const auto          id         = chain.setId(checkpoint);
+   const BlockNum      reveal     = proof.reveal.reveal;
+   REQUIRE(proof.reveal.through == checkpoint);
+   REQUIRE(proof.reveal.id == id);
+   INFO("the set at block " << checkpoint << " is revealed in block " << reveal);
+   // (the tail has two block deltas at least: a join can stop inside it)
+   REQUIRE(reveal >= checkpoint + 3);
+   // (its producer signed with a key: a proof can be forged)
+   REQUIRE(!proof.reveal.proof.empty());
+   REQUIRE(delta_proof::forged(proof, "bad-signature") != proof);
+   REQUIRE(delta_proof::forged(proof, "other-set") != proof);
+   // The chain goes on: the join ends before the revealing block wherever
+   // the node's head is.
+   chain.extend(chain.headNum() + 3);
+   CHECK(http::deltaHttpGet(address, adminHost, proofTarget + "newest") ==
+         std::optional{psio::to_pssz(proof)});
+   const auto joinedState = std::pair{std::optional{std::pair{reveal - 1, chain.id(reveal - 1)}},
+                                      chain.state(reveal - 1)};
+
+   // An empty database: the proof, then the set it names and the block
+   // deltas up to the block before the revealing block.
+   TempDatabase db;
+   {
+      Logged     logged;
+      const auto joined = http::deltaJoin(sharedOf(db), with());
+      CHECK(joined.kind == http::DeltaJoined::joined);
+      CHECK(joined.head == reveal - 1);
+      CHECK(joined.fromSet == std::optional<std::uint32_t>{checkpoint});
+      CHECK(joined.deltas == reveal - 1 - checkpoint);
+      CHECK(logged.count("Delta join: ATTESTED: the delta set at block " +
+                         std::to_string(checkpoint) + " is " + sd::hexOf(id) + "; block " +
+                         std::to_string(reveal) + " " + sd::hexOf(chain.id(reveal)) +
+                         " names it and is irreversible (proven at block ") == 1);
+      CHECK(logged.count(" changes of the producers from the chain's first block " +
+                         sd::hexOf(genesis) + ")") == 1);
+      CHECK(logged.count("Delta join: an empty database; to block " + std::to_string(reveal - 1) +
+                         " by the attested delta set and the block deltas after it, from " +
+                         address) == 1);
+      CHECK(logged.count("UNATTESTED") == 0);
+   }
+   CHECK(stored(db) == joinedState);
+   {
+      auto shared = sharedOf(db);
+      CHECK(!sd::joinIsUnfinished(shared.root()));
+      CHECK(!std::filesystem::exists(scratchOf(shared.root())));
+      // It keeps the proof it joined by. It gives none on yet: it has no
+      // block after the set's checkpoint (psibase/deltaProof.hpp, build).
+      CHECK(delta_proof::kept(shared) == std::optional{proof});
+      CHECK(!delta_proof::build(shared).has_value());
+   }
+   // A database with a state: the first block alone takes nothing, and
+   // with a trusted block as well it is as with that alone.
+   {
+      Logged logged;
+      CHECK(http::deltaJoin(sharedOf(db), with()).kind == http::DeltaJoined::hasState);
+      CHECK(logged.count("Delta join: the database has a state: an attested delta set is for an "
+                         "empty database. It catches up by running blocks") == 1);
+      CHECK(http::deltaJoin(sharedOf(db), with(chain.id(reveal))).kind ==
+            http::DeltaJoined::atTrusted);
+      CHECK(stored(db) == joinedState);
+   }
+
+   // A proof that is given and fails its check refuses the start, also
+   // when a trusted block is given: nothing is applied and nothing kept.
+   {
+      TempDatabase other;
+      auto         options   = with();
+      options.trustedGenesis = chain.id(3);
+      for (bool withHead : {false, true})
+      {
+         INFO("another first block" << (withHead ? ", and a trusted block" : ""));
+         if (withHead)
+            options.trustedHead = chain.id(reveal);
+         const auto why = failed([&] { http::deltaJoin(sharedOf(other), options); });
+         INFO(why);
+         CHECK(why.starts_with(address + ": the proof of the attested delta set is refused: the "
+                                         "proof begins at block 2 "));
+         CHECK(why.find(", not at the chain's first block ") != std::string::npos);
+         CHECK(why.ends_with(". Nothing was applied"));
+         untouched(other);
+      }
+   }
+   for (const char* how : {"bad-signature", "other-set"})
+   {
+      INFO("the node gives a proof that is forged: " << how);
+      TempDatabase other;
+      ::setenv("PSINODE_TEST_DELTA_PROOF", how, 1);
+      const auto why = failed([&] { http::deltaJoin(sharedOf(other), with()); });
+      ::unsetenv("PSINODE_TEST_DELTA_PROOF");
+      INFO(why);
+      CHECK(why.starts_with(address + ": the proof of the attested delta set is refused: "));
+      CHECK(why.find("the signature of block ") != std::string::npos);
+      CHECK(why.ends_with(". Nothing was applied"));
+      untouched(other);
+   }
+   // (bytes that are no proof)
+   {
+      TempDatabase other;
+      ::setenv("PSINODE_TEST_DELTA_PROOF", "nothing", 1);
+      const auto same = http::deltaHttpGet(address, adminHost, proofTarget + "newest");
+      ::unsetenv("PSINODE_TEST_DELTA_PROOF");
+      CHECK(same == std::optional{psio::to_pssz(proof)});
+      // whoever gives the first block gives the check
+      CHECK(failed(
+                [&]
+                {
+                   http::deltaJoin(sharedOf(other), {.from = address, .trustedGenesis = genesis});
+                }) ==
+            address +
+                ": the proof of the attested delta set is refused: trusted-genesis is given "
+                "and nothing to check a proof with. Nothing was applied");
+      untouched(other);
+   }
+
+   // A join from the attested set that stopped inside the tail: the
+   // database has a state and the mark. `kept`: it began as a join by the
+   // proof does (the proof is kept before anything is asked for).
+   const auto begun = [&](TempDatabase& part, bool kept)
+   {
+      {
+         auto shared = sharedOf(part);
+         if (kept)
+            delta_proof::keep(shared, proof);
+      }
+      sd::JoinOptions asks{.fromSet = true, .trustedHead = chain.id(reveal), .batch = {1, 8 << 20}};
+      // (the same set either way: the newest below the block after it)
+      if (kept)
+         asks.attested = std::pair{BlockNum{checkpoint}, id};
+      else
+         asks.setBefore = checkpoint + 1;
+      sd::Join    join{sharedOf(part), asks};
+      const auto  frames = chain.serve(join.request());
+      std::size_t groups = 0;
+      for (const auto& frame : frames)
+      {
+         const bool done = join.frame(frame,
+                                      [&](const sd::Progress& event)
+                                      {
+                                         if (event.kind == sd::Progress::group)
+                                            ++groups;
+                                      });
+         REQUIRE(!done);
+         if (groups == 1)
+            break;
+      }
+      REQUIRE(groups == 1);
+   };
+   // It is continued from the proof it kept, which is checked again from
+   // the first block the options name now.
+   TempDatabase part;
+   {
+      begun(part, true);
+      const auto root = sharedOf(part).root();
+      REQUIRE(sd::joinIsUnfinished(root));
+      const auto at = stored(part);
+      REQUIRE(at.first.has_value());
+      CHECK(at.first->first == checkpoint + 1);
+      // Of another chain, as the options say: refused, and nothing more
+      // is applied to it
+      auto options           = with();
+      options.trustedGenesis = chain.id(3);
+      const auto why         = failed([&] { http::deltaJoin(sharedOf(part), options); });
+      INFO(why);
+      CHECK(why.starts_with(std::string(http::joinUnfinishedOther) + ": the proof begins at "
+                                                                     "block 2 "));
+      CHECK(why.ends_with(". Nothing was applied"));
+      CHECK(stored(part) == at);
+      CHECK(sd::joinIsUnfinished(root));
+      CHECK(!std::filesystem::exists(scratchOf(root)));
+      // Of this chain: continued, by the block deltas after its head
+      Logged     logged;
+      const auto joined = http::deltaJoin(sharedOf(part), with());
+      CHECK(joined.kind == http::DeltaJoined::joined);
+      CHECK(joined.head == reveal - 1);
+      CHECK(!joined.fromSet.has_value());
+      CHECK(joined.deltas == reveal - 1 - (checkpoint + 1));
+      CHECK(logged.count("Delta join: this database holds a join that did not finish: it is "
+                         "continued. ATTESTED: the delta set at block " +
+                         std::to_string(checkpoint) + " is " + sd::hexOf(id) + "; block " +
+                         std::to_string(reveal) + " " + sd::hexOf(chain.id(reveal)) +
+                         " names it (the proof the join began with, checked again from the "
+                         "chain's first block " +
+                         sd::hexOf(genesis) + ")") == 1);
+      CHECK(!sd::joinIsUnfinished(root));
+      CHECK(!std::filesystem::exists(scratchOf(root)));
+      CHECK(stored(part) == joinedState);
+      auto shared = sharedOf(part);
+      CHECK(delta_proof::kept(shared) == std::optional{proof});
+   }
+   // One that kept no proof was begun with a trusted block, and is
+   // continued with it only.
+   {
+      TempDatabase byHead;
+      begun(byHead, false);
+      const auto root = sharedOf(byHead).root();
+      REQUIRE(sd::joinIsUnfinished(root));
+      const auto at = stored(byHead);
+      CHECK(failed([&] { http::deltaJoin(sharedOf(byHead), with()); }) ==
+            "this database holds a join by deltas that did not finish, begun with --trusted-head "
+            "and not from an attested set: give the --trusted-head again to continue it");
+      CHECK(stored(byHead) == at);
+      CHECK(sd::joinIsUnfinished(root));
+      const auto joined = http::deltaJoin(sharedOf(byHead), with(chain.id(reveal)));
+      CHECK(joined.kind == http::DeltaJoined::joined);
+      CHECK(joined.head == reveal - 1);
+      CHECK(!sd::joinIsUnfinished(root));
+      CHECK(stored(byHead) == joinedState);
+   }
+
+   // The databases that joined are those of nodes: each runs the
+   // revealing block and what follows, from the producer, and merges on.
+   runsOn(chain, std::move(db), reveal, chain.headNum() + 6);
+   runsOn(chain, std::move(part), reveal, chain.headNum() + 6);
 }
