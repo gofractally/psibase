@@ -1889,6 +1889,7 @@ namespace psibase
                   keptConfirms().insert(record.commit);
                }
             }
+            awaitingRevealSet.reset();
             records = {};
          }
          // Load state
@@ -2219,6 +2220,9 @@ namespace psibase
       }
 
       std::uint64_t lightRecordErrors() const { return lightRecordErrorCount; }
+      // How many revealing blocks this node has recorded with their proof
+      // since it started (rule L1)
+      std::uint64_t deltaRevealsRecorded() const { return deltaRevealsRecordedCount; }
 
       // How long a row of blockConfirm is kept, by block time, behind the
       // newest irreversible block (`confirm-retention`). Nothing: for good.
@@ -2282,6 +2286,15 @@ namespace psibase
                failed(e);
             }
          }
+         // (rule L1 of delta-set-attestation.md)
+         try
+         {
+            recordDeltaReveal(state, ownConfirm);
+         }
+         catch (std::exception& e)
+         {
+            failed(e);
+         }
          if (!state->endsJointConsensus())
             return;
          try
@@ -2311,6 +2324,151 @@ namespace psibase
          {
             failed(e);
          }
+      }
+
+      // The revealing blocks from `from` on whose record has no proof.
+      // Read once, then kept up to date.
+      std::set<BlockNum>& awaitingReveal(BlockNum from)
+      {
+         if (!awaitingRevealSet)
+         {
+            awaitingRevealSet.emplace();
+            for (BlockNum at = from;;)
+            {
+               auto row = systemContext->sharedDatabase.kvGreaterEqualSubjective(
+                   *writer, DbId::deltaReveal, psio::to_key(at));
+               if (!row || row->first.size() != 4)
+                  break;
+               const auto& key = row->first;
+               const auto  num = BlockNum{static_cast<unsigned char>(key[0])} << 24 |
+                                 BlockNum{static_cast<unsigned char>(key[1])} << 16 |
+                                 BlockNum{static_cast<unsigned char>(key[2])} << 8 |
+                                 BlockNum{static_cast<unsigned char>(key[3])};
+               if (psio::validate_strict<DeltaRevealRecord>(psio::pssz{}, row->second).ok() &&
+                   psio::from_pssz<DeltaRevealRecord>(row->second).proofKind ==
+                       DeltaRevealRecord::none)
+                  awaitingRevealSet->insert(num);
+               if (num == std::numeric_limits<BlockNum>::max())
+                  break;
+               at = num + 1;
+            }
+         }
+         return *awaitingRevealSet;
+      }
+
+      // Rule L1 (doc/consensus/delta-set-attestation.md): the block of
+      // `state` is irreversible. If its header reveals a delta set it gets
+      // a record; and every revealing block that has no proof yet gets
+      // this block's, if this block proves it: no change of the producers
+      // is pending from the revealing block to this one, and the node
+      // holds a BlockConfirm of this block that passes the check (BFT;
+      // `ownConfirm`), or this block's header commits the revealing block
+      // (CFT: the proof is this block's signature). The twin of
+      // record_delta_reveal.
+      void recordDeltaReveal(const BlockHeaderState*                 state,
+                             const std::optional<std::vector<char>>& ownConfirm)
+      {
+         const auto num = state->blockNum();
+         // (key 0 is not a record: the headers a node that joined was
+         // given)
+         const BlockNum distance = ProducerChangeRecord::maxFinalityDistance;
+         const BlockNum from     = std::max<BlockNum>(num > distance ? num - distance : 0, 1);
+         if (const auto& set = state->info.header.deltaSet)
+         {
+            DeltaRevealRecord record{.reveal = num, .through = set->through, .id = set->id};
+            putLightRecord(DbId::deltaReveal, num, psio::to_pssz(record));
+            awaitingReveal(from).insert(num);
+         }
+         const std::vector<BlockNum> due(awaitingReveal(from).begin(), awaitingReveal(from).end());
+         std::exception_ptr          failure;
+         for (auto reveal : due)
+         {
+            if (reveal > num)
+               continue;
+            if (num - reveal > distance)
+            {
+               // (a reveal inside a change of the producers, or a node
+               // that never held a confirm: no proof is kept for it)
+               awaitingReveal(from).erase(reveal);
+               continue;
+            }
+            try
+            {
+               if (auto record = deltaRevealProof(reveal, state, ownConfirm))
+               {
+                  putLightRecord(DbId::deltaReveal, reveal, psio::to_pssz(*record));
+                  awaitingReveal(from).erase(reveal);
+                  ++deltaRevealsRecordedCount;
+               }
+            }
+            catch (...)
+            {
+               failure = std::current_exception();
+            }
+         }
+         if (failure)
+            std::rethrow_exception(failure);
+      }
+
+      // The record of the revealing block `reveal` with the proof the
+      // irreversible block of `state` gives, if it gives one.
+      std::optional<DeltaRevealRecord> deltaRevealProof(
+          BlockNum                                reveal,
+          const BlockHeaderState*                 state,
+          const std::optional<std::vector<char>>& ownConfirm)
+      {
+         const auto num = state->blockNum();
+         if (state->nextProducers)
+            return {};
+         auto bytes = lightRecord(DbId::deltaReveal, reveal);
+         if (!bytes)
+            return {};
+         check(psio::validate_strict<DeltaRevealRecord>(psio::pssz{}, *bytes).ok(),
+               "DeltaRevealRecord: the record of a revealing block is not one");
+         auto record = psio::from_pssz<DeltaRevealRecord>(*bytes);
+         if (record.proofKind != DeltaRevealRecord::none)
+            return {};
+         std::vector<std::vector<char>> headers;
+         std::optional<Checksum256>     previous;
+         for (BlockNum between = reveal; between <= num; ++between)
+         {
+            // (P: the headers of the record are of the bytes the blocks
+            // came as, and each id is of the bytes the record holds)
+            std::vector<char> header;
+            if (between == num)
+               header = lightHeaderOfState(state);
+            else if (auto block = get_block_by_num(between))
+               header = lightHeaderOf(*block, between);
+            else
+               return {};
+            auto info = readLightHeader(header);
+            // (a change of the producers between the two: no proof)
+            if (info.header.consensusState != state->info.header.consensusState ||
+                (previous && *previous != info.header.previous))
+               return {};
+            previous = info.blockId;
+            headers.push_back(std::move(header));
+         }
+         if (state->producers->algorithm == ConsensusAlgorithm::bft)
+         {
+            if (!ownConfirm || !confirmVerifyFn)
+               return {};
+            confirmVerifyFn(state, *ownConfirm);
+            record.proofKind = DeltaRevealRecord::blockConfirm;
+            record.proof     = *ownConfirm;
+         }
+         else
+         {
+            if (state->info.header.commitNum < reveal)
+               return {};
+            auto block = get(state->blockId());
+            if (!block)
+               return {};
+            record.proofKind = DeltaRevealRecord::endSignature;
+            record.proof     = (*block)->signature().unpack();
+         }
+         record.headers = std::move(headers);
+         return record;
       }
 
       // The changes whose record has no finality part yet: end -> start.
@@ -2625,6 +2783,8 @@ namespace psibase
       LightVerifyFn                               lightVerifyFn;
       ConfirmVerifyFn                             confirmVerifyFn;
       std::optional<std::map<BlockNum, BlockNum>> awaitingFinalityMap;
+      std::optional<std::set<BlockNum>>           awaitingRevealSet;
+      std::uint64_t                               deltaRevealsRecordedCount = 0;
       std::uint64_t lightRecordErrorCount = 0;
 
      public:
