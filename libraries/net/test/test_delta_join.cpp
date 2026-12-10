@@ -1355,6 +1355,9 @@ namespace
             if (target.starts_with(http::stateDeltaTarget))
                body = server.config->get(
                    std::string_view{target}.substr(http::stateDeltaTarget.size()));
+            else if (target.starts_with(http::deltaSetProofTarget))
+               body = server.config->proof(
+                   std::string_view{target}.substr(http::deltaSetProofTarget.size()));
             else if (target == http::stateDeltaStreamsTarget)
             {
                const auto text = "{\"threads\":" + std::to_string(server.config->threads->now()) +
