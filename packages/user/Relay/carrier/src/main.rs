@@ -241,7 +241,7 @@ impl Carrier<'_> {
                 };
                 carried.push((name.root.claim, name.root.proof));
                 carried.push((name.events.claim, name.events.proof));
-                actions.push(relay::Wrapper::pack_from(self.account).setName(channel, Some(root), events, name.event.serial, name.event.time, name.event.name.clone()));
+                actions.push(relay::Wrapper::pack_from(self.account).setName(channel, Some(root), events, name.event.serial, name.event.time, name.event.name.clone(), name.event.description.clone()));
                 named = Some(name.event.name);
             }
             Err(why) => println!("the name of chain {}: {why:#}", hex(&descent.chain)),

@@ -17,6 +17,10 @@ pub struct ChannelSeen {
     /// nothing. Its own producers' word: attested, not unique. A page
     /// says "calls itself …", with `nameTime`.
     pub name: Option<String>,
+    /// WHAT THE CHAIN SAYS OF ITSELF, proven with the name: one line of
+    /// plain text, at most 80 characters; empty: nothing. Its own
+    /// producers' word, as the name is.
+    pub description: String,
     /// When the other chain emitted that name: seconds since 1970 by ITS
     /// clock, as decimal text. For "as of"; with no name, nothing.
     pub name_time: Option<String>,
@@ -134,6 +138,7 @@ fn seen(channel: Channel) -> ChannelSeen {
         chain: hex(&channel.chain),
         start: hex(&channel.start),
         name: named.then(|| channel.name.clone()),
+        description: channel.description.clone(),
         name_time: named.then(|| channel.nameTime.to_string()),
         name_serial: channel.nameSerial,
         same_name,
@@ -361,6 +366,53 @@ pub struct EndorsedEvent {
     pub channel: String,
 }
 
+/// WHEN A CHANNEL WAS CONNECTED, AND BY WHOM, from relay's history
+/// events of it. A node keeps history events as long as it chooses to:
+/// what it no longer has is nothing here, and that is not "never".
+#[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
+pub struct ConnectedSeen {
+    /// The account whose action registered the channel.
+    pub registered_by: Option<psibase::AccountNumber>,
+    /// The block it was registered in, and that block's time (seconds
+    /// since 1970 by this chain's clock, decimal text).
+    pub registered_block: Option<u32>,
+    pub registered_time: Option<String>,
+    /// The block in which this chain's producers endorsed it, and its
+    /// time; nothing: not endorsed, or the event is not kept.
+    pub endorsed_block: Option<u32>,
+    pub endorsed_time: Option<String>,
+}
+
+/// The block of an event row: its number and its time in seconds.
+fn block_of(block: &psibase::EventBlockInfo) -> (Option<u32>, Option<String>) {
+    (block.block_num, block.block_time.map(|time| time.floor::<psio::time::Seconds>().ticks().to_string()))
+}
+
+/// The one event of each kind that names `channel` (a channel is
+/// registered once and endorsed at most once).
+pub fn connected(channel: &relay_core::ChannelId) -> async_graphql::Result<ConnectedSeen> {
+    use psibase::EventQuery;
+    // THE EVENT STORE HOLDS A HASH AS ITS BYTES: a member whose schema type
+    // is `hex` is a BLOB column (packages/user/Events/src/types.cpp,
+    // `ColumnKind::blob`; REvents.cpp gives it with sqlite3_result_blob64).
+    // So the channel is matched as a blob, by a blob literal made here from
+    // the 32 bytes. Text never equals it. (The service test
+    // `a_chain_is_registered_and_named_in_one_transaction` reads a
+    // registration back through this and fails if the form changes.)
+    let named = format!("channel = x'{}'", hex(channel));
+    let registered = EventQuery::<RegisteredEvent>::new("history.relay.chainRegistered").condition(named.clone()).first(Some(1)).query()?;
+    let endorsed = EventQuery::<EndorsedEvent>::new("history.relay.channelEndorsed").condition(named).first(Some(1)).query()?;
+    let mut seen = ConnectedSeen { registered_by: None, registered_block: None, registered_time: None, endorsed_block: None, endorsed_time: None };
+    if let Some(edge) = registered.edges.first() {
+        seen.registered_by = Some(edge.node.data.by);
+        (seen.registered_block, seen.registered_time) = block_of(&edge.node.block);
+    }
+    if let Some(edge) = endorsed.edges.first() {
+        (seen.endorsed_block, seen.endorsed_time) = block_of(&edge.node.block);
+    }
+    Ok(seen)
+}
+
 /// The newest checkpoint of a chain this chain holds on a channel.
 #[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
 pub struct CheckpointSeen {
@@ -461,6 +513,16 @@ mod service {
         /// chooses to: an old registration may have none.
         async fn registrations(&self, first: Option<i32>, last: Option<i32>, before: Option<String>, after: Option<String>) -> async_graphql::Result<EventConnection<RegisteredEvent>> {
             EventQuery::new("history.relay.chainRegistered").first(first).last(last).before(before).after(after).query()
+        }
+
+        /// WHEN ONE CHANNEL (hex) WAS CONNECTED AND BY WHOM: who
+        /// registered it and in which block, and the block in which this
+        /// chain's producers endorsed it, each with the block's time.
+        /// From relay's history events; what the node no longer keeps is
+        /// null.
+        async fn connected(&self, channel: String) -> async_graphql::Result<ConnectedSeen> {
+            let channel = unhex32(&channel).ok_or_else(|| async_graphql::Error::new("a channel is 32 bytes of hex"))?;
+            connected(&channel)
         }
 
         /// THE ENDORSEMENTS this chain's producers made, from relay's

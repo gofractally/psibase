@@ -88,4 +88,50 @@ mod tests {
         refused(&chain);
         Ok(())
     }
+
+    // WHAT THE NETWORK SAYS OF ITSELF GOES OUT WITH ITS NAME: one line of
+    // plain text, at most 80 characters, set by the branding account. A
+    // change emits the name event again, at once, with the description
+    // in it; the same text again emits nothing; the empty text removes
+    // it. A later name carries the description that is set.
+    #[psibase::test_case(packages("Branding", "Merkle"))]
+    fn the_description_is_emitted_with_the_name(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        chain.new_account(account!("alice"))?;
+        let describe = |who: AccountNumber, text: &str| Wrapper::push_from(&chain, who).setDescription(text.to_string()).get();
+        let said = || -> String {
+            let reply: serde_json::Value = chain.graphql(Wrapper::SERVICE, "query { networkDescription }").unwrap();
+            reply["data"]["networkDescription"].as_str().unwrap().to_string()
+        };
+        Wrapper::push_from(&chain, Wrapper::SERVICE).setNetworkName("renamed1".to_string()).get()?;
+        chain.finish_block();
+        let events = name_events(&chain);
+        assert_eq!((events.len(), events[0].description.as_str(), said().as_str()), (1, "", ""), "none is the default");
+
+        // Refused: another account; more than 80 characters; a second line.
+        assert!(describe(account!("alice"), "mine").unwrap_err().to_string().contains("Only the 'branding' account"));
+        for bad in ["x".repeat(81), "two\nlines".to_string()] {
+            assert!(describe(Wrapper::SERVICE, &bad).unwrap_err().to_string().contains("one line of plain text, at most 80 characters"), "{bad}");
+        }
+        // Eighty characters, counted as characters, not bytes.
+        let eighty = "é".repeat(80);
+        describe(Wrapper::SERVICE, &eighty)?;
+        chain.finish_block();
+        let events = name_events(&chain);
+        assert_eq!((events.len(), events[1].serial, events[1].name.as_str(), events[1].description.as_str()), (2, 2, "renamed1", eighty.as_str()));
+        assert_eq!(said(), eighty);
+        // The same again: nothing is emitted.
+        describe(Wrapper::SERVICE, &eighty)?;
+        chain.finish_block();
+        assert_eq!(name_events(&chain).len(), 2);
+        // A later name carries it; the empty text removes it.
+        Wrapper::push_from(&chain, Wrapper::SERVICE).setNetworkName("renamed2".to_string()).get()?;
+        chain.finish_block();
+        describe(Wrapper::SERVICE, "")?;
+        chain.finish_block();
+        let events = name_events(&chain);
+        assert_eq!(events.len(), 4);
+        assert_eq!((events[2].name.as_str(), events[2].description.as_str()), ("renamed2", eighty.as_str()));
+        assert_eq!((events[3].serial, events[3].name.as_str(), events[3].description.as_str(), said().as_str()), (4, "renamed2", "", ""));
+        Ok(())
+    }
 }
