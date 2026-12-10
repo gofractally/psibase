@@ -389,67 +389,138 @@ is where the change is.
 
 ---
 
-## Part C. The proposed change (NOT built): removing the per-app round
+## Part C. The proposed rule (NOT built): look freely, ask before the first transaction
 
-**What exists today.** The first time an app is opened in the dock as an
-account in a browser, its frame is empty (the node sent it to the sign-in
-page, which no frame shows), the dock says "<App> has not been opened as
-<you> on this device yet", and one press takes the tab to the sign-in page
-and back (`dock/main.ts:415-422`).
+The owner's rule of 12-09, written out against the code. Nothing of it is
+built. Where the code cannot do it as stated, it says **CANNOT AS STATED**.
 
-**What the round protects today, outside the dock.** Before "Continue as"
-for an app: its page does not load at all unless the app is public; it knows
-nothing of the person. After: its host has a session, so (1) its page loads
-and `/common/whoami` names the account; (2) its own service sees the account
-on the page's requests and can answer that account's private queries; (3)
-the supervisor signs its OWN actions as that account, unasked; (4) it can ask
-other apps' plugins, which decide. And the person chose WHICH account this
-app sees.
+**The rule in four sentences.**
+1. An app the person presses in the dock's list opens at once, as their
+   account, and may read: no "Open <app> as <you>" round.
+2. Nothing an app's page asks for in the dock is signed until the person has
+   said so for that app, to the DOCK, in the dock's own words.
+3. "Don't ask me again" keeps that yes for that account and that app; without
+   it the yes is for one transaction.
+4. Only apps in the dock's list; any other account's site opens in a tab of
+   its own with the ordinary sign-in.
 
-**What the round still protects inside the dock.** Less (Part B entry 3):
-(3) and the account's name no longer wait for it once the app's page runs in
-the dock's frame. It still decides (1) for an app that is not public, (2),
-and the device's record of which account the app is entered as.
+**The question, as the dock would show it** (the dock's bar, over the app in
+front; the app draws none of it):
 
-**The exact rule proposed** (the coordinator's words): pressing an app in
-the dock is the person's word that this app may know who they are; the dock
-enters the app for them with no page shown and no second press; nothing for
-an app the person did not press.
+    Symbols wants to publish transactions as alice. Each one uses your fuel.
+    [ ] Don't ask me again: I trust this app
+    [ Allow this one ]   [ Not now ]
 
-**How it could be done with what exists.** The supervisor's origin already
-sets an app's host session without a page (`common:1097-1154`, called by the
-login the sign-in page makes, `sign-in/main.ts:851`). The dock's supervisor
-frame is of that origin. So the frame could do, when the dock's page says
-"the person pressed <app>", what the sign-in page does after "Continue as".
-No change to the node. The new trust is one sentence: the supervisor's frame
-would believe the page at `home` that a press happened.
+### (A) Reads
 
-**What a dock-made session could do, compared with one made at the app's
-own address.** Made that way it is THE SAME session: the same cookie, good
-at the app's own address too, so the app's own address then shows the person
-signed in and does not ask. A session "marked as made by the dock" and good
-for less would need a new kind of token in the transaction service and a new
-rule in the http service; and the http service cannot tell a request made
-by the app's page in the dock's frame from one made by the same page in a
-tab, so the mark could not confine it to the dock. Not designed.
+- **What gives the app's frame its files and its queries.** The node serves
+  an app's files only to a session at THAT app's host (`http:815-819`), and a
+  service answers an account's own queries only to that account. Both come
+  from one thing today: the supervisor's origin logging the account in to the
+  app (`sign-in/main.ts:851`), which makes the app's query token and sets the
+  app's host cookie through `/common/set-host-cookie` (`common:1097-1154`,
+  supervisor's origin only). The dock's supervisor frame is of that origin.
+  So (A) is: the frame does that login when the dock's page says "the person
+  pressed <app> in my list". No change to the node. The frame has no such
+  call today; the sign-in pages have it. Read, not run.
+- **Only on the person's press in the list.** The supervisor's frame cannot
+  see a press. It would believe the page at `home`, as it already believes
+  that page about which app a channel is for. The dock's page can tell its
+  own list's press from an app's `open-app`, from an address and from saved
+  state, and would say "pressed" only for the first.
+- **What the app learns.** The account's name; whatever its own service
+  answers that account; whatever other apps' plugins choose to answer it (as
+  today: the wallet's "let this app see my balances" stays the wallet's).
+- **What a query costs and to whom.** The request is the account's
+  (`http:634-643`, `:804-819`). Whether a query takes fuel or anything else
+  from the account, and what bounds a page that only queries, I did not
+  establish (Part D).
+- **Whether the app's own address then shows the person signed in.** Yes. It
+  is the same session a "Continue as" makes: same cookie, same record. See
+  (C): this is where the rule leaks.
+- **Kept-apart browsers (Safari, Firefox).** The login would happen inside
+  the dock's own storage, so the dock's supervisor would know of it there,
+  which it cannot know of a round made at the sign-in page (Part D, 11). The
+  cookie is set by a request from a frame two levels down to a host of the
+  same site; it should be kept; not run.
 
-**Where frames' storage is kept apart (Safari, Firefox):** not known. The
-login would run in a frame two levels down and the cookie would be set by
-that frame's request; the hosts are one site, so the cookie should be kept,
-but nothing was run. Safari needs a real browser.
+### (B) Signing
 
-**Alternatives, each with what it gives up.**
+- **Where the question goes.** Every transaction passes one check before the
+  key (`host/consent.ts:12-46`; called at `host/frame.ts:190`). For a channel
+  the dock opened, the check would need one more thing: a record "account u
+  allowed app p to publish" in the supervisor's own store, or a yes for this
+  one transaction. Absent both, the supervisor's frame asks the dock's page
+  to ask, and waits. The dock shows the question; the answer goes back to the
+  frame; "don't ask again" is written by the frame in its own store (as the
+  standing-permission records are, `host/vouches.ts`).
+- **What it covers.** The app's OWN service's actions (OWN), and the app's
+  part of a transaction several apps built (JOINED). Another app's action in
+  it is still that app's own question on its own page, as now.
+- **A first payment from a new app is two questions. CANNOT AS STATED in the
+  order "the dock's, then the wallet's".** The check runs when the finished
+  transaction is to be signed. The wallet's approval page comes up earlier,
+  while the transaction is being built (`host/host.ts:1013-1029`). So the
+  order would be: the wallet's page, then the dock's question. A "Not now" at
+  the dock then wastes the wallet's yes. Asking first needs the question
+  moved to where an app's plugin BEGINS a transaction; whether the broker can
+  hold a plugin there I did not establish.
+- **The same guards as the approval page:** only for the app in front, never
+  for a background frame, and no press taken for a moment after it appears.
+- **Taking it back.** The dock would list "apps you trust to publish" from
+  the frame's store, each with a remove.
+- **The Terminal in the dock (D):** the same record, per app whose screen
+  asks; the question names that app, not the Terminal.
 
-| | What happens | What it gives up |
-|---|---|---|
-| Keep the round | As today | The owner's complaint stands: one redirect per app per browser |
-| One round for all | One page lists the installed apps, one "Continue as"; all are entered | The per-app choice of which apps learn the account, and of a different account per app; apps installed later need another round |
-| Enter on first press in the dock | The dock's press is the consent; no page | The question itself. The dock's page becomes able to enter any app as the account without the sign-in page; it must hold "a press in the dock's list" apart from an address (`/@app/`), from another app's `open-app` (`dock/main.ts:491-497`) and from a restored tab, none of which is a press |
-| Serve files on the dock's session | No session at the app's host; the node serves a framed app's files to the dock's account | A change to the http service; the files' requests cannot be told from any other (see above); the app's own service still does not see the account |
+### (C) What replaces "Continue as", and what does not change
 
-Whichever is chosen, entry 3's finding is separate from it and stands until
-decided: today the dock already frames, names the account to, and carries the
-calls of an app nobody pressed "Continue as" for, when that app's page loads.
+- **In the dock:** nothing for reads; the dock's question for writes.
+- **On an app's own host: CANNOT AS STATED that "nothing changes" and the
+  rule still holds.** After (A) the app's own host has an ordinary session.
+  At its own address the app's page then signs its own actions unasked, as
+  today after "Continue as" (`host/consent.ts:17-18`), with no dock to ask.
+  An app the person only looked at in the dock could have them open its own
+  address (a link, a new tab) and publish there. Three ways to close it,
+  each the owner's to choose:
+  1. The "allowed to publish" record is required everywhere, not only in the
+     dock. Then an app's own address needs a place to ask; today the
+     supervisor shows nothing in an app's page. The sign-in page's "Continue
+     as" could write the record (a round there IS the person's word).
+  2. An entry the dock made is marked in the supervisor's store as "for
+     reading", and the check refuses to sign for an app so marked on any
+     page until a "Continue as" round or the dock's yes. In kept-apart
+     browsers the store is per top-level page, so the mark made in the dock
+     is not seen at the app's own address; what happens there is Part D, 11.
+  3. Accept it: the dock is the careful door, the app's own address is as it
+     always was.
+
+### What each party can do
+
+| | Before any press | After the press in the list (A) | After "Allow this one" | After "Don't ask again" |
+|---|---|---|---|---|
+| The app's page in the dock | not loaded | loads; knows the account; reads its own service as the account | one transaction of its own actions signed | its own actions signed unasked, in the dock |
+| The app's own service | sees nobody | answers the account's own queries | receives that action | receives actions |
+| The app at its own address | sign-in round | **signed in; signs its own actions unasked** unless (C) is closed | same | same |
+| Another app's actions | no | only by that app's own plugin and page | same | same |
+| An account-control service | no | no | no | no |
+| A site not in the list | own tab, ordinary sign-in | same | same | same |
+
+### Open points (each would be one switch in the build)
+
+1. Unchecked box: one transaction, or until the app's page is closed.
+2. Whether "trust" covers what the app does when it is not in front.
+3. Whether the question exists on an app's own host (see (C)).
+4. The order of the two questions for a first payment (see (B)).
+
+### What is built toward it, and what is not
+
+Built on `claude/dock-apps-framed`, not landed, for the tightening landing:
+the dock frames only listed apps; the supervisor's frame answers "is this app
+entered as the dock's account" from its own record and serves a dock channel
+only then; the approval page is raised only for the app in front and takes no
+press for 1.2 s. Under (A) "entered" would be made by the press instead of the
+round; the check stays the same. NOT built: the login on a press, the
+publish record, the dock's question, the list to take it back.
 
 ---
 
@@ -479,3 +550,33 @@ calls of an app nobody pressed "Continue as" for, when that app's page loads.
    `d8265c91b6`; I did not re-run the old tree.
 9. **The four 12-08 changes listed last in entry 10** were not re-read.
 10. **Line numbers** are of `210e831ed5` and will drift.
+11. **Kept-apart browsers cannot tell the dock that an app was entered.**
+    The supervisor's frame reads who an app is entered as from its own
+    origin's storage (`host/session-reader.ts:1-34`; on WebKit "no answer,
+    always"). A round made at the sign-in page is recorded in the sign-in
+    page's storage, which the frame inside the dock does not share there. So
+    a rule "the app itself must be entered" is never satisfied in the dock on
+    such a browser unless the entry is made inside the dock (Part C, (A)).
+    Read; the walk in that mode will show it.
+12. **What a query costs.** Whether a page that only reads can run up a cost
+    that matters to the account, and what bounds it.
+13. **Whether an app's own actions can take the person's tokens or only
+    their fuel.** An app's service runs as itself; I did not establish what a
+    service can make the sender pay beyond fuel.
+14. **Whether the broker can hold a plugin where it begins a transaction**
+    (Part C, (B), the order of the questions).
+15. **Who holds `home`.** Facts read: `home` is in the reserved names
+    (`rust/reserved-names/generic-names.txt:15`), and the ReservedNames
+    package is in all three default package sets (`CMakeLists.txt:1893`,
+    `:1903`, `:1913`); a reserved account is owned by the installer
+    (`rust/reserved-names/src/main.rs:113-116`). The Home package is in
+    DevDefault only (`CMakeLists.txt:1894`). The Accounts service itself
+    reserves only `x-` (`packages/system/Accounts/src/Accounts.cpp:63-66`).
+    So: on a network installed from a default set nobody else can register
+    `home`; whoever controls the installer's account can put a site there;
+    on a network that did not install ReservedNames anyone can register it.
+    Not run.
+16. **`asked=1`.** The library adds it to every sign-in address it builds
+    (`lib/account.ts:269-270`), pressed or not. It unlocks nothing; it only
+    stops the quiet round's bounce. The one caller nobody presses for (entry
+    9) no longer carries it on `claude/dock-apps-framed`.
