@@ -137,16 +137,20 @@ namespace psibase::net
          }
          deferredMessages.erase(r.first, r.second);
       }
+      // False: no peer is that producer, and nothing was sent.
       template <typename Msg>
-      void sendto(producer_id producer, const Msg& msg)
+      bool sendto(producer_id producer, const Msg& msg)
       {
+         bool sent = false;
          for (const auto& [id, peer] : _peers)
          {
             if (static_cast<Derived*>(peer.ptr)->producer_name() == producer)
             {
                send(peer, msg);
+               sent = true;
             }
          }
+         return sent;
       }
       bool is_reachable(producer_id producer) const
       {
