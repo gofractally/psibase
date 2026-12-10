@@ -84,6 +84,15 @@ namespace psibase::state_delta
                           const BlockHeader&           nextHeader,
                           const std::filesystem::path* store);
 
+   // What a set whose checkpoint is within a change of consensus is
+   // refused with: a set does not carry the auth services of the outgoing
+   // producers as they were when the change began, which the light tree
+   // of such a block holds. Nothing of the set is applied; a joiner takes
+   // the newest set before it (Join::withinChange, http::deltaJoin).
+   inline constexpr const char setWithinChange[] =
+       "delta set: the checkpoint is within a change of consensus: such a set cannot be joined "
+       "from, an older one can";
+
    // Joining from a delta set (section 12): a store with no state becomes
    // the state of the set's checkpoint by applying the base, then each
    // merged delta after it.
@@ -102,6 +111,9 @@ namespace psibase::state_delta
    // head: a node that stops part way has no state and begins again.
    // (The design applies the base in steps that record the last key
    // written. Not built.)
+   //
+   // A set whose checkpoint is within a change of consensus is refused
+   // with `setWithinChange`, and nothing of it is applied.
    Joined applySet(SharedDatabase&       shared,
                    const WriterPtr&      writer,
                    std::span<const View> deltas,
