@@ -188,6 +188,9 @@ namespace psibase::http
       std::function<run_type(std::string_view)> open;
       // GET /native/admin/rs/state-delta/<rest>: the body, or nothing (404)
       std::function<std::optional<std::vector<char>>(std::string_view)> get;
+      // GET /native/admin/rs/delta-set-proof/<rest>: the body, or nothing
+      // (404)
+      std::function<std::optional<std::vector<char>>(std::string_view)> proof;
       // Delta messages read from the files for all joiners so far
       std::function<std::uint64_t()> read;
       // Messages a connection holds that are not written yet, the one
