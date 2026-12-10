@@ -20,7 +20,7 @@
 
 use crate::index::{self, Store};
 use crate::range::{checkpoint_after, is_range_length, range_root_leaf, Growing, DEFAULT_RANGE, MERKLE};
-use crate::{leaf_hash, partition_root, Leaf};
+use crate::{partition_root, Leaf};
 use psibase::{AccountNumber, Checksum256, Merkle};
 
 /// HOW LONG A PROOF IS KEPT: 30 days from its block's time, for every
@@ -37,6 +37,58 @@ pub const RANGE_KEY: &[u8] = b"range";
 pub trait Host: Store {
     /// Reports the root of the block's tree as it now stands.
     fn set_root(&mut self, root: Checksum256);
+
+    /// SHA-256. The service gives the node's own (`psibase::host_sha256`:
+    /// the CPU's instructions, where compiled code in wasm hashes many
+    /// times slower); anything else may leave this as it is. Every hash
+    /// the handler makes goes through here: the leaf, the block's tree,
+    /// the range tree.
+    fn sha256(data: &[u8]) -> Checksum256
+    where
+        Self: Sized,
+    {
+        psibase::sha256(data)
+    }
+}
+
+/// `sha256(00 || pssz(leaf))`, as [`crate::leaf_hash`].
+fn leaf_hash_by<H: Host>(leaf: &Leaf) -> Checksum256 {
+    let mut data = vec![0u8];
+    data.extend_from_slice(&psio::to_pssz(leaf));
+    H::sha256(&data)
+}
+
+/// `sha256(01 || left || right)`, as `psibase::Merkle::combine`.
+fn combine_by<H: Host>(left: &Checksum256, right: &Checksum256) -> Checksum256 {
+    let mut data = [0u8; 65];
+    data[0] = 1;
+    data[1..33].copy_from_slice(left);
+    data[33..].copy_from_slice(right);
+    H::sha256(&data)
+}
+
+/// As `psibase::Merkle::push_impl`.
+fn push_by<H: Host>(tree: &mut Merkle, hash: Checksum256) {
+    tree.stack.push(hash);
+    let mut x = tree.i;
+    while x & 1 != 0 && tree.stack.len() >= 2 {
+        let right = tree.stack.pop().unwrap();
+        let left = tree.stack.last_mut().unwrap();
+        *left = combine_by::<H>(left, &right);
+        x >>= 1;
+    }
+    tree.i += 1;
+}
+
+/// As `psibase::Merkle::root`.
+fn root_by<H: Host>(tree: &Merkle) -> Checksum256 {
+    let mut nodes = tree.stack.iter().rev();
+    let Some(last) = nodes.next() else { return [0u8; 32] };
+    let mut result = *last;
+    for node in nodes {
+        result = combine_by::<H>(node, &result);
+    }
+    result
 }
 
 // The handler's rows, after the index's three (`index.rs`). Numbers are
@@ -143,7 +195,7 @@ impl Index {
             for event in 0..count(host, block) {
                 // A hash that cannot be read is a zero leaf: the places
                 // after it stay where they were.
-                tree.push_impl(hashed(host, block, event).map_or([0u8; 32], |row| row.hash));
+                push_by::<H>(&mut tree, hashed(host, block, event).map_or([0u8; 32], |row| row.hash));
             }
             self.open = Some(Open { block, tree });
         }
@@ -170,11 +222,11 @@ impl Index {
     /// Appends a leaf to the block's tree and keeps its rows. Returns its
     /// place and the tree's root after it.
     fn append<H: Host>(&mut self, host: &mut H, block: u32, time: i64, leaf: &Leaf) -> (u32, Checksum256) {
-        let hash = leaf_hash(leaf);
+        let hash = leaf_hash_by::<H>(leaf);
         let tree = self.tree(host, block);
         let place = tree.i as u32;
-        tree.push_impl(hash);
-        let (leaves, root) = (tree.i, tree.root());
+        push_by::<H>(tree, hash);
+        let (leaves, root) = (tree.i, root_by::<H>(tree));
         index::keep(host, block, place, leaf, time.saturating_add(LIFE));
         host.put(&key2(HASH, block, place), &psio::to_pssz(&Hashed { emitter: leaf.emitter, hash }));
         host.put(&key1(BLOCK, block), &psio::to_pssz(&(place.wrapping_add(1))));
@@ -254,7 +306,7 @@ impl Index {
             if let Some(mut ended) = read::<Range, H>(host, &at) {
                 host.remove(&at);
                 if ended.flagged && ended.tree.count <= length {
-                    ended.tree.pad_to(length);
+                    ended.tree.pad_to_with(length, &combine_by::<H>);
                     let root = ended.tree.root();
                     let (_, block_root) = self.append(host, block, time, &range_root_leaf(block, &root));
                     host.put(&key1(RANGE_ROOT, block), &psio::to_pssz(&RangeRoot { length, root }));
@@ -268,7 +320,7 @@ impl Index {
             self.open = None;
             return;
         }
-        let root = partition_root(leaves as u64, self.tree(host, block).root());
+        let root = partition_root(leaves as u64, root_by::<H>(self.tree(host, block)));
         self.open = None;
         if root == [0u8; 32] {
             return;
@@ -285,8 +337,8 @@ impl Index {
             // Not a tree this block can follow: begun again.
             range.tree = Growing::default();
         }
-        range.tree.pad_to(place);
-        range.tree.push(root);
+        range.tree.pad_to_with(place, &combine_by::<H>);
+        range.tree.push_with(root, &combine_by::<H>);
         host.put(&at, &psio::to_pssz(&range));
     }
 }
@@ -296,6 +348,7 @@ mod tests {
     use super::*;
     use crate::index::{latest, lookup, Found};
     use crate::range::range_root_leaf_hash;
+    use crate::leaf_hash;
     use psibase::account;
     use std::collections::BTreeMap;
 

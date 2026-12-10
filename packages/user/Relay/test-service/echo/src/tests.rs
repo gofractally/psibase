@@ -227,10 +227,13 @@ fn a_message_carries_its_expiry(_chain: psibase::Chain) -> Result<(), psibase::E
     assert_eq!(message.expires, sent_at + 3 * DAY);
     assert_eq!((message.fromChain, message.toChain, message.fromService, message.toService), (a.id, b.id, ECHO, ECHO));
     assert_ne!(message.fromService, relay::SERVICE);
-    // The proof is kept the void window and the clock margin longer.
+    // Its proof is kept 30 days, as every merkle event's is: longer than
+    // the message's life, the void window and the clock margin together.
     let kept = a.query(account!("merkle"), &format!("blockEvents(block: {sent_in}) {{ emitter expires }}"));
     let of_relay = kept["blockEvents"].as_array().unwrap().iter().find(|event| event["emitter"] == "relay").expect("relay's event");
-    assert_eq!(of_relay["expires"], sent_at + (3 + 7 + 1) * DAY);
+    let expires = of_relay["expires"].as_i64().unwrap();
+    assert!((sent_at + 30 * DAY..=sent_at + 30 * DAY + 2).contains(&expires), "{expires} against {sent_at}");
+    assert!(expires >= sent_at + (22 + 7 + 1) * DAY);
 
     let days = |days: u16| crate::Wrapper::push_from(&a.chain, ALICE).send(b.id, ECHO, vec![1], days).get();
     assert!(days(0).unwrap_err().to_string().contains("a message lives 1 to 22 days"));
