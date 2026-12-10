@@ -10,10 +10,13 @@
 #include <psibase/mock_timer.hpp>
 #include <psibase/node.hpp>
 #include <psibase/stateDelta.hpp>
+#include <psibase/stateDeltaMerger.hpp>
 
 #include <boost/asio/io_context.hpp>
 
+#include <chrono>
 #include <fstream>
+#include <thread>
 
 #include <catch2/catch_all.hpp>
 
@@ -500,4 +503,156 @@ TEST_CASE("state deltas: a producer without the reference of its head's delta do
    CHECK_NOTHROW(runFor(ctx, 5s));
    CHECK(chain.get_head_state()->blockNum() >= getBlockNum(stuck) + 3);
    CHECK(logged.count(text) == before + tries);
+}
+
+// The merge thread of a node (doc/consensus/state-deltas.md, section 12)
+// on a node that makes blocks: it finishes the set of every checkpoint
+// that is irreversible, from the node's own files, reading the status row
+// and the block log with a session of its own while the node goes on;
+// its sets are those a merger makes from the same block deltas by
+// itself. Then with the slot given to the node: the producer commits to
+// each set as it is finished, its blocks take the commit and reveal the
+// set, and the set is attested (doc/consensus/delta-set-attestation.md).
+TEST_CASE("state deltas: the merge thread makes each checkpoint's set and the producer attests it",
+          "[deltas][merge-thread]")
+{
+   TEST_START(logger);
+   namespace sd = psibase::state_delta;
+
+   boost::asio::io_context ctx;
+   NodeSet<cft_node>       nodes(ctx);
+   auto                    producers = makeAccounts({"a"});
+   nodes.add(producers);
+   nodes[0].chain().stateDeltas = true;
+   boot<CftConsensus>(nodes[0], producers);
+   runFor(ctx, 50s);
+
+   auto&      node   = nodes[0];
+   auto&      chain  = node.chain();
+   auto       shared = nodes.nodes[0]->system->sharedDatabase;
+   const auto deltas = sd::deltasDirectory(shared.directory());
+   const sd::Parameters params{.fanOut = 4, .lowestLevel = 1, .rate = 100000000};
+   auto                 readBytes = [](const std::filesystem::path& path)
+   {
+      std::ifstream in{path, std::ios::binary};
+      REQUIRE(in.good());
+      return sd::Bytes{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+   };
+   auto setFile = [&](std::uint32_t checkpoint)
+   {
+      char name[16];
+      std::snprintf(name, sizeof(name), "%08x.set", checkpoint);
+      return sd::setsDirectory(deltas) / name;
+   };
+   // The last checkpoint the head's own header says is irreversible
+   auto lastCheckpoint = [&]() -> std::uint32_t
+   {
+      const auto irreversible = chain.get_head_state()->info.header.commitNum;
+      return (irreversible + 1) / 4 * 4 - 1;
+   };
+   // (real time: the thread is a thread)
+   auto waitFor = [](auto&& done)
+   {
+      for (int i = 0; i < 3000; ++i)
+      {
+         if (done())
+            return true;
+         std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+      return false;
+   };
+
+   const auto expected = lastCheckpoint();
+   REQUIRE(expected >= 39);
+   {
+      sd::MergeThread thread{shared, deltas, params};
+      REQUIRE(waitFor([&]
+                      {
+                         auto last = thread.slot->last();
+                         return last && last->first == expected;
+                      }));
+      CHECK(!thread.stopped());
+      // A merger by itself over the same block deltas: the same sets
+      const auto reference = deltas / "reference";
+      sd::Merger merger{params, reference};
+      for (std::uint32_t checkpoint = 3; checkpoint <= expected; checkpoint += 4)
+      {
+         const auto set = merger.checkpoint(
+             checkpoint, [&](std::uint32_t number)
+             { return readBytes(sd::blockDeltaFile(deltas, chain.get_block_id(number))); });
+         INFO(set.line());
+         CHECK(readBytes(setFile(checkpoint)) == set.directory);
+         for (const auto& entry : set.entries)
+            CHECK(readBytes(sd::fileOf(sd::mergedDirectory(deltas), entry.file.ref.id)) ==
+                  readBytes(sd::fileOf(reference, entry.file.ref.id)));
+         if (checkpoint == expected)
+         {
+            const auto finished = thread.slot->get();
+            REQUIRE(finished.has_value());
+            CHECK(finished->set == set);
+            CHECK(sd::Schedule::fromText(finished->state, [](auto words)
+                                         { return words[0] == "ready"; }) == merger.schedule);
+         }
+      }
+      // (a base stands, and four deltas of level 1 were merged to one of
+      // level 2: the first block's delta is large, so the base does not
+      // move while the chain is this short)
+      CHECK(merger.schedule.entries.front().rank.base);
+      CHECK(std::ranges::any_of(merger.schedule.entries, [](const sd::Standing& entry)
+                                { return entry.rank == sd::Rank::of(2); }));
+      std::filesystem::remove_all(reference);
+      // No commit without the slot
+      runFor(ctx, 4s);
+      CHECK(node.delta_attest_state().commitsMade == 0);
+      CHECK(!node.delta_set_attested().has_value());
+   }
+
+   // A thread that starts again goes on from its state; the node has its
+   // slot now
+   {
+      sd::MergeThread thread{shared, deltas, params};
+      REQUIRE(thread.slot->last().has_value());
+      CHECK(thread.slot->last()->first >= expected);
+      node.delta_set_slot = thread.slot;
+      std::optional<std::pair<BlockNum, DeltaSetRef>> attested;
+      for (int i = 0; i < 400; ++i)
+      {
+         runFor(ctx, 1s);
+         attested = node.delta_set_attested();
+         // (a set of a checkpoint the thread finished after the slot was given)
+         if (attested && attested->second.through > expected + 8)
+            break;
+         std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+      REQUIRE(attested.has_value());
+      const auto [block, set] = *attested;
+      INFO("attested: the set at block " << set.through << ", revealed by block " << block);
+      CHECK(set.through > expected + 8);
+      CHECK((set.through + 1) % 4 == 0);
+      // It is the set the thread wrote for that checkpoint
+      const auto directory = readBytes(setFile(set.through));
+      CHECK(sha256(directory.data(), directory.size()) == set.id);
+      // and the chain has it: revealed by that block, attested in the state
+      auto revealing = chain.get_block_by_num(block);
+      REQUIRE(revealing.has_value());
+      CHECK(revealing->unpack().block.header.deltaSet == std::optional{set});
+      const auto row = chain.deltaAttestRowAtHead();
+      REQUIRE(row.attested.has_value());
+      CHECK(row.attested->through >= set.through);
+      CHECK(node.delta_attest_state().commitsMade >= 3);
+      CHECK(!thread.stopped());
+      node.delta_set_slot.reset();
+   }
+
+   // Other parameters than the node's merged deltas were made with: the
+   // thread does not start
+   CHECK_THROWS_WITH((sd::MergeThread{shared, deltas, {.fanOut = 4, .lowestLevel = 1, .rate = 401}}),
+                     "state delta merge: this node's merged deltas were made with fan-out 4, "
+                     "lowest level 1 and rate 100000000, and it is started with 4, 1 and 401");
+   CHECK_THROWS_AS((sd::MergeThread{shared, deltas, {.fanOut = 1}}), sd::Fault);
+   CHECK(sd::parametersOf("4,1,100000000") == params);
+   CHECK(sd::parametersOf(" 16 , 2 ,100000000") == sd::Parameters{});
+   CHECK_THROWS_AS(sd::parametersOf("4,1"), sd::Fault);
+   CHECK_THROWS_AS(sd::parametersOf("4,1,x"), sd::Fault);
+   CHECK_THROWS_AS(sd::parametersOf("2,1,1"), sd::Fault);
 }
