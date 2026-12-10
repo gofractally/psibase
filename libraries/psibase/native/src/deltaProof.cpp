@@ -153,6 +153,12 @@ namespace psibase::delta_proof
                              psio::to_pssz(proof.reveal));
    }
 
+   void keepAlone(SharedDatabase& shared, const DeltaSetProof& proof)
+   {
+      forgetKept(shared);
+      keep(shared, proof);
+   }
+
    void forgetKept(SharedDatabase& shared)
    {
       auto                           writer = shared.createWriter();

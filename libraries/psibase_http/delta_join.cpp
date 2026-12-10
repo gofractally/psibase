@@ -444,10 +444,9 @@ namespace psibase::http
             throw Failed(address + ": the proof of the attested delta set is refused: " + e.what() +
                          ". Nothing was applied");
          }
-         // Kept, for the node that joins from this one.
-         if (olderThan)
-            delta_proof::forgetKept(shared);
-         delta_proof::keep(shared, proof);
+         // Kept, for the node that joins from this one: the one proof this
+         // database, which has no state, keeps.
+         delta_proof::keepAlone(shared, proof);
          // (for tests: the node this joins from goes on meanwhile)
          pauseFor("proof");
          PSIBASE_LOG(logger(), info)

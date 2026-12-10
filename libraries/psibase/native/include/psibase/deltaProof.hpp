@@ -65,6 +65,11 @@ namespace psibase::delta_proof
    // its own newer records on top of these headers.
    void keep(SharedDatabase& shared, const DeltaSetProof& proof);
 
+   // keep for a joiner whose database has no state: the proof is the
+   // only one it keeps, whatever it kept before (a join that began with
+   // another proof and applied nothing). kept then gives this one.
+   void keepAlone(SharedDatabase& shared, const DeltaSetProof& proof);
+
    // A joiner whose database has no state forgets the proof it kept: the
    // set of that proof could not be joined from, and it takes an older
    // one. A joiner keeps one proof, the one it joins by (kept). (With no
