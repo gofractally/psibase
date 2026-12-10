@@ -211,17 +211,19 @@ impl TestChain {
 
     /// A finished block's header.
     pub fn header(&self, number: u32) -> BlockHeader {
-        let block = self.chain.kv_get::<psibase::Block, _>(DbId::BlockLog, &number).unwrap().unwrap_or_else(|| panic!("the chain has no block {number}"));
-        BlockHeader { authCode: None, ..block.header }
+        let header = self.chain.block_header(number).unwrap_or_else(|| panic!("the chain has no block {number}"));
+        BlockHeader { authCode: None, ..header }
     }
 
-    /// A header's bytes as its block id is the hash of.
+    /// A header's bytes as its block id is the hash of: what the tester
+    /// gives for the block (`Chain::block_header_hashed`). Never packed
+    /// here.
     pub fn header_bytes(&self, number: u32) -> Vec<u8> {
-        psio::to_pssz(&self.header(number))
+        self.chain.block_header_hashed(number).unwrap_or_else(|| panic!("the chain has no block {number}"))
     }
 
     pub fn block_id(&self, number: u32) -> Checksum256 {
-        psibase::block_id(&self.header(number))
+        psibase::packed_header_block_id(&self.header_bytes(number)).unwrap()
     }
 
     /// Finishes blocks until `number` is finished.
@@ -369,7 +371,7 @@ impl TestChain {
         let proof = relay_core::BlockProof {
             changes: following.iter().map(|change| self.change_proof(change)).collect(),
             consensus: psio::to_pssz(&joint),
-            headers: (number..=confirmed).map(|block| psio::to_pssz(&self.header(block))).collect(),
+            headers: (number..=confirmed).map(|block| self.header_bytes(block)).collect(),
             confirm: self.confirm(confirmed),
             from: if following.is_empty() { None } else { from },
         };
@@ -396,7 +398,7 @@ impl TestChain {
         let proof = CheckpointProof {
             changes: following.iter().map(|change| self.change_proof(change)).collect(),
             consensus: psio::to_pssz(&joint),
-            headers: vec![psio::to_pssz(&header)],
+            headers: vec![self.header_bytes(number)],
             confirm: self.confirm(number),
             partitionRoots: vec![header.eventMerkleRoot],
             path: EventPath { event: receipt.event as u16, partition: 0, count: receipt.count, siblings },

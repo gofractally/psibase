@@ -21,10 +21,11 @@ fn the_header_is_read_where_the_node_puts_it() {
         term: 0x0a0b0c0d,
         commitNum: 0x05060708,
         consensusState: hash(2),
-        trxMerkleRoot: hash(3),
+        trxHash: hash(3),
         eventMerkleRoot: hash(4),
         newConsensus: None,
         authCode: None,
+        previousDelta: None,
     };
     let with_consensus = BlockHeader { newConsensus: Some(Default::default()), ..plain.clone() };
     for header in [plain, with_consensus] {
@@ -382,10 +383,11 @@ mod line {
                     term: 1,
                     commitNum: commit,
                     consensusState: state(&joint),
-                    trxMerkleRoot: hash(number),
+                    trxHash: hash(number),
                     eventMerkleRoot: if number == 16 { merkle_core::range::range_root_leaf_hash(16, &range_root) } else { [0u8; 32] },
                     newConsensus: new,
                     authCode: None,
+                    previousDelta: None,
                 };
                 previous = psibase::block_id(&header);
                 chain.headers.insert(number, header);
@@ -748,4 +750,44 @@ fn a_proof_is_made_for_the_named_then_the_declared_then_the_endorsed_channel() {
     assert_eq!(channel_to_prove_for(None, Some(declared), Some(endorsed)), Some(declared));
     assert_eq!(channel_to_prove_for(None, None, Some(endorsed)), Some(endorsed));
     assert_eq!(channel_to_prove_for(None, None, None), None);
+}
+
+/// EVERY CASE OF THE HEADER'S VECTORS (doc/consensus/vectors/
+/// block-header-v2.json) through what this crate does with a header: the
+/// bytes a proof carries are `hashed`; the id read from them is the
+/// block's id (the hash of those bytes as they are, the 00 of an absent
+/// `authCode` before a `previousDelta` included); and the members read
+/// are the header's, whatever places follow the fixed members.
+#[test]
+fn the_header_vectors_are_read_as_carried() {
+    let vectors: serde_json::Value = serde_json::from_str(include_str!("../../../../../doc/consensus/vectors/block-header-v2.json")).unwrap();
+    let cases = vectors["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 7);
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let hashed = unhex(case["hashed"].as_str().unwrap()).unwrap();
+        let id = unhex32(case["id"].as_str().unwrap()).unwrap();
+        let read = read_header(&hashed).unwrap_or_else(|| panic!("{name}: not read"));
+        assert_eq!(read.id, id, "{name}");
+        let members = &case["members"];
+        assert_eq!(read.blockNum as u64, members["blockNum"].as_u64().unwrap(), "{name}");
+        assert_eq!(hex(&read.previous), members["previous"].as_str().unwrap(), "{name}");
+        assert_eq!(hex(&read.consensusState), members["consensusState"].as_str().unwrap(), "{name}");
+        assert_eq!(hex(&read.eventMerkleRoot), members["eventMerkleRoot"].as_str().unwrap(), "{name}");
+        assert_eq!(read.commitNum as u64, members["commitNum"].as_u64().unwrap(), "{name}");
+        assert_eq!(read.producer.to_string(), members["producer"].as_str().unwrap(), "{name}");
+        // The node's own rule gives the same bytes and the same id.
+        assert_eq!(psibase::header_without_auth_code(&hashed).unwrap().as_ref(), hashed.as_slice(), "{name}: hashed is the bytes hashed");
+        assert_eq!(psibase::packed_header_block_id(&hashed).unwrap(), id, "{name}");
+        // What this crate decodes of a header (the new producers) decodes.
+        let full: BlockHeader = psio::from_pssz(&hashed).unwrap_or_else(|_| panic!("{name}: does not decode"));
+        assert_eq!(full.newConsensus.is_some(), case["hasNewConsensus"].as_bool().unwrap(), "{name}");
+        assert_eq!(full.previousDelta.is_some(), case["hasPreviousDelta"].as_bool().unwrap(), "{name}");
+        // A header WITH its authCode is not what a proof carries: its
+        // bytes hash to another id.
+        if case["hasAuthCode"].as_bool().unwrap() {
+            let with_code = unhex(case["header"].as_str().unwrap()).unwrap();
+            assert_ne!(read_header(&with_code).unwrap().id, id, "{name}");
+        }
+    }
 }
