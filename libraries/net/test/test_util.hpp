@@ -9,6 +9,10 @@
 #include <psibase/mock_timer.hpp>
 
 #include <boost/asio/io_context.hpp>
+#include <boost/log/core.hpp>
+#include <boost/log/sinks/basic_sink_backend.hpp>
+#include <boost/log/sinks/sync_frontend.hpp>
+#include <boost/smart_ptr/make_shared.hpp>
 
 #include <filesystem>
 #include <functional>
@@ -443,6 +447,14 @@ struct BlockArg
    psibase::JointConsensus state;
 };
 
+// A block on `info`, whose producers are `state`, with every member given
+TestBlock makeBlock(const psibase::BlockInfo&                         info,
+                    const psibase::JointConsensus&                    state,
+                    std::string_view                                  producer,
+                    psibase::TermNum                                  view,
+                    std::vector<psibase::SignedTransaction>           trxs,
+                    psibase::BlockNum                                 commitNum,
+                    const std::optional<psibase::net::BlockConfirm>& auxData = {});
 TestBlock makeBlock(const BlockArg& prev, std::string_view producer, psibase::TermNum view);
 TestBlock makeBlock(const BlockArg&             prev,
                     std::string_view            producer,
@@ -515,6 +527,32 @@ struct SingleNode
    auto head() { return nodes[0].chain().get_head_state()->info; }
    auto clientHead() { return nodes[2].chain().get_head_state()->info; }
    auto headState() { return nodes.nodes[0]->head(); }
+};
+
+// What the nodes log while this is alive: each record's message
+struct Logged
+{
+   struct Backend : boost::log::sinks::basic_formatted_sink_backend<char>
+   {
+      std::vector<std::string> lines;
+      void consume(const boost::log::record_view&, const string_type& message)
+      {
+         lines.push_back(message);
+      }
+   };
+   using Sink = boost::log::sinks::synchronous_sink<Backend>;
+   boost::shared_ptr<Backend> backend = boost::make_shared<Backend>();
+   boost::shared_ptr<Sink>    sink    = boost::make_shared<Sink>(backend);
+   Logged() { boost::log::core::get()->add_sink(sink); }
+   ~Logged() { boost::log::core::get()->remove_sink(sink); }
+   Logged(const Logged&)            = delete;
+   Logged& operator=(const Logged&) = delete;
+   // How many records have `text` in them
+   std::size_t count(std::string_view text) const
+   {
+      return std::ranges::count_if(backend->lines, [&](const std::string& line)
+                                   { return line.find(text) != std::string::npos; });
+   }
 };
 
 #define TEST_START(logger)                                                              \
