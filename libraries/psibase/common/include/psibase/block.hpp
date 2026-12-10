@@ -71,6 +71,14 @@ namespace psibase
       PSIO_REFLECT(Claim, service, rawData)
    };
 
+   // A claim that names no service (service 0: what a producer without a
+   // key has in the producers' set) has exactly the empty proof
+   // (doc/consensus/header-v2.md, section 4, L4): no service is asked,
+   // and a proof of one byte or more is refused with this, wherever a
+   // proof is held to a claim. Rust: psibase::NO_SERVICE_PROOF.
+   inline constexpr std::string_view noServiceProof =
+       "a claim that names no service has the empty proof";
+
    struct ClaimKey
    {
       AccountNumber     service;
