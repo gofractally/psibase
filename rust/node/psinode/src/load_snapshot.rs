@@ -351,7 +351,9 @@ impl<'a> LightValidator<'a> {
 
 /// C++ `tester::runAction(authServices, RunMode::verify, false, verifySys)`:
 /// the claim's verify service, in the database that holds only the verify
-/// services. A claim that names no service is not checked.
+/// services. A claim that names no service has exactly the empty proof
+/// (L4 of doc/consensus/header-v2.md): `VerifyProver::prove` holds every
+/// proof to its claim, here as for a block of a node.
 fn verify_on(
     system_context: &Rc<SystemContext>,
     revision: &ConstRevisionPtr,
@@ -359,14 +361,6 @@ fn verify_on(
     claim: &Claim,
     signature: &[u8],
 ) -> std::result::Result<(), psinode_native::Error> {
-    // A claim that names no service has exactly the empty proof (L4 of
-    // doc/consensus/header-v2.md).
-    if claim.service == AccountNumber::default() {
-        if !signature.is_empty() {
-            return Err(psinode_native::Error::msg(psibase::NO_SERVICE_PROOF));
-        }
-        return Ok(());
-    }
     let bc = BlockContext::new_read_only(system_context, revision.clone())?;
     VerifyProver::new(bc, signature.to_vec()).prove(data, claim)?;
     Ok(())
@@ -746,15 +740,9 @@ fn verify_signatures(
     let info = StateSignatureInfo::new(hash);
     let mut producer_signatures: Vec<Producer> = Vec::new();
     for sig in &footer.signatures {
-        // (C++ runs the verify service for every claim; a claim without a
-        // service fails there. `verify_on` skips such a claim, so it is
-        // refused here.)
-        let result = if sig.claim.service == AccountNumber::default() {
-            Err(psinode_native::Error::msg("unknown service account: "))
-        } else {
-            verify_on(system_context, auth_services, info.as_ref(), &sig.claim, &sig.rawData)
-        };
-        match result {
+        // A producer without a key signs a state as it signs a block:
+        // with the empty signature and no other (L4).
+        match verify_on(system_context, auth_services, info.as_ref(), &sig.claim, &sig.rawData) {
             Ok(()) => {
                 if is_producer(&consensus.current, sig) {
                     producer_signatures.push(Producer {
@@ -1046,6 +1034,70 @@ mod tests {
         let mut stream = Stream { bytes: &bytes, pos: 4 };
         assert_eq!(stream.take(3), Err(Refused("read".to_string())));
         assert_eq!(stream.take(2).unwrap(), &[1, 2]);
+    }
+
+    /// The footer of a snapshot of a chain with the one producer `prod`,
+    /// whose claim is `claim`, signed by it with `proof`.
+    fn footer_check(claim: &Claim, proof: &[u8]) -> (Result<()>, Vec<String>) {
+        use psinode_native::db::SharedDatabase;
+        use psinode_native::vm_engine::WasmCache;
+        use psinode_storage::{DatabaseConfig, OpenMode};
+        let dir = tempfile::tempdir().unwrap();
+        let config = DatabaseConfig::with_sizes(32 * 1024 * 1024);
+        let shared = SharedDatabase::open(dir.path(), &config, OpenMode::CreateNew).unwrap();
+        let system_context = Rc::new(SystemContext::new(shared.clone(), WasmCache::new(16, None).unwrap()));
+        let prod: AccountNumber = "prod".parse().unwrap();
+        let mut consensus = JointConsensus::default();
+        consensus.current.data = ConsensusData::CftConsensus(psibase::CftConsensus {
+            producers: vec![Producer { name: prod, auth: claim.clone(), finality: None }],
+        });
+        let footer = SnapshotFooter {
+            hash: Some(psibase::StateChecksum { serviceRoot: [1; 32], nativeRoot: [2; 32], eventsRoots: None, headDelta: None }),
+            signatures: vec![psibase::StateSignature { account: prod, claim: claim.clone(), rawData: proof.to_vec() }],
+        };
+        let mut notes = Vec::new();
+        let result = verify_signatures(&system_context, &shared.empty_revision(), &footer, &consensus, &mut notes);
+        (result, notes)
+    }
+
+    /// L4 of doc/consensus/header-v2.md in a snapshot's footer: the state
+    /// signature of a producer without a key is the empty one and no
+    /// other, as its block's signature is.
+    #[test]
+    fn the_state_signature_of_a_producer_without_a_key() {
+        let vector: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../doc/consensus/vectors/claim-without-service.json")).unwrap();
+        let text = |v: &serde_json::Value| v.as_str().unwrap().to_string();
+        let bytes = |v: &serde_json::Value| psio::from_hex(&text(v)).unwrap();
+        let claim: Claim = psio::from_pssz(&bytes(&vector["claim"])).unwrap();
+        assert_eq!(claim, Claim::default());
+        let signature = psibase::StateSignature { account: "prod".parse().unwrap(), claim: claim.clone(), rawData: Vec::new() };
+        assert_eq!(psio::to_hex_lower(&psio::to_pssz(&signature)), text(&vector["stateSignature"]));
+        let mut seen = 0;
+        for case in vector["cases"].as_array().unwrap() {
+            if case["where"] != "a state signature of a snapshot" {
+                continue;
+            }
+            seen += 1;
+            let (result, notes) = footer_check(&claim, &bytes(&case["proof"]));
+            if case["outcome"] == "accepted" {
+                assert_eq!(result, Ok(()), "{notes:?}");
+                assert_eq!(notes, vec!["Verified signature".to_string()]);
+            } else {
+                assert_eq!(result, Err(Refused("Snapshot is not signed by the block producers".to_string())));
+                assert_eq!(notes, vec![format!("Signature verification failed: {}", text(&vector["why"]))]);
+            }
+        }
+        assert_eq!(seen, 3);
+        // A producer with a key: its verify service is asked (here the
+        // state has none, so the signature does not verify).
+        let key = Claim { service: "verify-sig".parse().unwrap(), rawData: vec![1, 2, 3] };
+        for proof in [&[][..], &[7u8][..]] {
+            let (result, notes) = footer_check(&key, proof);
+            assert_eq!(result, Err(Refused("Snapshot is not signed by the block producers".to_string())));
+            assert_eq!(notes.len(), 1, "{notes:?}");
+            assert!(notes[0].starts_with("Signature verification failed: ") && !notes[0].ends_with(psibase::NO_SERVICE_PROOF), "{notes:?}");
+        }
     }
 
     #[test]

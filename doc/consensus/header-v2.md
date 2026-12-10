@@ -358,7 +358,7 @@ proof is held to a claim:
 | A signed peer message (prepare, commit, view change, ...) and each signature inside a `BlockConfirm` | the check of that signature fails, and the node does with the message or the `BlockConfirm` what it does with any signature that does not verify | yes for a `BlockConfirm` that a block or a proof carries |
 | A block signature in a snapshot's headers | the header is refused | (a snapshot load) |
 | A transaction's claim | refused WHATEVER the proof, the empty one too: a transaction's claim is checked by calling the service it names, and there is none. Not new | yes, for a node that verifies transaction proofs; when a producer takes the transaction (speculative), in a block, and on replay it is the same call. A node set to take the producers' word for transaction proofs (`verify_transaction_proofs` off) checks only that there are as many proofs as claims |
-| A state signature in a snapshot's footer | refused whatever the proof. Not new | (a snapshot load) |
+| A state signature of a snapshot (`StateSignature.rawData`): in a file's footer, in a snapshot transfer, and as message 42 | the signature is not counted, as one that does not verify: a file or a transfer without enough others is refused, a message is dropped. The file loader refused such a claim whatever the proof until 2026-12-10, so a snapshot file of a chain whose producers have no key did not load; the node's own checks (transfer, message 42) already went through `VerifyProver::prove` | (a snapshot load; a message) |
 
 What existed before, and why it mattered. `VerifyProver::prove`
 (`psinode-native`, and the same in `psinode-prover` and in the C++
@@ -378,6 +378,8 @@ message's signature and a `BlockConfirm`'s go through the same function
 (`VerifyProver::prove`) and have no test of their own. Vectors:
 `vectors/claim-without-service.json`. Tests, each seen to fail before
 the fix where the rule is new:
+`the_state_signature_of_a_producer_without_a_key`
+(`psinode/src/load_snapshot.rs`: the empty signature was refused),
 `a_block_of_a_producer_without_a_key_has_the_empty_signature`
 (`psinode-native/tests/state_deltas.rs`: the block with one byte of
 signature was taken), `a_transactions_claim_that_names_no_service_is_refused`
