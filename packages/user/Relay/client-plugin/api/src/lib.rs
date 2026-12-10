@@ -28,7 +28,9 @@
 //! chain's word, and handed to this chain, which checks every proof.
 //! Nothing else is done with it.
 //!
-//! A chain is named by its id: 64 hex digits.
+//! IDS AND HASHES ARE BYTES, in and out: a chain's id, a channel's id and
+//! a consensus are 32 bytes each, never hex text. A page turns one into
+//! hex only where it shows it to a person.
 
 use psibase_client_plugin::interface;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -138,10 +140,10 @@ pub struct Proven {
 /// that chain.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Described {
-    /// The channel, hex.
-    pub channel: String,
-    /// The chain it follows: its id, hex.
-    pub chain: String,
+    /// The channel: its 32 bytes.
+    pub channel: Vec<u8>,
+    /// The chain it follows: its id, 32 bytes.
+    pub chain: Vec<u8>,
     /// WHAT THE CHAIN CALLS ITSELF, as last proven on this channel;
     /// empty: nothing proven. Its own producers' word, attested and not
     /// unique: a page says "calls itself …", never the name as a fact.
@@ -149,14 +151,81 @@ pub struct Described {
     /// When the other chain emitted that name: seconds since 1970 by its
     /// own clock; 0 with no name. For "as of".
     pub name_time: i64,
-    /// The other channels on this chain that hold the same name (hex).
-    /// NOT EMPTY: the name alone tells nothing apart, and a page shows
-    /// `provider` and a short `chain` with it, not the name alone.
-    pub same_name: Vec<String>,
+    /// The other channels on this chain that hold the same name (32
+    /// bytes each). NOT EMPTY: the name alone tells nothing apart, and a
+    /// page shows `provider` and a short `chain` with it, not the name
+    /// alone.
+    pub same_name: Vec<Vec<u8>>,
     /// The provider the user entered for that chain, for the app whose
     /// page asks: its DNS name (`example.org`, `example.org:8443`).
     /// Empty: none entered.
     pub provider: String,
+}
+
+/// ONE NETWORK THIS CHAIN KNOWS ([`Api::networks`]): a registered
+/// channel, as this chain's relay holds it. Anyone may have registered
+/// it; `endorsed` is this chain's producers' word.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Network {
+    /// The channel: its 32 bytes.
+    pub channel: Vec<u8>,
+    /// The chain it follows: its id, 32 bytes.
+    pub chain: Vec<u8>,
+    /// What the chain calls itself, as last proven on the channel; empty:
+    /// nothing proven. Its own producers' word, attested and not unique.
+    pub name: String,
+    /// When the other chain emitted that name: seconds since 1970 by its
+    /// own clock; 0 with no name.
+    pub name_time: i64,
+    /// The other channels here that hold the same name (32 bytes each).
+    pub same_name: Vec<Vec<u8>>,
+    /// This chain's producers chose this channel for its chain.
+    pub endorsed: bool,
+    /// The chain is crash-tolerant: a proof from it is the word of any
+    /// one of its producers.
+    pub any_one_producer: bool,
+    /// The changes of that chain's producers followed on the channel.
+    pub changes: u32,
+    /// The newest checkpoint of the chain held on the channel: its block
+    /// number there, and when THIS chain took it (seconds since 1970 by
+    /// this chain's clock). Both 0: none is held (they are kept 30 days).
+    pub checkpoint: u32,
+    pub checkpoint_time: i64,
+}
+
+/// One page of [`Api::networks`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Networks {
+    pub rows: Vec<Network>,
+    /// There are more: ask again with the last row's `channel` as `after`.
+    pub more: bool,
+}
+
+/// WHAT [`Api::register_from`] DID, for the caller to show.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Registered {
+    /// The channel the registration makes (or the one held): 32 bytes.
+    pub channel: Vec<u8>,
+    /// The chain the claim is of: its id, 32 bytes.
+    pub chain: Vec<u8>,
+    /// THIS CHAIN HOLDS THAT CHANNEL ALREADY: nothing was added to the
+    /// transaction.
+    pub held: bool,
+}
+
+/// WHAT [`Api::set_name_from`] DID, for the caller to show. The name is
+/// the other chain's word until the transaction is applied: this chain
+/// then checks the proof.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Named {
+    /// THE CHANNEL HOLDS THIS NAME EVENT OR A LATER ONE: nothing was
+    /// added to the transaction.
+    pub held: bool,
+    /// The name event: its serial, its time by the other chain's clock
+    /// (seconds since 1970), and the name.
+    pub serial: u32,
+    pub time: i64,
+    pub name: String,
 }
 
 interface! {
@@ -167,23 +236,23 @@ interface! {
         /// calls itself with the time of that, the channels that share
         /// the name, and the provider's DNS name. This chain's word and
         /// the user's own entry: nobody outside is asked.
-        fn described(from_chain: String, channel: Option<String>) -> Described;
+        fn described(from_chain: Vec<u8>, channel: Option<Vec<u8>>) -> Described;
         /// PROVES WHAT `from_chain` CALLS ITSELF on that channel: fetches
         /// the name event of its Branding service and its proof from the
         /// provider, and submits relay's own `setName`. Nothing is sent
         /// when the channel already holds that name event or a later
         /// one. `not-ready`: no name of that chain can be proven on the
         /// channel yet.
-        fn set_name(from_chain: String, channel: Option<String>);
+        fn set_name(from_chain: Vec<u8>, channel: Option<Vec<u8>>);
         /// Message number `seq` from `from_chain` to `to_chain` (chain ids
-        /// in hex; one of the two is the chain the caller is on), FOR THE
+        /// 32 bytes each; one of the two is the chain the caller is on), FOR THE
         /// CALLING APP'S SERVICE. On the receiving chain: `received` or
         /// `voided` (this chain's word), else with a provider of the
         /// sending chain `not-sent`, `waiting`, `ready`, `expired` or
         /// `lost`, else `not-received`. On the sending chain: `not-sent`
         /// or `sent`. Fails with `not-allowed` where a provider is
         /// entered and its host is not on the user's list.
-        fn carried(from_chain: String, to_chain: String, seq: u64) -> Carried;
+        fn carried(from_chain: Vec<u8>, to_chain: Vec<u8>, seq: u64) -> Carried;
         /// PROVES message `seq` from `from_chain` INTO THE CALLER'S
         /// TRANSACTION `tx` (the handle of a transaction the caller
         /// opened: `host::open_transaction`). The claims and proofs are
@@ -195,7 +264,7 @@ interface! {
         /// must be for the calling app's service. Nothing is submitted
         /// here. Failures: [`failure`]'s and the host's.
         ///
-        /// `channel` (hex): the channel to prove it for. None: the one
+        /// `channel` (32 bytes): the channel to prove it for. None: the one
         /// the calling app's service listens on (`relay.listen`); else
         /// the one this chain endorsed for `from_chain`; else it fails
         /// with `no-channel`, saying which is missing. A PROOF NEEDS NO
@@ -203,7 +272,7 @@ interface! {
         /// action that accepts, so a first receive from a chain is the
         /// caller's one transaction. The chain refuses an accept on any
         /// channel but the service's declared one.
-        fn prove_into(tx: u64, from_chain: String, seq: u64, channel: Option<String>) -> Proven;
+        fn prove_into(tx: u64, from_chain: Vec<u8>, seq: u64, channel: Option<Vec<u8>>) -> Proven;
         /// THIS CHAIN'S OWN CLAIM OF DESCENT WITH ITS PROOF, as bytes a
         /// page may pass to a page of another chain (the pssz of
         /// `relay_core::ClaimProof`, its claim a `RelayClaim::Descent`):
@@ -213,10 +282,10 @@ interface! {
         /// queries: no provider, nobody outside.
         fn own_claim() -> Vec<u8>;
         /// THE CHANNEL HERE FOR `chain` WHOSE PRODUCERS NOW HELD ARE
-        /// `consensus` (hex: the consensus a descent claim names, or a
-        /// channel's `consensus`): its id in hex, or none. This chain's
+        /// `consensus` (32 bytes: the consensus a descent claim names, or a
+        /// channel's `consensus`): its id, or none. This chain's
         /// word; nobody outside is asked.
-        fn channel_with(chain: String, consensus: String) -> Option<String>;
+        fn channel_with(chain: Vec<u8>, consensus: Vec<u8>) -> Option<Vec<u8>>;
         /// ON THE SENDING CHAIN: message `seq` to `to_chain` WITH ITS
         /// WHOLE PROOF, as bytes a page may pass to a page of the
         /// receiving chain (the pssz of `relay_core::MessageProof`): by
@@ -227,7 +296,7 @@ interface! {
         /// CHAIN'S OWN WORD, through relay's own queries: no provider is
         /// read and nobody outside is asked. `not-ready`: not sent, or
         /// its block is not proven final yet.
-        fn export_proof(to_chain: String, seq: u64, changes_known: u32) -> Vec<u8>;
+        fn export_proof(to_chain: Vec<u8>, seq: u64, changes_known: u32) -> Vec<u8>;
         /// As `prove_into`, FROM BYTES handed over instead of fetched:
         /// `proof` is what `export_proof` gave on the sending chain, at
         /// most 32 KiB. NOBODY OUTSIDE IS ASKED. Nothing in the bytes is
@@ -238,20 +307,60 @@ interface! {
         /// `not-ready`: the proof starts from another consensus than
         /// this chain holds for the channel (ask for it again with the
         /// channel's count of changes).
-        fn prove_from(tx: u64, proof: Vec<u8>, channel: Option<String>) -> Proven;
+        fn prove_from(tx: u64, proof: Vec<u8>, channel: Option<Vec<u8>>) -> Proven;
+        /// THE NETWORKS THIS CHAIN KNOWS: every registered channel, a
+        /// page at a time, in the order of the channels' ids: at most
+        /// `first` (and at most 100) after the channel `after` (32 bytes;
+        /// none: from the first). This chain's word, read through
+        /// relay's own queries, the same for every user and every
+        /// device: nobody outside is asked and nothing is kept here.
+        fn networks(first: u32, after: Option<Vec<u8>>) -> Networks;
+        /// REGISTERS ANOTHER CHAIN HERE FROM BYTES handed over, IN THE
+        /// CALLER'S TRANSACTION `tx`: `claim` is what that chain's
+        /// `own_claim` gave, at most 32 KiB. This plugin attaches the
+        /// claim's evidence and ADDS RELAY'S OWN `register` to the
+        /// transaction; the caller adds nothing of relay's and submits.
+        /// NOBODY OUTSIDE IS ASKED AND NO PERSON IS ASKED: by relay's
+        /// own rule (the plugin's `needs_no_person`) a registration
+        /// moves nothing of the user's, anyone may make it, and the
+        /// chain checks the proof. A channel held already: nothing is
+        /// added.
+        fn register_from(tx: u64, claim: Vec<u8>) -> Registered;
+        /// ON THE CHAIN THAT IS NAMED: what this chain calls itself WITH
+        /// ITS WHOLE PROOF, as bytes a page may pass to a page of another
+        /// chain (the pssz of `relay_core::NameProof`). `changes_known`:
+        /// the changes of this chain's producers the other chain's
+        /// channel has followed; none: all of them, which is right for a
+        /// channel registered with `own_claim` as it is now. This
+        /// chain's own word, through relay's own queries: no provider,
+        /// nobody outside. `not-ready`: no name can be proven yet (none
+        /// was emitted under the producers now in office, or its block
+        /// is not final): `branding.publishName` emits it again.
+        fn export_name(changes_known: Option<u32>) -> Vec<u8>;
+        /// NAMES A CHANNEL FROM BYTES handed over, IN THE CALLER'S
+        /// TRANSACTION `tx`: `name` is what that chain's `export_name`
+        /// gave, at most 32 KiB; `channel` (32 bytes) is the channel to name,
+        /// which may be one the same transaction registers
+        /// ([`Registered::channel`]). This plugin attaches the evidence
+        /// and ADDS RELAY'S OWN `setName`; nobody outside and no person
+        /// is asked, as for `register_from`. A channel that holds this
+        /// name event or a later one: nothing is added. `not-ready`: the
+        /// proof starts from another consensus than this chain holds for
+        /// the channel.
+        fn set_name_from(tx: u64, name: Vec<u8>, channel: Vec<u8>) -> Named;
         /// VOIDS message `seq` from `from_chain`, which expired
         /// unaccepted on the chain the caller is on: relay's own action,
         /// in relay's own transaction, with its proof. Anyone may ask,
         /// for any service's message. The service that sent it is sent
         /// a notice by the chain.
-        fn void(from_chain: String, seq: u64);
+        fn void(from_chain: Vec<u8>, seq: u64);
         /// Has the chain send the notice of a void again (relay's own
         /// action): for a notice that expired before it was carried
         /// home.
-        fn notify(from_chain: String, seq: u64);
+        fn notify(from_chain: Vec<u8>, seq: u64);
         /// The provider the user entered for `chain`, for pages of the
         /// app that asks: its root host. Empty: none.
-        fn provider(chain: String) -> String;
+        fn provider(chain: Vec<u8>) -> String;
         /// ENTERS A PROVIDER OF `chain`: the root host of a network that
         /// runs that chain (`example.org`, `example.org:8443`), which the
         /// user types. Empty: removes it. Kept on this device, for the
@@ -261,7 +370,7 @@ interface! {
         /// THE PLUGIN ASKS TWO HOSTS of a provider: `relay.<root>` and
         /// `merkle.<root>`. Each must be on the user's list of outside
         /// hosts, as its own entry: the list matches a host exactly.
-        fn set_provider(chain: String, root: String);
+        fn set_provider(chain: Vec<u8>, root: String);
     }
 }
 

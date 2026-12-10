@@ -665,14 +665,16 @@ impl Host {
         match envelope.method.as_str() {
             "carried" => {
                 let a: c::carried = psio::from_pssz(&envelope.body).unwrap();
-                if a.to_chain == here() {
+                let from_chain = logic::hex(&a.from_chain);
+                let to_chain = logic::hex(&a.to_chain);
+                if to_chain.clone() == here() {
                     // The receiving chain: received or voided here (its
                     // own word); else, WHETHER OR NOT THE BRIDGE HAS
                     // DECLARED A CHANNEL for that chain (the real plugin's
                     // `carried_here` goes on to the provider without one), with a provider of the sending
                     // chain, how far it is, who sent it and its body's
                     // hash; else only that it was not received.
-                    match self.incoming.get(&(a.from_chain, a.seq)) {
+                    match self.incoming.get(&(from_chain.clone(), a.seq)) {
                         Some(incoming) if incoming.received => answer(said::RECEIVED),
                         Some(incoming) if incoming.state == said::VOIDED => answer(said::VOIDED),
                         _ if !self.provider => answer(said::NOT_RECEIVED),
@@ -682,9 +684,9 @@ impl Host {
                             psio::to_pssz(&Carried { state: incoming.state.to_string(), ready_at_block: 0, from_service: incoming.record.fromService.to_string(), body_hash: incoming.record.bodyHash.to_vec(), expires: incoming.record.expires }),
                         ),
                     }
-                } else if a.from_chain == here() {
+                } else if from_chain.clone() == here() {
                     // The sending chain: sent, or not.
-                    let sent = self.sent_events.iter().filter(|event| event.to == a.to_chain).count() as u64;
+                    let sent = self.sent_events.iter().filter(|event| event.to == to_chain.clone()).count() as u64;
                     answer(if a.seq < sent { said::SENT } else { said::NOT_SENT })
                 } else {
                     fail("neither of those chains is this one: this page can say nothing of a message between two other chains")
@@ -692,8 +694,9 @@ impl Host {
             }
             "prove_into" => {
                 let a: c::prove_into = psio::from_pssz(&envelope.body).unwrap();
+                let from_chain = logic::hex(&a.from_chain);
                 assert!(self.open.contains_key(&a.tx), "relay is asked to prove into a transaction the plugin opened");
-                self.proofs_asked.push((a.tx, a.from_chain.clone(), a.seq));
+                self.proofs_asked.push((a.tx, from_chain.clone(), a.seq));
                 // The bridge names no channel: relay's plugin chooses.
                 assert_eq!(a.channel, None, "the bridge's plugin passes no channel to prove_into");
                 if let Some(why) = &self.prove_fails {
@@ -706,10 +709,10 @@ impl Host {
                 // service has declared for that chain; where it has
                 // declared none, for the one this chain's producers
                 // endorsed. Neither: relay's no-channel.
-                if !self.channels.contains(&a.from_chain) && !self.endorsed.contains(&a.from_chain) {
+                if !self.channels.contains(&from_chain) && !self.endorsed.contains(&from_chain) {
                     return fail(RELAY_NO_CHANNEL);
                 }
-                let Some(incoming) = self.incoming.get(&(a.from_chain.clone(), a.seq)) else { return fail(NOT_READY) };
+                let Some(incoming) = self.incoming.get(&(from_chain.clone(), a.seq)) else { return fail(NOT_READY) };
                 match self.prove_finds.unwrap_or(incoming.state) {
                     "waiting" => fail(NOT_READY),
                     // Nothing is proven of what can no longer be received.
@@ -718,7 +721,7 @@ impl Host {
                     _ => {
                         // The evidence is attached to the caller's
                         // transaction by relay's plugin: noted here.
-                        let proof = self.proof_of(&a.from_chain, a.seq);
+                        let proof = self.proof_of(&from_chain, a.seq);
                         let answer = relay_client_api::Proven {
                             state: said::READY.to_string(),
                             channel: proof.channel.to_vec(),
@@ -761,29 +764,34 @@ impl Host {
             }
             "export_proof" => {
                 let a: c::export_proof = psio::from_pssz(&envelope.body).unwrap();
-                self.exports_asked.push((a.to_chain.clone(), a.seq, a.changes_known));
+                let to_chain = logic::hex(&a.to_chain);
+                self.exports_asked.push((to_chain.clone(), a.seq, a.changes_known));
                 (OK, psio::to_pssz(&given(&here(), a.seq)))
             }
             "void" => {
                 let a: c::void = psio::from_pssz(&envelope.body).unwrap();
-                self.voids_asked.push((a.from_chain, a.seq));
+                let from_chain = logic::hex(&a.from_chain);
+                self.voids_asked.push((from_chain.clone(), a.seq));
                 (OK, Vec::new())
             }
             // What relay's plugin says of a chain: the name it has proven,
             // the chains here that use the same name, and the provider.
             "described" => {
                 let a: c::described = psio::from_pssz(&envelope.body).unwrap();
+                let from_chain = logic::hex(&a.from_chain);
+                let channel = a.channel.as_deref().map(logic::hex);
                 // THE CHANNEL IS NAMED, and it is the one this chain's
                 // producers endorsed for that chain: never none.
-                assert_eq!(a.channel, Some(channel_of(&a.from_chain)), "the bridge's plugin names the endorsed channel");
-                assert!(self.endorsed.contains(&a.from_chain), "relay is asked only of a chain with an endorsed channel");
-                self.described_asked.push(a.from_chain.clone());
+                assert_eq!(channel.clone(), Some(channel_of(&from_chain)), "the bridge's plugin names the endorsed channel");
+                assert!(self.endorsed.contains(&from_chain), "relay is asked only of a chain with an endorsed channel");
+                self.described_asked.push(from_chain.clone());
                 match &self.describes {
                     Describes::NoSuchMethod => fail("no such method: described"),
                     Describes::Fails(why) => fail(why),
                     Describes::Says => {
-                        let (name, name_time, same_name) = self.names.get(&a.from_chain).cloned().unwrap_or_default();
-                        let said = Described { channel: channel_of(&a.from_chain), chain: a.from_chain.clone(), name, name_time, same_name, provider: self.providers.get(&a.from_chain).cloned().unwrap_or_default() };
+                        let (name, name_time, same_name) = self.names.get(&from_chain).cloned().unwrap_or_default();
+                        let bytes = |hex: &String| logic::chain_id(hex).unwrap().to_vec();
+                        let said = Described { channel: bytes(&channel_of(&from_chain)), chain: bytes(&from_chain), name, name_time, same_name: same_name.iter().map(bytes).collect(), provider: self.providers.get(&from_chain).cloned().unwrap_or_default() };
                         (OK, psio::to_pssz(&said))
                     }
                 }
@@ -792,30 +800,34 @@ impl Host {
             // transaction, which its plugin submits.
             "set_name" => {
                 let a: c::set_name = psio::from_pssz(&envelope.body).unwrap();
-                assert_eq!(a.channel, Some(channel_of(&a.from_chain)), "the bridge's plugin names the endorsed channel");
-                self.names_asked.push(a.from_chain.clone());
+                let from_chain = logic::hex(&a.from_chain);
+                let channel = a.channel.as_deref().map(logic::hex);
+                assert_eq!(channel.clone(), Some(channel_of(&from_chain)), "the bridge's plugin names the endorsed channel");
+                self.names_asked.push(from_chain.clone());
                 if let Some(why) = &self.name_fails {
                     return fail(why);
                 }
-                self.names.insert(a.from_chain, ("network".to_string(), 1_797_000_000, Vec::new()));
+                self.names.insert(from_chain.clone(), ("network".to_string(), 1_797_000_000, Vec::new()));
                 (OK, Vec::new())
             }
             // The provider of a chain, kept by relay's plugin for the
             // calling app's pages.
             "provider" => {
                 let a: c::provider = psio::from_pssz(&envelope.body).unwrap();
-                self.provider_asked.push(("provider".to_string(), a.chain.clone(), String::new()));
-                (OK, psio::to_pssz(&self.providers.get(&a.chain).cloned().unwrap_or_default()))
+                let chain = logic::hex(&a.chain);
+                self.provider_asked.push(("provider".to_string(), chain.clone(), String::new()));
+                (OK, psio::to_pssz(&self.providers.get(&chain).cloned().unwrap_or_default()))
             }
             "set_provider" => {
                 let a: c::set_provider = psio::from_pssz(&envelope.body).unwrap();
-                self.provider_asked.push(("set_provider".to_string(), a.chain.clone(), a.root.clone()));
+                let chain = logic::hex(&a.chain);
+                self.provider_asked.push(("set_provider".to_string(), chain.clone(), a.root.clone()));
                 if a.root.contains(' ') {
                     return fail("that is not a host: give the root host of a network that runs that chain");
                 }
                 match a.root.is_empty() {
-                    true => self.providers.remove(&a.chain),
-                    false => self.providers.insert(a.chain, a.root),
+                    true => self.providers.remove(&chain),
+                    false => self.providers.insert(chain.clone(), a.root),
                 };
                 (OK, Vec::new())
             }
