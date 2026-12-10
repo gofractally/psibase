@@ -28,6 +28,9 @@ namespace psibase::net
       BlockNum                  head_num;
       Claim                     signer;
 
+      // The producer the message says it is from
+      static AccountNumber namedProducer(const auto& packed) { return packed->follower_id(); }
+
       std::string to_string() const
       {
          return "confirm: term=" + std::to_string(term) + " follower=" + follower_id.str() +
@@ -45,6 +48,9 @@ namespace psibase::net
       TermNum                   last_log_term;
       Claim                     signer;
 
+      // The producer the message says it is from
+      static AccountNumber namedProducer(const auto& packed) { return packed->candidate_id(); }
+
       std::string to_string() const
       {
          return "request vote: term=" + std::to_string(term) + " candidate=" + candidate_id.str();
@@ -59,6 +65,9 @@ namespace psibase::net
       producer_id               voter_id;
       bool                      vote_granted;
       Claim                     signer;
+
+      // The producer the message says it is from
+      static AccountNumber namedProducer(const auto& packed) { return packed->voter_id(); }
 
       std::string to_string() const
       {

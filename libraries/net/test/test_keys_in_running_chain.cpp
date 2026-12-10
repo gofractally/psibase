@@ -1,0 +1,313 @@
+// A running chain whose producers have no keys changes to producers with
+// keys. In some rows the verify service of those keys is installed in the
+// block of the change: the chain's verify services did not have it, so
+// while the change is pending only the auth state of the next producers
+// has it.
+//
+// A signed message that names no block (a confirmation, a vote request
+// and its answer, a view change) is verified at the head in the auth
+// state of the producer set in which its producer has its claim, the
+// current one or the one that is coming (routing_base.hpp
+// verify_signature, ForkDb::verifyAtHead). So what the producers sign
+// under their next claims is taken while the change is pending, and
+// every row ends.
+//
+// The nodes have psinode's routing (shortest_path_routing over
+// peer_manager): the tests' mock routing hands a message over as an
+// object and checks no signature, so nothing can be dropped there. These
+// are the unit tests' chains of more than one producer with keys.
+//
+// The rows (one chain each):
+//   service "none":  the control, a change to producers that have no keys
+//                    either (the same ones in another order)
+//   service "known": the chain has the verify service from its first
+//                    block, so the current producers' auth state has it
+//   service "new":   the verify service comes in with the change
+//   join:  two of the three producers of the next set are not in the
+//          current one, so they sign under the next claim only
+//   fault: the producer that made the head is cut off as soon as the
+//          change has begun, so the others must elect (CFT) or change
+//          view (BFT) while the change is under way
+//
+// The twin of the three tests of
+// a_change_that_installs_the_verify_service_of_its_own_claims in
+// rust/node/psinode/tests/consensus_sim/joint.rs (the rows of service
+// "new" without a fault), with the controls and the faults beside them.
+
+#include <psibase/OpenSSLProver.hpp>
+#include <psibase/peer_manager.hpp>
+#include <psibase/shortest_path_routing.hpp>
+#include <psibase/verifier.hpp>
+
+#include <catch2/catch_all.hpp>
+
+#include "connection_pair.hpp"
+#include "test_util.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+using namespace psibase;
+using namespace psibase::net;
+using namespace psibase::test;
+using namespace std::literals::chrono_literals;
+
+namespace
+{
+   using routed_node = node<peer_manager, shortest_path_routing, any_consensus, ForkDb>;
+
+   struct Net
+   {
+      ~Net()
+      {
+         for (auto& n : nodes)
+            n->node.disconnect_all(false);
+         ctx.restart();
+         ctx.poll();
+      }
+      void add(std::string_view name, std::shared_ptr<Prover> prover)
+      {
+         nodes.push_back(
+             std::make_unique<TestNode<routed_node>>(ctx, AccountNumber{name}, std::move(prover)));
+      }
+      routed_node& operator[](std::size_t index) { return nodes.at(index)->node; }
+      std::string  name(std::size_t index) { return (*this)[index].producer_name().str(); }
+      void         connect(std::size_t i, std::size_t j)
+      {
+         auto [p1, p2] = make_connection_pair(ctx);
+         p1->logger.add_attribute("Host", boost::log::attributes::constant(name(i)));
+         p2->logger.add_attribute("Host", boost::log::attributes::constant(name(j)));
+         p1->logger.add_attribute("RemoteEndpoint", boost::log::attributes::constant(name(j)));
+         p2->logger.add_attribute("RemoteEndpoint", boost::log::attributes::constant(name(i)));
+         (*this)[i].peers().add_connection(std::move(p1));
+         (*this)[j].peers().add_connection(std::move(p2));
+      }
+      void mesh()
+      {
+         for (std::size_t i = 0; i < nodes.size(); ++i)
+            for (std::size_t j = i + 1; j < nodes.size(); ++j)
+               connect(i, j);
+      }
+      // Node `index` loses every connection it has
+      void cutOff(std::size_t index)
+      {
+         std::vector<peer_id> ids;
+         for (const auto& [id, connection] : (*this)[index].peers().connections())
+            ids.push_back(id);
+         for (auto id : ids)
+            (*this)[index].peers().disconnect(id);
+      }
+      BlockContext* getBlockContext()
+      {
+         for (auto& n : nodes)
+            if (auto result = n->node.chain().getBlockContext())
+               return result;
+         return nullptr;
+      }
+      // The signed messages the nodes did not take
+      std::uint64_t dropped()
+      {
+         std::uint64_t result = 0;
+         for (auto& n : nodes)
+            result += n->node.network().signedDropped;
+         return result;
+      }
+      boost::asio::io_context                             ctx;
+      std::vector<std::unique_ptr<TestNode<routed_node>>> nodes;
+   };
+
+   // Whether `at` takes, as a message that names no block, bytes that
+   // `signer` signed under `claim` as `producer`; if not, what it says
+   std::string takes(routed_node&  at,
+                     routed_node&  signer,
+                     AccountNumber producer,
+                     const Claim&  claim)
+   {
+      std::vector<char> data{'p', 'r', 'o', 'b', 'e'};
+      try
+      {
+         auto signature = signer.chain().sign({data.data(), data.size()}, claim);
+         at.chain().verifyAtHead(std::span<const char>{data.data(), data.size()}, producer, claim,
+                                 signature);
+         return "taken";
+      }
+      catch (std::exception& e)
+      {
+         return e.what();
+      }
+   }
+
+   struct Row
+   {
+      bool             bft;
+      std::string_view service;
+      bool             join;
+      bool             fault;
+   };
+}  // namespace
+
+TEST_CASE("producers take keys in a running chain", "[keyed-change]")
+{
+   using Catch::Matchers::ContainsSubstring;
+   TEST_START(logger);
+   const Row         row   = GENERATE(values<Row>({
+       {false, "new", false, false},
+       {false, "new", false, true},
+       {false, "none", false, true},
+       {false, "known", false, true},
+       {false, "new", true, false},
+       {false, "known", true, false},
+       {true, "new", false, false},
+       {true, "known", false, false},
+       {true, "known", false, true},
+       {true, "none", false, false},
+   }));
+   const bool        keys  = row.service != "none";
+   const std::string label = std::string{row.bft ? "BFT" : "CFT"} + ", verify service " +
+                             std::string{row.service} +
+                             (row.join ? ", two producers join" : ", the same producers") +
+                             (row.fault ? ", leader cut off" : ", no fault");
+   INFO(label);
+   // (three under CFT, so that two are left to elect when one is cut off)
+   std::vector<std::string_view> names = row.bft ? std::vector<std::string_view>{"a", "b", "c", "d"}
+                                                 : std::vector<std::string_view>{"a", "b", "c"};
+   const std::size_t             current = names.size();
+   if (row.join)
+   {
+      names.push_back("d");
+      names.push_back("e");
+   }
+   Net                                         net;
+   std::vector<std::shared_ptr<OpenSSLProver>> held;
+   for (auto name : names)
+   {
+      auto ecc    = std::make_shared<OpenSSLProver>(verifierFor(KeyType::secp256k1));
+      auto prover = std::make_shared<CompoundProver>();
+      prover->add(ecc);
+      held.push_back(ecc);
+      net.add(name, prover);
+   }
+   net.mesh();
+   const auto set = [&](const std::vector<std::size_t>& who, bool withKeys) -> ConsensusData
+   {
+      std::vector<Producer> producers;
+      for (auto i : who)
+         producers.push_back(
+             Producer{AccountNumber{names[i]}, withKeys ? held[i]->get() : Claim{}});
+      if (row.bft)
+         return BftConsensus{producers};
+      return CftConsensus{producers};
+   };
+   // Producers without keys
+   std::vector<std::size_t> first;
+   for (std::size_t i = 0; i < current; ++i)
+      first.push_back(i);
+   boot(net[0], set(first, false), row.service == "known");
+   runFor(net.ctx, 15s);
+   const auto before = net[0].chain().commit_index();
+   REQUIRE(before > 5);
+   for (std::size_t n = 0; n < names.size(); ++n)
+      REQUIRE(net[n].chain().commit_index() + 2 >= before);
+
+   Logged     logged;
+   const auto droppedBefore = net.dropped();
+   // The change
+   std::vector<std::size_t> second = first;
+   if (row.join)
+      second = {0, current, current + 1};
+   if (!keys)
+      std::ranges::reverse(second);
+   const ConsensusData next = set(second, keys);
+   {
+      auto* block = net.getBlockContext();
+      REQUIRE(block != nullptr);
+      // (the verify service of the keys comes in with the change)
+      if (row.service == "new")
+         setVerify(block, verifierFor(KeyType::secp256k1).str(), "VerifyK1.wasm");
+      setProducers(block, next);
+   }
+   // Until every node's head has the change pending
+   std::optional<std::size_t> leader;
+   for (int i = 0; i < 100 && !leader; ++i)
+   {
+      runFor(net.ctx, 100ms);
+      bool all = true;
+      for (std::size_t n = 0; n < names.size(); ++n)
+         all = all && net[n].chain().get_head_state()->nextProducers;
+      if (all)
+         for (std::size_t p = 0; p < names.size(); ++p)
+            if (AccountNumber{names[p]} == net[0].chain().get_head_state()->info.header.producer)
+               leader = p;
+   }
+   REQUIRE(leader.has_value());
+   INFO("the change began in a block of " << names[*leader]);
+   const std::size_t watch = *leader == 0 ? 1 : 0;
+   // (a producer of the next set that is neither)
+   std::size_t other = names.size();
+   for (auto i : second)
+      if (i != watch && i != *leader && other == names.size())
+         other = i;
+   REQUIRE(other < names.size());
+   const AccountNumber producer{names[other]};
+   // What is taken, as a message that names no block, while the change
+   // is pending: a signature of a producer of the next set under its
+   // claim there, whichever auth state has the verify service, and one
+   // of a producer of the current set under its claim there. Not a claim
+   // that is in neither set for that producer, nor an account that is in
+   // neither.
+   const Claim       nextClaim = held[other]->get();
+   const std::string during    = keys ? takes(net[watch], net[other], producer, nextClaim) : "";
+   if (keys)
+      CHECK(during == "taken");
+   CHECK(takes(net[watch], net[watch], AccountNumber{names[watch]}, Claim{}) == "taken");
+   CHECK_THAT(takes(net[watch], net[watch], producer, held[watch]->get()),
+              ContainsSubstring(producer.str() + " is not an active producer at block"));
+   CHECK_THAT(takes(net[watch], net[other], AccountNumber{"nobody"}, nextClaim),
+              ContainsSubstring("nobody is not an active producer at block"));
+
+   if (row.fault)
+      net.cutOff(*leader);
+   const auto at = net[watch].chain().commit_index();
+
+   // The change ends, and the chain goes on after it
+   bool ended = false;
+   for (int i = 0; i < 180 && !ended; ++i)
+   {
+      runFor(net.ctx, 1s);
+      ended = !net[watch].chain().get_head_state()->nextProducers &&
+              net[watch].chain().commit_index() > at + 3;
+   }
+   const auto        unknownService = logged.count("unknown service account");
+   const std::string after   = keys ? takes(net[watch], net[other], producer, nextClaim) : "";
+   const bool        pending = !!net[watch].chain().get_head_state()->nextProducers;
+   WARN(label << ": the change " << (ended ? "ended" : "DID NOT END in 180 s") << "; "
+              << net[watch].chain().commit_index() - at << " more blocks irreversible on "
+              << names[watch] << "; head " << net[watch].chain().get_head_state()->blockNum()
+              << (pending ? " (change still pending)" : "")
+              << "; messages dropped for an unknown service: " << unknownService
+              << "; signed messages not taken, of any kind: " << net.dropped() - droppedBefore
+              << "; elections begun: " << logged.count("Starting leader election"));
+   REQUIRE(ended);
+   // (which claims the producers have when it is over)
+   const auto* head = net[watch].chain().get_head_state();
+   for (auto p : second)
+   {
+      const auto claim = head->producers->getClaim(AccountNumber{names[p]});
+      REQUIRE(claim.has_value());
+      CHECK((claim->service != AccountNumber{}) == keys);
+   }
+   if (keys)
+      CHECK(after == "taken");
+   // No message was dropped for want of a verify service
+   CHECK(unknownService == 0);
+   // The producers of the current set alone are none when it is over:
+   // what they sign under the old claim is not taken
+   if (keys)
+      CHECK_THAT(takes(net[watch], net[watch], AccountNumber{names[watch]}, Claim{}),
+                 ContainsSubstring("is not an active producer at block"));
+}

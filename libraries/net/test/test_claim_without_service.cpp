@@ -223,14 +223,16 @@ TEST_CASE("claim without service: a message's signature and a signature in a Blo
       REQUIRE(claim == Claim{});
       if (c.accepted)
       {
-         CHECK_NOTHROW(chain.verify(std::span<const char>{data}, claim, c.proof));
+         CHECK_NOTHROW(
+             chain.verifyAtHead(std::span<const char>{data}, AccountNumber{"b"}, claim, c.proof));
          CHECK_NOTHROW(
              chain.verify(block1.id(), std::span<char>{data}, AccountNumber{"b"}, claim, c.proof));
       }
       else
       {
-         CHECK_THROWS_WITH(chain.verify(std::span<const char>{data}, claim, c.proof),
-                           ContainsSubstring(std::string(noServiceProof)));
+         CHECK_THROWS_WITH(
+             chain.verifyAtHead(std::span<const char>{data}, AccountNumber{"b"}, claim, c.proof),
+             ContainsSubstring(std::string(noServiceProof)));
          CHECK_THROWS_WITH(
              chain.verify(block1.id(), std::span<char>{data}, AccountNumber{"b"}, claim, c.proof),
              ContainsSubstring(std::string(noServiceProof)));

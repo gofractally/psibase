@@ -90,6 +90,9 @@ namespace psibase::net
 
       auto by_best_prepared() const { return std::tie(best_prepared_term, best_prepared); }
 
+      // The producer the message says it is from
+      static AccountNumber namedProducer(const auto& packed) { return packed->producer(); }
+
       friend bool operator==(const ViewChangeMessage&, const ViewChangeMessage&) = default;
       std::string to_string() const
       {

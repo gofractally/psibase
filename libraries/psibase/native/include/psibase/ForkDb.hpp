@@ -514,7 +514,11 @@ namespace psibase
             return getProdsAuthRevision();
          }
       }
-      ConstRevisionPtr getAuthRevision(AccountNumber producer, const Claim& claim)
+      // The auth state a signature of `producer` under `claim` is
+      // verified in at this block: that of the producer set in which the
+      // producer has the claim, the current one or the one that is
+      // coming. A producer or a claim that is in neither set is refused.
+      ConstRevisionPtr getAuthRevision(AccountNumber producer, const Claim& claim) const
       {
          if (producers->getIndex(producer, claim))
          {
@@ -522,6 +526,7 @@ namespace psibase
          }
          else if (nextProducers && nextProducers->getIndex(producer, claim))
          {
+            check(!!nextProducers->authState, "Auth services not loaded");
             return nextProducers->authState->revision;
          }
          else
@@ -3874,11 +3879,19 @@ namespace psibase
          verify(stateIter->second.getAuthRevision(producer, claim), data, claim, signature);
       }
 
-      void verify(std::span<const char>    data,
-                  const Claim&             claim,
-                  const std::vector<char>& signature)
+      // Verifies a signature of a message that names no block: at the
+      // head, in the auth state of the producer set in which `producer`
+      // has `claim` (the current set, or the next while a change is
+      // pending), as the function above does at a block. While a change
+      // is pending, a claim of the next set can need a verify service
+      // that only the next set's auth state has. A producer or a claim
+      // that is in neither set is refused.
+      void verifyAtHead(std::span<const char>    data,
+                        AccountNumber            producer,
+                        const Claim&             claim,
+                        const std::vector<char>& signature)
       {
-         verify(head->getProdsAuthRevision(), data, claim, signature);
+         verify(head->getAuthRevision(producer, claim), data, claim, signature);
       }
 
       void verify(ConstRevisionPtr         revision,
