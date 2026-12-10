@@ -224,6 +224,7 @@ pub fn join(settings: &Settings, options: &DeltaSync) -> Result<Outcome, String>
     // it (on the attested path: the newest before it the node can prove),
     // and fails only when there is none.
     let mut older_than: Option<u32> = None;
+    let mut fallbacks = 0;
     while let Some(genesis) = options.trusted_genesis {
         match attested(settings, address, &host, &genesis, older_than)? {
             // The revealing block is the trusted block: the set is the
@@ -235,6 +236,7 @@ pub fn join(settings: &Settings, options: &DeltaSync) -> Result<Outcome, String>
                     Err(WithinChange { checkpoint }) => {
                         log::warn!(target: "psinode",
                             "Delta join: the attested delta set at block {checkpoint} is within a change of the producers and cannot be joined from: nothing of it was applied. The newest attested set before it is asked for");
+                        fall_back(address, &mut fallbacks, older_than, checkpoint)?;
                         older_than = Some(checkpoint);
                         continue;
                     }
@@ -279,6 +281,7 @@ pub fn join(settings: &Settings, options: &DeltaSync) -> Result<Outcome, String>
             Err(WithinChange { checkpoint }) => {
                 log::warn!(target: "psinode",
                     "Delta join: the delta set at block {checkpoint} is within a change of the producers and cannot be joined from: nothing of it was applied. The newest set before it is asked for");
+                fall_back(address, &mut fallbacks, set_before, checkpoint)?;
                 set_before = Some(checkpoint);
             }
         }
@@ -442,6 +445,29 @@ fn join_from(
         synced.delta_bytes,
         hex(&trusted));
     Ok(Ok(Outcome::Joined { head, from_set: synced.set.map(|set| set.checkpoint), deltas: synced.deltas }))
+}
+
+/// How many sets in turn a join falls back from before it gives up.
+/// (Each is at a lower checkpoint than the one before, so the turns end
+/// by themselves; this holds whatever a node answers.)
+const MAX_FALLBACKS: u32 = 16;
+
+/// One more fallback to an older set, from the set at `checkpoint`: it
+/// is below the one before, and there were not too many.
+fn fall_back(address: &str, fallbacks: &mut u32, before: Option<u32>, checkpoint: u32) -> Result<(), String> {
+    *fallbacks += 1;
+    if before.is_some_and(|before| checkpoint >= before) {
+        return Err(format!(
+            "{address}: the delta set is at block {checkpoint}, which is not below block {}, where a set was asked for from before: nothing of it is applied",
+            before.unwrap_or(0)
+        ));
+    }
+    if *fallbacks > MAX_FALLBACKS {
+        return Err(format!(
+            "{address}: {MAX_FALLBACKS} delta sets in turn, down to the one at block {checkpoint}, are within a change of the producers and cannot be joined from: the join is given up. Nothing was applied"
+        ));
+    }
+    Ok(())
 }
 
 /// The set a join was given has its checkpoint within a change of

@@ -501,6 +501,16 @@ impl Join {
                         psio::hex::to_hex(&attested).to_lowercase()
                     ));
                 }
+                // A set was asked for from before a block (the one at that
+                // block was refused): one that is not below it is not
+                // what was asked for, whatever the node is. Without this
+                // a node that does not heed `before` would be given the
+                // refused set again, for ever.
+                if let Some(before) = self.options.set_before.filter(|before| checkpoint >= *before) {
+                    return Err(format!(
+                        "the delta set is at block {checkpoint}, which is not below block {before}, where a set was asked for from before: nothing of it is applied"
+                    ));
+                }
                 if set_id(block) != id {
                     return Err("the delta set's block is not the one its id names".to_string());
                 }
@@ -631,8 +641,19 @@ impl Join {
                         self.within_change = Some(expected);
                     }
                     // Nothing of the set is applied: the database is as
-                    // it was, and has no join in it.
+                    // it was, and has no join in it. What the set wrote
+                    // before it was applied goes too, whatever it was
+                    // refused for: its directory block, its schedule, the
+                    // merge state and the files of its deltas. A node
+                    // that started on this database would otherwise give
+                    // the refused set to a joiner that asks.
                     if self.local_head.is_none() {
+                        let _ = std::fs::remove_file(&set_file);
+                        let _ = std::fs::remove_file(psinode_native::state_delta_set::schedule_file(&sets, expected));
+                        let _ = std::fs::remove_file(&state);
+                        for entry in &taken.schedule.entries {
+                            let _ = std::fs::remove_file(file_of(&self.merged, &entry.made.reference.id));
+                        }
                         let _ = self.unmark();
                     }
                     format!("the delta set at block {expected}: {e}")
@@ -696,6 +717,9 @@ impl Join {
     pub fn finish(mut self, notes: &mut Vec<String>) -> Result<Synced, String> {
         let database = self.database.clone();
         let synced = self.finish_checked(notes)?;
+        // (for tests: the join has ended at its block and its mark is
+        // still there)
+        pause_for("unmark");
         state_deltas::unmark_join(&database).map_err(|e| format!("{}: {e}", state_deltas::join_mark(&database).display()))?;
         Ok(synced)
     }
@@ -717,9 +741,6 @@ impl Join {
         // began (one that is run again after it ended) has nothing to
         // take: the stream gives the header of the trusted block only with
         // the delta of the block before it.
-        // (for tests: the join has ended at its block and its mark is
-        // still there)
-        pause_for("unmark");
         let was_there = self.trusted_num().is_some_and(|number| self.result.from.is_some_and(|from| from + 1 >= number));
         if was_there && self.result.deltas == 0 {
             notes.push(format!(
@@ -740,6 +761,18 @@ impl Join {
                 Ok(self.result.clone())
             }
         }
+    }
+}
+
+/// For tests, `PSINODE_RS_TEST_DELTA_JOIN_PAUSE=STAGE:MS`: the join
+/// sleeps `MS` milliseconds each time it is at `STAGE`, after it has
+/// logged `Delta join: at STAGE` (the stages: `crate::delta_join`).
+pub fn pause_for(stage: &str) {
+    let Ok(text) = std::env::var("PSINODE_RS_TEST_DELTA_JOIN_PAUSE") else { return };
+    let Some((at, ms)) = text.split_once(':') else { return };
+    if at == stage {
+        log::info!(target: "psinode", "Delta join: at {stage}");
+        std::thread::sleep(Duration::from_millis(ms.parse().unwrap_or(0)));
     }
 }
 
@@ -764,18 +797,6 @@ pub fn run_stream(
     } else {
         let link = std::net::TcpStream::connect(address).map_err(error)?;
         let _ = link.set_nodelay(true);
-/// For tests, `PSINODE_RS_TEST_DELTA_JOIN_PAUSE=STAGE:MS`: the join
-/// sleeps `MS` milliseconds each time it is at `STAGE`, after it has
-/// logged `Delta join: at STAGE` (the stages: `crate::delta_join`).
-pub fn pause_for(stage: &str) {
-    let Ok(text) = std::env::var("PSINODE_RS_TEST_DELTA_JOIN_PAUSE") else { return };
-    let Some((at, ms)) = text.split_once(':') else { return };
-    if at == stage {
-        log::info!(target: "psinode", "Delta join: at {stage}");
-        std::thread::sleep(Duration::from_millis(ms.parse().unwrap_or(0)));
-    }
-}
-
         link.set_read_timeout(read_timeout).map_err(error)?;
         Box::new(link)
     };

@@ -688,6 +688,10 @@ class Live:
         self.check(fell_back and line is not None and line[2] == str(older) and not os.path.exists(os.path.join(w.dir, 'join-unfinished')),
                    'w, whose newest set below the trusted block is within the change, falls back by itself to the set before it and joins: %s'
                    % (' | '.join(l.split('Delta join: ')[1][:150] for l in text.splitlines() if 'Delta join' in l)[-700:] if text else w.log_tail()))
+        sets = os.path.join(w.dir, 'state', 'state-deltas', 'sets')
+        held = sorted(int(name.split('.')[0], 16) for name in os.listdir(sets)) if os.path.isdir(sets) else None
+        self.check(held is not None and held and within not in held,
+                   'w holds nothing of the set it refused (block %d): the files of its sets are of blocks %s' % (within, sorted(set(held or []))))
         self.follows(w, a, 'g')
         # The proof of an attested set from before a block (what a joiner
         # by --trusted-genesis asks for when it falls back).

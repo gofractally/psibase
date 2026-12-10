@@ -872,8 +872,21 @@ The joiner (`psinode-rs-delta-sync`, which asks for a set unless
    ("Delta join: the delta set at block C is within a change of the
    producers and cannot be joined from: nothing of it was applied. The
    newest set before it is asked for"), and takes the block deltas from
-   that older checkpoint on, through the change. It fails only when the
-   node has no older set, or not the block deltas after it;
+   that older checkpoint on, through the change. A refused set leaves
+   nothing behind, whatever it was refused for: the set's block, its
+   kept schedule, the merge state and the files of the deltas it named
+   are removed with the refusal, so that a node which fell back gives
+   no joiner anything of a set it refused. A joiner that asked for a
+   set from before block N refuses a set that is not below N before it
+   takes anything of it ("the delta set is at block C, which is not
+   below block N, where a set was asked for from before: nothing of it
+   is applied"): a node that does not heed `before` would otherwise be
+   asked for ever. The fallback is bounded besides: after 16 sets in
+   turn that are within a change the join is given up. It fails
+   otherwise only when the node has no older set (the node says "this
+   node has no delta set below block N: its oldest is the one at block
+   O, and it has removed none since it started. There is no older set
+   to join from here"), or not the block deltas after it;
 7. goes on with the block deltas after the checkpoint as in section 5.
 
 A joiner that is stopped before step 6 is published has no state and

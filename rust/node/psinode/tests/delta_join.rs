@@ -707,3 +707,158 @@ fn a_node_that_is_far_behind_takes_the_block_deltas_after_its_head() {
     drop(join);
     assert_eq!(stored(&other_directory).0, Some((9, ours)));
 }
+
+/// A join that asks for a set from before a block (the set at that block
+/// was refused) takes no set that is not below it: a node that does not
+/// heed `before` would give the refused one again, and the join would
+/// take it whole and ask again, for ever.
+#[test]
+fn a_set_that_is_not_below_the_block_asked_for_is_refused() {
+    let chain = Chain::new(30);
+    let trusted = 26;
+    let scratch = tempfile::tempdir().unwrap();
+    let directory = scratch.path().join("node");
+    // What a node gives that is asked for its newest set below block 26:
+    // the set at block 23.
+    let first = Join::open(&directory, &config(), options(chain.id(trusted), 3)).unwrap();
+    let given = chain.node.serve(&first.request());
+    drop(first);
+    assert_eq!(given[0][0], FRAME_SET);
+    assert_eq!(u32::from_le_bytes(given[0][1..5].try_into().unwrap()), 23);
+    for before in [23, 20] {
+        let asks = JoinOptions { set_before: Some(before), ..options(chain.id(trusted), 3) };
+        let mut join = Join::open(&directory, &config(), asks).unwrap();
+        assert_eq!(join.request().before, Some(before));
+        let error = feed(&mut join, &given, usize::MAX, &mut Vec::new()).unwrap_err();
+        assert_eq!(
+            error,
+            format!("the delta set is at block 23, which is not below block {before}, where a set was asked for from before: nothing of it is applied")
+        );
+        drop(join);
+        assert_eq!(stored(&directory).0, None);
+        assert!(!state_deltas::join_is_unfinished(&directory), "nothing was applied: no mark");
+        let merged = merged_directory(&state_deltas::directory_of(&directory.join("state")));
+        assert!(!merged.exists() || std::fs::read_dir(&merged).unwrap().next().is_none(), "nothing of the set was taken");
+    }
+    // The node that heeds it gives an older set, and that one is taken.
+    let asks = JoinOptions { set_before: Some(23), ..options(chain.id(trusted), 3) };
+    let mut join = Join::open(&directory, &config(), asks).unwrap();
+    let frames = chain.node.serve(&join.request());
+    assert!(u32::from_le_bytes(frames[0][1..5].try_into().unwrap()) < 23);
+    assert!(feed(&mut join, &frames, usize::MAX, &mut Vec::new()).unwrap());
+    assert_eq!(join.finish(&mut Vec::new()).unwrap().head, Some((trusted - 1, chain.id(trusted - 1))));
+}
+
+// ---- the case both nodes run (the C++ test chain's sets and deltas) ----
+
+/// The file of the shared case: where the C++ side commits it, or the
+/// file `PSIBASE_JOIN_FALLBACK_VECTOR` names.
+fn fallback_vector() -> Option<serde_json::Value> {
+    let path = std::env::var_os("PSIBASE_JOIN_FALLBACK_VECTOR").map(PathBuf::from).unwrap_or_else(|| {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../doc/consensus/vectors/join-fallback.json")
+    });
+    let text = std::fs::read_to_string(&path).ok()?;
+    Some(serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
+}
+
+/// The hash of a state as the vector has it: every row of `native` and
+/// then of `service` in key order, each as 8 bytes of the database (2 for
+/// native, 0 for service: the C++ numbers), 8 of the key's length, the
+/// key, 8 of the value's length, the value; the numbers little-endian.
+fn vector_state_hash(state: &State) -> (usize, String) {
+    let mut bytes = Vec::new();
+    for (database, theirs) in [(state_delta::NATIVE, 2u64), (state_delta::SERVICE, 0u64)] {
+        for ((_, key), value) in state.iter().filter(|((db, _), _)| *db == database) {
+            bytes.extend_from_slice(&theirs.to_le_bytes());
+            bytes.extend_from_slice(&(key.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(key);
+            bytes.extend_from_slice(&(value.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(value);
+        }
+    }
+    (state.len(), psio::hex::to_hex(psibase::sha256(&bytes)).to_lowercase())
+}
+
+/// The case the C++ node's tests run too ("delta join: a joiner given a
+/// set within a change of consensus takes the newest set before it"),
+/// from the messages a C++ test chain's node gave: sets at blocks 27, 31
+/// and 35, of which 31 and 35 are within a change of consensus; the
+/// trusted block is 38. The joiner is given nothing but the trusted id
+/// and, for each request it makes, the stream's messages in answer. It
+/// must make the same requests, refuse the same sets with the same
+/// words after the same number of messages, and end at the same head
+/// with the same state. A refused set leaves nothing behind.
+#[test]
+fn the_fallback_case_both_nodes_run() {
+    let Some(vector) = fallback_vector() else {
+        eprintln!("the_fallback_case_both_nodes_run: no vector (doc/consensus/vectors/join-fallback.json, or PSIBASE_JOIN_FALLBACK_VECTOR): not run");
+        return;
+    };
+    let unhex = |text: &str| psio::hex::from_hex(text).unwrap();
+    let trusted: Checksum256 = unhex(vector["trusted"].as_str().unwrap()).try_into().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let directory = scratch.path().join("node");
+    let store = state_deltas::directory_of(&directory.join("state"));
+    let mut set_before = None;
+    let mut ended = None;
+    let steps = vector["steps"].as_array().unwrap();
+    for (index, step) in steps.iter().enumerate() {
+        let asks = JoinOptions { set_before, ..options(trusted, 64) };
+        let mut join = Join::open(&directory, &config(), asks).unwrap();
+        assert_eq!(join.request().to_text(), step["request"].as_str().unwrap(), "the request of step {index}");
+        let frames: Vec<Vec<u8>> = step["frames"].as_array().unwrap().iter().map(|f| unhex(f.as_str().unwrap())).collect();
+        let taken = step["taken"].as_u64().unwrap() as usize;
+        let mut outcome = Ok(false);
+        let mut fed = 0;
+        for frame in &frames {
+            fed += 1;
+            outcome = join.frame(frame, &mut |_| {});
+            if !matches!(outcome, Ok(false)) {
+                break;
+            }
+        }
+        // (`taken`: the messages it took before the one it refused, or
+        // those it needed to end)
+        let took = if outcome.is_err() { fed - 1 } else { fed };
+        assert_eq!(took, taken, "step {index}: how many messages it took ({outcome:?})");
+        match step["refused"].as_str() {
+            Some(words) => {
+                assert_eq!(outcome.clone().unwrap_err(), words, "step {index}");
+                let checkpoint = join.within_change.expect("refused as within a change");
+                drop(join);
+                // Nothing of the refused set is left: no state, no mark,
+                // no schedule, no file of a delta.
+                assert_eq!(stored(&directory).0, None);
+                assert!(!state_deltas::join_is_unfinished(&directory));
+                let sets = sets_directory(&store);
+                let left = |directory: &Path| -> Vec<String> {
+                    std::fs::read_dir(directory)
+                        .map(|files| files.flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect())
+                        .unwrap_or_default()
+                };
+                assert_eq!(left(&sets), Vec::<String>::new(), "step {index}: the sets directory");
+                assert_eq!(left(&merged_directory(&store)), Vec::<String>::new(), "step {index}: the merged deltas");
+                assert!(!state_file(&store).exists(), "step {index}: the merge state");
+                set_before = Some(checkpoint);
+            }
+            None => {
+                assert_eq!(outcome, Ok(true), "step {index}: the join needs no more");
+                ended = Some(join.finish(&mut Vec::new()).unwrap());
+            }
+        }
+    }
+    let synced = ended.expect("the last step joins");
+    let head = synced.head.expect("a head");
+    assert_eq!(head.0 as u64, vector["head"]["number"].as_u64().unwrap());
+    assert_eq!(psio::hex::to_hex(head.1).to_lowercase(), vector["head"]["id"].as_str().unwrap());
+    let (found, state) = stored(&directory);
+    assert_eq!(found, Some(head));
+    let (rows, hash) = vector_state_hash(&state);
+    assert_eq!(rows as u64, vector["state"]["rows"].as_u64().unwrap());
+    assert_eq!(hash, vector["state"]["sha256"].as_str().unwrap());
+    // What it would give a joiner that asks: the set it joined from, and
+    // nothing of the two it refused.
+    let kept: Vec<u32> = psinode_native::state_delta_prune::kept_schedules(&sets_directory(&store)).keys().copied().collect();
+    assert_eq!(kept, vec![synced.set.as_ref().expect("a set").checkpoint]);
+    assert!(!state_deltas::join_is_unfinished(&directory));
+}
