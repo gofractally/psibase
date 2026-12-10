@@ -14,8 +14,8 @@ export const BACK = "Networks";
 export const NOT_FOUND = "There is no such network here.";
 
 export const UNNAMED = "Unnamed network";
-/** What a network is called: the name it proved here; else the address this device has for it. */
-export const nameOf = (network: Pick<Network, "name" | "address">) => network.name || network.address || UNNAMED;
+/** What a network is called: its profile's name where that is read; else the name it proved here; else the address this device has for it. */
+export const nameOf = (network: Pick<Network, "name" | "address"> & { displayName?: string }) => network.displayName || network.name || network.address || UNNAMED;
 /** What a network's own page is addressed by: its name where it is the only one of that name, else its id. */
 export const keyOf = (network: Pick<Network, "name" | "sameName" | "chain">) => (network.name && !network.sameName ? network.name : network.chain);
 export const find = (networks: Network[], key: string) => networks.find((n) => keyOf(n) === key) ?? networks.find((n) => n.chain === key);
@@ -52,6 +52,15 @@ export const heardOf = (network: Pick<Network, "lastHeard">, now: number) => (ne
 const day = (seconds: number) => new Date(seconds * 1000).toISOString().slice(0, 10);
 export const sinceOf = (since: Since | null) => (!since || (!since.time && !since.by) ? "" : [since.time ? day(since.time) : "", since.by ? `by @${since.by}` : ""].filter(Boolean).join(" "));
 export const NO_ADDRESS = "not known on this device";
+/** A network's own page: what its profile says beyond the card. Its own words. */
+export const ABOUT = "About";
+export const LINKS = "Links";
+/** Where a card has no icon: what showing it takes, said on a press. */
+export const SHOW_ICON = "Show this network's icon";
+export const iconNeeds = (address: string) =>
+    address
+        ? `Your device would ask ipfs.${address} for it, and that host is not on your list of outside hosts for Networks. A page cannot add it for you yet.`
+        : "This device has no address for this network, so it cannot ask it for its icon.";
 
 // ---- adding a network ----
 
@@ -83,6 +92,12 @@ export const connectedNotReady = (name: string) => `${name} is added. ${NOT_READ
 /** Why the person is here, where another app sent them (the owner's sentence, said by the page that can act on it). */
 export const askedBy = (app: string) => `No relay exists to this network yet. ${app} asked to create one.`;
 export const backTo = (app: string) => `Back to ${app}`;
+/** After Connect: the network's profile kept on this network, in one press. */
+export const keepProfile = (name: string) => `Keep ${name}'s profile here`;
+export const KEEP_LINE = "Uses a little of your storage. Then everyone on this network sees its name, description and icon.";
+export const KEEPING = "Keeping…";
+export const KEPT = "Its profile is kept here.";
+export const cannotKeep = (address: string) => `Its profile could not be fetched: ipfs.${address} is not on your list of outside hosts for Networks, and a page cannot add it for you yet.`;
 /** A connection is one way: the same visit offers the other, for a person with an account there. */
 export const connectThere = (name: string) => `Connect this network on ${name} too`;
 export const CONNECTING_THERE = "Waiting for its window…";

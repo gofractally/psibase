@@ -23,8 +23,10 @@ const THIRD = "CC".repeat(32);
 const HOST = "relay.open.example:8841";
 const NOW = 1_797_000_900;
 
-type Row = { channel: string; chain: string; name: string; description: string; same_name: string[]; endorsed: boolean; any_one_producer: boolean; checkpoint_time: number; logo?: string };
-const row = (more: Partial<Row>): Row => ({ channel: "11".repeat(32), chain: THERE, name: "closed-net", description: "A members' network", same_name: [], endorsed: true, any_one_producer: false, checkpoint_time: NOW - 300, ...more });
+type Row = { channel: string; chain: string; name: string; profile: string; profile_held: boolean; display_name: string; description: string; same_name: string[]; endorsed: boolean; any_one_producer: boolean; checkpoint_time: number };
+/** A profile document's id, as carried. */
+const DOC = "0155122" + "0" + "ab".repeat(32);
+const row = (more: Partial<Row>): Row => ({ channel: "11".repeat(32), chain: THERE, name: "closed-net", profile: "", profile_held: false, display_name: "", description: "", same_name: [], endorsed: true, any_one_producer: false, checkpoint_time: NOW - 300, ...more });
 
 /** The relay app's plugin, stood in for at its calls. */
 class Fake implements Plugin {
@@ -36,6 +38,10 @@ class Fake implements Plugin {
     afterConnect: Row | null = row({ channel: "44".repeat(32) });
     finishBack = "";
     ownName = "open-net";
+    /** What `connect` says the network's profile is (its id; "": it has none), what `profile` answers (null: refused), and how `keep_profile` fails. */
+    linkedProfile = DOC;
+    document: { id: string; document: string; json: string; name: string; description: string; icon: string; about: string; links: { label: string; url: string }[] } | null = null;
+    keepFails = "";
     /** What the plugin's `logo` answers (the image as carried, and its kind); null: refused (the host is not on the person's list). */
     logo: { image: string; content_type: string } | null = null;
     connectFails = "";
@@ -60,7 +66,13 @@ class Fake implements Plugin {
             }
             case "connect":
                 if (this.connectFails) throw new Error(this.connectFails);
-                return { channel: "44".repeat(32), chain: THERE, held: false, named: !!args.name, name: args.name ? text(args.name as string) : "", description: "" };
+                return { channel: "44".repeat(32), chain: THERE, held: false, named: !!args.name, name: args.name ? text(args.name as string) : "", profile: this.linkedProfile };
+            case "profile":
+                if (!this.document) throw new Error("not-allowed: relay may not contact ipfs.closed.example:8843: it is not on your list of outside hosts");
+                return this.document;
+            case "keep_profile":
+                if (this.keepFails) throw new Error(this.keepFails);
+                return { profile: true, icon: true };
             case "network":
                 return this.afterConnect;
             case "logo":
@@ -159,12 +171,14 @@ describe("the networks", () => {
 
     it("A CARD A NETWORK: mark, name, description, a coloured badge, and four facts as tiles", async () => {
         const plugin = new Fake("alicedemo");
-        plugin.rows = [row({}), row({ channel: "22".repeat(32), chain: THIRD, name: "", description: "", any_one_producer: true, checkpoint_time: 0 })];
+        // (The first network's profile is kept on this network: its name, description and icon are read here.)
+        plugin.rows = [row({ profile: DOC, profile_held: true, display_name: "Closed Network", description: "A members' network" }), row({ channel: "22".repeat(32), chain: THIRD, name: "", any_one_producer: true, checkpoint_time: 0 })];
         plugin.providers[THERE] = "closed.example:8843";
         await draw(<Networks relay={relayOf(plugin)} now={NOW} />);
         const [first, second] = all("network-card");
         expect(words(one("network-mark", first))).toBe("C");
-        expect(words(one("network-name", first))).toBe("closed-net");
+        expect(words(one("network-name", first))).toBe("Closed Network");
+        expect(words(one("network-proven-name", first))).toBe("closed-net");
         expect(words(one("network-description", first))).toBe("A members' network");
         expect(words(one("network-status", first))).toBe("Connected");
         expect(one("network-status", first)!.className).toContain("emerald");
@@ -237,7 +251,7 @@ describe("one network's page", () => {
 });
 
 describe("add a network", () => {
-    const there = { chain: THERE, this_network: false, channel: null, description: "A members' network", changes: 0, any_one_producer: false };
+    const there = { chain: THERE, this_network: false, channel: null, profile: DOC, changes: 0, any_one_producer: false };
     const known = (plugin: Fake) => {
         plugin.says["closed.example:8843"] = there;
         return plugin;
@@ -253,7 +267,6 @@ describe("add a network", () => {
         // BYTES between the pages; hex only at the plugin's door.
         expect(plugin.asked("offered")).toEqual([{ claim: hex("closed.example:8843"), name: hex("closed-net") }]);
         expect(words(one("found-name"))).toBe("closed-net");
-        expect(words(one("found-description"))).toBe("A members' network");
         expect(words(one("found-address"))).toBe("closed.example:8843");
         expect(words(one("found-secured"))).toBe("Secured by its block producers");
         expect(plugin.asked("connect")).toEqual([]);
@@ -299,45 +312,102 @@ describe("add a network", () => {
         expect(words(one("done-text"))).toBe("closed-net is connected, both ways.");
     });
 
-    it("ITS PICTURE is what the relay app's plugin answers (`logo`: the image and its kind), asked for the person signed in; no bytes, a refusal or another kind: the neutral mark, without a word; the page checks and keeps nothing", async () => {
+    it("A NETWORK'S PROFILE. Kept on this network: name and description from the row and the icon read here, for anybody. Not kept: the proven name and the neutral mark, and for the person signed in the document and icon are asked for quietly; a visitor asks nothing", async () => {
         const png = [0x89, 0x50, 0x4e, 0x47, 1, 2, 3];
-        const plugin = new Fake("alicedemo");
-        plugin.rows = [row({ logo: "AB".repeat(20) } as Partial<Row>)];
-        // Refused (the person has not allowed that network's host): the mark.
-        await draw(<Networks relay={relayOf(plugin)} now={NOW} />);
-        expect(plugin.asked("logo")).toEqual([{ channel: "11".repeat(32) }]);
-        expect(one("network-picture")).toBeNull();
-        expect(words(one("network-mark"))).toBe("C");
-        expect(document.body.textContent).not.toMatch(/outside|allowed|list/i);
-        // Answered: drawn as it is.
+        const logo = { image: png.map((b) => b.toString(16).padStart(2, "0")).join("").toUpperCase(), content_type: "image/png" };
+        const doc = { id: DOC, document: "AA", json: "{}", name: "Closed Network", description: "A members' network", icon: DOC, about: "Run by its members.\nSince 2026.", links: [{ label: "Site", url: "https://closed.example" }, { label: "", url: "" }] };
+        // KEPT HERE, a visitor: everything shows, and the picture is read (this network's own store: no call leaves it).
+        const visitor = new Fake("");
+        visitor.rows = [row({ profile: DOC, profile_held: true, display_name: "Closed Network", description: "A members' network" })];
+        visitor.logo = logo;
+        await draw(<Networks relay={relayOf(visitor)} now={NOW} />);
+        expect(words(one("network-name"))).toBe("Closed Network");
+        expect(one("network-picture")!.getAttribute("src")).toBe(`data:image/png;base64,${btoa(String.fromCharCode(...png))}`);
+        expect(visitor.asked("profile")).toEqual([]);
+        expect(one("show-icon")).toBeNull();
+        // NOT KEPT, a visitor: the proven name, the mark, and nothing is asked.
         await act(async () => root?.unmount());
         document.body.innerHTML = "";
-        plugin.logo = { image: png.map((b) => b.toString(16).padStart(2, "0")).join("").toUpperCase(), content_type: "image/png" };
+        const other = new Fake("");
+        other.rows = [row({ profile: DOC })];
+        other.logo = logo;
+        other.document = doc;
+        await draw(<Networks relay={relayOf(other)} now={NOW} />);
+        expect([words(one("network-name")), words(one("network-mark")), other.asked("logo").length + other.asked("profile").length]).toEqual(["closed-net", "C", 0]);
+        // NOT KEPT, signed in, the host not on the person's list: refused, without a word; "Show this network's icon" says what it takes.
+        await act(async () => root?.unmount());
+        document.body.innerHTML = "";
+        const plugin = new Fake("alicedemo");
+        plugin.rows = [row({ profile: DOC })];
+        plugin.providers[THERE] = "closed.example:8843";
         await draw(<Networks relay={relayOf(plugin)} now={NOW} />);
-        expect(one("network-picture")!.getAttribute("src")).toBe(`data:image/png;base64,${btoa(String.fromCharCode(...png))}`);
+        expect(plugin.asked("logo")).toEqual([{ channel: "11".repeat(32) }]);
+        expect(plugin.asked("profile")).toEqual([{ channel: "11".repeat(32) }]);
+        expect([words(one("network-name")), one("network-picture"), one("show-icon-line")]).toEqual(["closed-net", null, null]);
+        await press(one("show-icon"));
+        expect(words(one("show-icon-line"))).toBe("Your device would ask ipfs.closed.example:8843 for it, and that host is not on your list of outside hosts for Networks. A page cannot add it for you yet.");
+        // ALLOWED: what the verified document says, and its icon.
+        await act(async () => root?.unmount());
+        document.body.innerHTML = "";
+        plugin.logo = logo;
+        plugin.document = doc;
+        await draw(<Networks relay={relayOf(plugin)} now={NOW} />);
+        expect([words(one("network-name")), words(one("network-proven-name")), words(one("network-description"))]).toEqual(["Closed Network", "closed-net", "A members' network"]);
+        expect(one("network-picture")).not.toBeNull();
+        expect(one("show-icon")).toBeNull();
         expect(window.localStorage.length).toBe(0);
-        // A kind that is no picture, or no bytes: the mark.
-        for (const logo of [{ image: plugin.logo.image, content_type: "text/html" }, { image: "", content_type: "" }]) {
-            await act(async () => root?.unmount());
-            document.body.innerHTML = "";
-            plugin.logo = logo;
-            await draw(<Networks relay={relayOf(plugin)} now={NOW} />);
-            expect(one("network-picture")).toBeNull();
-        }
-        // A row whose name proof names no picture, and a visitor: nothing is asked.
-        for (const [who, rows] of [["alicedemo", [row({})]], ["", plugin.rows]] as const) {
-            await act(async () => root?.unmount());
-            document.body.innerHTML = "";
-            const other = new Fake(who);
-            other.rows = [...rows];
-            await draw(<Networks relay={relayOf(other)} now={NOW} />);
-            expect(other.asked("logo")).toEqual([]);
-        }
+        // ITS OWN PAGE: about and links, as text. A link is its label and its address in full, and is no link.
+        await act(async () => root?.unmount());
+        document.body.innerHTML = "";
+        await draw(<NetworkPage relay={relayOf(plugin)} name="closed-net" now={NOW} />);
+        expect(words(one("network-about"))).toBe("AboutRun by its members. Since 2026.");
+        expect(all("network-link").map(words)).toEqual(["Site: https://closed.example"]);
+        expect(document.querySelectorAll('[data-testid="network-links"] a').length).toBe(0);
+        // A network with no profile at all: nothing is asked.
+        await act(async () => root?.unmount());
+        document.body.innerHTML = "";
+        const bare = new Fake("alicedemo");
+        bare.rows = [row({})];
+        await draw(<Networks relay={relayOf(bare)} now={NOW} />);
+        expect(bare.asked("logo").length + bare.asked("profile").length).toBe(0);
+        expect(one("show-icon")).toBeNull();
+    });
+
+    it("the other network's words are text and are cut to a length: markup in a profile is shown as its letters", async () => {
+        const plugin = new Fake("alicedemo");
+        plugin.rows = [row({ profile: DOC, profile_held: true, display_name: "<b>Bold</b>" + "x".repeat(100), description: "<img src=x onerror=alert(1)>" })];
+        await draw(<Networks relay={relayOf(plugin)} now={NOW} />);
+        expect(words(one("network-name"))).toBe(("<b>Bold</b>" + "x".repeat(100)).slice(0, 60));
+        expect(one("network-card")!.querySelector("b, img:not([data-testid])")).toBeNull();
+    });
+
+    it("AFTER CONNECT, “Keep <name>'s profile here” is one press, the relay app's own, with what it costs and gives in one line; where the document cannot be fetched that is said; a network with no profile is offered nothing", async () => {
+        const plugin = known(new Fake("alicedemo"));
+        await draw(<AddNetwork relay={relayOf(plugin)} signIn={() => {}} host={HOST} address="closed.example:8843" />);
+        await submit(one("add-form"));
+        await press(one("connect"));
+        expect(words(one("keep-profile"))).toBe("Keep closed-net's profile hereUses a little of your storage. Then everyone on this network sees its name, description and icon.");
+        plugin.keepFails = "not-allowed: relay may not contact ipfs.closed.example:8843: it is not on your list of outside hosts";
+        await press(one("keep"));
+        expect(words(one("keep-bad"))).toBe("Its profile could not be fetched: ipfs.closed.example:8843 is not on your list of outside hosts for Networks, and a page cannot add it for you yet.");
+        plugin.keepFails = "";
+        await press(one("keep"));
+        expect(plugin.asked("keep_profile").at(-1)).toEqual({ channel: "44".repeat(32) });
+        expect(words(one("kept"))).toBe("Its profile is kept here.");
+        expect(one("keep")).toBeNull();
+        await act(async () => root?.unmount());
+        document.body.innerHTML = "";
+        const none = known(new Fake("alicedemo"));
+        none.linkedProfile = "";
+        await draw(<AddNetwork relay={relayOf(none)} signIn={() => {}} host={HOST} address="closed.example:8843" />);
+        await submit(one("add-form"));
+        await press(one("connect"));
+        expect(one("keep-profile")).toBeNull();
     });
 
     it("a network with no name it can prove yet is connected without one; relay's row says it cannot be used yet: one plain line", async () => {
         const plugin = new Fake("alicedemo");
-        plugin.says["unnamed.example"] = { ...there, description: "" };
+        plugin.says["unnamed.example"] = { ...there, profile: "" };
         plugin.afterConnect = row({ endorsed: false });
         await draw(<AddNetwork relay={relayOf(plugin)} signIn={() => {}} host={HOST} address="unnamed.example" />);
         // (An address that came with the page is filled in; that network's window opens on the person's press.)

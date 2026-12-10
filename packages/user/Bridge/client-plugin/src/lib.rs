@@ -242,7 +242,8 @@ async fn known_networks() -> Result<Vec<query::NetworkRow>> {
             any_one_producer: row.any_one_producer,
             changes: row.changes,
             checkpoint_time: row.checkpoint_time,
-            logo: logic::hex(&row.logo),
+            logo: logic::hex(&row.profile),
+            display_name: row.display_name,
             tokens: counted.map(|counted| counted.tokens).unwrap_or_default(),
         })
         .collect())
@@ -1340,6 +1341,7 @@ impl ApiHandler for Bridge {
                 changes: row.changes,
                 last_update: row.checkpoint_time,
                 logo: row.logo.clone(),
+                display_name: row.display_name.clone(),
                 tokens,
                 sent: sent.to_string(),
                 received: received.to_string(),
@@ -1351,7 +1353,7 @@ impl ApiHandler for Bridge {
     async fn logo(&self, chain: String) -> Result<api::Logo> {
         own()?;
         let chain = logic::hex(&chain_of(&chain)?);
-        // THE RELAY APP'S TO FETCH AND TO CHECK (its plugin's `logo`): from that network's own branding host, through
+        // THE RELAY APP'S TO FETCH AND TO CHECK (its plugin's `logo`): from this network's own store, else from that network through
         // the host's `outside` call, so only where the person has that host on their list; the image must hash to what
         // the network's name proof says. Nothing is kept here.
         let Some(row) = known_networks().await?.into_iter().find(|row| row.chain == chain) else {
