@@ -53,19 +53,27 @@ pub struct NetworkApp {
     pub about: String,
 }
 
-/// The apps the landing page may show, in the order shown: the account,
-/// the name, one line. Which of them a network HAS is asked of the network
+/// The apps the landing page may show, in the order shown: their accounts.
+/// What each is CALLED, and its one line, is the one list every client
+/// reads (`psibase_client_plugin::apps`): the same name as in the dock and
+/// in a terminal. Which of them a network HAS is asked of the network
 /// (`apps`); one that is not installed is not shown.
-pub const CANDIDATES: &[(&str, &str, &str)] = &[
-    ("ipfs", "Files", "Keep files and folders on the network, and share them by a link."),
-    ("favor", "Favor", "Pay people through credit you and they give each other."),
-    ("exchange", "Exchange", "Trade tokens with other accounts, at prices you set."),
-    ("contacts", "Contacts", "Accounts you gave a name of your own, kept on this device."),
-    ("profiles", "Profile", "Your name and picture, as other accounts see them."),
-    ("vserver", "Resources", "What using the network costs now, and the disk you hold reserved."),
+pub const CANDIDATES: &[&str] = &[
+    "ipfs",
+    "favor",
+    "exchange",
+    "contacts",
+    "profiles",
+    "vserver",
     // The network's own terminal page (gofractally/psibase#2439).
-    ("cli", "Terminal", "Every app's terminal screen in a page, as clpsi shows it."),
+    "cli",
 ];
+
+/// A candidate as the landing page shows it.
+pub fn candidate(app: &str) -> NetworkApp {
+    let known = psibase_client_plugin::apps::of(app);
+    NetworkApp { app: app.to_string(), name: known.map_or(app, |a| a.name).to_string(), about: known.map_or("", |a| a.about).to_string() }
+}
 
 interface! {
     pub trait Api = "www" {

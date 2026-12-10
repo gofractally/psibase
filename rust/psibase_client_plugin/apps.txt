@@ -1,0 +1,19 @@
+# WHAT EACH APP IS CALLED: the one list. An app's account, the name a person reads, one line saying what it is.
+#
+#   <account> | <name> | <one line>
+#
+# Read by everything that shows an app by name, so that a person reads the same name everywhere and never an
+# account's name where a name exists: the dock (packages/user/Home), the network's landing page and its terminal
+# screen (packages/user/Www), the Terminal page's own list (packages/user/Cli/host) and clpsi (rust/clpsi), through
+# rust/psibase_client_plugin/src/apps.rs; the dock's page reads this file itself. The order is the dock's.
+# An app that is not here is shown by its account's name.
+tokens | Wallet | Your tokens: send, receive, and what is waiting for you.
+bridge | Bridge | Send tokens to an account on another network.
+symbol | Symbols | Buy a short name for a token you made.
+ipfs | Files | Keep files and folders on the network, and share them by a link.
+favor | Favor | Pay people through credit you and they give each other.
+exchange | Exchange | Trade tokens with other accounts, at prices you set.
+contacts | Contacts | Accounts you gave a name of your own, kept on this device.
+profiles | Profile | Your name and picture, as other accounts see them.
+cli | Terminal | Every app as a text screen, for people who like a keyboard.
+vserver | Resources | Your fuel, and what the network charges for it.

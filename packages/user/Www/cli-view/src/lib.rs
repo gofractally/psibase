@@ -122,12 +122,12 @@ fn redraw() {
             let row = Row::App(i);
             let first = lines.len();
             let card = h.card(&app.name);
-            let title = card.map(|c| c.title.clone()).unwrap_or_else(|| app.name.clone());
+            // WHAT THE APP IS CALLED: the one list's name (the same as in the dock), else what the app's own card
+            // says, else its account's name. The account's name is not shown beside a name: a person reads the name.
+            let known = psibase_client_plugin::apps::of(&app.name);
+            let title = known.map(|a| a.name.to_string()).or_else(|| card.map(|c| c.title.clone())).unwrap_or_else(|| app.name.clone());
             let open = if app.open { "open, live in the background" } else { "" };
-            lines.push(Line::from(vec![
-                Span::styled(format!("{} {}  {title:<14}", mark(&row), i + 1), style(&row)),
-                Span::styled(format!("{:<12} {open}", app.name), dim),
-            ]));
+            lines.push(Line::from(vec![Span::styled(format!("{} {}  {title:<14}", mark(&row), i + 1), style(&row)), Span::styled(open.to_string(), dim)]));
             if let Some(card) = card {
                 for line in &card.lines {
                     lines.push(Line::from(format!("       {line}")));

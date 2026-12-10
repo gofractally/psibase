@@ -34,6 +34,7 @@
 //! Built natively the three imports are a thread-local outbox and clock
 //! ([`rt::testing`]), so a module's logic is tested with `cargo test`.
 
+pub mod apps;
 pub mod call;
 pub mod card;
 pub mod command;
