@@ -565,6 +565,8 @@ const checkAndSend = async (p, to, receiver, { without = false } = {}) => {
         shotWhere = await snap(p, "where-it-goes");
         const button = part(page, "check-button");
         if ((await flat(button)) !== "Continue") throw new Error(`the button reads: ${await flat(button)}`);
+        // (What the press does is under a closed "What happens next": opened, as a person who wants to read it does.)
+        await where.locator('[data-testid="where-more"] summary').click();
         const need = await flat(where.locator('[data-testid="need-account"]'));
         if (need !== `To finish the transfer there you need an account on ${provider}.`) throw new Error(`the second step says: ${need}`);
         if (!(await flat(where.locator('[data-testid="no-account"]'))).startsWith(`No account on ${provider}? You can still send`)) throw new Error("the second step does not say what a person without an account there can do");
