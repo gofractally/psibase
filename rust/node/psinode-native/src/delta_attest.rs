@@ -275,6 +275,69 @@ pub fn apply_reveal(rows: &dyn Rows, num: BlockNum, producers: &Producers, set: 
     put_attest_row(rows, &row)
 }
 
+/// Steps 3 and 4 for a block that was received: its commits, in order,
+/// then its reveal ([`note_block`] comes before). What the block has is
+/// what must be valid: the first that is not refuses the block.
+pub fn apply_received(
+    rows: &dyn Rows,
+    num: BlockNum,
+    irreversible: BlockNum,
+    producers: &Producers,
+    commits: Option<&[DeltaCommit]>,
+    reveal: Option<&DeltaSetRef>,
+) -> Result<()> {
+    if let Some(commits) = commits {
+        if commits.is_empty() {
+            return Err(Error::msg("deltaCommits is an empty list"));
+        }
+        for (i, commit) in commits.iter().enumerate() {
+            if commits[..i].iter().any(|c| c.producer == commit.producer) {
+                return Err(Error::msg("deltaCommits has two commits of one producer"));
+            }
+            apply_commit(rows, irreversible, producers, commit)?;
+        }
+    }
+    if let Some(set) = reveal {
+        apply_reveal(rows, num, producers, set)?;
+    }
+    Ok(())
+}
+
+/// Step 3 for the block a leader makes: of the commits it holds, those
+/// the block takes, which are applied here. For each producer at most
+/// one (C10): its commit to the newest checkpoint that is valid in this
+/// block.
+///
+/// Newest first, and nothing below a full producer's rows: a producer
+/// that has [`MAX_OPEN_COMMITS`] rows loses its lowest to a new one, so a
+/// leader that offered the oldest it holds would, once sixteen
+/// checkpoints are open, put back each block the row the block before
+/// dropped, and the commits to the newest checkpoint would never enter
+/// (seen live: after three of seven producers had not committed for
+/// sixteen checkpoints, nothing was attested again when they did). This
+/// is the leader's choice among valid blocks, not a rule: a block that
+/// takes other valid commits is accepted.
+pub fn take_commits(rows: &dyn Rows, irreversible: BlockNum, producers: &Producers, mut held: Vec<DeltaCommit>) -> Result<Vec<DeltaCommit>> {
+    held.sort_by_key(|c| (std::cmp::Reverse(c.through), c.producer.value));
+    let open = commits(rows)?;
+    let mut taken: Vec<DeltaCommit> = Vec::new();
+    for commit in held {
+        if taken.iter().any(|c| c.producer == commit.producer) {
+            continue;
+        }
+        // (in key order: the lowest checkpoint first)
+        let mut own = open.iter().filter(|c| c.producer == commit.producer);
+        let lowest = own.next().map(|c| c.through);
+        if own.count() + 1 >= MAX_OPEN_COMMITS && lowest.is_some_and(|lowest| commit.through < lowest) {
+            continue;
+        }
+        if apply_commit(rows, irreversible, producers, &commit).is_ok() {
+            taken.push(commit);
+        }
+    }
+    Ok(taken)
+}
+
 /// C6, for the leader: of the sets it knows the id of, the one with the
 /// newest checkpoint that the commits in the state (those of this block
 /// included) let it reveal.
@@ -304,6 +367,55 @@ pub fn make_commit(producer: AccountNumber, through: BlockNum, id: &Checksum256,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Three of seven producers do not commit for forty checkpoints, then
+    /// do: the leader's blocks take the commits to the newest checkpoint,
+    /// and a set is revealed in the first block that has five of them.
+    /// (With the oldest held commit offered first the rows of the four
+    /// went round in a circle and nothing was ever revealed again.)
+    #[test]
+    fn after_many_open_checkpoints_the_newest_is_revealed() {
+        let names: Vec<AccountNumber> = ["a", "b", "c", "d", "e", "f", "g"].iter().map(|n| n.parse().unwrap()).collect();
+        let producers = Producers { current: &names, next: None };
+        let rows = Mem::default();
+        let id = |through: BlockNum| psibase::sha256(&through.to_le_bytes());
+        // What a leader holds: every commit it was sent that no reveal
+        // has closed, at most MAX_OPEN_COMMITS of a producer (the newest).
+        let mut held: Vec<DeltaCommit> = Vec::new();
+        let mut hold = |held: &mut Vec<DeltaCommit>, commit: DeltaCommit| {
+            held.push(commit);
+        };
+        let mut revealed = None;
+        let mut most_in_a_block = 0;
+        for block in 10u32..400 {
+            // A checkpoint every fourth block; its commits are made when
+            // it is irreversible, here two blocks later.
+            if block % 4 == 1 {
+                let through = block - 2;
+                let committing = if through < 170 { 4 } else { 7 };
+                for producer in &names[..committing] {
+                    hold(&mut held, make_commit(*producer, through, &id(through), Vec::new()));
+                }
+            }
+            let taken = take_commits(&rows, block - 1, &producers, held.clone()).unwrap();
+            most_in_a_block = most_in_a_block.max(taken.len());
+            let known: Vec<DeltaSetRef> = held.iter().map(|c| DeltaSetRef { through: c.through, id: id(c.through) }).collect();
+            if let Some(set) = newest_revealable(&rows, &producers, &known).unwrap() {
+                apply_reveal(&rows, block, &producers, &set).unwrap();
+                held.retain(|c| c.through > set.through);
+                revealed = Some((block, set.through));
+                break;
+            }
+            // No producer has more rows than the bound.
+            for producer in &names {
+                assert!(commits(&rows).unwrap().iter().filter(|c| c.producer == *producer).count() <= MAX_OPEN_COMMITS);
+            }
+        }
+        // The first checkpoint all seven commit to is 171 (block 173).
+        assert_eq!(revealed, Some((173, 171)), "the newest checkpoint is revealed in the block its commits come in");
+        assert!(most_in_a_block <= 7);
+        assert!(commits(&rows).unwrap().is_empty(), "the reveal closes every older checkpoint");
+    }
     use std::cell::RefCell;
     use std::collections::BTreeMap;
 

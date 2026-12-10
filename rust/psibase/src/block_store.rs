@@ -293,9 +293,15 @@ pub fn stored_header_bytes(row: &[u8]) -> Result<&[u8], StoredBlockError> {
     Reader(row).header()
 }
 
+/// P: the id of a stored block, from the header's bytes as they lie in
+/// the row. Nothing is decompressed, nothing is packed again.
+pub fn stored_block_id(row: &[u8]) -> Result<crate::Checksum256, StoredBlockError> {
+    crate::packed_header_block_id(stored_header_bytes(row)?).map_err(|_| StoredBlockError("its header is not a header"))
+}
+
 /// The header of a stored block. Nothing is decompressed.
 pub fn stored_header(row: &[u8]) -> Result<BlockHeader, StoredBlockError> {
-    psio::from_pssz(stored_header_bytes(row)?).map_err(|_| StoredBlockError("its header is not a header"))
+    crate::exact_pssz(stored_header_bytes(row)?).map_err(|_| StoredBlockError("its header is not a header"))
 }
 
 /// The kinds of the parts of a row (transactions, subjective data,
@@ -387,7 +393,7 @@ pub fn from_stored_within(row: &[u8], limit: usize) -> Result<Block, StoredBlock
 /// refused.
 pub fn from_stored(row: &[u8]) -> Result<Block, StoredBlockError> {
     let mut reader = Reader(row);
-    let header = psio::from_pssz(reader.header()?).map_err(|_| StoredBlockError("its header is not a header"))?;
+    let header = crate::exact_pssz(reader.header()?).map_err(|_| StoredBlockError("its header is not a header"))?;
     let proof_hash: Checksum256 = reader.take(32, "it ends in proofHash")?.try_into().unwrap();
     let transactions = reader.part()?.ok_or(StoredBlockError("it has no transactions part"))?;
     let subjective = reader.part()?.ok_or(StoredBlockError("it has no subjective data part"))?;
@@ -395,18 +401,18 @@ pub fn from_stored(row: &[u8]) -> Result<Block, StoredBlockError> {
     let (failed_events, commits) = reader.tail()?;
     let failed_events = failed_events.map(<[u8]>::to_vec);
     let commits: Option<Vec<crate::DeltaCommit>> = commits
-        .map(|c| psio::from_pssz(c).map_err(|_| StoredBlockError("its part of commits to delta sets is not a list of commits")))
+        .map(|c| crate::exact_pssz(c).map_err(|_| StoredBlockError("its part of commits to delta sets is not a list of commits")))
         .transpose()?;
     if commits.as_ref().is_some_and(Vec::is_empty) {
         return Err(StoredBlockError("its part of commits to delta sets is an empty list"));
     }
     let block = Block {
         header,
-        transactions: psio::from_pssz(&transactions).map_err(|_| StoredBlockError("its transactions part is not a list of transactions"))?,
-        subjectiveData: psio::from_pssz(&subjective).map_err(|_| StoredBlockError("its subjective data part is not a list of lists"))?,
+        transactions: crate::exact_pssz(&transactions).map_err(|_| StoredBlockError("its transactions part is not a list of transactions"))?,
+        subjectiveData: crate::exact_pssz(&subjective).map_err(|_| StoredBlockError("its subjective data part is not a list of lists"))?,
         proofHash: proof_hash,
         proofs: proofs
-            .map(|p| psio::from_pssz(&p).map_err(|_| StoredBlockError("its proofs part is not a list of lists")))
+            .map(|p| crate::exact_pssz(&p).map_err(|_| StoredBlockError("its proofs part is not a list of lists")))
             .transpose()?,
         failedEvents: failed_events,
         deltaCommits: commits,

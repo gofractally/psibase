@@ -426,10 +426,13 @@ fn a_change_out_of_a_cft_set_is_recorded_when_its_end_is_irreversible() {
         ..commit(3)
     });
     s.block(commit(3));
-    s.block(Next {
-        signature: b"signature of block 6",
-        ..commit(4)
-    });
+    // (The producers of this script have no key, and a claim that names
+    // no service has the empty proof, L4 of doc/consensus/header-v2.md:
+    // the end block's signature is the empty one. Until that rule the
+    // script signed block 6 with some bytes, which every node took. A
+    // record with a real signature as its proof is shown on the live
+    // chain with keys, `delta_attest_live.py --phases keys`.)
+    s.block(commit(4));
     s.block(commit(5));
     // Block 6 is not irreversible yet.
     assert_eq!(s.chain().commit_index(), 5);
@@ -440,7 +443,7 @@ fn a_change_out_of_a_cft_set_is_recorded_when_its_end_is_irreversible() {
     let record = s.change(4);
     assert_eq!((record.start, record.commit, record.end), (4, 4, 6));
     assert_eq!(record.proofKind, ProducerChangeRecord::END_SIGNATURE);
-    assert_eq!(record.proof, b"signature of block 6");
+    assert_eq!(record.proof, Vec::<u8>::new());
     assert_eq!(record.startHeader, light_header_bytes(s.header(4)));
     assert_eq!(record.commitHeader, record.startHeader);
     assert_eq!(record.endHeader, light_header_bytes(s.header(6)));

@@ -394,6 +394,30 @@ namespace psibase
       PSIO_REFLECT(StateDeltaRef, definitionWillNotChange(), id, size)
    };
 
+   /// A delta set, as a header reveals it
+   /// (doc/consensus/delta-set-attestation.md): the checkpoint it runs
+   /// through and its id. 36 bytes, fixed.
+   struct DeltaSetRef
+   {
+      BlockNum    through = 0;
+      Checksum256 id      = {};
+      friend bool operator==(const DeltaSetRef&, const DeltaSetRef&) = default;
+      PSIO_REFLECT(DeltaSetRef, definitionWillNotChange(), through, id)
+   };
+
+   /// A producer's commitment to the delta set it has at a checkpoint
+   /// (doc/consensus/delta-set-attestation.md, section 3), as a block
+   /// includes it. Rust: `psibase::DeltaCommit`.
+   struct DeltaCommit
+   {
+      AccountNumber     producer;
+      BlockNum          through = 0;
+      Checksum256       commit  = {};
+      std::vector<char> proof;
+      friend bool       operator==(const DeltaCommit&, const DeltaCommit&) = default;
+      PSIO_REFLECT(DeltaCommit, producer, through, commit, proof)
+   };
+
    struct BlockHeader
    {
       Checksum256   previous = {};
@@ -431,6 +455,10 @@ namespace psibase
       // The last member. A service that hands a header on, or answers
       // one, carries it; nothing in this tree's C++ sets it.
       std::optional<StateDeltaRef> previousDelta;
+      // The delta set this block reveals
+      // (doc/consensus/delta-set-attestation.md): absent in every other
+      // block, and then the header has the bytes it had.
+      std::optional<DeltaSetRef> deltaSet;
       PSIO_REFLECT(BlockHeader,
                    previous,
                    blockNum,
@@ -443,7 +471,8 @@ namespace psibase
                    eventMerkleRoot,
                    newConsensus,
                    authCode,
-                   previousDelta)
+                   previousDelta,
+                   deltaSet)
    };
 
    struct TransactionInfo

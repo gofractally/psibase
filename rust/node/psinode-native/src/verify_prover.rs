@@ -31,10 +31,15 @@ impl VerifyProver {
 }
 
 impl Prover for VerifyProver {
-    /// Fails if the proof does not verify. A claim that names no service is
-    /// not checked and has the empty proof.
+    /// Fails if the proof does not verify. A claim that names no service
+    /// has exactly the empty proof (L4 of doc/consensus/header-v2.md): no
+    /// service is asked, and a proof of any bytes is refused. It was
+    /// taken: a block's signature is in no hash, so anyone handing on a
+    /// block of a producer without a key could put bytes there, and every
+    /// node stored them and sent them on.
     fn prove(&self, data: &[u8], claim: &Claim) -> Result<Vec<u8>> {
         if claim.service == psibase::AccountNumber::default() {
+            crate::error::check(self.proof.is_empty(), psibase::NO_SERVICE_PROOF)?;
             return Ok(Vec::new());
         }
         let tc = TransactionContext::new(

@@ -16,6 +16,15 @@ use psibase::{
 use psinode_net::{DeltaCommitMessage, DeltaRevealMessage, Message};
 use serde_json::{json, Value};
 
+/// Written here, not read from the node: why each row of `notStored` is
+/// refused.
+const NOT_STORED_WHY: [&str; 4] = [
+    "it has bytes after its last part",
+    "its part of commits to delta sets is not a list of commits",
+    "it has bytes after its last part",
+    "its part of commits to delta sets is an empty list",
+];
+
 fn path() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../doc/consensus/vectors/delta-attest.json")
 }
@@ -70,6 +79,39 @@ fn block(failed: bool, commits: &[DeltaCommit]) -> Block {
     block.proofHash = psibase::proof_hash(&[]);
     block.header.trxHash = psibase::trx_hash(&block).unwrap();
     block
+}
+
+/// A packed commit with one more place after `proof`, holding `place`:
+/// not the packing of any commit (L2 of doc/consensus/header-v2.md).
+fn commit_with_place(commit: &DeltaCommit, place: &[u8]) -> Vec<u8> {
+    let packed = psio::to_pssz(commit);
+    // the size of the fixed part (4), producer, through, commit (44), the
+    // offset of proof (4), proof
+    assert_eq!(packed[..4], 48u32.to_le_bytes());
+    let proof = &packed[4 + 48..];
+    let mut out = 52u32.to_le_bytes().to_vec();
+    out.extend_from_slice(&packed[4..4 + 44]);
+    out.extend_from_slice(&52u32.to_le_bytes());
+    out.extend_from_slice(&(52 + proof.len() as u32).to_le_bytes());
+    out.extend_from_slice(proof);
+    out.extend_from_slice(place);
+    out
+}
+
+/// The forms of `notExact`: (what, the commit's bytes). By hand.
+fn not_exact_commits() -> Vec<(&'static str, Vec<u8>)> {
+    let one = commit("alice", 255, &[9, 8, 7]);
+    vec![
+        ("the commit of `commit` with a second place after proof that holds nothing", commit_with_place(&one, &[])),
+        ("the same with a second place that holds the byte 2a", commit_with_place(&one, &[0x2a])),
+    ]
+}
+
+/// A list of one commit, given the commit's bytes.
+fn list_of(commit: &[u8]) -> Vec<u8> {
+    let mut out = 4u32.to_le_bytes().to_vec();
+    out.extend_from_slice(commit);
+    out
 }
 
 fn made() -> Value {
@@ -134,11 +176,37 @@ fn made() -> Value {
         "notStored": [
             // `00` for the failed events and nothing after it
             hex(&{ let mut row = psibase::to_stored_with(&block(false, &[]), None); row.push(0); row }),
-            // an empty list of commits
+            // a part of commits that is not a list: four bytes, 00 00 00 00
             hex(&{ let mut row = psibase::to_stored_with(&block(false, &[]), None); row.extend_from_slice(&[0, 1, 4, 0, 0, 0, 0, 0, 0, 0]); row }),
             // bytes after the commits
             hex(&{ let mut row = psibase::to_stored_with(&block(false, &[one.clone()]), None); row.push(0); row }),
+            // an empty list of commits: the part is there (01) and has no byte
+            hex(&{ let mut row = psibase::to_stored_with(&block(false, &[]), None); row.extend_from_slice(&[0, 1, 0, 0, 0, 0]); row }),
         ],
+        // Why each of `notStored` is refused, in its order: the words
+        // after "not a stored block: " (not consensus; that each is
+        // refused is).
+        "notStoredWhy": NOT_STORED_WHY,
+        // L2 of doc/consensus/header-v2.md: bytes are a commit only if
+        // they are exactly the packing of the commit read from them. Each
+        // form: the commit's bytes; message 48 with it; a block's part of
+        // commits with it alone (`deltaCommits`), and the stored row of a
+        // block that has that part. Every one is refused: the message is
+        // dropped, the row is not a stored block. A reader that skips
+        // places it does not know reads the commit of `commit` from each.
+        "notExact": not_exact_commits().into_iter().map(|(what, bytes)| {
+            let part = list_of(&bytes);
+            let mut frame = vec![48u8];
+            frame.extend_from_slice(&4u32.to_le_bytes());
+            frame.extend_from_slice(&4u32.to_le_bytes());
+            frame.extend_from_slice(&bytes);
+            let mut row = psibase::to_stored_with(&block(false, &[]), None);
+            row.extend_from_slice(&[0, 1]);
+            row.extend_from_slice(&(part.len() as u32).to_le_bytes());
+            row.extend_from_slice(&part);
+            json!({"what": what, "commit": hex(&bytes), "message": hex(&frame), "deltaCommits": hex(&part), "stored": hex(&row)})
+        }).collect::<Vec<_>>(),
+        "notExactWhy": {"message": "refused as malformed", "stored": NOT_STORED_WHY[1]},
         "native": {
             "commitKey": hex(&psio::to_key(&psibase::delta_commit_key(through, account("alice")))),
             "commitRow": hex(&psio::to_pssz(&row)),
@@ -213,8 +281,10 @@ fn attesting_a_delta_set_is_packed_as_the_vectors_say() {
         hashes.push(bytes(&case["executionHash"]));
     }
     assert_ne!(hashes[0], hashes[1]);
-    for row in file["notStored"].as_array().unwrap() {
-        assert!(psibase::from_stored(&bytes(row)).is_err());
+    let not_stored = file["notStored"].as_array().unwrap();
+    assert_eq!(not_stored.len(), NOT_STORED_WHY.len());
+    for (row, why) in not_stored.iter().zip(NOT_STORED_WHY) {
+        assert_eq!(psibase::from_stored(&bytes(row)).err().map(|e| e.0), Some(why), "{row}");
     }
 
     // the messages
@@ -226,6 +296,39 @@ fn attesting_a_delta_set_is_packed_as_the_vectors_say() {
             _ => panic!("{name} is not a native message"),
         }
     }
+    // what is not exactly a packed commit
+    let exact = bytes(&file["commit"]["packed"]);
+    let commit: DeltaCommit = psibase::exact_pssz(&exact).unwrap();
+    let forms = file["notExact"].as_array().unwrap();
+    assert_eq!(forms.len(), 2);
+    for form in forms {
+        let what = form["what"].as_str().unwrap();
+        let raw = bytes(&form["commit"]);
+        // a reader that skips reads the same commit from other bytes
+        assert_eq!(psio::from_pssz::<DeltaCommit>(&raw).unwrap(), commit, "{what}");
+        assert_ne!(raw, exact, "{what}");
+        assert!(psibase::exact_pssz::<DeltaCommit>(&raw).is_err(), "{what}");
+        assert!(psibase::exact_pssz::<Vec<DeltaCommit>>(&bytes(&form["deltaCommits"])).is_err(), "{what}");
+        assert!(psio::from_pssz::<Vec<DeltaCommit>>(&bytes(&form["deltaCommits"])).is_ok(), "{what}");
+        // the message is refused
+        let frame = bytes(&form["message"]);
+        assert_eq!(frame[0], 48);
+        assert!(matches!(psinode_net::decode_frame(&frame), Err(psinode_net::DecodeError::Malformed { type_: 48, .. })), "{what}");
+        // the same frame with the commit as it is packed is the message
+        let mut good = frame[..9].to_vec();
+        good.extend_from_slice(&exact);
+        assert_eq!(good, bytes(&file["messages"]["deltaCommit"]), "{what}");
+        // the stored row is refused
+        assert_eq!(psibase::from_stored(&bytes(&form["stored"])).err().map(|e| e.0), Some(NOT_STORED_WHY[1]), "{what}");
+    }
+    // a commits part too short for a table of offsets, or with a table
+    // that is not one (section 9, the forms of a list of no entries)
+    for tail in [&[0u8, 1, 1, 0, 0, 0, 0][..], &[0, 1, 2, 0, 0, 0, 4, 0], &[0, 1, 3, 0, 0, 0, 4, 0, 0], &[0, 1, 4, 0, 0, 0, 2, 0, 0, 0], &[0, 1, 4, 0, 0, 0, 8, 0, 0, 0]] {
+        let mut row = psibase::to_stored_with(&block(false, &[]), None);
+        row.extend_from_slice(tail);
+        assert_eq!(psibase::from_stored(&row).err().map(|e| e.0), Some(NOT_STORED_WHY[1]), "{tail:?}");
+    }
+    assert_eq!(file["notExactWhy"]["stored"], NOT_STORED_WHY[1]);
     assert_eq!(bytes(&file["native"]["commitKey"]).len(), 15);
     assert_eq!(bytes(&file["native"]["attestKey"]), [0, 26, 0]);
 }

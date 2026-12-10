@@ -1578,7 +1578,7 @@ impl ForkDb {
     /// required.
     pub fn insert(&mut self, packed: &[u8]) -> Result<(Option<Checksum256>, bool)> {
         let block: SignedBlock =
-            psio::from_pssz(packed).map_err(|e| Error::msg(format!("block: {e}")))?;
+            psibase::exact_pssz(packed).map_err(|e| Error::msg(format!("block: {e}")))?;
         self.insert_decoded(Rc::new(packed.to_vec()), block)
     }
 
@@ -1592,7 +1592,15 @@ impl ForkDb {
         packed: Rc<Vec<u8>>,
         block: SignedBlock,
     ) -> Result<(Option<Checksum256>, bool)> {
-        let info = BlockInfo::new(block.block.header.clone());
+        // P: the id is the hash of the header's bytes as they lie in the
+        // block's bytes (received, or packed once by this node), not of
+        // the header packed again.
+        let info = BlockInfo {
+            blockId: psibase::packed_signed_block_header_bytes(&packed)
+                .and_then(psibase::packed_header_block_id)
+                .map_err(|e| Error::msg(format!("block: {e}")))?,
+            header: block.block.header.clone(),
+        };
         let id = info.blockId;
         let text = block_text(&info.header, &id);
         if info.header.blockNum <= self.commit_index {
@@ -1722,7 +1730,7 @@ impl ForkDb {
         let _session = db.start_read()?;
         let block_num = get_block_num(id);
         if let Some(block) = db.get_block(block_num)? {
-            if BlockInfo::new(block.header.clone()).blockId == *id {
+            if db.stored_block_id(block_num)? == Some(*id) {
                 let proof = db
                     .kv_get::<Vec<u8>, _>(DbId::BlockProof, &block_num)?
                     .unwrap_or_default();
@@ -1750,8 +1758,8 @@ impl ForkDb {
         let Some(row) = db.kv_get_raw(DbId::BlockLog, &psio::to_key(&block_num))? else {
             return Ok(None);
         };
-        match psibase::stored_header(&row) {
-            Ok(header) if psibase::block_id(&header) == *id => {}
+        match psibase::stored_block_id(&row) {
+            Ok(stored) if stored == *id => {}
             _ => return Ok(None),
         }
         // A block still in memory goes out with the signature and the
@@ -1785,8 +1793,8 @@ impl ForkDb {
         // (Headers only: nothing of a stored block is decompressed.)
         let id = if let Some(next) = db.get_block_header(num.wrapping_add(1))? {
             next.previous
-        } else if let Some(header) = db.get_block_header(num)? {
-            BlockInfo::new(header).blockId
+        } else if let Some(id) = db.stored_block_id(num)? {
+            id
         } else {
             found = false;
             Checksum256::default()
@@ -1822,7 +1830,7 @@ impl ForkDb {
                 let proof = db
                     .kv_get::<Vec<u8>, _>(DbId::BlockProof, &num)?
                     .unwrap_or_default();
-                let id = BlockInfo::new(block.header.clone()).blockId;
+                let id = db.stored_block_id(num)?.unwrap_or_else(|| BlockInfo::new(block.header.clone()).blockId);
                 Ok(Some(StoredBlock::from_block(SignedBlock {
                     block,
                     signature: proof,
@@ -3392,7 +3400,17 @@ impl ForkDb {
         if self.delta_commits_held.iter().any(|c| c.producer == commit.producer && c.through == commit.through) {
             return false;
         }
+        // What a node holds of a producer is bounded as the rows are: the
+        // commits to its newest checkpoints. (While nothing is revealed
+        // every checkpoint adds one of each producer.)
+        let producer = commit.producer;
         self.delta_commits_held.push(commit);
+        let mut own: Vec<BlockNum> = self.delta_commits_held.iter().filter(|c| c.producer == producer).map(|c| c.through).collect();
+        if own.len() > crate::delta_attest::MAX_OPEN_COMMITS {
+            own.sort_unstable();
+            let lowest = own[0];
+            self.delta_commits_held.retain(|c| !(c.producer == producer && c.through == lowest));
+        }
         true
     }
 

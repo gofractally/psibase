@@ -248,10 +248,10 @@ impl BlockCompressor {
             if !wants_compressing(&row) {
                 continue;
             }
-            let Ok(header) = psibase::stored_header(&row) else {
+            let Ok(id) = psibase::stored_block_id(&row) else {
                 continue;
             };
-            if self.submit(num, psibase::block_id(&header), Arc::new(row)) {
+            if self.submit(num, id, Arc::new(row)) {
                 stats::requeued();
                 queued += 1;
             }
@@ -304,10 +304,10 @@ pub fn replace(existing: Option<&[u8]>, done: &Done) -> Replace {
     let Some(existing) = existing else {
         return Replace::Missing;
     };
-    let Ok(header) = psibase::stored_header(existing) else {
+    let Ok(id) = psibase::stored_block_id(existing) else {
         return Replace::Missing;
     };
-    if psibase::block_id(&header) != done.id {
+    if id != done.id {
         return Replace::AnotherBlock;
     }
     match psibase::stored_parts(existing) {

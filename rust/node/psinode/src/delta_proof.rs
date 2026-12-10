@@ -204,10 +204,13 @@ pub fn verify(chain: &ForkDb, genesis: &Checksum256, proof: &DeltaSetProof) -> R
     // Step 1.
     let mut previous: BlockNum = 1;
     for (i, bytes) in proof.changes.iter().enumerate() {
-        let block: SignedBlock = psio::from_pssz(bytes).map_err(|e| format!("header {i} of the proof: {e}"))?;
+        let block: SignedBlock = psibase::exact_pssz(bytes).map_err(|e| format!("header {i} of the proof: {e}"))?;
         let num = block.block.header.blockNum;
         if i == 0 {
-            let id = psibase::block_id(&block.block.header);
+            // P: of the header's bytes as the proof has them
+            let id = psibase::packed_signed_block_header_bytes(bytes)
+                .and_then(psibase::packed_header_block_id)
+                .map_err(|e| format!("header {i} of the proof: {e}"))?;
             if num != 2 || id != *genesis {
                 return Err(format!(
                     "the proof begins at block {num} {}, not at the chain's first block {}",
@@ -277,7 +280,7 @@ pub fn verify(chain: &ForkDb, genesis: &Checksum256, proof: &DeltaSetProof) -> R
         .ok_or_else(|| "Auth services not loaded".to_string())?;
     match (state.producers.algorithm, record.proofKind) {
         (ConsensusAlgorithm::Bft, DeltaRevealRecord::BLOCK_CONFIRM) => {
-            let confirm: BlockConfirm = psio::from_pssz(&record.proof).map_err(|e| format!("BlockConfirm: {e}"))?;
+            let confirm: BlockConfirm = psibase::exact_pssz(&record.proof).map_err(|e| format!("BlockConfirm: {e}"))?;
             if confirm.blockNum != last.header.blockNum {
                 return Err("the BlockConfirm of the proof is of another block".to_string());
             }

@@ -2815,6 +2815,7 @@ dependencies = [
 name = "psinode-native"
 version = "0.29.0"
 dependencies = [
+ "k256",
  "libc",
  "log",
  "psibase",

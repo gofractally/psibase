@@ -154,7 +154,9 @@ fn body<T>(type_: u8, bytes: &[u8]) -> Result<T, DecodeError>
 where
     T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>,
 {
-    psio::from_pssz::<T>(bytes).map_err(|error| DecodeError::Malformed { type_, error })
+    // Exactly the packing of the message (`psibase::exact_pssz`): what a
+    // node signs, hashes and hands on has one byte string.
+    psibase::exact_pssz::<T>(bytes).map_err(|error| DecodeError::Malformed { type_, error })
 }
 
 /// Decodes a frame with the native dispatch table, whatever its type: this

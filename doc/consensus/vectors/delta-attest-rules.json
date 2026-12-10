@@ -1,0 +1,4977 @@
+{
+ "definition": "doc/consensus/delta-set-attestation.md, section 9, \"The rules, as a block is applied\". The packed forms of the rows, of their keys, of a commit and of what its proof signs are in delta-attest.json.",
+ "note": [
+  "Each case: `state` is what the state before the block has of attesting delta sets (the rows of native tables 25 and 26), `block` is what the rules read of the block and of the state before it, and the block is `accepted`, with exactly the rows of `after`, or `refused` (the block is not applied: no row changes). The rows are given by their members; a `commits` list is in key order (by `through`, then by the producer's number). `attest` is the one row of table 26, or null where the state has none (a block that changes nothing writes none).",
+  "`block.irreversible` is the block's commitNum as a node sets it when it starts the block. `block.previousWithinChange`: the state before the block has a change of the producers pending (consensus.next, before this block promotes it). `block.producers` and `block.nextProducers` (null: no change pending) are the names of the sets the block is made under.",
+  "A commit of `block.deltaCommits`: `commit` is sha256(set ++ producer ++ through) for the set it is to (`set`, which is not in the block); `proof` is a 64-byte secp256k1 signature (r, s; low s) of sha256 of the 60 bytes that are signed; `key` names the key of `keys` the producer has where the block is held to it (C1: the producer's key in the set the block is made under, and in the next set if it is in that one only; the next set's when the block before ends a joint consensus), and `verifies` says whether the proof is a signature of that key. `signatures` lists each distinct (signed bytes, key, proof) once.",
+  "`why` is not consensus and neither is the order of the checks: a block that breaks two rules is refused either way.",
+  "`freshChain`: the first five blocks (2 to 6) of the test chain of rust/node/psinode-native/tests/state_deltas.rs (`the_rows_of_attesting_on_a_fresh_chain`): one producer, no commit and no reveal. For each block what its rules read (`deltaCommits`: how many, or null), whether the state after it has a change of the producers pending, and the rows after it. The first block of a chain leaves a change pending, so the THIRD block of every chain writes the row of table 26 with the range [2, 2] (C9), and the row stays as it is until a set is revealed at or after block 2. A node that does not write it has another state, makes another state delta for block 3, and refuses block 4 for its previousDelta.",
+  "`serviceWrites`: the two tables are written by the node alone. A service that holds a write handle to `native` (a privileged service, in a transaction) and puts a row of table 25 or 26, whatever the value and whether or not the row is there, or removes a row of them that is there, is `refused`: the call fails, so its transaction fails, and the row after is the row before (`rowBefore`, `rowAfter`: the packed row, or null for none; `key` and `value` are the bytes given to kvPut and kvRemove under a handle with the empty prefix). The removal of a key that has no row is `nothing`, as in every table: the call returns and no row changes. `why` is the text of the refusal, the one a put to a table `native` does not have ends with; it is not consensus."
+ ],
+ "sets": {
+  "0": "7362cd4019b7e566631e92fa6f3e7ac2a3c577ab4c051a2132163d6601bfba11",
+  "1": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+  "2": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86",
+  "3": "50e93c3a7e0ced1ea43ff9dc4cf58ac602f4446ccbd2ad2de1e1127ded80bf29",
+  "4": "4ab948caeebfe2e5059e6455ba04278c9a0d28cec5b5937443b3b64188229dcf",
+  "5": "a1d75213674a908e0cbc764fa6deeba3b7e8d50d0abc72564d1d6f9512f6b6d6",
+  "6": "055d95e471339109a575daf1572beb125e8aaa7cf18b05d03d07860c7aff53c2",
+  "7": "299f60587f8ab3eb9f6ebdb27687b7302a620d664d18fbbab02c048c978670d0",
+  "8": "c955476d2340e07e7f2db5ec3eb6ee780182f840d698c2308cab4d1e6e75a8a2",
+  "9": "f4e7b6045454d91e70c78cb3f0b68c3b456efe7dfe4d8737cf32ed163505255f",
+  "10": "b9c3701ea1935d9e74ebde1f26b61f64fb5c5e47789f653a39070e4fc9650f01",
+  "11": "864391c0b8b00920295e6443d7fc2572b2fbe0ddd113bd40355f33a57c62ff8e",
+  "12": "e0b3334d8fe21ab2cdb72207eaf986e28d331b8af6b17d9292b62feda558af74",
+  "13": "59ac9651eec44be9668e4de7dc45ff17f2c28cb83ecd4ce78766018fe0af9a5c",
+  "14": "f5b7295601afb19c5d28e3816c4b939adfae698a94f36995cf95696234ae98a8",
+  "15": "6456f5709e16851f2f004811a8fbe651d7aad2ec9b099b00559b151b2518e76f",
+  "16": "fe07015796d9d4b298b24659f66f7675169a3f051298549cf336e535970343de"
+ },
+ "producers": {
+  "alice": "351191174077921280",
+  "bob": "386803840313469184",
+  "carol": "407777817044263680",
+  "dave": "440972596440216576",
+  "erin": "488989704664363520",
+  "frank": "521901199595858944",
+  "grace": "554998742049414144",
+  "heidi": "576658331755963648",
+  "ivan": "624796840015933952"
+ },
+ "keys": {
+  "alice": {
+   "secret": "987f6906fecec1a44ba80ffcc03c535bfa16b383bc7e3e847b136e9a4fcd9854",
+   "public": "02b32efaecb5fd47a6bdc0d5e1c0e6e076cae9babf86a62e2378ae82a32ad49098",
+   "claim": {
+    "service": "verify-k1",
+    "rawData": "3056301006072a8648ce3d020106052b8104000a03420004b32efaecb5fd47a6bdc0d5e1c0e6e076cae9babf86a62e2378ae82a32ad4909891920a0a9c8d701542186c2e4af0e18639472ddc4206d49dcf427f50ea7df41e"
+   }
+  },
+  "bob": {
+   "secret": "7b0f6a93695cd2ec91db3391fcad936e78f02c26897e15d88c6e3d0c18faa5cc",
+   "public": "036a1eea5f354e0aba3024ef872b447ea9076acecfd0106648180c4383dfc5f905",
+   "claim": {
+    "service": "verify-k1",
+    "rawData": "3056301006072a8648ce3d020106052b8104000a034200046a1eea5f354e0aba3024ef872b447ea9076acecfd0106648180c4383dfc5f905686c14b56297a0d8252b7398ac6597c0f55856cd0fdeab63e0d859072dc28a4d"
+   }
+  },
+  "carol": {
+   "secret": "b3c29498043c4a3c6b524c5c9a17c02ac824f6939bd898737291e50c9b03bab7",
+   "public": "0353702989a2ee208fbae27bf762763f639948c90ea42461ddce3fb8cdaab4ead3",
+   "claim": {
+    "service": "verify-k1",
+    "rawData": "3056301006072a8648ce3d020106052b8104000a0342000453702989a2ee208fbae27bf762763f639948c90ea42461ddce3fb8cdaab4ead38c3930475a0d599394faa7a1d5149bd0a1f9d2593a62c2d7c733684ce77a6a89"
+   }
+  },
+  "dave": {
+   "secret": "ab1d37e628a188a0f784471bb9c219d086d40d0b266cec21d37f4384d5c06a57",
+   "public": "025b2540e3058d16d2d16aeed66fc04a9eb084ee7adcefc8dcf575bfea9e9a8ec0",
+   "claim": {
+    "service": "verify-k1",
+    "rawData": "3056301006072a8648ce3d020106052b8104000a034200045b2540e3058d16d2d16aeed66fc04a9eb084ee7adcefc8dcf575bfea9e9a8ec0784492f535c7ec769358051b668533b21126f4dba3a12fd9babae201d6a40360"
+   }
+  },
+  "erin": {
+   "secret": "d84a0d3298c7c05c01d0db2107023104d99f306a0d368de0ddb5f0b828427310",
+   "public": "02928e32d4753bb0efc52fe5ff6e0606817ed79533dab8cd2139c57a9cf450e67e",
+   "claim": {
+    "service": "verify-k1",
+    "rawData": "3056301006072a8648ce3d020106052b8104000a03420004928e32d4753bb0efc52fe5ff6e0606817ed79533dab8cd2139c57a9cf450e67e84ba011fda0450046a2357ed82feb5c311fed3375c196a7b0d62110624f099e0"
+   }
+  },
+  "frank": {
+   "secret": "adc881864a29e6cf9adf14ed2a5b1ad8bbe6ed74d467bff47c3e3e38505ea638",
+   "public": "0393010c44054a0d56f850e46a477f2f37d3eeec9801509bf1bda86b092dcd501b",
+   "claim": {
+    "service": "verify-k1",
+    "rawData": "3056301006072a8648ce3d020106052b8104000a0342000493010c44054a0d56f850e46a477f2f37d3eeec9801509bf1bda86b092dcd501bd269a0b664a4ebd9268734420cfc2e4b42385bf8192057a1f9d457d3ecfcc4b5"
+   }
+  },
+  "grace": {
+   "secret": "ad562dcf31405b0c5f94736d7ab13effb5bb097c6443f9f175cb2c45b4f4e592",
+   "public": "0278a3cc9d7a35eba465e6cd06019cc840bc51b255da5d58d1c52495a1e2c5c6ab",
+   "claim": {
+    "service": "verify-k1",
+    "rawData": "3056301006072a8648ce3d020106052b8104000a0342000478a3cc9d7a35eba465e6cd06019cc840bc51b255da5d58d1c52495a1e2c5c6abd7894e962b55e6438a193356765e522cefb67f11dc6fbb90e78bb5a01f338b56"
+   }
+  },
+  "heidi": {
+   "secret": "39d539c11e670d28746864a2a5a4fdb4ae2e0fbb5392290a1d597d640e414695",
+   "public": "0211b561f7e60dd8438cff0a30192731c88ee681fadb5c55be0c4108d975958e3c",
+   "claim": {
+    "service": "verify-k1",
+    "rawData": "3056301006072a8648ce3d020106052b8104000a0342000411b561f7e60dd8438cff0a30192731c88ee681fadb5c55be0c4108d975958e3ce7f6ab6f7aaf69ea975f3855c4d2c5823781293ef4ff5af33c46c66eaf44a79a"
+   }
+  },
+  "ivan": {
+   "secret": "f430dcd2a982a8f4123c0edbc2aac0dcb3fa979af578f7a586f13007886bb7e6",
+   "public": "035c280cad00f91e6a28ecef1b6665b77174971e0780660581201e329572b7d175",
+   "claim": {
+    "service": "verify-k1",
+    "rawData": "3056301006072a8648ce3d020106052b8104000a034200045c280cad00f91e6a28ecef1b6665b77174971e0780660581201e329572b7d1756b0bd8472ab34535603340e5c3b29e9ca3edbea18caa7fbf96adff6689f9c1ad"
+   }
+  },
+  "alice-old": {
+   "secret": "f472cba6646f803ca9db58906230fa2a0ad3785d10c5637fb0ba3ded56d89df9",
+   "public": "02bd8d99475e538144a8028851e7e39f682c9a0e700d9cc5d9c449345a12a0af1f",
+   "claim": {
+    "service": "verify-k1",
+    "rawData": "3056301006072a8648ce3d020106052b8104000a03420004bd8d99475e538144a8028851e7e39f682c9a0e700d9cc5d9c449345a12a0af1fb6e5b5b9da049b5bfcb0bd603b5413f9a53e07c80b99df141bcf6890da7853bc"
+   }
+  }
+ },
+ "signatures": [
+  {
+   "signed": "707369626173652e64636f6d6d69740000b82a1b83aedf042c0000008eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed",
+   "key": "alice",
+   "proof": "1a98412f5cd5a2dbb6d762974ce2c2ecf329c829aa910fa98bb30d1449be19773071339368a5f181a75765258586466000551646fd4c3c264306170bd3552794",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d69740000b82a1b83aedf0430000000d7f4feddba6b5c7c2f85979e311829930ba721e6f5036dd2bb42b321788f66e3",
+   "key": "alice",
+   "proof": "83357c3d0d49d4cfab38128c620e88b79c71155b3f625b9b3b4e429cb1dc92856df6deeea9f8eb3f69f45bbc3bb7783ad21be9de3ddbf969a752c44348066bf1",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d69740000b82a1b83aedf04310000001bb62197bef0e6b4c933cfb039964d8d9d8802193339ec6b7d2ddc6fb01d5147",
+   "key": "alice",
+   "proof": "59756669168c1d24745b9b9dcbddf9a1dfdce3c1165eef4d1f908c3a66a8ed994e907fce1e13aaa69bbb8b07f94b39bc7024e563cc35674317797ed7e495e9a6",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d69740000b82a1b83aedf042c000000686f0d6b0c82ecfd4536414c6d76ca919574228ad31738fafdd23a966517799c",
+   "key": "alice",
+   "proof": "e411beb2f0f723991ae882dea236b1fb8e85764ea6023c5da9d589d23dfe62240f55840b0762a0a58f271695de7d1ffdc304221a7306b83481b89a6ca1083f9d",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d69740000b82a1b83aedf0430000000ef80843ceec1e60ced1d9fdd0bdfc9bda1045b8eb2104255033783d01b2b7e26",
+   "key": "alice",
+   "proof": "a68cd9400a6b1b2b76fc3b954f76180763f66494f041df3f8e6e5a760aa9b8a24ff340579833f8f0fd1bd4d411acbe1d9f1995a23e2abf1be55dfabd0f8334b1",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d6974000065158db2b300082c000000b32569669d4745d0da3347d8dd6f269b16059501bd0e0771250ad88ae14b32d3",
+   "key": "heidi",
+   "proof": "151caf3417d7153c98f534b65f453a180b612ead0bd183f084d4696b0f64adea1ac66bb929a810930777496bbd65e62a6e8e6bc824d4377c2b1fada0ed31b468",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d6974000065158db2b300081c000000716d2ba4e271e59816603b6d40205fef9fbff99f801cd9bfefdc00dfa6472d9d",
+   "key": "heidi",
+   "proof": "7c0f5bc482ada2b3c91b81cdb92dea9bfa87aad716550c8b910b1da4fab81a8f45079048d4f126d04b3bfad800c1108231cdc0ac4705d4e83d8200020a706300",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d69740000dca4566ac0b3071c000000b26c10cdbeffdffe5e566f04d934434240b041efaa09f07b2cfdea98a8cb88e6",
+   "key": "grace",
+   "proof": "2c2b5f32e8e23d0cb6a2416c4fe79dd6f835bb97ebb7f672a2da6ebfa6ca0c951c0af1763c31b25ac6a592da943aa9e2463b917734ac8397176c20991a6fa91e",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d6974000029a41b0b345e052c0000006a5f448cdf9c9c33ba031d44969088088d151d4f216a4b288c132000ab6d2e55",
+   "key": "bob",
+   "proof": "64e96dee5cf45a48ab47cbf532896365880e6f3cdbd5c1cd2d16fc506ec35b0f7900655955349f8dd3003c3d7e0eda3cef8471d5d2551aed942210e72b7d96bf",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d6974000029a41b0b345e052c00000011cbb791db01ca7121b2d55dee629104ab1496cd90485ccc6236b51e8a164d5f",
+   "key": "bob",
+   "proof": "ac4f25b2bf9b84dcc58107f1f6fc023d5bf1c3aa513730faac8927e51a8914a5123557b7a5c6912ac069eea7146ea1907df4657a45056966cf199de93033f8e7",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d6974000029a41b0b345e053000000029b338404f5ed6091b924cefefa3fe4bad8bbd6e825591014ab532e5c75fc2ca",
+   "key": "bob",
+   "proof": "c4a4134be9b12a3a5df21bcffb221067a2fdf521d81734ca2da4e90cc2a4b414557b130133bc74182d9d6bab7ba3a1210a848719c3354dc08d8ebc73b8ce0be4",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d6974000023359cc3b7a80530000000721b6c76bf043f35f8c05a9d53db8eeca9d6e5c2817b1a24ac04283644b87a9b",
+   "key": "carol",
+   "proof": "2d4f3edc44f169b0a64fccd49bad54ffaad562698f7b1f348e2951003bbbe9a542f0594691a7d7cffeff6e34c499e60b873f7a0d3d4cad7d8cad58f48e840dd6",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d6974000029a41b0b345e0535000000f7c9a8571f43a336c81e1bd05d5f1f3ccf514d8469182692b14ce5be48e10b23",
+   "key": "bob",
+   "proof": "b36654fe472665ef767f313d5c93ebb90828b5ab2624d671d3c9b29376d9259b13cdae368db6633c825e8d9984e8bf49f58f89bd62425587153db8d9847e5104",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d69740000b82a1b83aedf042c0000008eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed",
+   "key": "alice",
+   "proof": "ef1c7f57ab75f9374e804a0ea98814033575ca672d407eae78ee6a7c7ba4717b066e86a997ede52aa924e3a0e5502e6f4511db12b4224d65d5099e8e298b1d0b",
+   "verifies": false
+  },
+  {
+   "signed": "707369626173652e64636f6d6d69740000b82a1b83aedf042c0000008eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed",
+   "key": "alice",
+   "proof": "1a98412f5cd5a2dbb6d762974ce2c2ecf329c829aa910fa98bb30d1449be19773071339368a5f181a75765258586466000551646fd4c3c264306170bd3552795",
+   "verifies": false
+  },
+  {
+   "signed": "707369626173652e64636f6d6d69740000b82a1b83aedf042c0000008eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed",
+   "key": "alice",
+   "proof": "83c9da5a9cd167cd6d84ee00519fde47fc388e28ee76c6a5d394380f1f2521b121d94a0c35be690bf88f2de6edae959ab0fe1a6fb0e85846b154899f7799a7bd",
+   "verifies": false
+  },
+  {
+   "signed": "707369626173652e64636f6d6d69740000b82a1b83aedf042c0000008eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed",
+   "key": "alice",
+   "proof": "54744ab74ed6f21eda09e2d92a01a899fc1ae8f811dc8764d966717bb872f12b780ff4d9c49ec5543dbccca21a0fd795ea0e19fc537efc8e8821d92f3c3f01a4",
+   "verifies": false
+  },
+  {
+   "signed": "707369626173652e64636f6d6d69740000b82a1b83aedf042c0000008eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed",
+   "key": "alice-old",
+   "proof": "54744ab74ed6f21eda09e2d92a01a899fc1ae8f811dc8764d966717bb872f12b780ff4d9c49ec5543dbccca21a0fd795ea0e19fc537efc8e8821d92f3c3f01a4",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d69740000b82a1b83aedf04180000009c240752b43af521f1d697649bdeaa37247c9a63acde8ce0e15290b4a1070832",
+   "key": "alice",
+   "proof": "bda0e74befb1c4ee76f2565fdbb59f542396193b47b6a76aab21fd1378ea5ad0006531f13c954db5a8be42e8fb17286fd3322067489fdd9df98924030dcd0e83",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d69740000b82a1b83aedf041b000000999b9f015ee616b067bc2014fd9f02e0e63df5be419bd8833eb7b1a83423a631",
+   "key": "alice",
+   "proof": "16f7b41b353d92d248f5dde8a4ab15a91a5ce70f59baebe980077a949de881d13cd5b3d3f20f8818bb11bb36bc414b462dcc524619e8d44d26a25002b95982c5",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d69740000b82a1b83aedf041c000000ae94a83fa6c85be543c4abc57d18c5ec3f6f367a7bde6a0f28a8f698eb0de0c4",
+   "key": "alice",
+   "proof": "c9baa12c113169faf1b7bfd13aed7abfea5d9fa06ab4fc75917c70508b314dd27552c4c3e3e7089e9788b43687f63afc43729b8483f7f6e66dea5c4a33547e5c",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d69740000b82a1b83aedf0417000000b83c8bc1d8ebc0453923b616fa8aa464d8961a424c92befbb4b8ff187b1eae4a",
+   "key": "alice",
+   "proof": "0971092e93a22bcec6959ee6dd1f15cd634c45d2551104d83b94fe501532d6fb69eacc2175fbed4d4621dec88a8967992804f3ad0cc3d6dbe915f6c5379c8bc4",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d69740000b82a1b83aedf04a40000005d4ef901c5cfa17c3a7f1db7e31da29f563e539867f274c79487762a7a84a066",
+   "key": "alice",
+   "proof": "73f62918e5121290c35996f268f5728c895c0ba784ee74e13583d5fb2f56a87548417f3a50f4fecbf509833b41c90e85f4ccc58ea3f24a66f3c11197d3dd6c9a",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d69740000b82a1b83aedf0460000000400a0d15de6b950beb59a5ae11bfc48fbd679e914a82a7afb8d36170859a37a1",
+   "key": "alice",
+   "proof": "0e6ae97539e59aabb29728fecc1d6d475e220d37c693ed1bbd8e2ca29aa9f3dd1efaffa3861bc4d308e96c29d727f3f0151b692ce33bced2f6d09bc505ffaaee",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d69740000b257ad8b3dc9062c000000bc8bbc934c3642fd758fe25fa5a54742f70bc0a0ba66934c5a611a0899a0a846",
+   "key": "erin",
+   "proof": "f95c14ad3bb4a9281162d33bd3476a2d30585f0add106fad7a799f289f3a27ea2fa1fa7a01501a7ff6310e575281dd2bad9567ad6496bd9b1bbb5399efb0bb8d",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d69740000b82a1b83aedf0418000000176151da1d9627472134f9448e6fd4063e23f535f1573ec83e4d8d9bd63c6f95",
+   "key": "alice",
+   "proof": "2633edb1accfbfc6e5bed35eeefa885e8d585ddd8c6ecd0500c3fc74dcc06a4070223e8c1d1207af8a77b784fd2fd321db0744ea3d66289af9d89e18f95b71c6",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d69740000b82a1b83aedf041c000000d724997883b6bc8b2c4376de32afb7935d5e04696b367369e7882dc8a33a872c",
+   "key": "alice",
+   "proof": "0644f5d2df2ec3faba22a0f936c9bedd7708ee12593f8be36c1a04028700054a512dbb52b4a93d94a31c73bec7e5ca43f5c8819971b693f681077ce3beff1e42",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d6974000029a41b0b345e051c00000007086a80c715ece4843a938d699b09cf56c1d05918a6b560698def3f26f540ac",
+   "key": "bob",
+   "proof": "f905f7bf1fe92236cd55bb806a842664a6339e46bada4b1225b4d320a630882935f9b788771306f292183f09cd1a078def9a241d7cda90afac6d13036d128e69",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d6974000023359cc3b7a8051c000000c4bff8b47f76e7ffd756304a38a18cc464ab5a5f77939ca04a06437ef784bdf2",
+   "key": "carol",
+   "proof": "068e0ad99e94142f469e138b1df7a49acdc672ceb7e3cd2e72d5fa9492ae2e9e5abe635fd923e8d1793b041e7ebe1e56f43dad3606276de3758bd3b26db32523",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d697400003480763da61e061c000000a402c85b834b195338dc1795a03b09ff1b1d5f4406a884a6e7c195b01ac9ec28",
+   "key": "dave",
+   "proof": "06c5dabecee5600f1fc4fc0b37425b0508880e2263f702519da26b4397cfac44481e81130a422d5c87930fb19df0c8d251df04f847a8e0f1cf4b68417a783e90",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d69740000b257ad8b3dc9061c0000003baec19d0e731d0eb3dc4c225eeca2219552ac23201276176326f50fba337d9c",
+   "key": "erin",
+   "proof": "579e0bec4be5208e2e766b83b8c761308f64a9aa71b3d7398a13368459d3ff8e0bc6baaf89bdb29d9710507239badb3970702d93af84817810b0e635d003545c",
+   "verifies": true
+  },
+  {
+   "signed": "707369626173652e64636f6d6d69740000b82a1b83aedf042f000000cbf1cfbf44eddd3a4cd310b836b44ef391e1c702e3b8de78e97d161516719f7b",
+   "key": "alice",
+   "proof": "8055644297b6c5e0462ad52d79b55a889f66b8b6af0c3c66320f26b617951aca2dd0c5eeb838442662809d97b8e72d260f9ef151dc7f10bc2611b87836da5b5a",
+   "verifies": true
+  }
+ ],
+ "cases": [
+  {
+   "name": "C8: the revealing block is irreversible",
+   "rule": "C8",
+   "state": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 40,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 45,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": []
+    }
+   },
+   "block": {
+    "num": 47,
+    "irreversible": 45,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 40,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 45,
+     "attested": {
+      "through": 40,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "attestedAt": 45,
+     "changes": []
+    }
+   }
+  },
+  {
+   "name": "C8: the revealing block is not yet irreversible",
+   "rule": "C8",
+   "state": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 40,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 45,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": []
+    }
+   },
+   "block": {
+    "num": 47,
+    "irreversible": 44,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 40,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 45,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": []
+    }
+   }
+  },
+  {
+   "name": "C8: a newer set takes the place of the attested one",
+   "rule": "C8",
+   "state": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 44,
+      "id": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86"
+     },
+     "revealedAt": 49,
+     "attested": {
+      "through": 40,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "attestedAt": 45,
+     "changes": []
+    }
+   },
+   "block": {
+    "num": 52,
+    "irreversible": 50,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 44,
+      "id": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86"
+     },
+     "revealedAt": 49,
+     "attested": {
+      "through": 44,
+      "id": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86"
+     },
+     "attestedAt": 49,
+     "changes": []
+    }
+   }
+  },
+  {
+   "name": "C8: nothing revealed, no row is written",
+   "rule": "C8",
+   "state": {
+    "commits": [],
+    "attest": null
+   },
+   "block": {
+    "num": 47,
+    "irreversible": 45,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [],
+    "attest": null
+   }
+  },
+  {
+   "name": "C9: the block before is within a change; no row before",
+   "rule": "C9",
+   "state": {
+    "commits": [],
+    "attest": null
+   },
+   "block": {
+    "num": 3,
+    "irreversible": 2,
+    "previousWithinChange": true,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       2,
+       2
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "C9: the range is extended",
+   "rule": "C9",
+   "state": {
+    "commits": [],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       10,
+       12
+      ]
+     ]
+    }
+   },
+   "block": {
+    "num": 14,
+    "irreversible": 12,
+    "previousWithinChange": true,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       10,
+       13
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "C9: a new range",
+   "rule": "C9",
+   "state": {
+    "commits": [],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       10,
+       12
+      ]
+     ]
+    }
+   },
+   "block": {
+    "num": 20,
+    "irreversible": 18,
+    "previousWithinChange": true,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       10,
+       12
+      ],
+      [
+       19,
+       19
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "C9: the block before is in the last range already",
+   "rule": "C9",
+   "state": {
+    "commits": [],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       10,
+       13
+      ]
+     ]
+    }
+   },
+   "block": {
+    "num": 14,
+    "irreversible": 12,
+    "previousWithinChange": true,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       10,
+       13
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "C9: no change pending, the ranges stay",
+   "rule": "C9",
+   "state": {
+    "commits": [],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       10,
+       13
+      ]
+     ]
+    }
+   },
+   "block": {
+    "num": 20,
+    "irreversible": 18,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       10,
+       13
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "C2: a commit is a row",
+   "rule": "C2",
+   "state": {
+    "commits": [],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed",
+      "proof": "1a98412f5cd5a2dbb6d762974ce2c2ecf329c829aa910fa98bb30d1449be19773071339368a5f181a75765258586466000551646fd4c3c264306170bd3552794",
+      "key": "alice",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed"
+     }
+    ],
+    "attest": null
+   }
+  },
+  {
+   "name": "C2: the checkpoint is the irreversible block",
+   "rule": "C2",
+   "state": {
+    "commits": [],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 48,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "d7f4feddba6b5c7c2f85979e311829930ba721e6f5036dd2bb42b321788f66e3",
+      "proof": "83357c3d0d49d4cfab38128c620e88b79c71155b3f625b9b3b4e429cb1dc92856df6deeea9f8eb3f69f45bbc3bb7783ad21be9de3ddbf969a752c44348066bf1",
+      "key": "alice",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 48,
+      "commit": "d7f4feddba6b5c7c2f85979e311829930ba721e6f5036dd2bb42b321788f66e3"
+     }
+    ],
+    "attest": null
+   }
+  },
+  {
+   "name": "C2: the checkpoint is after the irreversible block",
+   "rule": "C2",
+   "state": {
+    "commits": [],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 49,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "1bb62197bef0e6b4c933cfb039964d8d9d8802193339ec6b7d2ddc6fb01d5147",
+      "proof": "59756669168c1d24745b9b9dcbddf9a1dfdce3c1165eef4d1f908c3a66a8ed994e907fce1e13aaa69bbb8b07f94b39bc7024e563cc35674317797ed7e495e9a6",
+      "key": "alice",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "refused",
+   "why": "C2: the checkpoint is not irreversible"
+  },
+  {
+   "name": "C2: the set at the checkpoint has been revealed",
+   "rule": "C2",
+   "state": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 44,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 46,
+     "attested": {
+      "through": 44,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "attestedAt": 46,
+     "changes": []
+    }
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed",
+      "proof": "1a98412f5cd5a2dbb6d762974ce2c2ecf329c829aa910fa98bb30d1449be19773071339368a5f181a75765258586466000551646fd4c3c264306170bd3552794",
+      "key": "alice",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "refused",
+   "why": "C2: a set at or after the checkpoint has been revealed"
+  },
+  {
+   "name": "C2: a set after the checkpoint has been revealed",
+   "rule": "C2",
+   "state": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 48,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 50,
+     "attested": {
+      "through": 48,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "attestedAt": 50,
+     "changes": []
+    }
+   },
+   "block": {
+    "num": 54,
+    "irreversible": 52,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "set": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86",
+      "commit": "686f0d6b0c82ecfd4536414c6d76ca919574228ad31738fafdd23a966517799c",
+      "proof": "e411beb2f0f723991ae882dea236b1fb8e85764ea6023c5da9d589d23dfe62240f55840b0762a0a58f271695de7d1ffdc304221a7306b83481b89a6ca1083f9d",
+      "key": "alice",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "refused",
+   "why": "C2: a set at or after the checkpoint has been revealed"
+  },
+  {
+   "name": "C2: the checkpoint after the revealed one",
+   "rule": "C2",
+   "state": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 44,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 46,
+     "attested": {
+      "through": 44,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "attestedAt": 46,
+     "changes": []
+    }
+   },
+   "block": {
+    "num": 54,
+    "irreversible": 52,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 48,
+      "set": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86",
+      "commit": "ef80843ceec1e60ced1d9fdd0bdfc9bda1045b8eb2104255033783d01b2b7e26",
+      "proof": "a68cd9400a6b1b2b76fc3b954f76180763f66494f041df3f8e6e5a760aa9b8a24ff340579833f8f0fd1bd4d411acbe1d9f1995a23e2abf1be55dfabd0f8334b1",
+      "key": "alice",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 48,
+      "commit": "ef80843ceec1e60ced1d9fdd0bdfc9bda1045b8eb2104255033783d01b2b7e26"
+     }
+    ],
+    "attest": {
+     "revealed": {
+      "through": 44,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 46,
+     "attested": {
+      "through": 44,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "attestedAt": 46,
+     "changes": []
+    }
+   }
+  },
+  {
+   "name": "C2: not a producer of the block",
+   "rule": "C2",
+   "state": {
+    "commits": [],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "heidi",
+      "through": 44,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "b32569669d4745d0da3347d8dd6f269b16059501bd0e0771250ad88ae14b32d3",
+      "proof": "151caf3417d7153c98f534b65f453a180b612ead0bd183f084d4696b0f64adea1ac66bb929a810930777496bbd65e62a6e8e6bc824d4377c2b1fada0ed31b468",
+      "key": "heidi",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "refused",
+   "why": "C2: not a producer of the block"
+  },
+  {
+   "name": "C2: a producer of the next set, during a change",
+   "rule": "C2",
+   "state": {
+    "commits": [],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 30,
+    "previousWithinChange": true,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "heidi"
+    ],
+    "deltaCommits": [
+     {
+      "producer": "heidi",
+      "through": 28,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "716d2ba4e271e59816603b6d40205fef9fbff99f801cd9bfefdc00dfa6472d9d",
+      "proof": "7c0f5bc482ada2b3c91b81cdb92dea9bfa87aad716550c8b910b1da4fab81a8f45079048d4f126d04b3bfad800c1108231cdc0ac4705d4e83d8200020a706300",
+      "key": "heidi",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [
+     {
+      "producer": "heidi",
+      "through": 28,
+      "commit": "716d2ba4e271e59816603b6d40205fef9fbff99f801cd9bfefdc00dfa6472d9d"
+     }
+    ],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       49,
+       49
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "C2: a producer of the current set only, during a change",
+   "rule": "C2",
+   "state": {
+    "commits": [],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 30,
+    "previousWithinChange": true,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "heidi"
+    ],
+    "deltaCommits": [
+     {
+      "producer": "grace",
+      "through": 28,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "b26c10cdbeffdffe5e566f04d934434240b041efaa09f07b2cfdea98a8cb88e6",
+      "proof": "2c2b5f32e8e23d0cb6a2416c4fe79dd6f835bb97ebb7f672a2da6ebfa6ca0c951c0af1763c31b25ac6a592da943aa9e2463b917734ac8397176c20991a6fa91e",
+      "key": "grace",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [
+     {
+      "producer": "grace",
+      "through": 28,
+      "commit": "b26c10cdbeffdffe5e566f04d934434240b041efaa09f07b2cfdea98a8cb88e6"
+     }
+    ],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       49,
+       49
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "C2: the state has a commit of that producer for that checkpoint",
+   "rule": "C2",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed"
+     }
+    ],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed",
+      "proof": "1a98412f5cd5a2dbb6d762974ce2c2ecf329c829aa910fa98bb30d1449be19773071339368a5f181a75765258586466000551646fd4c3c264306170bd3552794",
+      "key": "alice",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "refused",
+   "why": "C2: the state has a commit of that producer for that checkpoint"
+  },
+  {
+   "name": "C2: the state has a commit of that producer for that checkpoint, to another set",
+   "rule": "C2",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "686f0d6b0c82ecfd4536414c6d76ca919574228ad31738fafdd23a966517799c"
+     }
+    ],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed",
+      "proof": "1a98412f5cd5a2dbb6d762974ce2c2ecf329c829aa910fa98bb30d1449be19773071339368a5f181a75765258586466000551646fd4c3c264306170bd3552794",
+      "key": "alice",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "refused",
+   "why": "C2: the state has a commit of that producer for that checkpoint"
+  },
+  {
+   "name": "C2: a second producer for the same checkpoint, to another set",
+   "rule": "C2",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed"
+     }
+    ],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "bob",
+      "through": 44,
+      "set": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86",
+      "commit": "6a5f448cdf9c9c33ba031d44969088088d151d4f216a4b288c132000ab6d2e55",
+      "proof": "64e96dee5cf45a48ab47cbf532896365880e6f3cdbd5c1cd2d16fc506ec35b0f7900655955349f8dd3003c3d7e0eda3cef8471d5d2551aed942210e72b7d96bf",
+      "key": "bob",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed"
+     },
+     {
+      "producer": "bob",
+      "through": 44,
+      "commit": "6a5f448cdf9c9c33ba031d44969088088d151d4f216a4b288c132000ab6d2e55"
+     }
+    ],
+    "attest": null
+   }
+  },
+  {
+   "name": "C2: the same producer for another checkpoint, in a later block",
+   "rule": "C2",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed"
+     }
+    ],
+    "attest": null
+   },
+   "block": {
+    "num": 54,
+    "irreversible": 52,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 48,
+      "set": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86",
+      "commit": "ef80843ceec1e60ced1d9fdd0bdfc9bda1045b8eb2104255033783d01b2b7e26",
+      "proof": "a68cd9400a6b1b2b76fc3b954f76180763f66494f041df3f8e6e5a760aa9b8a24ff340579833f8f0fd1bd4d411acbe1d9f1995a23e2abf1be55dfabd0f8334b1",
+      "key": "alice",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed"
+     },
+     {
+      "producer": "alice",
+      "through": 48,
+      "commit": "ef80843ceec1e60ced1d9fdd0bdfc9bda1045b8eb2104255033783d01b2b7e26"
+     }
+    ],
+    "attest": null
+   }
+  },
+  {
+   "name": "one commit of a producer in a block",
+   "rule": "C10",
+   "state": {
+    "commits": [],
+    "attest": null
+   },
+   "block": {
+    "num": 54,
+    "irreversible": 52,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed",
+      "proof": "1a98412f5cd5a2dbb6d762974ce2c2ecf329c829aa910fa98bb30d1449be19773071339368a5f181a75765258586466000551646fd4c3c264306170bd3552794",
+      "key": "alice",
+      "verifies": true
+     },
+     {
+      "producer": "alice",
+      "through": 48,
+      "set": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86",
+      "commit": "ef80843ceec1e60ced1d9fdd0bdfc9bda1045b8eb2104255033783d01b2b7e26",
+      "proof": "a68cd9400a6b1b2b76fc3b954f76180763f66494f041df3f8e6e5a760aa9b8a24ff340579833f8f0fd1bd4d411acbe1d9f1995a23e2abf1be55dfabd0f8334b1",
+      "key": "alice",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "refused",
+   "why": "two commits of one producer in the block"
+  },
+  {
+   "name": "one commit of a producer in a block: the second after another producer",
+   "rule": "C10",
+   "state": {
+    "commits": [],
+    "attest": null
+   },
+   "block": {
+    "num": 54,
+    "irreversible": 52,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed",
+      "proof": "1a98412f5cd5a2dbb6d762974ce2c2ecf329c829aa910fa98bb30d1449be19773071339368a5f181a75765258586466000551646fd4c3c264306170bd3552794",
+      "key": "alice",
+      "verifies": true
+     },
+     {
+      "producer": "bob",
+      "through": 44,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "11cbb791db01ca7121b2d55dee629104ab1496cd90485ccc6236b51e8a164d5f",
+      "proof": "ac4f25b2bf9b84dcc58107f1f6fc023d5bf1c3aa513730faac8927e51a8914a5123557b7a5c6912ac069eea7146ea1907df4657a45056966cf199de93033f8e7",
+      "key": "bob",
+      "verifies": true
+     },
+     {
+      "producer": "alice",
+      "through": 48,
+      "set": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86",
+      "commit": "ef80843ceec1e60ced1d9fdd0bdfc9bda1045b8eb2104255033783d01b2b7e26",
+      "proof": "a68cd9400a6b1b2b76fc3b954f76180763f66494f041df3f8e6e5a760aa9b8a24ff340579833f8f0fd1bd4d411acbe1d9f1995a23e2abf1be55dfabd0f8334b1",
+      "key": "alice",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "refused",
+   "why": "two commits of one producer in the block"
+  },
+  {
+   "name": "the list of commits is not empty",
+   "rule": "form",
+   "state": {
+    "commits": [],
+    "attest": null
+   },
+   "block": {
+    "num": 54,
+    "irreversible": 52,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [],
+    "deltaSet": null
+   },
+   "outcome": "refused",
+   "why": "deltaCommits is an empty list"
+  },
+  {
+   "name": "several producers in one block",
+   "rule": "C2",
+   "state": {
+    "commits": [],
+    "attest": null
+   },
+   "block": {
+    "num": 54,
+    "irreversible": 52,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "bob",
+      "through": 48,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "29b338404f5ed6091b924cefefa3fe4bad8bbd6e825591014ab532e5c75fc2ca",
+      "proof": "c4a4134be9b12a3a5df21bcffb221067a2fdf521d81734ca2da4e90cc2a4b414557b130133bc74182d9d6bab7ba3a1210a848719c3354dc08d8ebc73b8ce0be4",
+      "key": "bob",
+      "verifies": true
+     },
+     {
+      "producer": "alice",
+      "through": 44,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed",
+      "proof": "1a98412f5cd5a2dbb6d762974ce2c2ecf329c829aa910fa98bb30d1449be19773071339368a5f181a75765258586466000551646fd4c3c264306170bd3552794",
+      "key": "alice",
+      "verifies": true
+     },
+     {
+      "producer": "carol",
+      "through": 48,
+      "set": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86",
+      "commit": "721b6c76bf043f35f8c05a9d53db8eeca9d6e5c2817b1a24ac04283644b87a9b",
+      "proof": "2d4f3edc44f169b0a64fccd49bad54ffaad562698f7b1f348e2951003bbbe9a542f0594691a7d7cffeff6e34c499e60b873f7a0d3d4cad7d8cad58f48e840dd6",
+      "key": "carol",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed"
+     },
+     {
+      "producer": "bob",
+      "through": 48,
+      "commit": "29b338404f5ed6091b924cefefa3fe4bad8bbd6e825591014ab532e5c75fc2ca"
+     },
+     {
+      "producer": "carol",
+      "through": 48,
+      "commit": "721b6c76bf043f35f8c05a9d53db8eeca9d6e5c2817b1a24ac04283644b87a9b"
+     }
+    ],
+    "attest": null
+   }
+  },
+  {
+   "name": "a refused commit refuses the block: the commits before it are not written",
+   "rule": "C2",
+   "state": {
+    "commits": [],
+    "attest": null
+   },
+   "block": {
+    "num": 54,
+    "irreversible": 52,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed",
+      "proof": "1a98412f5cd5a2dbb6d762974ce2c2ecf329c829aa910fa98bb30d1449be19773071339368a5f181a75765258586466000551646fd4c3c264306170bd3552794",
+      "key": "alice",
+      "verifies": true
+     },
+     {
+      "producer": "bob",
+      "through": 53,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "f7c9a8571f43a336c81e1bd05d5f1f3ccf514d8469182692b14ce5be48e10b23",
+      "proof": "b36654fe472665ef767f313d5c93ebb90828b5ab2624d671d3c9b29376d9259b13cdae368db6633c825e8d9984e8bf49f58f89bd62425587153db8d9847e5104",
+      "key": "bob",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "refused",
+   "why": "C2: the checkpoint is not irreversible"
+  },
+  {
+   "name": "C1: signed with another producer's key",
+   "rule": "C1",
+   "state": {
+    "commits": [],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed",
+      "proof": "ef1c7f57ab75f9374e804a0ea98814033575ca672d407eae78ee6a7c7ba4717b066e86a997ede52aa924e3a0e5502e6f4511db12b4224d65d5099e8e298b1d0b",
+      "key": "alice",
+      "verifies": false
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "refused",
+   "why": "C1: the signature does not verify"
+  },
+  {
+   "name": "C1: a byte of the signature is changed",
+   "rule": "C1",
+   "state": {
+    "commits": [],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed",
+      "proof": "1a98412f5cd5a2dbb6d762974ce2c2ecf329c829aa910fa98bb30d1449be19773071339368a5f181a75765258586466000551646fd4c3c264306170bd3552795",
+      "key": "alice",
+      "verifies": false
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "refused",
+   "why": "C1: the signature does not verify"
+  },
+  {
+   "name": "C1: the signature is of the commit for another checkpoint",
+   "rule": "C1",
+   "state": {
+    "commits": [],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed",
+      "proof": "83c9da5a9cd167cd6d84ee00519fde47fc388e28ee76c6a5d394380f1f2521b121d94a0c35be690bf88f2de6edae959ab0fe1a6fb0e85846b154899f7799a7bd",
+      "key": "alice",
+      "verifies": false
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "refused",
+   "why": "C1: the signature does not verify"
+  },
+  {
+   "name": "C1: signed with the key the producer had before",
+   "rule": "C1",
+   "state": {
+    "commits": [],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed",
+      "proof": "54744ab74ed6f21eda09e2d92a01a899fc1ae8f811dc8764d966717bb872f12b780ff4d9c49ec5543dbccca21a0fd795ea0e19fc537efc8e8821d92f3c3f01a4",
+      "key": "alice",
+      "verifies": false
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "refused",
+   "why": "C1: the signature does not verify"
+  },
+  {
+   "name": "C1: the key the producer has in the set the block is made under",
+   "rule": "C1",
+   "state": {
+    "commits": [],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed",
+      "proof": "54744ab74ed6f21eda09e2d92a01a899fc1ae8f811dc8764d966717bb872f12b780ff4d9c49ec5543dbccca21a0fd795ea0e19fc537efc8e8821d92f3c3f01a4",
+      "key": "alice-old",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed"
+     }
+    ],
+    "attest": null
+   }
+  },
+  {
+   "name": "C9: the checkpoint is the first block of a range",
+   "rule": "C9",
+   "state": {
+    "commits": [],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       24,
+       27
+      ]
+     ]
+    }
+   },
+   "block": {
+    "num": 40,
+    "irreversible": 38,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 24,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "9c240752b43af521f1d697649bdeaa37247c9a63acde8ce0e15290b4a1070832",
+      "proof": "bda0e74befb1c4ee76f2565fdbb59f542396193b47b6a76aab21fd1378ea5ad0006531f13c954db5a8be42e8fb17286fd3322067489fdd9df98924030dcd0e83",
+      "key": "alice",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "refused",
+   "why": "C9: the checkpoint is within a change of the producers"
+  },
+  {
+   "name": "C9: the checkpoint is the last block of a range",
+   "rule": "C9",
+   "state": {
+    "commits": [],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       24,
+       27
+      ]
+     ]
+    }
+   },
+   "block": {
+    "num": 40,
+    "irreversible": 38,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 27,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "999b9f015ee616b067bc2014fd9f02e0e63df5be419bd8833eb7b1a83423a631",
+      "proof": "16f7b41b353d92d248f5dde8a4ab15a91a5ce70f59baebe980077a949de881d13cd5b3d3f20f8818bb11bb36bc414b462dcc524619e8d44d26a25002b95982c5",
+      "key": "alice",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "refused",
+   "why": "C9: the checkpoint is within a change of the producers"
+  },
+  {
+   "name": "C9: the checkpoint is the block after a range",
+   "rule": "C9",
+   "state": {
+    "commits": [],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       24,
+       27
+      ]
+     ]
+    }
+   },
+   "block": {
+    "num": 40,
+    "irreversible": 38,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 28,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "ae94a83fa6c85be543c4abc57d18c5ec3f6f367a7bde6a0f28a8f698eb0de0c4",
+      "proof": "c9baa12c113169faf1b7bfd13aed7abfea5d9fa06ab4fc75917c70508b314dd27552c4c3e3e7089e9788b43687f63afc43729b8483f7f6e66dea5c4a33547e5c",
+      "key": "alice",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 28,
+      "commit": "ae94a83fa6c85be543c4abc57d18c5ec3f6f367a7bde6a0f28a8f698eb0de0c4"
+     }
+    ],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       24,
+       27
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "C9: the checkpoint is the block before a range",
+   "rule": "C9",
+   "state": {
+    "commits": [],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       24,
+       27
+      ]
+     ]
+    }
+   },
+   "block": {
+    "num": 40,
+    "irreversible": 38,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 23,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "b83c8bc1d8ebc0453923b616fa8aa464d8961a424c92befbb4b8ff187b1eae4a",
+      "proof": "0971092e93a22bcec6959ee6dd1f15cd634c45d2551104d83b94fe501532d6fb69eacc2175fbed4d4621dec88a8967992804f3ad0cc3d6dbe915f6c5379c8bc4",
+      "key": "alice",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 23,
+      "commit": "b83c8bc1d8ebc0453923b616fa8aa464d8961a424c92befbb4b8ff187b1eae4a"
+     }
+    ],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       24,
+       27
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "C9: this block adds the block before it to the ranges, and a commit names that block",
+   "rule": "C9",
+   "state": {
+    "commits": [],
+    "attest": null
+   },
+   "block": {
+    "num": 29,
+    "irreversible": 28,
+    "previousWithinChange": true,
+    "producers": [
+     "alice"
+    ],
+    "nextProducers": [
+     "alice",
+     "bob"
+    ],
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 28,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "ae94a83fa6c85be543c4abc57d18c5ec3f6f367a7bde6a0f28a8f698eb0de0c4",
+      "proof": "c9baa12c113169faf1b7bfd13aed7abfea5d9fa06ab4fc75917c70508b314dd27552c4c3e3e7089e9788b43687f63afc43729b8483f7f6e66dea5c4a33547e5c",
+      "key": "alice",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "refused",
+   "why": "C9: the checkpoint is within a change of the producers"
+  },
+  {
+   "name": "a producer has 15 rows: all are kept",
+   "rule": "bound",
+   "state": {
+    "commits": [
+     {
+      "producer": "bob",
+      "through": 100,
+      "commit": "43318ef5ca2d70ed79ca6d733633b8986a0c90b5420ef90bb5454644fc9bd7f6"
+     },
+     {
+      "producer": "alice",
+      "through": 104,
+      "commit": "18aef0237aeac62f4c5f4d8f69e6e2c1fc7aa6c3bb4e0256604c06c812867ce9"
+     },
+     {
+      "producer": "alice",
+      "through": 108,
+      "commit": "16c9fe3906535bcef32e781b69c91f15e287d86a958e49cf4c43c2f1ef5f6f11"
+     },
+     {
+      "producer": "alice",
+      "through": 112,
+      "commit": "1a37a5192d760261727a714d46996a0937c9eaa0a8f32e5249b9c7e0df1306a3"
+     },
+     {
+      "producer": "alice",
+      "through": 116,
+      "commit": "b264258e21fdf440b0c472e8d8a411714f6795d5484fc026f7859b0c5e6bffa2"
+     },
+     {
+      "producer": "alice",
+      "through": 120,
+      "commit": "34763bbfc0e8e74a52f33fd3956f6cc09f13d2adea1eca1a36d3d5ccb1ab3c72"
+     },
+     {
+      "producer": "alice",
+      "through": 124,
+      "commit": "2ed74a5040eb87f09559b2b77d1495484146ac459f96310228b49d198b08ab26"
+     },
+     {
+      "producer": "alice",
+      "through": 128,
+      "commit": "ea0d007a25214537c2e2cbb8c1e0900e6c5344193849f5f44974fc3bb3959ede"
+     },
+     {
+      "producer": "alice",
+      "through": 132,
+      "commit": "058dce0f70d6a1504a854cb4f4a8189347a9f7112a3fe9934ed0e85a65ed9ea4"
+     },
+     {
+      "producer": "alice",
+      "through": 136,
+      "commit": "2342f3e1e3760da41ca14353cca0f4c0ed15ee3af4122f0085f389840f9b8534"
+     },
+     {
+      "producer": "alice",
+      "through": 140,
+      "commit": "99740ea5e26d4e6a30dd368306c75ec648435941dd0f7510798ef5385fbbfcf6"
+     },
+     {
+      "producer": "alice",
+      "through": 144,
+      "commit": "7cd3861c0b295392ca250d501e712a2d89644794b71cac49d04d0a0c99ee301e"
+     },
+     {
+      "producer": "alice",
+      "through": 148,
+      "commit": "1ce44af9926d87a87fb78bd599c0fb2b5ef2b2761b9a3fa58e717922297249ab"
+     },
+     {
+      "producer": "alice",
+      "through": 152,
+      "commit": "7b2fe8d08a8732e828988137c1decb92f8687dcef1362f52b374ae369b54ceb0"
+     },
+     {
+      "producer": "alice",
+      "through": 156,
+      "commit": "02ebed92a9629fc4b230f6349be435ea4a9f0fa63847479a1c5ba3e1c3784404"
+     },
+     {
+      "producer": "alice",
+      "through": 160,
+      "commit": "a4f8dff506de513308e8a837fe61d7a3564d802d95fc3851e4782173dfbc7d23"
+     }
+    ],
+    "attest": null
+   },
+   "block": {
+    "num": 180,
+    "irreversible": 178,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 164,
+      "set": "fe07015796d9d4b298b24659f66f7675169a3f051298549cf336e535970343de",
+      "commit": "5d4ef901c5cfa17c3a7f1db7e31da29f563e539867f274c79487762a7a84a066",
+      "proof": "73f62918e5121290c35996f268f5728c895c0ba784ee74e13583d5fb2f56a87548417f3a50f4fecbf509833b41c90e85f4ccc58ea3f24a66f3c11197d3dd6c9a",
+      "key": "alice",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [
+     {
+      "producer": "bob",
+      "through": 100,
+      "commit": "43318ef5ca2d70ed79ca6d733633b8986a0c90b5420ef90bb5454644fc9bd7f6"
+     },
+     {
+      "producer": "alice",
+      "through": 104,
+      "commit": "18aef0237aeac62f4c5f4d8f69e6e2c1fc7aa6c3bb4e0256604c06c812867ce9"
+     },
+     {
+      "producer": "alice",
+      "through": 108,
+      "commit": "16c9fe3906535bcef32e781b69c91f15e287d86a958e49cf4c43c2f1ef5f6f11"
+     },
+     {
+      "producer": "alice",
+      "through": 112,
+      "commit": "1a37a5192d760261727a714d46996a0937c9eaa0a8f32e5249b9c7e0df1306a3"
+     },
+     {
+      "producer": "alice",
+      "through": 116,
+      "commit": "b264258e21fdf440b0c472e8d8a411714f6795d5484fc026f7859b0c5e6bffa2"
+     },
+     {
+      "producer": "alice",
+      "through": 120,
+      "commit": "34763bbfc0e8e74a52f33fd3956f6cc09f13d2adea1eca1a36d3d5ccb1ab3c72"
+     },
+     {
+      "producer": "alice",
+      "through": 124,
+      "commit": "2ed74a5040eb87f09559b2b77d1495484146ac459f96310228b49d198b08ab26"
+     },
+     {
+      "producer": "alice",
+      "through": 128,
+      "commit": "ea0d007a25214537c2e2cbb8c1e0900e6c5344193849f5f44974fc3bb3959ede"
+     },
+     {
+      "producer": "alice",
+      "through": 132,
+      "commit": "058dce0f70d6a1504a854cb4f4a8189347a9f7112a3fe9934ed0e85a65ed9ea4"
+     },
+     {
+      "producer": "alice",
+      "through": 136,
+      "commit": "2342f3e1e3760da41ca14353cca0f4c0ed15ee3af4122f0085f389840f9b8534"
+     },
+     {
+      "producer": "alice",
+      "through": 140,
+      "commit": "99740ea5e26d4e6a30dd368306c75ec648435941dd0f7510798ef5385fbbfcf6"
+     },
+     {
+      "producer": "alice",
+      "through": 144,
+      "commit": "7cd3861c0b295392ca250d501e712a2d89644794b71cac49d04d0a0c99ee301e"
+     },
+     {
+      "producer": "alice",
+      "through": 148,
+      "commit": "1ce44af9926d87a87fb78bd599c0fb2b5ef2b2761b9a3fa58e717922297249ab"
+     },
+     {
+      "producer": "alice",
+      "through": 152,
+      "commit": "7b2fe8d08a8732e828988137c1decb92f8687dcef1362f52b374ae369b54ceb0"
+     },
+     {
+      "producer": "alice",
+      "through": 156,
+      "commit": "02ebed92a9629fc4b230f6349be435ea4a9f0fa63847479a1c5ba3e1c3784404"
+     },
+     {
+      "producer": "alice",
+      "through": 160,
+      "commit": "a4f8dff506de513308e8a837fe61d7a3564d802d95fc3851e4782173dfbc7d23"
+     },
+     {
+      "producer": "alice",
+      "through": 164,
+      "commit": "5d4ef901c5cfa17c3a7f1db7e31da29f563e539867f274c79487762a7a84a066"
+     }
+    ],
+    "attest": null
+   }
+  },
+  {
+   "name": "a producer has 16 rows: the one with the lowest checkpoint goes",
+   "rule": "bound",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 100,
+      "commit": "f5f257846bf5985fef22c758b26fbdf307da77763ccccc0828613be831dbe939"
+     },
+     {
+      "producer": "bob",
+      "through": 100,
+      "commit": "43318ef5ca2d70ed79ca6d733633b8986a0c90b5420ef90bb5454644fc9bd7f6"
+     },
+     {
+      "producer": "alice",
+      "through": 104,
+      "commit": "18aef0237aeac62f4c5f4d8f69e6e2c1fc7aa6c3bb4e0256604c06c812867ce9"
+     },
+     {
+      "producer": "alice",
+      "through": 108,
+      "commit": "16c9fe3906535bcef32e781b69c91f15e287d86a958e49cf4c43c2f1ef5f6f11"
+     },
+     {
+      "producer": "alice",
+      "through": 112,
+      "commit": "1a37a5192d760261727a714d46996a0937c9eaa0a8f32e5249b9c7e0df1306a3"
+     },
+     {
+      "producer": "alice",
+      "through": 116,
+      "commit": "b264258e21fdf440b0c472e8d8a411714f6795d5484fc026f7859b0c5e6bffa2"
+     },
+     {
+      "producer": "alice",
+      "through": 120,
+      "commit": "34763bbfc0e8e74a52f33fd3956f6cc09f13d2adea1eca1a36d3d5ccb1ab3c72"
+     },
+     {
+      "producer": "alice",
+      "through": 124,
+      "commit": "2ed74a5040eb87f09559b2b77d1495484146ac459f96310228b49d198b08ab26"
+     },
+     {
+      "producer": "alice",
+      "through": 128,
+      "commit": "ea0d007a25214537c2e2cbb8c1e0900e6c5344193849f5f44974fc3bb3959ede"
+     },
+     {
+      "producer": "alice",
+      "through": 132,
+      "commit": "058dce0f70d6a1504a854cb4f4a8189347a9f7112a3fe9934ed0e85a65ed9ea4"
+     },
+     {
+      "producer": "alice",
+      "through": 136,
+      "commit": "2342f3e1e3760da41ca14353cca0f4c0ed15ee3af4122f0085f389840f9b8534"
+     },
+     {
+      "producer": "alice",
+      "through": 140,
+      "commit": "99740ea5e26d4e6a30dd368306c75ec648435941dd0f7510798ef5385fbbfcf6"
+     },
+     {
+      "producer": "alice",
+      "through": 144,
+      "commit": "7cd3861c0b295392ca250d501e712a2d89644794b71cac49d04d0a0c99ee301e"
+     },
+     {
+      "producer": "alice",
+      "through": 148,
+      "commit": "1ce44af9926d87a87fb78bd599c0fb2b5ef2b2761b9a3fa58e717922297249ab"
+     },
+     {
+      "producer": "alice",
+      "through": 152,
+      "commit": "7b2fe8d08a8732e828988137c1decb92f8687dcef1362f52b374ae369b54ceb0"
+     },
+     {
+      "producer": "alice",
+      "through": 156,
+      "commit": "02ebed92a9629fc4b230f6349be435ea4a9f0fa63847479a1c5ba3e1c3784404"
+     },
+     {
+      "producer": "alice",
+      "through": 160,
+      "commit": "a4f8dff506de513308e8a837fe61d7a3564d802d95fc3851e4782173dfbc7d23"
+     }
+    ],
+    "attest": null
+   },
+   "block": {
+    "num": 180,
+    "irreversible": 178,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 164,
+      "set": "fe07015796d9d4b298b24659f66f7675169a3f051298549cf336e535970343de",
+      "commit": "5d4ef901c5cfa17c3a7f1db7e31da29f563e539867f274c79487762a7a84a066",
+      "proof": "73f62918e5121290c35996f268f5728c895c0ba784ee74e13583d5fb2f56a87548417f3a50f4fecbf509833b41c90e85f4ccc58ea3f24a66f3c11197d3dd6c9a",
+      "key": "alice",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [
+     {
+      "producer": "bob",
+      "through": 100,
+      "commit": "43318ef5ca2d70ed79ca6d733633b8986a0c90b5420ef90bb5454644fc9bd7f6"
+     },
+     {
+      "producer": "alice",
+      "through": 104,
+      "commit": "18aef0237aeac62f4c5f4d8f69e6e2c1fc7aa6c3bb4e0256604c06c812867ce9"
+     },
+     {
+      "producer": "alice",
+      "through": 108,
+      "commit": "16c9fe3906535bcef32e781b69c91f15e287d86a958e49cf4c43c2f1ef5f6f11"
+     },
+     {
+      "producer": "alice",
+      "through": 112,
+      "commit": "1a37a5192d760261727a714d46996a0937c9eaa0a8f32e5249b9c7e0df1306a3"
+     },
+     {
+      "producer": "alice",
+      "through": 116,
+      "commit": "b264258e21fdf440b0c472e8d8a411714f6795d5484fc026f7859b0c5e6bffa2"
+     },
+     {
+      "producer": "alice",
+      "through": 120,
+      "commit": "34763bbfc0e8e74a52f33fd3956f6cc09f13d2adea1eca1a36d3d5ccb1ab3c72"
+     },
+     {
+      "producer": "alice",
+      "through": 124,
+      "commit": "2ed74a5040eb87f09559b2b77d1495484146ac459f96310228b49d198b08ab26"
+     },
+     {
+      "producer": "alice",
+      "through": 128,
+      "commit": "ea0d007a25214537c2e2cbb8c1e0900e6c5344193849f5f44974fc3bb3959ede"
+     },
+     {
+      "producer": "alice",
+      "through": 132,
+      "commit": "058dce0f70d6a1504a854cb4f4a8189347a9f7112a3fe9934ed0e85a65ed9ea4"
+     },
+     {
+      "producer": "alice",
+      "through": 136,
+      "commit": "2342f3e1e3760da41ca14353cca0f4c0ed15ee3af4122f0085f389840f9b8534"
+     },
+     {
+      "producer": "alice",
+      "through": 140,
+      "commit": "99740ea5e26d4e6a30dd368306c75ec648435941dd0f7510798ef5385fbbfcf6"
+     },
+     {
+      "producer": "alice",
+      "through": 144,
+      "commit": "7cd3861c0b295392ca250d501e712a2d89644794b71cac49d04d0a0c99ee301e"
+     },
+     {
+      "producer": "alice",
+      "through": 148,
+      "commit": "1ce44af9926d87a87fb78bd599c0fb2b5ef2b2761b9a3fa58e717922297249ab"
+     },
+     {
+      "producer": "alice",
+      "through": 152,
+      "commit": "7b2fe8d08a8732e828988137c1decb92f8687dcef1362f52b374ae369b54ceb0"
+     },
+     {
+      "producer": "alice",
+      "through": 156,
+      "commit": "02ebed92a9629fc4b230f6349be435ea4a9f0fa63847479a1c5ba3e1c3784404"
+     },
+     {
+      "producer": "alice",
+      "through": 160,
+      "commit": "a4f8dff506de513308e8a837fe61d7a3564d802d95fc3851e4782173dfbc7d23"
+     },
+     {
+      "producer": "alice",
+      "through": 164,
+      "commit": "5d4ef901c5cfa17c3a7f1db7e31da29f563e539867f274c79487762a7a84a066"
+     }
+    ],
+    "attest": null
+   }
+  },
+  {
+   "name": "a producer has 16 rows: a commit below them all takes the place of the lowest",
+   "rule": "bound",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 100,
+      "commit": "f5f257846bf5985fef22c758b26fbdf307da77763ccccc0828613be831dbe939"
+     },
+     {
+      "producer": "alice",
+      "through": 104,
+      "commit": "18aef0237aeac62f4c5f4d8f69e6e2c1fc7aa6c3bb4e0256604c06c812867ce9"
+     },
+     {
+      "producer": "alice",
+      "through": 108,
+      "commit": "16c9fe3906535bcef32e781b69c91f15e287d86a958e49cf4c43c2f1ef5f6f11"
+     },
+     {
+      "producer": "alice",
+      "through": 112,
+      "commit": "1a37a5192d760261727a714d46996a0937c9eaa0a8f32e5249b9c7e0df1306a3"
+     },
+     {
+      "producer": "alice",
+      "through": 116,
+      "commit": "b264258e21fdf440b0c472e8d8a411714f6795d5484fc026f7859b0c5e6bffa2"
+     },
+     {
+      "producer": "alice",
+      "through": 120,
+      "commit": "34763bbfc0e8e74a52f33fd3956f6cc09f13d2adea1eca1a36d3d5ccb1ab3c72"
+     },
+     {
+      "producer": "alice",
+      "through": 124,
+      "commit": "2ed74a5040eb87f09559b2b77d1495484146ac459f96310228b49d198b08ab26"
+     },
+     {
+      "producer": "alice",
+      "through": 128,
+      "commit": "ea0d007a25214537c2e2cbb8c1e0900e6c5344193849f5f44974fc3bb3959ede"
+     },
+     {
+      "producer": "alice",
+      "through": 132,
+      "commit": "058dce0f70d6a1504a854cb4f4a8189347a9f7112a3fe9934ed0e85a65ed9ea4"
+     },
+     {
+      "producer": "alice",
+      "through": 136,
+      "commit": "2342f3e1e3760da41ca14353cca0f4c0ed15ee3af4122f0085f389840f9b8534"
+     },
+     {
+      "producer": "alice",
+      "through": 140,
+      "commit": "99740ea5e26d4e6a30dd368306c75ec648435941dd0f7510798ef5385fbbfcf6"
+     },
+     {
+      "producer": "alice",
+      "through": 144,
+      "commit": "7cd3861c0b295392ca250d501e712a2d89644794b71cac49d04d0a0c99ee301e"
+     },
+     {
+      "producer": "alice",
+      "through": 148,
+      "commit": "1ce44af9926d87a87fb78bd599c0fb2b5ef2b2761b9a3fa58e717922297249ab"
+     },
+     {
+      "producer": "alice",
+      "through": 152,
+      "commit": "7b2fe8d08a8732e828988137c1decb92f8687dcef1362f52b374ae369b54ceb0"
+     },
+     {
+      "producer": "alice",
+      "through": 156,
+      "commit": "02ebed92a9629fc4b230f6349be435ea4a9f0fa63847479a1c5ba3e1c3784404"
+     },
+     {
+      "producer": "alice",
+      "through": 160,
+      "commit": "a4f8dff506de513308e8a837fe61d7a3564d802d95fc3851e4782173dfbc7d23"
+     }
+    ],
+    "attest": null
+   },
+   "block": {
+    "num": 180,
+    "irreversible": 178,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 96,
+      "set": "fe07015796d9d4b298b24659f66f7675169a3f051298549cf336e535970343de",
+      "commit": "400a0d15de6b950beb59a5ae11bfc48fbd679e914a82a7afb8d36170859a37a1",
+      "proof": "0e6ae97539e59aabb29728fecc1d6d475e220d37c693ed1bbd8e2ca29aa9f3dd1efaffa3861bc4d308e96c29d727f3f0151b692ce33bced2f6d09bc505ffaaee",
+      "key": "alice",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 96,
+      "commit": "400a0d15de6b950beb59a5ae11bfc48fbd679e914a82a7afb8d36170859a37a1"
+     },
+     {
+      "producer": "alice",
+      "through": 104,
+      "commit": "18aef0237aeac62f4c5f4d8f69e6e2c1fc7aa6c3bb4e0256604c06c812867ce9"
+     },
+     {
+      "producer": "alice",
+      "through": 108,
+      "commit": "16c9fe3906535bcef32e781b69c91f15e287d86a958e49cf4c43c2f1ef5f6f11"
+     },
+     {
+      "producer": "alice",
+      "through": 112,
+      "commit": "1a37a5192d760261727a714d46996a0937c9eaa0a8f32e5249b9c7e0df1306a3"
+     },
+     {
+      "producer": "alice",
+      "through": 116,
+      "commit": "b264258e21fdf440b0c472e8d8a411714f6795d5484fc026f7859b0c5e6bffa2"
+     },
+     {
+      "producer": "alice",
+      "through": 120,
+      "commit": "34763bbfc0e8e74a52f33fd3956f6cc09f13d2adea1eca1a36d3d5ccb1ab3c72"
+     },
+     {
+      "producer": "alice",
+      "through": 124,
+      "commit": "2ed74a5040eb87f09559b2b77d1495484146ac459f96310228b49d198b08ab26"
+     },
+     {
+      "producer": "alice",
+      "through": 128,
+      "commit": "ea0d007a25214537c2e2cbb8c1e0900e6c5344193849f5f44974fc3bb3959ede"
+     },
+     {
+      "producer": "alice",
+      "through": 132,
+      "commit": "058dce0f70d6a1504a854cb4f4a8189347a9f7112a3fe9934ed0e85a65ed9ea4"
+     },
+     {
+      "producer": "alice",
+      "through": 136,
+      "commit": "2342f3e1e3760da41ca14353cca0f4c0ed15ee3af4122f0085f389840f9b8534"
+     },
+     {
+      "producer": "alice",
+      "through": 140,
+      "commit": "99740ea5e26d4e6a30dd368306c75ec648435941dd0f7510798ef5385fbbfcf6"
+     },
+     {
+      "producer": "alice",
+      "through": 144,
+      "commit": "7cd3861c0b295392ca250d501e712a2d89644794b71cac49d04d0a0c99ee301e"
+     },
+     {
+      "producer": "alice",
+      "through": 148,
+      "commit": "1ce44af9926d87a87fb78bd599c0fb2b5ef2b2761b9a3fa58e717922297249ab"
+     },
+     {
+      "producer": "alice",
+      "through": 152,
+      "commit": "7b2fe8d08a8732e828988137c1decb92f8687dcef1362f52b374ae369b54ceb0"
+     },
+     {
+      "producer": "alice",
+      "through": 156,
+      "commit": "02ebed92a9629fc4b230f6349be435ea4a9f0fa63847479a1c5ba3e1c3784404"
+     },
+     {
+      "producer": "alice",
+      "through": 160,
+      "commit": "a4f8dff506de513308e8a837fe61d7a3564d802d95fc3851e4782173dfbc7d23"
+     }
+    ],
+    "attest": null
+   }
+  },
+  {
+   "name": "C5: five of seven",
+   "rule": "C5",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed"
+     },
+     {
+      "producer": "bob",
+      "through": 44,
+      "commit": "11cbb791db01ca7121b2d55dee629104ab1496cd90485ccc6236b51e8a164d5f"
+     },
+     {
+      "producer": "carol",
+      "through": 44,
+      "commit": "6de50d16f4e9e2737bfe1207e115ba7d5522dc3faadf420ac5c882347656a762"
+     },
+     {
+      "producer": "dave",
+      "through": 44,
+      "commit": "1e1f1b1789310c525bcdfc6ad3de8ea91e4301a5bc0e4ac9106e07f967278beb"
+     },
+     {
+      "producer": "erin",
+      "through": 44,
+      "commit": "bc8bbc934c3642fd758fe25fa5a54742f70bc0a0ba66934c5a611a0899a0a846"
+     }
+    ],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": {
+     "through": 44,
+     "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+    }
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 44,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 50,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": []
+    }
+   }
+  },
+  {
+   "name": "C5: four of seven",
+   "rule": "C5",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed"
+     },
+     {
+      "producer": "bob",
+      "through": 44,
+      "commit": "11cbb791db01ca7121b2d55dee629104ab1496cd90485ccc6236b51e8a164d5f"
+     },
+     {
+      "producer": "carol",
+      "through": 44,
+      "commit": "6de50d16f4e9e2737bfe1207e115ba7d5522dc3faadf420ac5c882347656a762"
+     },
+     {
+      "producer": "dave",
+      "through": 44,
+      "commit": "1e1f1b1789310c525bcdfc6ad3de8ea91e4301a5bc0e4ac9106e07f967278beb"
+     }
+    ],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": {
+     "through": 44,
+     "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+    }
+   },
+   "outcome": "refused",
+   "why": "C5: fewer than two thirds of a set of producers match"
+  },
+  {
+   "name": "C5: five rows, one of them to another set",
+   "rule": "C5",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed"
+     },
+     {
+      "producer": "bob",
+      "through": 44,
+      "commit": "11cbb791db01ca7121b2d55dee629104ab1496cd90485ccc6236b51e8a164d5f"
+     },
+     {
+      "producer": "carol",
+      "through": 44,
+      "commit": "6de50d16f4e9e2737bfe1207e115ba7d5522dc3faadf420ac5c882347656a762"
+     },
+     {
+      "producer": "dave",
+      "through": 44,
+      "commit": "1e1f1b1789310c525bcdfc6ad3de8ea91e4301a5bc0e4ac9106e07f967278beb"
+     },
+     {
+      "producer": "erin",
+      "through": 44,
+      "commit": "e9f7cccabbb46e2b8d70c5092bc0fe667a1941346faab358774445e5280d5dd1"
+     }
+    ],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": {
+     "through": 44,
+     "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+    }
+   },
+   "outcome": "refused",
+   "why": "C5: fewer than two thirds of a set of producers match"
+  },
+  {
+   "name": "C5: five rows for another checkpoint",
+   "rule": "C5",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 40,
+      "commit": "b31b3e0f14e8cd3a8bf570c467cdd8a196d5ed3094eec7368e2fc8fdf6928215"
+     },
+     {
+      "producer": "bob",
+      "through": 40,
+      "commit": "dbf06748d5e0d03bc943415c7d865d6ef118a9d59ab01872133f4b4ab975607f"
+     },
+     {
+      "producer": "carol",
+      "through": 40,
+      "commit": "846fc1008b3e6a37df28a17cf550730fb8e656efba0503c06f4fd3ebc818e52b"
+     },
+     {
+      "producer": "dave",
+      "through": 40,
+      "commit": "6a5b53a4eafc9fe08d24a9f1eb73f591aa4d3fcdd62aabd43aafd70925d79734"
+     },
+     {
+      "producer": "erin",
+      "through": 40,
+      "commit": "a9e818899c65801898ea9e8c1229ed9d7540f84cadf44aef167363c6826f5c31"
+     }
+    ],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": {
+     "through": 44,
+     "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+    }
+   },
+   "outcome": "refused",
+   "why": "C5: fewer than two thirds of a set of producers match"
+  },
+  {
+   "name": "C5: the fifth commit is in the block",
+   "rule": "C5",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed"
+     },
+     {
+      "producer": "bob",
+      "through": 44,
+      "commit": "11cbb791db01ca7121b2d55dee629104ab1496cd90485ccc6236b51e8a164d5f"
+     },
+     {
+      "producer": "carol",
+      "through": 44,
+      "commit": "6de50d16f4e9e2737bfe1207e115ba7d5522dc3faadf420ac5c882347656a762"
+     },
+     {
+      "producer": "dave",
+      "through": 44,
+      "commit": "1e1f1b1789310c525bcdfc6ad3de8ea91e4301a5bc0e4ac9106e07f967278beb"
+     }
+    ],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "erin",
+      "through": 44,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "bc8bbc934c3642fd758fe25fa5a54742f70bc0a0ba66934c5a611a0899a0a846",
+      "proof": "f95c14ad3bb4a9281162d33bd3476a2d30585f0add106fad7a799f289f3a27ea2fa1fa7a01501a7ff6310e575281dd2bad9567ad6496bd9b1bbb5399efb0bb8d",
+      "key": "erin",
+      "verifies": true
+     }
+    ],
+    "deltaSet": {
+     "through": 44,
+     "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+    }
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 44,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 50,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": []
+    }
+   }
+  },
+  {
+   "name": "C5: all seven",
+   "rule": "C5",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed"
+     },
+     {
+      "producer": "bob",
+      "through": 44,
+      "commit": "11cbb791db01ca7121b2d55dee629104ab1496cd90485ccc6236b51e8a164d5f"
+     },
+     {
+      "producer": "carol",
+      "through": 44,
+      "commit": "6de50d16f4e9e2737bfe1207e115ba7d5522dc3faadf420ac5c882347656a762"
+     },
+     {
+      "producer": "dave",
+      "through": 44,
+      "commit": "1e1f1b1789310c525bcdfc6ad3de8ea91e4301a5bc0e4ac9106e07f967278beb"
+     },
+     {
+      "producer": "erin",
+      "through": 44,
+      "commit": "bc8bbc934c3642fd758fe25fa5a54742f70bc0a0ba66934c5a611a0899a0a846"
+     },
+     {
+      "producer": "frank",
+      "through": 44,
+      "commit": "836244e2746de25c457182c58467e6a85030cb3b60467a83eefb4832f773dec5"
+     },
+     {
+      "producer": "grace",
+      "through": 44,
+      "commit": "55afe8eedd37d1fef6544243b29b7fa2f0663e6ca64e0fd504a3801629595233"
+     }
+    ],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": {
+     "through": 44,
+     "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+    }
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 44,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 50,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": []
+    }
+   }
+  },
+  {
+   "name": "C5: three of four",
+   "rule": "C5",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed"
+     },
+     {
+      "producer": "bob",
+      "through": 44,
+      "commit": "11cbb791db01ca7121b2d55dee629104ab1496cd90485ccc6236b51e8a164d5f"
+     },
+     {
+      "producer": "carol",
+      "through": 44,
+      "commit": "6de50d16f4e9e2737bfe1207e115ba7d5522dc3faadf420ac5c882347656a762"
+     }
+    ],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": {
+     "through": 44,
+     "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+    }
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 44,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 50,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": []
+    }
+   }
+  },
+  {
+   "name": "C5: two of four",
+   "rule": "C5",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed"
+     },
+     {
+      "producer": "bob",
+      "through": 44,
+      "commit": "11cbb791db01ca7121b2d55dee629104ab1496cd90485ccc6236b51e8a164d5f"
+     }
+    ],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": {
+     "through": 44,
+     "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+    }
+   },
+   "outcome": "refused",
+   "why": "C5: fewer than two thirds of a set of producers match"
+  },
+  {
+   "name": "C5: two of three",
+   "rule": "C5",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed"
+     },
+     {
+      "producer": "bob",
+      "through": 44,
+      "commit": "11cbb791db01ca7121b2d55dee629104ab1496cd90485ccc6236b51e8a164d5f"
+     }
+    ],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": {
+     "through": 44,
+     "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+    }
+   },
+   "outcome": "refused",
+   "why": "C5: fewer than two thirds of a set of producers match"
+  },
+  {
+   "name": "C5: three of three",
+   "rule": "C5",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed"
+     },
+     {
+      "producer": "bob",
+      "through": 44,
+      "commit": "11cbb791db01ca7121b2d55dee629104ab1496cd90485ccc6236b51e8a164d5f"
+     },
+     {
+      "producer": "carol",
+      "through": 44,
+      "commit": "6de50d16f4e9e2737bfe1207e115ba7d5522dc3faadf420ac5c882347656a762"
+     }
+    ],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": {
+     "through": 44,
+     "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+    }
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 44,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 50,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": []
+    }
+   }
+  },
+  {
+   "name": "C5: one of two",
+   "rule": "C5",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed"
+     }
+    ],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": {
+     "through": 44,
+     "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+    }
+   },
+   "outcome": "refused",
+   "why": "C5: fewer than two thirds of a set of producers match"
+  },
+  {
+   "name": "C5: a producer listed twice counts once",
+   "rule": "C5",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed"
+     },
+     {
+      "producer": "bob",
+      "through": 44,
+      "commit": "11cbb791db01ca7121b2d55dee629104ab1496cd90485ccc6236b51e8a164d5f"
+     }
+    ],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "alice",
+     "bob"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": {
+     "through": 44,
+     "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+    }
+   },
+   "outcome": "refused",
+   "why": "C5: fewer than two thirds of a set of producers match"
+  },
+  {
+   "name": "C5: the rows of producers that are not in the set do not count",
+   "rule": "C5",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed"
+     },
+     {
+      "producer": "bob",
+      "through": 44,
+      "commit": "11cbb791db01ca7121b2d55dee629104ab1496cd90485ccc6236b51e8a164d5f"
+     },
+     {
+      "producer": "carol",
+      "through": 44,
+      "commit": "6de50d16f4e9e2737bfe1207e115ba7d5522dc3faadf420ac5c882347656a762"
+     },
+     {
+      "producer": "heidi",
+      "through": 44,
+      "commit": "b32569669d4745d0da3347d8dd6f269b16059501bd0e0771250ad88ae14b32d3"
+     },
+     {
+      "producer": "ivan",
+      "through": 44,
+      "commit": "66b45c28b7890770f18b22537faaeb9bdf22027f4350f92594d8d859f2c7c75e"
+     }
+    ],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": {
+     "through": 44,
+     "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+    }
+   },
+   "outcome": "refused",
+   "why": "C5: fewer than two thirds of a set of producers match"
+  },
+  {
+   "name": "C5: the checkpoint revealed last, again",
+   "rule": "C5",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "8eaa2225e5e6ed45b29d4aee3e88e46d601724f55f1b1d9587ae6db659864bed"
+     },
+     {
+      "producer": "bob",
+      "through": 44,
+      "commit": "11cbb791db01ca7121b2d55dee629104ab1496cd90485ccc6236b51e8a164d5f"
+     },
+     {
+      "producer": "carol",
+      "through": 44,
+      "commit": "6de50d16f4e9e2737bfe1207e115ba7d5522dc3faadf420ac5c882347656a762"
+     },
+     {
+      "producer": "dave",
+      "through": 44,
+      "commit": "1e1f1b1789310c525bcdfc6ad3de8ea91e4301a5bc0e4ac9106e07f967278beb"
+     },
+     {
+      "producer": "erin",
+      "through": 44,
+      "commit": "bc8bbc934c3642fd758fe25fa5a54742f70bc0a0ba66934c5a611a0899a0a846"
+     }
+    ],
+    "attest": {
+     "revealed": {
+      "through": 44,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 46,
+     "attested": {
+      "through": 44,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "attestedAt": 46,
+     "changes": []
+    }
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": {
+     "through": 44,
+     "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+    }
+   },
+   "outcome": "refused",
+   "why": "C5: not after the set revealed last"
+  },
+  {
+   "name": "C5: a checkpoint below the one revealed last",
+   "rule": "C5",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 40,
+      "commit": "e9569c9e88cc6c39d09017964106e6f4407589112498d6eee7229e4303fec015"
+     },
+     {
+      "producer": "bob",
+      "through": 40,
+      "commit": "4e16e4bf69ef2e8da6af730e0902cae7a4951198bb46e45cbd18a6cfbf5e5377"
+     },
+     {
+      "producer": "carol",
+      "through": 40,
+      "commit": "404b30e719607707e9dfe63a7190dae358f9a749212442cd18ef5d40e5c13e16"
+     },
+     {
+      "producer": "dave",
+      "through": 40,
+      "commit": "547e0c2066e828b34f17607be2247ed83bf626af2b9e4e294889be5e915234cc"
+     },
+     {
+      "producer": "erin",
+      "through": 40,
+      "commit": "0715406cc285e621aece1eaac1816be21cfc09679fe67c47ac0f637709847865"
+     }
+    ],
+    "attest": {
+     "revealed": {
+      "through": 44,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 46,
+     "attested": {
+      "through": 44,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "attestedAt": 46,
+     "changes": []
+    }
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": {
+     "through": 40,
+     "id": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86"
+    }
+   },
+   "outcome": "refused",
+   "why": "C5: not after the set revealed last"
+  },
+  {
+   "name": "C5: a reveal with no commit in the block",
+   "rule": "C5",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 48,
+      "commit": "ef80843ceec1e60ced1d9fdd0bdfc9bda1045b8eb2104255033783d01b2b7e26"
+     },
+     {
+      "producer": "bob",
+      "through": 48,
+      "commit": "dbe451b7c9c1a4c68266bc69557993aeea9c1b89c65eb52c671ebf077bb9bda1"
+     },
+     {
+      "producer": "carol",
+      "through": 48,
+      "commit": "721b6c76bf043f35f8c05a9d53db8eeca9d6e5c2817b1a24ac04283644b87a9b"
+     },
+     {
+      "producer": "dave",
+      "through": 48,
+      "commit": "56b9f3b51e78ae6ea5aac90e78b9f3b309fde58e64d5fc96138424e5d94b594a"
+     },
+     {
+      "producer": "erin",
+      "through": 48,
+      "commit": "9b1787d42fd423212567571f8a02375854036e5019a30dd53106cea1d770e83b"
+     }
+    ],
+    "attest": {
+     "revealed": {
+      "through": 44,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 46,
+     "attested": {
+      "through": 44,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "attestedAt": 46,
+     "changes": []
+    }
+   },
+   "block": {
+    "num": 54,
+    "irreversible": 52,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": {
+     "through": 48,
+     "id": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86"
+    }
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 48,
+      "id": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86"
+     },
+     "revealedAt": 54,
+     "attested": {
+      "through": 44,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "attestedAt": 46,
+     "changes": []
+    }
+   }
+  },
+  {
+   "name": "C5: revealed, and the one before it becomes the attested one in the same block",
+   "rule": "C5, C8",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 48,
+      "commit": "ef80843ceec1e60ced1d9fdd0bdfc9bda1045b8eb2104255033783d01b2b7e26"
+     },
+     {
+      "producer": "bob",
+      "through": 48,
+      "commit": "dbe451b7c9c1a4c68266bc69557993aeea9c1b89c65eb52c671ebf077bb9bda1"
+     },
+     {
+      "producer": "carol",
+      "through": 48,
+      "commit": "721b6c76bf043f35f8c05a9d53db8eeca9d6e5c2817b1a24ac04283644b87a9b"
+     },
+     {
+      "producer": "dave",
+      "through": 48,
+      "commit": "56b9f3b51e78ae6ea5aac90e78b9f3b309fde58e64d5fc96138424e5d94b594a"
+     },
+     {
+      "producer": "erin",
+      "through": 48,
+      "commit": "9b1787d42fd423212567571f8a02375854036e5019a30dd53106cea1d770e83b"
+     }
+    ],
+    "attest": {
+     "revealed": {
+      "through": 44,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 50,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": []
+    }
+   },
+   "block": {
+    "num": 54,
+    "irreversible": 52,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": {
+     "through": 48,
+     "id": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86"
+    }
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 48,
+      "id": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86"
+     },
+     "revealedAt": 54,
+     "attested": {
+      "through": 44,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "attestedAt": 50,
+     "changes": []
+    }
+   }
+  },
+  {
+   "name": "C5: revealed while the one before it is not attested: it is never the attested one",
+   "rule": "C5, C8",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 48,
+      "commit": "ef80843ceec1e60ced1d9fdd0bdfc9bda1045b8eb2104255033783d01b2b7e26"
+     },
+     {
+      "producer": "bob",
+      "through": 48,
+      "commit": "dbe451b7c9c1a4c68266bc69557993aeea9c1b89c65eb52c671ebf077bb9bda1"
+     },
+     {
+      "producer": "carol",
+      "through": 48,
+      "commit": "721b6c76bf043f35f8c05a9d53db8eeca9d6e5c2817b1a24ac04283644b87a9b"
+     },
+     {
+      "producer": "dave",
+      "through": 48,
+      "commit": "56b9f3b51e78ae6ea5aac90e78b9f3b309fde58e64d5fc96138424e5d94b594a"
+     },
+     {
+      "producer": "erin",
+      "through": 48,
+      "commit": "9b1787d42fd423212567571f8a02375854036e5019a30dd53106cea1d770e83b"
+     }
+    ],
+    "attest": {
+     "revealed": {
+      "through": 44,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 53,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": []
+    }
+   },
+   "block": {
+    "num": 54,
+    "irreversible": 52,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": {
+     "through": 48,
+     "id": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86"
+    }
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 48,
+      "id": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86"
+     },
+     "revealedAt": 54,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": []
+    }
+   }
+  },
+  {
+   "name": "C5, during a change: two thirds of each set",
+   "rule": "C5",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 60,
+      "commit": "0fc781708500f648bb670ce872e3018e53f616fcd725009743d512af1fd9e10c"
+     },
+     {
+      "producer": "bob",
+      "through": 60,
+      "commit": "b47c913e5805bd315de6be0d9a71fec49c91b82a9f56d2846d3f0b6e98a3c70d"
+     },
+     {
+      "producer": "carol",
+      "through": 60,
+      "commit": "f5840a3f4e70eca24a676625589a98994588076944e0ef3d2684c04e01caba06"
+     },
+     {
+      "producer": "dave",
+      "through": 60,
+      "commit": "0593b7dcd71b391c88704cf321cbddb45133bbd1307b0a4478cae10b9edd6385"
+     },
+     {
+      "producer": "erin",
+      "through": 60,
+      "commit": "2bb43fb2bc53a1e3a18b548a2dfc0d40ca4fb479bdfc959b307fb965abfb6ac6"
+     },
+     {
+      "producer": "heidi",
+      "through": 60,
+      "commit": "748c2d7b86522dd9706aa3845d663176395af476f5d39741d99e5ef778428a5f"
+     }
+    ],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       62,
+       70
+      ]
+     ]
+    }
+   },
+   "block": {
+    "num": 72,
+    "irreversible": 61,
+    "previousWithinChange": true,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": [
+     "alice",
+     "bob",
+     "carol",
+     "heidi"
+    ],
+    "deltaCommits": null,
+    "deltaSet": {
+     "through": 60,
+     "id": "50e93c3a7e0ced1ea43ff9dc4cf58ac602f4446ccbd2ad2de1e1127ded80bf29"
+    }
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 60,
+      "id": "50e93c3a7e0ced1ea43ff9dc4cf58ac602f4446ccbd2ad2de1e1127ded80bf29"
+     },
+     "revealedAt": 72,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       62,
+       71
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "C5, during a change: two thirds of the current set only",
+   "rule": "C5",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 60,
+      "commit": "0fc781708500f648bb670ce872e3018e53f616fcd725009743d512af1fd9e10c"
+     },
+     {
+      "producer": "bob",
+      "through": 60,
+      "commit": "b47c913e5805bd315de6be0d9a71fec49c91b82a9f56d2846d3f0b6e98a3c70d"
+     },
+     {
+      "producer": "dave",
+      "through": 60,
+      "commit": "0593b7dcd71b391c88704cf321cbddb45133bbd1307b0a4478cae10b9edd6385"
+     },
+     {
+      "producer": "erin",
+      "through": 60,
+      "commit": "2bb43fb2bc53a1e3a18b548a2dfc0d40ca4fb479bdfc959b307fb965abfb6ac6"
+     },
+     {
+      "producer": "frank",
+      "through": 60,
+      "commit": "882655cd564a401601c38c330dd22d911008584c4e24739431bf261ebcca2d77"
+     }
+    ],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       62,
+       70
+      ]
+     ]
+    }
+   },
+   "block": {
+    "num": 72,
+    "irreversible": 61,
+    "previousWithinChange": true,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": [
+     "alice",
+     "bob",
+     "carol",
+     "heidi"
+    ],
+    "deltaCommits": null,
+    "deltaSet": {
+     "through": 60,
+     "id": "50e93c3a7e0ced1ea43ff9dc4cf58ac602f4446ccbd2ad2de1e1127ded80bf29"
+    }
+   },
+   "outcome": "refused",
+   "why": "C5: fewer than two thirds of a set of producers match"
+  },
+  {
+   "name": "C5, during a change: two thirds of the next set only",
+   "rule": "C5",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 60,
+      "commit": "0fc781708500f648bb670ce872e3018e53f616fcd725009743d512af1fd9e10c"
+     },
+     {
+      "producer": "bob",
+      "through": 60,
+      "commit": "b47c913e5805bd315de6be0d9a71fec49c91b82a9f56d2846d3f0b6e98a3c70d"
+     },
+     {
+      "producer": "carol",
+      "through": 60,
+      "commit": "f5840a3f4e70eca24a676625589a98994588076944e0ef3d2684c04e01caba06"
+     },
+     {
+      "producer": "heidi",
+      "through": 60,
+      "commit": "748c2d7b86522dd9706aa3845d663176395af476f5d39741d99e5ef778428a5f"
+     }
+    ],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       62,
+       70
+      ]
+     ]
+    }
+   },
+   "block": {
+    "num": 72,
+    "irreversible": 61,
+    "previousWithinChange": true,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": [
+     "alice",
+     "bob",
+     "carol",
+     "heidi"
+    ],
+    "deltaCommits": null,
+    "deltaSet": {
+     "through": 60,
+     "id": "50e93c3a7e0ced1ea43ff9dc4cf58ac602f4446ccbd2ad2de1e1127ded80bf29"
+    }
+   },
+   "outcome": "refused",
+   "why": "C5: fewer than two thirds of a set of producers match"
+  },
+  {
+   "name": "C6: the commits at or below the revealed checkpoint are removed, the later ones stay",
+   "rule": "C3, C6",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 40,
+      "commit": "b31b3e0f14e8cd3a8bf570c467cdd8a196d5ed3094eec7368e2fc8fdf6928215"
+     },
+     {
+      "producer": "bob",
+      "through": 40,
+      "commit": "dbf06748d5e0d03bc943415c7d865d6ef118a9d59ab01872133f4b4ab975607f"
+     },
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "686f0d6b0c82ecfd4536414c6d76ca919574228ad31738fafdd23a966517799c"
+     },
+     {
+      "producer": "bob",
+      "through": 44,
+      "commit": "6a5f448cdf9c9c33ba031d44969088088d151d4f216a4b288c132000ab6d2e55"
+     },
+     {
+      "producer": "carol",
+      "through": 44,
+      "commit": "cafd3259a37031f4ac16e6eb7829dcad0ec84b86f4a4852bd5be9510ee40a878"
+     },
+     {
+      "producer": "dave",
+      "through": 44,
+      "commit": "8082b27bee9c71f539eb6a05c560cf9bc1b17e8046d79dc5a3bb9bf6dd51d3e9"
+     },
+     {
+      "producer": "erin",
+      "through": 44,
+      "commit": "e9f7cccabbb46e2b8d70c5092bc0fe667a1941346faab358774445e5280d5dd1"
+     },
+     {
+      "producer": "frank",
+      "through": 44,
+      "commit": "e87abe91dad934950601640d1cf3072660b8be09933a24c9b243df83ab3cf4e2"
+     },
+     {
+      "producer": "alice",
+      "through": 48,
+      "commit": "39f2b47a6e29ddda5d768709dc43bb229e3ac4c4930a2da838d7b72b8a644ae9"
+     },
+     {
+      "producer": "grace",
+      "through": 48,
+      "commit": "0f95dda7cc7577412e01fa10eedacec81a6283d8566aba19979043d460420dee"
+     }
+    ],
+    "attest": {
+     "revealed": {
+      "through": 36,
+      "id": "7362cd4019b7e566631e92fa6f3e7ac2a3c577ab4c051a2132163d6601bfba11"
+     },
+     "revealedAt": 38,
+     "attested": {
+      "through": 36,
+      "id": "7362cd4019b7e566631e92fa6f3e7ac2a3c577ab4c051a2132163d6601bfba11"
+     },
+     "attestedAt": 38,
+     "changes": []
+    }
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": {
+     "through": 44,
+     "id": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86"
+    }
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 48,
+      "commit": "39f2b47a6e29ddda5d768709dc43bb229e3ac4c4930a2da838d7b72b8a644ae9"
+     },
+     {
+      "producer": "grace",
+      "through": 48,
+      "commit": "0f95dda7cc7577412e01fa10eedacec81a6283d8566aba19979043d460420dee"
+     }
+    ],
+    "attest": {
+     "revealed": {
+      "through": 44,
+      "id": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86"
+     },
+     "revealedAt": 50,
+     "attested": {
+      "through": 36,
+      "id": "7362cd4019b7e566631e92fa6f3e7ac2a3c577ab4c051a2132163d6601bfba11"
+     },
+     "attestedAt": 38,
+     "changes": []
+    }
+   }
+  },
+  {
+   "name": "C6: the ranges that end at or below the revealed checkpoint are dropped",
+   "rule": "C6, C9",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "686f0d6b0c82ecfd4536414c6d76ca919574228ad31738fafdd23a966517799c"
+     },
+     {
+      "producer": "bob",
+      "through": 44,
+      "commit": "6a5f448cdf9c9c33ba031d44969088088d151d4f216a4b288c132000ab6d2e55"
+     },
+     {
+      "producer": "carol",
+      "through": 44,
+      "commit": "cafd3259a37031f4ac16e6eb7829dcad0ec84b86f4a4852bd5be9510ee40a878"
+     },
+     {
+      "producer": "dave",
+      "through": 44,
+      "commit": "8082b27bee9c71f539eb6a05c560cf9bc1b17e8046d79dc5a3bb9bf6dd51d3e9"
+     },
+     {
+      "producer": "erin",
+      "through": 44,
+      "commit": "e9f7cccabbb46e2b8d70c5092bc0fe667a1941346faab358774445e5280d5dd1"
+     }
+    ],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       20,
+       23
+      ],
+      [
+       30,
+       44
+      ],
+      [
+       46,
+       47
+      ]
+     ]
+    }
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": {
+     "through": 44,
+     "id": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86"
+    }
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 44,
+      "id": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86"
+     },
+     "revealedAt": 50,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       46,
+       47
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "C6: a range that ends after the revealed checkpoint stays",
+   "rule": "C6, C9",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 44,
+      "commit": "686f0d6b0c82ecfd4536414c6d76ca919574228ad31738fafdd23a966517799c"
+     },
+     {
+      "producer": "bob",
+      "through": 44,
+      "commit": "6a5f448cdf9c9c33ba031d44969088088d151d4f216a4b288c132000ab6d2e55"
+     },
+     {
+      "producer": "carol",
+      "through": 44,
+      "commit": "cafd3259a37031f4ac16e6eb7829dcad0ec84b86f4a4852bd5be9510ee40a878"
+     },
+     {
+      "producer": "dave",
+      "through": 44,
+      "commit": "8082b27bee9c71f539eb6a05c560cf9bc1b17e8046d79dc5a3bb9bf6dd51d3e9"
+     },
+     {
+      "producer": "erin",
+      "through": 44,
+      "commit": "e9f7cccabbb46e2b8d70c5092bc0fe667a1941346faab358774445e5280d5dd1"
+     }
+    ],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       20,
+       23
+      ],
+      [
+       30,
+       45
+      ]
+     ]
+    }
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 48,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": {
+     "through": 44,
+     "id": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86"
+    }
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 44,
+      "id": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86"
+     },
+     "revealedAt": 50,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       30,
+       45
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "C9, the skipped boundary: no commit for a checkpoint inside the change",
+   "rule": "C9",
+   "state": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 20,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 22,
+     "attested": {
+      "through": 20,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "attestedAt": 22,
+     "changes": [
+      [
+       22,
+       26
+      ]
+     ]
+    }
+   },
+   "block": {
+    "num": 34,
+    "irreversible": 32,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 24,
+      "set": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86",
+      "commit": "176151da1d9627472134f9448e6fd4063e23f535f1573ec83e4d8d9bd63c6f95",
+      "proof": "2633edb1accfbfc6e5bed35eeefa885e8d585ddd8c6ecd0500c3fc74dcc06a4070223e8c1d1207af8a77b784fd2fd321db0744ea3d66289af9d89e18f95b71c6",
+      "key": "alice",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "refused",
+   "why": "C9: the checkpoint is within a change of the producers"
+  },
+  {
+   "name": "C9, the skipped boundary: the next checkpoint is committed to",
+   "rule": "C9",
+   "state": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 20,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 22,
+     "attested": {
+      "through": 20,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "attestedAt": 22,
+     "changes": [
+      [
+       22,
+       26
+      ]
+     ]
+    }
+   },
+   "block": {
+    "num": 34,
+    "irreversible": 32,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 28,
+      "set": "50e93c3a7e0ced1ea43ff9dc4cf58ac602f4446ccbd2ad2de1e1127ded80bf29",
+      "commit": "d724997883b6bc8b2c4376de32afb7935d5e04696b367369e7882dc8a33a872c",
+      "proof": "0644f5d2df2ec3faba22a0f936c9bedd7708ee12593f8be36c1a04028700054a512dbb52b4a93d94a31c73bec7e5ca43f5c8819971b693f681077ce3beff1e42",
+      "key": "alice",
+      "verifies": true
+     },
+     {
+      "producer": "bob",
+      "through": 28,
+      "set": "50e93c3a7e0ced1ea43ff9dc4cf58ac602f4446ccbd2ad2de1e1127ded80bf29",
+      "commit": "07086a80c715ece4843a938d699b09cf56c1d05918a6b560698def3f26f540ac",
+      "proof": "f905f7bf1fe92236cd55bb806a842664a6339e46bada4b1225b4d320a630882935f9b788771306f292183f09cd1a078def9a241d7cda90afac6d13036d128e69",
+      "key": "bob",
+      "verifies": true
+     },
+     {
+      "producer": "carol",
+      "through": 28,
+      "set": "50e93c3a7e0ced1ea43ff9dc4cf58ac602f4446ccbd2ad2de1e1127ded80bf29",
+      "commit": "c4bff8b47f76e7ffd756304a38a18cc464ab5a5f77939ca04a06437ef784bdf2",
+      "proof": "068e0ad99e94142f469e138b1df7a49acdc672ceb7e3cd2e72d5fa9492ae2e9e5abe635fd923e8d1793b041e7ebe1e56f43dad3606276de3758bd3b26db32523",
+      "key": "carol",
+      "verifies": true
+     },
+     {
+      "producer": "dave",
+      "through": 28,
+      "set": "50e93c3a7e0ced1ea43ff9dc4cf58ac602f4446ccbd2ad2de1e1127ded80bf29",
+      "commit": "a402c85b834b195338dc1795a03b09ff1b1d5f4406a884a6e7c195b01ac9ec28",
+      "proof": "06c5dabecee5600f1fc4fc0b37425b0508880e2263f702519da26b4397cfac44481e81130a422d5c87930fb19df0c8d251df04f847a8e0f1cf4b68417a783e90",
+      "key": "dave",
+      "verifies": true
+     }
+    ],
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 28,
+      "commit": "d724997883b6bc8b2c4376de32afb7935d5e04696b367369e7882dc8a33a872c"
+     },
+     {
+      "producer": "bob",
+      "through": 28,
+      "commit": "07086a80c715ece4843a938d699b09cf56c1d05918a6b560698def3f26f540ac"
+     },
+     {
+      "producer": "carol",
+      "through": 28,
+      "commit": "c4bff8b47f76e7ffd756304a38a18cc464ab5a5f77939ca04a06437ef784bdf2"
+     },
+     {
+      "producer": "dave",
+      "through": 28,
+      "commit": "a402c85b834b195338dc1795a03b09ff1b1d5f4406a884a6e7c195b01ac9ec28"
+     }
+    ],
+    "attest": {
+     "revealed": {
+      "through": 20,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 22,
+     "attested": {
+      "through": 20,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "attestedAt": 22,
+     "changes": [
+      [
+       22,
+       26
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "C9, the skipped boundary: the next checkpoint is revealed and the range is dropped",
+   "rule": "C9, C5, C6",
+   "state": {
+    "commits": [
+     {
+      "producer": "alice",
+      "through": 28,
+      "commit": "d724997883b6bc8b2c4376de32afb7935d5e04696b367369e7882dc8a33a872c"
+     },
+     {
+      "producer": "bob",
+      "through": 28,
+      "commit": "07086a80c715ece4843a938d699b09cf56c1d05918a6b560698def3f26f540ac"
+     },
+     {
+      "producer": "carol",
+      "through": 28,
+      "commit": "c4bff8b47f76e7ffd756304a38a18cc464ab5a5f77939ca04a06437ef784bdf2"
+     },
+     {
+      "producer": "dave",
+      "through": 28,
+      "commit": "a402c85b834b195338dc1795a03b09ff1b1d5f4406a884a6e7c195b01ac9ec28"
+     }
+    ],
+    "attest": {
+     "revealed": {
+      "through": 20,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 22,
+     "attested": {
+      "through": 20,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "attestedAt": 22,
+     "changes": [
+      [
+       22,
+       26
+      ]
+     ]
+    }
+   },
+   "block": {
+    "num": 35,
+    "irreversible": 33,
+    "previousWithinChange": false,
+    "producers": [
+     "alice",
+     "bob",
+     "carol",
+     "dave",
+     "erin",
+     "frank",
+     "grace"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "erin",
+      "through": 28,
+      "set": "50e93c3a7e0ced1ea43ff9dc4cf58ac602f4446ccbd2ad2de1e1127ded80bf29",
+      "commit": "3baec19d0e731d0eb3dc4c225eeca2219552ac23201276176326f50fba337d9c",
+      "proof": "579e0bec4be5208e2e766b83b8c761308f64a9aa71b3d7398a13368459d3ff8e0bc6baaf89bdb29d9710507239badb3970702d93af84817810b0e635d003545c",
+      "key": "erin",
+      "verifies": true
+     }
+    ],
+    "deltaSet": {
+     "through": 28,
+     "id": "50e93c3a7e0ced1ea43ff9dc4cf58ac602f4446ccbd2ad2de1e1127ded80bf29"
+    }
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 28,
+      "id": "50e93c3a7e0ced1ea43ff9dc4cf58ac602f4446ccbd2ad2de1e1127ded80bf29"
+     },
+     "revealedAt": 35,
+     "attested": {
+      "through": 20,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "attestedAt": 22,
+     "changes": []
+    }
+   }
+  },
+  {
+   "name": "one producer: its commit and the reveal in one block",
+   "rule": "C2, C5",
+   "state": {
+    "commits": [],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 49,
+    "previousWithinChange": false,
+    "producers": [
+     "alice"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 47,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "cbf1cfbf44eddd3a4cd310b836b44ef391e1c702e3b8de78e97d161516719f7b",
+      "proof": "8055644297b6c5e0462ad52d79b55a889f66b8b6af0c3c66320f26b617951aca2dd0c5eeb838442662809d97b8e72d260f9ef151dc7f10bc2611b87836da5b5a",
+      "key": "alice",
+      "verifies": true
+     }
+    ],
+    "deltaSet": {
+     "through": 47,
+     "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+    }
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 47,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 50,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": []
+    }
+   }
+  },
+  {
+   "name": "one producer: the block after, the set is the attested one",
+   "rule": "C8",
+   "state": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 47,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 50,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": []
+    }
+   },
+   "block": {
+    "num": 51,
+    "irreversible": 50,
+    "previousWithinChange": false,
+    "producers": [
+     "alice"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": null
+   },
+   "outcome": "accepted",
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": {
+      "through": 47,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "revealedAt": 50,
+     "attested": {
+      "through": 47,
+      "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+     },
+     "attestedAt": 50,
+     "changes": []
+    }
+   }
+  },
+  {
+   "name": "one producer: a reveal without its commit",
+   "rule": "C5",
+   "state": {
+    "commits": [],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 49,
+    "previousWithinChange": false,
+    "producers": [
+     "alice"
+    ],
+    "nextProducers": null,
+    "deltaCommits": null,
+    "deltaSet": {
+     "through": 47,
+     "id": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81"
+    }
+   },
+   "outcome": "refused",
+   "why": "C5: fewer than two thirds of a set of producers match"
+  },
+  {
+   "name": "one producer: a reveal of another set than it committed to",
+   "rule": "C5",
+   "state": {
+    "commits": [],
+    "attest": null
+   },
+   "block": {
+    "num": 50,
+    "irreversible": 49,
+    "previousWithinChange": false,
+    "producers": [
+     "alice"
+    ],
+    "nextProducers": null,
+    "deltaCommits": [
+     {
+      "producer": "alice",
+      "through": 47,
+      "set": "f1198be2cbad6bcbd479cee8d52777379a818a2a5d29bb68b745ebe6bc589c81",
+      "commit": "cbf1cfbf44eddd3a4cd310b836b44ef391e1c702e3b8de78e97d161516719f7b",
+      "proof": "8055644297b6c5e0462ad52d79b55a889f66b8b6af0c3c66320f26b617951aca2dd0c5eeb838442662809d97b8e72d260f9ef151dc7f10bc2611b87836da5b5a",
+      "key": "alice",
+      "verifies": true
+     }
+    ],
+    "deltaSet": {
+     "through": 47,
+     "id": "ff1e8211929df00f05847d098e6eeef70c24f68d485b92d35bbbe6d42a785f86"
+    }
+   },
+   "outcome": "refused",
+   "why": "C5: fewer than two thirds of a set of producers match"
+  }
+ ],
+ "freshChain": [
+  {
+   "block": {
+    "num": 2,
+    "irreversible": 0,
+    "commitNumInTheHeader": 2,
+    "previousWithinChange": false,
+    "deltaCommits": null,
+    "deltaSet": null
+   },
+   "leavesAChangePending": true,
+   "after": {
+    "commits": [],
+    "attest": null
+   }
+  },
+  {
+   "block": {
+    "num": 3,
+    "irreversible": 2,
+    "commitNumInTheHeader": 3,
+    "previousWithinChange": true,
+    "deltaCommits": null,
+    "deltaSet": null
+   },
+   "leavesAChangePending": false,
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       2,
+       2
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "block": {
+    "num": 4,
+    "irreversible": 3,
+    "commitNumInTheHeader": 4,
+    "previousWithinChange": false,
+    "deltaCommits": null,
+    "deltaSet": null
+   },
+   "leavesAChangePending": false,
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       2,
+       2
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "block": {
+    "num": 5,
+    "irreversible": 4,
+    "commitNumInTheHeader": 5,
+    "previousWithinChange": false,
+    "deltaCommits": null,
+    "deltaSet": null
+   },
+   "leavesAChangePending": false,
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       2,
+       2
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "block": {
+    "num": 6,
+    "irreversible": 5,
+    "commitNumInTheHeader": 6,
+    "previousWithinChange": false,
+    "deltaCommits": null,
+    "deltaSet": null
+   },
+   "leavesAChangePending": false,
+   "after": {
+    "commits": [],
+    "attest": {
+     "revealed": null,
+     "revealedAt": 0,
+     "attested": null,
+     "attestedAt": 0,
+     "changes": [
+      [
+       2,
+       2
+      ]
+     ]
+    }
+   }
+  }
+ ],
+ "serviceWrites": [
+  {
+   "name": "a service removes a commit row",
+   "op": "remove",
+   "key": "001900000000ff04dfae831b2ab800",
+   "value": null,
+   "rowBefore": "00b82a1b83aedf04ff0000006a3888228ef70947ec1fd7bd21d7da6ebe54dcc512b0e99c52e6a76141d20c5f",
+   "outcome": "refused",
+   "why": "Unrecognized key in nativeConstrained",
+   "rowAfter": "00b82a1b83aedf04ff0000006a3888228ef70947ec1fd7bd21d7da6ebe54dcc512b0e99c52e6a76141d20c5f"
+  },
+  {
+   "name": "a service removes the attest row",
+   "op": "remove",
+   "key": "001a00",
+   "value": null,
+   "rowBefore": "140000001400000008020000380000002c0100005c000000ff0100005d7e1e6ddf86331d7e7c09690c187868f16bea3f4fc9bb602d19c8817107cd9aff000000989d1c901656fd3bda76ec5042acad7e38c10fe4baf74dca3d555ff3175a2f9e2c0100002e010000",
+   "outcome": "refused",
+   "why": "Unrecognized key in nativeConstrained",
+   "rowAfter": "140000001400000008020000380000002c0100005c000000ff0100005d7e1e6ddf86331d7e7c09690c187868f16bea3f4fc9bb602d19c8817107cd9aff000000989d1c901656fd3bda76ec5042acad7e38c10fe4baf74dca3d555ff3175a2f9e2c0100002e010000"
+  },
+  {
+   "name": "a service puts another commit in a commit row",
+   "op": "put",
+   "key": "001900000000ff04dfae831b2ab800",
+   "value": "00b82a1b83aedf04ff0000006a3888228ef70947ec1fd7bd21d7da6ebe54dcc512b0e99c52e6a76141d20c5e",
+   "rowBefore": "00b82a1b83aedf04ff0000006a3888228ef70947ec1fd7bd21d7da6ebe54dcc512b0e99c52e6a76141d20c5f",
+   "outcome": "refused",
+   "why": "Unrecognized key in nativeConstrained",
+   "rowAfter": "00b82a1b83aedf04ff0000006a3888228ef70947ec1fd7bd21d7da6ebe54dcc512b0e99c52e6a76141d20c5f"
+  },
+  {
+   "name": "a service puts the commit row again as it is",
+   "op": "put",
+   "key": "001900000000ff04dfae831b2ab800",
+   "value": "00b82a1b83aedf04ff0000006a3888228ef70947ec1fd7bd21d7da6ebe54dcc512b0e99c52e6a76141d20c5f",
+   "rowBefore": "00b82a1b83aedf04ff0000006a3888228ef70947ec1fd7bd21d7da6ebe54dcc512b0e99c52e6a76141d20c5f",
+   "outcome": "refused",
+   "why": "Unrecognized key in nativeConstrained",
+   "rowAfter": "00b82a1b83aedf04ff0000006a3888228ef70947ec1fd7bd21d7da6ebe54dcc512b0e99c52e6a76141d20c5f"
+  },
+  {
+   "name": "a service puts a commit row where there is none",
+   "op": "put",
+   "key": "001900000000ff04dfae831b2ab800",
+   "value": "00b82a1b83aedf04ff0000006a3888228ef70947ec1fd7bd21d7da6ebe54dcc512b0e99c52e6a76141d20c5f",
+   "rowBefore": null,
+   "outcome": "refused",
+   "why": "Unrecognized key in nativeConstrained",
+   "rowAfter": null
+  },
+  {
+   "name": "a service puts another attest row",
+   "op": "put",
+   "key": "001a00",
+   "value": "140000001400000008020000380000002c0100005c000000ff0100005d7e1e6ddf86331d7e7c09690c187868f16bea3f4fc9bb602d19c8817107cd9aff000000989d1c901656fd3bda76ec5042acad7e38c10fe4baf74dca3d555ff3175a2f9e2c0100002f010000",
+   "rowBefore": "140000001400000008020000380000002c0100005c000000ff0100005d7e1e6ddf86331d7e7c09690c187868f16bea3f4fc9bb602d19c8817107cd9aff000000989d1c901656fd3bda76ec5042acad7e38c10fe4baf74dca3d555ff3175a2f9e2c0100002e010000",
+   "outcome": "refused",
+   "why": "Unrecognized key in nativeConstrained",
+   "rowAfter": "140000001400000008020000380000002c0100005c000000ff0100005d7e1e6ddf86331d7e7c09690c187868f16bea3f4fc9bb602d19c8817107cd9aff000000989d1c901656fd3bda76ec5042acad7e38c10fe4baf74dca3d555ff3175a2f9e2c0100002e010000"
+  },
+  {
+   "name": "a service puts the attest row where there is none",
+   "op": "put",
+   "key": "001a00",
+   "value": "140000001400000008020000380000002c0100005c000000ff0100005d7e1e6ddf86331d7e7c09690c187868f16bea3f4fc9bb602d19c8817107cd9aff000000989d1c901656fd3bda76ec5042acad7e38c10fe4baf74dca3d555ff3175a2f9e2c0100002e010000",
+   "rowBefore": null,
+   "outcome": "refused",
+   "why": "Unrecognized key in nativeConstrained",
+   "rowAfter": null
+  },
+  {
+   "name": "a service removes a commit row that is not there",
+   "op": "remove",
+   "key": "001900000000ff04dfae831b2ab800",
+   "value": null,
+   "rowBefore": null,
+   "outcome": "nothing",
+   "why": null,
+   "rowAfter": null
+  },
+  {
+   "name": "a service removes the attest row that is not there",
+   "op": "remove",
+   "key": "001a00",
+   "value": null,
+   "rowBefore": null,
+   "outcome": "nothing",
+   "why": null,
+   "rowAfter": null
+  }
+ ]
+}

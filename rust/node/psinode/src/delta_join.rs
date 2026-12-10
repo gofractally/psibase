@@ -117,7 +117,7 @@ fn attested(settings: &Settings, address: &str, host: &str, genesis: &Checksum25
         return Ok(Found::Nothing);
     };
     let proof: psibase::DeltaSetProof =
-        psio::from_pssz(&bytes).map_err(|e| format!("{address}: the proof of the attested delta set: {e}"))?;
+        psibase::exact_pssz(&bytes).map_err(|e| format!("{address}: the proof of the attested delta set: {e}"))?;
     let artifacts = settings.artifacts.as_ref().map(psizam::engine::ArtifactCache::in_directory);
     let wasm_cache = psinode_native::vm_engine::WasmCache::new(16, artifacts).map_err(|e| e.to_string())?;
     let system_context = std::rc::Rc::new(psinode_native::system_context::SystemContext::new(shared.clone(), wasm_cache));
@@ -262,9 +262,10 @@ fn join_from(
                 hex(&trusted)
             )
         })?;
+    // P: the id of the bytes the peer gave
+    let theirs = psibase::packed_header_block_id(&header).map_err(|e| format!("{address}: the header of block {number}: {e}"))?;
     let header: psibase::BlockHeader =
-        psio::from_pssz(&header).map_err(|e| format!("{address}: the header of block {number}: {e}"))?;
-    let theirs = psibase::block_id(&header);
+        psibase::exact_pssz(&header).map_err(|e| format!("{address}: the header of block {number}: {e}"))?;
     if theirs != trusted {
         return Err(format!(
             "{address}: block {number} of the node's chain is {}, not the trusted block {}: the node is on another chain or another fork. Nothing was applied",

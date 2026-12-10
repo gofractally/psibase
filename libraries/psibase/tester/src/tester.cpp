@@ -7,6 +7,8 @@
 #include <psibase/package.hpp>
 #include <psibase/serviceEntry.hpp>
 #include <psibase/version.hpp>
+
+#include <cstring>
 #include <psio/to_hex.hpp>
 #include <services/local/XHttp.hpp>
 #include <services/local/XPackages.hpp>
@@ -479,6 +481,18 @@ std::vector<psibase::EmittedEvent> psibase::TestChain::takeEvents()
 {
    auto size = tester::raw::takeEvents(id);
    return psio::from_pssz<std::vector<EmittedEvent>>(getResult(size));
+}
+
+psibase::Checksum256 psibase::TestChain::pushStoredBlock(std::span<const char> row)
+{
+   auto size = tester::raw::pushStoredBlock(id, row.data(), row.size());
+   auto bytes = getResult(size);
+   check(bytes.size() == sizeof(Checksum256), "pushStoredBlock: the id is not 32 bytes");
+   Checksum256 result;
+   std::memcpy(result.data(), bytes.data(), result.size());
+   status    = kvGet<StatusRow>(StatusRow::db, statusKey());
+   producing = false;
+   return result;
 }
 
 void psibase::TestChain::finishBlock()

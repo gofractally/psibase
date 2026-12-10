@@ -327,6 +327,7 @@ fn verify_write_constrained(
     } else if table == nt::INDEX_CONFIG_TABLE {
         verify_index_config_row(key, value)
     } else {
+        debug_assert!(!service_written_native_table(table));
         Err(Error::msg("Unrecognized key in nativeConstrained"))
     }
 }
@@ -461,10 +462,35 @@ fn verify_write_session(
     Ok(true)
 }
 
-/// `verifyRemoveConstrained`: a removal from `native`.
+/// The tables of `native` a service writes: the ones
+/// [`verify_write_constrained`] has a check for. Every other table is the
+/// node's alone (the rows of the commits to delta sets, 25 and 26) or is
+/// not a table of this database: a service neither puts nor removes there.
+fn service_written_native_table(table: nt::NativeTable) -> bool {
+    table == nt::STATUS_TABLE
+        || table == nt::CODE_TABLE
+        || table == nt::CODE_BY_HASH_TABLE
+        || table == nt::CONFIG_TABLE
+        || table == nt::TRANSACTION_WASM_CONFIG_TABLE
+        || table == nt::PROOF_WASM_CONFIG_TABLE
+        || table == nt::NOTIFY_TABLE
+        || table == nt::SCHEDULED_SNAPSHOT_TABLE
+        || table == nt::INDEX_CONFIG_TABLE
+}
+
+/// `verifyRemoveConstrained`: the removal of a row of `native` (of a key
+/// with no row nothing is asked, and nothing is removed). A table a service
+/// does not write is refused as a put there is: the C++ node looked at the
+/// code tables only, so a service holding a write handle to `native` could
+/// remove a row the node alone writes
+/// (doc/consensus/delta-set-attestation.md, section 9).
 fn verify_remove_constrained(tc: &TransactionContext, key: &[u8], value: &[u8]) -> Result<()> {
     check(key.len() >= 2, "Unrecognized key in nativeConstrained")?;
     let table = native_table_of(key);
+    check(
+        service_written_native_table(table),
+        "Unrecognized key in nativeConstrained",
+    )?;
     if table == nt::CODE_TABLE {
         verify_remove_code_row(tc, value);
     } else if table == nt::CODE_BY_HASH_TABLE {
@@ -932,12 +958,13 @@ fn kv_remove_impl(
         let w = get_db_write(bucket_db, &db_mode).map_err(Error::msg)?;
         if w.refundable {
             if let Some(existing) = database.kv_get_raw(bucket_db, &full_key)? {
-                let mut usage = tc.storage_usage.get();
-                usage.objectiveRemoved += tc.config.borrow().storage_cost(full_key.len(), existing.len());
-                tc.storage_usage.set(usage);
+                // (refused before it is counted)
                 if bucket_db == DbId::Native {
                     verify_remove_constrained(tc, &full_key, &existing)?;
                 }
+                let mut usage = tc.storage_usage.get();
+                usage.objectiveRemoved += tc.config.borrow().storage_cost(full_key.len(), existing.len());
+                tc.storage_usage.set(usage);
             }
         }
         (bucket_db, full_key)

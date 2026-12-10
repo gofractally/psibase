@@ -271,7 +271,7 @@ impl<'a> LightValidator<'a> {
                 let Some(aux) = &block.auxConsensusData else {
                     return refuse("BFT requires auxConsensusData to prove irreversibility");
                 };
-                let confirms: BlockConfirm = psio::from_pssz(aux).map_err(|e| Refused(format!("BlockConfirm: {e}")))?;
+                let confirms: BlockConfirm = psibase::exact_pssz(aux).map_err(|e| Refused(format!("BlockConfirm: {e}")))?;
                 let block_id = self.get_block_id(confirms.blockNum)?;
                 check(
                     confirms.commits.len() >= strong_threshold(&self.state.current),
@@ -358,7 +358,12 @@ fn verify_on(
     claim: &Claim,
     signature: &[u8],
 ) -> std::result::Result<(), psinode_native::Error> {
+    // A claim that names no service has exactly the empty proof (L4 of
+    // doc/consensus/header-v2.md).
     if claim.service == AccountNumber::default() {
+        if !signature.is_empty() {
+            return Err(psinode_native::Error::msg(psibase::NO_SERVICE_PROOF));
+        }
         return Ok(());
     }
     let bc = BlockContext::new_read_only(system_context, revision.clone())?;
@@ -467,11 +472,11 @@ fn clear_db(database: &Database, db: DbId) -> Result<()> {
 
 fn read_footer_row(footer: &mut SnapshotFooter, key: &[u8], value: &[u8]) -> Result<()> {
     if key.len() == 3 && key[0] == 0 && key[1] as u16 == StateChecksum::TABLE && key[2] == 0 {
-        footer.hash = Some(psio::from_pssz::<StateChecksum>(value).map_err(|e| Refused(format!("StateChecksum: {e}")))?);
+        footer.hash = Some(psibase::exact_pssz::<StateChecksum>(value).map_err(|e| Refused(format!("StateChecksum: {e}")))?);
     } else if key.len() >= 3 && key[0] == 0 && key[1] as u16 == StateSignature::TABLE && key[2] == 0 {
         footer
             .signatures
-            .push(psio::from_pssz::<StateSignature>(value).map_err(|e| Refused(format!("StateSignature: {e}")))?);
+            .push(psibase::exact_pssz::<StateSignature>(value).map_err(|e| Refused(format!("StateSignature: {e}")))?);
     }
     Ok(())
 }
@@ -528,7 +533,7 @@ fn read_rows(
                 if native(database.kv_get_raw(DbId::BlockLog, key))?.is_none() {
                     // (The file has the PSSZ of the block; the log has
                     // its stored form.)
-                    let block: Block = psio::from_pssz(value).map_err(|e| Refused(format!("blockLog: {e}")))?;
+                    let block: Block = psibase::exact_pssz(value).map_err(|e| Refused(format!("blockLog: {e}")))?;
                     check(psio::to_key(&block.header.blockNum) == key, "wrong key in blockLog")?;
                     native(database.put_block(&block))?;
                     *rows.entry(db).or_default() += 1;

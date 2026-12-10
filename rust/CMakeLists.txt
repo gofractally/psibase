@@ -410,7 +410,7 @@ set_tests_properties(rust-node-handle-mode PROPERTIES
 
 # psinode-rs against live C++ nodes of this build: one phase of
 # psinode/live/sync_live.py each. The node databases are in a scratch
-# directory in /tmp that is removed when the phase ends. The reports and logs
+# directory in <build>/rust-node-work that is removed when the phase ends. The reports and logs
 # of a phase are in ${CMAKE_BINARY_DIR}/rust-node-live/<phase>: removed when
 # the phase passes (they hold a state dump of every node, hundreds of MB),
 # kept when it fails.
@@ -593,7 +593,7 @@ set_tests_properties(rust-node-live-logging PROPERTIES
 # harness's default config and with mounts of the script's own, files read
 # through x-admin over HTTP and refused outside the mounts, x-basic's
 # password file. psinode/live/mounts_live.py; its scratch directory is in
-# /tmp and removed when it ends.
+# <build>/rust-node-work and removed when it ends.
 add_test(
     NAME rust-node-live-mounts
     COMMAND ${rust_node_ci} mounts --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
@@ -611,7 +611,7 @@ set_tests_properties(rust-node-live-mounts PROPERTIES
 # the unix socket in its directory, nothing on TCP.
 # psinode/live/delta_join_live.py: one producer and joiners (killed part
 # way, far behind, a wrong trusted block, a changed byte), a producer that
-# joins, three and seven BFT producers. Its scratch directory is in /tmp
+# joins, three and seven BFT producers. Its scratch directory is in <build>/rust-node-work
 # and removed when it ends; the nodes' logs are kept in
 # ${CMAKE_BINARY_DIR}/rust-node-live/delta-join when it fails.
 add_test(

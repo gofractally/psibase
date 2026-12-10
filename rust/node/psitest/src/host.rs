@@ -760,6 +760,25 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
         },
     )?;
 
+    // A block given as its stored row (a block log's row): run on the
+    // chain's head and made the head. The row is refused unless it is
+    // exactly a stored block and the block is the head's next; then the
+    // test process ends, as for any call a chain cannot do. The block's
+    // id (32 bytes) is left for getResult; returns 32.
+    linker.func_wrap(
+        M,
+        "pushStoredBlock",
+        |mut caller: Caller<'_, State>, chain: u32, row: u32, row_len: u32| -> HostResult<u32> {
+            let span = check_span(memory_size(&mut caller), row, row_len)?;
+            let (memory, state) = memory_and_state(&mut caller);
+            let row = slice(memory, span).to_vec();
+            let id = native(chain_of(state, chain)?.push_stored_block(&row))?;
+            state.result_key.clear();
+            state.result_value = id.to_vec();
+            Ok(state.result_value.len() as u32)
+        },
+    )?;
+
     // The events of the blocks finished since the last call, in the order
     // emitted: a packed list of EmittedEvent, for getResult.
     linker.func_wrap(

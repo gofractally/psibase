@@ -60,3 +60,6 @@ wat = "=1.263.0"
 # The recorded answers of the C++ node (tests/data). Already in the lock file
 # through psibase.
 serde_json = "1.0"
+# The signatures of doc/consensus/vectors/delta-attest-rules.json, checked
+# without a service. The version the prover pins; in the lock file already.
+k256 = { version = "=0.13.4", default-features = false, features = ["ecdsa", "sha256", "std"] }

@@ -125,7 +125,7 @@ pub fn read_delta_frame(frame: &[u8]) -> Result<DeltaFrame<'_>, String> {
     if rest.len() < header_len {
         return Err(short());
     }
-    let next_header: BlockHeader = psio::from_pssz(&rest[..header_len])
+    let next_header: BlockHeader = psibase::exact_pssz(&rest[..header_len])
         .map_err(|e| format!("the header of block {}: {e}", block_num.wrapping_add(1)))?;
     Ok(DeltaFrame {
         block_num,

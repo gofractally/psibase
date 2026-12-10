@@ -36,6 +36,8 @@ std::string psibase::to_string(DbId db)
          return "producerChange";
       case DbId::firstBlock:
          return "firstBlock";
+      case DbId::deltaReveal:
+         return "deltaReveal";
       default:
          return std::to_string(static_cast<std::uint32_t>(db));
    }

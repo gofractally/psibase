@@ -1,0 +1,206 @@
+//! `pushStoredBlock`: a test pushes a block to a chain given the row a
+//! block log stores it in (what `kvGetRaw` of the block log returns on
+//! another chain). The row goes the way a row of a node's block log does:
+//! held to its exact packing (L3 of doc/consensus/header-v2.md), its id
+//! the hash of the header's bytes in the row (L2), and run on the head.
+//!
+//! The rows are of a chain this test makes with the node's library: a
+//! genesis block with a `transact` that does nothing, and an empty block.
+//! A module then pushes them to a chain of the tester.
+
+use psibase::{
+    AccountNumber, Action, Claim, CodeRow, DbId, GenesisActionData, GenesisService, SignedTransaction, Transaction,
+};
+use psinode_native::block_context::BlockContext;
+use psinode_native::db::{Database, SharedDatabase};
+use psinode_native::prover::FixedProver;
+use psinode_native::system_context::SystemContext;
+use psinode_native::vm_engine::WasmCache;
+use psinode_storage::{DatabaseConfig, OpenMode};
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::rc::Rc;
+
+const TRANSACT_WAT: &str = r#"
+(module
+  (memory 1)
+  (func (export "start") (param i64))
+  (func (export "called") (param i64 i64)))
+"#;
+
+/// The stored rows of blocks 2 (genesis) and 3 (empty) of a new chain.
+fn rows(dir: &std::path::Path) -> Vec<Vec<u8>> {
+    let shared = SharedDatabase::open(&dir.join("source"), &DatabaseConfig::with_sizes(1 << 27), OpenMode::CreateNew).unwrap();
+    let system_context = Rc::new(SystemContext::new(shared.clone(), WasmCache::new(16, None).unwrap()));
+    let writer = shared.create_writer();
+    let mut revision = shared.get_head();
+    let mut rows = Vec::new();
+    for num in 2u32..=3 {
+        let bc = BlockContext::new(&system_context, revision.clone(), writer.clone(), true).unwrap();
+        bc.start(None, AccountNumber::default(), 0, 0).unwrap();
+        if num == 2 {
+            let data = GenesisActionData {
+                memo: String::new(),
+                services: vec![GenesisService {
+                    service: psibase::TRANSACTION_SERVICE,
+                    flags: CodeRow::IS_PRIVILEGED,
+                    vmType: 0,
+                    vmVersion: 1,
+                    code: wat::parse_str(TRANSACT_WAT).unwrap(),
+                }],
+            };
+            let transaction = Transaction {
+                tapos: Default::default(),
+                actions: vec![Action { rawData: psio::to_pssz(&data), ..Default::default() }],
+                claims: Vec::new(),
+            };
+            let trx = SignedTransaction {
+                transaction: psio::pssz::Nested::new(&transaction).unwrap(),
+                proofs: Vec::new(),
+                subjectiveData: None,
+            };
+            let (trace, result) = bc.push_transaction(trx, false, true);
+            result.unwrap_or_else(|e| panic!("genesis: {e}\n{trace}"));
+        }
+        let (next, id) = bc.write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None).unwrap();
+        revision = next;
+        let db = Database::new(shared.clone(), revision.clone());
+        let _session = db.start_read().unwrap();
+        let row = db.kv_get_raw(DbId::BlockLog, &psio::to_key(&num)).unwrap().expect("the block's row");
+        assert_eq!(psibase::stored_block_id(&row).unwrap(), id);
+        rows.push(row);
+    }
+    rows
+}
+
+fn data(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("\\{b:02x}")).collect()
+}
+
+/// A module that makes a chain and pushes the rows in order. After each
+/// it reads the id back and holds its first four bytes to the block's
+/// number; at the end it reads the last block's row from the chain's own
+/// block log and holds its length to the row pushed. Exits 0, or with the
+/// number of the step that failed.
+fn module(rows: &[Vec<u8>]) -> String {
+    let mut wat = String::from(
+        r#"(module
+  (import "psibase" "createChain" (func $create (param i64 i64 i64 i64) (result i32)))
+  (import "psibase" "pushStoredBlock" (func $push (param i32 i32 i32) (result i32)))
+  (import "psibase" "kvGet" (func $get (param i32 i32 i32 i32) (result i32)))
+  (import "psibase" "getResult" (func $result (param i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+  (memory (export "memory") 4)
+"#,
+    );
+    let mut at = 1024usize;
+    let mut places = Vec::new();
+    for row in rows {
+        wat.push_str(&format!("  (data (i32.const {at}) \"{}\")\n", data(row)));
+        places.push((at, row.len()));
+        at += row.len() + 16;
+    }
+    assert!(at < 4 * 65536);
+    // the key of the last block in the block log: its number, big-endian
+    let last = 1 + rows.len() as u32;
+    wat.push_str(&format!("  (data (i32.const 64) \"{}\")\n", data(&last.to_be_bytes())));
+    wat.push_str(
+        r#"  (func (export "_start") (local $c i32)
+    (local.set $c (call $create (i64.const 134217728) (i64.const 134217728)
+                                (i64.const 134217728) (i64.const 134217728)))
+"#,
+    );
+    for (i, (at, len)) in places.iter().enumerate() {
+        let num = 2 + i as u32;
+        let step = 10 * (i as u32 + 1);
+        // the id's first four bytes are the number, most significant first
+        let first_word = u32::from_le_bytes(num.to_be_bytes());
+        wat.push_str(&format!(
+            r#"    (if (i32.ne (call $push (local.get $c) (i32.const {at}) (i32.const {len})) (i32.const 32))
+      (then (call $exit (i32.const {step}))))
+    (if (i32.ne (call $result (i32.const 128) (i32.const 32) (i32.const 0)) (i32.const 32))
+      (then (call $exit (i32.const {}))))
+    (if (i32.ne (i32.load (i32.const 128)) (i32.const {first_word}))
+      (then (call $exit (i32.const {}))))
+"#,
+            step + 1,
+            step + 2
+        ));
+    }
+    let (_, len) = places.last().copied().unwrap_or((0, 0));
+    wat.push_str(&format!(
+        r#"    ;; DbId::blockLog is 3
+    (if (i32.ne (call $get (local.get $c) (i32.const 3) (i32.const 64) (i32.const 4)) (i32.const {len}))
+      (then (call $exit (i32.const 99))))
+    (call $exit (i32.const 0))))
+"#
+    ));
+    wat
+}
+
+fn psitest(module: &std::path::Path) -> (i32, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_psitest-rs"))
+        .arg(module)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .env_remove("PSITEST_TIMEOUT")
+        .env_remove("PSITEST_DEBUG_MODULE")
+        .spawn()
+        .expect("psitest-rs starts");
+    let mut stderr = String::new();
+    child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+    (child.wait().unwrap().code().unwrap_or(-1), stderr)
+}
+
+#[test]
+fn a_test_pushes_blocks_given_their_stored_rows() {
+    let dir = std::env::temp_dir().join(format!("psitest-stored-block-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let rows = rows(&dir);
+    let run = |name: &str, rows: &[Vec<u8>]| {
+        let path = dir.join(name);
+        std::fs::write(&path, module(rows)).unwrap();
+        psitest(&path)
+    };
+
+    // The rows as they are: both blocks are pushed, each id carries its
+    // number, and the chain's block log has the last row at its length.
+    let (status, stderr) = run("as-stored.wat", &rows);
+    assert_eq!((status, stderr.as_str()), (0, ""));
+
+    // The second block first: it does not follow the chain's head.
+    let (status, stderr) = run("out-of-order.wat", &rows[1..]);
+    assert_eq!(status, 1, "{stderr}");
+    assert!(stderr.contains("block previous does not match expected"), "{stderr}");
+
+    // L3: the genesis row with a header that has one more place holding
+    // nothing (bytes that are not exactly a packed header) is refused,
+    // and so is a row with a byte after its last part.
+    let header = psibase::stored_header_bytes(&rows[0]).unwrap().to_vec();
+    let fixed = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
+    let mut longer = ((fixed + 4) as u32).to_le_bytes().to_vec();
+    longer.extend_from_slice(&header[4..4 + 156]);
+    for at in (4 + 156..4 + fixed).step_by(4) {
+        let n = u32::from_le_bytes(header[at..at + 4].try_into().unwrap()) + 4;
+        longer.extend_from_slice(&n.to_le_bytes());
+    }
+    longer.extend_from_slice(&((header.len() - 4 + 4) as u32).to_le_bytes());
+    longer.extend_from_slice(&header[4 + fixed..]);
+    let mut not_exact = vec![1u8];
+    not_exact.extend_from_slice(&(longer.len() as u32).to_le_bytes());
+    not_exact.extend_from_slice(&longer);
+    not_exact.extend_from_slice(&rows[0][5 + header.len()..]);
+    let (status, stderr) = run("not-exact.wat", &[not_exact]);
+    assert_eq!(status, 1, "{stderr}");
+    assert!(stderr.contains("not a stored block: its header is not a header"), "{stderr}");
+
+    let mut trailing = rows[0].clone();
+    trailing.push(7);
+    let (status, stderr) = run("trailing.wat", &[trailing]);
+    assert_eq!(status, 1, "{stderr}");
+    assert!(stderr.contains("not a stored block: "), "{stderr}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

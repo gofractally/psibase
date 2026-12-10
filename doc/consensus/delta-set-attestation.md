@@ -145,7 +145,7 @@ block: two thirds of the producers refused to sign unless C5 held.
 | 3. `DeltaCommit` rows and block member, `deltaSet` in the header, the reveal (section 3) | Yes (block and header format) | BUILT on the Rust node (section 9). The C++ node and the services follow |
 | 4. Light validation of headers and the kept proof (L1) | No | BUILT on the Rust node (section 10): `--trusted-genesis` |
 | 5. Chunk table, fetch by hash from several peers | No | |
-| 6. Removing replaced deltas and blocks behind the base | No | Step 3 attested on a live network |
+| 6. Removing replaced deltas and blocks behind the base | No | The delta files: BUILT on the Rust node (section 11). The blocks of the block log: NOT BUILT, the owner's decision (section 11, "Not built") |
 | 7. Compression of each chunk as stored and sent | No | |
 
 ## 8. Decided by the owner, 2026-12-09
@@ -212,20 +212,70 @@ part: transactions   part: subjectiveData   part: proofs
 2. The failed events part is `01 le32(n) bytes` (the record) or, only
    when the commits part follows, `00` (the block has no record). A row
    that ends with that `00` is refused.
-3. The commits part is `01 le32(n) bytes`: the PSSZ of
-   `vector<DeltaCommit>`, never the empty list. Any other first byte
-   there is refused.
+3. The commits part is `01 le32(n) bytes`, and `bytes` is exactly the
+   PSSZ of a `vector<DeltaCommit>` that has at least one commit. Any
+   other first byte there is refused. **The part is present only with
+   at least one commit**: a block without commits has no commits part
+   (the row ends before it), and a part that holds a list of no
+   entries is refused, in each form such a list can be written:
+
+   | The part | What it is | |
+   |---|---|---|
+   | `01 00000000` (n = 0, no bytes) | the packing of the empty list | refused: "its part of commits to delta sets is an empty list" |
+   | `01 04000000 00000000` (four bytes, a table of offsets of length 0) | a list with bytes but no entries; not what packing writes | refused: "its part of commits to delta sets is not a list of commits" |
+   | `01 le32(n)` with 1 to 3 bytes | too short for a table | refused, the same |
+   | a table whose length is not a multiple of four, or longer than the bytes; an offset that does not point at a commit; a commit that is not exactly its packing (a place after `proof`: `notExact` of `vectors/delta-attest.json`); bytes after the last commit | not the packing of a list of commits | refused, the same |
+
+   The test the Rust node applies (`from_stored`,
+   `rust/psibase/src/block_store.rs`): the bytes are read as a
+   `vector<DeltaCommit>` and must be exactly what packing that list
+   gives (L3 of `header-v2.md`); then the list must have an entry. So
+   the first four bytes are the length of the table of offsets, a
+   multiple of four and at least four, each offset points at one commit
+   packed with exactly its members, in order and without gaps, and
+   nothing follows the last.
+
+   The `Db` service's reader of a stored row (`readStoredRow`,
+   `packages/system/Db/include/services/system/BlockLogRow.hpp`)
+   applies the same test: the bytes are validated and read as a
+   `vector<DeltaCommit>`, must be exactly what packing that list gives,
+   and the list must have an entry. The two readers are one test: both
+   refuse every row of the table, and there is no input on which they
+   differ. Each `stored` of `notExact` in `vectors/delta-attest.json`
+   is refused by both (`packages/system/Db/test/StoredRowVectors.hpp`
+   holds such rows for the service's test).
 4. Neither part is compressed, and the row without proofs keeps both.
 
 **The rows of `native`** (written by the node when it applies a block,
-never by a service: `nativeConstrained` knows neither table and refuses
-a write to them; they travel in state deltas and snapshots like any row
-of `native`):
+never by a service, neither put nor removed; they travel in state deltas
+and snapshots like any row of `native`):
 
 | Table | Key | Value |
 |---|---|---|
 | 25, a commit | `00 19`, `00`, `through` 4 bytes big-endian, the producer's number 8 bytes big-endian: 15 bytes | `DeltaCommitRow {producer, through, commit}`: 44 bytes, fixed. The proof is in the block, not in the row |
 | 26, one row | `00 1a`, `00` | `DeltaAttestRow {revealed: optional<DeltaSetRef>, revealedAt: u32, attested: optional<DeltaSetRef>, attestedAt: u32, changes: vector<{first: u32, last: u32}>}` |
+
+**A service neither puts nor removes them.** A service that holds a
+write handle to `native` (a privileged service, in a transaction) and
+
+- puts a row of table 25 or 26, whatever the value, whether or not the
+  row is there, or
+- removes a row of table 25 or 26 that is there,
+
+is refused: the call fails, as a put to a table `native` does not have
+fails (`Unrecognized key in nativeConstrained`; the text is not
+consensus), so the transaction fails and no row changes. The removal of
+a key that has no row is nothing, as in every table. The rule is one for
+all of `native`: the tables a service writes are 1 (status), 2 (code),
+3 (code by hash), 5 and 6 (the wasm configurations), 7 (the
+configuration), 8 (notify), 12 (scheduled snapshots) and 24 (the index
+threads' settings); a put to any other table was always refused, and a
+removal of a row of any other table is refused with it. Before this the
+removal looked at the code tables only (`verifyRemoveConstrained`), so
+such a service could remove a commit row or the row of table 26, and
+the nodes would have followed it. Vectors: `serviceWrites` of
+`vectors/delta-attest-rules.json`; test:
+`psinode-native/tests/native_functions.rs`.
 
 ### The rules, as a block is applied
 
@@ -240,6 +290,25 @@ Before the block's first transaction, in this order
 | 2. C9 | If the state before the block has a change of the producers pending (`consensus.next`, before this block promotes it), the block before is added to `changes` (ranges of blocks). The first block of a chain leaves one pending, so the blocks until the first producers take over are in it |
 | 3. C2, each commit in order | Refused unless: `through` is at or below the block's irreversible block; no set with a checkpoint at or after `through` has been revealed; `through` is in no range of `changes`; the producer is one of the block's (the current set, or the next during a change, after this block's promotion); the state has no commit of that producer for `through`; the block has no earlier commit of that producer; the signature verifies with the producer's key (C1: in the set the block is made under, else in the next), in the auth revision of the block before. Then the row is written. A producer that has 16 rows loses the one with the lowest `through` |
 | 4. C5, `deltaSet` | Refused unless: `through` is above the set revealed last; and for the current producers, and for the next ones too during a change, the commits for `through` that are the hash of `id` with their producer are those of `n * 2 / 3 + 1` of them (5 of 7, 3 of 4, 3 of 3, 1 of 1: what the consensus calls two thirds; a producer listed twice counts once). Then C3 and C6: every commit with `through` at or below the set's is removed, the set is `revealed` and the block's number `revealedAt`, and the ranges of `changes` that end at or below it are dropped |
+
+**Vectors.** `vectors/delta-attest-rules.json` has these rules as
+cases a second implementation runs: the state before a block (the rows
+of tables 25 and 26), what the rules read of the block, and whether it
+is accepted, with exactly the rows after, or refused. 71 cases: C8, C9's
+record, each condition of C2 alone, C1 with fixed secp256k1 keys (a
+wrong key, a changed byte, a signature of another checkpoint, a key the
+producer had before), one commit of a producer in a block, the bound of
+16, C5 for 1, 2, 3, 4 and 7 producers and for both sets during a
+change, C3 and C6, a boundary inside a change that is skipped, one
+producer; `freshChain`, the rows of the first five blocks of a
+chain (the third block of every chain writes the row of table 26); and
+`serviceWrites`, a service's puts and removes in the two tables. The
+outcomes are written by a model of this section
+(`vectors/delta-attest-rules.py`), not by the node; the node is held to
+the file by `psinode-native/tests/delta_attest_rules.rs` (and
+`native_functions.rs` for `serviceWrites`). No rule of the table moved
+when the file was made: the model, written from this section, and the
+node agree on every case.
 
 A refused commit or reveal refuses the block, as a wrong
 `previousDelta` does. A commit's signature is checked by every
@@ -268,10 +337,23 @@ own commit completes two thirds reveals in the same block as well.
 |---|---|
 | After each block, it reads the merge thread's slot (`SystemContext::delta_set_slot`; a mutex held for the copy of 36 bytes) | If the slot holds a checkpoint it has not seen: it knows that set's id; if it is a producer it signs a commit, holds it, and sends message 48 to every producer. Nothing waits for the merge thread, and a node that has not finished a checkpoint commits when it has |
 | Message 48 comes | The commit is held (`ForkDb::delta_commits_held`), until a set at or after it is revealed |
-| It starts a block as leader | The held commits that the state does not have yet and whose signature verifies are offered to the block, lowest checkpoint first; the block takes those that are valid in it, one a producer. Then it reveals the newest set it knows the id of that step 4 allows (C6) |
+| It starts a block as leader | The held commits that the state does not have yet and whose signature verifies are offered to the block, **newest checkpoint first**; the block takes those that are valid in it, one a producer, and leaves out a commit below the lowest row of a producer that has 16 rows (the bound would drop it in the same block). A node holds at most 16 commits a producer. Then it reveals the newest set it knows the id of that step 4 allows (C6) |
 | After each block: a set it knows the id of can be revealed by the state at its head, and it has not said so | It sends message 49 to every producer, once (C7): a leader that did not merge then has the id |
 | Message 49 comes | The id is known. It is used only if step 4 holds for it |
 | A block with `deltaSet` becomes irreversible on this node | The line `Delta set attested: the set at block C is ID (revealed by block N, which is irreversible)` |
+
+**Why newest first.** Which valid commits a leader offers is its own
+choice: no rule of a block reads the order. But the choice decides
+whether attesting comes back after a stall. Seen live with seven
+producers of which three did not commit for more than 16 checkpoints:
+when they committed again, a leader that offered the oldest commits
+first filled each producer's 16 rows with old checkpoints, the next
+block's commits pushed those out again, and no checkpoint ever gathered
+five of seven. A second implementation's leader must make the same
+choice, or it makes valid blocks that stall attesting the same way.
+Unit test: `after_many_open_checkpoints_the_newest_is_revealed`
+(`psinode-native/src/delta_attest.rs`); live: the phase `prune7` of
+`delta_attest_live.py`.
 
 `GET /native/admin/rs/delta-set-attested` (an admin target):
 `{"attested": {"through", "id", "revealedBy"} | null, "revealed": the
@@ -477,7 +559,6 @@ there).
 | L1's record under BFT (own confirm; a later block's confirm with the headers between; kept past `confirm-retention`) and CFT; none inside a change | `rust/node/psinode/tests/light_records.rs`: `a_revealing_block_is_recorded_with_its_proof_of_finality`, `a_reveal_inside_a_change_of_the_producers_has_no_proof`, `the_proof_of_an_attested_set_under_cft` | `cargo test -p psinode --test light_records` |
 | The proof a node builds is accepted by an empty node that has the first block's id alone, and refused, each for its reason: another first block, a change left out, headers that stop inside a change, a change's end without its confirm or with the old set's alone, a confirm by too few / by a producer of another set / by one named twice / of another block, the wrong kind, another set id or checkpoint than the header names, a header that reveals nothing, headers that do not link, a reveal from before the last change, a database with a state | the same file: `the_proof_of_an_attested_set_from_the_chains_first_block` | the same |
 | Live: one producer (CFT): a joiner from the producer and one from the node that follows it; a wrong first block refused with nothing taken. Seven producers (BFT) under transfers: an eighth node joins from one of them with `--trusted-genesis` alone, follows, has the state and the attested sets of the others | `rust/node/psinode/live/delta_attest_live.py`; ctest `rust-node-live-delta-attest` | the script's head |
-
 | A node that joined keeps what it was given and gives it on; a chain of joins | `light_records.rs`: `a_node_that_joined_gives_the_headers_it_was_given`. Live, phase `one`: b ran the chain from its first block; k joins from b; m joins from k alone (its only peer). Phase `keys`: h joins from e, i from h alone, with keys |
 | With keys (phase `keys`) | The eighth node checks three changes of the producers and the proof of finality with `verify-k1`, run in its own empty database on the code the headers carry. A node told to forge (`PSINODE_RS_TEST_DELTA_PROOF`) is refused: `bad-signature` (a byte of a signature of the `BlockConfirm`): `the BlockConfirm of block N: service 'verify-k1' aborted with message: signature invalid`; `other-set` (the revealing header and the record name another set id, the headers after it made to follow): refused by the same check, the commits being of another block id. Nothing is taken in either case |
 | The fallback | Phase `one`: u joined by `--trusted-head`; x, with `--trusted-genesis` alone, is refused by u; v, with both, joins from u by `--trusted-head` and its log says the set is UNATTESTED |
@@ -486,3 +567,119 @@ The unit tests' producers have no key (a claim that names no service
 has nothing to verify): there a changed header is caught where its id
 is linked or counted. That a signature is checked against a key is
 what the phase `keys` shows.
+
+## 11. Removing replaced delta files, as built on the Rust node
+
+Step 6 of section 7, for the delta files. The blocks of the block log
+are not touched (below, "Not built").
+
+Code: `rust/node/psinode-native/src/state_delta_prune.rs` (the rule and
+the pass over the files), called by the merge thread
+(`state_delta_merger.rs`), which is the one writer of these files and
+the one that removes them. Nothing of this is consensus: two nodes that
+keep different files agree on every block.
+
+### When a file goes
+
+All three must hold:
+
+| | |
+|---|---|
+| (i) An attested set has replaced it | A set that does not name the file and whose range covers it is attested: the state at the node's head names it (`DeltaAttestRow.attested`), the node itself says the block that reveals it is irreversible (the fork database's commit index, not a header's `commitNum`), and the node's own set at that checkpoint has the attested id. If the ids differ the node logs an error and removes nothing |
+| (ii) The grace time has passed | Since the node first saw an attested set above the file's set: the bytes of the attested set ÷ the slowest supported rate. So a joiner that was given the proof of the older set, or began to take it, at that rate or faster, finishes |
+| (iii) No stream is giving it | A stream of the node (`delta_stream.rs`) holds the set it gives until that set is whole on the joiner's side of the queue, and the blocks' deltas from where it is, until it ends |
+
+**The slowest supported rate** is a node setting until the chain has
+the number (PB-N-O22 of the book is open): the environment variable
+`PSINODE_RS_STATE_DELTA_SLOWEST_RATE`, in bits a second. Default
+15,000,000 (the book's example: 75 GB in about 11 hours). `0`: no wait
+(for tests). PROVISIONAL, like the three merge parameters.
+
+For each kind of file:
+
+| File | Goes when |
+|---|---|
+| A set older than the attested one: `sets/<c>.state`, then `sets/<c>.set` | (i) to (iii) for the set at `c` |
+| A merged delta, `merged/<id>.delta` | No schedule that is kept names it and the merge thread's own state does not (the deltas that stand, the merges done before their place). So it stays for as long as any older set that names it stays |
+| A block's delta, `<block id>.delta` | Its block is below the attested checkpoint, below the checkpoint of every kept set, and below where every stream is |
+| The delta of a block of a fork that was abandoned | The node's chain is irreversible past its number, the block of that number in the node's chain has another id, and the grace time of the file's own size has passed. Only while a set is attested |
+| `merged/*.partial` that no merge under way is writing | At once, while a set is attested (a node that starts also removes them, as before) |
+
+Never removed: what the attested set names; a block's delta from the
+attested checkpoint on (the tail a joiner is given after the set, the
+head's with it); what a newer, not yet attested set names; what the
+merge thread works with. **With no attested set nothing is removed**: a
+chain whose producers do not commit keeps every file, as before.
+
+### Through a stop at any point
+
+A set's schedule file is removed before its directory block, and a
+merged delta only when no schedule file names it. So at any point every
+schedule that is there has all its files, and a file whose schedule is
+gone is named by nothing. A node that starts again reads the schedules
+that are there, and removes what nothing names at its next pass; the
+grace time is counted again from the start (longer, never shorter). The
+schedule files are the truth: nothing else records what was removed.
+
+### What a node shows
+
+`GET /native/admin/rs/delta-set-attested` has one more member, `files`:
+
+| Member | |
+|---|---|
+| `standingBytes` | The bytes of the merged deltas that the attested set, a newer set or the merge thread names, and of the blocks' deltas from the attested checkpoint on. With no attested set: of every file |
+| `waitingBytes` | The bytes of files an attested set has replaced and that are still there: the grace time, a stream |
+| `freedBytes`, `removedFiles` | What was removed since the node started |
+| `slowestRate` | The setting |
+
+As of the merge thread's last pass (at least every 5 s). Each pass that
+removes something logs `Delta files removed: N files, B bytes freed
+(the attested set is at block C); ...`.
+
+`psinode-rs-delta-merge --check <database>/state-deltas` reads every
+file the kept sets name and holds it to its id and size, and each
+directory block to its schedule; it prints the sets and the number of
+merged deltas that nothing names.
+
+### What a joiner sees
+
+| | |
+|---|---|
+| It asks for a set that is there | As before |
+| It asks for the set below block N (`before`) and the node has removed every set below N | Refused: `this node's delta sets below block N have been removed: a newer set is attested and has replaced them`. Nothing is applied; the joiner asks for the proof again and is given the newer set |
+| A node with state that is behind every kept set asks for the blocks' deltas from its head | Refused (`this node does not have the state delta of block N`): it runs the blocks from a peer instead, or starts from an empty database |
+
+### Proofs
+
+Unit: `state_delta_prune.rs` (11 tests: each predicate, the grace time,
+a lease, a stop in the middle of a pass, a fork that was abandoned) and
+`after_many_open_checkpoints_the_newest_is_revealed`
+(`psinode-native/src/delta_attest.rs`).
+
+Live, `rust/node/psinode/live/delta_attest_live.py --phases prune,prune7`
+(2026-12-10, both passed; the numbers are of those runs):
+
+| | One producer (`prune`, 31 checks) | Seven producers with keys, BFT (`prune7`, 32 checks) |
+|---|---|---|
+| How the state grows, so that the base moves | 24 packages installed one after another | `alice` uploads 2 MB of random bytes every 5 s (32 files, 64 MB). Not packages: an install is sent by `root`, whose authority is the producers', and where they have keys an unsigned one is refused (`Authorization for root -> setcode::stagecode failed`) |
+| `merged/` on the node that removes at once, against the bytes of the current set, at every sample | at most 2.07 times | at most 2.08 times (the set: 37.7 MB to 101.7 MB) |
+| The base moved | 2 times | 2 times |
+| At the end, against the node that keeps everything | 66.9 MB against 201.9 MB; 2 sets against 88 | 101.7 MB against 341.1 MB; 3 sets against 75 |
+| A joiner given the proof of a set that is replaced while it waits 10 s, default rate | is given that set, and follows | the same (a grace time of about 26 s there) |
+| The same at rate 0 | refused, "have been removed"; takes no delta | the same |
+| A joiner after the removal | is given the attested set or a newer one | the same |
+| A slow stream (a joiner paused) from a node that removes at once | the set is kept while it is given, removed once the stream ends | the same: 23.4 s, newer sets attested 35 times meanwhile |
+| A node killed four times in the middle of a removal | its files are consistent each time, and it goes on | (not run there) |
+| Every file that remains hashes to its id; the attested set is among them (`--check`) | yes, on every node | yes |
+| Three of seven never commit | | after 60 more blocks the attested set is the same on all seven, and the four that remove at once removed nothing: each keeps 15 more sets |
+| They commit again | | a newer set is attested and the 22 sets kept meanwhile are removed. This failed before the leader offered its newest commits first (section 9, "Why newest first") |
+
+### Not built, and known limits
+
+| | |
+|---|---|
+| Removing blocks behind the base from the block log | NOT BUILT: the owner's next decision. It would need: (1) the chain's first kept block as a node record, and every reader of the block log (peers that ask for old blocks, the explorer's queries, the light records' headers, `delta_proof::build`, which reads block `through + 1`) told that blocks before it are gone; (2) the headers of the changes of the producers kept apart from the blocks, which section 10 already does (`producerChange`, `firstBlock`); (3) a rule for what a peer that asks for a removed block is told, and for a node that must replay from before the base (it cannot: it joins by the set); (4) the grace time again, for peers that are fetching blocks; (5) a decision on history: events and the explorer read old blocks today |
+| The proof a node gives names the newest set it can prove, which can be older than the attested set it removes by | The grace time covers it at any rate above zero. With `0` a joiner can be given a proof of a set that is removed a moment later; it is refused as above and asks again |
+| The grace time is not kept through a restart | Counted again from the start |
+| The rate is not a chain parameter | Section 7, step 2 |
+| A node that joined by a set keeps that set's schedule and removes by its own sets from there on | It never had older files |
