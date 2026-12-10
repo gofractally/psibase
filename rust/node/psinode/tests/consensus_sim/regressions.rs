@@ -465,3 +465,63 @@ fn blocks_outside_the_tree_are_dropped_when_the_chain_passes_them() {
         assert!(node.node().chain.get_state(&block.id()).is_none(), "block {} of the other fork is kept", block.num());
     }
 }
+
+// ---------------------------------------------------------------------------
+// A DEFECT THAT THE FUZZER FOUND (`SIM_FUZZ_SEED=1131 SIM_FUZZ_KIND=joint`).
+// This test fails, and is kept failing until the node is fixed.
+// ---------------------------------------------------------------------------
+
+/// The block that ends a change of the producers must carry the proof that
+/// the block that began it is irreversible (`needs_irreversible_signature`;
+/// a node that is sent it without refuses it, "Missing irreversibility
+/// proof", and closes the connection). A node that has the block keeps the
+/// proof with it in memory, and writes it to its database when the block
+/// becomes irreversible (`ForkDb::commit`). A node that is stopped between
+/// the two starts again with the block and without the proof
+/// (`ForkDb::new` reads the block log, `auxConsensusData: None`), writes
+/// nothing when the block becomes irreversible, and from then on sends the
+/// block without its proof, to everybody and for good.
+///
+/// Here every producer that has the block is stopped in that moment and
+/// started again (their databases and consensus records kept; nobody is
+/// byzantine). `e`, a producer of the new set that was not connected,
+/// can never take the block from any of them. Neither could a node that
+/// joins later.
+///
+/// (The C++ `ForkDb` reads the block log in the same way at start-up and
+/// writes the proof in the same place; not run.)
+#[test]
+fn defect_a_block_that_ends_a_producer_change_is_sent_without_its_proof_after_a_restart() {
+    let mut sim = Sim::new(seed_or(41));
+    sim.default_latency = millis(200);
+    sim.setup(&bft(&["a", "b", "c", "d"]));
+    sim.run_for(secs(3));
+    let producing = sim.producing().expect("a leader");
+    sim.set_producers(producing, &bft(&["a", "b", "c", "e"]));
+    // Until every node is on the block that ends the change and none has
+    // it irreversible.
+    let old = 4;
+    let caught = sim.run_until(secs(30), millis(50), |sim| {
+        (0..old).all(|i| {
+            let chain = &sim.node(i).chain;
+            let head = chain.get_head_state();
+            head.needs_irreversible_signature() && chain.commit_index() < head.block_num()
+        })
+    });
+    assert!(caught, "the test's premise: {}", sim.describe());
+    for i in 0..old {
+        sim.crash(i);
+    }
+    for i in 0..old {
+        sim.restart(i, Record::Kept);
+    }
+    let e = sim.add("e");
+    sim.connect_all();
+    sim.run_for(secs(120));
+    let head = sim.nodes[0].head().header.blockNum;
+    assert!(
+        sim.nodes[e].head().header.blockNum + 5 >= head && sim.has_peers(e),
+        "e does not follow the chain: {}",
+        sim.describe()
+    );
+}
