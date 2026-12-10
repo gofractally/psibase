@@ -254,6 +254,16 @@ impl BlockHashes {
         feed_list(&mut self.execution, subjective);
     }
 
+    /// The block's record of failed events, after its last transaction:
+    /// `ff ff ff ff` (where the length of a further transaction would
+    /// stand, and no transaction has that length), then `le32(len)` and
+    /// the record. A block without the section feeds nothing.
+    pub fn push_failed_events(&mut self, record: &[u8]) {
+        use sha2::Digest;
+        self.execution.update([0xff; 4]);
+        feed(&mut self.execution, record);
+    }
+
     /// The proofs of one transaction.
     pub fn push_proofs(&mut self, proofs: &[Vec<u8>]) {
         feed_list(&mut self.proofs, proofs);
@@ -285,8 +295,9 @@ impl BlockHashes {
     }
 }
 
-/// The execution hash of a block's body: of its transactions and their
-/// subjective data. `None` if the two sections differ in length.
+/// The execution hash of a block's body: of its transactions, their
+/// subjective data and, where the block has one, its record of failed
+/// events. `None` if the two sections differ in length.
 pub fn execution_hash(block: &Block) -> Option<Checksum256> {
     if block.transactions.len() != block.subjectiveData.len() {
         return None;
@@ -294,6 +305,9 @@ pub fn execution_hash(block: &Block) -> Option<Checksum256> {
     let mut hashes = BlockHashes::default();
     for (trx, subjective) in block.transactions.iter().zip(&block.subjectiveData) {
         hashes.push_transaction(trx.bytes(), subjective);
+    }
+    if let Some(record) = &block.failedEvents {
+        hashes.push_failed_events(record);
     }
     Some(hashes.execution_hash())
 }

@@ -268,10 +268,66 @@ pub fn build_state_checksum(
 ) -> Result<StateChecksum> {
     let db = Database::new(system_context.shared_database.clone(), revision.clone());
     let _session = db.start_read()?;
-    Ok(StateChecksum {
-        serviceRoot: hash_database(&db, DbId::Service)?,
-        nativeRoot: hash_database(&db, DbId::Native)?,
-    })
+    let events = hash_events(&db)?;
+    Ok(StateChecksum::with_events(
+        hash_database(&db, DbId::Service)?,
+        hash_database(&db, DbId::Native)?,
+        events.roots,
+        events.rows,
+    ))
+}
+
+/// The `events` databases a state checksum and a snapshot cover: those of
+/// index threads 1 to 3, in this order. Not `events0` (`writeOnly`), which
+/// is not the same on every node.
+pub const SNAPSHOT_EVENTS_DBS: [DbId; 3] = [DbId::Events1, DbId::Events2, DbId::Events3];
+
+/// The rows of an `events` database, from the first key at or after
+/// `from`, in key order, until `each` says stop (false). Every row the
+/// state holds: a row of the table of failed events is state until the
+/// block that removes it (`index_threads::remove_erased`), the same block
+/// on every node, so nothing is left out here.
+pub fn events_rows(
+    database: &Database,
+    db: DbId,
+    from: &[u8],
+    each: &mut dyn FnMut(&[u8], &[u8]) -> Result<bool>,
+) -> Result<()> {
+    let mut key = from.to_vec();
+    while let Some(kv) = database.kv_greater_equal_raw(db, &key, 0)? {
+        if !each(&kv.key, &kv.value)? {
+            break;
+        }
+        key = kv.key;
+        key.push(0);
+    }
+    Ok(())
+}
+
+/// What [`hash_events`] found.
+pub struct EventsHash {
+    /// The root of each of [`SNAPSHOT_EVENTS_DBS`].
+    pub roots: [Checksum256; 3],
+    /// How many rows each has.
+    pub rows: [u64; 3],
+}
+
+/// The `KvMerkle` root of each `events` database: of every row it holds,
+/// in key order, as `hash_database` does for `service` and `native`.
+pub fn hash_events(database: &Database) -> Result<EventsHash> {
+    let mut found = EventsHash { roots: [Checksum256::default(); 3], rows: [0; 3] };
+    for (i, db) in SNAPSHOT_EVENTS_DBS.into_iter().enumerate() {
+        let mut merkle = KvMerkle::new();
+        let mut rows = 0;
+        events_rows(database, db, &[], &mut |key, value| {
+            merkle.push(key, value).map_err(|e| Error::msg(e.to_string()))?;
+            rows += 1;
+            Ok(true)
+        })?;
+        found.roots[i] = merkle.root();
+        found.rows[i] = rows;
+    }
+    Ok(found)
 }
 
 /// `BuildStateChecksum::hash`: every row of `db` in key order.
@@ -3346,6 +3402,14 @@ impl ForkDb {
         match &self.block_context {
             Some(bc) => bc.fits(trx) || !bc.fits_alone(trx),
             None => false,
+        }
+    }
+
+    /// When the block being produced must be closed, for the index
+    /// threads' budget (`BlockContext::set_index_deadline`).
+    pub fn set_index_deadline(&self, deadline: std::time::Instant) {
+        if let Some(bc) = &self.block_context {
+            bc.set_index_deadline(deadline);
         }
     }
 

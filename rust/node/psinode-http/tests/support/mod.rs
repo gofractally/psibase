@@ -238,6 +238,7 @@ impl TestNode {
                                     }
                                 }),
                                 validate_host_config: None,
+                                trial_indexing: None,
                             }
                         }),
                     );

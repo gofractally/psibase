@@ -155,7 +155,7 @@ impl Chain {
             "{name}: {whole} blocks, {headers_only} headers without transactions, {} rows of state",
             databases
                 .iter()
-                .filter(|(db, _)| **db == 0 || **db == 2)
+                .filter(|(db, _)| **db == 0 || **db == 2 || (17..=19).contains(*db))
                 .map(|(_, rows)| rows.len())
                 .sum::<usize>()
         ));
@@ -218,7 +218,11 @@ impl Chain {
             return Err(format!("{name}: no status row, so no block to compare at"));
         };
         // Node-local databases are not compared.
-        databases.retain(|db, _| *db < DbId::NUM_CHAIN_DATABASES);
+        // (The history index, `events0`, is node-local too: what is in
+        // it depends on the node's settings.)
+        databases.retain(|db, _| {
+            DbId::from_u32(*db).is_some_and(|db| db.is_chain_database() && db.events_thread() != Some(0))
+        });
         self.notes.push(format!(
             "{name}: databases {:?} at block {}",
             databases.keys().collect::<Vec<_>>(),
@@ -528,6 +532,27 @@ fn open(options: &Options) -> Result<Node, String> {
     let wasm_cache = WasmCache::new(128, artifacts).map_err(|e| e.to_string())?;
     let mut system_context = SystemContext::new(shared.clone(), wasm_cache);
     system_context.keep_events = options.keep_events;
+    // The index requests of the blocks are run here as every node runs
+    // them (psinode-native/INDEX-THREADS.md), on this thread
+    // (`Spawn::Inline`, what a node does with PSINODE_INDEX_THREADS=inline):
+    // the record of failed events of each block is checked, and the
+    // `events` databases of threads 1 to 3 are there for the checksum and
+    // for the comparison of rows.
+    {
+        use psinode_native::index_threads::{IndexThreads, Spawn};
+        let shared = shared.clone();
+        let artifacts = options.artifacts.clone();
+        *system_context.index_threads.borrow_mut() =
+            Some(Rc::new(IndexThreads::new(Spawn::Inline(Box::new(move |metered| {
+                let artifacts = artifacts.as_ref().map(psizam::engine::ArtifactCache::in_directory);
+                let cache = if metered {
+                    WasmCache::metered(128, artifacts)?
+                } else {
+                    WasmCache::new(128, artifacts)?
+                };
+                Ok(SystemContext::new(shared.clone(), cache))
+            })))));
+    }
     let writer = shared.create_writer();
     Ok(Node {
         system_context: Rc::new(system_context),
@@ -951,12 +976,21 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
             if actual == *expected {
                 report.checksums_equal += 1;
             } else {
+                let events = |checksum: &StateChecksum| match &checksum.eventsRoots {
+                    None => "none".to_string(),
+                    Some(roots) => {
+                        format!("{} {} {}", hex(&roots.events1), hex(&roots.events2), hex(&roots.events3))
+                    }
+                };
                 checksum_differs = Some(format!(
-                    "state checksum differs: service C++ {} / here {}; native C++ {} / here {}",
+                    "state checksum differs: service C++ {} / here {}; native C++ {} / here {}; \
+                     events 1 to 3 C++ {} / here {}",
                     hex(&expected.serviceRoot),
                     hex(&actual.serviceRoot),
                     hex(&expected.nativeRoot),
-                    hex(&actual.nativeRoot)
+                    hex(&actual.nativeRoot),
+                    events(expected),
+                    events(&actual)
                 ));
             }
         }

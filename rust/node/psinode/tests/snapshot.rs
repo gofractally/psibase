@@ -314,6 +314,7 @@ fn corruptions() -> Vec<Corruption> {
                 let checksum = psibase::StateChecksum {
                     serviceRoot: [0; 32],
                     nativeRoot: [0; 32],
+                    eventsRoots: None,
                 }
                 .key();
                 file.rows.retain(|r| r.db != FOOTER || r.key == checksum);

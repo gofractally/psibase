@@ -681,6 +681,13 @@ impl Node {
             }
             Some(trx) => {
                 self.production.transactions_pushed += 1;
+                // When this block is closed: a transaction whose index
+                // requests an index thread cannot finish by then (less
+                // the reserve) is put off, by this node's own judgement.
+                if let Some(end) = self.production.block_timer {
+                    let left = end.duration_since(SystemTime::now()).unwrap_or_default();
+                    self.chain.set_index_deadline(Instant::now() + left);
+                }
                 match self.chain.push_transaction(trx) {
                     Ok(Some(deferred)) => {
                         self.production.deferred_ids.insert(transaction_id(&deferred));

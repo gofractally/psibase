@@ -32,6 +32,23 @@ pub enum Error {
     /// block that had no room is not an invalid block (`fork_db.rs`
     /// `execute_fork`). Everywhere else it is an `Other`.
     StorageFull(String),
+    /// The store failed under a read or a write, and not for lack of room:
+    /// an I/O error, a damaged file, a store that is closed or read-only,
+    /// the caller's storage budget (every kind of `psinode_storage::Error`
+    /// but "full"). It says nothing of what was being read or written: it
+    /// is this node's. Kept apart for the index threads, where a node
+    /// whose store fails must stop and not take the failure for an
+    /// event's (`index_threads::is_node_failure`). Everywhere else it is
+    /// an `Other`.
+    Storage(String),
+    /// The engine could not do what it was asked, and no wasm outcome is
+    /// behind it: no instance could be made (no free slot in the pool),
+    /// or the engine reported something that is neither a trap nor a host
+    /// function's failure. It says nothing of the code that was to run.
+    /// Kept apart for the index threads, where an event's failure is a
+    /// fact every node must agree on (`index_threads::is_node_failure`).
+    /// Everywhere else it is an `Other`.
+    Engine(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -54,7 +71,13 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Timeout => f.write_str("transaction timed out"),
-            Error::Deferred(text) | Error::Other(text) | Error::StorageFull(text) => f.write_str(text),
+            Error::Deferred(text)
+            | Error::Other(text)
+            | Error::StorageFull(text)
+            | Error::Storage(text)
+            | Error::Engine(text) => {
+                f.write_str(text)
+            }
         }
     }
 }
@@ -74,7 +97,11 @@ impl From<crate::db::Error> for Error {
     fn from(e: crate::db::Error) -> Error {
         match &e {
             crate::db::Error::Storage(storage) if storage.is_storage_full() => Error::StorageFull(e.to_string()),
-            _ => Error::Other(e.to_string()),
+            // Whatever else the store itself reports is the store's
+            crate::db::Error::Storage(_) => Error::Storage(e.to_string()),
+            // A refusal of what was asked (a key that may not be
+            // written, a session that is not open): the caller's doing
+            crate::db::Error::Message(_) => Error::Other(e.to_string()),
         }
     }
 }
@@ -103,7 +130,11 @@ impl From<CallError> for Error {
                 // failure of a nested call that was not one of ours.
                 Err(other) => Error::Other(other.to_string()),
             },
-            other => Error::Other(other.to_string()),
+            // A trap is what the code did. So is an export that is
+            // missing.
+            other @ (CallError::Trap { .. } | CallError::NoExport(_)) => Error::Other(other.to_string()),
+            // What is left is the engine's own.
+            other @ (CallError::Instantiation(_) | CallError::Engine(_)) => Error::Engine(other.to_string()),
         }
     }
 }

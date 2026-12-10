@@ -102,6 +102,8 @@ pub fn without_proofs(block: &psibase::SignedBlock) -> Vec<u8> {
             subjectiveData: block.block.subjectiveData.clone(),
             proofHash: block.block.proofHash,
             proofs: None,
+            // (needed to execute the block: it stays)
+            failedEvents: block.block.failedEvents.clone(),
         },
         signature: block.signature.clone(),
         auxConsensusData: block.auxConsensusData.clone(),

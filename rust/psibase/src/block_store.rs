@@ -15,6 +15,8 @@
 //! part: transactions                  the PSSZ of vector<nested<Transaction>>
 //! part: subjectiveData                the PSSZ of vector<vector<bytes>>
 //! part: proofs                        the PSSZ of vector<vector<bytes>>
+//! [part: failedEvents]                the record of failed events, always `01`; only
+//!                                     where the block has one (header-v2.md, section 10)
 //!
 //! part = 00                           absent (the proofs only)
 //!      | 01 le32(n) bytes             as it is, n bytes
@@ -147,6 +149,11 @@ fn put_proofs(out: &mut Vec<u8>, block: &Block) {
         Some(proofs) => put_plain(out, &psio::to_pssz(proofs)),
         None => out.push(PART_ABSENT),
     }
+    // The record of failed events: a fourth part, as it is, and only
+    // where the block has one. A row without it ends with the proofs.
+    if let Some(record) = &block.failedEvents {
+        put_plain(out, record);
+    }
 }
 
 /// The block as it is stored, as this library chooses to write it:
@@ -223,6 +230,22 @@ impl<'a> Reader<'a> {
             _ => Err(StoredBlockError("a part of an unknown kind")),
         }
     }
+    /// What follows the proofs part: nothing, or the record of failed
+    /// events as it is (`01`), and nothing after it.
+    fn failed_events(&mut self) -> Result<Option<&'a [u8]>, StoredBlockError> {
+        if self.0.is_empty() {
+            return Ok(None);
+        }
+        // (anything but `01` there is not a part of the row)
+        if self.0[0] != PART_PLAIN {
+            return Err(StoredBlockError("it has bytes after its last part"));
+        }
+        let (_, _, record) = self.raw_part()?;
+        if !self.0.is_empty() {
+            return Err(StoredBlockError("it has bytes after its last part"));
+        }
+        Ok(Some(record))
+    }
     fn header(&mut self) -> Result<&'a [u8], StoredBlockError> {
         match self.take(1, "it is empty")?[0] {
             STORED_BLOCK_FORM => {}
@@ -244,20 +267,21 @@ pub fn stored_header(row: &[u8]) -> Result<BlockHeader, StoredBlockError> {
     psio::from_pssz(stored_header_bytes(row)?).map_err(|_| StoredBlockError("its header is not a header"))
 }
 
-/// The kinds of the three parts of a row (transactions, subjective data,
-/// proofs) and the length each has when inflated. Nothing is inflated,
-/// and the parts are not looked into.
-pub fn stored_parts(row: &[u8]) -> Result<[(u8, usize); 3], StoredBlockError> {
+/// The kinds of the parts of a row (transactions, subjective data,
+/// proofs, failed events) and the length each has when inflated. Nothing
+/// is inflated, and the parts are not looked into. A row without a failed
+/// events part has `PART_ABSENT` and 0 for it.
+pub fn stored_parts(row: &[u8]) -> Result<[(u8, usize); 4], StoredBlockError> {
     let mut reader = Reader(row);
     reader.header()?;
     reader.take(32, "it ends in proofHash")?;
-    let mut parts = [(PART_ABSENT, 0); 3];
-    for part in &mut parts {
+    let mut parts = [(PART_ABSENT, 0); 4];
+    for part in &mut parts[..3] {
         let (kind, n, _) = reader.raw_part()?;
         *part = (kind, n);
     }
-    if !reader.0.is_empty() {
-        return Err(StoredBlockError("it has bytes after its last part"));
+    if let Some(record) = reader.failed_events()? {
+        parts[3] = (PART_PLAIN, record.len());
     }
     Ok(parts)
 }
@@ -281,12 +305,10 @@ pub fn compress_stored(row: &[u8]) -> Result<Option<Vec<u8>>, StoredBlockError> 
             _ => out.extend_from_slice(&before[..before.len() - reader.0.len()]),
         }
     }
-    // The proofs, and nothing after them.
+    // The proofs and the failed events, as they are, and nothing after.
     let before = reader.0;
     reader.raw_part()?;
-    if !reader.0.is_empty() {
-        return Err(StoredBlockError("it has bytes after its last part"));
-    }
+    reader.failed_events()?;
     out.extend_from_slice(before);
     Ok((out.len() < row.len()).then_some(out))
 }
@@ -302,12 +324,13 @@ pub fn stored_without_proofs(row: &[u8]) -> Result<Vec<u8>, StoredBlockError> {
     reader.raw_part()?;
     let kept = row.len() - reader.0.len();
     reader.raw_part()?;
-    if !reader.0.is_empty() {
-        return Err(StoredBlockError("it has bytes after its last part"));
-    }
-    let mut out = Vec::with_capacity(kept + 1);
+    // (the failed events stay: a node needs them to execute the block)
+    let after = reader.0;
+    reader.failed_events()?;
+    let mut out = Vec::with_capacity(kept + 1 + after.len());
     out.extend_from_slice(&row[..kept]);
     out.push(PART_ABSENT);
+    out.extend_from_slice(after);
     Ok(out)
 }
 
@@ -333,9 +356,7 @@ pub fn from_stored(row: &[u8]) -> Result<Block, StoredBlockError> {
     let transactions = reader.part()?.ok_or(StoredBlockError("it has no transactions part"))?;
     let subjective = reader.part()?.ok_or(StoredBlockError("it has no subjective data part"))?;
     let proofs = reader.part()?;
-    if !reader.0.is_empty() {
-        return Err(StoredBlockError("it has bytes after its last part"));
-    }
+    let failed_events = reader.failed_events()?.map(<[u8]>::to_vec);
     let block = Block {
         header,
         transactions: psio::from_pssz(&transactions).map_err(|_| StoredBlockError("its transactions part is not a list of transactions"))?,
@@ -344,6 +365,7 @@ pub fn from_stored(row: &[u8]) -> Result<Block, StoredBlockError> {
         proofs: proofs
             .map(|p| psio::from_pssz(&p).map_err(|_| StoredBlockError("its proofs part is not a list of lists")))
             .transpose()?,
+        failedEvents: failed_events,
     };
     block.check_sections().map_err(|_| StoredBlockError("its parts differ in length"))?;
     Ok(block)

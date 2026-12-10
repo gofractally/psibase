@@ -393,10 +393,6 @@ pub fn create_snapshot(shared: &SharedDatabase, options: Options, out: &mut dyn 
     let service_root = merkle.root();
     write_db(&database, DbId::Native, &mut out, Some(&mut merkle))?;
     let native_root = merkle.root();
-    let state = StateChecksum {
-        serviceRoot: service_root,
-        nativeRoot: native_root,
-    };
     let mut need_signatures = Vec::new();
     let mut need_commit = Vec::new();
     if options.blocks {
@@ -416,6 +412,30 @@ pub fn create_snapshot(shared: &SharedDatabase, options: Options, out: &mut dyn 
     if options.blocks {
         write_db(&database, DbId::BlockProof, &mut out, None)?;
     }
+    // Rust only: the `events` databases of index threads 1 to 3, after the
+    // databases with lower numbers: every row the state holds. An empty
+    // database writes nothing, so a chain without index requests has the
+    // file it had.
+    let mut events_roots = [Checksum256::default(); 3];
+    let mut events_rows = [0u64; 3];
+    for (i, db) in psinode_native::fork_db::SNAPSHOT_EVENTS_DBS.into_iter().enumerate() {
+        let mut merkle = KvMerkle::new();
+        let mut failed = None;
+        native(psinode_native::fork_db::events_rows(&database, db, &[], &mut |key, value| {
+            if let Err(e) = out.row(db as u32, key, value) {
+                failed = Some(e);
+                return Ok(false);
+            }
+            merkle.push(key, value).map_err(|e| psinode_native::error::Error::msg(e.to_string()))?;
+            events_rows[i] += 1;
+            Ok(true)
+        }))?;
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        events_roots[i] = merkle.root();
+    }
+    let state = StateChecksum::with_events(service_root, native_root, events_roots, events_rows);
     write_block_data(shared, &need_commit, &mut out)?;
     // write_footer
     out.row(SNAPSHOT_FOOTER_ID, &state.key(), &psio::to_pssz(&state))?;
@@ -670,6 +690,7 @@ mod tests {
         let state = StateChecksum {
             serviceRoot: [1; 32],
             nativeRoot: [2; 32],
+            eventsRoots: None,
         };
         let packed = psio::to_pssz(&state);
         out.row(SNAPSHOT_FOOTER_ID, &state.key(), &packed).unwrap();

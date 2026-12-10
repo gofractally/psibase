@@ -1,0 +1,36 @@
+# The rule of db::open for the `service` database (packages/system/Db/src/Db.cpp),
+# which the node applies itself on an index thread
+# (psinode-native/src/db_mode.rs, standard_open_allowed; the test standard_open_vectors reads this file).
+# Run the same lines against Db::open(DbId::service, prefix, mode) with the caller as sender.
+#
+# Tab-separated: caller (the account's number), prefix (hex; "-" is the empty prefix),
+# mode (1 read, 2 write, 3 both; anything else is no mode), allowed or refused.
+# The key of an account is its number as 8 bytes, most significant first.
+# 351191174077921280 is alice (key 04DFAE831B2AB800); 351191174077921281 differs
+# from it in the last byte only; 055E340B1BA42900 is bob's key.
+# "refused" for mode 0 and 4: Db::open passes the prefix rule and the node's kvOpen refuses the mode.
+351191174077921280	04DFAE831B2AB800	3	allowed
+351191174077921280	04DFAE831B2AB800	2	allowed
+351191174077921280	04DFAE831B2AB800	1	allowed
+351191174077921280	04DFAE831B2AB8000001	3	allowed
+351191174077921280	04DFAE831B2AB8000001	1	allowed
+351191174077921280	-	3	refused
+351191174077921280	-	2	refused
+351191174077921280	-	1	refused
+351191174077921280	04DFAE831B2AB8	1	allowed
+351191174077921280	04DFAE831B2AB8	2	refused
+351191174077921280	04DFAE831B2AB8	3	refused
+351191174077921280	04DFAE831B2A	1	refused
+351191174077921280	04DFAE831B2AB801	1	allowed
+351191174077921280	04DFAE831B2AB80100	1	allowed
+351191174077921280	04DFAE831B2AB801	2	refused
+351191174077921280	04DFAE831B2AB80100	3	refused
+351191174077921280	055E340B1BA42900	1	refused
+351191174077921280	055E340B1BA42900	2	refused
+351191174077921280	055E340B1BA42900	3	refused
+351191174077921281	04DFAE831B2AB800	1	allowed
+351191174077921281	04DFAE831B2AB800	2	refused
+351191174077921281	04DFAE831B2AB800	3	refused
+351191174077921281	04DFAE831B2AB801	3	allowed
+351191174077921280	04DFAE831B2AB800	0	refused
+351191174077921280	04DFAE831B2AB800	4	refused

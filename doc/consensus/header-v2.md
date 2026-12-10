@@ -9,10 +9,16 @@ where a header is held and in which bytes, what the C++ node has to build,
 and what had to change in either piece of work for both to stand in one
 node. The detail of each stays in its own file.
 
-**State:** the Rust node implements it (branch `claude/rs-header-v2`). The
+**State:** the Rust node implements it, together with index threads
+(branch `claude/rs-index-v2`; section 10 is where the two meet). The
 C++ node has `trxMerkleRoot` and no `previousDelta`: no block of one node is
 a block of the other until it has both. There are no chains of an earlier
 form to carry over: a node accepts this header and no other.
+
+Owner, 2026-12-09, on landing index threads and this header as one change:
+"together, index databases are just state their deltas need streamed like
+all other state." The owner is leaving the C++ code base behind until the
+Rust node is stable: nothing here waits for a C++ twin.
 
 The vectors are `vectors/block-header-v2.json`.
 
@@ -210,9 +216,10 @@ A node without proofs sections (`block-proofs = none`) makes and checks
 state deltas as any node does: no proof is read by a transaction, so the
 delta does not depend on the section.
 
-The databases do not meet. A delta numbers the databases it holds itself
+A delta numbers the databases it holds itself
 (0 `native`, 1 `service`, 2 to 5 `events0` to `events3`) and holds the
-writes to `native` and `service` only. The block log (and so the rewriting
+writes to `native`, `service` and `events1` to `events3` (section 10,
+M4; `events0`, number 2, is in no block's delta). The block log (and so the rewriting
 of a row in a later block's commit, when its compressed form is ready) is
 in no delta, and neither are the light records, which are not written
 through a block's session at all; 96 to 98 are not numbers of the delta
@@ -398,8 +405,19 @@ branches, as expected.
    Built against this tree's `rust/psibase` the re-encoding gives the
    right bytes today; a module built with a `BlockHeader` that lacks a
    member the header has does not.
+6. **A stored row can have a fourth part** (section 10, S8). Nothing
+   under `packages/` reads past the header of a row today
+   (`storedRowHeaderSlice` reads the header, which is where it was). A
+   service that reads the sections of a row, when one is written, must
+   take a row that ends after the proofs part and a row with a fourth
+   part `01`. A Rust service built against `rust/psibase` gets the member
+   `Block::failedEvents` from `from_stored`. No struct literal of `Block`
+   is under `packages/`.
 
 ## 9. Not verified
+
+(Written before index threads were combined with this header. Section 10
+has what was run since.)
 
 - The two together on running nodes. The tests run are the cargo tests
   of both pieces of work and of the light records, the hold and the fork
@@ -412,3 +430,171 @@ branches, as expected.
 - A node that joined by deltas has no block log below where it joined,
   and so no row in `firstBlock` and no producer change records from
   before: neither piece of work says what its light records are.
+
+## 10. Where index threads meet the header (the meeting rule)
+
+Index threads (`rust/node/psinode-native/INDEX-THREADS.md`) run a block's
+index requests on threads of their own, in the databases `events1`,
+`events2`, `events3` (`DbId` 17, 18, 19). They give the block three
+things: the record of the index requests that failed, the header's
+`eventMerkleRoot` on a chain with a root service, and the writes to the
+three databases. This section says where each goes in a block of this
+header. The rules are M1 to M5.
+
+### M1. The join comes first
+
+The **join** is the point where the thread that builds or executes the
+block has waited for every index thread to finish the block's index
+requests, the root service's `endBlock` and the removal of erased rows.
+
+1. The join happens when the block is closed, before anything of the
+   header is decided.
+2. After the join, in this order: the record of failed events is known
+   (M2); `executionHash` and `trxHash` are finished (M3);
+   `eventMerkleRoot` is set; the id is computed; the block is signed.
+3. The writes of the index threads enter the block's write log after the
+   join and before the block's delta is closed (M5).
+
+In the Rust node the join is the first thing
+`BlockContext::write_revision` does.
+
+### M2. The record of failed events is a block section
+
+```
+Block {
+    header:         BlockHeader
+    transactions:   vector<nested<Transaction>>
+    subjectiveData: vector<vector<bytes>>
+    proofHash:      Checksum256
+    proofs:         optional<vector<vector<bytes>>>
+    failedEvents:   optional<bytes>                  // new, last
+}
+```
+
+1. `failedEvents` is the block's record of failed events, in the form
+   INDEX-THREADS.md defines ("The record of failed events": one byte that
+   says what a set bit means, the count of the block's index requests in
+   16 bits, one bit an index request). It is a few kilobytes at most.
+2. It is **not** in any transaction's subjective data. (Before this
+   header it was the last entry of the subjective data of the block's
+   first transaction. That place is gone: a transaction's subjective data
+   is hashed when the transaction joins the block, and the record is
+   known only at the join.)
+3. **Present exactly when at least one index request of the block
+   failed.** A block without index requests, and a block all of whose
+   index requests were indexed, has the member absent.
+4. It is the last member of `Block` and optional. PSSZ leaves an absent
+   last optional member out. So a block without the section has exactly
+   the bytes, the header and the id of a block of `block-sections.md`:
+   nothing of sections 1 to 9 changes for such a block.
+5. A block with the section and without its proofs section has a place
+   for `proofs` in its fixed part (the member is no longer the last one).
+   The vectors hold the bytes (`vectors/block-sections.json`,
+   `failedEvents`).
+6. The producer writes the section at the join. A node that follows, a
+   node that replays its block log and a tool read the record from the
+   section and from nowhere else.
+
+### M3. What in the header commits to it
+
+`executionHash` (`block-sections.md`, section 2) covers the section.
+With `F` the bytes of `failedEvents`:
+
+```
+executionHash = SHA-256(
+    for i in 0 .. n-1:  le32(length of T[i])  T[i]  list(S[i])
+    then, if failedEvents is present:  ff ff ff ff  le32(length of F)  F
+)
+proofHash = SHA-256( for i in 0 .. n-1:  list(P[i]) )        // unchanged
+trxHash   = SHA-256( executionHash  proofHash )              // unchanged
+```
+
+1. With the section absent nothing is added: `executionHash`, `trxHash`
+   and the id are those of the block without index requests.
+2. The four bytes `ff ff ff ff` stand where the length of a further
+   transaction would stand. No transaction is 4,294,967,295 bytes long (a
+   block is at most 16 MiB), so no body with the section hashes the bytes
+   of a body without it.
+3. The hash is still fed in order. A producer feeds each transaction as
+   it joins the block and feeds the section once, after the join (M1).
+4. `proofHash` does not cover the section. The section is needed to
+   compute the state, the proofs are not.
+5. The header has no new member.
+
+### M4. Where the section is held, sent and checked
+
+| Where | Form |
+|---|---|
+| `Block`, `SignedBlock`, `BlockMessage` (34), a snapshot file with `--blocks` | The member `failedEvents` of the PSSZ |
+| The block log, `BlockPartsMessage` (47) | A fourth part of the stored block (below) |
+| A block sent or stored without its proofs section | **The section is there.** A node that executes blocks needs it. Leaving the proofs off does not touch it |
+| A header-only block (`Block::header_only`, a snapshot without `--blocks`) | Absent, like the rest of the body |
+
+The stored block (`block-sections.md`, section 11) with the section:
+
+```
+row  = 01
+       le32(n) header
+       proofHash
+       part                 transactions
+       part                 subjectiveData
+       part                 proofs
+       [ 01 le32(n) bytes ] failedEvents: the record's bytes
+```
+
+- **S8.** A row without the section ends after the proofs part: the
+  bytes it had. A row with the section has a fourth part after the
+  proofs part. The fourth part is always `01` (as it is). Any other
+  byte after the proofs part is refused like any byte after a row's
+  last part (`it has bytes after its last part`): `00` and `02` are not
+  forms of the fourth part. Nothing follows the fourth part.
+- The form byte stays `01`. No row of an earlier form exists.
+- The compressor does not touch the fourth part. `stored_without_proofs`
+  (the row sent to a peer that asked for no proofs) keeps it.
+- W5, step 1: the length of the fourth part is added to the sum that is
+  held to 16 MiB.
+
+The order of the checks, for a block a node is given:
+
+| When | Check | Refused with |
+|---|---|---|
+| Arrival (R7, step 3) | `executionHash` is computed with the section as M3 says, and `trxHash` must be the header's | `block body does not match trxHash` |
+| Before the block's first transaction runs | The section, if present, is a valid record: the one record of what it says (INDEX-THREADS.md, `unpack_record`) | `the block's record of failed events is not valid` |
+| At the join | The record's count is the number of index requests the block made; an absent section on a block where an index request failed here, a marked request that was indexed here, an unmarked request that failed here, and a marked request of the thread that cannot fail each refuse the block | `the block's record of failed events does not match its index requests`, or the index thread's own message |
+| After the join | The header the node built (with `eventMerkleRoot`) must have the block's id | as before |
+
+A node does not hash the body twice (R7): the hash checked at arrival
+covers the section, and execution holds the node's own failures to the
+section.
+
+### M5. The events databases are state like any other
+
+1. **In the state delta.** A block's delta holds the block's writes to
+   `events1`, `events2`, `events3` as delta databases 3, 4, 5
+   (`state-deltas.md`, section 14). The record kinds, the key order and
+   the order of the databases are the delta format's: nothing is special.
+2. `events0` (delta number 2, `DbId::WriteOnly`, the history index) is in
+   no block's delta. It is each node's own and is not consensus.
+3. **When the writes enter the write log.** An index thread keeps the
+   records of its own writes while it works. The thread that executes
+   the block appends them to the block's write log after the join and
+   before the delta is closed. A failed event's writes were undone on
+   its thread and are not in the records.
+4. **A node built from deltas holds the same events databases, byte for
+   byte, as one built by running the blocks or from a snapshot**: the
+   same rows with the same values in `events1` to `events3`, and so the
+   same roots.
+5. **In the header, through `previousDelta`.** The header of block N + 1
+   names the delta of block N, so it commits to every write block N made
+   to the events databases. `eventMerkleRoot` is another thing: the root
+   the chain's root service reported, computed by that service.
+6. **In the state checksum.** `StateChecksum.eventsRoots` holds the roots
+   of the three databases as a whole (INDEX-THREADS.md, "Snapshots and
+   the signed state checksum"). A delta holds one block's changes; a root
+   holds the whole database. Neither can be computed from the other
+   alone, so both stay: nothing is redundant.
+
+### What was built and run
+
+`rust/node/psinode-native/INDEX-THREADS.md`, "With header v2", has the
+list of tests and the live runs.

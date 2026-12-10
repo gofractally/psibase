@@ -98,6 +98,10 @@ pub struct LocalConfig {
     /// `HttpConfig::validate_host_config` for this thread: a request served
     /// here that writes the host configuration is checked here.
     pub validate_host_config: Option<psinode_native::db::SharedValidateHostConfig>,
+    /// The node has index threads: a thread that tries a transaction runs
+    /// its index requests too, and what they took is what the producer
+    /// allows for them (`IndexThreads::for_trials`).
+    pub trial_indexing: Option<psinode_native::index_threads::TrialIndexing>,
 }
 
 /// How requests are spread over threads. Every number is a node option
@@ -660,6 +664,10 @@ impl LocalExec {
         .map_err(|e| e.to_string())?;
         let system = Rc::new(SystemContext::new(database, cache));
         *system.usage.borrow_mut() = usage;
+        if let Some(node) = &config.trial_indexing {
+            *system.index_threads.borrow_mut() =
+                Some(Rc::new(psinode_native::index_threads::IndexThreads::for_trials(node.clone())));
+        }
         let budget = clock.register();
         *system.thread_budget.borrow_mut() = Some(budget.clone());
         let logs: Rc<RefCell<Vec<(Level, String)>>> = Rc::new(RefCell::new(Vec::new()));

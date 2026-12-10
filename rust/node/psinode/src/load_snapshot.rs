@@ -491,11 +491,16 @@ fn read_rows(
     const BLOCK_LOG: u32 = DbId::BlockLog as u32;
     const BLOCK_PROOF: u32 = DbId::BlockProof as u32;
     const NATIVE_SUBJECTIVE: u32 = DbId::NativeSubjective as u32;
+    // Rust only: the `events` databases of index threads 1 to 3
+    const EVENTS: [u32; 3] = [DbId::Events1 as u32, DbId::Events2 as u32, DbId::Events3 as u32];
+    let mut events = [KvMerkle::new(), KvMerkle::new(), KvMerkle::new()];
+    let mut events_rows = [0u64; 3];
     let mut current_db = 0u32;
     let mut merkle = KvMerkle::new();
     while let Some(db) = stream.try_u32() {
         match db {
             SERVICE | NATIVE | BLOCK_LOG | BLOCK_PROOF | NATIVE_SUBJECTIVE | SNAPSHOT_FOOTER_ID => {}
+            db if EVENTS.contains(&db) => {}
             _ => return refuse(format!("Unexpected database id: {db}")),
         }
         if db != current_db {
@@ -542,6 +547,15 @@ fn read_rows(
                     *rows.entry(db).or_default() += 1;
                 }
             }
+            db if EVENTS.contains(&db) => {
+                let i = EVENTS.iter().position(|events| *events == db).expect("one of the three");
+                events[i]
+                    .push(key, value)
+                    .map_err(|_| Refused("Keys must be inserted in increasing order".to_string()))?;
+                events_rows[i] += 1;
+                native(database.kv_put_raw(psinode_native::fork_db::SNAPSHOT_EVENTS_DBS[i], key, value))?;
+                *rows.entry(db).or_default() += 1;
+            }
             _ => {
                 merkle
                     .push(key, value)
@@ -552,6 +566,15 @@ fn read_rows(
             }
         }
     }
+    // The roots of the `events` databases as the file has them; none when
+    // it has no such row.
+    let [mut events1, mut events2, mut events3] = events;
+    *hash = StateChecksum::with_events(
+        hash.serviceRoot,
+        hash.nativeRoot,
+        [events1.root(), events2.root(), events3.root()],
+        events_rows,
+    );
     Ok(())
 }
 
@@ -825,12 +848,16 @@ pub fn load_snapshot(system_context: &Rc<SystemContext>, bytes: &[u8], notes: &m
     clear_db(&database, DbId::Service)?;
     clear_db(&database, DbId::Native)?;
     clear_db(&database, DbId::WriteOnly)?;
+    for db in psinode_native::fork_db::SNAPSHOT_EVENTS_DBS {
+        clear_db(&database, db)?;
+    }
     let mut footer = SnapshotFooter::default();
     // (C++: not initialized; a root that is never computed is whatever was
     // on the stack. Zero here.)
     let mut hash = StateChecksum {
         serviceRoot: Checksum256::default(),
         nativeRoot: Checksum256::default(),
+        eventsRoots: None,
     };
     let mut blocks = Vec::new();
     let mut rows = BTreeMap::new();
@@ -850,6 +877,9 @@ pub fn load_snapshot(system_context: &Rc<SystemContext>, bytes: &[u8], notes: &m
     )?;
     match &footer.hash {
         Some(footer_hash) => {
+            if !footer_hash.is_canonical() {
+                return refuse("Snapshot checksum is not in its one form");
+            }
             if *footer_hash != hash {
                 return refuse("Snapshot checksum failed");
             }

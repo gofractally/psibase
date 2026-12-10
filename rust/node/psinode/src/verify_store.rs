@@ -31,9 +31,13 @@ impl Verified {
     }
 }
 
-const CHAIN_DATABASES: [DbId; 6] = [
+const CHAIN_DATABASES: [DbId; 9] = [
     DbId::Service,
     DbId::WriteOnly,
+    // (the databases of index threads 1 to 3)
+    DbId::Events1,
+    DbId::Events2,
+    DbId::Events3,
     DbId::Native,
     DbId::BlockLog,
     DbId::BlockProof,

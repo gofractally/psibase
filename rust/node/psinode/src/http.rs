@@ -562,6 +562,12 @@ fn hub_main(
         *system.usage.borrow_mut() = args.usage.clone();
         *system.ui_events.borrow_mut() = args.ui_events.clone();
         *system.watchdog_manager.borrow_mut() = args.watchdog.clone();
+        // (trial runs of index requests, and the node's record of its
+        // index threads for `/native/admin/perf`)
+        if let Some(node) = args.threads.local.as_ref().and_then(|local| local.trial_indexing.clone()) {
+            *system.index_threads.borrow_mut() =
+                Some(Rc::new(psinode_native::index_threads::IndexThreads::for_trials(node)));
+        }
         let http = hub_config(&args, &system, &events);
         let writer: WriterPtr = system.shared_database.create_writer();
         let node = psinode_http::prepare(
@@ -705,6 +711,7 @@ impl Http {
                 cache_size: 128,
                 logger: Arc::new(log),
                 validate_host_config: Some(admin.validator()),
+                trial_indexing: system.index_threads.borrow().as_ref().and_then(|threads| threads.trial_indexing()),
             }),
             router: psinode_native::socket::SocketRouter::new(),
             usage: system.usage.borrow().clone(),

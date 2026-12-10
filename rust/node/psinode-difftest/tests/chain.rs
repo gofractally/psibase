@@ -390,6 +390,7 @@ fn state_root_matches_the_signed_checksum() {
         let actual = StateChecksum {
             serviceRoot: root(DbId::Service),
             nativeRoot: root(DbId::Native),
+            eventsRoots: None,
         };
         assert_eq!(actual, expected, "{}", name);
         println!(

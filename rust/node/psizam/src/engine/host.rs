@@ -132,6 +132,13 @@ impl HostRet for u32 {
     }
 }
 
+impl HostRet for u64 {
+    const TYPES: &'static [u8] = &[I64];
+    fn store(self, values: &mut [MaybeUninit<ValRaw>]) {
+        values[0].write(ValRaw::i64(self as i64));
+    }
+}
+
 impl HostRet for i32 {
     const TYPES: &'static [u8] = &[I32];
     fn store(self, values: &mut [MaybeUninit<ValRaw>]) {
@@ -201,6 +208,14 @@ macro_rules! host_functions {
         /// budget, and the means to re-enter. An `Err` ends the call into
         /// wasm that led here and is handed, unchanged, to whoever made it.
         pub trait Host: Sized + 'static {
+            /// Called before each host function, with the name a module
+            /// imports it by: the host may refuse the call or take gas
+            /// for it ([`HostContext::charge_gas`]). An `Err` ends the
+            /// call as an `Err` of the function would.
+            #[inline]
+            fn enter(_cx: &mut HostContext<'_, Self>, _name: &'static str) -> HostResult<()> {
+                Ok(())
+            }
             $( $(#[$doc])*
                fn $rust(cx: &mut HostContext<'_, Self>, $($arg: $ty),*) -> HostResult<$ret>; )*
         }
@@ -219,6 +234,7 @@ macro_rules! host_functions {
                     call: |cx, values| {
                         // Only functions with a pointer argument look the
                         // memory up.
+                        T::enter(cx, $name)?;
                         let size = if NEEDS_MEMORY { cx.memory_shape() } else { (0, false) };
                         #[allow(unused_mut)]
                         let mut slot = 0usize;
@@ -290,6 +306,23 @@ host_functions! {
     local fn socket_subscribe = "socketSubscribe" (fd: i32, subscription: Span) -> i32;
     local fn events_region = "eventsRegion" (region: Span) -> u32;
     local fn events_wait = "eventsWait" (region: Span, consumed: u32) -> u32;
+    /// An index request (`psinode-native/INDEX-THREADS.md`): the event
+    /// `key` -> `value` (`flags` bit 0: a tombstone, no value) for the
+    /// index service `service` on index thread `thread`, with the stated
+    /// `gas`. Returns the event's number in the block.
+    chain fn index_event = "indexEvent" (gas: u64, thread: u32, service: u64, key: Span, value: Span, flags: u32) -> u32;
+    /// On an index thread: the root (32 bytes) that thread reports for the
+    /// block.
+    chain fn index_set_root = "indexSetRoot" (root: Span) -> ();
+    /// In a transaction: the sum of the gas stated in the index requests
+    /// the transaction has made so far (those to the thread of the
+    /// services that cannot fail state none). For the service that bills
+    /// it, where it reads the transaction's CPU time.
+    chain fn index_gas_stated = "indexGasStated" () -> u64;
+    /// The SHA-256 of `data`, written to the 32 bytes at `out`. A function
+    /// of its input alone: the same in every kind of run, and no state is
+    /// kept between calls (the whole input is given in one call).
+    chain fn sha256 = "sha256" (data: Span, out: Ptr<[u8; 32]>) -> ();
 }
 
 /// The host functions of `T` as an engine registers them, after checking
@@ -305,6 +338,11 @@ pub fn host_imports<T: Host>() -> Result<Vec<Import<T>>, String> {
             crate::admission::LOCAL_HOST_FUNCTIONS
                 .iter()
                 .map(|f| (f, true)),
+        )
+        .chain(
+            crate::admission::INDEX_HOST_FUNCTIONS
+                .iter()
+                .map(|f| (f, false)),
         );
     let mut count = 0;
     for (index, (function, local)) in table.enumerate() {

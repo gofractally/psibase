@@ -283,6 +283,7 @@ fn state_signature_preimage() {
         let state = StateChecksum {
             serviceRoot: bytes(&vector, "serviceRoot").try_into().unwrap(),
             nativeRoot: bytes(&vector, "nativeRoot").try_into().unwrap(),
+            eventsRoots: None,
         };
         assert_eq!(message.state, state, "{}", name);
         let packed = psio::to_pssz(&state);

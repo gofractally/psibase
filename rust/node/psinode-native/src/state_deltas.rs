@@ -481,14 +481,12 @@ pub fn apply(database: &Database, bytes: &[u8]) -> Result<Applied> {
     let mut reader = Reader::new(bytes).map_err(malformed)?;
     let mut applied = Applied { first_block: reader.first_block, last_block: reader.last_block, records: [0; 3] };
     // The reader has refused every number the form does not define. Of
-    // those it defines this node applies native and service: an events
-    // database (2 to 5) is refused here, since `events0` in this node is
-    // the history index, each node's own, and it has no `events1` to
-    // `events3`.
+    // those it defines this node applies all but `events0` (2), which
+    // here is the history index, each node's own.
     let covered = |database: u32| {
         state_delta::database_of(database).filter(|db| state_delta::is_covered(*db)).ok_or_else(|| {
             Error::msg(format!(
-                "state delta: database {database} (events{}) is in the delta and this node cannot apply an events database yet",
+                "state delta: database {database} (events{}) is in the delta and is no part of the chain's state",
                 database.saturating_sub(state_delta::EVENTS0)
             ))
         })

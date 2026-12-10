@@ -17,7 +17,7 @@ use common::{open, Harness};
 use psibase::{
     AccountNumber, BftConsensus, Block, BlockHeader, BlockInfo, CftConsensus, Checksum256, Claim,
     Consensus, ConsensusData, DbId, JointConsensus, PendingConsensus, Producer, ProducerChangeFinality,
-    ProducerChangeRecord, SignedBlock, StateSignature, StatusRow,
+    ProducerChangeRecord, SignedBlock, StateChecksum, StateSignature, StatusRow,
 };
 use psinode_native::db::Database;
 use psinode_native::fork_db::{
@@ -603,10 +603,29 @@ fn headers_of(source: &Script, nums: &[u32]) -> Vec<SignedBlock> {
 /// A new node is given `headers` and then a snapshot whose state is of
 /// block `head` of `source`'s chain. Returns the node, and how it ended.
 fn join(source: &Script, headers: &[SignedBlock], head: u32) -> (tempfile::TempDir, ForkDb, Result<(), String>) {
+    let (dir, chain, result) = join_with(source, headers, head, &[], None);
+    (dir, chain, result.map(|_| ()))
+}
+
+/// One more part of a snapshot: the database's number, the part's two
+/// bounds, and its rows.
+type Part = (u32, Vec<u8>, Vec<u8>, Vec<(Vec<u8>, Vec<u8>)>);
+
+/// `join`, with `parts` after the parts of `service` and `native`, and
+/// with `claimed` as the state checksum the producers signed (`None`: the
+/// checksum of what was loaded). Returns the checksum that was given to
+/// the loader.
+fn join_with(
+    source: &Script,
+    headers: &[SignedBlock],
+    head: u32,
+    parts: &[Part],
+    claimed: Option<&StateChecksum>,
+) -> (tempfile::TempDir, ForkDb, Result<StateChecksum, String>) {
     let dir = tempfile::tempdir().unwrap();
     let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
     let mut chain = ForkDb::new(system_context.clone()).unwrap();
-    let result = (|| -> Result<(), String> {
+    let result = (|| -> Result<StateChecksum, String> {
         let mut validator = Box::new(chain.light_validate().map_err(|e| e.to_string())?);
         for header in headers {
             chain
@@ -641,7 +660,21 @@ fn join(source: &Script, headers: &[SignedBlock], head: u32) -> (tempfile::TempD
                 [(key.as_slice(), value.as_slice())].into_iter(),
             )
             .map_err(|e| e.to_string())?;
-        let hash = build_state_checksum(&system_context, &loader.revision).map_err(|e| e.to_string())?;
+        for (db, low, high, rows) in parts {
+            chain
+                .add_to_snapshot(
+                    &mut loader,
+                    *db,
+                    low.clone(),
+                    high.clone(),
+                    rows.iter().map(|(key, value)| (key.as_slice(), value.as_slice())),
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        let hash = match claimed {
+            Some(claimed) => claimed.clone(),
+            None => build_state_checksum(&system_context, &loader.revision).map_err(|e| e.to_string())?,
+        };
         let signatures: Vec<StateSignature> = ["a", "e"]
             .iter()
             .map(|name| StateSignature {
@@ -652,7 +685,7 @@ fn join(source: &Script, headers: &[SignedBlock], head: u32) -> (tempfile::TempD
             .collect();
         let applied = chain.apply_snapshot(loader, &hash, &signatures).map_err(|e| e.to_string())?;
         assert_eq!(applied, Some(info.blockId));
-        Ok(())
+        Ok(hash)
     })();
     (dir, chain, result)
 }
@@ -735,6 +768,141 @@ fn a_node_that_joins_from_a_snapshot_has_the_first_block_and_the_producer_change
     let chain = ForkDb::new(system_context).unwrap();
     assert_eq!(chain.light_records(DbId::ProducerChange).unwrap(), source_changes);
     assert_eq!(chain.light_records(DbId::FirstBlock).unwrap(), source.rows(DbId::FirstBlock));
+}
+
+/// The rows of one database of the node's head state.
+fn head_rows(chain: &ForkDb, db: DbId) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let state = chain.get_head_state();
+    let database = Database::new(chain.system_context().shared_database.clone(), state.revision.clone().unwrap());
+    let _session = database.start_read().unwrap();
+    let mut rows = Vec::new();
+    let mut from = Vec::new();
+    while let Some(row) = database.kv_greater_equal_raw(db, &from, 0).unwrap() {
+        from.clone_from(&row.key);
+        from.push(0);
+        rows.push((row.key, row.value));
+    }
+    rows
+}
+
+/// A node that joins from a snapshot through the loader a peer's parts go
+/// through (`start_snapshot`, `add_to_snapshot`, `apply_snapshot`) takes
+/// the `events` databases of index threads 1 to 3 with it: the parts are
+/// written, the checksum the producers signed must be the checksum of
+/// `service`, `native` and those rows, and the node's head state holds
+/// them, also after a restart. A row that is not what was signed, a row
+/// more, a database that was signed and did not come, half a database,
+/// and a part of the history index (database 16) or of any other
+/// database are refused, and the node is as it was.
+///
+/// (As everywhere in this file the producers have no key, so what is
+/// tested is that the loader computes the checksum over the `events`
+/// rows and compares it with the signed one, not a signature.)
+#[test]
+fn a_snapshot_through_the_loader_brings_the_events_databases() {
+    let source = bft_chain(None, 12);
+    let headers = headers_for_a_new_node(&source);
+    let failed = psibase::FailedIndexEventRow {
+        blockNum: 9,
+        blockTime: source.header(9).time,
+        eventNum: 3,
+        service: account("idx"),
+        emitter: account("emitter"),
+        key: b"key".to_vec(),
+        value: Some(b"value".to_vec()),
+        gas: 77,
+    };
+    let rows = |db: DbId| -> Vec<(Vec<u8>, Vec<u8>)> {
+        match db {
+            DbId::Events1 => vec![(b"a".to_vec(), b"1".to_vec()), (b"b".to_vec(), Vec::new())],
+            DbId::Events3 => vec![
+                (psio::to_key(&failed.key()), psio::to_pssz(&failed)),
+                (vec![0xff, 0x00], vec![7; 300]),
+            ],
+            _ => Vec::new(),
+        }
+    };
+    let part = |db: DbId| -> Part { (db as u32, Vec::new(), Vec::new(), rows(db)) };
+    // `events2` is empty: it has no part
+    let parts = vec![part(DbId::Events1), part(DbId::Events3)];
+
+    // Without the parts: the checksum has no member for them
+    let (_dir, chain, plain) = join_with(&source, &headers, 10, &[], None);
+    let plain = plain.unwrap();
+    assert_eq!(plain.eventsRoots, None);
+    assert!(head_rows(&chain, DbId::Events1).is_empty());
+    drop(chain);
+
+    // With them
+    let (dir, chain, signed) = join_with(&source, &headers, 10, &parts, None);
+    let signed = signed.unwrap();
+    assert_eq!(chain.get_head().blockNum, 10);
+    let roots = signed.eventsRoots.clone().expect("the roots of the events databases");
+    assert_ne!(roots.events1, roots.events2);
+    assert_ne!(roots.events3, roots.events2);
+    assert_eq!((signed.serviceRoot, signed.nativeRoot), (plain.serviceRoot, plain.nativeRoot));
+    let check = |chain: &ForkDb| {
+        for db in [DbId::Events1, DbId::Events2, DbId::Events3] {
+            let mut expected = rows(db);
+            expected.sort();
+            assert_eq!(head_rows(chain, db), expected, "{db:?}");
+        }
+        let head = chain.get_head_state().revision.clone().unwrap();
+        assert_eq!(build_state_checksum(chain.system_context(), &head).unwrap(), signed);
+    };
+    check(&chain);
+    drop(chain);
+    let (system_context, _shared) = open(dir.path(), OpenMode::ReadWrite);
+    let chain = ForkDb::new(system_context).unwrap();
+    assert_eq!(chain.get_head().blockNum, 10);
+    check(&chain);
+    drop(chain);
+
+    // What is refused. Each time the node stays at the start
+    let refused = |parts: &[Part], claimed: Option<&StateChecksum>, message: &str| {
+        let (_dir, chain, result) = join_with(&source, &headers, 10, parts, claimed);
+        let error = result.expect_err(message);
+        assert!(error.contains(message), "{error} (expected: {message})");
+        assert_eq!(chain.get_head().blockNum, 1, "{message}");
+        assert!(head_rows(&chain, DbId::Events1).is_empty());
+        assert!(head_rows(&chain, DbId::Events3).is_empty());
+    };
+    // A row whose value is not the signed one
+    let mut changed = parts.clone();
+    changed[1].3[1].1[0] ^= 1;
+    refused(&changed, Some(&signed), "State checksum does not match");
+    // A row more than was signed
+    let mut more = parts.clone();
+    more[0].3.push((b"c".to_vec(), b"3".to_vec()));
+    refused(&more, Some(&signed), "State checksum does not match");
+    // A row less
+    let mut less = parts.clone();
+    less[0].3.pop();
+    refused(&less, Some(&signed), "State checksum does not match");
+    // A database that was signed and did not come
+    refused(&parts[..1], Some(&signed), "State checksum does not match");
+    refused(&[], Some(&signed), "State checksum does not match");
+    // Rows in a database the signed checksum has as empty
+    let mut other = parts.clone();
+    other.push((DbId::Events2 as u32, Vec::new(), Vec::new(), vec![(b"x".to_vec(), b"y".to_vec())]));
+    refused(&other, Some(&signed), "State checksum does not match");
+    // Rows that were signed by nobody: the plain checksum
+    refused(&parts, Some(&plain), "State checksum does not match");
+    // Half a database
+    let mut half = parts.clone();
+    half[0].2 = b"b".to_vec();
+    half[0].3.pop();
+    refused(&half, None, "Incomplete snapshot");
+    // The same part twice
+    let mut twice = parts.clone();
+    twice.push(part(DbId::Events1));
+    refused(&twice, None, "Snapshot parts overlap");
+    // The history index, and a database that is not chain state
+    for db in [16u32, 20, DbId::Subjective as u32, DbId::BlockLog as u32] {
+        let mut wrong = parts.clone();
+        wrong.push((db, Vec::new(), Vec::new(), vec![(b"x".to_vec(), b"y".to_vec())]));
+        refused(&wrong, None, "Wrong database in snapshot");
+    }
 }
 
 /// What came with a snapshot is not taken on anybody's word: a confirm

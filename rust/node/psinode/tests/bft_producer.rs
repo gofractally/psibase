@@ -690,6 +690,7 @@ fn snapshot_signatures_count_distinct_producers() {
     let checksum = psibase::StateChecksum {
         serviceRoot: Checksum256::default(),
         nativeRoot: Checksum256::default(),
+        eventsRoots: None,
     };
     let sigs = |who: &[&str]| -> Vec<psibase::StateSignature> {
         who.iter()

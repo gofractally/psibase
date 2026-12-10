@@ -265,14 +265,24 @@ impl HttpConfig {
             let events = node.system.ui_events.borrow().as_ref().map(|hub| crate::perf::EventStats::of(hub));
             let waits = node.threads_status().map(|status| crate::perf::QueryWaits::of(&status));
             let callback_failures = psinode_native::health::counters::callback_failures().totals();
-            crate::perf::json(
+            let mut json = crate::perf::json(
                 timestamp,
                 memory.as_ref(),
                 tasks.as_deref(),
                 events.as_ref(),
                 waits.as_ref(),
                 &callback_failures,
-            )
+            );
+            // Not in the C++: what the node's index threads did
+            // (psinode-native/INDEX-THREADS.md). Absent on a node
+            // without them.
+            if let Some(threads) = node.system.index_threads.borrow().as_ref() {
+                json.pop();
+                json.extend_from_slice(b",\"indexThreads\":");
+                json.extend_from_slice(threads.perf_json().as_bytes());
+                json.push(b'}');
+            }
+            json
         }));
         // The usage totals per kind (C++ `write_om_usage`); the C++ node's
         // memory, task and event metrics before them are not here.

@@ -224,6 +224,34 @@ extern "C" {
     /// that serves no UI drops the event. Only a transaction may emit.
     pub fn emitEvent(kind: u32, event: *const u8, size: u32);
 
+    /// Asks the index service `service` to index an event on index thread
+    /// `thread` (gofractally/psibase#2405; see `index_event.rs`). `flags`
+    /// bit 0: a tombstone, and `value` is not read. Returns the number of
+    /// the request among its block's. Only a transaction may call it.
+    pub fn indexEvent(
+        gas: u64,
+        thread: u32,
+        service: u64,
+        key: *const u8,
+        key_len: u32,
+        value: *const u8,
+        value_len: u32,
+        flags: u32,
+    ) -> u32;
+
+    /// On an index thread: the root of the calling service, 32 bytes. Kept
+    /// only from the chain's root service.
+    pub fn indexSetRoot(root: *const u8, len: u32);
+
+    /// In a transaction, for a privileged service: the gas the
+    /// transaction's index requests have stated so far.
+    pub fn indexGasStated() -> u64;
+
+    /// Writes the SHA-256 of the `len` bytes at `data` to the 32 bytes at
+    /// `out`. In every kind of run. A module that imports it is admitted
+    /// only by a node that has it (the Rust node, from 2026-12-09).
+    pub fn sha256(data: *const u8, len: u32, out: *mut u8);
+
     /// For node-local services: sets which UI events a WebSocket is sent.
     /// `subscription` is a packed `UiSubscription`. Returns 0 or a negative
     /// error number.

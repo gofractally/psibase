@@ -62,18 +62,23 @@ pub fn number_of(db: DbId) -> Option<u32> {
         DbId::Native => Some(NATIVE),
         DbId::Service => Some(SERVICE),
         DbId::WriteOnly => Some(EVENTS0),
+        DbId::Events1 => Some(EVENTS0 + 1),
+        DbId::Events2 => Some(EVENTS0 + 2),
+        DbId::Events3 => Some(EVENTS0 + 3),
         _ => None,
     }
 }
 
-/// The node's database of a canonical number. `None`: the form defines
-/// the number and this node has no such database (`events1` to
-/// `events3`), or the form does not define it ([`is_defined`]).
+/// The node's database of a canonical number. `None`: the form does not
+/// define it ([`is_defined`]).
 pub fn database_of(number: u32) -> Option<DbId> {
     match number {
         NATIVE => Some(DbId::Native),
         SERVICE => Some(DbId::Service),
         EVENTS0 => Some(DbId::WriteOnly),
+        3 => Some(DbId::Events1),
+        4 => Some(DbId::Events2),
+        5 => Some(DbId::Events3),
         _ => None,
     }
 }
@@ -84,11 +89,12 @@ pub fn is_defined(number: u32) -> bool {
     number <= LAST_DATABASE
 }
 
-/// The databases whose writes a block's delta holds in this node:
-/// `native` and `service`. (No index database is in a block's delta yet:
-/// `events0` here is the history index, each node's own.)
+/// The databases whose writes a block's delta holds: `native`, `service`
+/// and the index threads' `events1` to `events3`, which are state like
+/// any other (doc/consensus/state-deltas.md, section 14). `events0` here
+/// is the history index, each node's own, and is in no delta.
 pub fn is_covered(db: DbId) -> bool {
-    matches!(db, DbId::Service | DbId::Native)
+    matches!(db, DbId::Service | DbId::Native | DbId::Events1 | DbId::Events2 | DbId::Events3)
 }
 
 pub(crate) const NO_ROW: &str = "a database record with no row after it";
@@ -704,6 +710,7 @@ mod tests {
         assert!(read_all(&with(&[1, 6, 0, 0, 0, 2, 1, b'a', 0, 0])).is_err(), "a database number that is not defined");
         assert_eq!(read_all(&with(&[1, 0, 0, 0, 0, 2, 1, b'a', 0, 1, 1, 0, 0, 0, 2, 1, b'a', 0, 1, 5, 0, 0, 0, 3, 1, b'a', 0])), Ok(3));
         assert_eq!((number_of(DbId::Native), number_of(DbId::Service), number_of(DbId::WriteOnly), number_of(DbId::BlockLog)), (Some(0), Some(1), Some(2), None));
+        assert_eq!([DbId::Events1, DbId::Events2, DbId::Events3].map(number_of), [Some(3), Some(4), Some(5)]);
         // The node's record databases (96 to 98, LIGHT-RECORDS.md) are
         // in no delta, and no number of the form is theirs.
         for db in [DbId::BlockConfirm, DbId::ProducerChange, DbId::FirstBlock] {
@@ -713,7 +720,9 @@ mod tests {
         }
         for n in 0..8 {
             assert_eq!(is_defined(n), n <= 5);
-            assert_eq!(database_of(n).and_then(number_of), (n <= 2).then_some(n));
+            assert_eq!(database_of(n).and_then(number_of), (n <= 5).then_some(n));
+            // `events0` (2) is defined and in no block's delta
+            assert_eq!(database_of(n).is_some_and(is_covered), n <= 5 && n != 2);
         }
         assert_eq!(read_all(&with(&[1, 2, 0, 0, 0, 2, 1, b'a', 0, 0])), Ok(1));
         let mut other = with(&[0]);

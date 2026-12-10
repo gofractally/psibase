@@ -206,6 +206,54 @@ pub struct BlockContext {
     pub previous_delta: Cell<Option<psibase::StateDeltaRef>>,
     /// This block's own delta, while the block is executed.
     pending_delta: RefCell<Option<crate::state_deltas::PendingDelta>>,
+    /// Index requests (`indexEvent`; `index_threads.rs`,
+    /// `../INDEX-THREADS.md`). How many the block has made: the next
+    /// one's event number. Counted on every node and in every kind of
+    /// run, like the other events, whether or not anything indexes them.
+    pub index_event_count: Cell<u32>,
+    /// What `index_event_count` was when the transaction being executed
+    /// began.
+    index_tx_start: Cell<u32>,
+    /// The block's index requests so far to the thread of the services
+    /// that cannot fail, what that was when the transaction being
+    /// executed began, and the most a block and a transaction may make
+    /// (`ConfigRow`, as the block before left it).
+    /// The sum of the gas stated in the index requests of the transaction
+    /// being executed (`indexGasStated`): what it is billed for them.
+    pub index_gas_stated: Cell<u64>,
+    cannot_fail_count: Cell<u32>,
+    cannot_fail_tx_start: Cell<u32>,
+    /// Which services were index services that cannot fail when the
+    /// block began, as far as this block has asked.
+    cannot_fail_services: RefCell<std::collections::BTreeMap<AccountNumber, bool>>,
+    /// `Some`: this block is a trial run, and the index requests made in
+    /// it are kept here to be run by [`BlockContext::run_trial_index`].
+    pub trial_index: RefCell<Option<Vec<(usize, crate::index_threads::IndexRequest)>>>,
+    max_cannot_fail: Cell<[u32; 2]>,
+    /// The block's index work, where the node has index threads and the
+    /// block is one of the chain's (`keep_ui_events`).
+    index: RefCell<Option<crate::index_threads::BlockIndex>>,
+    /// History events go to index thread 0 while the block is built, not
+    /// to `events` and `SystemContext::event_indexer` when it is complete.
+    history_threaded: Cell<bool>,
+    /// On a node that follows: the count in the block's record of failed
+    /// events (the record is the last subjective entry of the block's
+    /// first transaction).
+    index_record_count: Cell<Option<u32>>,
+    /// What the join gave: the root for the header (on a chain with a
+    /// root service) and how long this thread waited. `None` for a block
+    /// without index threads, or before `write_revision`.
+    pub index_result: RefCell<Option<(Option<Checksum256>, std::time::Duration)>>,
+    /// In the context an index thread runs its services in: the root the
+    /// thread's cannot-fail service reported for the block
+    /// (`indexSetRoot`), and whether the service running now cannot fail.
+    pub index_root: Cell<Option<Checksum256>>,
+    /// In the context an index thread runs its services in: the chain's
+    /// root service, the only one whose `indexSetRoot` counts. In a
+    /// block's own context: the same, as the state said when the block
+    /// began (`IndexConfigRow::eventRootService`).
+    pub index_root_service: Cell<Option<AccountNumber>>,
+    pub index_cannot_fail: Cell<bool>,
     this: Weak<BlockContext>,
 }
 
@@ -328,6 +376,24 @@ impl BlockContext {
             indexer_finished: Cell::new(false),
             previous_delta: Cell::new(None),
             pending_delta: RefCell::new(None),
+            index_event_count: Cell::new(0),
+            index_tx_start: Cell::new(0),
+            index_gas_stated: Cell::new(0),
+            cannot_fail_count: Cell::new(0),
+            cannot_fail_tx_start: Cell::new(0),
+            cannot_fail_services: RefCell::default(),
+            trial_index: RefCell::new(None),
+            max_cannot_fail: Cell::new([
+                psibase::IndexConfigRow::DEFAULT_CANNOT_FAIL_EVENTS_PER_BLOCK,
+                psibase::IndexConfigRow::DEFAULT_CANNOT_FAIL_EVENTS_PER_TRANSACTION,
+            ]),
+            index: RefCell::new(None),
+            history_threaded: Cell::new(false),
+            index_record_count: Cell::new(None),
+            index_result: RefCell::new(None),
+            index_root: Cell::new(None),
+            index_root_service: Cell::new(None),
+            index_cannot_fail: Cell::new(false),
             this: this.clone(),
         })
     }
@@ -457,6 +523,44 @@ impl BlockContext {
             self.events_streamed.set(0);
             self.ui_stream.borrow_mut().take();
             self.transactions_applied.set(0);
+            self.index_event_count.set(0);
+            self.index_tx_start.set(0);
+            self.cannot_fail_count.set(0);
+            self.cannot_fail_tx_start.set(0);
+            self.cannot_fail_services.borrow_mut().clear();
+            // The index threads' settings are a row of their own
+            // (`IndexConfigRow`); absent, the defaults.
+            let index_config = self
+                .db
+                .kv_get_or_default::<psibase::IndexConfigRow, _>(psibase::IndexConfigRow::DB, &nt::index_config_key())?;
+            self.max_cannot_fail.set([
+                index_config.maxCannotFailEventsPerBlock,
+                index_config.maxCannotFailEventsPerTransaction,
+            ]);
+            self.index_record_count.set(None);
+            self.history_threaded.set(false);
+            // (read before the block's first transaction: what the block
+            // before left)
+            self.index_root_service.set(index_config.root_service());
+            // The block's index work begins with the block: the threads
+            // are given events as transactions are applied, and read
+            // their `events` databases as the block before left them.
+            *self.index.borrow_mut() = None;
+            if self.keep_ui_events.get() && !self.is_read_only {
+                let threads = self.system_context.index_threads.borrow().clone();
+                // (a thread that only tries transactions does trial runs
+                // and has no index threads of its own)
+                if let Some(threads) = threads.filter(|threads| !threads.trial_only()) {
+                    *self.index.borrow_mut() = Some(crate::index_threads::BlockIndex::begin(
+                        &threads,
+                        current.header.blockNum,
+                        current.header.time,
+                        self.db.get_base_revision(),
+                        self.is_producing.get(),
+                        index_config.root_service(),
+                    ));
+                }
+            }
             if self.keep_ui_events.get() {
                 self.begin_indexing();
             }
@@ -494,6 +598,17 @@ impl BlockContext {
             current.transactions = src.transactions;
             current.subjectiveData = src.subjectiveData;
             current.proofs = src.proofs;
+            // The block's record of failed events is a section of its own
+            // (doc/consensus/header-v2.md, section 10): read here, before
+            // the block's first transaction, and held to at the join.
+            current.failedEvents = src.failedEvents;
+            if let Some(record) = &current.failedEvents {
+                let (count, words) = crate::index_threads::unpack_record(record)?;
+                self.index_record_count.set(Some(count));
+                if let Some(index) = self.index.borrow_mut().as_mut() {
+                    index.follow(&words);
+                }
+            }
             // What stands for the proofs section where it is absent. (Of
             // a block with the section the hash is computed here.)
             current.proofHash = src.proofHash;
@@ -844,11 +959,64 @@ impl BlockContext {
         )?;
         self.active.set(false);
 
+        // The join (events.md PB-E6, index-billing.md PB-I3): before
+        // anything of the header is decided, this thread waits until
+        // every index thread has finished the block's events, and takes
+        // from each its `events` tree, the events that failed and its
+        // root.
+        let index_count = self.index_event_count.get();
+        let joined = match self.index.borrow_mut().take() {
+            Some(index) => {
+                // A block removes erased rows of the tables of failed
+                // events (consensus), so a thread whose table has one in
+                // the state of the block before works in this block even
+                // without an event. Read here, from that state.
+                let now = self.current.borrow().header.time;
+                let mut removes = [false; crate::index_threads::NUM_INDEX_THREADS];
+                for (thread, removes) in removes.iter_mut().enumerate().skip(1) {
+                    *removes = crate::index_threads::has_erased(&self.db, thread, now)?;
+                }
+                Some(index.join(index_count, removes)?)
+            }
+            None => None,
+        };
+        if let Some(joined) = &joined {
+            log::debug!(target: "psinode",
+                "Index threads joined in {} us ({index_count} index requests)",
+                joined.waited.as_micros());
+            // The threads' writes to `events1` to `events3` enter the
+            // block's write log here: after the join, before the delta
+            // is closed (doc/consensus/state-deltas.md, section 14).
+            for records in &joined.logs {
+                self.db.append_write_log(records);
+            }
+        }
+
         let Some(mut status) = self.status()? else {
             return Err(Error::msg("missing status record"));
         };
 
         let mut current = self.current.borrow_mut();
+        // The record of failed events (PB-E9) is a section of the block
+        // (`Block::failedEvents`; doc/consensus/header-v2.md, section 10),
+        // written here, at the join, and covered by the execution hash.
+        // Present exactly when an index request of the block failed.
+        // (Where nothing indexes, a tool, no event is marked and a
+        // block's section is taken as it came.)
+        if self.is_producing.get() {
+            current.failedEvents = joined.as_ref().and_then(|joined| joined.record.clone());
+        } else {
+            check(
+                match self.index_record_count.get() {
+                    Some(count) => count == index_count,
+                    // No section: no index request of the block failed.
+                    // (The threads refuse a failure the section does not
+                    // mark; here, that the block has none.)
+                    None => current.failedEvents.is_none(),
+                },
+                "the block's record of failed events does not match its index requests",
+            )?;
+        }
         update_auth_services(
             &self.db,
             &mut status,
@@ -950,11 +1118,30 @@ impl BlockContext {
             // (Without the section, `proofHash` is the one the block came
             // with: if it is not the hash the producer made the header
             // with, the id below is not the block's.)
-            psibase::trx_hash_of(&hashes.execution_hash(), &current.proofHash)
+            // The section of failed events comes after the last
+            // transaction, and only now is it known (the join is above).
+            let execution_hash = match &current.failedEvents {
+                Some(record) => {
+                    let mut with_record = hashes.clone();
+                    with_record.push_failed_events(record);
+                    with_record.execution_hash()
+                }
+                None => hashes.execution_hash(),
+            };
+            psibase::trx_hash_of(&execution_hash, &current.proofHash)
         };
         current.header.trxHash = trx_hash;
         status.current.trxHash = trx_hash;
         current.header.eventMerkleRoot = status.current.eventMerkleRoot;
+        // On a chain that names a root service
+        // (`IndexConfigRow::eventRootService`) the header's event root is the
+        // last root that service reported in this block, read after the
+        // join (PB-E5, PB-E6); zero when it reported none. On a chain
+        // without one the root is the status row's, as before.
+        if let Some(root) = joined.as_ref().and_then(|joined| joined.root) {
+            current.header.eventMerkleRoot = root;
+            status.current.eventMerkleRoot = root;
+        }
 
         // Also calculates blockId
         let mut head = BlockInfo::new(current.header.clone());
@@ -1023,9 +1210,28 @@ impl BlockContext {
         }
         called?;
 
-        // The block waits for its history index and stores the tree the
-        // indexer built beside the state. What this context wrote to that
-        // database itself goes on top of it.
+        // The trees the index threads built become the block's. Only
+        // now: everything the block ran, its onBlock callbacks included,
+        // read the `events` databases as the block before left them.
+        if let Some(joined) = joined {
+            for thread in 1..crate::index_threads::NUM_INDEX_THREADS {
+                if let Some(revision) = &joined.revisions[thread] {
+                    self.db.adopt_events(thread as u32, revision)?;
+                }
+            }
+            if self.history_threaded.replace(false) {
+                // (What this context wrote to `writeOnly` itself goes on
+                // top of the tree thread 0 built, as before.)
+                if let Some(revision) = &joined.revisions[0] {
+                    self.db.adopt_root(DbId::WriteOnly, revision)?;
+                }
+            }
+            *self.index_result.borrow_mut() = Some((joined.root, joined.waited));
+        }
+
+        // Without index threads: the block waits for its history index
+        // and stores the tree the indexer built beside the state. What
+        // this context wrote to that database itself goes on top of it.
         if self.indexing.replace(false) {
             let indexer = self.system_context.event_indexer.borrow().clone();
             if let Some(indexer) = indexer {
@@ -1114,10 +1320,27 @@ impl BlockContext {
     /// (`SystemContext::event_indexer`). The fork database asks for it
     /// with `keep_ui_events`, for every block it builds or applies.
     pub fn begin_indexing(&self) {
-        if self.indexing.get()
-            || self.is_read_only
-            || self.system_context.event_indexer.borrow().is_none()
-        {
+        if self.indexing.get() || self.history_threaded.get() || self.is_read_only {
+            return;
+        }
+        // With index threads the history index is thread 0's, fed while
+        // the block is built.
+        let threaded = self
+            .system_context
+            .index_threads
+            .borrow()
+            .as_ref()
+            .is_some_and(|threads| threads.threaded());
+        if threaded {
+            if let Some(index) = self.index.borrow_mut().as_mut() {
+                if self.db.defer_fold(DbId::WriteOnly).is_ok() {
+                    index.history_threaded = true;
+                    self.history_threaded.set(true);
+                }
+                return;
+            }
+        }
+        if self.system_context.event_indexer.borrow().is_none() {
             return;
         }
         // This context's own changes to the history database stay aside
@@ -1426,6 +1649,12 @@ impl BlockContext {
         // transaction: the buffer is cut back to it unless the transaction
         // is committed.
         let events_before = self.events.borrow().len();
+        let index_before = self.index_event_count.get();
+        let index_mark = self.index.borrow().as_ref().map(|index| index.mark());
+        self.index_tx_start.set(index_before);
+        self.index_gas_stated.set(0);
+        let cannot_fail_before = self.cannot_fail_count.get();
+        self.cannot_fail_tx_start.set(cannot_fail_before);
         let result = (|| -> Result<Vec<Vec<u8>>> {
             self.check_active()?;
             *self.deferral.borrow_mut() = None;
@@ -1468,10 +1697,7 @@ impl BlockContext {
                     }
                     if !self.is_producing.get() {
                         let recorded = trx.subjectiveData.as_ref().map_or(0, |s| s.len());
-                        check(
-                            t.next_subjective_read.get() == recorded,
-                            "transaction has unread subjective data",
-                        )?;
+                        check(t.next_subjective_read.get() == recorded, "transaction has unread subjective data")?;
                     }
                     Ok(std::mem::take(&mut *t.subjective_data.borrow_mut()))
                 })();
@@ -1496,6 +1722,11 @@ impl BlockContext {
                     session.commit()?;
                 }
                 reached_commit = true;
+                // Its index requests and history events are the index
+                // threads' from here: one store per log that grew.
+                if let Some(index) = self.index.borrow_mut().as_mut() {
+                    index.publish()?;
+                }
                 // The transaction is applied: its events are known. THE
                 // one call of the event stream on this thread: a push onto
                 // a channel (`ui_event_stream.rs`).
@@ -1505,6 +1736,15 @@ impl BlockContext {
             }
             Ok(result)
         })();
+        if !reached_commit {
+            // Not in the block: its index requests are forgotten and
+            // their numbers are the next transaction's.
+            self.index_event_count.set(index_before);
+            self.cannot_fail_count.set(cannot_fail_before);
+            if let (Some(index), Some(mark)) = (self.index.borrow_mut().as_mut(), &index_mark) {
+                index.rollback(mark);
+            }
+        }
         if result.is_err() {
             if let Some(why) = self.deferral.borrow_mut().take() {
                 // Not a result of the transaction: no error in the trace,
@@ -1557,6 +1797,12 @@ impl BlockContext {
         }
         count[k] += 1;
         self.event_count.set(count);
+        // To index thread 0, if the history index is built there.
+        if kind == crate::event_indexer::EVENT_KIND_HISTORY && self.history_threaded.get() {
+            if let Some(index) = self.index.borrow_mut().as_mut() {
+                index.emit_history(service, event);
+            }
+        }
         // One copy, into the block's buffer, if a reader wants it: a tool
         // that prints events, the history indexer, the node's hub.
         if self.system_context.keep_events
@@ -1570,6 +1816,155 @@ impl BlockContext {
             });
         }
         Ok(())
+    }
+
+    /// How many of the block's index requests index thread `thread` has
+    /// finished so far, by the number after its last one (0: none; `None`:
+    /// the node has no index threads). The thread works while the block is
+    /// built; nothing waits for it before the join.
+    pub fn index_progress(&self, thread: usize) -> Option<u32> {
+        self.index.borrow().as_ref().map(|index| index.progress(thread))
+    }
+
+    /// When the block being produced must be closed: from now on a
+    /// transaction from the queue is put off if an index thread cannot be
+    /// expected to finish its requests in time (`BlockIndex::emit`).
+    pub fn set_index_deadline(&self, deadline: std::time::Instant) {
+        if let Some(index) = self.index.borrow_mut().as_mut() {
+            index.deadline = Some(deadline);
+        }
+    }
+
+    /// The time allowed for what index thread `thread` was given in this
+    /// block and has not finished (`BlockIndex::backlog_ns`).
+    pub fn index_backlog_ns(&self, thread: usize) -> Option<u64> {
+        self.index.borrow_mut().as_mut().map(|index| index.backlog_ns(thread))
+    }
+
+    /// The trial run of the index requests made since
+    /// [`BlockContext::trial_index`] was set, by this thread's
+    /// `IndexThreads` (`IndexThreads::trial`). Nothing where this context
+    /// has none, or none were made.
+    pub fn run_trial_index(&self) -> Result<Vec<crate::index_threads::Sample>> {
+        let requests = self.trial_index.borrow_mut().take().unwrap_or_default();
+        let threads = self.system_context.index_threads.borrow().clone();
+        let (Some(threads), false) = (threads, requests.is_empty()) else {
+            return Ok(Vec::new());
+        };
+        let current = self.current.borrow();
+        threads.trial(self.db.get_base_revision(), current.header.blockNum, current.header.time, &requests)
+    }
+
+    /// For a test of a node that follows: this block is built as by a
+    /// producer that holds itself to other limits than the chain's.
+    #[doc(hidden)]
+    pub fn max_cannot_fail_for_test(&self, per_block: u32, per_transaction: u32) {
+        self.max_cannot_fail.set([per_block, per_transaction]);
+    }
+
+    /// An index request of the transaction being executed (`indexEvent`):
+    /// numbers it and logs it for its index thread. Returns the event's
+    /// number in the block. Fails if the block cannot take it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit_index_event(
+        &self,
+        emitter: AccountNumber,
+        gas: u64,
+        thread: u32,
+        service: AccountNumber,
+        key: &[u8],
+        value: Option<&[u8]>,
+    ) -> Result<u32> {
+        let count = self.index_event_count.get();
+        if count >= crate::index_threads::MAX_BLOCK_INDEX_EVENTS {
+            // As for the other events: a producer offers the transaction
+            // again in a later block unless it is over the limit alone.
+            if self.defer_uncompiled_code.get()
+                && count - self.index_tx_start.get() < crate::index_threads::MAX_BLOCK_INDEX_EVENTS
+            {
+                let why = "the block has no room for the transaction's index requests";
+                *self.deferral.borrow_mut() = Some(why.into());
+                return Err(Error::Deferred(why.into()));
+            }
+            return Err(Error::msg(
+                "transaction exceeds the index requests a block may hold",
+            ));
+        }
+        // One thread is for the services that cannot fail, and they are
+        // indexed nowhere else. What a service is, is what it was when
+        // the block began: the state its index thread reads its code
+        // from. So a flag set or taken away in a block holds from the
+        // next block on, like the code itself.
+        let known = self.cannot_fail_services.borrow().get(&service).copied();
+        let trusted = match known {
+            Some(trusted) => trusted,
+            None => {
+                let parent = Database::new(self.system_context.shared_database.clone(), self.db.get_base_revision());
+                let trusted = {
+                    let _session = parent.start_read()?;
+                    parent
+                        .kv_get::<CodeRow, _>(CodeRow::DB, &nt::code_key(service))?
+                        .is_some_and(|row| row.flags & CodeRow::INDEX_CANNOT_FAIL != 0)
+                };
+                self.cannot_fail_services.borrow_mut().insert(service, trusted);
+                trusted
+            }
+        };
+        if thread == psibase::IndexConfigRow::CANNOT_FAIL_INDEX_THREAD {
+            check(
+                trusted,
+                "only an index service that cannot fail is indexed on the thread of the services that cannot fail",
+            )?;
+            let [per_block, per_transaction] = self.max_cannot_fail.get();
+            let made = self.cannot_fail_count.get();
+            let by_transaction = made - self.cannot_fail_tx_start.get();
+            if by_transaction >= per_transaction {
+                return Err(Error::msg(format!(
+                    "transaction exceeds maxCannotFailEventsPerTransaction ({per_transaction}): the index requests a transaction may make to the services that cannot fail"
+                )));
+            }
+            if made >= per_block {
+                // As above: a producer offers it again in a later block,
+                // unless it is over the limit alone.
+                if self.defer_uncompiled_code.get() && by_transaction < per_block {
+                    let why = "the block has no room for the transaction's index requests to the services that cannot fail";
+                    *self.deferral.borrow_mut() = Some(why.into());
+                    return Err(Error::Deferred(why.into()));
+                }
+                return Err(Error::msg(format!(
+                    "block exceeds maxCannotFailEventsPerBlock ({per_block}): the index requests a block may make to the services that cannot fail"
+                )));
+            }
+            self.cannot_fail_count.set(made + 1);
+        } else {
+            check(
+                !trusted,
+                "an index service that cannot fail is indexed on the thread of the services that cannot fail only",
+            )?;
+        }
+        let request = || crate::index_threads::IndexRequest {
+            event_num: count,
+            trx_num: self.transactions_applied.get(),
+            emitter,
+            service,
+            gas,
+            key: key.to_vec(),
+            value: value.map(<[u8]>::to_vec),
+        };
+        if let Some(index) = self.index.borrow_mut().as_mut() {
+            if let Err(e) = index.emit(thread as usize, request(), self.defer_uncompiled_code.get()) {
+                if let Error::Deferred(why) = &e {
+                    *self.deferral.borrow_mut() = Some(why.clone());
+                }
+                return Err(e);
+            }
+        } else if let Some(trial) = self.trial_index.borrow_mut().as_mut() {
+            trial.push((thread as usize, request()));
+        }
+        self.index_event_count.set(count + 1);
+        // (thread 1 states none: `gas` is 0 there)
+        self.index_gas_stated.set(self.index_gas_stated.get().saturating_add(gas));
+        Ok(count)
     }
 
     /// Hands the events emitted since the last transaction that was handed

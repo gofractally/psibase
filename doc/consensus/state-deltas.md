@@ -83,8 +83,8 @@ another byte follows, in its shortest form (unsigned LEB128).
    |---|---|---|
    | 0 | `native` state | `DbId::Native` |
    | 1 | `service` state | `DbId::Service` |
-   | 2 | `events0` | `DbId::WriteOnly` |
-   | 3, 4, 5 | `events1`, `events2`, `events3` | no such database yet |
+   | 2 | `events0` | `DbId::WriteOnly`. In no block's delta (section 14) |
+   | 3, 4, 5 | `events1`, `events2`, `events3` | `DbId::Events1`, `Events2`, `Events3` (17, 18, 19) |
 
    One function each way holds this
    (`state_delta.rs`: `number_of`, `database_of`, `is_defined`). A
@@ -92,13 +92,12 @@ another byte follows, in its shortest form (unsigned LEB128).
 2. Databases are in ascending order of these numbers, so `native` comes
    before `service`. A database with no row in the delta has no database
    record.
-2a. **What a block's delta holds today:** the writes to `native` and
-   `service` only. No index database is in a block's delta yet
-   (`events0` in this node is the history index, each node's own). A
-   delta that holds an events database is read and merged like any
-   other; a node that applies it (section 5, section 12) refuses it:
-   `state delta: database N (eventsM) is in the delta and this node
-   cannot apply an events database yet`.
+2a. **What a block's delta holds:** the writes to `native`, `service`,
+   `events1`, `events2` and `events3` (section 14). `events0` in this
+   node is the history index, each node's own: no block's delta holds
+   it, and a node that applies a delta (section 5, section 12) refuses
+   one that does: `state delta: database 2 (events0) is in the delta and
+   is no part of the chain's state`.
 3. The rows of a database are in ascending order of their keys, compared
    as unsigned bytes; a shorter key that is the beginning of a longer one
    comes first. One record a key.
@@ -700,3 +699,64 @@ of rows written once, so the set is as many bytes as the block deltas.
 Hashing is 35% of joining from a set, the store's revision 43%.
 Over the stream on real nodes (`state_delta_merge_live.py`): a set of
 35.8 MB at block 147 in 7 deltas, and 3 block deltas after it, in 0.35 s.
+
+## 14. The events databases
+
+Owner, 2026-12-09: "together, index databases are just state their deltas
+need streamed like all other state."
+
+The databases `events1`, `events2`, `events3` (`DbId` 17, 18, 19) are
+written by the index threads
+(`rust/node/psinode-native/INDEX-THREADS.md`). They are state of the
+chain: every node holds the same rows. `header-v2.md`, section 10, is the
+rule for where index threads meet the header; this section is the part
+of it that is about deltas.
+
+1. **Numbers.** Delta database 3 is `events1`, 4 is `events2`, 5 is
+   `events3`. Number 2, `events0`, is defined by the form and used by no
+   block's delta.
+2. **Records.** Every row an index thread wrote in the block and did not
+   undo has one record, by the table of "Which record a row has", with
+   *before* the row as the block before left it. That is:
+   - the rows index services wrote for events that were indexed;
+   - the rows the root service wrote in `endBlock`;
+   - the rows added to the table of failed events;
+   - the removals of erased rows of the table of failed events. They are
+     removals the block makes, the same on every node, so they are
+     ordinary remove records.
+3. A failed event's writes were undone. They are not writes (rule 3 of
+   "Which record a row has").
+4. **Order.** Databases in ascending order of their numbers: `native`,
+   `service`, `events1`, `events2`, `events3`. Rows of a database in key
+   order. A database the block did not write has no database record. So
+   a block without index work has the delta it had before this section.
+5. **When.** The index threads' writes enter the block's write log after
+   the join (the block thread has waited for every index thread) and
+   before the delta is closed. The delta thread reads the value before
+   each row from the state of the block before, as for any row.
+6. **Applying.** A node that joins by deltas writes the records of 3, 4,
+   5 to its events databases like the records of 0 and 1. It runs no
+   index service. Its events databases are the same, byte for byte, as
+   those of a node that ran every block, and as those a snapshot of the
+   same block loads.
+7. **Reading is not in a delta.** A row of the table of failed events
+   that is erased by time and still stored is still a row: it is in the
+   state until the block that removes it, and that block's delta has the
+   remove record.
+8. **The roots.** `StateChecksum.eventsRoots` (what producers sign for a
+   snapshot) are the roots of the three databases as a whole. The id of
+   a delta is over one block's changes. A node that applied deltas from
+   block 2 has the same roots as every other node, and the test compares
+   them. Neither value replaces the other: a root cannot be computed
+   from deltas without the state before, and a delta cannot be computed
+   from two roots. Nothing was removed.
+9. **Merging.** A merged delta (section 10) holds the records of
+   databases 3 to 5 merged by the same rules as those of 0 and 1.
+
+Tests: `rust/node/psinode-native/tests/index_threads.rs`,
+`a_node_built_from_deltas_has_the_same_events_databases` (a producer on
+index threads with failed events and removals of erased rows; a follower
+that checks every header's `previousDelta`; a node built from the deltas
+alone; the three compared row by row and by `eventsRoots`), and
+`the_index_threads_writes_are_in_the_delta_after_the_join` (rule 5).
+Live: `rust/node/psinode/live/index_requests_live.py`.

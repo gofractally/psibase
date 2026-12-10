@@ -424,6 +424,35 @@ impl TestChain {
                     Ok(context)
                 }))));
         }
+        // Index requests (`indexEvent`) are indexed as on a node: by the
+        // node's own code (`psinode_native::index_threads`), on this
+        // thread, when a block is finished. An index service gets its
+        // thread's `events` database for its standard database, runs
+        // under the gas its request stated, and a failed event is in the
+        // block's record and in the table of failed events; the root
+        // service ends every block and gives the header its root
+        // (psinode-native/INDEX-THREADS.md). `Spawn::Inline` is what a
+        // node runs with PSINODE_INDEX_THREADS=inline; the blocks and
+        // the databases are the same as with threads. (The history
+        // index stays with the indexer above.)
+        {
+            use psinode_native::index_threads::{IndexThreads, Spawn};
+            let db = db.clone();
+            *sys.index_threads.borrow_mut() =
+                Some(Rc::new(IndexThreads::new(Spawn::Inline(Box::new(move |metered| {
+                    // (made when the chain first has an index request)
+                    let artifacts = crate::engine::artifact_directory()
+                        .map(psizam::engine::ArtifactCache::in_directory);
+                    let cache = if metered {
+                        WasmCache::metered(128, artifacts)?
+                    } else {
+                        WasmCache::new(128, artifacts)?
+                    };
+                    let mut context = SystemContext::new(db.clone(), cache);
+                    context.trace = false;
+                    Ok(context)
+                })))));
+        }
         let head = db.get_head();
         Ok(TestChain {
             db,
@@ -527,6 +556,9 @@ impl TestChain {
 
         let bc = BlockContext::new(&self.sys, self.head.clone(), self.writer.clone(), true)?;
         self.block_context = Some(bc.clone());
+        // A block of the chain: its index requests are indexed (set
+        // before `start`, where the block's index work begins).
+        bc.keep_ui_events.set(true);
         bc.start(time, producer, term, commit_num)?;
         bc.begin_indexing();
         Ok(())

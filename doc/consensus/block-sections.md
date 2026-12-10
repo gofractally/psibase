@@ -7,6 +7,12 @@ is three parallel sections, and the proofs section can be left off a block
 without changing the block. This file is the definition both nodes
 implement. The vectors are in `vectors/block-sections.json`.
 
+A block can have a fourth section, `failedEvents` (the record of failed
+index events), after `proofs`. `header-v2.md`, section 10, defines it:
+its place in `Block`, in `executionHash` (section 2 here), in the stored
+block (section 11) and in `BlockPartsMessage` (section 12). A block
+without it is, to the byte, the block this file describes.
+
 The header also has `previousDelta` (state deltas), after `authCode`:
 `header-v2.md` is the header with both changes, its id, its vectors, and
 the one list of what the C++ node builds. What this file says of the
@@ -391,6 +397,16 @@ finds that the block without its proofs section has the same id.
 version 1). A reader finds that none of them decodes.
 
 `blockParts`: section 12's vectors.
+
+`failedEvents`: one block with its section of failed events
+(`header-v2.md`, section 10). `of` names the block of `blocks` it is made
+from; `failedEvents` is the record; `executionPreimage`, `executionHash`,
+`trxHash`, `header`, `blockId` are the block's with the section, and
+`blockIdWithoutTheSection` is the id of the block of `blocks`. `block`,
+`blockWithoutProofs`, `signedBlock`, `signedBlockWithoutProofs`,
+`storedPlain`, `storedPlainWithoutProofs`, `frame` and
+`frameWithoutProofs` are the forms it is held and sent in. `notStored`:
+three rows a reader refuses.
 
 The Rust reader is `rust/node/psinode-net/tests/block_sections.rs`, which
 also writes the file:

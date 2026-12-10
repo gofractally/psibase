@@ -532,6 +532,13 @@ pub struct Block {
     /// For each transaction, one proof for each of its claims. `None`: the
     /// block without its proofs section.
     pub proofs: Option<Vec<Vec<Vec<u8>>>>,
+    /// The block's record of failed events (index requests that an index
+    /// service did not index): a section of its own, written when the
+    /// index threads have finished the block. Present exactly when an
+    /// index request of the block failed. The header's `trxHash` covers
+    /// it through the execution hash
+    /// (doc/consensus/header-v2.md, section 10).
+    pub failedEvents: Option<Vec<u8>>,
 }
 
 /// A block's sections do not have one entry each for each transaction.
@@ -555,6 +562,7 @@ impl Block {
             subjectiveData: Vec::new(),
             proofHash: Checksum256::default(),
             proofs: None,
+            failedEvents: None,
         }
     }
 

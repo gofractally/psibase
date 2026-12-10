@@ -178,6 +178,7 @@ fn block_of(name: &str, parts: &Parts) -> SignedBlock {
             subjectiveData: parts.iter().map(|p| p.1.clone()).collect(),
             proofHash: sha256(&proof),
             proofs: Some(parts.iter().map(|p| p.2.clone()).collect()),
+            failedEvents: None,
         },
         signature: vec![0x5b; 6],
         auxConsensusData: None,
@@ -307,7 +308,62 @@ fn made() -> Value {
             { "why": "it has bytes after its last part", "limit": 16 * 1024 * 1024, "frame": hex(&parts(&longer).encode()) },
         ],
     });
+    // A block with its section of failed events (header-v2.md, section
+    // 10): the block of three transactions, with a record of 12 index
+    // requests of which 2, 6 and 10 failed.
+    let failed_events = {
+        let (name, parts) = cases().into_iter().nth(2).unwrap();
+        let mut signed = block_of(name, &parts);
+        let without = signed.block.header.clone();
+        let record = vec![0u8, 12, 0, 0b11, 0b0100_0100, 0b0100];
+        let (mut trx, proof) = preimages(&parts);
+        trx.extend_from_slice(&[0xff; 4]);
+        trx.extend_from_slice(&le32(record.len()));
+        trx.extend_from_slice(&record);
+        signed.block.failedEvents = Some(record.clone());
+        signed.block.header.trxHash = both(&sha256(&trx), &sha256(&proof));
+        let stripped = SignedBlock { block: signed.block.clone().without_proofs(), ..signed.clone() };
+        let row = psibase::to_stored_with(&signed.block, None);
+        // The fourth part's kind byte: before `le32(n)` and the record
+        let kind = row.len() - record.len() - 5;
+        assert_eq!(row[kind], psibase::PART_PLAIN);
+        let (mut absent, mut deflated, mut longer) = (row.clone(), row.clone(), row.clone());
+        absent[kind] = psibase::PART_ABSENT;
+        deflated[kind] = psibase::PART_DEFLATE;
+        longer.push(0);
+        let parts_message = |row: &[u8]| {
+            Message::BlockParts(psinode_net::BlockPartsMessage {
+                block: row.to_vec(),
+                signature: signed.signature.clone(),
+                auxConsensusData: None,
+            })
+        };
+        json!({
+            "of": name,
+            "failedEvents": hex(&record),
+            "executionPreimage": hex(&trx),
+            "executionHash": hex(&sha256(&trx)),
+            "trxHash": hex(&signed.block.header.trxHash),
+            "header": hex(&psio::to_pssz(&signed.block.header)),
+            "blockId": hex(&block_id(&signed.block.header)),
+            "blockIdWithoutTheSection": hex(&block_id(&without)),
+            "block": hex(&psio::to_pssz(&signed.block)),
+            "blockWithoutProofs": hex(&psio::to_pssz(&stripped.block)),
+            "signedBlock": hex(&psio::to_pssz(&signed)),
+            "signedBlockWithoutProofs": hex(&psio::to_pssz(&stripped)),
+            "storedPlain": hex(&row),
+            "storedPlainWithoutProofs": hex(&psibase::to_stored_with(&stripped.block, None)),
+            "frame": hex(&parts_message(&row).encode()),
+            "frameWithoutProofs": hex(&parts_message(&psibase::stored_without_proofs(&row).unwrap()).encode()),
+            "notStored": [
+                { "why": "the fourth part is 00", "row": hex(&absent) },
+                { "why": "the fourth part is 02", "row": hex(&deflated) },
+                { "why": "a byte after the fourth part", "row": hex(&longer) },
+            ],
+        })
+    };
     json!({
+        "failedEvents": failed_events,
         "blocks": blocks,
         "init": init,
         "initBefore": ["010400000000", "01050100000001", "01050100000000"],
@@ -448,6 +504,7 @@ fn blocks_and_their_hashes_are_as_the_vectors_say() {
             header: header.clone(),
             proofHash: sha256(&proof),
             proofs: Some(Vec::new()),
+            failedEvents: None,
             ..Default::default()
         };
         for trx in transactions {
@@ -551,6 +608,85 @@ fn blocks_and_their_hashes_are_as_the_vectors_say() {
     for case in not_stored {
         let error = psibase::from_stored(&bytes(&case["row"])).expect_err(&text(&case["why"]));
         assert!(error.to_string().starts_with("block log row is not a stored block: "), "{error}");
+    }
+
+    // The section of failed events (header-v2.md, section 10), from the
+    // file's bytes alone: the hash covers it after the last transaction,
+    // every form of the block carries it, with or without the proofs.
+    let section = &file["failedEvents"];
+    let record = bytes(&section["failedEvents"]);
+    let of = file["blocks"].as_array().unwrap().iter().find(|block| block["name"] == section["of"]).unwrap();
+    let mut preimage = bytes(&of["executionPreimage"]);
+    preimage.extend_from_slice(&[0xff; 4]);
+    preimage.extend_from_slice(&le32(record.len()));
+    preimage.extend_from_slice(&record);
+    assert_eq!(preimage, bytes(&section["executionPreimage"]));
+    assert_eq!(sha256(&preimage).to_vec(), bytes(&section["executionHash"]));
+    let proof_hash_of: [u8; 32] = bytes(&of["proofHash"]).try_into().unwrap();
+    assert_eq!(both(&sha256(&preimage), &proof_hash_of).to_vec(), bytes(&section["trxHash"]));
+    let with: Block = psio::from_pssz(&bytes(&section["block"])).unwrap();
+    let stripped: Block = psio::from_pssz(&bytes(&section["blockWithoutProofs"])).unwrap();
+    assert_eq!(with.failedEvents.as_deref(), Some(&record[..]));
+    assert_eq!(psio::to_pssz(&with), bytes(&section["block"]));
+    assert_eq!(psio::to_pssz(&stripped), bytes(&section["blockWithoutProofs"]));
+    assert_eq!(stripped, with.clone().without_proofs());
+    assert_eq!(stripped.failedEvents, with.failedEvents, "the section travels without the proofs");
+    assert_eq!(psio::to_pssz(&with.header), bytes(&section["header"]));
+    assert_eq!(with.header.trxHash.to_vec(), bytes(&section["trxHash"]));
+    assert_eq!(execution_hash(&with).unwrap().to_vec(), bytes(&section["executionHash"]));
+    assert!(body_matches_header(&with) && body_matches_header(&stripped));
+    assert_eq!(block_id(&with.header).to_vec(), bytes(&section["blockId"]));
+    // Without the section the block is the block of `blocks`: its
+    // bytes, its header and its id
+    let mut absent = with.clone();
+    absent.failedEvents = None;
+    assert!(!body_matches_header(&absent), "the header commits to the section");
+    absent.header.trxHash = bytes(&of["trxHash"]).try_into().unwrap();
+    assert_eq!(psio::to_pssz(&absent), bytes(&of["block"]));
+    assert_eq!(block_id(&absent.header).to_vec(), bytes(&section["blockIdWithoutTheSection"]));
+    assert_eq!(section["blockIdWithoutTheSection"], of["blockId"]);
+    assert_ne!(section["blockId"], of["blockId"]);
+    // A record that is changed, or put on a block that has none, is not
+    // the header's
+    let mut changed = with.clone();
+    changed.failedEvents.as_mut().unwrap()[4] ^= 1;
+    assert!(!body_matches_header(&changed));
+    let mut added: Block = psio::from_pssz(&bytes(&of["block"])).unwrap();
+    assert!(body_matches_header(&added));
+    added.failedEvents = Some(record.clone());
+    assert!(!body_matches_header(&added));
+    // The signed block, and the stored form: a fourth part, as it is
+    let signed: SignedBlock = psio::from_pssz(&bytes(&section["signedBlock"])).unwrap();
+    assert_eq!(signed.block, with);
+    assert_eq!(psio::from_pssz::<SignedBlock>(&bytes(&section["signedBlockWithoutProofs"])).unwrap().block, stripped);
+    let row = bytes(&section["storedPlain"]);
+    let mut by_hand = bytes(&of["storedPlain"]);
+    by_hand.splice(5..5 + bytes(&of["header"]).len(), bytes(&section["header"]));
+    by_hand.push(1);
+    by_hand.extend_from_slice(&le32(record.len()));
+    by_hand.extend_from_slice(&record);
+    assert_eq!(row, by_hand);
+    assert_eq!(psibase::to_stored_with(&with, None), row);
+    assert_eq!(psibase::from_stored(&row).unwrap(), with);
+    assert_eq!(psibase::stored_parts(&row).unwrap()[3], (psibase::PART_PLAIN, record.len()));
+    assert_eq!(psibase::stored_parts(&bytes(&of["storedPlain"])).unwrap()[3], (psibase::PART_ABSENT, 0));
+    assert_eq!(psibase::stored_without_proofs(&row).unwrap(), bytes(&section["storedPlainWithoutProofs"]));
+    assert_eq!(psibase::from_stored(&bytes(&section["storedPlainWithoutProofs"])).unwrap(), stripped);
+    // (the compressor leaves the fourth part as it is)
+    if let Some(compressed) = psibase::compress_stored(&row).unwrap() {
+        assert_eq!(psibase::from_stored(&compressed).unwrap(), with);
+        assert!(compressed.ends_with(&by_hand[by_hand.len() - record.len() - 5..]));
+    }
+    for (name, block) in [("frame", &with), ("frameWithoutProofs", &stripped)] {
+        let Ok(Some(Message::BlockParts(message))) = psinode_net::decode_native(&bytes(&section[name])) else { panic!("{name}") };
+        assert_eq!(&psibase::from_stored_within(&message.block, 16 * 1024 * 1024).unwrap(), block, "{name}");
+    }
+    let refused = section["notStored"].as_array().unwrap();
+    assert_eq!(refused.len(), 3);
+    for case in refused {
+        let error = psibase::from_stored(&bytes(&case["row"])).expect_err(&text(&case["why"]));
+        assert_eq!(error.0, "it has bytes after its last part", "{}", case["why"]);
+        assert!(psibase::stored_parts(&bytes(&case["row"])).is_err());
     }
 
     // The file is what this test would write.
