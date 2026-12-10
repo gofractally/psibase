@@ -1714,6 +1714,149 @@ TEST_CASE("psitri clones isolate metadata, head, subjective and writer ownership
    REQUIRE(value(cloneRead, DbId::service) == "clone");
 }
 
+// What names a block's state delta is a part of the block's entry in the
+// fork database (doc/consensus/state-deltas.md, section 6): key
+// `01 <block id> 21`, the id then the size as a little-endian u64. It is
+// written with the entry, is there after the store is opened again, and goes
+// when the entry goes.
+TEST_CASE("a block's entry holds the reference of its state delta", "[storage][psitri][layout]")
+{
+   namespace layout = psibase::storage::layout;
+   auto       path  = directory("delta-reference");
+   const auto first = blockId(1), second = blockId(2), third = blockId(3);
+   auto       idBytes = [](const Checksum256& id)
+   {
+      layout::BlockIdBytes result;
+      std::memcpy(result.data(), id.data(), result.size());
+      return result;
+   };
+   StateDeltaRef refOfFirst{}, refOfThird{};
+   for (std::size_t i = 0; i < refOfFirst.id.size(); ++i)
+   {
+      refOfFirst.id[i] = static_cast<unsigned char>(7 * i + 1);
+      refOfThird.id[i] = static_cast<unsigned char>(0xf0 - i);
+   }
+   refOfFirst.size = 295;
+   refOfThird.size = 0x0102030405060708ull;
+   auto write = [&](SharedDatabase& shared, WriterPtr writer, const Checksum256& id,
+                    const Checksum256& previous, std::string_view v,
+                    const std::optional<StateDeltaRef>& ref)
+   {
+      Database db(shared, shared.emptyRevision());
+      auto     session = db.startWrite(writer);
+      put(db, DbId::service, v);
+      StatusRow status{};
+      status.head                  = BlockInfo{};
+      status.head->header.previous = previous;
+      db.kvPut(StatusRow::db, statusKey(), status);
+      return session.writeRevision(id, ref);
+   };
+   auto part = [&](const Checksum256& id, layout::BlockPart p)
+   {
+      auto k = layout::blockPartKey(idBytes(id), p);
+      return std::string(k.begin(), k.end());
+   };
+   auto keysOf = [](psibase::storage::database& raw)
+   {
+      auto                     s   = raw.start_write_session();
+      auto                     top = s->get_top_root();
+      std::vector<std::string> keys;
+      std::vector<char>        key;
+      while (s->get_greater_equal(top, key, &key, nullptr))
+      {
+         keys.emplace_back(key.begin(), key.end());
+         key.push_back(0);
+      }
+      return keys;
+   };
+   using layout::BlockPart;
+   {
+      SharedDatabase shared(path, config, psibase::storage::open_mode::create_new);
+      auto           writer = shared.createWriter();
+      // nothing is there before the entry
+      CHECK(!shared.getDeltaRef(*writer, first));
+      write(shared, writer, first, blockId(0), "one", refOfFirst);
+      // (written with the entry: the head has not moved)
+      CHECK(shared.getDeltaRef(*writer, first) == refOfFirst);
+      // an entry without one: a block of a node that makes no deltas
+      write(shared, writer, second, first, "two", std::nullopt);
+      auto three = write(shared, writer, third, second, "three", refOfThird);
+      shared.setHead(*writer, three);
+      CHECK(shared.getDeltaRef(*writer, first) == refOfFirst);
+      CHECK(!shared.getDeltaRef(*writer, second));
+      CHECK(shared.getDeltaRef(*writer, third) == refOfThird);
+      CHECK(!shared.getDeltaRef(*writer, blockId(4)));
+      // the states are what they were
+      CHECK(shared.getRevision(*writer, first));
+      CHECK(shared.getRevision(*writer, second));
+      Database head(shared, shared.getHead());
+      auto     reading = head.startRead();
+      CHECK(value(head, DbId::service) == "three");
+   }
+   // On disk: the part is after the block's trees, and its value is the 40
+   // bytes
+   {
+      psibase::storage::database raw(path / "state", config,
+                                     psibase::storage::open_mode::read_write);
+      CHECK(keysOf(raw) == std::vector<std::string>{
+                               std::string(1, '\0'),
+                               part(first, BlockPart::light),
+                               part(first, BlockPart::objective),
+                               part(first, layout::eventIndex(0)),
+                               part(first, BlockPart::deltaRef),
+                               part(second, BlockPart::light),
+                               part(second, BlockPart::objective),
+                               part(second, layout::eventIndex(0)),
+                               part(third, BlockPart::light),
+                               part(third, BlockPart::objective),
+                               part(third, layout::eventIndex(0)),
+                               part(third, BlockPart::deltaRef),
+                               "\xffpsibase-storage-format",
+                           });
+      auto s     = raw.start_write_session();
+      auto top   = s->get_top_root();
+      auto bytes = s->get(top, layout::blockPartKey(idBytes(first), BlockPart::deltaRef));
+      REQUIRE(bytes);
+      std::vector<char> expected(refOfFirst.id.begin(), refOfFirst.id.end());
+      // 295, little-endian
+      for (int byte : {0x27, 0x01, 0, 0, 0, 0, 0, 0})
+         expected.push_back(static_cast<char>(byte));
+      CHECK(*bytes == expected);
+      // the same bytes as the packed StateDeltaRef
+      CHECK(*bytes == psio::to_pssz(refOfFirst));
+      bytes = s->get(top, layout::blockPartKey(idBytes(third), BlockPart::deltaRef));
+      REQUIRE(bytes);
+      CHECK(*bytes == psio::to_pssz(refOfThird));
+   }
+   // Opened again, the references are those written. Pruning takes an
+   // entry's reference with the entry and leaves the others.
+   {
+      SharedDatabase shared(path, config, psibase::storage::open_mode::read_write);
+      auto           writer = shared.createWriter();
+      CHECK(shared.getDeltaRef(*writer, first) == refOfFirst);
+      CHECK(!shared.getDeltaRef(*writer, second));
+      CHECK(shared.getDeltaRef(*writer, third) == refOfThird);
+      shared.removeRevisions(*writer, third);
+      CHECK(!shared.getRevision(*writer, first));
+      CHECK(!shared.getDeltaRef(*writer, first));
+      CHECK(!shared.getRevision(*writer, second));
+      CHECK(shared.getRevision(*writer, third));
+      CHECK(shared.getDeltaRef(*writer, third) == refOfThird);
+   }
+   {
+      psibase::storage::database raw(path / "state", config,
+                                     psibase::storage::open_mode::read_write);
+      CHECK(keysOf(raw) == std::vector<std::string>{
+                               std::string(1, '\0'),
+                               part(third, BlockPart::light),
+                               part(third, BlockPart::objective),
+                               part(third, layout::eventIndex(0)),
+                               part(third, BlockPart::deltaRef),
+                               "\xffpsibase-storage-format",
+                           });
+   }
+}
+
 TEST_CASE("psitri retained revision pruning preserves valid descendants", "[storage][psitri]")
 {
    SharedDatabase shared(directory("prune"), config, psibase::storage::open_mode::create_new);
