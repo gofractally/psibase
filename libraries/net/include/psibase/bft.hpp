@@ -518,8 +518,15 @@ namespace psibase::net
       }
 
       // TODO: reduce code bloat by passing msg through as const void*
+      //
+      // \p claim is the signer of \p msg. Every caller has it already (it
+      // made the message, or it unpacked the signer to check the
+      // producer), so it is passed in and the message's signer is not
+      // unpacked again here: an unpack of a Claim allocates and copies
+      // the key.
       bool confirm(const BlockHeaderState* state,
                    AccountNumber           producer,
+                   const Claim&            claim,
                    confirm_type            type,
                    const auto&             msg)
       {
@@ -528,8 +535,8 @@ namespace psibase::net
          {
             return true;
          }
-         auto idx0 = p0->getIndex(producer, msg.data->signer().unpack());
-         auto idx1 = p1 ? p1->getIndex(producer, msg.data->signer().unpack()) : std::optional<std::size_t>();
+         auto idx0 = p0->getIndex(producer, claim);
+         auto idx1 = p1 ? p1->getIndex(producer, claim) : std::optional<std::size_t>();
          if (idx0 || idx1)
          {
             auto [iter, inserted] =
@@ -544,14 +551,20 @@ namespace psibase::net
          }
       }
 
-      bool prepare(const BlockHeaderState* state, AccountNumber producer, const auto& msg)
+      bool prepare(const BlockHeaderState* state,
+                   AccountNumber           producer,
+                   const Claim&            claim,
+                   const auto&             msg)
       {
-         return confirm(state, producer, confirm_type::prepare, msg);
+         return confirm(state, producer, claim, confirm_type::prepare, msg);
       }
 
-      bool commit(const BlockHeaderState* state, AccountNumber producer, const auto& msg)
+      bool commit(const BlockHeaderState* state,
+                  AccountNumber           producer,
+                  const Claim&            claim,
+                  const auto&             msg)
       {
-         return confirm(state, producer, confirm_type::commit, msg);
+         return confirm(state, producer, claim, confirm_type::commit, msg);
       }
 
       void addIrreversibleCommits(const BlockHeaderState*             state,
@@ -565,7 +578,8 @@ namespace psibase::net
             if (!claim)
                check(false, "Not a valid producer: " + prod.str() + " (" + prods.to_string() + ")");
             CommitMessage originalMsg{state->blockId(), prod, *claim};
-            commit(state, prod, SignedMessage<CommitMessage>{std::move(originalMsg), sig});
+            commit(state, prod, *claim,
+                   SignedMessage<CommitMessage>{std::move(originalMsg), sig});
          }
       }
 
@@ -1072,7 +1086,7 @@ namespace psibase::net
             auto claim              = prods.getClaim(prod);
             check(!!claim, "Not a valid producer");
             PrepareMessage originalPrepare{state->blockId(), prod, *claim};
-            on_prepare(state, prod, SignedMessage<PrepareMessage>{originalPrepare, sig});
+            on_prepare(state, prod, *claim, SignedMessage<PrepareMessage>{originalPrepare, sig});
          }
       }
 
@@ -2034,10 +2048,14 @@ namespace psibase::net
          }
          return !is_forbidden_fork(state);
       }
-      void on_prepare(const BlockHeaderState* state, AccountNumber producer, const auto& msg)
+      // \p claim is the signer of \p msg (see confirm)
+      void on_prepare(const BlockHeaderState* state,
+                      AccountNumber           producer,
+                      const Claim&            claim,
+                      const auto&             msg)
       {
          const auto& id = state->blockId();
-         if (prepare(state, producer, msg))
+         if (prepare(state, producer, claim, msg))
          {
             if (state->order() > best_prepared)
             {
@@ -2075,7 +2093,7 @@ namespace psibase::net
                          {
                             auto message = network().sign_message(
                                 PrepareMessage{.block_id = id, .producer = self, .signer = key});
-                            on_prepare(state, self, message);
+                            on_prepare(state, self, key, message);
                             network().multicast_producers(id, message);
                          }
                          catch (std::exception& e)
@@ -2149,12 +2167,14 @@ namespace psibase::net
             throw consensus_failure{};
          }
       }
+      // \p claim is the signer of \p msg (see confirm)
       void on_commit(const BlockHeaderState*             state,
                      AccountNumber                       producer,
+                     const Claim&                        claim,
                      const SignedMessage<CommitMessage>& msg)
       {
          const auto& id = state->blockId();
-         if (commit(state, producer, msg))
+         if (commit(state, producer, claim, msg))
          {
             save_commit_data(state);
             if (!chain().in_best_chain(state->xid()))
@@ -2194,7 +2214,7 @@ namespace psibase::net
                          {
                             auto message = network().sign_message(
                                 CommitMessage{.block_id = id, .producer = self, .signer = key});
-                            on_commit(state, self, message);
+                            on_commit(state, self, key, message);
                             network().multicast_producers(id, message);
                          }
                          catch (std::exception& e)
@@ -2401,10 +2421,13 @@ namespace psibase::net
          {
             return;
          }
-         validate_producer(state, msg.data->producer(), msg.data->signer().unpack());
-         recall_own_confirm(state, msg.data->producer(), msg.data->signer().unpack());
-         do_view_change(msg.data->producer(), msg.data->signer().unpack(), state->info.header.term);
-         on_prepare(state, msg.data->producer(), msg);
+         // The signer is unpacked once here and passed on
+         const AccountNumber producer = msg.data->producer();
+         const Claim         signer   = msg.data->signer().unpack();
+         validate_producer(state, producer, signer);
+         recall_own_confirm(state, producer, signer);
+         do_view_change(producer, signer, state->info.header.term);
+         on_prepare(state, producer, signer, msg);
          //Base::switch_fork();
       }
       void recv(peer_id peer, const SignedMessage<CommitMessage>& msg)
@@ -2418,10 +2441,13 @@ namespace psibase::net
          {
             return;
          }
-         validate_producer(state, msg.data->producer(), msg.data->signer().unpack());
-         recall_own_confirm(state, msg.data->producer(), msg.data->signer().unpack());
-         do_view_change(msg.data->producer(), msg.data->signer().unpack(), state->info.header.term);
-         on_commit(state, msg.data->producer(), msg);
+         // The signer is unpacked once here and passed on
+         const AccountNumber producer = msg.data->producer();
+         const Claim         signer   = msg.data->signer().unpack();
+         validate_producer(state, producer, signer);
+         recall_own_confirm(state, producer, signer);
+         do_view_change(producer, signer, state->info.header.term);
+         on_commit(state, producer, signer, msg);
          Base::switch_fork();
       }
 
