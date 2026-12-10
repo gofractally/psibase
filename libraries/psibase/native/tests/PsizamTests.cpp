@@ -1551,7 +1551,7 @@ TEST_CASE("The host functions a service may import are a fixed table")
          "env.kvGet(iii)i env.kvGreaterEqual(iiii)i env.kvLessThan(iiii)i env.kvMax(iii)i "
          "env.kvGetStorageUsage()i env.checkoutSubjective() env.commitSubjective()i env.abortSubjective() "
          "env.socketOpen(ii)i env.socketSend(iiii)i env.socketSetFlags(iii)i env.readFile(ii)i "
-         "env.emitEvent(iii) ");
+         "env.emitEvent(iii) env.sha256(iii) ");
 
    // A module that imports every one of them, as the table has it, is
    // admitted; so is one that imports the same function twice.
@@ -1559,7 +1559,7 @@ TEST_CASE("The host functions a service may import are a fixed table")
    for (const auto& function : psibase::nativeHostFunctions())
       all.push_back({std::string(function.module), std::string(function.name), function.params,
                      function.results});
-   CHECK(all.size() == 30);
+   CHECK(all.size() == 31);
    CHECK_NOTHROW(psibase::admitNativeWasm(importing(all), {}, 0));
    all.push_back(all.front());
    all.push_back(all.back());
@@ -1576,6 +1576,185 @@ TEST_CASE("The host functions a service may import are a fixed table")
    fixture.block.db.kvPut(row.db, row.key(), row);
    // Its entry points do nothing: calling it succeeds, so it was linked.
    CHECK_NOTHROW(fixture.called(writer.transaction, account));
+}
+
+namespace
+{
+   void sleb(std::vector<std::uint8_t>& out, std::int32_t value)
+   {
+      for (;;)
+      {
+         std::uint8_t byte = value & 0x7f;
+         value >>= 7;
+         if ((value == 0 && !(byte & 0x40)) || (value == -1 && (byte & 0x40)))
+         {
+            out.push_back(byte);
+            return;
+         }
+         out.push_back(byte | 0x80);
+      }
+   }
+
+   // A service whose `called` hashes with the host function and traps
+   // unless the digest is `expected`. Memory: `expected` at 0, the input at
+   // 64, the digest written at `out`. The input is `input`, or with
+   // `repeat` that many bytes of input[0], put there by memory.fill.
+   std::vector<std::uint8_t> hashing(const std::vector<std::uint8_t>& input,
+                                     const std::vector<std::uint8_t>& expected,
+                                     std::uint32_t                    out    = 32,
+                                     std::uint32_t                    repeat = 0)
+   {
+      REQUIRE(expected.size() == 32);
+      const std::uint32_t length = repeat ? repeat : static_cast<std::uint32_t>(input.size());
+      const EntryPoints   entry{1, 1};
+      std::vector<std::uint8_t> types{3, 0x60, 3, i32, i32, i32, 0};
+      types.insert(types.end(), entry.types.begin(), entry.types.end());
+      std::vector<std::uint8_t> imports{1, 3, 'e', 'n', 'v', 6, 's', 'h', 'a', '2', '5', '6', 0, 0};
+      std::vector<std::uint8_t> declared{2}, memory{1, 0}, exported{2};
+      declared.insert(declared.end(), entry.functions.begin(), entry.functions.end());
+      leb(memory, (64 + length + 65535) / 65536 + 1);
+      exported.insert(exported.end(), entry.exports.begin(), entry.exports.end());
+
+      std::vector<std::uint8_t> body{0};  // no locals
+      auto constant = [&](std::uint32_t value)
+      {
+         body.push_back(0x41);
+         sleb(body, static_cast<std::int32_t>(value));
+      };
+      if (repeat)
+      {
+         constant(64);
+         constant(input.at(0));
+         constant(repeat);
+         body.insert(body.end(), {0xfc, 0x0b, 0x00});  // memory.fill
+      }
+      constant(64);
+      constant(length);
+      constant(out);
+      body.insert(body.end(), {0x10, 0x00});  // call sha256
+      for (std::uint32_t word = 0; word < 32; word += 8)
+      {
+         constant(word);
+         body.insert(body.end(), {0x29, 0x00, 0x00});  // i64.load
+         constant(out + word);
+         body.insert(body.end(), {0x29, 0x00, 0x00});
+         body.insert(body.end(), {0x52, 0x04, 0x40, 0x00, 0x0b});  // i64.ne if unreachable end
+      }
+      body.push_back(0x0b);
+      std::vector<std::uint8_t> code{2, 2, 0, 0x0b};  // two bodies; `start` is empty
+      leb(code, body.size());
+      code.insert(code.end(), body.begin(), body.end());
+
+      std::vector<std::uint8_t> data;
+      leb(data, repeat ? 1 : 2);
+      data.insert(data.end(), {0, 0x41, 0, 0x0b, 32});
+      data.insert(data.end(), expected.begin(), expected.end());
+      if (!repeat)
+      {
+         data.insert(data.end(), {0, 0x41});
+         sleb(data, 64);
+         data.push_back(0x0b);
+         leb(data, input.size());
+         data.insert(data.end(), input.begin(), input.end());
+      }
+
+      auto result = wasmModule({});
+      ::section(result, 1, types);
+      ::section(result, 2, imports);
+      ::section(result, 3, declared);
+      ::section(result, 5, memory);
+      ::section(result, 7, exported);
+      ::section(result, 10, code);
+      ::section(result, 11, data);
+      return result;
+   }
+
+   std::vector<std::uint8_t> unhex(std::string_view text)
+   {
+      std::vector<std::uint8_t> result;
+      if (text == "-")
+         return result;
+      REQUIRE(text.size() % 2 == 0);
+      auto digit = [](char c) -> std::uint8_t
+      { return c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10; };
+      for (std::size_t i = 0; i < text.size(); i += 2)
+         result.push_back(static_cast<std::uint8_t>(digit(text[i]) << 4 | digit(text[i + 1])));
+      return result;
+   }
+
+   // The lines of a vector file of the Rust node whose first field is
+   // `kind`: fields are separated by a tab, `#` begins a comment line.
+   std::vector<std::vector<std::string>> vectorLines(const char* file, std::string_view kind)
+   {
+      std::ifstream in{file};
+      REQUIRE(in.good());
+      std::vector<std::vector<std::string>> result;
+      for (std::string line; std::getline(in, line);)
+      {
+         if (line.empty() || line[0] == '#')
+            continue;
+         std::vector<std::string> fields;
+         for (std::size_t begin = 0;;)
+         {
+            auto end = line.find('\t', begin);
+            fields.push_back(line.substr(begin, end - begin));
+            if (end == std::string::npos)
+               break;
+            begin = end + 1;
+         }
+         if (fields[0] == kind)
+            result.push_back(std::move(fields));
+      }
+      return result;
+   }
+}  // namespace
+
+TEST_CASE("The host function sha256 gives the digests both nodes are held to")
+{
+   // The known answers the Rust node runs its host function against
+   // (INDEX-THREADS.md, "The sha256 host call"): each is hashed here by a
+   // service, through the engine, in a transaction.
+   // (a chain of its own each time: a transaction runs 32 services at most)
+   auto run = [](const std::vector<std::uint8_t>& code)
+   {
+      NativeService fixture;
+      CodeWriter    writer{fixture};
+      REQUIRE_NOTHROW(writer.put(psibase::DbId::native, code));
+      const psibase::AccountNumber account{"vm-sha"};
+      psibase::CodeRow row{.codeNum = account, .codeHash = CodeWriter::row(code).codeHash};
+      fixture.block.db.kvPut(row.db, row.key(), row);
+      fixture.called(writer.transaction, account);
+   };
+
+   std::size_t count = 0;
+   for (const auto& line : vectorLines(PSIBASE_INDEX_BYTES_VECTORS, "sha256"))
+   {
+      REQUIRE(line.size() == 3);
+      const auto input = unhex(line[1]), digest = unhex(line[2]);
+      INFO("sha256 of " << input.size() << " bytes");
+      CHECK_NOTHROW(run(hashing(input, digest)));
+      // The comparison is made: another digest is a trap.
+      auto other = digest;
+      other[31] ^= 1;
+      CHECK_THROWS(run(hashing(input, other)));
+      // The digest may be written over its input.
+      if (input.size() >= 32)
+         CHECK_NOTHROW(run(hashing(input, digest, 64)));
+      ++count;
+   }
+   for (const auto& line : vectorLines(PSIBASE_INDEX_BYTES_VECTORS, "sha256-repeat"))
+   {
+      REQUIRE(line.size() == 4);
+      INFO("sha256 of " << line[2] << " bytes " << line[1]);
+      CHECK_NOTHROW(run(hashing(unhex(line[1]), unhex(line[3]), 32, std::stoul(line[2]))));
+      ++count;
+   }
+   CHECK(count == 13);
+
+   // A digest whose 32 bytes are not inside the caller's memory (two pages
+   // here) fails the call.
+   const auto empty = unhex("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+   CHECK_THROWS(run(hashing({}, empty, 2 * 65536 - 31)));
 }
 
 TEST_CASE("The host functions of node-local services are not part of the chain's rule")
