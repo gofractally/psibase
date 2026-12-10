@@ -394,6 +394,19 @@ namespace psibase
       friend bool operator==(const StateDeltaRef&, const StateDeltaRef&) = default;
    };
 
+   // Names a delta set: the base and the merged deltas up to a
+   // checkpoint (doc/consensus/delta-set-attestation.md, section 3). The
+   // header member deltaSet. 36 bytes.
+   struct DeltaSetRef
+   {
+      // The checkpoint: the last block the set holds
+      BlockNum through = 0;
+      // The sha256 of the set's one IPFS directory block
+      Checksum256 id = {};
+      PSIO_REFLECT(DeltaSetRef, definitionWillNotChange(), through, id)
+      friend bool operator==(const DeltaSetRef&, const DeltaSetRef&) = default;
+   };
+
    // A producer's commitment to the delta set it has at a checkpoint, made
    // before any producer shows the set's id
    // (doc/consensus/delta-set-attestation.md, section 3). It carries no
@@ -411,6 +424,21 @@ namespace psibase
       PSIO_REFLECT(DeltaCommit, producer, through, commit, proof)
       friend bool operator==(const DeltaCommit&, const DeltaCommit&) = default;
    };
+
+   // `commit` of a DeltaCommit: sha256(set id, producer, through), the
+   // producer as the 8 bytes of its number and the checkpoint as 4, both
+   // little-endian (44 bytes are hashed). The twin of delta_commit_hash
+   // in rust/psibase/src/block.rs.
+   Checksum256 deltaCommitHash(const Checksum256& set, AccountNumber producer, BlockNum through);
+   // The bytes a DeltaCommit's proof signs: the 16 bytes
+   // "psibase.dcommit\0", then producer (8 bytes) and through (4 bytes),
+   // both little-endian, and commit (32 bytes): 60 bytes. The first 16
+   // keep the signature from being one of anything else the key signs.
+   // The verify service is given the sha256 of these, as it is for a
+   // block's signature. The twin of delta_commit_signed.
+   std::vector<char> deltaCommitSigned(AccountNumber      producer,
+                                       BlockNum           through,
+                                       const Checksum256& commit);
 
    // doc/consensus/header-v2.md
    struct BlockHeader
@@ -452,6 +480,11 @@ namespace psibase
       // hash, so the hashed bytes of a header that has it hold the place
       // of authCode (headerWithoutAuthCode).
       std::optional<StateDeltaRef> previousDelta;
+      // The delta set two thirds of the producers committed to, shown
+      // by this block (doc/consensus/delta-set-attestation.md, C5). The
+      // last optional member: absent, the header has the bytes it had.
+      // It IS in the block hash.
+      std::optional<DeltaSetRef> deltaSet;
       PSIO_REFLECT(BlockHeader,
                    previous,
                    blockNum,
@@ -464,16 +497,17 @@ namespace psibase
                    eventMerkleRoot,
                    newConsensus,
                    authCode,
-                   previousDelta)
+                   previousDelta,
+                   deltaSet)
    };
 
    // The bytes a block's id is the hash of, from a header's packed bytes
    // (doc/consensus/header-v2.md, section 2; rule L1: a light-record
    // header is exactly these bytes): the header with authCode absent and
    // every other member as it is. Not "the code cut out": with
-   // previousDelta present the place of authCode stays and holds one byte
-   // 00. A member this program does not know, after the ones it does, is
-   // kept as it is. Throws if the bytes are not a packed header.
+   // previousDelta or deltaSet present the place of authCode stays and
+   // holds one byte 00. A member this program does not know, after the
+   // ones it does, is kept as it is. Throws if the bytes are not a packed header.
    // The twin of header_without_auth_code in rust/psibase/src/block_id.rs.
    std::vector<char> headerWithoutAuthCode(std::span<const char> packed);
    // The block number of a packed header, and its id (the hash of the
