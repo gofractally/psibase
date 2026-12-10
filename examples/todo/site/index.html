@@ -1,0 +1,51 @@
+<!doctype html>
+<!--
+    THE SITE: one page, served at the app's own host (https://<account>.<network>/).
+
+    What it is. A VIEW of the app's client plugin: it draws what the plugin
+    answers and tells the plugin what the person did. All of that is in
+    src/todo.ts; this file is only the page's frame.
+
+    The same page runs in two places without knowing which: at the top of
+    its own host, and in a frame of the network's home page (the dock). The
+    page library handles the difference. The one thing the page does for the
+    dock is mark its own account line `data-dock-hide`: the dock shows the
+    account itself, so the library hides anything marked so there.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="referrer" content="no-referrer" />
+        <title>To do</title>
+        <link rel="stylesheet" href="/style.css" />
+        <!-- The page library, served by the network itself. Asked for early. -->
+        <link rel="modulepreload" href="/common/common-lib.js" />
+    </head>
+    <body>
+        <main>
+            <header>
+                <h1>To do</h1>
+                <p id="who" data-dock-hide></p>
+            </header>
+
+            <!-- Signed in: the invitation to act. -->
+            <form id="add" hidden>
+                <input id="text" type="text" maxlength="120" placeholder="What needs doing?" aria-label="What needs doing?" autocomplete="off" required />
+                <button type="submit">Add</button>
+            </form>
+
+            <!-- Not signed in: one button. -->
+            <p id="welcome" hidden>
+                <button id="sign-in" type="button">Sign in to start your list</button>
+            </p>
+
+            <ul id="items" aria-label="Your list"></ul>
+            <p id="more" hidden><button id="load-more" type="button" class="quiet">Show more</button></p>
+
+            <!-- What just happened, or what went wrong, in words. -->
+            <p id="status" role="status"></p>
+        </main>
+        <script type="module" src="/todo.js"></script>
+    </body>
+</html>

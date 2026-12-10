@@ -1,0 +1,161 @@
+/* The whole look of the app. Plain CSS: a narrow column, the system's own
+   font, one accent colour, and light or dark as the device is set. */
+
+:root {
+    color-scheme: light dark;
+    --ink: #1c1d21;
+    --faint: #6d7078;
+    --line: #dfe1e6;
+    --paper: #fbfbfa;
+    --card: #ffffff;
+    --accent: #2f6f4f;
+    --warn: #a33a2a;
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        --ink: #e9eaee;
+        --faint: #9a9da6;
+        --line: #33363d;
+        --paper: #17181b;
+        --card: #1f2125;
+        --accent: #7fc8a0;
+        --warn: #f0907f;
+    }
+}
+
+* {
+    box-sizing: border-box;
+}
+/* `hidden` must win over the layouts below. */
+[hidden] {
+    display: none !important;
+}
+
+body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+main {
+    max-width: 34rem;
+    margin: 0 auto;
+    padding: 2.5rem 1.25rem 4rem;
+}
+
+header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 1.5rem;
+}
+h1 {
+    margin: 0;
+    font-size: 1.75rem;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+}
+#who {
+    margin: 0;
+    color: var(--faint);
+    font-size: 0.9rem;
+}
+
+/* An account's name always looks the same: the @ mark, whole, never broken. */
+.account {
+    color: var(--ink);
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+form {
+    display: flex;
+    gap: 0.5rem;
+}
+input[type="text"] {
+    flex: 1;
+    min-width: 0;
+    padding: 0.65rem 0.8rem;
+    border: 1px solid var(--line);
+    border-radius: 0.6rem;
+    background: var(--card);
+    color: inherit;
+    font: inherit;
+}
+input[type="text"]:focus-visible,
+button:focus-visible,
+input[type="checkbox"]:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+button {
+    padding: 0.65rem 1.1rem;
+    border: 1px solid var(--accent);
+    border-radius: 0.6rem;
+    background: var(--accent);
+    color: var(--paper);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+}
+button:disabled {
+    opacity: 0.55;
+    cursor: default;
+}
+button.quiet {
+    padding: 0.2rem 0.5rem;
+    border-color: transparent;
+    background: none;
+    color: var(--faint);
+    font-weight: 400;
+}
+button.quiet:hover {
+    color: var(--warn);
+}
+
+ul {
+    margin: 1.5rem 0 0;
+    padding: 0;
+    list-style: none;
+}
+li {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.7rem 0.25rem;
+    border-bottom: 1px solid var(--line);
+}
+li label {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+input[type="checkbox"] {
+    width: 1.15rem;
+    height: 1.15rem;
+    flex: none;
+    accent-color: var(--accent);
+}
+li.done span {
+    color: var(--faint);
+    text-decoration: line-through;
+}
+li.empty {
+    color: var(--faint);
+    border-bottom: none;
+}
+
+#status {
+    min-height: 1.5rem;
+    margin: 1.25rem 0 0;
+    color: var(--faint);
+    font-size: 0.9rem;
+}
+#status.failed {
+    color: var(--warn);
+}

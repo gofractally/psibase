@@ -1,0 +1,24 @@
+[package]
+name = "todo-client-plugin"
+description = "The to-do app's client plugin (/client-plugin.wasm): the app's logic on the person's own device"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# cdylib: the wasm file. rlib: so the tests (tests/) can link it natively.
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+todo-client-api = { path = "api" }
+# The service crate, for one thing: packing an action's arguments with the
+# service's own declaration. If an action's arguments change, this crate
+# stops compiling until it is brought in step.
+todo-service = { path = "../service" }
+psibase.workspace = true
+psibase_client_plugin.workspace = true
+psio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
