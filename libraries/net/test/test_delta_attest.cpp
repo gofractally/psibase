@@ -451,3 +451,61 @@ TEST_CASE("delta attest: a block that breaks a rule is refused", "[delta-attest]
    f.send(good);
    CHECK(f.headId() == good.id());
 }
+
+// L4 of doc/consensus/header-v2.md, for a commit to a delta set
+// (doc/consensus/vectors/claim-without-service.json): "p" has no key, its
+// claim names no service, and its commit has exactly the empty proof. A
+// commit's proof is under trxHash, so only the block's producer chooses
+// it; before the rule every node took the block and stored the bytes.
+TEST_CASE("delta attest: a commit of a producer without a key has the empty proof",
+          "[delta-attest][no-service]")
+{
+   TEST_START(logger);
+   auto doc = load(PSIBASE_CLAIM_WITHOUT_SERVICE_VECTORS);
+   CHECK(std::string_view{doc["why"].GetString()} == noServiceProof);
+   Follower f;
+   f.grow(5);
+   const Checksum256 set{7, 7, 7};
+   Logged            logged;
+   int               accepted = 0, refused = 0;
+   for (const auto& c : doc["cases"].GetArray())
+   {
+      if (std::string_view{c["where"].GetString()} != "a commit to a delta set")
+         continue;
+      const auto head   = f.headId();
+      const auto num    = f.headNum();
+      auto       commit = commitOf("p", num, set);
+      commit.proof      = unhex(c["proof"]);
+      INFO("proof of " << commit.proof.size() << " bytes");
+      if (std::string_view{c["outcome"].GetString()} == "accepted")
+      {
+         CHECK(commit.proof.empty());
+         auto good = f.next({{commit}});
+         f.send(good);
+         CHECK(f.headId() == good.id());
+         ++accepted;
+      }
+      else
+      {
+         REQUIRE(std::string_view{c["outcome"].GetString()} == "refused");
+         CHECK(!commit.proof.empty());
+         const auto why = "delta commit of p for block " + std::to_string(num) +
+                          ": its signature does not verify: " + std::string(noServiceProof);
+         const auto before = rowsAt(f.at());
+         const auto said   = logged.count(why);
+         // (the block is run: see Follower::next)
+         f.send(f.next({{commit}}, {}, false));
+         CHECK(f.headId() == head);
+         CHECK(logged.count(why) == said + 1);
+         CHECK(rowsAt(f.at()) == before);
+         // and the same block with the empty proof is run to its end:
+         // what refuses it is its id
+         const auto idSaid = logged.count("blockId does not match");
+         f.send(f.next({{commitOf("p", num, set)}}, {}, false));
+         CHECK(logged.count("blockId does not match") == idSaid + 1);
+         ++refused;
+      }
+   }
+   CHECK(accepted == 1);
+   CHECK(refused == 1);
+}
