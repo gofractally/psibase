@@ -13,6 +13,11 @@ fuel consumed. 2. what block is it in and the status of the block. 3. the
 local node should track it for 2x the expiration time of the transaction,
 then the web client should store it in dock's local storage."
 
+**Phases.** PHASE 1, defined by the owner, is in section (f2): the gas in
+the claim, recorded and priced like CPU. Everything else here is a later
+phase; the first later step that stands alone is the id reaching the dock
+(section (g), step 1).
+
 Short names: `RT.hpp` = `include/services/system/RTransact.hpp`, `RT.cpp` =
 `src/RTransact.cpp`, both under `packages/system/Transact`; `VS` =
 `packages/system/VirtualServer/service/src`.
@@ -322,6 +327,103 @@ the node session; the node's refusal was not read by me.)
 - **Node-local.** It puts nothing in a block.
 
 ## (f2) The time spent checking claims, charged in a category of its own
+
+### PHASE 1 (the owner, 12-09): the gas in the claim, recorded, priced like CPU
+
+**His words:** "ok, so the first phase of this is to track the gas in the
+claim, record it in the vserver, and set parallel difficulty adjustment like
+CPU runtime, with a consensus producer config stating the target gas rate
+per block". Everything else in this note is a LATER phase (listed at the
+end of this section). `VS` = `packages/system/VirtualServer/service/src`.
+
+**How CPU is priced on head** (what "like CPU" means):
+
+- A row for each rate-limited resource (`RateLimitPricing`,
+  `VS/tables.rs:196-230`): the use in the current block, an average, the
+  number of blocks averaged, a doubling time, a halving time, a billable
+  unit.
+- Each block (`new_block`, `VS/tables/rate_limit_pricing.rs:182-195`): the
+  average is updated as an exponential moving average over
+  `num_blocks_to_average` blocks (`:66-96`), expressed in parts per million
+  of the resource's CAPACITY, and fed to a controller in the `DiffAdjust`
+  service, which holds the price. Above the "congested" share the price
+  rises (doubling in `doubling_time_sec`); below the "idle" share it falls
+  (halving in `halving_time_sec`) (`:201-231`).
+- CPU's capacity is not a row of its own: it is derived, one second less the
+  system's own time per block, divided by the replay factor
+  (`VS/tables/network_specs.rs:33-43`; the variables,
+  `VS/tables.rs:105-130`).
+- A use is charged at the current price (`consume`, `:164-180`;
+  `useCpuSys`, `VS/lib.rs:823-831`). A block that has reached capacity is
+  "full" (`is_full`, `:242-243`).
+- Who sets the parameters: the service's own account, by actions
+  (`cpu_thresholds`, `cpu_rates`, `cpu_blocks_avg`, `cpu_min_unit`,
+  `VS/lib.rs:642-680`; `set_network_variables`, `:411`), each of which
+  requires `get_sender() == get_service()`.
+
+**WHERE THE OWNER'S WORDS DO NOT FIT THE CODE AS IT IS, two points:**
+
+1. *"The target gas rate per block."* CPU has no single target: it has a
+   CAPACITY and two shares of it (idle and congested, in parts per million)
+   between which the price holds. For claims the same shape needs a capacity
+   in gas per block and the two shares. "The target" is then the congested
+   share of the capacity (or the capacity itself, with the default shares):
+   to be said which.
+2. *"A consensus producer config."* CPU's parameters are not set by
+   producers as such: they are set by whoever controls the resource
+   service's own account. They are consensus state (rows of a service), but
+   there is no producers' configuration row for them today. Either the
+   claim parameters are set the same way (the service's account), or a
+   producers' row is new for both: a decision. **NOT ESTABLISHED:** who
+   controls that account on a running network.
+
+**What each party builds:**
+
+| Party | Builds |
+|---|---|
+| THE NODE (the Rust node session, and the C++ twin). A transaction format change, with or after `claude/rs-index-v2` | A claim carries its stated gas. The node meters each verification with the engine's count, fails the claim if it uses more than stated, and records the transaction's total STATED claim gas in the block. Hands that total to `Transact` |
+| TRANSACT | One call to the resource service for each transaction with that total, `useClaimSys(user, gas)`, after `useCpuSys` and before `finishTx` (`VS/lib.rs:79-89`) |
+| THE RESOURCE SERVICE | Claim gas as a rate-limited resource beside size and CPU: a third `ResourceType` (`VS/resource_type.rs:4-7`) with its own `RateLimitPricing` row and `DiffAdjust` controller, so its own price, moving by the SAME rule with its OWN parameters; its capacity in gas per block as a variable beside CPU's (`NetworkVariables`, `VS/tables.rs:105-130`); the actions that set them (`claim_thresholds`, `claim_rates`, `claim_blocks_avg`, `claim_min_unit`, as CPU's); `claim_units` and `claim_cost` in the `Billed` record, counted in `cost` (`VS/events.rs:27-56`); taken from the same fuel; shown on the Resources page beside the others; "full" by the same test |
+| CLIENTS | State the gas WITHOUT the browser meter: the measured constant for each kind of key on the vault's signing path; the relay's plugin computing its proof's figure, with headroom. The host's attach calls and `Evidence` gain the figure (`rust/psibase_client_plugin/src/host.rs:91`, `:575`, `:723`), and the broker, both hosts and the signing check carry it |
+
+**The default capacity (a proposal, to be replaced when the node side's
+measurements arrive):** `G × 1,000` gas per block, where `G` is the measured
+gas of one key signature: room for a thousand single-signature transactions
+in a block. Shares, averaging and doubling and halving times: CPU's own
+defaults, until there is use to judge by. I do not have `G`.
+
+**The order of landing.** The format change, the node's metering and
+recording, `Transact`'s call and the resource service's new resource land
+TOGETHER: a node that records claim gas with no service to bill it, or a
+service that expects a call the node never makes, is a fork. Before them, in
+any order and harmless alone: the measured constants; the client's attach
+calls taking a figure (ignored by a node that does not read it yet: **NOT
+ESTABLISHED** whether an older node accepts a claim with the extra field, so
+the client change may have to land with the rest too). After them: the
+Resources page's figures.
+
+**The tests that would show it:**
+
+- a claim that states less gas than its check uses FAILS, the transaction
+  is not included, and nothing is billed;
+- a claim that states more than its check uses passes and is billed the
+  STATED figure: `claim_units` in `Billed` equals what was stated, not what
+  was used;
+- the block records the transaction's total stated claim gas, and a replay
+  reads it and meters nothing;
+- with blocks held above the congested share of the capacity, the claim
+  price rises from block to block at the doubling time; below the idle
+  share it falls; CPU's price does not move with it;
+- a transaction with no claim is billed no claim gas and its `Billed`
+  record is otherwise unchanged;
+- one call for a transaction with several claims: the total, once.
+
+**NOT in phase 1** (later phases, as written elsewhere in this note): the
+browser instrumenter and the exact figure in the question; the status
+record, its token and the lookup ((b) to (e)); the estimate that is not
+queued ((f)); the dock's two-part question; signing again to find a cheaper
+signature.
+
 
 **The owner (12-09):** "we need to include the CPU (subjective) time of the
 proof/claim validation; even the producer needs to log the time it spent
