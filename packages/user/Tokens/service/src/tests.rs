@@ -1998,5 +1998,28 @@ fn a_tokens_totals_are_public_and_count_what_changes_hands_and_what_changes_keep
     assert!(reply["data"]["none"].is_null());
     // No day of it is closed yet: the series is empty, and is answered.
     assert_eq!(reply["data"]["tokenDays"].as_array().map(Vec::len), Some(0), "{reply}");
+
+    // TWO DAYS LATER the token moves again: the totals as they stood at
+    // the close of its last active day are one stored event, which the
+    // query gives; the day before it stays the only point.
+    chain.start_block_after(MicroSeconds::from_ticks(2 * 86_400_000_000));
+    a.transfer(token, Address::own(alice), Address::own(bob), 1.into(), "".into(), vec![], 0, 0).get()?;
+    a.transfer(token, Address::own(alice), Address::own(bob), 1.into(), "".into(), vec![], 0, 0).get()?;
+    chain.finish_block();
+    chain.finish_block();
+    let now = stats();
+    assert_eq!((now.transfers, now.volume_lo, u32::from(now.day)), (4, 2_602, u32::from(s.day) + 2));
+    let reply: serde_json::Value = chain.graphql(
+        Wrapper::SERVICE,
+        &format!("query {{ tokenDays(tokenId: {token}) {{ day transfers volume custodyMoves custodyVolume holders issued retired }} }}"),
+    )?;
+    let days = reply["data"]["tokenDays"].as_array().cloned().unwrap_or_default();
+    assert_eq!(days.len(), 1, "{reply}");
+    let d = &days[0];
+    assert_eq!(
+        (d["day"].as_u64(), d["transfers"].as_str(), d["volume"].as_str(), d["custodyMoves"].as_str(), d["custodyVolume"].as_str(), d["holders"].as_u64(), d["issued"].as_str(), d["retired"].as_str()),
+        (Some(u64::from(s.day)), Some("2"), Some("2600"), Some("1"), Some("400"), Some(2), Some("10000"), Some("100")),
+        "{reply}"
+    );
     Ok(())
 }
