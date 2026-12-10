@@ -886,6 +886,263 @@ publish record, the dock's question, the list to take it back.
 
 ---
 
+## Part E. The dock as a page of the supervisor's origin
+
+Decided by the owner on 12-10: the dock becomes a page of the supervisor's
+own origin, built as one core with two entry pages. This part says what that
+changes, from the code on head `7392dbdeff`. NOT BUILT. Every point I am not
+sure of is marked **OPEN**; a point not so marked is read from the code, not
+run.
+
+### The shape
+
+- **One core:** the broker, the plugin runner, the signing rules, the
+  session and the link to the vault. It has a small PRESENTER interface for
+  the four things that differ: showing another app's approval page; asking
+  the first-write question; telling of a transaction; saying who the account
+  is.
+- **The headless entry page** (today's `/host.html`): the core with a
+  presenter that draws nothing. It tells the app's page "this needs the
+  user" and the app's page goes there, as today. An app on its own host
+  behaves exactly as now.
+- **The dock entry page:** the core with a presenter that draws (the frame
+  on top, the bar, later Settings and notifications). Each app's frame in
+  the dock speaks straight to its parent, and its parent IS the core.
+- **The mode is which page was loaded, never a parameter.** The dock page
+  refuses to run in any frame. The headless page never draws.
+
+### Before and after, point by point
+
+**1. Who names the calling app.**
+- *Before:* two origins. The dock's page (`home`) holds a hidden frame of
+  the supervisor and tells it, in a message, which app each channel is for
+  (`dock/carry.ts:126-134`). The supervisor's frame believes that word
+  because the message's origin is `home`'s (`host/shell.ts:77`, `:89-95`).
+  So the supervisor trusts a NAME, and a page at that name.
+- *After:* one origin. The core made each app's frame itself and reads which
+  frame a message came from (`event.source`) and the origin the browser
+  reports for it. Nobody tells it the app. The allowance "a page of `home`
+  may name the app" is deleted, with `carry.ts` and the dock branch of
+  `host/consent.ts`.
+- *What a hostile app, site or link can do:* before, anything that could
+  put its own page at `home.<network>` could open a channel as any app and
+  have that app's own actions signed (Part B, entry 3). After, there is no
+  such page to take: the only origin that can speak as "the dock" is the
+  supervisor's, which already holds every session. A framed app still
+  cannot name another app: it is known by its window. **OPEN:** a framed app
+  that navigates ITS OWN frame to another origin keeps the same window; the
+  core must go by the origin of each message, not by the window alone, and
+  must drop a frame whose origin is no longer the app's. That is so in the
+  dock today (`dock/main.ts:428-430`); it has to stay so in the core.
+
+**2. What holding the account `home` gives.**
+- *Before:* everything the dock can do. `home` is trusted by name in three
+  places: the http service lets its pages ask any app's host for a frame's
+  document (`http:460`, `:720-741`); nine apps' policies let it frame them
+  (Part B, entry 2); the supervisor's frame lets it name any app. Whoever
+  can change the files of the account `home` holds that. On a network
+  installed from a default set the name is reserved to the installer
+  (Part D, 15); on one that did not install the reserved names anyone could
+  register it.
+- *After:* nothing. `home` is an ordinary account; its site is a redirect or
+  is gone. The power moves to the supervisor's account, which already had
+  all of it: whoever can change the supervisor's files could already sign as
+  anybody.
+- **OPEN:** who can change the supervisor's files on a running network (who
+  controls that account, and by what); I did not read it. The change does
+  not add a holder of power, but it makes that one account's files the
+  whole of the trust for the dock too.
+
+**3. Who may frame what.**
+
+| | Before | After |
+|---|---|---|
+| An app's page | itself and `home` (`frame-ancestors 'self' home.{{root}}`, nine apps and Resources) | itself and the SUPERVISOR's host. The same files change, one word each |
+| The dock page | nobody (`packages/user/Home/postinstall.json:8`, `'none'`) | nobody: `frame-ancestors 'none'` for the dock page's path on the supervisor's site, and the page itself refuses to run when it is not the top window |
+| The headless page (`/host.html`) | any page of this network (`packages/user/Supervisor/postinstall.json:34-35`) | the same: every app's page on its own host still frames it |
+| The dock's small opener frame | the dock's own origin | the supervisor's own origin (`'self'`) |
+| The sign-in and switching pages | nobody | nobody; and now the dock is the same origin as they are (point 6) |
+
+- *What a hostile site can do:* it cannot frame the dock page, before or
+  after. It can frame the headless page only if it is a host of this
+  network, as now.
+- **A NEW EXPOSURE, to be decided:** every app names the supervisor's HOST in
+  its policy, not one path. So any page of the supervisor's origin may then
+  frame any of those apps: the sign-in page, the switching page, the legacy
+  supervisor's own page. They are the network's own code, but it widens "who
+  frames an app" from one page to an origin. A content policy cannot name a
+  path of the framing page. **OPEN:** whether that is acceptable, or the
+  apps' own pages should also check, in script, which page frames them
+  (they cannot read a cross-origin parent's address; they could ask it).
+
+**4. What the node serves, and which rule changes.**
+- *Before:* `home`'s site, with every unknown path answered by its one page
+  (`packages/user/Home/postinstall.json`, `enableSpa`), and public
+  (`setPublic`). The http service's exception for `home`
+  (`packages/system/HttpServer/src/HttpServer.cpp:460`, `:720-741`).
+- *After, the files that change:*
+  - `packages/system/HttpServer/src/HttpServer.cpp`: the constant
+    `dockApp = "home"` and the `dockFrame` exception go. Requests from the
+    supervisor's host to an app's host are already let through as a trusted
+    source (`trustedSource`, `:548-551`), so a frame's document asked for by
+    the dock page needs no exception at all. **OPEN:** that rule lets the
+    supervisor's pages ask an app's host for ANYTHING, which they already
+    may; the dock page inherits it. Whether the dock page should be held to
+    frame documents alone, as `home` was, is a choice: holding it would
+    need the http service to tell the dock page from the supervisor's other
+    pages, by path of the Referer, which it does not do today.
+  - `packages/user/Supervisor/postinstall.json`: a policy for the dock
+    page's path (`frame-ancestors 'none'`, and `frame-src` for the apps'
+    hosts, which the headless page's policy does not have).
+  - each app's frame policy: `home.{{root}}` becomes the supervisor's host
+    (the ten files of Part B, entry 2, and `VirtualServer`'s).
+  - `packages/user/Home`: the package becomes a redirect to the dock page,
+    or is removed from `DevDefault` (`CMakeLists.txt:1315-1325`, `:1894`).
+  - `packages/user/CommonApi/common/packages/common-lib/src/dock.ts`: the
+    library decides "am I in the dock" by the browser's list of ancestors
+    naming `home` (`DOCK_APP`); that becomes the supervisor's host AND must
+    still tell the dock page from any other page of that origin framing the
+    app. **OPEN:** the browser's list gives origins, not paths; the page
+    would have to rely on the dock's first message as well.
+- **OPEN, and it decides the addresses:** how the node serves
+  `/@<app>/<path>` on the supervisor's host. A site's "one page for every
+  unknown path" is one page for the whole site, and the supervisor's site
+  already has pages of its own (`/host.html`, `/sign-in.html`, `/index.html`
+  the legacy supervisor). Either the dock's addresses take another form
+  (`/dock.html#/@app/path`, which needs no serving rule), or the sites
+  service gains "unknown paths under this prefix get that page"
+  (`packages/user/Sites/src/Sites.cpp`), or the supervisor's site turns its
+  fallback on and the fallback page is the dock's. Not chosen.
+- **OPEN:** the supervisor's site is exempt from the rule "no page without a
+  session" (`gateExempt`, `http:336-338`), so the dock page loads for
+  somebody not signed in, as `home`'s does today by being public. I did not
+  check every file the dock page loads against that exemption.
+
+**5. Storage, and Safari.**
+- *Before:* the dock's page is at `home`; the supervisor's frame inside it
+  is another origin. Where the browser keeps a framed origin's storage apart
+  for each top-level page (Safari, Firefox), that frame does not see what
+  the sign-in page wrote at the supervisor's origin; it is seeded through
+  the vault for the dock's own entry and knows nothing of any other app's
+  (Part D, 11).
+- *After:* the dock page is TOP-LEVEL at the supervisor's origin. Its
+  storage is first-party in every browser, and it is the same storage the
+  sign-in and switching pages use, since they are top-level pages of the
+  same origin: the device's record of accounts and of who each app is
+  entered as (`sign-in/device.ts:295-304`), the key store's sealed records
+  (`host/session-reader.ts:1-34`), the standing-permission records
+  (`host/vouches.ts`), the outside-hosts list, the floor records. So in the
+  dock the supervisor can read "is this app entered as this account" in
+  Safari too. That removes the reason the entry check was held (point 9).
+- *What a framed headless supervisor sees under partitioning:* unchanged.
+  An app on its own host still frames `/host.html`, and in Safari that frame
+  still has storage of its own for that app's top-level page, seeded as
+  today. The two modes then differ in what they can read: the dock sees
+  every record, the headless frame only what its partition was given. The
+  shared core must not assume a record is readable; it asks its storage, and
+  "cannot read" stays "refuse", as now.
+- **OPEN:** the vault. The dock page will frame the vault as the supervisor's
+  frame does today, but one level higher (a child of a top-level page of the
+  supervisor's origin, not a grandchild under `home`). In Safari the vault's
+  frame is then partitioned under the supervisor's site, the same partition
+  the sign-in page's vault frame has. Whether the keys placed there at
+  sign-in are then simply present, with no seeding step, I believe but did
+  not run. Safari needs a real browser.
+- **OPEN:** what an app's frame in the dock can reach of that storage:
+  nothing by the browser's rules (it is another origin), provided no page of
+  the supervisor's origin hands it anything. The dock page's script is then
+  the whole of that guarantee, as the supervisor's is today.
+
+**6. The dock page shares an origin with the sign-in pages.**
+- *After only.* A script running in the dock page can open or read whatever
+  any page of the supervisor's origin can: the same storage (point 5), and
+  same-origin windows. Before, a fault in the dock's page could ask the
+  supervisor only what the supervisor allowed `home`; after, a fault in the
+  dock's page IS a fault in the supervisor. The dock page draws text that
+  comes from apps (titles, names, routes, later plugins' descriptions).
+- What bounds it today and must carry over: the dock's policy allows no
+  inline script and no script from elsewhere
+  (`packages/user/Home/postinstall.json:8`), and it sets every app-supplied
+  string as text, never as markup (`dock/main.ts`, "Everything here is the
+  dock's own words, or an app's cut short and set as text"). **OPEN:** that
+  is a property of code that will be rewritten as a presenter; it needs a
+  test that feeds markup through every string an app can supply.
+
+**7. An existing link to `home.<network>/@app/...`.**
+- *After:* `home`'s site answers with a redirect to the same address on the
+  supervisor's host (or the form chosen in point 4). A link kept from before
+  works with one more hop. If the `home` package is removed outright the
+  link breaks; there are no networks whose links must be kept, so that is a
+  choice, not a constraint.
+- The list-only rule of the tightening holds unchanged: an address naming an
+  account that is not one of the listed apps gets a line and a link, no
+  frame.
+- *What a hostile link can do:* what it can do today after the tightening:
+  open a listed app at a path of the link's choosing. **OPEN:** under the
+  owner's rule in Part C a first press enters an app; an address is not a
+  press, and that distinction is now made by the core, not by a second page.
+
+**8. The Terminal's narrower rule.**
+- *Before:* the Terminal's page may name the app a channel is the view of,
+  by origin (`cli`), and gets only that app's own actions signed
+  (`host/shell.ts:1-47`). In the dock its channels are marked by the dock's
+  word and get the dock's session with that narrower rule
+  (`host/consent.ts:450-457`).
+- *After:* the allowance for `cli` stays as it is for the Terminal on its
+  own host (the headless page). In the dock, the core knows a frame is the
+  Terminal's because it made that frame for `cli`; the mark is no longer a
+  word in a message. The narrower rule is the same rule.
+- **OPEN:** the Terminal is the one framed page that still names another
+  app (the one whose screen it carries). After the change it is the ONLY
+  place where an app's name comes from a message. It should be written as
+  its own small case in the core, with its own tests, not as a remnant of
+  the dock's allowance.
+
+**9. The held entry check (`claude/dock-entry-wip`).**
+- It was held because in Safari the supervisor's frame inside `home` could
+  not read whether an app was entered (Part D, 11). After the change the
+  core in the dock page reads the supervisor's own first-party storage, so
+  that reason is gone.
+- Is it still needed: YES in substance, not in that form. The rule it
+  enforces ("in the dock an app acts only if THAT app is entered as that
+  account", restoring the rule before the dock) is still wanted until the
+  owner's rule of Part C replaces "entered by a round" with "entered by a
+  press, and asked before the first transaction". Its code is written
+  against the two-origin shape (a question the dock asks the supervisor's
+  frame); in one core it is a plain read at the point where a frame is made
+  and at the signing check. To be rebuilt in the core, not merged.
+- **OPEN:** whether it lands as an interim (the round stays) with step 2b,
+  or only together with press-entry and the first-write question.
+
+### What does NOT change
+
+- An app on its own host: the headless page, its messages, its partitioned
+  storage in Safari, the round through the sign-in page.
+- The signing rules for an app's own page (Part A, A4).
+- What the node serves an app's host, and to whom (Part A, A3), except the
+  one exception for `home` that goes.
+- The three findings at the top of this note, for listed apps, until the
+  entry check or Part C's rule is in the core.
+
+### What I am not sure of, gathered
+
+1. Who controls the supervisor's account's files on a running network (2).
+2. Widening "who frames an app" from one page to the supervisor's origin (3).
+3. Whether the dock page should be held to asking apps' hosts for frame
+   documents only (4).
+4. The form of the dock's addresses and the serving rule for them (4).
+5. Whether everything the dock page loads is served to somebody not signed
+   in (4).
+6. How an app's page tells the dock page from another page of the same
+   origin framing it (4).
+7. The vault's frame one level higher, in real Safari (5).
+8. App-supplied text as text in the new presenter, proven by a test (6).
+9. The Terminal as the one remaining case of a named app (8).
+10. Whether the entry check lands as an interim (9).
+11. All of it is read, none run: the shape does not exist yet.
+
+---
+
 ## Part D. What I am NOT sure of
 
 1. **Entry 3's finding was read, not run.** I did not build a public app or
