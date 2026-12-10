@@ -536,6 +536,19 @@ namespace psibase
    std::span<const char> packedSignedBlockBlockBytes(std::span<const char> signedBlock);
    std::span<const char> packedSignedBlockHeaderBytes(std::span<const char> signedBlock);
 
+   // The head block of a packed StatusRow as it lies in the row's bytes:
+   // the header's bytes and the id the row gives it. Nothing: the row has
+   // no head. For bytes that are exactly a status row's packing; nothing
+   // is copied but the id. Throws ("the bytes are not those of a status
+   // row") where the row's own offsets do not lie in its bytes. The twin
+   // of packed_status_head.
+   struct PackedStatusHead
+   {
+      std::span<const char> header;
+      Checksum256           blockId;
+   };
+   std::optional<PackedStatusHead> packedStatusHead(std::span<const char> row);
+
    // The members of a packed Block as they lie in its bytes
    // (packedBlockParts). Nothing is copied. The twin of PackedBlockParts.
    struct PackedBlockParts

@@ -519,3 +519,28 @@ TEST_CASE("exact bytes: message 48 with a commit that is not exactly one is refu
             exact);
    }
 }
+
+// L2: the header of a block the node holds is of the bytes it holds it
+// as. Where those bytes do not give a header there is an error, and no
+// header packed in their place. The twin of
+// a_header_is_not_packed_again_where_the_held_bytes_are_refused in
+// rust/node/psinode-native/src/fork_db_light_records.rs.
+TEST_CASE("exact bytes: a header is not packed again where the held bytes are refused",
+          "[exact][held]")
+{
+   SignedBlock signedBlock;
+   signedBlock.block.header.blockNum = 9;
+   const auto packed = psio::to_pssz(signedBlock);
+   CHECK(lightHeaderOfHeld(packed, 9) == lightHeaderBytes(signedBlock.block.header));
+   const std::vector<char> none;
+   const std::vector<char> cut(packed.begin(), packed.begin() + 40);
+   for (const auto& bad : {none, cut})
+   {
+      INFO(bad.size() << " bytes");
+      CHECK_THROWS_WITH(
+          lightHeaderOfHeld(bad, 9),
+          Catch::Matchers::StartsWith(
+              "block 9: the bytes this node holds for it do not give its header (") &&
+              Catch::Matchers::EndsWith("); a header is not packed again in their place"));
+   }
+}
