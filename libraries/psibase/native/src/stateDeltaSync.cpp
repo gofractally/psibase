@@ -1,12 +1,16 @@
 #include <psibase/stateDeltaSync.hpp>
 
+#include <psibase/log.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/stateDeltaMerger.hpp>
 
 #include <psio/to_hex.hpp>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
 #include <cstring>
+#include <thread>
 
 namespace psibase::state_delta
 {
@@ -482,6 +486,9 @@ namespace psibase::state_delta
    Synced Join::finish(std::vector<std::string>& notes)
    {
       auto synced = finishChecked(notes);
+      // (for tests: the join has ended at its block and its mark is
+      // still there)
+      pauseFor("unmark");
       // The join ended as it should: the database is one a node starts
       // on, and whatever opens databases opens it.
       unmark();
@@ -524,5 +531,18 @@ namespace psibase::state_delta
       notes.push_back("no trusted head was given: the headers are linked to each other and taken "
                       "on the peer's word");
       return _result;
+   }
+   void pauseFor(std::string_view stage)
+   {
+      const char* text = std::getenv("PSINODE_TEST_DELTA_JOIN_PAUSE");
+      if (!text)
+         return;
+      const std::string_view all{text};
+      const auto             colon = all.find(':');
+      if (colon == std::string_view::npos || all.substr(0, colon) != stage)
+         return;
+      PSIBASE_LOG(psibase::loggers::generic::get(), info) << "Delta join: at " << stage;
+      const auto ms = std::strtoull(std::string(all.substr(colon + 1)).c_str(), nullptr, 10);
+      std::this_thread::sleep_for(std::chrono::milliseconds(ms));
    }
 }  // namespace psibase::state_delta

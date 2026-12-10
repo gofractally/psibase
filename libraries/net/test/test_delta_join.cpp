@@ -37,7 +37,9 @@
 
 #include <rapidjson/document.h>
 
+#include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <fstream>
 #include <map>
 #include <random>
@@ -720,6 +722,70 @@ TEST_CASE("delta join: a node joins from a set and the tail up to the trusted bl
    // The node: it names the delta of its head (block 26 is held to it),
    // runs the blocks from the trusted one, and merges on.
    runsOn(chain, std::move(db), trusted, 40);
+}
+
+// The test stage `unmark` (PSINODE_TEST_DELTA_JOIN_PAUSE=unmark:MS) is
+// inside finish: the join has ended at its block, and the mark of an
+// unfinished join is still there until the pause is over. A test that
+// stops a joiner there finds a database with its state and its mark.
+// The twin of the Rust node's pause_for("unmark") in Join::finish.
+TEST_CASE("delta join: at the test stage unmark the join has ended and its mark is still there",
+          "[deltas][delta-join][join-pause]")
+{
+   TEST_START(logger);
+   using clock = std::chrono::steady_clock;
+   Chain          chain{30};
+   const BlockNum trusted = 26;
+   TempDatabase   db;
+   const auto     root = sharedOf(db).root();
+   sd::Join       join{sharedOf(db), options(chain.id(trusted), 3)};
+   REQUIRE(feed(join, chain.serve(join.request())));
+   REQUIRE(sd::joinIsUnfinished(root));
+   // (another stage's pause is not this one's)
+   {
+      ::setenv("PSINODE_TEST_DELTA_JOIN_PAUSE", "tail:60000", 1);
+      const auto at = clock::now();
+      sd::pauseFor("unmark");
+      CHECK(clock::now() - at < 10s);
+   }
+   ::setenv("PSINODE_TEST_DELTA_JOIN_PAUSE", "unmark:1000", 1);
+   // What a watcher sees of the mark while finish runs: when, and
+   // whether the mark was there
+   std::atomic<bool>                             done{false};
+   std::vector<std::pair<clock::duration, bool>> seen;
+   const auto                                    start = clock::now();
+   std::thread                                   watcher{[&]
+                       {
+                          while (!done)
+                          {
+                             const bool marked = sd::joinIsUnfinished(root);
+                             seen.emplace_back(clock::now() - start, marked);
+                             std::this_thread::sleep_for(5ms);
+                          }
+                       }};
+   Logged                                        logged;
+   std::vector<std::string>                      notes;
+   const auto                                    synced = join.finish(notes);
+   const auto                                    took   = clock::now() - start;
+   done                                                 = true;
+   watcher.join();
+   ::unsetenv("PSINODE_TEST_DELTA_JOIN_PAUSE");
+   CHECK(took >= 1000ms);
+   CHECK(logged.count("Delta join: at unmark") == 1);
+   // The join had ended: finish gives what it did
+   CHECK(synced.head == std::optional{std::pair{trusted - 1, chain.id(trusted - 1)}});
+   std::size_t during = 0;
+   for (const auto& [at, marked] : seen)
+      if (at >= 100ms && at <= 900ms)
+      {
+         ++during;
+         CHECK(marked);
+      }
+   CHECK(during > 0);
+   // And after it the mark is gone
+   CHECK(!sd::joinIsUnfinished(root));
+   CHECK(!join.isMarked());
+   CHECK(stored(db).first == std::optional{std::pair{trusted - 1, chain.id(trusted - 1)}});
 }
 
 TEST_CASE("delta join: a join stopped after any message is taken up and ends the same",
