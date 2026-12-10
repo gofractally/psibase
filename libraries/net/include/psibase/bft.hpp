@@ -3,6 +3,7 @@
 #include <psibase/ForkDb.hpp>
 #include <psibase/SignedMessage.hpp>
 #include <psibase/blocknet.hpp>
+#include <psibase/message_serializer.hpp>
 
 #include <boost/dynamic_bitset/dynamic_bitset.hpp>
 
@@ -166,6 +167,100 @@ namespace psibase::net
    };
    PSIO_REFLECT(BlockConfirm, blockNum, commits, nextCommits, aggregate, nextAggregate)
 
+   // Checks that `confirms` holds valid signatures of M{id, producer, claim}
+   // from at least a threshold of *distinct* producers of `prods`, on a
+   // chain alone: for a consensus (basic_bft_consensus::verifyMsig is
+   // this) and for code that has no node (deltaProofVerify.hpp). The twin
+   // of verify_msig in rust/node/psinode/src/bft.rs.
+   //
+   // The list must be ordered by producer, which is what every honest
+   // sender produces (save_commit_data and make_view_change sort) and
+   // what puts a repeated producer next to its first entry.
+   //
+   // Commits: a producer may appear once, as in LightValidator. No
+   // honest node has ever listed one twice (the commits of a block are
+   // stored once per producer).
+   //
+   // Prepares: a repeated producer is verified like any other entry and
+   // counted once, not refused. A node that predates the fix to
+   // block_info::confirm can list one producer's prepare twice in a
+   // view change during a BFT -> CFT joint consensus, and refusing it
+   // would cost that node its view changes in a mixed network.
+   //
+   // What must never happen is that one producer's signature, repeated,
+   // reaches the threshold.
+   template <typename M>
+   void verifyMsigOn(auto&              chain,
+                     const auto&        revision,
+                     const Checksum256& id,
+                     const auto&        confirms,
+                     const ProducerSet& prods)
+   {
+      constexpr bool repeatsAllowed = std::is_same_v<M, PrepareMessage>;
+      AccountNumber  prevAccount{};
+      std::size_t    distinct = 0;
+      // A list this short cannot hold a threshold of producers; don't
+      // verify any signature for it.
+      if (confirms.size() < prods.threshold())
+         check(false, "Not enough confirmations: " + std::to_string(confirms.size()) + "/" +
+                          std::to_string(prods.threshold()) + " (" + prods.to_string() + ")");
+      for (const ProducerConfirm& confirm : psio::value_of(confirms))
+      {
+         const auto& [prod, sig] = confirm;
+         if (!repeatsAllowed || distinct == 0 || prod != prevAccount)
+         {
+            check(prevAccount < prod, "Confirmations must be ordered by producer");
+            prevAccount = prod;
+            ++distinct;
+         }
+         auto claim = prods.getClaim(prod);
+         if (!claim)
+            check(false, "Not a valid producer: " + prod.str() + " (" + prods.to_string() + ")");
+         M    originalMsg{id, prod, *claim};
+         auto msg = serializeUnsignedMessage(originalMsg);
+         chain.verify(revision, {msg.data(), msg.size()}, *claim, sig);
+      }
+      if (distinct < prods.threshold())
+         check(false, "Not enough confirmations: " + std::to_string(distinct) +
+                          " distinct producers/" + std::to_string(prods.threshold()) + " (" +
+                          prods.to_string() + ")");
+   }
+
+   // The light check of a header that ends a change of BFT producers, on
+   // a chain alone (basic_bft_consensus::light_verify is this for such
+   // producers): the BlockConfirm the header came with is of a block of
+   // the change, by a threshold of the producers before it and of those
+   // after it. The block it is of. The twin of the BFT part of
+   // light_verify in rust/node/psinode/src/snapshot.rs.
+   BlockNum bftLightVerify(auto&                                 chain,
+                           const LightHeaderState&               state,
+                           const BlockInfo&                      info,
+                           const psio::shared_pssz<SignedBlock>& block)
+   {
+      if (!block->auxConsensusData())
+         throw std::runtime_error("Consensus data missing for producer change");
+      auto commits = exactPssz<BlockConfirm>(std::span<const char>{*block->auxConsensusData()});
+
+      const ExtendedBlockId* committed = nullptr;
+      for (auto& xid : state.pendingBlocks)
+      {
+         if (xid.num() == commits.blockNum)
+         {
+            committed = &xid;
+         }
+      }
+      if (!committed)
+         throw std::runtime_error("Missing committed block");
+
+      verifyMsigOn<CommitMessage>(chain, state.producers->authState->revision, committed->id(),
+                                  commits.commits, *state.producers);
+      check(!!state.nextProducers, "nextProducers required during joing consensus");
+      check(!!commits.nextCommits, "nextCommits required during joint consensus");
+      verifyMsigOn<CommitMessage>(chain, state.nextProducers->authState->revision, committed->id(),
+                                  *commits.nextCommits, *state.nextProducers);
+      return commits.blockNum;
+   }
+
    template <typename Base, typename Timer>
    struct basic_bft_consensus : Base
    {
@@ -191,58 +286,15 @@ namespace psibase::net
       };
 
       // Checks that `confirms` holds valid signatures of M{id, producer, claim}
-      // from at least a threshold of *distinct* producers of `prods`.
-      //
-      // The list must be ordered by producer, which is what every honest
-      // sender produces (save_commit_data and make_view_change sort) and
-      // what puts a repeated producer next to its first entry.
-      //
-      // Commits: a producer may appear once, as in LightValidator. No
-      // honest node has ever listed one twice (the commits of a block are
-      // stored once per producer).
-      //
-      // Prepares: a repeated producer is verified like any other entry and
-      // counted once, not refused. A node that predates the fix to
-      // block_info::confirm can list one producer's prepare twice in a
-      // view change during a BFT -> CFT joint consensus, and refusing it
-      // would cost that node its view changes in a mixed network.
-      //
-      // What must never happen is that one producer's signature, repeated,
-      // reaches the threshold.
+      // from at least a threshold of *distinct* producers of `prods`
+      // (verifyMsigOn, which says what a list must be).
       template <typename M>
       void verifyMsig(const auto&        revision,
                       const Checksum256& id,
                       const auto&        confirms,
                       const ProducerSet& prods)
       {
-         constexpr bool repeatsAllowed = std::is_same_v<M, PrepareMessage>;
-         AccountNumber  prevAccount{};
-         std::size_t    distinct = 0;
-         // A list this short cannot hold a threshold of producers; don't
-         // verify any signature for it.
-         if (confirms.size() < prods.threshold())
-            check(false, "Not enough confirmations: " + std::to_string(confirms.size()) + "/" +
-                             std::to_string(prods.threshold()) + " (" + prods.to_string() + ")");
-         for (const ProducerConfirm& confirm : psio::value_of(confirms))
-         {
-            const auto& [prod, sig] = confirm;
-            if (!repeatsAllowed || distinct == 0 || prod != prevAccount)
-            {
-               check(prevAccount < prod, "Confirmations must be ordered by producer");
-               prevAccount = prod;
-               ++distinct;
-            }
-            auto claim = prods.getClaim(prod);
-            if (!claim)
-               check(false, "Not a valid producer: " + prod.str() + " (" + prods.to_string() + ")");
-            M    originalMsg{id, prod, *claim};
-            auto msg = network().serialize_unsigned_message(originalMsg);
-            chain().verify(revision, {msg.data(), msg.size()}, *claim, sig);
-         }
-         if (distinct < prods.threshold())
-            check(false, "Not enough confirmations: " + std::to_string(distinct) +
-                             " distinct producers/" + std::to_string(prods.threshold()) + " (" +
-                             prods.to_string() + ")");
+         verifyMsigOn<M>(chain(), revision, id, confirms, prods);
       }
 
       // (for the node's light records, ForkDb::onConfirmVerify)
@@ -2517,29 +2569,7 @@ namespace psibase::net
       {
          if (state.producers->algorithm == ConsensusAlgorithm::bft)
          {
-            if (!block->auxConsensusData())
-               throw std::runtime_error("Consensus data missing for producer change");
-            auto commits =
-                exactPssz<BlockConfirm>(std::span<const char>{*block->auxConsensusData()});
-
-            const ExtendedBlockId* committed = nullptr;
-            for (auto& xid : state.pendingBlocks)
-            {
-               if (xid.num() == commits.blockNum)
-               {
-                  committed = &xid;
-               }
-            }
-            if (!committed)
-               throw std::runtime_error("Missing committed block");
-
-            verifyMsig<CommitMessage>(state.producers->authState->revision, committed->id(),
-                                      commits.commits, *state.producers);
-            check(!!state.nextProducers, "nextProducers required during joing consensus");
-            check(!!commits.nextCommits, "nextCommits required during joint consensus");
-            verifyMsig<CommitMessage>(state.nextProducers->authState->revision, committed->id(),
-                                      *commits.nextCommits, *state.nextProducers);
-            return commits.blockNum;
+            return bftLightVerify(chain(), state, info, block);
          }
          else
          {

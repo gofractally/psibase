@@ -68,6 +68,31 @@ namespace psibase::net
    };
    PSIO_REFLECT(RequestVoteResponse, term, candidate_id, voter_id, vote_granted, signer)
 
+   // The light check of a header that ends a change of CFT producers, on
+   // a chain alone (basic_cft_consensus::light_verify is this for such
+   // producers; deltaProofVerify.hpp uses it without a node): the block is
+   // signed by its producer, one of the producers before the change. The
+   // block its header commits. (The chain's first producers are no one:
+   // the first block is taken on the word of whoever names it.) The twin
+   // of the CFT part of light_verify in rust/node/psinode/src/snapshot.rs.
+   BlockNum cftLightVerify(auto&                                 chain,
+                           const LightHeaderState&               state,
+                           const BlockInfo&                      info,
+                           const psio::shared_pssz<SignedBlock>& block)
+   {
+      if (state.producers->size() != 0)
+      {
+         auto claim = state.producers->getClaim(info.header.producer);
+         auto sig   = block->signature();
+         if (!claim)
+            abortMessage(info.header.producer.str() + " is not a producer at block " +
+                         loggers::to_string(info.blockId));
+         chain.verify(state.producers->authState->revision, BlockSignatureInfo(info), *claim,
+                      sig.unpack());
+      }
+      return info.header.commitNum;
+   }
+
    // This protocol is based on RAFT, with some simplifications.
    // i.e. the blockchain structure is sufficient to guarantee log matching.
    template <typename Base, typename Timer>
@@ -708,17 +733,7 @@ namespace psibase::net
       {
          if (state.producers->algorithm == ConsensusAlgorithm::cft)
          {
-            if (state.producers->size() != 0)
-            {
-               auto claim = state.producers->getClaim(info.header.producer);
-               auto sig   = block->signature();
-               if (!claim)
-                  abortMessage(info.header.producer.str() + " is not a producer at block " +
-                               loggers::to_string(info.blockId));
-               chain().verify(state.producers->authState->revision, BlockSignatureInfo(info),
-                              *claim, sig.unpack());
-            }
-            return info.header.commitNum;
+            return cftLightVerify(chain(), state, info, block);
          }
          else
          {
