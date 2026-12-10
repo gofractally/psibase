@@ -839,7 +839,9 @@ namespace psibase::net
                                         SnapshotPartMessage,
                                         SnapshotVerifyMessage,
                                         WasmProducerMessage,
-                                        LeaveMessage>;
+                                        LeaveMessage,
+                                        DeltaCommitMessage,
+                                        DeltaRevealMessage>;
 
       peer_connection& get_connection(peer_id id)
       {
@@ -2384,6 +2386,7 @@ namespace psibase::net
 
       void do_gc()
       {
+         delta_attest_tick();
          chain().gc([this](const auto& b) { consensus().on_erase_block(b); });
       }
 
@@ -2421,6 +2424,145 @@ namespace psibase::net
          if (chain().on_state_signature(msg.blockId, msg.state, msg.signature))
          {
             network().multicast(msg.blockId, msg);
+         }
+      }
+
+      // Attesting delta sets, the node's part
+      // (doc/consensus/delta-set-attestation.md, sections 2 and 3). The
+      // rules a block is held to are psibase::deltaAttest; the commits
+      // and known sets a block this node makes is offered are held by the
+      // fork database (ForkDb::holdDeltaCommit, knowDeltaSet). The twin of
+      // rust/node/psinode/src/delta_attest.rs.
+      //
+      // * delta_set_finished: this node has the set of a checkpoint. A
+      //   producer signs its commit, holds it and sends it to the
+      //   producers. Nothing waits for anything.
+      // * DeltaCommitMessage: a producer's commit, held for the blocks
+      //   this node makes.
+      // * DeltaRevealMessage: the id of a set. A producer that holds the
+      //   id of a set which the commits in its head let a block reveal
+      //   sends it to the producers once (C7), so a leader that does not
+      //   have the set has its id.
+      // * A set is attested when the block that reveals it is
+      //   irreversible (C8): logged, and kept as delta_set_attested.
+      struct DeltaAttestState
+      {
+         // The newest set that became attested while this node ran, and
+         // the block that revealed it
+         std::optional<std::pair<BlockNum, DeltaSetRef>> attested;
+         // The checkpoints whose id this node has sent to the producers
+         std::vector<BlockNum> told;
+         // The checkpoints this node has committed to
+         std::vector<BlockNum> committed;
+         std::uint64_t         commitsMade     = 0;
+         std::uint64_t         commitsReceived = 0;
+         std::uint64_t         revealsSent     = 0;
+         std::uint64_t         revealsReceived = 0;
+      };
+      DeltaAttestState deltaAttestState;
+
+      // The newest set that became attested while this node ran
+      const std::optional<std::pair<BlockNum, DeltaSetRef>>& delta_set_attested() const
+      {
+         return deltaAttestState.attested;
+      }
+      const DeltaAttestState& delta_attest_state() const { return deltaAttestState; }
+
+      // This node has the set `id` at the checkpoint `through`
+      void delta_set_finished(BlockNum through, const Checksum256& id)
+      {
+         if (!chain().knowDeltaSet(DeltaSetRef{.through = through, .id = id}))
+            return;
+         if (std::ranges::find(deltaAttestState.committed, through) !=
+             deltaAttestState.committed.end())
+            return;
+         // One commit, with the key this node produces with at its head
+         // (during a change of its key, the block takes the one that
+         // verifies)
+         auto claim = chain().deltaCommitClaimAtHead(self);
+         if (!claim)
+            return;
+         try
+         {
+            auto commit = chain().makeDeltaCommit(self, *claim, through, id);
+            deltaAttestState.committed.push_back(through);
+            ++deltaAttestState.commitsMade;
+            PSIBASE_LOG(logger, info)
+                << "Delta commit: " << self.str() << " commits to its set at block " << through;
+            chain().holdDeltaCommit(commit);
+            network().multicast_producers(DeltaCommitMessage{std::move(commit)});
+         }
+         catch (std::exception& e)
+         {
+            PSIBASE_LOG(logger, debug)
+                << "No delta commit for block " << through << ": " << e.what();
+         }
+      }
+
+      // (what they say is held to the chain by whoever uses it: a commit
+      // by the block that takes it, an id by hashing it against the
+      // commits in the state)
+      bool validate_message(const DeltaCommitMessage&) { return true; }
+      bool validate_message(const DeltaRevealMessage&) { return true; }
+
+      void recv(peer_id, const DeltaCommitMessage& msg)
+      {
+         ++deltaAttestState.commitsReceived;
+         chain().holdDeltaCommit(msg.commit);
+      }
+
+      void recv(peer_id, const DeltaRevealMessage& msg)
+      {
+         ++deltaAttestState.revealsReceived;
+         chain().knowDeltaSet(DeltaSetRef{.through = msg.through, .id = msg.id});
+      }
+
+      // After a block was made or taken: what became attested, and the
+      // ids the producers can now be told
+      void delta_attest_tick()
+      {
+         for (const auto& [block, set] : chain().takeDeltaSetsAttested())
+         {
+            PSIBASE_LOG(logger, info)
+                << "Delta set attested: the set at block " << set.through << " is "
+                << loggers::to_string(set.id) << " (revealed by block " << block
+                << ", which is irreversible)";
+            if (!deltaAttestState.attested ||
+                deltaAttestState.attested->second.through < set.through)
+               deltaAttestState.attested.emplace(block, set);
+         }
+         if (chain().getDeltaSetsKnown().empty())
+            return;
+         BlockNum revealed = 0;
+         try
+         {
+            if (auto set = chain().deltaAttestAtHead().revealed)
+               revealed = set->through;
+         }
+         catch (std::exception&)
+         {
+            return;
+         }
+         std::erase_if(deltaAttestState.told,
+                       [&](BlockNum through) { return through <= revealed; });
+         std::erase_if(deltaAttestState.committed,
+                       [&](BlockNum through) { return through <= revealed; });
+         std::vector<DeltaSetRef> candidates;
+         for (const auto& set : chain().getDeltaSetsKnown())
+         {
+            if (set.through > revealed && std::ranges::find(deltaAttestState.told, set.through) ==
+                                              deltaAttestState.told.end())
+               candidates.push_back(set);
+         }
+         for (const auto& set : candidates)
+         {
+            if (chain().deltaSetRevealable(set))
+            {
+               deltaAttestState.told.push_back(set.through);
+               ++deltaAttestState.revealsSent;
+               network().multicast_producers(
+                   DeltaRevealMessage{.through = set.through, .id = set.id});
+            }
          }
       }
 
