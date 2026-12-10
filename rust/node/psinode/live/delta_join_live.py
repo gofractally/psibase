@@ -416,7 +416,8 @@ class Live:
         merged = os.path.join('state', 'state-deltas', 'merged')
         for stage, what in [('base', 'while a chunk of the base is written'), ('merged', 'while a chunk of a later delta of the set is written'),
                             ('set', 'with the set whole and not applied'), ('applied', 'with the set applied and no block delta after it'),
-                            ('tail', 'inside the block deltas after the set')]:
+                            ('tail', 'inside the block deltas after the set'),
+                            ('unmark', 'with the join ended at its block and its mark not yet removed')]:
             k = self.node('k' + stage, peers=[a.socket])
             # (a trusted block three blocks after a checkpoint: three block deltas follow the set)
             trusted = self.trusted_of(a, where=lambda n: n % SPAN == SPAN - 1)
@@ -432,7 +433,7 @@ class Live:
             # The mark of a join that did not finish: there once something
             # was applied, and then only the join opens the database.
             mark = os.path.join(k.dir, 'join-unfinished')
-            if stage in ('applied', 'tail'):
+            if stage in ('applied', 'tail', 'unmark'):
                 line = open(mark).read() if os.path.exists(mark) else None
                 self.check(line == trusted[1].upper() + '\n', 'its database has the mark of a join that did not finish, with the trusted head: %s' % mark)
                 self.refused(k, [], [JOIN_UNFINISHED])
@@ -447,6 +448,12 @@ class Live:
             if stage in ('base', 'merged', 'set'):
                 self.check(again and line is not None, 'started again with the same options it has no state and takes the set again: %s'
                            % ('the set at block %s, %s block deltas' % (line[2], line[5]) if line else k.log_tail()))
+            elif stage == 'unmark':
+                # (the join had ended: started again it finds itself at its
+                # block, takes nothing and removes the mark that was left)
+                self.check('nothing to take' in text and 'the mark of a join that did not finish is removed' in text and line is None,
+                           'started again with the options it takes nothing and removes the mark a finished join left: %s'
+                           % ' | '.join(l.split('Delta join: ')[1][:130] for l in text.splitlines() if 'Delta join' in l)[-420:])
             elif stage == 'applied':
                 self.check(resumed is not None and int(resumed.group(1)) == trusted[0] - SPAN and line is not None and line[2] == '',
                            'started again it goes on from the set\'s checkpoint by block deltas: %s' % (resumed.group(0) if resumed else k.log_tail()))
@@ -564,11 +571,14 @@ class Live:
                 self.refused(x, options, ['not the bytes the header of the next block names'], env=env)
             finally:
                 self.flip(path)
-            head = self.head_of_database(x)
-            self.check(head == bad - 1, 'and x\'s database is at block %d, the block before the delta that was changed (block %d)' % (head, bad))
+            # (x's database holds a join that did not finish: only the join
+            # opens it, so its head is read from the join that goes on)
+            self.refused(x, [], [JOIN_UNFINISHED])
             x.start(extra=options, env=env)
             resumed = re.search(r'Delta join: from block (\d+) to block (\d+)', x.log_text())
-            self.check(resumed is not None and int(resumed.group(1)) == bad - 1, 'with b\'s file put right x goes on: %s' % (resumed.group(0) if resumed else x.log_tail()))
+            self.check(resumed is not None and int(resumed.group(1)) == bad - 1,
+                       'x\'s database is at block %d, the block before the delta that was changed (block %d), and with b\'s file put right x goes on from there: %s'
+                       % (bad - 1, bad, resumed.group(0) if resumed else x.log_tail()))
             self.follows(x, a, 'd')
 
     # ---- phase e: a producer that joins ----

@@ -50,7 +50,9 @@
 //! the set's first delta is written; `merged`: a chunk of a later one;
 //! `proof`: the proof of the attested set is verified and nothing is asked for yet;
 //! `set`: the set is whole and not applied; `applied`: the set is
-//! applied; `tail`: a group of block deltas is applied), after it has
+//! applied; `tail`: a group of block deltas is applied; `unmark`: the
+//! join has ended at its block and the mark of an unfinished join is
+//! still there, about to be removed), after it has
 //! logged `Delta join: at STAGE`. `PSINODE_RS_TEST_DELTA_JOIN_BATCH=N`
 //! makes a group of block deltas N deltas (64 otherwise).
 
@@ -194,20 +196,8 @@ fn unfinished(settings: &Settings, shared: &psinode_native::db::SharedDatabase, 
 pub const UNFINISHED_OTHER: &str =
     "this database holds a join by deltas that did not finish, and it is not of the chain the options name";
 
-fn state_deltas_unmark(settings: &Settings) -> Result<(), String> {
-    use psinode_native::state_deltas::{join_mark, unmark_join};
-    pause_for("unmark");
-    unmark_join(&settings.database).map_err(|e| format!("{}: {e}", join_mark(&settings.database).display()))
-}
 
-fn pause_for(stage: &str) {
-    let Ok(text) = std::env::var("PSINODE_RS_TEST_DELTA_JOIN_PAUSE") else { return };
-    let Some((at, ms)) = text.split_once(':') else { return };
-    if at == stage {
-        log::info!(target: "psinode", "Delta join: at {stage}");
-        std::thread::sleep(Duration::from_millis(ms.parse().unwrap_or(0)));
-    }
-}
+use crate::delta_sync::pause_for;
 
 /// The host name of x-admin on the node at `address`.
 pub fn admin_host(address: &str, given: Option<&str>) -> String {
@@ -443,8 +433,7 @@ fn join_from(
     }
     // The join is at the block it was for, and every header after what
     // it applied led to the trusted block: the state is one a node
-    // starts on.
-    state_deltas_unmark(settings)?;
+    // starts on, and `finish` has removed the mark.
     log::info!(target: "psinode",
         "Delta join: at block {head} in {:.1} s{}; {} block deltas, {} bytes. The trusted block {} is run next, from a peer",
         started.elapsed().as_secs_f64(),

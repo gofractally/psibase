@@ -717,6 +717,9 @@ impl Join {
         // began (one that is run again after it ended) has nothing to
         // take: the stream gives the header of the trusted block only with
         // the delta of the block before it.
+        // (for tests: the join has ended at its block and its mark is
+        // still there)
+        pause_for("unmark");
         let was_there = self.trusted_num().is_some_and(|number| self.result.from.is_some_and(|from| from + 1 >= number));
         if was_there && self.result.deltas == 0 {
             notes.push(format!(
@@ -761,6 +764,18 @@ pub fn run_stream(
     } else {
         let link = std::net::TcpStream::connect(address).map_err(error)?;
         let _ = link.set_nodelay(true);
+/// For tests, `PSINODE_RS_TEST_DELTA_JOIN_PAUSE=STAGE:MS`: the join
+/// sleeps `MS` milliseconds each time it is at `STAGE`, after it has
+/// logged `Delta join: at STAGE` (the stages: `crate::delta_join`).
+pub fn pause_for(stage: &str) {
+    let Ok(text) = std::env::var("PSINODE_RS_TEST_DELTA_JOIN_PAUSE") else { return };
+    let Some((at, ms)) = text.split_once(':') else { return };
+    if at == stage {
+        log::info!(target: "psinode", "Delta join: at {stage}");
+        std::thread::sleep(Duration::from_millis(ms.parse().unwrap_or(0)));
+    }
+}
+
         link.set_read_timeout(read_timeout).map_err(error)?;
         Box::new(link)
     };
