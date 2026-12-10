@@ -396,6 +396,15 @@ namespace psibase
             return std::nullopt;
          return storedHeader(*s);
       }
+      /// The id of a block of the log, from its header's bytes as they
+      /// lie in the row (L2 of doc/consensus/header-v2.md)
+      std::optional<Checksum256> storedBlockId(BlockNum num)
+      {
+         auto s = kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, num));
+         if (!s)
+            return std::nullopt;
+         return psibase::storedBlockId(*s);
+      }
 
       template <typename V, typename K>
       V kvGetOrDefault(DbId db, const K& key)
