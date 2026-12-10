@@ -462,3 +462,95 @@ TEST_CASE("delta prune: the delta of an abandoned fork's block", "[state-delta][
    // block 25 is not irreversible
    CHECK(std::filesystem::exists(files.deltas / Files::block(25, 0xAB)));
 }
+
+// A file whose name is not exactly what this node writes is not a file of
+// the node's: no number is read out of it, and it is left alone. (A
+// reader of numbers took "+0000007.state" for the schedule of block 7,
+// and a name of seventy bytes that begins "+0000006" for the delta of
+// block 6, which was removed as one.)
+TEST_CASE("delta prune: a name that is not exactly the digits names nothing",
+          "[state-delta][prune][names]")
+{
+   CHECK(checkpointOfName("00000007.state", ".state") == std::optional{7u});
+   CHECK(checkpointOfName("0000001f.set", ".set") == std::optional{31u});
+   CHECK(checkpointOfName("ffffffff.set", ".set") == std::optional{0xffffffffu});
+   for (std::string name :
+        {"+0000007.state", "-0000007.state", "7.state", "000000007.state", "0000001F.state",
+         " 0000007.state", "00000007.set", "00000007.state.state", "0000000g.state", ".state", ""})
+   {
+      INFO(name);
+      CHECK(!checkpointOfName(name, ".state"));
+   }
+   const auto block = Files::block(6, 0);
+   CHECK(block.size() == 70);
+   CHECK(blockOfDeltaName(block) == std::optional{6u});
+   CHECK(blockOfDeltaName(Files::block(0xABCDEF01u, 0xFE)) == std::optional{0xABCDEF01u});
+   const auto plus = "+" + block.substr(1);
+   auto       lower = Files::block(0xA, 0xAB);
+   REQUIRE(blockOfDeltaName(lower) == std::optional{10u});
+   for (auto& ch : lower)
+      if (ch >= 'A' && ch <= 'F')
+         ch = static_cast<char>(ch - 'A' + 'a');
+   // Seventy bytes, and the eighth is in the middle of a letter
+   const auto letter = "0000000\xC3\xA9" + block.substr(9);
+   CHECK(letter.size() == 70);
+   for (const auto& name : {plus, lower, letter, block.substr(1), block + ".delta",
+                            block.substr(0, 64), std::string{}})
+   {
+      INFO(name);
+      CHECK(!blockOfDeltaName(name));
+   }
+
+   Files      files{"names"};
+   const auto sets   = setsDirectory(files.deltas);
+   const auto merged = mergedDirectory(files.deltas);
+   // The sets directory: a schedule under another name is no schedule
+   REQUIRE(keptSchedules(sets).contains(7));
+   REQUIRE(scheduleBefore(sets, 11).has_value());
+   std::filesystem::rename(sets / "00000007.state", sets / "+0000007.state");
+   CHECK(!keptSchedules(sets).contains(7));
+   CHECK(!scheduleBefore(sets, 11).has_value());
+   write(sets / "+000000b.set", "directory");
+   // The merged deltas: exactly the name the merger writes
+   const auto written = fileOf({}, id(3)).filename().string();
+   const std::vector<std::string> others = {"+" + written.substr(1), written.substr(1),
+                                            " " + written};
+   for (const auto& name : others)
+      write(merged / name, std::string(1000, '\3'));
+   // (in upper case it is another file where the file system tells the
+   // two apart: there it is no merged delta, though its digits are the
+   // id's. Where it does not, as on this project's Macs, the name is the
+   // merged delta's own.)
+   auto upper = written;
+   for (auto& ch : upper)
+      if (ch >= 'a' && ch <= 'f')
+         ch = static_cast<char>(ch - 'a' + 'A');
+   const bool upperIsAnother = upper != written && !std::filesystem::exists(merged / upper);
+   if (upperIsAnother)
+      write(merged / upper, std::string(1000, '\3'));
+   // The blocks' deltas
+   write(files.deltas / plus, std::string(100, '\0'));
+   write(files.deltas / letter, std::string(100, '\0'));
+
+   Pruner pruner{files.deltas, 0};
+   CHECK(files.pass(pruner, std::pair{15u, files.attestedId(15)}));
+   CHECK(!std::filesystem::exists(files.deltas / Files::block(6, 0)));
+   // (a file that is not a block's delta stays)
+   CHECK(std::filesystem::exists(files.deltas / plus));
+   CHECK(std::filesystem::exists(files.deltas / letter));
+   CHECK(std::filesystem::exists(sets / "+0000007.state"));
+   CHECK(std::filesystem::exists(sets / "+000000b.set"));
+   for (const auto& name : others)
+   {
+      INFO(name);
+      CHECK(std::filesystem::exists(merged / name));
+   }
+   if (upperIsAnother)
+      CHECK(std::filesystem::exists(merged / upper));
+   // A block's delta found by its number: by a name the node writes
+   CHECK(blockDeltaByNumber(files.deltas, 16) ==
+         std::optional{files.deltas / Files::block(16, 0)});
+   write(files.deltas / ("00000010" + std::string(56, '+') + ".delta"), "");
+   CHECK(blockDeltaByNumber(files.deltas, 16) ==
+         std::optional{files.deltas / Files::block(16, 0)});
+}

@@ -970,6 +970,39 @@ namespace psibase::state_delta
       writeThenName(partial, path, schedule.toText());
    }
 
+   std::optional<std::uint32_t> checkpointOfName(std::string_view name, std::string_view suffix)
+   {
+      if (name.size() != 8 + suffix.size() || !name.ends_with(suffix))
+         return std::nullopt;
+      std::uint32_t checkpoint = 0;
+      for (char ch : name.substr(0, 8))
+      {
+         const int v = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : -1;
+         if (v < 0)
+            return std::nullopt;
+         checkpoint = checkpoint * 16 + static_cast<std::uint32_t>(v);
+      }
+      return checkpoint;
+   }
+
+   std::optional<std::uint32_t> blockOfDeltaName(std::string_view name)
+   {
+      constexpr std::string_view suffix = ".delta";
+      if (name.size() != 64 + suffix.size() || !name.ends_with(suffix))
+         return std::nullopt;
+      std::uint32_t number = 0;
+      for (std::size_t i = 0; i < 64; ++i)
+      {
+         const char ch = name[i];
+         const int  v  = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
+         if (v < 0)
+            return std::nullopt;
+         if (i < 8)
+            number = number * 16 + static_cast<std::uint32_t>(v);
+      }
+      return number;
+   }
+
    std::optional<Schedule> scheduleBefore(const std::filesystem::path& sets, std::uint32_t before)
    {
       std::optional<std::uint32_t> found;
@@ -977,25 +1010,11 @@ namespace psibase::state_delta
       for (std::filesystem::directory_iterator it{sets, ec}, end; !ec && it != end;
            it.increment(ec))
       {
-         const auto name = it->path().filename().string();
-         if (name.size() != 8 + 6 || !name.ends_with(".state"))
+         const auto checkpoint = checkpointOfName(it->path().filename().string(), ".state");
+         if (!checkpoint)
             continue;
-         std::uint32_t checkpoint = 0;
-         bool          digits     = true;
-         for (std::size_t i = 0; i < 8 && digits; ++i)
-         {
-            const char ch = name[i];
-            int        v  = ch >= '0' && ch <= '9'   ? ch - '0'
-                            : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10
-                            : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10
-                                                     : -1;
-            digits        = v >= 0;
-            checkpoint    = checkpoint * 16 + static_cast<std::uint32_t>(v & 15);
-         }
-         if (!digits)
-            continue;
-         if (checkpoint < before && (!found || checkpoint > *found))
-            found = checkpoint;
+         if (*checkpoint < before && (!found || *checkpoint > *found))
+            found = *checkpoint;
       }
       if (!found)
          return std::nullopt;

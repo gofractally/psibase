@@ -411,6 +411,19 @@ namespace psibase::state_delta
    // Keeps `schedule` beside the set of its checkpoint: written under
    // another name and renamed when whole
    void keepSchedule(const std::filesystem::path& sets, const Schedule& schedule);
+   // The checkpoint a file of the sets directory is named for: `name` is
+   // exactly what the node writes there, eight lower-case hex digits and
+   // `suffix` (".state": scheduleFile; ".set": the directory block beside
+   // it). Any other name is not a file of the node's and names no
+   // checkpoint: a number is not read out of it ("+0000007.state" was the
+   // schedule of block 7 to a reader of numbers, and "0000001F.state" is
+   // another file than the one the node writes).
+   std::optional<std::uint32_t> checkpointOfName(std::string_view name, std::string_view suffix);
+   // The block a file among the block deltas is named for: `name` is
+   // exactly a block id in upper-case hex and `.delta`, as the node
+   // writes it (blockDeltaFile, stateDeltaMerger.hpp), and a block's id
+   // begins with its number. Any other name names no block.
+   std::optional<std::uint32_t> blockOfDeltaName(std::string_view name);
    // The newest checkpoint below `before` whose schedule is kept in
    // `sets`, with that schedule. Nothing: there is none.
    std::optional<Schedule> scheduleBefore(const std::filesystem::path& sets, std::uint32_t before);
