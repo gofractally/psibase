@@ -22,7 +22,10 @@ add_test(NAME test_shortest_path_routing COMMAND test_shortest_path_routing --lo
 
 add_executable(test_consensus test_consensus.cpp test_cft_consensus.cpp test_bft_consensus.cpp test_consensus_record.cpp test_signatures.cpp test_block_parts.cpp test_state_deltas.cpp test_delta_join.cpp test_delta_attest.cpp test_exact_bytes.cpp test_claim_without_service.cpp mock_timer.cpp test_util.cpp main.cpp)
 target_include_directories(test_consensus PUBLIC ../include)
-target_link_libraries(test_consensus PUBLIC Catch2::Catch2 psibase services_system)
+# (test_delta_join.cpp gives a joiner the HTTP server's own stream session,
+# websocket_delta_stream_session.hpp, on a socket of the test's)
+target_include_directories(test_consensus PRIVATE ../../psibase_http)
+target_link_libraries(test_consensus PUBLIC Catch2::Catch2 psibase psibase_http services_system)
 
 add_test(
     NAME test_consensus

@@ -25,13 +25,22 @@
 #include <psibase/stateDeltaStream.hpp>
 #include <psibase/stateDeltaSync.hpp>
 
+#include <psibase/deltaJoin.hpp>
+#include <websocket_delta_stream_session.hpp>
+
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/local/stream_protocol.hpp>
+#include <boost/beast/core/flat_buffer.hpp>
+#include <boost/beast/http.hpp>
+#include <boost/beast/http/vector_body.hpp>
+#include <boost/beast/websocket.hpp>
 
 #include <chrono>
 #include <fstream>
 #include <map>
 #include <random>
 #include <set>
+#include <thread>
 
 #include <catch2/catch_all.hpp>
 
@@ -899,6 +908,27 @@ TEST_CASE("delta join: a node that is far behind takes the block deltas after it
 
    chain.extend(40);
    const BlockNum trusted = 37;
+   // (psinode's join, psibase/deltaJoin.hpp: a database that is past a
+   // trusted block must have that block; refused before any connection)
+   {
+      auto other = chain.id(9);
+      other[20] ^= 1;
+      try
+      {
+         http::deltaJoin(sharedOf(db), {.from = "/no/such/socket", .trustedHead = other});
+         FAIL("not refused");
+      }
+      catch (std::runtime_error& e)
+      {
+         INFO(e.what());
+         CHECK(std::string_view{e.what()}.starts_with("block 9 of this database is "));
+         CHECK(std::string_view{e.what()}.ends_with(
+             ": this database is of another chain or another fork"));
+      }
+      // and the block itself: the database is past it, nothing to take
+      CHECK(http::deltaJoin(sharedOf(db), {.from = "/no/such/socket", .trustedHead = chain.id(9)})
+                .kind == http::DeltaJoined::atTrusted);
+   }
    {
       sd::Join join{sharedOf(db), options(chain.id(trusted), 5)};
       // it has a state: no set, the block deltas after its head
@@ -1175,6 +1205,395 @@ TEST_CASE("delta join: deltas of several chunks and headers with authCode are jo
    // Both go on as nodes.
    runsOn(chain, std::move(db), trusted, 43);
    runsOn(chain, std::move(byBlocks), trusted, 48);
+}
+
+namespace
+{
+   namespace beast = boost::beast;
+   namespace bhttp = boost::beast::http;
+   namespace bws   = boost::beast::websocket;
+   using LocalSocket    = boost::asio::local::stream_protocol;
+   using LocalWebSocket = bws::stream<http::local_stream>;
+   const std::string adminHost = "x-admin.psibase.localhost";
+
+   // What psinode's HTTP server does with the targets of a node that
+   // gives deltas, on a unix socket of the test's: the stream is the
+   // server's own session (websocket_delta_stream_session) and the reads
+   // are the node's (http::deltaStreamConfig). What is not in this: the
+   // routing of psinode itself (handle_request.cpp), which a request
+   // reaches through the chain's admin service.
+   struct DeltaServer
+   {
+      boost::asio::io_context                    ioc;
+      LocalSocket::acceptor                      acceptor{ioc};
+      std::shared_ptr<http::delta_stream_config> config;
+      TempDir                                    dir{"psibase-delta-socket"};
+      std::string                                address;
+      std::thread                                thread;
+
+      struct Connection : std::enable_shared_from_this<Connection>
+      {
+         DeltaServer&                               server;
+         http::local_stream                         stream;
+         beast::flat_buffer                         buffer;
+         bhttp::request<bhttp::string_body>         request;
+         bhttp::response<bhttp::vector_body<char>>  response;
+         std::optional<LocalWebSocket>              upgraded;
+         Connection(DeltaServer& server, LocalSocket::socket&& socket)
+             : server(server), stream(std::move(socket))
+         {
+         }
+         void run()
+         {
+            bhttp::async_read(stream, buffer, request,
+                              [self = shared_from_this()](boost::system::error_code ec, std::size_t)
+                              {
+                                 if (!ec)
+                                    self->answer();
+                              });
+         }
+         void answer()
+         {
+            const std::string target{request.target().data(), request.target().size()};
+            if (bws::is_upgrade(request) && target == http::stateDeltaStreamTarget)
+            {
+               upgraded.emplace(std::move(stream));
+               upgraded->async_accept(
+                   request,
+                   [self = shared_from_this()](boost::system::error_code ec)
+                   {
+                      if (ec)
+                         return;
+                      using Session = http::websocket_delta_stream_session<LocalWebSocket>;
+                      Session::run(std::make_shared<Session>(std::move(*self->upgraded),
+                                                             self->server.config));
+                   });
+               return;
+            }
+            response.version(11);
+            response.keep_alive(false);
+            std::optional<std::vector<char>> body;
+            if (target.starts_with(http::stateDeltaTarget))
+               body = server.config->get(
+                   std::string_view{target}.substr(http::stateDeltaTarget.size()));
+            else if (target == http::stateDeltaStreamsTarget)
+            {
+               const auto text = "{\"threads\":" + std::to_string(server.config->threads->now()) +
+                                 ",\"read\":" + std::to_string(server.config->read()) + "}";
+               body.emplace(text.begin(), text.end());
+            }
+            response.result(body ? bhttp::status::ok : bhttp::status::not_found);
+            if (body)
+               response.body() = std::move(*body);
+            response.prepare_payload();
+            bhttp::async_write(stream, response,
+                               [self = shared_from_this()](boost::system::error_code, std::size_t)
+                               {
+                                  boost::system::error_code ignored;
+                                  self->stream.socket().shutdown(LocalSocket::socket::shutdown_both,
+                                                                 ignored);
+                               });
+         }
+      };
+
+      DeltaServer(SharedDatabase shared, const std::filesystem::path& deltas)
+          : config(http::deltaStreamConfig(std::move(shared), deltas, 0ms))
+      {
+         std::filesystem::create_directories(dir.path);
+         address = (dir.path / "s").string();
+         acceptor.open();
+         acceptor.bind(LocalSocket::endpoint{address});
+         acceptor.listen();
+         accept();
+         thread = std::thread{[this] { ioc.run(); }};
+      }
+      ~DeltaServer()
+      {
+         // (as server_impl::stop: the streams end, then the connections)
+         config->threads->stop();
+         ioc.stop();
+         thread.join();
+      }
+      void accept()
+      {
+         acceptor.async_accept(
+             [this](boost::system::error_code ec, LocalSocket::socket socket)
+             {
+                if (ec)
+                   return;
+                std::make_shared<Connection>(*this, std::move(socket))->run();
+                accept();
+             });
+      }
+   };
+
+   // A joiner's connection that the test holds itself
+   struct RawJoiner
+   {
+      boost::asio::io_context ioc;
+      LocalWebSocket          socket{ioc};
+      explicit RawJoiner(const std::string& address)
+      {
+         beast::get_lowest_layer(socket).socket().connect(LocalSocket::endpoint{address});
+         socket.read_message_max(std::size_t{1} << 30);
+         socket.handshake(adminHost, std::string(http::stateDeltaStreamTarget));
+      }
+      void say(const std::string& text)
+      {
+         socket.text(true);
+         socket.write(boost::asio::buffer(text));
+      }
+      // The next message, or the reason the node closed with
+      std::variant<sd::Bytes, std::string> next()
+      {
+         beast::flat_buffer        buffer;
+         boost::system::error_code ec;
+         socket.read(buffer, ec);
+         if (ec)
+            return std::string{socket.reason().reason.c_str()} + " (" +
+                   std::to_string(socket.reason().code) + ")";
+         const auto  data  = buffer.cdata();
+         const auto* bytes = static_cast<const unsigned char*>(data.data());
+         return sd::Bytes(bytes, bytes + data.size());
+      }
+   };
+
+   template <typename F>
+   bool eventually(F&& f, std::chrono::milliseconds limit = 5000ms)
+   {
+      const auto until = std::chrono::steady_clock::now() + limit;
+      while (!f())
+      {
+         if (std::chrono::steady_clock::now() > until)
+            return false;
+         std::this_thread::sleep_for(20ms);
+      }
+      return true;
+   }
+
+   template <typename F>
+   std::string failed(F&& f)
+   {
+      try
+      {
+         f();
+      }
+      catch (std::runtime_error& e)
+      {
+         return e.what();
+      }
+      FAIL("did not fail");
+      return {};
+   }
+}  // namespace
+
+// The join as psinode makes it at its start (--delta-sync-from,
+// --trusted-head; psibase/deltaJoin.hpp), over a socket: the node's reads,
+// the stream through the HTTP server's session, and the joiner's client.
+TEST_CASE("delta join: a node joins over a socket as psinode does at its start",
+          "[deltas][delta-join][socket]")
+{
+   TEST_START(logger);
+   Chain          chain{38, {6, 24}};
+   const BlockNum trusted = 30;
+   DeltaServer    server{chain.shared(), chain.deltas()};
+   const auto&    address = server.address;
+   const auto     target  = [](const std::string& rest)
+   { return std::string(http::stateDeltaTarget) + rest; };
+
+   CHECK(http::deltaAdminHost(address, std::nullopt) == adminHost);
+   CHECK(http::deltaAdminHost("127.0.0.1:8080", std::nullopt) == "x-admin.127.0.0.1:8080");
+   CHECK(http::deltaAdminHost("127.0.0.1:8080", std::string{"admin.example"}) == "admin.example");
+
+   // The reads a joiner makes.
+   {
+      const auto header = http::deltaHttpGet(address, adminHost, target("29/next-header"));
+      REQUIRE(header.has_value());
+      CHECK(packedHeaderBlockId(*header) == chain.id(30));
+      // (block 24 has the code of a verify service in its header: the
+      // read gives the header without it, whose hash is the block's id)
+      const auto withCode = http::deltaHttpGet(address, adminHost, target("23/next-header"));
+      REQUIRE(withCode.has_value());
+      CHECK(withCode->size() < 4096);
+      CHECK(packedHeaderBlockId(*withCode) == chain.id(24));
+      const auto delta = http::deltaHttpGet(address, adminHost, target("24"));
+      REQUIRE(delta.has_value());
+      CHECK(delta->size() > Chain::largeSize);
+      const auto file = readBytes(sd::blockDeltaFile(chain.deltas(), chain.id(24)));
+      CHECK(std::ranges::equal(*delta, file, [](char a, unsigned char b)
+                               { return static_cast<unsigned char>(a) == b; }));
+      const auto block = http::deltaHttpGet(address, adminHost, target("9/block"));
+      REQUIRE(block.has_value());
+      CHECK(psio::from_pssz<Block>(*block).header.blockNum == 9);
+      // no such block, no block after the head, not a number
+      const auto head = std::to_string(chain.headNum());
+      CHECK(!http::deltaHttpGet(address, adminHost, target("999/next-header")).has_value());
+      CHECK(!http::deltaHttpGet(address, adminHost, target(head + "/next-header")).has_value());
+      CHECK(!http::deltaHttpGet(address, adminHost, target(head)).has_value());
+      CHECK(!http::deltaHttpGet(address, adminHost, target("nine")).has_value());
+      CHECK(!http::deltaHttpGet(address, adminHost, target("9/other")).has_value());
+      // no node at the address
+      CHECK(failed([&] { http::deltaHttpGet(address + "-none", adminHost, target("9")); })
+                .starts_with(address + "-none: "));
+   }
+
+   // What is refused before a connection is made.
+   {
+      TempDatabase db;
+      CHECK(http::deltaJoin(sharedOf(db), {}).kind == http::DeltaJoined::notAsked);
+      CHECK(failed([&] { http::deltaJoin(sharedOf(db), {.trustedHead = chain.id(trusted)}); })
+                .starts_with("trusted-head is given without delta-sync-from"));
+      CHECK(failed([&] { http::deltaJoin(sharedOf(db), {.from = address}); })
+                .starts_with("delta-sync-from needs trusted-head"));
+      CHECK(failed([&] { http::deltaJoin(sharedOf(db), {.from = address, .trustedHead = chain.id(2)}); })
+                .ends_with("is block 2: a block after the chain's first is needed"));
+      CHECK(!stored(db).first.has_value());
+   }
+   // A trusted block that is not the node's block of that number, and
+   // one the node's chain does not reach: nothing is applied.
+   {
+      TempDatabase db;
+      auto         other = chain.id(trusted);
+      other[20] ^= 1;
+      const auto wrong =
+          failed([&] { http::deltaJoin(sharedOf(db), {.from = address, .trustedHead = other}); });
+      INFO(wrong);
+      CHECK(wrong.find("not the trusted block") != std::string::npos);
+      CHECK(wrong.ends_with("the node is on another chain or another fork. Nothing was applied"));
+      auto           beyond = chain.id(trusted);
+      const BlockNum number = chain.headNum() + 10;
+      for (int i = 0; i < 4; ++i)
+         beyond[i] = static_cast<std::uint8_t>(number >> (24 - 8 * i));
+      const auto none =
+          failed([&] { http::deltaJoin(sharedOf(db), {.from = address, .trustedHead = beyond}); });
+      INFO(none);
+      CHECK(none.find("the node does not have block " + std::to_string(number)) !=
+            std::string::npos);
+      CHECK(!stored(db).first.has_value());
+      CHECK(stored(db).second.rows == 0);
+   }
+
+   // The join of an empty database: the set at block 27, whose base and
+   // last delta are of several messages, and the tail.
+   TempDatabase db;
+   {
+      const auto joined =
+          http::deltaJoin(sharedOf(db), {.from = address, .trustedHead = chain.id(trusted)});
+      CHECK(joined.kind == http::DeltaJoined::joined);
+      CHECK(joined.head == trusted - 1);
+      CHECK(joined.fromSet == std::optional{std::uint32_t{27}});
+      CHECK(joined.deltas == 2);
+      const auto [head, state] = stored(db);
+      CHECK(head == std::optional{std::pair{trusted - 1, chain.id(trusted - 1)}});
+      CHECK(state == chain.state(trusted - 1));
+   }
+   // Started again with the same options: nothing to take. With a later
+   // trusted block: within the threshold it is left to the blocks; past
+   // it the block deltas after the head are taken.
+   {
+      const auto again =
+          http::deltaJoin(sharedOf(db), {.from = address, .trustedHead = chain.id(trusted)});
+      CHECK(again.kind == http::DeltaJoined::atTrusted);
+      const auto near =
+          http::deltaJoin(sharedOf(db), {.from = address, .trustedHead = chain.id(35)});
+      CHECK(near.kind == http::DeltaJoined::near);
+      CHECK(near.behind == 5);
+      CHECK(stored(db).first == std::optional{std::pair{trusted - 1, chain.id(trusted - 1)}});
+      const auto far = http::deltaJoin(
+          sharedOf(db), {.from = address, .trustedHead = chain.id(35), .threshold = 4});
+      CHECK(far.kind == http::DeltaJoined::joined);
+      CHECK(far.head == 34);
+      CHECK(!far.fromSet.has_value());
+      CHECK(far.deltas == 5);
+      const auto [head, state] = stored(db);
+      CHECK(head == std::optional{std::pair{BlockNum{34}, chain.id(34)}});
+      CHECK(state == chain.state(34));
+      // (a database that joined by deltas holds no block at or below its
+      // head: a trusted block below it cannot be held against anything,
+      // and nothing is taken. One that ran its blocks is held to it: the
+      // case of the node that is far behind.)
+      auto other = chain.id(33);
+      other[20] ^= 1;
+      CHECK(http::deltaJoin(sharedOf(db), {.from = address, .trustedHead = other}).kind ==
+            http::DeltaJoined::atTrusted);
+   }
+
+   // What is not a request closes the connection with the reason, and so
+   // does a second request.
+   {
+      RawJoiner joiner{address};
+      joiner.say("after 1");
+      const auto answer = joiner.next();
+      REQUIRE(std::holds_alternative<std::string>(answer));
+      CHECK(std::get<std::string>(answer) == "not JSON (1008)");
+   }
+   {
+      RawJoiner  joiner{address};
+      const auto below = chain.id(chain.headNum() - 1);
+      joiner.say(sd::Request{chain.headNum() - 1, below, false, std::nullopt}.toText());
+      // (a joiner at the block below the head is given the end at once)
+      const auto end = joiner.next();
+      REQUIRE(std::holds_alternative<sd::Bytes>(end));
+      CHECK(std::get<sd::Bytes>(end)[0] == sd::frameEnd);
+      joiner.say("{\"after\":1}");
+      const auto answer = joiner.next();
+      REQUIRE(std::holds_alternative<std::string>(answer));
+      CHECK(std::get<std::string>(answer) == "the stream has begun (1008)");
+   }
+   CHECK(eventually([&] { return server.config->threads->now() == 0; }));
+
+   // A joiner that does not read: the stream's thread reads ahead what
+   // the connection may hold and no more, and nothing else waits for it.
+   // When the joiner is gone the thread is free again.
+   {
+      const auto before = sd::streamMessagesRead();
+      RawJoiner  idle{address};
+      idle.say("{\"after\":1}");
+      // (the delta of block 6 is larger than what the socket takes
+      // unread: it is the fifth message, and the stream stands behind it)
+      std::uint64_t read = 0;
+      REQUIRE(eventually([&] { return sd::streamMessagesRead() - before >= 5; }));
+      for (int i = 0; i < 10; ++i)
+      {
+         std::this_thread::sleep_for(50ms);
+         read = sd::streamMessagesRead() - before;
+      }
+      INFO(read << " messages read for a joiner that reads none");
+      CHECK(read <= 5 + server.config->outbox + 1);
+      CHECK(read < chain.headNum() - 2);
+      CHECK(server.config->threads->now() == 1);
+      // The node goes on meanwhile: its reads are answered, and another
+      // joiner is given its whole stream.
+      CHECK(http::deltaHttpGet(address, adminHost, target("9")).has_value());
+      const auto status =
+          http::deltaHttpGet(address, adminHost, std::string(http::stateDeltaStreamsTarget));
+      REQUIRE(status.has_value());
+      CHECK(std::string(status->begin(), status->end()).starts_with("{\"threads\":1,\"read\":"));
+      TempDatabase other;
+      CHECK(http::deltaJoin(sharedOf(other), {.from = address, .trustedHead = chain.id(trusted)})
+                .kind == http::DeltaJoined::joined);
+      CHECK(sd::streamMessagesRead() - before >= read);
+      CHECK(server.config->threads->now() == 1);
+      // (the joiner that read nothing took a message when it was asked)
+      const auto first = idle.next();
+      REQUIRE(std::holds_alternative<sd::Bytes>(first));
+      CHECK(sd::readDeltaFrame(std::get<sd::Bytes>(first)).blockNum == 2);
+   }
+   CHECK(eventually([&] { return server.config->threads->now() == 0; }));
+
+   // A server that stops while a joiner that does not read is connected:
+   // the stream's thread is ended by the server, not by the joiner.
+   {
+      DeltaServer stopping{chain.shared(), chain.deltas()};
+      RawJoiner   idle{stopping.address};
+      idle.say("{\"after\":1}");
+      REQUIRE(eventually([&] { return stopping.config->threads->now() == 1; }));
+      std::this_thread::sleep_for(100ms);
+      // (the destructor returns)
+   }
+
+   // The node: it runs the blocks from the trusted one on.
+   runsOn(chain, std::move(db), 35, 44);
 }
 
 // What a joiner asks, as text
