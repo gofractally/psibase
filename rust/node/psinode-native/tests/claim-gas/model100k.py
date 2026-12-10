@@ -1,10 +1,12 @@
-import sys, csv, numpy as np, random
-sys.argv=[sys.argv[0],'/tmp/claim-gas/empty.csv']
-open('/tmp/claim-gas/empty.csv','w').write('service,category\n')
-exec(open('/tmp/claim-gas/model.py').read().split("for svc,n in [('verify-k1',NK)")[0])
+# usage: model100k.py <the harness's CSV>
+import sys, csv, os, tempfile, numpy as np, random
+HERE=os.path.dirname(os.path.abspath(__file__)); CSV=sys.argv[1]
+_e=tempfile.NamedTemporaryFile('w',suffix='.csv',delete=False); _e.write('service,category\n'); _e.close()
+sys.argv=[sys.argv[0],_e.name]
+exec(open(os.path.join(HERE,'model.py')).read().split("for svc,n in [('verify-k1',NK)")[0])
 random.seed(1)
 V=[]
-for r in csv.reader(open('/tmp/claim-gas/n100000.csv')):
+for r in csv.reader(open(CSV)):
     if r[0]=='verify-k1' and r[2]=='random' and r[10]=='1' and random.random()<0.4: V.append(r)
 f=[k1feat(int(r[14],16),int(r[15],16))+divsteps(int(r[13],16)) for r in V]
 import collections

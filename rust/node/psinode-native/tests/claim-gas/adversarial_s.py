@@ -1,5 +1,7 @@
-import random, sys
-exec(open('/tmp/claim-gas/model.py').read().split("for svc,n in [('verify-k1',NK)")[0].replace("rows=list(csv.DictReader(open(sys.argv[1])))",""))
+# usage: adversarial_s.py > try_s.txt
+import random, sys, os
+HERE=os.path.dirname(os.path.abspath(__file__))
+exec(open(os.path.join(HERE,'model.py')).read().split("for svc,n in [('verify-k1',NK)")[0].replace("rows=list(csv.DictReader(open(sys.argv[1])))",""))
 random.seed(5)
 def prefixJ(s,k,n=NK):
     f,g,eta=n,s,-1; J=0; done=0
