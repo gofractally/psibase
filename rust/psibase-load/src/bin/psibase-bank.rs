@@ -622,6 +622,7 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
                     if let Err(e) = push_actions(&client, &push_url, &tapos_url, actions, &keys, args.expire_seconds, args.attempts).await {
                         // (counted by what failed and why; the chunks themselves are on stderr)
                         eprintln!("# {what} from {begin}: {e}");
+                        LOWEST_FAILED.fetch_min(begin, Ordering::Relaxed);
                         let e: String = e.chars().filter(|c| !c.is_ascii_digit()).take(90).collect();
                         *failed.lock().unwrap().entry(format!("{what}: {e}")).or_default() += 1;
                         ok = false;
@@ -648,13 +649,21 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
         "chunk": args.chunk, "parallel": args.parallel, "balance": args.balance, "fuel": args.fuel, "hot_fuel": args.hot_fuel,
         "seconds": seconds, "accounts_per_second": done as f64 / seconds.max(1e-9),
         "failed_chunks": failed.values().sum::<u64>(), "failures": failed,
+        // every account below this one is complete (the accounts asked for, if no chunk failed)
+        "complete_below": LOWEST_FAILED.load(Ordering::Relaxed).min(args.accounts),
         "first_name": account_name(0).to_string(), "last_name": account_name(args.accounts - 1).to_string(),
     }))
 }
 
 // ---- client ----------------------------------------------------------------
 
+/// The first account of the lowest chunk of `setup` that failed.
+static LOWEST_FAILED: AtomicU64 = AtomicU64::new(u64::MAX);
+
 async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
+    if args.accounts < 2 || (args.existing > 0 && args.existing < 2) {
+        anyhow::bail!("--accounts {} --existing {}: there are no two accounts to transfer between (was setup run, and did it finish?)", args.accounts, args.existing);
+    }
     let mut picker = Picker::new(args.accounts, args.dist, args.skew, args.seed, args.client);
     if args.existing > 0 {
         picker.existing = args.existing.min(args.accounts);

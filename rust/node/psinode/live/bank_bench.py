@@ -5,7 +5,7 @@ deltas, their merging and joining cost (doc/consensus/state-deltas.md).
 
     B="rust/node/psinode/live/bank.sh <work dir>"     # (bank.sh names the paths of this checkout)
     $B start                    # a producer `prod` on a new dev chain (or the chain of the work directory again)
-    $B setup --accounts 1000000 # the issuer, its token, the accounts (psibase-bank setup)
+    $B setup                    # the issuer, its token, the accounts (psibase-bank setup)
     $B load --clients 5 --connections 512 --seconds 60     # one load, what the blocks hold
     $B load --clients 5 --rate 800 --seconds 7100 --monitor 10   # a long one, the merge thread watched
     $B sizes                    # block deltas, the delta set, blocks, the database
@@ -24,7 +24,7 @@ Phase 1 (one producer) from a clean checkout, on macOS or Linux:
     #    chain's treasury pays for about 900,000: see "Accounts" below).
     W=/some/empty/scratch/bank-p1; L=rust/node/psinode/live
     $L/bank.sh $W start
-    $L/bank.sh $W setup --accounts 1000000 --chunk 100 --parallel 96
+    $L/bank.sh $W setup --accounts 1000000 --chunk 100 --parallel 96   # (phase 1 asked for a million; 896,700 were made)
     # 3. The sweep: offered rates, 5 clients of 1000 connections, 30 s each;
     #    then a closed loop with 8000 in flight and a profile (macOS `sample`).
     uptime
@@ -40,15 +40,22 @@ Phase 1 (one producer) from a clean checkout, on macOS or Linux:
     $L/bank.sh $W stop
     $L/bank.sh $W offline --ways deltas,set          # psinode-rs-delta-bench on the stopped node
 
-Accounts. `setup` reports `failed_chunks`. On a dev chain the producer's
-treasury (about 1e11 units of the billing token) runs out near 900,000
-accounts: creating an account is billed to the `accounts` service at a
-price that rises with the state. `setup` prints each failed chunk on
-stderr (`# create from N: ...`); when they are the last ones, write
-"accounts": 1000000 and "existing": <the first account that was not made>
-into <work dir>/chain.json: the clients then draw from the million and
-draw again when an account does not exist (psibase-bank client
---existing). A smaller `--accounts` (500000) needs none of this.
+Accounts. On a dev chain the producer's treasury (about 1e11 units of the
+billing token) runs out near 800,000 to 900,000 accounts: creating an
+account is billed to the `accounts` service at a price that rises with
+the state. The default (750,000) fits. Asked for more, `setup` reports
+`failed_chunks`, prints each failed chunk on stderr (`# create from N:
+...`) and writes "existing": <the first account of the lowest failed
+chunk> into <work dir>/chain.json itself: the clients then draw from all
+the accounts asked for and draw again when an account is not below that
+one (psibase-bank client --existing).
+
+Connections. A push is answered when the transfer is in a block, and a
+connection has one request at a time, so a connection carries one
+transfer a block: clients x connections is a ceiling of the included
+rate. `load` without --connections takes 256 a client or enough for twice
+--rate. (Phase 1: 15,000 connections in all made the node's intake
+collapse; stay well below.)
 
 The chain stays in --work between commands; the producer runs detached
 (its pid is in <work>/chain.json) until `stop`. `<prefix>` has
@@ -517,10 +524,18 @@ class Chain:
             out.update(made)
             out.update({'wall_seconds': time.time() - t, 'blocks': [head0, self.head()],
                         'node_cpu_seconds': sum(cpu1) - sum(cpu0), 'load_end': load_average()})
-            if made['failed_chunks'] == 0:
-                s['accounts'] = a.accounts
-                s['balance'] = a.balance
-                self.save()
+            # With failed chunks (the treasury of a dev chain's producer
+            # pays for about 800,000 accounts) the accounts below the
+            # lowest failed chunk are complete: the clients draw from
+            # those alone.
+            s['accounts'] = a.accounts
+            s['balance'] = a.balance
+            if made['failed_chunks']:
+                s['existing'] = made['complete_below']
+                if s['existing'] < 2:
+                    raise Exception('setup made no accounts: %s' % made['failures'])
+            self.save()
+            out['existing'] = s.get('existing') or s['accounts']
         out['accounts_total'] = s.get('accounts', 0)
         out['token'] = s['token']
         self.result(out)
@@ -602,6 +617,11 @@ class Chain:
         out = {'command': 'load', 'label': a.label, 'clients': a.clients, 'connections': a.connections, 'rate': a.rate,
                'seconds': a.seconds, 'warmup': a.warmup, 'wait_for': a.wait_for, 'dist': a.dist, 'skew': a.skew,
                'accounts': s['accounts'], 'existing': s.get('existing') or s['accounts'], 'seed': a.seed, 'run_id': '%08x' % run_id, 'load_before': load_average()}
+        if not a.connections:
+            a.connections = max(256, int(2 * a.rate / a.clients) + 1) if a.rate else 256
+            out['connections'] = a.connections
+        if s.get('accounts', 0) < 2:
+            raise SystemExit('chain.json has no accounts: run setup first')
         total = a.warmup + a.seconds
         head0 = self.head()
         start = time.time()
@@ -1066,7 +1086,8 @@ def main():
                    help='leave the billing service\'s thresholds as the dev chain has them (prices rise while blocks are full)')
     sub.add_parser('stop')
     p = sub.add_parser('setup')
-    p.add_argument('--accounts', type=int, default=1000000)
+    p.add_argument('--accounts', type=int, default=750000,
+                   help='what the treasury of a dev chain\'s producer pays for: about 800,000 at the default fuel; asked for more, the accounts below the first failure are used')
     p.add_argument('--balance', type=int, default=500000000)
     p.add_argument('--fuel', type=int, default=20000, help='units of the billing token each account gets')
     p.add_argument('--hot-fuel', type=int, default=60000000000,
@@ -1076,7 +1097,8 @@ def main():
     p = sub.add_parser('load')
     p.add_argument('--label', default='')
     p.add_argument('--clients', type=int, default=5)
-    p.add_argument('--connections', type=int, default=256, help='of each client')
+    p.add_argument('--connections', type=int, default=0,
+                   help='of each client. A connection carries one transfer a block (the push is answered when the transfer is in a block, and HTTP/1.1 has one request at a time): 0, the default, is 256 or, with --rate, enough for twice the rate if that is more')
     p.add_argument('--rate', type=float, default=0, help='offered transfers a second, all clients together; 0: closed loop')
     p.add_argument('--seconds', type=int, default=60)
     p.add_argument('--warmup', type=int, default=10)
