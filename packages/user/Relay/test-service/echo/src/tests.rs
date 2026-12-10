@@ -543,9 +543,12 @@ fn a_message_counts_only_for_its_service_on_its_declared_channel(_chain: psibase
     assert_eq!(listening(ECHO), None);
     let zero = sent_and_provable(&a, &b, b"before the change");
 
-    // NO CHANNEL DECLARED: nothing is accepted for the service.
+    // NO CHANNEL DECLARED: nothing is accepted for the service. (By the
+    // action of rly-echo that declares nothing itself: its `receive`
+    // would declare the channel this chain uses for that chain.)
     let proven = got(&a, &b, x, zero);
-    refused(b.post(&proven.proofs, vec![receiving(&a, x, &proven)]), "has declared no channel for that chain");
+    let undeclared = crate::Wrapper::pack_from(ALICE).receiveUnchecked(x, proven.checkpoint.clone(), proven.events.clone(), proven.record.clone(), body_of(&a, &b.id, zero));
+    refused(b.post(&proven.proofs, vec![undeclared]), "has declared no channel for that chain");
 
     // A second channel of the same chain: registered after its producers
     // changed.
@@ -1328,7 +1331,7 @@ fn named(on: &TestChain, channel: ChannelId) -> (Option<String>, Option<String>,
 }
 
 fn naming(channel: ChannelId, proof: &relay_testing::NameProof) -> Action {
-    relay::Wrapper::pack_from(ALICE).setName(channel, proof.checkpoint.clone(), proof.events.clone(), proof.event.serial, proof.event.time, proof.event.name.clone(), proof.event.description.clone())
+    relay::Wrapper::pack_from(ALICE).setName(channel, proof.checkpoint.clone(), proof.events.clone(), proof.event.serial, proof.event.time, proof.event.name.clone(), proof.event.description.clone(), proof.event.logo)
 }
 
 /// A CHANNEL IS NAMED BY WHAT ITS CHAIN CALLS ITSELF, ON A PROOF. A
@@ -1357,7 +1360,7 @@ fn a_channel_is_named_by_the_other_chains_proven_name(_chain: psibase::Chain) ->
     // NOTHING BUT THE PROVEN EVENT. No proof; another name, serial or
     // time beside the true proof; a name longer than an account name.
     refused(b.post(&[], vec![naming(channel, &first)]), "carries no checkpoint claim");
-    let with = |serial: u32, time: i64, name: &str| relay::Wrapper::pack_from(ALICE).setName(channel, first.checkpoint.clone(), first.events.clone(), serial, time, name.to_string(), String::new());
+    let with = |serial: u32, time: i64, name: &str| relay::Wrapper::pack_from(ALICE).setName(channel, first.checkpoint.clone(), first.events.clone(), serial, time, name.to_string(), String::new(), None);
     refused(b.post(&first.proofs, vec![with(1, first.event.time, "omega")]), "that name is not among the leaves proven");
     refused(b.post(&first.proofs, vec![with(9, first.event.time, "alphanet")]), "that name is not among the leaves proven");
     refused(b.post(&first.proofs, vec![with(1, first.event.time + 1, "alphanet")]), "that name is not among the leaves proven");
@@ -1396,7 +1399,7 @@ fn a_channel_is_named_by_the_other_chains_proven_name(_chain: psibase::Chain) ->
 fn a_name_from_another_emitter_is_refused(_chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (a, b) = two_chains();
     let channel = register(&b, &a, ALICE)?;
-    let forged = relay_core::NameEvent { serial: 1, time: a.now(), name: "alphanet".to_string(), description: String::new() };
+    let forged = relay_core::NameEvent { serial: 1, time: a.now(), name: "alphanet".to_string(), description: String::new(), logo: None };
     crate::Wrapper::push_from(&a.chain, ALICE).emitRaw(relay_core::NAME_KEY.to_vec(), psio::to_pssz(&forged)).get().unwrap();
     a.produce_to(a.checkpoint_after(a.head()));
 
@@ -1738,6 +1741,9 @@ fn a_chain_is_registered_and_named_in_one_transaction(_chain: psibase::Chain) ->
     call_it(&a, "alphanet");
     // What it says of itself goes out with the name, in a later event.
     a.as_producers(vec![Action { sender: BRANDING, service: BRANDING, method: MethodNumber::from("setDescription"), rawData: psio::to_pssz(&("The first of the test networks".to_string(),)).into() }]).ok()?;
+    // And the hash of its logo.
+    let logo = b"\x89PNG the first network's picture".to_vec();
+    a.as_producers(vec![Action { sender: BRANDING, service: BRANDING, method: MethodNumber::from("setLogo"), rawData: psio::to_pssz(&("image/png".to_string(), logo.clone())).into() }]).ok()?;
     assert!(ask().starts_with("not-ready: the name's block "), "{}", ask());
     a.produce_to(a.checkpoint_after(a.head()));
 
@@ -1761,12 +1767,14 @@ fn a_chain_is_registered_and_named_in_one_transaction(_chain: psibase::Chain) ->
     b.post(&proofs, vec![relay::Wrapper::pack_from(ALICE).register(a.id, descent), naming(channel, &name)]).ok()?;
     assert_eq!(b.channel_of(&a.id), Some(channel));
     assert_eq!(named(&b, channel).0.as_deref(), Some("alphanet"));
-    assert_eq!((name.event.serial, name.event.description.as_str()), (2, "The first of the test networks"));
+    assert_eq!((name.event.serial, name.event.description.as_str(), name.event.logo), (3, "The first of the test networks", Some(psibase::sha256(&logo))));
+    let logo_held = b.query(relay::SERVICE, "chains { channel logo }")["chains"].as_array().unwrap().iter().find(|row| row["channel"] == hex(&channel)).unwrap()["logo"].as_str().map(str::to_string);
+    assert_eq!(logo_held, Some(hex(&psibase::sha256(&logo))), "the logo's hash is kept with the name");
     let described = |on: &TestChain, channel: &ChannelId| on.query(relay::SERVICE, "chains { channel description }")["chains"].as_array().unwrap().iter().find(|row| row["channel"] == hex(channel)).unwrap()["description"].as_str().unwrap().to_string();
     assert_eq!(described(&b, &channel), "The first of the test networks");
     // ANOTHER DESCRIPTION THAN THE ONE PROVEN, and one that is no
     // description, are refused (on c, which holds no name yet).
-    let with = |description: &str| relay::Wrapper::pack_from(ALICE).setName(on_c, name.checkpoint.clone(), name.events.clone(), name.event.serial, name.event.time, name.event.name.clone(), description.to_string());
+    let with = |description: &str| relay::Wrapper::pack_from(ALICE).setName(on_c, name.checkpoint.clone(), name.events.clone(), name.event.serial, name.event.time, name.event.name.clone(), description.to_string(), name.event.logo);
     refused(c.post(&name.proofs, vec![with("Another thing")]), "that name is not among the leaves proven");
     refused(c.post(&name.proofs, vec![with(&"x".repeat(81))]), "a description is one line of plain text, at most 80 characters");
     assert_eq!(described(&c, &on_c), "");

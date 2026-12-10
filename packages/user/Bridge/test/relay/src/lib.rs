@@ -237,6 +237,7 @@ pub mod service {
             name: row.name,
             // (The stand-in proves no name event: nothing a chain says of itself.)
             description: String::new(),
+            logo: None,
             nameSerial: row.nameSerial,
             nameTime: row.nameTime,
             consensus: row.consensus,

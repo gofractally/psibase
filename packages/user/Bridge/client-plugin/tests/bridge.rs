@@ -791,7 +791,7 @@ impl Host {
                     Describes::Says => {
                         let (name, name_time, same_name) = self.names.get(&from_chain).cloned().unwrap_or_default();
                         let bytes = |hex: &String| logic::chain_id(hex).unwrap().to_vec();
-                        let said = Described { channel: bytes(&channel_of(&from_chain)), chain: bytes(&from_chain), name, description: String::new(), name_time, same_name: same_name.iter().map(bytes).collect(), provider: self.providers.get(&from_chain).cloned().unwrap_or_default() };
+                        let said = Described { channel: bytes(&channel_of(&from_chain)), chain: bytes(&from_chain), name, description: String::new(), logo: Vec::new(), name_time, same_name: same_name.iter().map(bytes).collect(), provider: self.providers.get(&from_chain).cloned().unwrap_or_default() };
                         (OK, psio::to_pssz(&said))
                     }
                 }
