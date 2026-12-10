@@ -206,7 +206,9 @@ TEST_CASE("a line through a relay goes on", "[routing][relay-line]")
       // and that second is the machine's, not the test's
       // (minSeqnoUpdateInterval, a steady timer): one that was asked
       // twice in a second of the machine answers the second request when
-      // the second is over. It is let pass, once.
+      // the second is over. It is let pass, once. (On a running node the
+      // two are the same second; only a test's clock runs ahead of the
+      // machine's.)
       if (seconds == 2 && !(wentOn && routed >= 0))
          std::this_thread::sleep_for(1100ms);
    }
