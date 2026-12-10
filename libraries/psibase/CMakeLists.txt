@@ -234,6 +234,7 @@ function(add suffix)
             native/src/ConfigFile.cpp
             native/src/ForkDb.cpp
             native/src/stateDelta.cpp
+            native/src/stateDeltaMerger.cpp
             native/src/deltaAttest.cpp
             native/src/log.cpp
             native/src/LogSocket.cpp
