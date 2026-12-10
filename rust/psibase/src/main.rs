@@ -522,6 +522,28 @@ struct LoginArgs {
     user: AccountNumber,
 }
 
+#[derive(Args, Debug)]
+struct ProveKeyArgs {
+    #[command(flatten)]
+    node_args: NodeArgs,
+
+    /// The account the proof is for
+    #[clap(long, value_name = "ACCOUNT")]
+    #[arg(value_parser = AccountNumber::from_exact)]
+    account: AccountNumber,
+
+    /// The public key of a key that the node holds, in any form that
+    /// `boot --block-key` takes
+    #[clap(long, value_name = "KEY")]
+    key: AnyPublicKey,
+
+    /// The verify service the claim names, if not the default one for
+    /// the key
+    #[clap(long, value_name = "SERVICE")]
+    #[arg(value_parser = AccountNumber::from_exact)]
+    claim_service: Option<AccountNumber>,
+}
+
 #[derive(Subcommand, Debug)]
 enum Command {
     /// Boot a development chain
@@ -569,6 +591,15 @@ enum Command {
     /// it. The request must be signed with the same keys that the
     /// account would use for a transaction.
     Login(LoginArgs),
+
+    /// Ask a node to prove that it holds a block signing key
+    ///
+    /// The node signs, with the key, a digest it makes from the account
+    /// and the key's claim, and the reply is printed: the account, the
+    /// claim, the digest and the proof. An account that registers the key
+    /// as a candidate's block key gives the proof with it. The node is
+    /// asked on its admin API.
+    ProveKey(ProveKeyArgs),
 
     /// Setup the psibase local config file
     #[command(subcommand)]
@@ -2619,6 +2650,35 @@ struct LoginReply {
     token_type: String,
 }
 
+async fn prove_key(args: &ProveKeyArgs) -> Result<(), anyhow::Error> {
+    let client = build_client(&args.node_args.proxy).await?;
+    let key = match args.claim_service {
+        Some(service) => args.key.clone().with_verifier(service)?,
+        None => args.key.clone(),
+    };
+    let body = serde_json::json!({
+        "account": args.account.to_string(),
+        "claim": {"service": key.key.service.to_string(), "rawData": psio::to_hex(&key.key.rawData)},
+    });
+    let response = client
+        .post(
+            account!("x-admin")
+                .url(&args.node_args.api)?
+                .join("native/admin/keys/prove")?,
+        )
+        .header("Content-Type", "application/json")
+        .body(body.to_string())
+        .send()
+        .await?;
+    let status = response.status();
+    let text = response.text().await?;
+    if !status.is_success() {
+        return Err(anyhow!("{}: {}", status, text));
+    }
+    println!("{}", text);
+    Ok(())
+}
+
 async fn handle_login(args: &LoginArgs) -> Result<(), anyhow::Error> {
     let client = build_client(&args.node_args.proxy).await?;
 
@@ -2862,6 +2922,7 @@ async fn main() -> Result<(), anyhow::Error> {
         Command::Search(args) => search(&args).await?,
         Command::Info(args) => package_info(&args).await?,
         Command::Login(args) => handle_login(&args).await?,
+        Command::ProveKey(args) => prove_key(&args).await?,
         Command::Config(config) => handle_cli_config_cmd(&config)?,
         Command::Key(command) => handle_cli_key_cmd(&command)?,
         Command::Help { command } => print_help(&command)?,

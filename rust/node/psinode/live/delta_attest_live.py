@@ -180,6 +180,40 @@ class Live(delta_join_live.Live):
         self.signers[claim['rawData']] = key
         return claim
 
+    def proof_of_possession(self, a, b, keys):
+        """POST /native/admin/keys/prove: a node proves that it holds the
+        key of a claim, for an account
+        (doc/consensus/vectors/candidate-key.json has the digest's form;
+        that the verify service takes such a proof is the test
+        consensus_sim/candidate_key.rs)."""
+        import psibase
+        def ask(node, account, claim):
+            with node.api().post('/native/admin/keys/prove', service='x-admin',
+                                 json={'account': account, 'claim': claim}) as reply:
+                return reply.status_code, (reply.json() if reply.status_code == 200 else reply.text)
+        claim = keys['a']
+        status, first = ask(a, 'alice', claim)
+        raw = bytes.fromhex(claim['rawData'])
+        service = psibase.AccountNumber.parse(claim['service']).value.to_bytes(8, 'little')
+        # PSSZ of {service, rawData}: the size of the fixed part, the
+        # service, the place of the bytes, the bytes
+        packed = (12).to_bytes(4, 'little') + service + (12).to_bytes(4, 'little') + raw
+        digest = hashlib.sha256(b'psibase:candidate-key:v1'
+                                + psibase.AccountNumber.parse('alice').value.to_bytes(8, 'little') + packed).hexdigest()
+        self.check(status == 200 and first['digest'].lower() == digest and len(first['proof']) == 128
+                   and first['account'] == 'alice' and first['claim'] == claim,
+                   'keys: a proves that it holds its key, for alice: the digest is of the tag, the account and the claim: %s %s'
+                   % (status, str(first)[:200]))
+        again = ask(a, 'alice', claim)[1]
+        other = ask(a, 'bob', claim)[1]
+        self.check(again == first and other['digest'] != first['digest'] and other['proof'] != first['proof'],
+                   'keys: asked again the proof is the same; for another account it is another')
+        status, text = ask(a, 'alice', keys['b'])
+        self.check(status == 404 and 'this node holds no key for that claim' in text,
+                   'keys: a is asked to prove the key of b: %s %s' % (status, text[:100]))
+        status, text = ask(b, 'alice', keys['b'])
+        self.check(status == 200, 'keys: b proves its own: %s' % status)
+
     def set_keyed(self, node, producers, signed_by):
         """setConsensus (BFT) signed with the keys of the claims `signed_by`."""
         return node.api().push_action('producers', 'producers', 'setConsensus',
@@ -229,6 +263,7 @@ class Live(delta_join_live.Live):
         keys = {p.name: self.new_key(p) for p in producers}
         self.check(all(k['service'] == 'verify-k1' and len(k['rawData']) > 60 for k in keys.values()),
                    'each of the seven nodes made a secp256k1 key; the claims name verify-k1')
+        self.proof_of_possession(a, producers[1], keys)
         auth = lambda names: [{'name': n, 'auth': keys[n]} for n in names]
         names = [p.name for p in producers]
         self.set_keyed(a, auth(['a', 'b', 'c']), [])

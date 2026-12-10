@@ -1126,8 +1126,53 @@ struct NewKeyRequest {
     device: Option<String>,
 }
 
+/// The body of `POST /native/admin/keys/prove`.
+#[derive(Debug, Clone, Default, psio::JsonText)]
+struct ProveKeyRequest {
+    account: AccountNumber,
+    claim: Claim,
+}
+
+/// Its reply.
+#[derive(Debug, Clone, Default, psio::JsonText)]
+struct ProveKeyReply {
+    account: AccountNumber,
+    claim: Claim,
+    digest: psibase::Checksum256,
+    proof: Vec<u8>,
+}
+
+/// What a node answers that is asked to prove a key it does not hold.
+pub const NO_KEY_FOR_CLAIM: &str = "this node holds no key for that claim";
+
+/// The proof that `prover` holds the key of `claim`, for `account` (a
+/// candidate that registers the key): the signature, by that key, of
+/// `psibase::candidate_key_digest(account, claim)`, made as the node
+/// signs anything for the claim's verify service, so that the service
+/// takes the digest, the claim and the proof. The digest is made here
+/// from the account and the claim; nothing the caller hashed is signed.
+/// `None`: the prover does not hold the key (a prover that does not
+/// gives no proof).
+pub fn prove_candidate_key(
+    prover: &dyn psinode_prover::Prover,
+    account: AccountNumber,
+    claim: &Claim,
+) -> Result<Option<(psibase::Checksum256, Vec<u8>)>, String> {
+    if claim.service == AccountNumber::default() {
+        return Ok(None);
+    }
+    // (a prover signs the SHA-256 of what it is given)
+    let preimage = psibase::candidate_key_preimage(account, claim);
+    let proof = prover.prove(&preimage, claim).map_err(|e| e.to_string())?;
+    if proof.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((psibase::sha256(&preimage), proof)))
+}
+
 /// Gives the HTTP server the endpoints of a node that holds keys and
-/// produces: `push_boot`, `GET` and `POST /native/admin/keys`. (The PKCS #11
+/// produces: `push_boot`, `GET` and `POST /native/admin/keys`, and
+/// `POST /native/admin/keys/prove`. (The PKCS #11
 /// endpoints stay those of a node without a module.)
 pub fn install_native_endpoints(http: &mut psinode_http::handle_request::HttpConfig, hooks: &HubHooks) {
     if hooks.follower_only {
@@ -1170,6 +1215,24 @@ pub fn install_native_endpoints(http: &mut psinode_http::handle_request::HttpCon
         let mut claims = Vec::new();
         prover.get_claims(&mut claims);
         psio::to_ijson(&claims).into_bytes()
+    }));
+    // Rust only.
+    let prover = hooks.prover.clone();
+    http.prove_key = Some(Box::new(move |_, json| {
+        let bad = |e: String| (400u16, e);
+        let text = std::str::from_utf8(&json).map_err(|e| bad(e.to_string()))?;
+        let asked: ProveKeyRequest = psio::from_ijson(text).map_err(|e| bad(e.to_string()))?;
+        match prove_candidate_key(&*prover, asked.account, &asked.claim) {
+            Ok(Some((digest, proof))) => Ok(psio::to_ijson(&ProveKeyReply {
+                account: asked.account,
+                claim: asked.claim,
+                digest,
+                proof,
+            })
+            .into_bytes()),
+            Ok(None) => Err((404, NO_KEY_FOR_CLAIM.to_string())),
+            Err(e) => Err((500, e)),
+        }
     }));
     // main.cpp:2157-2254
     let hooks2 = HubHooks {

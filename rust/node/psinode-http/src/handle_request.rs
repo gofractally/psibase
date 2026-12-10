@@ -115,6 +115,8 @@ pub type NativeGetUnder = Box<dyn Fn(&Node, &[u8]) -> Option<Vec<u8>>>;
 pub type PushBoot = Box<dyn Fn(&Node, Vec<u8>) -> std::result::Result<TransactionTrace, String>>;
 /// C++ `generic_json_t`: a body to a JSON body, or the reason.
 pub type NativePost = Box<dyn Fn(&Node, Vec<u8>) -> NativeResult>;
+/// Rust only: a body to a JSON reply, or the status and the reason.
+pub type NativeAsk = Box<dyn Fn(&Node, Vec<u8>) -> std::result::Result<Vec<u8>, (u16, String)>>;
 /// C++ `connect_t` (`unlock_keyring_t`, `lock_keyring_t`): a body to
 /// nothing, or the reason.
 pub type NativeCommand = Box<dyn Fn(&Node, Vec<u8>) -> Option<String>>;
@@ -148,6 +150,9 @@ pub struct HttpConfig {
     pub extra_streams: Vec<(&'static str, std::sync::Arc<crate::websocket::LogStream>)>,
     pub get_keys: Option<NativeGet>,
     pub new_key: Option<NativePost>,
+    /// Rust only: `POST /native/admin/keys/prove`, the proof that this
+    /// node holds the key of a claim (`psinode::producer`).
+    pub prove_key: Option<NativeAsk>,
     pub unlock_keyring: Option<NativeCommand>,
     pub lock_keyring: Option<NativeCommand>,
     pub get_pkcs11_tokens: Option<NativeList>,
@@ -212,6 +217,7 @@ impl HttpConfig {
             extra_streams: Vec::new(),
             get_keys: None,
             new_key: None,
+            prove_key: None,
             unlock_keyring: None,
             lock_keyring: None,
             get_pkcs11_tokens: None,
@@ -1276,6 +1282,23 @@ impl HttpSocket {
                     }
                 } else {
                     send(method_not_allowed("GET, POST"));
+                }
+            }
+            b"/native/admin/keys/prove" => {
+                if req.method != "POST" {
+                    send(method_not_allowed("POST"));
+                    return Ok(());
+                }
+                if !json_content_type {
+                    send(unsupported_json());
+                    return Ok(());
+                }
+                match &config.prove_key {
+                    Some(prove) => send(match prove(node, req.body.clone()) {
+                        Ok(body) => builder.ok(body, "application/json"),
+                        Err((status, why)) => builder.error(status, &why),
+                    }),
+                    None => send(builder.not_found(&req.target)),
                 }
             }
             b"/native/admin/keys/devices" => {

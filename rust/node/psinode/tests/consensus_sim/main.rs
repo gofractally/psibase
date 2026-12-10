@@ -35,6 +35,7 @@
 
 mod attest;
 mod bft;
+mod candidate_key;
 mod cft;
 mod fuzz;
 mod harness;
