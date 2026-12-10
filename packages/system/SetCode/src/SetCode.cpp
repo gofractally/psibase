@@ -118,7 +118,92 @@ namespace SystemService
                                                        .vmVersion = row.vmVersion});
          emitPublicUiEvent(CodeChanged::eventBit, data);
       }
+
+      // The `merkle` service's one action used here (packages/user/Merkle,
+      // INTERFACE.md). Declared here, not included: `merkle` is a user
+      // package, installed after this one, and may be absent.
+      struct MerkleService
+      {
+         std::uint32_t emit(std::uint8_t      thread,
+                            std::vector<char> key,
+                            std::vector<char> value,
+                            std::uint16_t     days);
+      };
+      PSIO_REFLECT(MerkleService, method(emit, thread, key, value, days))
+
+      // The `events` service holds the tree of the block's merkle events
+      // from its init or its first block on. Before that (the transactions
+      // of a boot, which install it and everything else) an emit fails:
+      // it says whether one can be made.
+      struct EventsService
+      {
+         bool merkleOpen();
+      };
+      PSIO_REFLECT(EventsService, method(merkleOpen))
+      bool merkleEventsOpen()
+      {
+         return Actor<EventsService>{SetCode::service, AccountNumber{"events"}}.merkleOpen();
+      }
+
+      // The merkle event of a change of code. Called after the code row AND
+      // the code itself are written: the change may be of `merkle`'s or
+      // `events`' own code, which the call below then runs.
+      void proveCode(const CodeRow& row)
+      {
+         auto codeTable = Native::tables(KvMode::read).open<CodeTable>();
+         auto installed = [&](AccountNumber service)
+         {
+            auto code = codeTable.get(service);
+            return code && code->codeHash != Checksum256{};
+         };
+         if (!installed(AccountNumber{"merkle"}) || !installed(AccountNumber{"events"}) ||
+             !merkleEventsOpen())
+            return;
+         Actor<MerkleService>{SetCode::service, AccountNumber{"merkle"}}.emit(
+             std::uint8_t{0}, codeSetKey(row.codeNum),
+             psio::to_pssz(CodeSet{.account = row.codeNum, .codeHash = row.codeHash}),
+             codeSetDays);
+      }
    }  // namespace
+
+   namespace
+   {
+      // The consents given with authCode in this transaction that no setCode
+      // has used yet. In memory only: a service's instance lives for one
+      // transaction (TransactionContext owns it), and a transaction in which
+      // any call fails is undone whole, so this needs no undoing of its own.
+      // Accounts::preapproveAcc keeps its list the same way.
+      struct CodeAuth
+      {
+         AccountNumber service;
+         Checksum256   codeHash;
+      };
+      std::vector<CodeAuth> authorizedCode = {};
+
+      // Uses up the consent for exactly this code, if there is one.
+      bool takeCodeAuth(AccountNumber service, const Checksum256& codeHash)
+      {
+         for (auto it = authorizedCode.begin(); it != authorizedCode.end(); ++it)
+         {
+            if (it->service == service && it->codeHash == codeHash)
+            {
+               authorizedCode.erase(it);
+               return true;
+            }
+         }
+         return false;
+      }
+   }  // namespace
+
+   void SetCode::authCode(AccountNumber service, Checksum256 codeHash)
+   {
+      auto sender = getSender();
+      check(sender == service || (service.subaccount() != 0 && sender == service.base()),
+            "only the account itself, or the primary account of a sub-account, may "
+            "authorise its code");
+      check(codeHash != Checksum256{}, "authCode names the hash of the code to be set");
+      authorizedCode.push_back({service, codeHash});
+   }
 
    void SetCode::setCode(AccountNumber     service,
                          uint8_t           vmType,
@@ -129,7 +214,15 @@ namespace SystemService
       auto native          = Native::tables();
       auto codeTable       = native.open<CodeTable>();
       auto codeByHashTable = native.open<CodeByHashTable>();
-      check(getSender() == service, "sender must match service account");
+      Checksum256 codeHash = {};
+      if (!code.empty())
+         codeHash = sha256(code.data(), code.size());
+      // The account itself, or anyone the account gave its consent to for
+      // exactly this code (authCode): the consent is used up here.
+      if (getSender() != service)
+         check(takeCodeAuth(service, codeHash),
+               "sender must match service account, or the account must have authorised "
+               "this code (authCode) in this transaction");
       vmVersion = resolveVersion(vmType, vmVersion);
 
       auto account = codeTable.get(service);
@@ -139,9 +232,6 @@ namespace SystemService
          account->codeNum = service;
       }
 
-      Checksum256 codeHash = {};
-      if (!code.empty())
-         codeHash = sha256(code.data(), code.size());
       if (vmType == account->vmType && vmVersion == account->vmVersion &&
           codeHash == account->codeHash)
          return;
@@ -175,6 +265,7 @@ namespace SystemService
             codeByHashTable.put(code_obj);
          }
       }
+      proveCode(*account);
    }  // setCode
 
    void SetCode::stageCode(psibase::AccountNumber service,
@@ -285,6 +376,7 @@ namespace SystemService
       account->vmVersion = vmVersion;
       codeTable.put(*account);
       codeChanged(*account);
+      proveCode(*account);
    }
 
    void SetCode::setFlags(psibase::AccountNumber service, uint64_t flags)

@@ -6,7 +6,7 @@
 use crate::core::{self, Cid, Entry, Link, CHUNK, DAG_PB, MAX_CHUNKS_PER_ACTION, MAX_LINKS, RAW};
 use crate::tables::*;
 use crate::{op, ChunkIn, EntryIn, Wrapper, FILE, FOLDER, INLINE_STEPS, MAX_UNHOLD, WORK_CHUNK, WORK_FOLDER, WORK_NODE};
-use psibase::{abort_message, AccountNumber, Checksum256, DbId, KvHandle, KvMode, Table};
+use psibase::{abort_message, AccountNumber, Checksum256, DbId, KvHandle, KvMode, ServiceWrapper, Table};
 use std::collections::BTreeMap;
 
 fn fail(message: &str) -> ! {
@@ -106,6 +106,39 @@ fn changed(account: AccountNumber, op: u8, path: &str, to: &str, handle: &str) {
     }
     #[cfg(not(target_family = "wasm"))]
     let _ = packed;
+}
+
+/// The folder `site` among a top folder's entries: its hash.
+fn site_in(entries: &[Entry]) -> Option<Checksum256> {
+    entries.iter().find(|entry| entry.name == "site" && entry.kind == FOLDER).map(|entry| entry.cid.digest)
+}
+
+/// The account's `/site` is another folder than it was (`now`; none: it
+/// has none): the merkle event (`crate::SiteSet`), and the UI event to
+/// the account. Called from the two places an account's top folder is
+/// written (`close`, and `set_path` of the whole files), so no action
+/// changes a site without it.
+fn site_changed(account: AccountNumber, now: Option<Checksum256>) {
+    let folder = now.unwrap_or_default();
+    // The `events` service holds the tree of the block's merkle events
+    // from its init or its first block on. Before that (the transactions
+    // of a boot that puts sites in Files) an emit fails, and none is made.
+    if psibase::services::events::Wrapper::call().merkleOpen() {
+        emit_site(account, folder);
+    }
+    let mut data = account.value.to_le_bytes().to_vec();
+    data.extend_from_slice(&folder);
+    let packed = event_wire::pack(&event_wire::Audience::of(&[account.value]), crate::UI_SITE_CHANGED, &data);
+    #[cfg(target_family = "wasm")]
+    unsafe {
+        psibase::native_raw::emitEvent(event_wire::Kind::Ui as u32, packed.as_ptr(), packed.len() as u32)
+    }
+    #[cfg(not(target_family = "wasm"))]
+    let _ = packed;
+}
+
+fn emit_site(account: AccountNumber, folder: Checksum256) {
+    psibase::services::merkle::Wrapper::call().emit(0, account.value.to_le_bytes().to_vec(), crate::SiteSet { account, folder }.packed(), crate::SITE_PROOF_DAYS);
 }
 
 // ---- what is stored, and who holds it ----
@@ -534,6 +567,10 @@ fn close(owner: AccountNumber, mut levels: Vec<Level>, names: &[&str]) {
     }
     let (top, removed) = below.unwrap();
     set_root(owner, &top.cid, if removed { None } else { levels[0].old });
+    let (before, after) = (site_in(&levels[0].before), site_in(&levels[0].entries));
+    if before != after {
+        site_changed(owner, after);
+    }
 }
 
 /// The account's top row names `new`; `old`, if any, has one name fewer.
@@ -615,7 +652,12 @@ pub fn set_path(sender: AccountNumber, path: &str, id: &str) {
             require(block.folder, "an account's files are a folder");
             let old = root_of(Wrapper::SERVICE, sender);
             if old != Some(cid.digest) {
+                let before = old.as_ref().and_then(|old| site_in(&load_folder(old)));
                 set_root(sender, &cid, old);
+                let after = site_in(&load_folder(&cid.digest));
+                if before != after {
+                    site_changed(sender, after);
+                }
             }
         }
         Some((name, above)) => {
@@ -627,6 +669,105 @@ pub fn set_path(sender: AccountNumber, path: &str, id: &str) {
     unpin_block(sender, &cid);
     collect(INLINE_STEPS);
     changed(sender, op::SET, path, "", id);
+}
+
+// ---- an app: a folder's code files and its site, in one action ----
+
+/// The hash of the code `account` runs; all zeros: none.
+fn code_hash_of(account: AccountNumber) -> Checksum256 {
+    let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+    psibase::kv_get::<psibase::CodeRow, _>(&native, &psibase::code_key(account)).ok().flatten().map(|row| row.codeHash).unwrap_or_default()
+}
+
+/// A stored chunk's bytes, for a transaction: they must be in the
+/// objective tier, the only one a transaction can read.
+fn code_chunk(name: &str, hash: &Checksum256) -> Vec<u8> {
+    let Some(chunk) = ChunkTable::read().get_index_pk().get(hash) else { fail(&format!("the code file {name} is not stored whole")) };
+    if chunk.tier != core::OBJECTIVE {
+        fail(&format!("the code file {name} is stored where no transaction can read it: put its chunks again in the objective tier (putChunks with tier 0), then deploy"));
+    }
+    match psibase::kv_get_bytes(&chunk_data(Wrapper::SERVICE, core::OBJECTIVE, KvMode::Read), hash) {
+        Some(bytes) => bytes,
+        None => fail(&format!("the code file {name} is not stored whole")),
+    }
+}
+
+/// The code file `entry` if it is not what `current` names: its bytes and
+/// their sha-256, which is the hash `setCode` records. None: the account
+/// runs it already.
+///
+/// A file of one chunk is named by the sha-256 of its bytes, so it is
+/// compared without a read. A larger file is named by its tree: its
+/// chunks are read and hashed to compare. (Compressed code, #2480, changes
+/// this: a file's id is then of the compressed bytes, and what is compared
+/// must be what `setCode` records for compressed code.)
+fn changed_code(entry: &Entry, current: &Checksum256) -> Option<(Vec<u8>, Checksum256)> {
+    let name = &entry.name;
+    require(entry.kind == FILE, &format!("{name} is a folder, not a code file"));
+    require(entry.encoding == core::PLAIN, &format!("the code file {name} is stored compressed: code is stored as it is"));
+    if entry.cid.is_raw() {
+        if entry.cid.digest == *current {
+            return None;
+        }
+        let bytes = code_chunk(name, &entry.cid.digest);
+        require(!bytes.is_empty(), &format!("the code file {name} is empty"));
+        return Some((bytes, entry.cid.digest));
+    }
+    let node = NodeTable::read().get_index_pk().get(&entry.cid.digest);
+    require(node.is_some_and(|node| node.depth == 1), &format!("the code file {name} is larger than one node of chunks"));
+    let Some(links) = node_links(Wrapper::SERVICE, &entry.cid.digest) else { fail(&format!("the code file {name} is not stored whole")) };
+    let mut bytes = Vec::new();
+    for link in &links {
+        bytes.extend_from_slice(&code_chunk(name, link));
+    }
+    let hash = core::sha256(&bytes);
+    if hash == *current {
+        return None;
+    }
+    Some((bytes, hash))
+}
+
+pub fn deploy(sender: AccountNumber, folder: &str, code: Vec<crate::CodeFile>, site: Option<&str>) -> Vec<u8> {
+    let names = names_of(folder);
+    let top = if names.is_empty() {
+        root_of(Wrapper::SERVICE, sender)
+    } else {
+        find(Wrapper::SERVICE, sender, &names).filter(|entry| entry.kind == FOLDER).map(|entry| entry.cid.digest)
+    };
+    let Some(top) = top else { fail(&format!("there is no folder {folder} in the files of {sender}")) };
+
+    let mut set = Vec::new();
+    for (i, file) in code.iter().enumerate() {
+        require(!code[..i].iter().any(|other| other.sub == file.sub), "an account is given one code file");
+        require(file.sub == 0 || !sender.is_subaccount(), "a sub-account has no sub-accounts");
+        if let Some(fault) = core::name_fault(&file.name) {
+            fail(fault);
+        }
+        let Some(entry) = entry_in(Wrapper::SERVICE, &top, &file.name) else { fail(&format!("there is no file {} in the folder {folder}", file.name)) };
+        let account = if file.sub == 0 { sender } else { sender.with_subaccount(psibase::Subaccount(file.sub)) };
+        if let Some((bytes, _)) = changed_code(&entry, &code_hash_of(account)) {
+            psibase::services::setcode::Wrapper::call().setCode(account, 0, 0, bytes.into());
+            set.push(file.sub);
+        }
+    }
+
+    if let Some(site) = site {
+        let inside = names_of(site);
+        require(!inside.is_empty(), "the site is a folder inside the app's folder");
+        let mut at = top;
+        for name in &inside {
+            match entry_in(Wrapper::SERVICE, &at, name) {
+                Some(entry) if entry.kind == FOLDER => at = entry.cid.digest,
+                _ => fail(&format!("there is no folder {site} in the folder {folder}")),
+            }
+        }
+        // (Already the site: nothing is written, and nothing is said.)
+        let now = find(Wrapper::SERVICE, sender, &["site"]).filter(|entry| entry.kind == FOLDER).map(|entry| entry.cid.digest);
+        if now != Some(at) {
+            set_path(sender, "/site", &Cid::node(at).to_string());
+        }
+    }
+    set
 }
 
 pub fn mkdir(sender: AccountNumber, path: &str) {
