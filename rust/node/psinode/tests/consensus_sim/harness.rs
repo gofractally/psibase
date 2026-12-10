@@ -12,9 +12,11 @@
 //! * A connection is a [`Link`] between two ends, each a node or a
 //!   [`Puppet`] (a scripted peer: what the test sends through it arrives as
 //!   from any peer, and it keeps what the node sends it). Frames are
-//!   delivered in order after the link's latency, or after a random delay
-//!   in `[0, jitter]` each (which reorders them), and are dropped when the
-//!   link is cut.
+//!   delivered after the link's latency and a random delay in
+//!   `[0, jitter]` each, and are dropped when the link is cut. One
+//!   direction of one link keeps its order, as a TCP connection does (a
+//!   node relies on it: it sends a peer the blocks after those it has sent
+//!   it); what jitter reorders is the frames of different links.
 //! * Random numbers: the nodes draw from the mock's seeded generator; the
 //!   harness has a generator of its own from the same seed ([`Rng`]).
 //!   Nothing reads the wall clock or the system's generator, so a run is
@@ -459,6 +461,8 @@ pub fn make_block_confirming(prev: impl Into<BlockArg>, producer: &str, view: Te
 
 /// C++ `makeSibling`: another block of the same producer, view and height,
 /// with a greater id (the one fork choice prefers of the two).
+const ROUTING_TIMER_SLACK: Duration = Duration::from_micros(1);
+
 pub fn make_sibling(block: &TestBlock) -> TestBlock {
     let id = block.id();
     for i in 1..1000 {
@@ -468,7 +472,7 @@ pub fn make_sibling(block: &TestBlock) -> TestBlock {
             return copy;
         }
     }
-    panic!("no sibling with a greater id");
+    panic!("no sibling with a greater id than {id:?} (block {}, time {:?})", block.num(), block.block.block.header.time);
 }
 
 pub fn confirms_of(names: &[&str]) -> Vec<ProducerConfirm> {
@@ -645,9 +649,12 @@ pub struct Link {
     pub ends: [(End, PeerId); 2],
     pub up: bool,
     pub latency: Duration,
-    /// Each frame is delayed by a further random time up to this (frames
-    /// then overtake each other).
+    /// Each frame is delayed by a further random time up to this. Frames
+    /// of different links then overtake each other; those of one direction
+    /// of one link do not (`last_due`).
     pub jitter: Duration,
+    /// When the last frame towards each side is due.
+    last_due: [Duration; 2],
 }
 
 enum Event {
@@ -939,6 +946,7 @@ impl Sim {
             up: true,
             latency,
             jitter,
+            last_due: [Duration::ZERO; 2],
         });
         let link = self.links.len() - 1;
         for (end, peer) in [(a, pa), (b, pb)] {
@@ -1076,7 +1084,10 @@ impl Sim {
         } else {
             Duration::from_nanos(self.rng.below(jitter.as_nanos() as u64 + 1))
         };
-        self.schedule(latency + extra, Event::Deliver { link, to, frame });
+        // (not before the frame sent before it on this connection)
+        let due = (self.now() + latency + extra).max(self.links[link].last_due[to]);
+        self.links[link].last_due[to] = due;
+        self.schedule(due - self.now(), Event::Deliver { link, to, frame });
     }
 
     /// What every call into a node is followed by: its result, what
@@ -1221,7 +1232,12 @@ impl Sim {
             return None;
         }
         let node = sim_node.node();
-        let at = match (node.next_deadline(), node.next_timer()) {
+        // The routing timer is taken a microsecond late: at the very
+        // instant it is set for (`last + MIN_SEQNO_UPDATE_INTERVAL`),
+        // `increment_seqno` finds the interval not yet over (`>`), and sets
+        // it for the same instant again. A node's clock has moved by the
+        // time it looks again; this one would not.
+        let at = match (node.next_deadline(), node.next_timer().map(|at| at + ROUTING_TIMER_SLACK)) {
             (Some(a), Some(b)) => a.min(b),
             (a, b) => a.or(b)?,
         };
@@ -1238,7 +1254,7 @@ impl Sim {
         } else {
             Ok(())
         };
-        if node.next_timer().is_some_and(|at| at <= now) {
+        if node.next_timer().is_some_and(|at| at + ROUTING_TIMER_SLACK <= now) {
             node.poll_timers();
         }
         self.after(index, result);
@@ -1269,7 +1285,24 @@ impl Sim {
             }
             turns += 1;
             if turns > 100_000 {
-                self.fail("the nodes do not come to rest: something is due again and again without time passing");
+                let now = clock::now();
+                let mut due = Vec::new();
+                for index in 0..self.nodes.len() {
+                    if !self.nodes[index].up() {
+                        continue;
+                    }
+                    let node = self.nodes[index].node();
+                    if node.next_deadline().is_some_and(|at| at <= now) {
+                        due.push(format!("{}: deadline", self.nodes[index].name));
+                    }
+                    if node.next_timer().is_some_and(|at| at + ROUTING_TIMER_SLACK <= now) {
+                        due.push(format!("{}: timer", self.nodes[index].name));
+                    }
+                }
+                let queued = self.queue.keys().filter(|(at, _)| *at <= self.now()).count();
+                self.fail(format!(
+                    "the nodes do not come to rest: something is due again and again without time passing (due: {due:?}; {queued} frames in flight)"
+                ));
             }
         }
     }

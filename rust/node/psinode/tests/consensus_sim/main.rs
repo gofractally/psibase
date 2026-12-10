@@ -6,14 +6,30 @@
 //! `joint_bft_fuzz.cpp`.
 //!
 //! * `harness`: the simulation itself and what must always hold.
-//! * `cft`, `bft`, `joint`: the C++ cases, one for one (CASES.md has the
-//!   table).
+//! * `cft`, `bft`, `joint`: the C++ cases, one for one (the table below).
 //! * `regressions`: gofractally/psibase#2450 and #2462, and restarts.
-//! * `fuzz`: random faults and a byzantine producer, from a seed.
+//! * `fuzz`: random faults and byzantine producers, from a seed.
 //!
 //! Every run is reproducible: `SIM_SEED=<n>` reruns a test with the seed a
 //! failure printed; `SIM_LOG=1` prints the nodes' log with virtual time and
-//! the node's name. Nothing sleeps and nothing opens a socket.
+//! the node's name (`SIM_LOG=debug`: every message). Nothing sleeps and
+//! nothing opens a socket.
+//!
+//! # The C++ cases
+//!
+//! A C++ `TEST_CASE("some name")` is the test `some_name` of the module
+//! named, with these exceptions and additions:
+//!
+//! | C++ (`libraries/net/test`) | here |
+//! |---|---|
+//! | `test_cft_consensus.cpp`, 5 cases | `cft::*`, all 5 |
+//! | `test_bft_consensus.cpp`, 30 cases | `bft::*`, 29 |
+//! | "bft latency" | `bft::bft_latency`; its 15450 ms row is given 600 s, not 300 s (`bft::bft_latency_15450_ms_is_not_steady_after_5_minutes` says why) |
+//! | "verifyMsig counts distinct producers" | `bft::verify_msig_counts_distinct_producers` (the commits of a block's proof); the prepares of a view change are `a_view_change_of_one_prepare_repeated_is_not_valid` of `tests/bft_producer.rs` |
+//! | "a repeated prepare is stored once" | not here: it reads the node's store of confirmations, which is the unit test `a_repeated_prepare_is_not_new` of `src/bft.rs` |
+//! | `test_consensus.cpp`, 5 cases | `joint::*`, all 5 (`SIM_ROW=<n>` runs one row of the 68 transitions) |
+//! | `bft_fuzz.cpp`, `joint_bft_fuzz.cpp` | `fuzz::*` |
+//! | (none) | `cft::cft_the_leader_is_killed_and_restarted`, `regressions::*` |
 
 mod bft;
 mod cft;
