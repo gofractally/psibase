@@ -279,6 +279,42 @@ namespace
       }
       return all();
    }
+
+   // Rule L1 (doc/consensus/delta-set-attestation.md): the record a node
+   // has of the block `revealedAt`, which revealed `ref`, when it has its
+   // proof. The headers are of the blocks from the revealing one to the
+   // proven one, each the bytes its block's id is the hash of, each
+   // building on the one before.
+   template <typename Node>
+   DeltaRevealRecord provenReveal(Node& node, BlockNum revealedAt, const DeltaSetRef& ref)
+   {
+      auto&      chain = node.chain();
+      const auto bytes = chain.lightRecord(DbId::deltaReveal, revealedAt);
+      REQUIRE(bytes.has_value());
+      REQUIRE(psio::validate_strict<DeltaRevealRecord>(psio::pssz{}, *bytes).ok());
+      auto record = psio::from_pssz<DeltaRevealRecord>(*bytes);
+      CHECK(record.reveal == revealedAt);
+      CHECK(record.through == ref.through);
+      CHECK(record.id == ref.id);
+      REQUIRE(record.proofKind != DeltaRevealRecord::none);
+      REQUIRE(!record.headers.empty());
+      CHECK(record.headers.size() <= ProducerChangeRecord::maxFinalityDistance + 1);
+      std::optional<BlockInfo> before;
+      for (const auto& header : record.headers)
+      {
+         const auto info = ForkDb::readLightHeader(header);
+         const auto num  = before ? before->header.blockNum + 1 : revealedAt;
+         CHECK(info.header.blockNum == num);
+         CHECK(info.blockId == chain.get_block_id(num));
+         if (before)
+            CHECK(info.header.previous == before->blockId);
+         else
+            CHECK(info.header.deltaSet == std::optional{ref});
+         before = info;
+      }
+      CHECK(chain.lightRecordErrors() == 0);
+      return record;
+   }
 }  // namespace
 
 TEST_CASE("delta attest: DeltaCommitMessage, the vector", "[delta-attest]")
@@ -797,6 +833,24 @@ TEST_CASE("delta attest: producers commit to the set they have and a block revea
       // What the reveal closed is forgotten by a node when it next makes
       // a block; nothing of it is offered again
       CHECK(!node.chain().deltaSetRevealable(ref));
+      // L1: the revealing block has its record, proven by the first
+      // irreversible block whose header commits it: under CFT the proof
+      // is that block's signature.
+      {
+         const auto record = provenReveal(node, revealedAt, ref);
+         CHECK(record.proofKind == DeltaRevealRecord::endSignature);
+         const auto last   = ForkDb::readLightHeader(record.headers.back());
+         CHECK(last.header.commitNum >= revealedAt);
+         // (no earlier block commits it: the proof is of the first)
+         if (record.headers.size() > 1)
+            CHECK(ForkDb::readLightHeader(record.headers[record.headers.size() - 2])
+                      .header.commitNum < revealedAt);
+         const auto block = node.chain().get_block_by_num(last.header.blockNum);
+         REQUIRE(block.has_value());
+         CHECK(record.proof == (*block)->signature().unpack());
+         CHECK(node.chain().lightRecords(DbId::deltaReveal).size() == 1);
+         CHECK(node.chain().deltaRevealsRecorded() == 1);
+      }
    }
 }
 
@@ -1108,6 +1162,22 @@ TEST_CASE("delta attest: made-up commits of every producer do not stop four prod
    REQUIRE(waitAttested(ctx, nodes, through, 30s));
    for (auto& n : nodes.nodes)
       CHECK(n->node.chain().deltaAttestAtHead().revealed == std::optional{ref});
+   // L1 under BFT: the record of the revealing block is proven by a
+   // BlockConfirm the node holds of that block or of a later one, with
+   // the headers up to it.
+   runFor(ctx, 5s);
+   for (auto& n : nodes.nodes)
+   {
+      INFO("node " << n->node.producer_name().str());
+      auto& node = n->node;
+      REQUIRE(node.delta_set_attested().has_value());
+      const auto revealedAt = node.delta_set_attested()->first;
+      const auto record     = provenReveal(node, revealedAt, ref);
+      CHECK(record.proofKind == DeltaRevealRecord::blockConfirm);
+      const auto last = ForkDb::readLightHeader(record.headers.back());
+      CHECK(ForkDb::confirmBlockNum(record.proof) == std::optional{last.header.blockNum});
+      CHECK(node.chain().deltaRevealsRecorded() == 1);
+   }
 }
 
 // A producer offers its commit again until an irreversible block has it.
