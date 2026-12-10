@@ -512,6 +512,68 @@ front; the app draws none of it):
   cookie is set by a request from a frame two levels down to a host of the
   same site; it should be kept; not run.
 
+### (A2) DECIDED (the owner, 12-10): entered for reading, by a press or by another app's request
+
+- **A click on an app in the dock's list enters that app silently:** it reads
+  at once, as (A) says.
+- **An approval page raised because ANOTHER app asked is entered silently
+  ONLY FOR READING** what it needs to draw its question. The question itself
+  is the consent: no extra press is added before it. (Today, and in the dock
+  as it is being moved to the supervisor's host, an owning app that was never
+  opened gets the dock's "has not been opened as you" note with one press
+  before its page is put on top: gofractally/psibase#2473. That press goes
+  when this is built.)
+- **So "entered for reading" is a real state, narrower than "may sign".** An
+  app entered that way by another app's request can read, as the account,
+  what its approval page needs, and can have NOTHING signed until the person
+  answers its question; and, for its own pages opened later, until the
+  dock's first-write question is answered. It is the same line the four
+  levels draw between Read and Write ((F)).
+
+**Build order (after the dock's move; not started).**
+
+1. *What the core holds for an account and an app:* one record in the
+   supervisor's own store: the LEVEL (blocked, read, write, write in the
+   background), and how it was reached (the person's press in the list; an
+   approval page raised at another app's request; the first-write question;
+   Settings). Absent: never entered. Written only by the core, in the dock's
+   page; read by the core wherever it runs.
+2. *Entering for reading.* When the dock opens an app from the list on a
+   press, or raises an owning app's approval page, and that app has no
+   record: the core makes the app's login for the account (what the sign-in
+   page does after "Continue as"), writes the record at level READ, and only
+   then makes the frame. No page is shown in between. An app at level
+   BLOCKED gets nothing.
+3. *Reading-only at the signing check.* One more condition in the check
+   before the key (`host/consent.ts`), in every branch: the app whose page
+   asks must be at level WRITE (or above) for the account, or hold a yes for
+   this one transaction from the dock's first-write question. For an
+   approval page the owning app's OWN action, added to the asking app's
+   transaction, is covered by the person's answer on that page, as today
+   (JOINED): the answer is the consent for that action and for no other.
+   READ signs nothing else.
+4. *Reading-only at the app's own host.* **The hard part, OPEN.** The login
+   of step 2 gives the app's host an ordinary session, and at the app's own
+   address the app's page then asks the HEADLESS supervisor to sign, with no
+   dock. So the level must be checked by the headless core too (step 3 says
+   "wherever it runs"), and the record must be readable there. In browsers
+   that keep a framed origin's storage apart, the headless frame under an
+   app's own page does not see a record the dock wrote: there it must fail
+   closed (no record, nothing signed) and the person raises the level either
+   in the dock or by the sign-in page's "Continue as" at the app's address,
+   which writes WRITE into that page's own storage. What the app's host
+   session itself can do (its service sees the account on the page's
+   requests) is not narrowed by any of this: "read" means the app reads as
+   the account, which is what the owner's rule grants.
+5. *The dock's first-write question* (B), which moves an app from READ to
+   WRITE, or signs one transaction and leaves it at READ.
+6. *Settings* ((F)) to see and change the level; the signing record ((E)).
+
+Each of 2 to 5 needs its failing test first: an app entered for reading by
+another app's request has an action of its own refused at the check; the
+same after its approval is answered is signed for that one action only; an
+app at READ opened at its own address signs nothing.
+
 ### (B) Signing
 
 - **Where the question goes.** Every transaction passes one check before the
@@ -1111,8 +1173,9 @@ run.
   against the two-origin shape (a question the dock asks the supervisor's
   frame); in one core it is a plain read at the point where a frame is made
   and at the signing check. To be rebuilt in the core, not merged.
-- **OPEN:** whether it lands as an interim (the round stays) with step 2b,
-  or only together with press-entry and the first-write question.
+- (Settled: it lands with the move, in the core: F7. Entering an owning app
+  silently for its approval page is decided in Part C, (A2), and is built
+  after the move.)
 
 ### After the design book's attack on this part (12-10): what the design takes
 
