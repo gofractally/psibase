@@ -85,9 +85,24 @@ namespace psibase
       std::shared_ptr<SharedDatabaseImpl> impl;
 
       SharedDatabase() = default;
+      // Opens the database at `dir`. One that holds a join by deltas that
+      // did not finish is refused (state_delta::joinUnfinished,
+      // stateDelta.hpp; std::runtime_error): the state there is the word
+      // of the node it came from, and only the join opens it (ToJoin).
+      // So the node, replay, the snapshot tools and the tester on a
+      // directory all refuse it, with one text.
       SharedDatabase(const std::filesystem::path&    dir,
                      const storage::database_config& config,
                      storage::open_mode              mode = storage::open_mode::create);
+      // The same for a join by deltas, which begins or continues on a
+      // database that holds an unfinished one
+      struct ToJoin
+      {
+      };
+      SharedDatabase(const std::filesystem::path&    dir,
+                     const storage::database_config& config,
+                     storage::open_mode              mode,
+                     ToJoin);
       SharedDatabase(const SharedDatabase&) = default;
       SharedDatabase(SharedDatabase&&)      = default;
 
@@ -187,7 +202,13 @@ namespace psibase
       storage::address_space_info storageAddressSpace() const noexcept;
       // Called each time a write finds the store full (storage::database::on_full).
       void onStorageFull(std::function<void(const storage::full_info&)>);
+      // The store's own directory (`<database>/state`; of a temporary
+      // database, the directory made for it)
       std::filesystem::path             directory() const;
+      // The directory the database was opened at, the node's: where the
+      // mark of a join that did not finish is (state_delta::joinMark).
+      // Of a temporary database, the directory made for it.
+      std::filesystem::path root() const;
 
       void               setCallbacks(DatabaseCallbacks*);
       DatabaseCallbacks* getCallbacks() const;
