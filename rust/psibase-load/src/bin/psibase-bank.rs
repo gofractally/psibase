@@ -5,7 +5,7 @@
 //
 //   cargo build -r -p psibase-load --bin psibase-bank   (in rust/)
 //
-// Three commands, each prints one JSON line on stdout when it ends
+// Four commands, each prints one JSON line on stdout when it ends
 // (`scan`: one line a block, then a total):
 //
 //   setup   Creates --accounts accounts that all sign with one key
@@ -21,6 +21,11 @@
 //           socket) and counts the transfers of a run in each, by the memo
 //           every transfer of a run carries. What a block holds is the
 //           measure of what was included; a client's replies are not.
+//   observe Watches one node for new blocks and, for every transfer of a
+//           run whose memo carries the time it was signed (`client
+//           --memo-time`), records: the time the block was first seen at
+//           that node minus the time in the memo. The latency a user sees
+//           between signing and receiving the block, at that node.
 //
 // The model of the accounts is psitri's bank benchmark
 // (psitri/benchmarks/bank_compare_bench.cpp, `pick`: accounts, transfers of
@@ -221,6 +226,15 @@ struct ClientArgs {
     #[clap(long)]
     outcomes: Option<std::path::PathBuf>,
 
+    /// Put the wall-clock time, read immediately before the transaction is
+    /// signed, at the end of each memo: ` t=<microseconds since 1970>`
+    /// (`observe` reads it). Each transfer is then built and signed by the
+    /// connection that sends it, at its place in the schedule, and sent at
+    /// once: no signer threads and no queue of signed transfers, in which
+    /// one would grow old before it is sent
+    #[clap(long)]
+    memo_time: bool,
+
     /// Print the first N (from, to) pairs and stop: nothing is sent
     #[clap(long, default_value_t = 0)]
     show: u64,
@@ -255,11 +269,42 @@ struct ScanArgs {
     list: Option<std::path::PathBuf>,
 }
 
+#[derive(clap::Args, Debug, Clone)]
+struct ObserveArgs {
+    /// The node's unix socket
+    #[clap(long)]
+    socket: std::path::PathBuf,
+
+    #[clap(long, default_value = "x-admin.psibase.localhost")]
+    host: String,
+
+    /// The transfers whose memo names this run; 0: of any run
+    #[clap(long, default_value_t = 0)]
+    run_id: u32,
+
+    /// How long to watch
+    #[clap(long, default_value_t = 60.0)]
+    seconds: f64,
+
+    /// The node is asked for the block after the last one seen this often
+    /// (microseconds between a reply and the next question). The node has
+    /// nothing that tells a client of a new block without a service's
+    /// part, so this is the resolution of the time a block was received
+    #[clap(long, default_value_t = 2000)]
+    poll_us: u64,
+
+    /// Write `client number block signed_us received_us` of every transfer
+    /// of the run that carries a time to this file
+    #[clap(long)]
+    list: Option<std::path::PathBuf>,
+}
+
 #[derive(clap::Subcommand, Debug)]
 enum Command {
     Setup(SetupArgs),
     Client(ClientArgs),
     Scan(ScanArgs),
+    Observe(ObserveArgs),
 }
 
 /// The load of a bank benchmark: accounts, skewed signed transfers, and what the blocks hold
@@ -696,34 +741,47 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
     let (sender, receiver) = tokio::sync::mpsc::channel::<(u64, Vec<u8>)>(args.queue.max(1));
     let receiver = Arc::new(tokio::sync::Mutex::new(receiver));
 
-    let mut signer_threads = Vec::new();
-    for _ in 0..args.signers.max(1) {
-        let (head, stop, sequence, sender, picker) = (head.clone(), stop.clone(), sequence.clone(), sender.clone(), picker.clone());
+    // Transfer n of this client, signed. `memo_time`: the memo ends with
+    // the time now, and nothing is between reading the clock and signing
+    // but building the transaction
+    let memo_time = args.memo_time;
+    let signed = {
+        let (head, picker) = (head.clone(), picker.clone());
         let (token_id, keys, run_id, client) = (args.token_id, vec![args.sign.clone()], args.run_id, args.client);
+        Arc::new(move |n: u64| -> Result<Vec<u8>, anyhow::Error> {
+            let (from, to) = picker.pair(n);
+            let (from, to) = (account_name(from), account_name(to));
+            let (suffix, index, expiration) = *head.read().unwrap();
+            let mut memo = format!("bank {:08x} {} {}", run_id, client, n);
+            if memo_time {
+                memo.push_str(&format!(" t={}", unix_us()));
+            }
+            let action = Tokens::pack_from(from).transfer(
+                token_id,
+                Address::own(from),
+                Address::own(to),
+                Quantity::from(1u64),
+                memo.try_into()?,
+                Vec::new(),
+                0,
+                0,
+            );
+            let trx = psibase::Transaction {
+                tapos: psibase::Tapos { expiration, refBlockSuffix: suffix, flags: 0, refBlockIndex: index },
+                actions: vec![action],
+                claims: vec![],
+            };
+            Ok(psio::to_pssz(&psibase::sign_transaction(trx, &keys)?))
+        })
+    };
+
+    let mut signer_threads = Vec::new();
+    for _ in 0..if memo_time { 0 } else { args.signers.max(1) } {
+        let (stop, sequence, sender, signed) = (stop.clone(), sequence.clone(), sender.clone(), signed.clone());
         signer_threads.push(std::thread::spawn(move || -> Result<(), anyhow::Error> {
             while !stop.load(Ordering::Relaxed) {
                 let n = sequence.fetch_add(1, Ordering::Relaxed);
-                let (from, to) = picker.pair(n);
-                let (from, to) = (account_name(from), account_name(to));
-                let memo = format!("bank {:08x} {} {}", run_id, client, n);
-                let action = Tokens::pack_from(from).transfer(
-                    token_id,
-                    Address::own(from),
-                    Address::own(to),
-                    Quantity::from(1u64),
-                    memo.try_into()?,
-                    Vec::new(),
-                    0,
-                    0,
-                );
-                let (suffix, index, expiration) = *head.read().unwrap();
-                let trx = psibase::Transaction {
-                    tapos: psibase::Tapos { expiration, refBlockSuffix: suffix, flags: 0, refBlockIndex: index },
-                    actions: vec![action],
-                    claims: vec![],
-                };
-                let packed = psio::to_pssz(&psibase::sign_transaction(trx, &keys)?);
-                if sender.blocking_send((n, packed)).is_err() {
+                if sender.blocking_send((n, signed(n)?)).is_err() {
                     break;
                 }
             }
@@ -746,7 +804,7 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
 
     // Let the queue fill before the clock starts
     let fill = Instant::now();
-    while (sequence.load(Ordering::Relaxed) as usize) < args.queue.max(1) && fill.elapsed() < Duration::from_secs(30) {
+    while !memo_time && (sequence.load(Ordering::Relaxed) as usize) < args.queue.max(1) && fill.elapsed() < Duration::from_secs(30) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
@@ -770,6 +828,7 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
     let mut tasks = Vec::with_capacity(args.connections);
     for _ in 0..args.connections {
         let (http, url, receiver, slot) = (http.clone(), push_url.clone(), receiver.clone(), slot.clone());
+        let (sequence, signed) = (sequence.clone(), signed.clone());
         tasks.push(tokio::spawn(async move {
             let mut part = Part::default();
             while start.elapsed() < length {
@@ -789,9 +848,21 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
                     }
                 }
                 let waiting = Instant::now();
-                let (number, packed) = match receiver.lock().await.recv().await {
-                    Some(packed) => packed,
-                    None => break,
+                let (number, packed) = if memo_time {
+                    // (signing is some tens of microseconds: on this thread)
+                    let n = sequence.fetch_add(1, Ordering::Relaxed);
+                    match signed(n) {
+                        Ok(packed) => (n, packed),
+                        Err(e) => {
+                            *part.failures.entry(failure_kind(&format!("sign: {e}"))).or_default() += 1;
+                            break;
+                        }
+                    }
+                } else {
+                    match receiver.lock().await.recv().await {
+                        Some(packed) => packed,
+                        None => break,
+                    }
                 };
                 part.queue_wait += waiting.elapsed();
                 part.submitted += 1;
@@ -861,7 +932,7 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
         "command": "client", "client": args.client, "seed": args.seed, "run_id": format!("{:08x}", args.run_id),
         "accounts": args.accounts, "existing": args.existing, "dist": format!("{:?}", args.dist).to_lowercase(), "skew": args.skew,
         "connections": args.connections, "offered_rate": args.rate, "wait_for": wait_for_name(args.wait_for),
-        "signers": args.signers, "seconds": seconds,
+        "signers": args.signers, "seconds": seconds, "memo_time": args.memo_time,
         "submitted": total.submitted, "accepted": total.accepted, "failed": failed, "failures": total.failures,
         "accepted_per_second": total.accepted as f64 / seconds.max(1e-9),
         "latency_ms": {
@@ -893,6 +964,10 @@ fn unix_get(socket: &std::path::Path, host: &str, target: &str) -> Result<(u16, 
 
 fn unix_ms() -> u128 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())
+}
+
+fn unix_us() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64)
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -972,10 +1047,191 @@ fn scan(args: ScanArgs) -> Result<serde_json::Value, anyhow::Error> {
     }))
 }
 
+// ---- observe ---------------------------------------------------------------
+
+/// A keep-alive connection to the node's unix socket.
+struct Admin {
+    socket: std::path::PathBuf,
+    host: String,
+    stream: Option<std::os::unix::net::UnixStream>,
+    buffer: Vec<u8>,
+    connects: u64,
+}
+
+impl Admin {
+    /// GET: (status, body). A failure closes the connection; the next
+    /// call connects again.
+    fn get(&mut self, target: &str) -> Result<(u16, Vec<u8>), anyhow::Error> {
+        let result = self.get_once(target);
+        if result.is_err() {
+            self.stream = None;
+            self.buffer.clear();
+        }
+        result
+    }
+
+    fn get_once(&mut self, target: &str) -> Result<(u16, Vec<u8>), anyhow::Error> {
+        if self.stream.is_none() {
+            let stream = std::os::unix::net::UnixStream::connect(&self.socket).with_context(|| format!("{}", self.socket.display()))?;
+            stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+            self.stream = Some(stream);
+            self.connects += 1;
+        }
+        let stream = self.stream.as_mut().unwrap();
+        stream.write_all(format!("GET {target} HTTP/1.1\r\nHost: {}\r\n\r\n", self.host).as_bytes())?;
+        let mut chunk = [0u8; 65536];
+        let split = loop {
+            if let Some(split) = self.buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+                break split;
+            }
+            let n = stream.read(&mut chunk)?;
+            if n == 0 {
+                return Err(anyhow!("{target}: the node closed the connection"));
+            }
+            self.buffer.extend_from_slice(&chunk[..n]);
+        };
+        let head = String::from_utf8_lossy(&self.buffer[..split]).to_string();
+        let status: u16 = head.split(' ').nth(1).and_then(|s| s.parse().ok()).ok_or_else(|| anyhow!("{target}: {head}"))?;
+        let length: usize = head
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+            .and_then(|(_, value)| value.trim().parse().ok())
+            .ok_or_else(|| anyhow!("{target}: a reply without Content-Length"))?;
+        let close = head.lines().any(|line| line.to_ascii_lowercase().replace(' ', "") == "connection:close");
+        while self.buffer.len() < split + 4 + length {
+            let n = stream.read(&mut chunk)?;
+            if n == 0 {
+                return Err(anyhow!("{target}: the node closed the connection inside a reply"));
+            }
+            self.buffer.extend_from_slice(&chunk[..n]);
+        }
+        let body = self.buffer[split + 4..split + 4 + length].to_vec();
+        self.buffer.drain(..split + 4 + length);
+        if close {
+            self.stream = None;
+            self.buffer.clear();
+        }
+        Ok((status, body))
+    }
+}
+
+fn summary_us(values: &mut [u64]) -> serde_json::Value {
+    if values.is_empty() {
+        return serde_json::json!({"count": 0});
+    }
+    values.sort();
+    let at = |p: f64| values[((values.len() as f64 * p).ceil() as usize).clamp(1, values.len()) - 1] as f64 / 1000.0;
+    serde_json::json!({"count": values.len(), "min": values[0] as f64 / 1000.0, "p50": at(0.50), "p90": at(0.90),
+                       "p99": at(0.99), "max": at(1.0), "mean": values.iter().sum::<u64>() as f64 / values.len() as f64 / 1000.0})
+}
+
+fn observe(args: ObserveArgs) -> Result<serde_json::Value, anyhow::Error> {
+    let mut admin = Admin { socket: args.socket.clone(), host: args.host.clone(), stream: None, buffer: Vec::new(), connects: 0 };
+    let (status, body) = admin.get("/native/admin/rs/status")?;
+    if status != 200 {
+        return Err(anyhow!("status: HTTP {status}"));
+    }
+    let head = serde_json::from_slice::<serde_json::Value>(&body)?["head"]["blockNum"].as_u64().ok_or_else(|| anyhow!("status names no head"))? as u32;
+    let needle: Vec<u8> = if args.run_id == 0 { b"bank ".to_vec() } else { format!("bank {:08x} ", args.run_id).into_bytes() };
+    let tokens = psibase::account!("tokens");
+    let transfer = psibase::MethodNumber::from("transfer");
+    let started = Instant::now();
+    let length = Duration::from_secs_f64(args.seconds);
+    let mut next = head + 1;
+    let mut seen = std::collections::HashSet::<(u64, u64)>::new();
+    let (mut listed, mut latencies, mut block_gaps, mut poll_gaps) = (String::new(), Vec::<u64>::new(), Vec::<u64>::new(), Vec::<u64>::new());
+    let (mut blocks, mut of_run, mut untimed, mut negative, mut again, mut errors) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let mut last_block_at = None;
+    // (when the question that was answered "no such block yet" was sent:
+    // the block came between that and the time it was received)
+    let mut asked_before = unix_us();
+    while started.elapsed() < length {
+        let asked = unix_us();
+        let reply = admin.get(&format!("/native/admin/rs/state-delta/{next}/block"));
+        let received = unix_us();
+        let body = match reply {
+            Ok((200, body)) => body,
+            Ok((404, _)) => {
+                asked_before = asked;
+                std::thread::sleep(Duration::from_micros(args.poll_us));
+                continue;
+            }
+            _ => {
+                errors += 1;
+                std::thread::sleep(Duration::from_micros(args.poll_us.max(1000)));
+                continue;
+            }
+        };
+        poll_gaps.push(received.saturating_sub(asked_before));
+        asked_before = asked;
+        let block: psibase::Block = psio::pssz::try_from_pssz_trusted(&body).map_err(|e| anyhow!("block {next}: {e}"))?;
+        if let Some(last) = last_block_at {
+            block_gaps.push(received.saturating_sub(last));
+        }
+        last_block_at = Some(received);
+        for packed in &block.transactions {
+            let transaction: psibase::Transaction =
+                psio::pssz::try_from_pssz_trusted(packed.bytes()).map_err(|e| anyhow!("block {next}: a transaction: {e}"))?;
+            let [action] = &transaction.actions[..] else { continue };
+            if action.service != tokens || action.method != transfer {
+                continue;
+            }
+            let raw = &action.rawData[..];
+            let Some(at) = raw.windows(needle.len()).position(|w| w == &needle[..]) else { continue };
+            of_run += 1;
+            // `bank <run> <client> <number> t=<microseconds>`
+            let memo: String = raw[at..].iter().take_while(|c| c.is_ascii_graphic() || **c == b' ').map(|c| *c as char).collect();
+            let words: Vec<&str> = memo.split(' ').collect();
+            let numbers = (|| Some((words.get(2)?.parse::<u64>().ok()?, words.get(3)?.parse::<u64>().ok()?)))();
+            let signed = words.get(4).and_then(|w| w.strip_prefix("t=")).and_then(|w| {
+                w.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<u64>().ok()
+            });
+            let (Some((client, number)), Some(signed)) = (numbers, signed) else {
+                untimed += 1;
+                continue;
+            };
+            // (a transfer in two blocks: the first is when it was received)
+            if !seen.insert((client, number)) {
+                again += 1;
+                continue;
+            }
+            if received < signed {
+                negative += 1;
+                continue;
+            }
+            latencies.push(received - signed);
+            if args.list.is_some() {
+                listed.push_str(&format!("{client} {number} {next} {signed} {received}\n"));
+            }
+        }
+        blocks += 1;
+        next += 1;
+    }
+    if let Some(path) = &args.list {
+        std::fs::write(path, listed)?;
+    }
+    Ok(serde_json::json!({
+        "command": "observe", "socket": args.socket, "run_id": format!("{:08x}", args.run_id), "seconds": started.elapsed().as_secs_f64(),
+        "poll_us": args.poll_us, "first_block": head + 1, "blocks": blocks, "transfers": of_run,
+        "without_time": untimed, "received_before_signed": negative, "in_a_block_again": again, "failed_requests": errors,
+        "connections_made": admin.connects,
+        // received minus signed, each transfer once
+        "latency_ms": summary_us(&mut latencies),
+        // between two blocks being received here
+        "block_interval_ms": summary_us(&mut block_gaps),
+        // for each block: from the last question answered "not yet" being
+        // sent to the block being received. The block became visible at
+        // the node inside that span: the resolution of `received`
+        "resolution_ms": summary_us(&mut poll_gaps),
+    }))
+}
+
 fn main() -> Result<(), anyhow::Error> {
     let args = <Args as clap::Parser>::parse();
     let result = match args.command {
         Command::Scan(args) => scan(args)?,
+        Command::Observe(args) => observe(args)?,
         Command::Setup(args) => tokio::runtime::Runtime::new()?.block_on(setup(args))?,
         Command::Client(args) => tokio::runtime::Runtime::new()?.block_on(client(args))?,
     };

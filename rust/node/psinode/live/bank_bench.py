@@ -8,6 +8,7 @@ deltas, their merging and joining cost (doc/consensus/state-deltas.md).
     $B setup                    # the issuer, its token, the accounts (psibase-bank setup)
     $B load --clients 5 --connections 512 --seconds 60     # one load, what the blocks hold
     $B load --clients 5 --rate 800 --seconds 7100 --monitor 10   # a long one, the merge thread watched
+    $B load --clients 1 --rate 100 --seconds 60 --target prod --latency   # signing to the block being received, at two nodes
     $B sizes                    # block deltas, the delta set, blocks, the database
     $B sync --ways set,deltas,replay-noproofs,replay       # a fresh node to the producer's head, four ways
     $B stop
@@ -56,6 +57,20 @@ transfer a block: clients x connections is a ceiling of the included
 rate. `load` without --connections takes 256 a client or enough for twice
 --rate. (Phase 1: 15,000 connections in all made the node's intake
 collapse; stay well below.)
+
+Latency. `load --latency`: each transfer's memo ends with the wall-clock
+time read immediately before it was signed (psibase-bank client
+--memo-time: each is signed when it is due and sent at once), and two
+observers (psibase-bank observe), each on one node's unix socket, note
+when each new block is first readable at that node and subtract the time
+in the memo of each transfer in it. One observer is on a node the clients
+push to, the other on a node they do not push to: another producer
+(`--target` names fewer than all), or a node that produces nothing
+(`start --followers 1`). A node tells a client of a new block only
+through a service; the observers ask for the next block every 2 ms
+(--observe-poll-us), and `resolution_ms` of each says how long before a
+block was received the node last had said "not yet". All on one machine:
+one clock, no network between the nodes.
 
 The chain stays in --work between commands; the producer runs detached
 (its pid is in <work>/chain.json) until `stop`. `<prefix>` has
@@ -377,6 +392,22 @@ class Chain:
             self.save()
         if new and a.producers > 1 and not a.defer_consensus:
             self.consensus(out)
+        # Nodes that produce nothing: peers of every producer's (for an
+        # observer of `load --latency` on a node nothing is pushed to)
+        followers = self.state.get('followers')
+        if new and a.followers:
+            followers = [{'name': 'follow' + 'abcdefghijklmnopqrstuvwxyz'[i], 'port': free_port(),
+                          'dir': os.path.join(self.work, 'follow' + 'abcdefghijklmnopqrstuvwxyz'[i])} for i in range(a.followers)]
+            self.state['followers'] = followers
+        for node in followers or []:
+            self.write_config(node['dir'])
+            extra = list(self.state.get('extra', []))
+            for peer in [self.socket] + [os.path.join(o['dir'], 'socket') for o in others or []]:
+                extra += ['--peer', peer]
+            node['pid'] = self.spawn_node(node['dir'], self.node_argv(node['dir'], node['port'], extra), self.node_env())
+            self.save()
+        if followers:
+            out['followers'] = [{'name': o['name'], 'pid': o['pid'], 'port': o['port']} for o in followers]
         if others:
             out['others'] = [{'name': o['name'], 'pid': o['pid'], 'port': o['port']} for o in others]
         out['head'] = self.head()
@@ -453,7 +484,7 @@ class Chain:
 
     def stop(self):
         t = time.time()
-        for o in reversed(self.state.get('others', [])):
+        for o in reversed(self.state.get('others', []) + self.state.get('followers', [])):
             if o.get('pid'):
                 self.stop_pid(o['pid'])
                 o['pid'] = None
@@ -639,6 +670,29 @@ class Chain:
         elif a.target != 'all':
             targets = [n for n in nodes if n[0] in a.target.split(',')]
         out['targets'] = [n[0] for n in targets]
+        observers = []
+        if a.latency:
+            # One observer on a node the clients push to and one on a node
+            # they do not push to (a follower, or a producer --target left out)
+            followers = [(o['name'], o['dir'], o['port'], o.get('pid')) for o in s.get('followers', [])]
+            pushed = [n[0] for n in targets]
+            if a.observe:
+                watched = [n for name in a.observe.split(',') for n in nodes + followers if n[0] == name]
+            else:
+                watched = targets[:1] + [n for n in followers + nodes if n[0] not in pushed][:1]
+            if not [n for n in watched if n[0] not in pushed]:
+                raise SystemExit('--latency: the clients push to every node. Start a node nothing is pushed to (start --followers 1) or name fewer with --target')
+            for n in watched:
+                sock = os.path.join(n[1], 'socket')
+                behind = head0 - admin_get(sock, '/native/admin/rs/status', timeout=10)['head']['blockNum']
+                if behind > 2:
+                    raise SystemExit('--latency: %s is %d blocks behind' % (n[0], behind))
+                listed = os.path.join(self.work, 'latency-%08x-%s.txt' % (run_id, n[0]))
+                argv = [self.bank, 'observe', '--socket', sock, '--run-id', str(run_id), '--seconds', str(total + a.settle + 4),
+                        '--poll-us', str(a.observe_poll_us), '--list', listed]
+                err = open(os.path.join(self.work, 'observe-%s.err' % n[0]), 'w')
+                observers.append((n[0], 'pushed to' if n[0] in pushed else 'not pushed to', listed,
+                                  subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=err, text=True)))
         for i in range(a.clients):
             port = targets[i % len(targets)][2]
             argv = [self.bank, 'client', '-a', 'http://psibase.localhost:%d/' % port, '--connect', '127.0.0.1:%d' % port,
@@ -654,6 +708,8 @@ class Chain:
                 argv += ['--queue', str(int(max(32, min(2048, 4 * a.rate / a.clients))))]
             if a.outcomes:
                 argv += ['--outcomes', os.path.join(self.work, 'outcomes-%08x-%d.txt' % (run_id, i))]
+            if a.latency:
+                argv += ['--memo-time']
             out.setdefault('client_targets', []).append(targets[i % len(targets)][0])
             err = open(os.path.join(self.work, 'client%d.err' % i), 'w')
             children.append(subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=err, text=True, preexec_fn=raise_files))
@@ -711,6 +767,36 @@ class Chain:
         if watcher:
             watcher.join()
         time.sleep(a.settle)
+        if observers:
+            # Signing to the block being received, each transfer signed in
+            # the measured window (the warm-up left out), at each node
+            def spread(ms):
+                ms = sorted(ms)
+                if not ms:
+                    return {'count': 0}
+                at = lambda p: round(ms[max(1, min(len(ms), -(-len(ms) * p // 100))) - 1], 3)  # noqa: E731
+                return {'count': len(ms), 'min': round(ms[0], 3), 'p50': at(50), 'p90': at(90), 'p99': at(99), 'max': round(ms[-1], 3),
+                        'mean': round(statistics.mean(ms), 3)}
+            out['latency'], seen = {}, {}
+            for name, role, listed, child in observers:
+                text, _ = child.communicate(timeout=120)
+                if child.returncode != 0 or not text.strip():
+                    raise Exception('observer of %s: exit %s: %s' % (name, child.returncode, open(os.path.join(self.work, 'observe-%s.err' % name)).read()[-600:]))
+                whole = json.loads(text.strip().splitlines()[-1])
+                timed = [[int(x) for x in line.split()] for line in open(listed)]
+                seen[name] = {(c, n): received for c, n, _, signed, received in timed if wall0 * 1e6 < signed <= wall1 * 1e6}
+                out['latency'][name] = {
+                    'node': role, 'signed_to_block_received_ms': spread([(received - signed) / 1000 for c, n, _, signed, received in timed
+                                                                         if wall0 * 1e6 < signed <= wall1 * 1e6]),
+                    'whole_run': {k: whole[k] for k in ('blocks', 'transfers', 'without_time', 'received_before_signed', 'in_a_block_again',
+                                                        'failed_requests', 'connections_made', 'latency_ms', 'block_interval_ms', 'resolution_ms')}}
+            names = [o[0] for o in observers]
+            if len(names) >= 2:
+                both = set(seen[names[0]]) & set(seen[names[1]])
+                out['latency']['%s after %s ms' % (names[1], names[0])] = spread([(seen[names[1]][k] - seen[names[0]][k]) / 1000 for k in both])
+            out['latency_note'] = ('signed_to_block_received_ms: for each transfer signed in the measured window, the time the block that holds it '
+                                   'was first read at that node minus the time in its memo (read immediately before it was signed); '
+                                   'the node is asked for the next block every %d us (resolution_ms: for each block, from the last "not yet" being asked to the block being received)' % a.observe_poll_us)
         head1 = self.head()
         failures = {}
         for c in clients:
@@ -1138,6 +1224,7 @@ def main():
     p.add_argument('--merge', default='', help='F,L,R of the merge thread (PSINODE_RS_STATE_DELTA_MERGE); default: the node\'s')
     p.add_argument('--node-option', action='append', default=[], help='one more word of the node\'s command line (repeatable)')
     p.add_argument('--producers', type=int, default=1, help='a new chain: this many producers on this machine')
+    p.add_argument('--followers', type=int, default=0, help='a new chain: this many nodes that produce nothing, peers of every producer (load --latency observes one)')
     p.add_argument('--consensus', default='bft', help='with more than one producer: bft or cft')
     p.add_argument('--defer-consensus', action='store_true',
                    help='with more than one producer: the first stays the only producer until the command consensus (the accounts are made by one producer\'s word: with seven, creating an account needs the keys of five)')
@@ -1163,6 +1250,10 @@ def main():
     p.add_argument('--warmup', type=int, default=10)
     p.add_argument('--target', default='all', help='with several producers, the clients push to: all (in turn), leader, others (all but the leader), or names')
     p.add_argument('--outcomes', action='store_true', help='keep what every push was answered and compare it with the blocks, transfer by transfer')
+    p.add_argument('--latency', action='store_true',
+                   help='the time each transfer was signed goes into its memo, and observers on two nodes (one pushed to, one not) record when the block that holds it is received')
+    p.add_argument('--observe', default='', help='--latency: the nodes to observe, by name (default: the first pushed to, and the first not pushed to)')
+    p.add_argument('--observe-poll-us', type=int, default=2000, help='--latency: an observer asks its node for the next block this often')
     p.add_argument('--settle', type=int, default=3, help='seconds after the clients ended before the blocks are read')
     p.add_argument('--wait-for', default='block')
     p.add_argument('--dist', default='zipf')
