@@ -137,4 +137,35 @@ namespace psibase::deltaAttest
                       const Producers&                       producers,
                       const std::vector<DeltaCommit>*        commits,
                       const DeltaSetRef*                     reveal);
+
+   // Step 3 for the block a leader makes: of the commits it holds, those
+   // the block takes, which are applied here. For each producer at most
+   // one (C10): its commit to the newest checkpoint that is valid in this
+   // block.
+   //
+   // Newest first, and nothing below a full producer's rows: a producer
+   // that has maxOpenCommits rows loses its lowest to a new one, so a
+   // leader that offered the oldest it holds would, once sixteen
+   // checkpoints are open, put back each block the row the block before
+   // dropped, and the commits to the newest checkpoint would never enter.
+   // This is the leader's choice among valid blocks, not a rule: a block
+   // that takes other valid commits is accepted. The twin of take_commits
+   // in rust/node/psinode-native/src/delta_attest.rs.
+   std::vector<DeltaCommit> takeCommits(Rows&                    rows,
+                                        BlockNum                 irreversible,
+                                        const Producers&         producers,
+                                        std::vector<DeltaCommit> held);
+
+   // C6, for the leader: of the sets it knows the id of, the one with the
+   // newest checkpoint that the commits in the state (those of this block
+   // included) let it reveal. The twin of newest_revealable.
+   std::optional<DeltaSetRef> newestRevealable(Rows&                        rows,
+                                               const Producers&             producers,
+                                               std::span<const DeltaSetRef> known);
+
+   // A commit of `producer` to the set `id` at `through`, with `proof`
+   DeltaCommit makeCommit(AccountNumber      producer,
+                          BlockNum           through,
+                          const Checksum256& id,
+                          std::vector<char>  proof);
 }  // namespace psibase::deltaAttest
