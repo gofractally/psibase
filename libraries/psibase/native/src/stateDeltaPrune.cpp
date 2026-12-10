@@ -37,8 +37,9 @@ namespace psibase::state_delta::prune
          return -1;
       }
 
-      // An id in 64 hexadecimal digits, as a text has it
-      std::optional<Checksum256> idOfHex(std::string_view digits)
+      // An id in 64 hexadecimal digits of either case. (What a name or
+      // a word must be besides, to name the id, its callers hold it to.)
+      std::optional<Checksum256> digestOfHex(std::string_view digits)
       {
          Checksum256 id;
          if (digits.size() != 2 * id.size())
@@ -59,7 +60,7 @@ namespace psibase::state_delta::prune
       {
          if (!blockOfDeltaName(name))
             return std::nullopt;
-         return idOfHex(name.substr(0, name.size() - 6));
+         return digestOfHex(name.substr(0, name.size() - 6));
       }
 
       // The id a merged delta's file is named for: exactly what the
@@ -69,7 +70,7 @@ namespace psibase::state_delta::prune
       {
          if (!name.ends_with(".delta"))
             return std::nullopt;
-         const auto id = idOfHex(name.substr(0, name.size() - 6));
+         const auto id = digestOfHex(name.substr(0, name.size() - 6));
          if (!id || fileOf({}, *id).filename().string() != name)
             return std::nullopt;
          return id;
@@ -372,7 +373,7 @@ namespace psibase::state_delta::prune
                 *text, [&](std::span<const std::string_view> words)
                 {
                    if (words[0] == "ready" && words.size() == 6)
-                      if (auto id = idOfHex(words[3]))
+                      if (auto id = state_delta::idOfHex(words[3]))
                          ready.insert(*id);
                    return true;
                 });
