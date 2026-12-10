@@ -1,4 +1,4 @@
-# Relay as channels, updateAuth and post: design note (revision 10)
+# Relay as channels, updateAuth and post: design note (revision 11)
 
 gofractally/psibase#2448. A NOTE ONLY: nothing here is built. Branch
 `claude/relay-channel-design`, from head `5c351c479a`, written against
@@ -161,10 +161,18 @@ channel reaches it, or is lost with the channel that never came. A channel
 nobody follows forward is dead in the plain sense: it can post nothing new
 (point 4).
 
-**2. Showing that nothing was skipped: the walk back (PROPOSED mechanism,
-from the words "we only have to track back as far as the head of all
-current channels we know about to make sure it cannot link").** A
-registration carries:
+**2. Showing that nothing was skipped: the walk back (THE RULE, the
+owner's).** "Consider you have 10 channels with different head dates...
+you only walk back to the first producer set before the oldest head date,
+by which time you rule out that any existing channels can be connected...
+no need to go to genesis ever."
+
+A HEAD DATE is when the set a channel holds as its head took office, by
+the other chain's clock: the time of the block that ended the change into
+it (a channel stores it already: "when its held term is known to have
+begun"). D is the OLDEST head date among the channels held here.
+
+A registration carries:
 
 - a recent block committed by the set S it registers (S is in office now:
   as before);
@@ -179,37 +187,65 @@ The walk ends, and relay decides, at the first of:
 
 | Where the walk arrives | What it is |
 |---|---|
-| (i) The set a channel here holds as its head (S itself, or a set on the path) | THAT CHANNEL'S UPDATE. The changes from there to S are applied to it (`updateAuth`) and its id is answered. It is never a new channel |
-| (ii) A change that ENDED before now − W | NEW. Every set that left office in the last W is on the path and none is a live channel's head, so the line is not a later state of any live channel. A channel is created at S |
-| (iii) The chain's first block (the set has no change before it) | NEW, for the same reason: there is nothing further back |
+| The set a channel here holds as its head (S itself, or a set on the path) | THAT CHANNEL'S UPDATE. The changes from there to S are applied to it (`updateAuth`) and its id is answered. It is never a new channel |
+| The first set that took office BEFORE D (the change into it ended before D) | NEW. Every head held here took office at D or later; a head on this line would be a set on the path, and none was. So no channel held can be connected to this line. A channel is created at S |
 
 A path that stops anywhere else is refused: "the changes do not reach far
 enough back".
 
-**3. Why the bound is W, and not "the oldest head held".** The words say
-"as far back as the heads of the channels we know about". Taken literally
-the bound would be the time the OLDEST head held took office, and one
-network whose producers have not changed for years (or one channel nobody
-follows) would make every other network's registration walk back years,
-or to its first block. So the bound is by liveness instead: only a LIVE
-channel's head needs to be found, and a head that left office more than W
-ago belongs to a channel that is not live (point 4). The walk is then at
-most the changes of the last W plus one.
+**3. What it costs, and what follows.**
 
-**4. When a channel is live.** W is the window of this note (message life
-+ void window + clock margin: 30 days on head's numbers). A channel is
-live while its head is in office on the other chain, or left office less
-than W ago. Once its head has been out of office longer than W:
+- The cost is set by how often the REGISTERING network changed producers
+  since D. Nobody's first block sets it.
+- A network whose current set took office before D carries one change:
+  the one that brought that set in, which is what shows when it took
+  office. Its history before that is not asked for.
+- With no channel held at all there is no D, and a registration carries
+  nothing but its recent block.
+- The first block is reached only by a network YOUNGER than D: it has no
+  set that took office before D, so the walk is its whole history, which
+  is short by the same fact. That is a consequence of the rule, not a
+  third case of it: the first block is simply where such a path has no
+  change before it.
+- D compares times of different networks, each by its own clock (point 5).
 
-- nothing can be posted on it (every message provable under its sets is
-  past its window);
-- what this chain sends on its lanes carries a view the other chain no
-  longer takes ("The staleness bound of a view");
-- so until somebody follows it forward it does nothing, and a
-  registration need not find it.
+**4. An optional refinement: only LIVE heads, and it depends on 2d.** D is
+the oldest head date of ANY channel held. One channel whose head is very
+old sets D for everybody: a network whose producers have not changed for
+years (its head date is years ago, rightly), or a channel nobody has
+followed for years. Every other network that changes producers often then
+walks back through years of its own changes.
 
-Relay cannot see by itself that a head left office; it does not need to:
-the walk's rule (ii) is stated in the registration's own proven times.
+The refinement: count only channels that are LIVE. W is the window of this
+note (message life + void window + clock margin: 30 days on head's
+numbers); a channel is live while its head is in office on the other
+chain or left office less than W ago. A channel staler than that can post
+nothing (every message provable under its sets is past its window) and
+what this chain sends on its lanes carries a view the other chain no
+longer takes.
+
+**It is sound only if a channel stale beyond W is DEAD: can never be
+followed forward again (open point 2d).** If a stale channel can still be
+brought forward later, ignoring its head lets the same network be
+registered a second time while the first can be revived: two channels of
+one line, which is what the ruling forbids. So:
+
+- 2d decided as "dead": the oldest head considered is the oldest LIVE
+  head. And since a live head that has left office did so within the last
+  W, the walk may ALSO stop at the first set that took office before
+  now − W, whichever stop comes first: every set that left office within
+  W is then on the path, and the set in office is S itself. That second
+  stop is what bounds the work when the oldest live head is that of a
+  network unchanged for years: at most the changes of the last W plus
+  one. (It is what revision 10 first proposed, and it is sound only under
+  "dead".)
+- 2d decided as "the merge" (a stale channel may be followed forward and
+  joins what was registered meanwhile): the refinement is not available,
+  and D is the oldest head of any channel, as the rule says.
+
+Relay cannot see by itself that a head left office; under the refinement
+it does not need to: the stop is stated in the registration's own proven
+times.
 
 **5. The times, and who could lie about them.**
 
@@ -219,25 +255,30 @@ the walk's rule (ii) is stated in the registration's own proven times.
 | Whose clock | The other chain's, for every change. "now" in (ii) is THIS chain's block time. The two are tied only at the present, by the recent block (within R). A past time is the other chain's word |
 | A registrant lying | Cannot: it has no signature to give for another time |
 | A network's producers backdating the end of a change, to have a later state of a live channel taken as new | They would have to do it when the change happens, before anybody is deceived, and it is a fault of a deciding share of that network's producers: out of scope, as a false chain is. What it gets them is a second channel of their own network |
-| A network whose clock ran wrong in the past | Its changes may look older or newer than they were. Older: a live channel is missed and a second channel is made (repaired as in point 7). Newer: the walk is longer than needed. OPEN whether anything more is wanted |
+| A network whose clock ran wrong in the past | Its changes may look older or newer than they were. Older: a channel held is missed and a second channel is made (point 7). Newer: the walk is longer than needed. OPEN whether anything more is wanted |
+| D is of ANOTHER network's clock | D is the least of the head dates held, each by its own network's clock, and is compared with the registering network's times. The link that must not be missed is with a head on the registering network's OWN line, and that head's date is by the same clock as the path. D is never later than that head's date (it is the least of all), so the path always covers it, whatever any other network's clock says. A wrong or hostile clock elsewhere can only make D EARLIER: more work for everybody, never a missed link. (Under the refinement of point 4 the stop at now − W compares the other chain's past times with this chain's present: tied by the recent block, within R) |
 
 **6. Cases.**
 
 | Case | What happens |
 |---|---|
-| Two channels here hold the SAME set as head | Cannot be created so: a registration of a set that a channel holds is that channel (row (i), and `createChannel`'s own first rule). It can only arise when a stale channel is followed forward into a set where a newer channel started: point 7 |
+| Two channels here hold the SAME set as head | Cannot be created so: a registration of a set that a channel holds is that channel (the first row of the rule, and `createChannel`'s own first rule). It can only arise when a stale channel is followed forward into a set where a newer channel started: point 7 |
 | The same set on two different networks | Excluded by the one requirement on producers (a key is never used on two chains): the hash of a set covers its keys |
-| A network whose set never changed since before now − W | The path has NO change in it. What shows that S was in office before now − W: the change INTO S (kept by its nodes for good), whose end is older than now − W: row (ii) with a path of one change; or the first block, row (iii). A constant cost. This is the case that breaks "the oldest head" and not W |
-| A network younger than W | The path runs to its first block: row (iii) |
+| A network whose current set took office before D | The path is one change: the one INTO its set (kept by its nodes for good), whose end is older than D. A constant cost |
+| A network whose set never changed for years, HELD here | Its head date is years old and is D for everyone. Under the rule as it stands every other registration walks back to before that date: point 4 |
+| A network younger than D | The path runs to its first block: a consequence, point 3 |
 | The path passes a set that is on a channel's LIST but not its head, and never reaches that head | The line parted from that channel's line after that set: two different sets followed one set. That is a line signed with a retired set's keys. It is another channel (the restatement above): created. PROPOSED; refusing it is the alternative |
 | A change is pending on the other chain (two sets in office) | S is registered as the set in office (decision 5); the walk is the same |
 | A set that recurs | The path may meet a head's hash at an earlier term of the same set. It is still that channel's line: row (i), by the rules of "A set that recurs" |
 | Many changes inside W | The path is long. A network that changes producers very often may not fit one transaction's proofs. OPEN: a registration built up over several transactions, or a cap on how often a set may change that the design states |
 
-**7. What is left of the link rule.** Within W nothing is left to repair:
-a registration cannot be a later state of a live channel. Outside W, one
-case remains: channel X went stale for longer than W, channel Y was then
-created on the same line, and somebody follows X forward. X's changes
+**7. What is left of the link rule.** Under the rule as it stands (D over
+every channel held) nothing is left to repair: a registration cannot be a
+later state of any channel held, however stale, so a stale channel
+followed forward never meets a newer channel of its own line. The case
+below arises only under the refinement of point 4 (live heads only):
+channel X went stale for longer than W, channel Y was then created on the
+same line, and somebody follows X forward. X's changes
 arrive at Y's starting set. Two answers, OPEN:
 
 - **The merge**, as in "Linking" below: Y becomes an alias of X, nothing
@@ -700,9 +741,9 @@ word. Marked here, none dropped.
 | 0b | `send` refused while the sending chain is crash-tolerant (proposed), or a post on a later block's signature |
 | 1 | The numbers: message life (1 to 22 days on head), void window (7 days), clock margin (1 day) |
 | 2 | SETTLED in substance (revision 9): a registration that links to a channel held is that channel, so "nullified" is the merge and the younger is never dead. The alias mechanics stay proposed |
-| 2b | CONSTRAINED (revision 10): a registration must not be a later state of a channel held presented as new. The mechanism is PROPOSED: the walk back, ending at a channel's head (an update), at a change older than W, or at the first block (new). Open inside it: a clock that ran wrong, a path that parts from a channel's list, a path too long for one transaction |
+| 2b | DECIDED (revision 11): a registration walks its changes back to the head of a channel held (then it is that channel's update) or to the first set that took office before the oldest head date among the channels held (then it is new). Open inside it: a clock that ran wrong, a path that parts from a channel's list, a path too long for one transaction |
 | 2c | SETTLED (revision 10): no channel is created at an older set. A stale channel is followed forward by its changes |
-| 2d | NEW (revision 10): a channel stale for longer than W that is followed forward into a newer channel's starting set: the merge, or the stale one can no longer be followed (dead) |
+| 2d | OPEN: whether a channel stale for longer than W can still be followed forward. "Dead" allows the refinement of counting only live heads (a walk bounded by W); "may be followed" keeps the rule over every channel held and needs no merge either, since no second channel of a line can then exist |
 | 3 | R, how recent the block that starts a channel must be (proposed: 10 minutes back, 1 ahead) |
 | 4 | The staleness bound of a view (at least life + margin), or none at all |
 | 5 | Whether a set with a change pending may start a channel, as the set in office (proposed: yes) |
@@ -813,6 +854,7 @@ functions, as the merkle service runs `merkle_core::handler`.
 | 5 | `817a8d33c0` | False chains out of scope; a change that links to an existing channel nullifies the newer one, as a merge; the client's rule; the rules marked by what they guard; no chain id anywhere, on the stated requirement that producers do not share keys between chains; the fourth review (`send` on a crash-tolerant chain, the older-set channel and its starting block, a fresh proof on a first sign-in); rewritten as one read |
 | 6 | `79dc9b969e` | The fifth review, worked in: a set that recurs (a chain of changes between sets on the list fills in what a channel missed); `updateAuth` from any set on the list; a merge that moves nothing and is transitive, with the older taking the younger's sets where the younger is ahead; the notice's `fromStart` as addressed; the younger cannot be simply dead while a channel may be created at an older set |
 | 7 | `d0519228c0` | The sixth review: for a set that recurs, the latest end time kept, a change that ended before the held term began is a fill-in and never an advance, and a chain must end on the list or pass the set held; "nothing before its starting block" dropped as a rule; the count of rules a recurring set costs, against the native alternative |
-| 10 | this | A registration is of the set in office now and skips no change: no channel at an older set (the rescue removed); the walk back to a channel's head, a change older than W, or the first block, with its attacks; what is left of the link rule |
+| 11 | this | The walk back by the owner's rule: to a channel's head, or to the first set that took office before the oldest head date held; never to the first block for its own sake. The window bound becomes an optional refinement that is sound only if a stale channel is dead (2d) |
+| 10 | `2636c72724` | A registration is of the set in office now and skips no change: no channel at an older set (the rescue removed); the walk back to a channel's head, a change older than W, or the first block, with its attacks; what is left of the link rule |
 | 9 | `22a72997e4` | The channel restated: defined by the set in office on the day it was registered, not from the origin; tracing back only to find a channel already held; so no endorsement and no "real" channel. Decision 2 settled as the merge; two new open points (how a registration shows it does not link; whether the older-set rescue stays) |
 | 8 | `11482dac18` | The seventh review: `void` always marks, and on a chain that cannot prove its blocks the notice waits for `notify`; at a merge the older channel takes the younger's held-term time with its sets |
