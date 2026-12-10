@@ -14,7 +14,6 @@ import {
     type Holdings,
     type Methods,
     type Network,
-    type Offered,
     OWN_BALANCE,
     type Progress,
     STATE,
@@ -105,7 +104,6 @@ export class FakePlugin implements BridgePlugin {
     aboutMore: Partial<About> = {};
     /** The networks this one knows, as their cards show them; and what an offer says beyond the played default. */
     networkRows: Network[] = [THERE, THIRD].map((chain) => ({ chain, name: "", name_time: 0, same_name: false, provider: "", status: "connected", changes: 0, last_update: 0, tokens: [], sent: "0", received: "0" }));
-    offeredMore: Partial<Offered> = {};
     /** How many times `export` still answers that the transfer cannot be proven yet. */
     notReady = 0;
     /** What each chain has proven of its name, and what the relay app could not say of one. */
@@ -125,6 +123,8 @@ export class FakePlugin implements BridgePlugin {
     found: Waiting | null = null;
     /** A method that is refused with this text, until a test takes it away. */
     refuse: Partial<Record<keyof Methods, string>> = {};
+    /** What the relay app answers when asked for a relay to the network at an address. */
+    relayTo: Record<string, { chain: string; name: string; usable: boolean }> = {};
     /** The hops the page handed back on the person's press (`proceed`), in order. */
     proceeded: string[] = [];
     proceed(need: { hop: string }) {
@@ -139,7 +139,7 @@ export class FakePlugin implements BridgePlugin {
     }
     /** The calls that are not the reads of a load. */
     acts() {
-        const reads = ["holdings", "sent", "waiting", "deposits", "provider", "chain", "chains", "sendable", "used_providers", "this_chain", "networks"];
+        const reads = ["holdings", "sent", "waiting", "deposits", "provider", "chain", "chains", "sendable", "used_providers", "this_chain", "networks", "relay_to"];
         return this.calls.filter((call) => !reads.includes(call.method));
     }
 
@@ -290,24 +290,14 @@ export class FakePlugin implements BridgePlugin {
                 const ids = [...new Set([...this.sentRows.map((row) => row.to_chain), ...this.waitingRows.map((row) => row.from_chain)])];
                 return done(ids.map((id) => this.seen(id)));
             }
+            case "relay_to": {
+                // (Played: the relay app answers for an address a test names; any other it cannot say, and the page reads relay's list later.)
+                const reached = this.relayTo[String(a.address)];
+                if (!reached) throw new Error("not-allowed: relay." + String(a.address) + " is not on your list of outside hosts");
+                return done(reached);
+            }
             case "networks":
                 return done(this.networkRows);
-            case "offered": {
-                // (Played: an offer's claim is the chain's id itself, as its bytes are carried.)
-                const chain = String(a.claim);
-                const known = this.networkRows.find((row) => row.chain === chain);
-                return done({ chain, this_network: chain === HERE, known: known?.status ?? "", name_here: known?.name ?? "", changes: 2, any_one_producer: false, ...this.offeredMore });
-            }
-            case "connect": {
-                this.own();
-                const chain = String(a.claim);
-                // (Played: a name's bytes are its letters.)
-                const name = (String(a.name_proof).match(/../g) ?? []).map((pair) => String.fromCharCode(parseInt(pair, 16))).join("");
-                this.networkRows = [...this.networkRows, { chain, name, name_time: 1_797_000_000, same_name: false, provider: String(a.provider), status: "proposed", changes: 2, last_update: 0, tokens: [], sent: "0", received: "0" }];
-                this.changed();
-                const called = name || String(a.provider);
-                return done({ chain, name, held: false, text: `${called} is now known to this network. It waits for this network's block producers to accept it; until then nothing can be sent to it or received from it.` });
-            }
             case "about": {
                 // Token 12 is the wrapped token of the tests; 7 a token of this chain; no other exists.
                 const named = String(a.token).toLowerCase();

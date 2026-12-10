@@ -3,7 +3,7 @@
 // provider the person is sending to. It is opened only on a press; it is
 // posted to only at that provider's bridge's origin; only messages from
 // that window AND that origin are read. What it answers is advice.
-import { type Answer, type Ask, type Message, type Offered, type Post, type Posted, type Want, type WhichNetwork, bridgeOrigin, checkAddress, readMessage } from "./talk";
+import { type Answer, type Ask, type Message, type Post, type Posted, type Want, bridgeOrigin, checkAddress, readMessage } from "./talk";
 
 /** A window that was opened, as far as this page uses one. */
 export type Peer = { postMessage(message: unknown, origin: string): void; readonly closed: boolean; focus?(): void };
@@ -97,8 +97,6 @@ export type Other = {
     ask(ask: Ask, answered: (answer: Answer) => void): void;
     /** Hands the transfer over until heard; `wanted` when the window asks for its proof; `posted` each time the window says how a press there went. */
     post(post: Post, posted: (posted: Posted) => void, wanted?: (want: Want) => void): void;
-    /** Asks the window which network it is, until heard; what it says of itself comes to `offered`, once. */
-    which(which: WhichNetwork, offered: (offered: Offered) => void): void;
     /** Stops everything; the window is left as it is. */
     stop(): void;
 };
@@ -143,11 +141,6 @@ export const otherWindow = (windows: Windows, every: (run: () => void, ms: numbe
         if (message.type === "heard") {
             waiting.heard = true;
             quiet();
-        } else if (message.type === "offered") {
-            quiet();
-            const on = waiting.on;
-            waiting = null;
-            on(message);
         } else if (message.type === "answer") {
             quiet();
             const on = waiting.on;
@@ -163,7 +156,7 @@ export const otherWindow = (windows: Windows, every: (run: () => void, ms: numbe
             waiting.on(message);
         }
     });
-    const say = (message: Ask | Post | WhichNetwork, on: (message: Message) => void) => {
+    const say = (message: Ask | Post, on: (message: Message) => void) => {
         quiet();
         waiting = { id: message.id, heard: false, on };
         const once = () => {
@@ -196,7 +189,6 @@ export const otherWindow = (windows: Windows, every: (run: () => void, ms: numbe
         },
         isOpen: (to) => !!peer && !peer.closed && provider === to,
         ask: (ask, answered) => say(ask, (message) => message.type === "answer" && answered(message)),
-        which: (which, offered) => say(which, (message) => message.type === "offered" && offered(message)),
         post: (post, posted, wanted) =>
             say(post, (message) => {
                 if (message.type === "posted") posted(message);

@@ -351,17 +351,15 @@ pub struct NetworkToken {
     pub received_amount_today: String,
 }
 
-/// How far a connection to another network is.
+/// Whether a connection to another network can be used, as the relay
+/// app's row says.
 pub mod link {
-    /// This network's block producers accepted it, and its own block
-    /// producers stand behind what it says: tokens move.
+    /// Tokens move, and its block producers stand behind what it says.
     pub const CONNECTED: &str = "connected";
-    /// Accepted, but what it says rests on any ONE of its producers.
-    /// (Relay does not accept such a network today; kept for the day it
-    /// reports one.)
+    /// Tokens move; what it says rests on any ONE of its producers.
     pub const ONE_PRODUCER: &str = "one-producer";
-    /// Known here, and waiting for this network's block producers:
-    /// nothing moves yet.
+    /// Relay knows it and says the connection is not usable yet:
+    /// nothing moves.
     pub const PROPOSED: &str = "proposed";
 }
 
@@ -396,46 +394,15 @@ pub struct Network {
     pub received: String,
 }
 
-/// WHAT A NETWORK SAYS OF ITSELF TO ANOTHER NETWORK'S PAGE, so that it can
-/// be connected there: its id, what it calls itself (its own word until
-/// proven there), and the two things proven there: that its block
-/// producers are its own (`claim`) and its name (`name`; empty: it has
-/// none it can prove yet).
+/// A RELAY TO THE NETWORK AT AN ADDRESS (`relay_to`): the network, and
+/// whether the relay app says the connection can be used.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Offer {
+pub struct RelayTo {
+    /// Its id, hex.
     pub chain: String,
+    /// The name it confirmed here; empty: none yet.
     pub name: String,
-    pub claim: Vec<u8>,
-    pub name_proof: Vec<u8>,
-}
-
-/// WHAT AN OFFER SAYS, read here before anything is signed: nothing is
-/// proven yet (relay checks it when it is connected).
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Offered {
-    pub chain: String,
-    /// It is this network itself: there is nothing to connect.
-    pub this_network: bool,
-    /// This network knows it already, and how far that is ([`link`]);
-    /// empty: it does not.
-    pub known: String,
-    /// The name it has confirmed here, where it is known; empty otherwise.
-    pub name_here: String,
-    /// Changes of its block producers since its first block.
-    pub changes: u32,
-    /// What it says rests on any ONE of its producers.
-    pub any_one_producer: bool,
-}
-
-/// What became of `connect`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Connected {
-    pub chain: String,
-    /// The name proven with it; empty: none could be.
-    pub name: String,
-    /// It was known here already: nothing was signed for it.
-    pub held: bool,
-    pub text: String,
+    pub usable: bool,
 }
 
 /// What became of `take` or of `take_back`.
@@ -695,24 +662,19 @@ interface! {
         fn take(token: u32) -> Receipt;
 
         // ---- the front page: the networks ----
-        /// THE OTHER NETWORKS THIS ONE KNOWS, each as its card shows it:
-        /// what the chain says (public: for anybody, signed in or not),
-        /// with the address this device reaches it at.
+        /// THE OTHER NETWORKS THE RELAY APP KNOWS, each with the tokens that
+        /// crossed and their totals (public: for anybody, signed in or
+        /// not), and the address this device reaches it at.
         fn networks() -> Vec<Network>;
-        /// ON THE NETWORK ASKED ABOUT (its window): what it says of itself
-        /// for another network to connect it. Read only; nobody signed in
-        /// is needed.
-        fn offer() -> Offer;
-        /// What an offer says, before anything is signed.
-        fn offered(claim: Vec<u8>) -> Offered;
-        /// CONNECTS ANOTHER NETWORK HERE, in ONE transaction of the
-        /// signed-in account: the relay app's plugin is asked, through the
-        /// host, to register it on its proof and to set its proven name;
-        /// relay's plugin adds its own actions and the bridge adds none.
-        /// `provider`: the address the person typed for it, kept on this
-        /// device. The network is then known here and waits for this
-        /// network's block producers.
-        fn connect(claim: Vec<u8>, name_proof: Vec<u8>, provider: String) -> Connected;
+        /// IS THERE A RELAY TO THE NETWORK AT `address`? Asked of the
+        /// relay app's plugin (its `need`), through the host. Where there
+        /// is one, it is answered. WHERE THERE IS NONE the relay app
+        /// writes the request down, asks for its own page, and this call
+        /// ends with its `needs-user`: making the relay is the relay
+        /// app's own transaction on its own page, and the bridge adds
+        /// nothing. `back`: the path on the bridge's site the person is
+        /// returned to; the page asks again there.
+        fn relay_to(address: String, back: String) -> RelayTo;
 
         // ---- everywhere ----
         fn holdings() -> Holdings;

@@ -10,31 +10,17 @@
 export type Route =
     | { page: "home" }
     | { page: "send" }
-    | { page: "history" }
-    | { page: "add"; domain: string }
-    | { page: "network"; name: string };
+    | { page: "history" };
 
-/** Where Send lives, History lives, the way to add a network, and a network's own page. */
+/** Where Send lives and History lives. */
 export const SEND = "/send";
 export const HISTORY = "/history";
-export const ADD = "/add";
-export const networkPath = (key: string) => `/network/${encodeURIComponent(key)}`;
-export const addPath = (domain: string) => (domain ? `${ADD}?network=${encodeURIComponent(domain)}` : ADD);
 
 export const routeOf = (where: { pathname: string; search: string }): Route => {
     const path = where.pathname.replace(/\/+$/, "") || "/";
     const asked = new URLSearchParams(where.search);
     if (path === SEND) return { page: "send" };
     if (path === HISTORY || path === "/account" || path === "/receive") return { page: "history" };
-    if (path === ADD) return { page: "add", domain: (asked.get("network") ?? "").trim().slice(0, 260) };
-    const network = /^\/network\/([^/]{1,300})$/.exec(path);
-    if (network) {
-        try {
-            return { page: "network", name: decodeURIComponent(network[1]) };
-        } catch {
-            return { page: "home" };
-        }
-    }
     if (path === "/") {
         // The addresses given out while `/` was the whole bridge.
         if (asked.get("back")?.startsWith("take")) return { page: "history" };

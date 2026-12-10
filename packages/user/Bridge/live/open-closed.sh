@@ -166,7 +166,8 @@ fi
 
 mkdir -p "$(dirname "$WORK")"
 echo "== booting the two networks into $WORK (a few minutes)"
-HOST_A=$OPEN PORT_A=$PORT_OPEN NAME_A=open-net HOST_B=$CLOSED PORT_B=$PORT_CLOSED NAME_B=closed-net CARRY=$CARRY \
+HOST_A=$OPEN PORT_A=$PORT_OPEN NAME_A=open-net DESC_A="An open network: anyone can make an account." \
+    HOST_B=$CLOSED PORT_B=$PORT_CLOSED NAME_B=closed-net DESC_B="A members' network: accounts are by invitation." CARRY=$CARRY \
     "$HERE/two-chains.sh" "$BUILD" "$WORK" > "$WORK.boot.log" 2>&1 || { tail -5 "$WORK.boot.log" >&2; echo "the boot failed; see $WORK.boot.log" >&2; back >&2; exit 1; }
 mv "$WORK.boot.log" "$WORK/boot.log"
 grep '^chain ' "$WORK/boot.log" | sort -u
