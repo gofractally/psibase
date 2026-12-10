@@ -42,23 +42,24 @@ pub fn relay_host(root: &str) -> String {
 pub fn merkle_host(root: &str) -> String {
     format!("merkle.{root}")
 }
-/// The host a network's logo is fetched from: its `branding` site.
-pub fn branding_host(root: &str) -> String {
-    format!("branding.{root}")
+/// The host a network's content is fetched from: its content store.
+pub fn ipfs_host(root: &str) -> String {
+    format!("ipfs.{root}")
 }
 
-/// THE IMAGE A NETWORK SERVES AS ITS LOGO: the bytes at `/network_logo`
-/// on its branding site, at most `most` of them. UNTRUSTED: the caller
-/// checks them against the hash this chain holds. A host that is not on
-/// the person's list is `not-allowed`, in words that name it. Nothing:
-/// that site has no such file, or it is longer than `most`.
-pub async fn logo(root: &str, most: usize) -> Result<Option<Vec<u8>>> {
-    let at = branding_host(root);
-    let request = OutsideRequest { method: "GET".to_string(), path: "/network_logo".to_string(), content_type: String::new(), body: Vec::new() };
+/// CONTENT A NETWORK SERVES BY ITS ID: the bytes at `/ipfs/<id>` on its
+/// content store, at most `most` of them. UNTRUSTED: the caller checks
+/// them against the id. A host that is not on the person's list is
+/// `not-allowed`, in words that name it. Nothing: that store has no such
+/// content, asks who is asking (a node that lets no visitor read without
+/// a session answers 401 there), or what it has is longer than `most`.
+pub async fn content(root: &str, id: &str, most: usize) -> Result<Option<Vec<u8>>> {
+    let at = ipfs_host(root);
+    let request = OutsideRequest { method: "GET".to_string(), path: format!("/ipfs/{id}"), content_type: String::new(), body: Vec::new() };
     let answer = match host::outside(&at, request).await {
         Ok(answer) => answer,
         Err(why) if why.kind() == kind::NOT_ALLOWED => {
-            return Err(Error::of(kind::NOT_ALLOWED, format!("{at} is not on your list of outside hosts for {} through relay. It is where that network's logo is fetched from", host::origin())));
+            return Err(Error::of(kind::NOT_ALLOWED, format!("{at} is not on your list of outside hosts for {} through relay. It is where that network's profile and icon are fetched from", host::origin())));
         }
         Err(why) => return Err(why),
     };

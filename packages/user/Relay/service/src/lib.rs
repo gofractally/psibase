@@ -64,14 +64,12 @@ pub mod tables {
         /// has been proven. It is that line of producers' own word:
         /// attested, not unique, and as old as `nameTime` says.
         pub name: String,
-        /// WHAT THE CHAIN SAYS OF ITSELF, from the same name event as
-        /// `name`: one line of plain text, at most 80 characters; empty:
-        /// nothing. Its own producers' word, as the name is.
-        pub description: String,
-        /// THE SHA-256 OF THE CHAIN'S LOGO, from the same name event; none:
-        /// it has no logo. The image is not here: it is fetched from that
-        /// chain and checked against this.
-        pub logo: Option<Checksum256>,
+        /// THE CONTENT ID OF THE CHAIN'S PROFILE DOCUMENT, from the same
+        /// name event as `name`: 36 bytes, or empty for none. The document
+        /// (what the chain says of itself: a display name, a description,
+        /// an icon, links) is not here: it is fetched, from anywhere, and
+        /// checked against this.
+        pub profile: Vec<u8>,
         /// The serial of the name event it is from; 0: none.
         pub nameSerial: u32,
         /// That event's time, seconds since 1970, by the other chain's
@@ -355,8 +353,7 @@ pub mod service {
                 chain: proven.chain,
                 start: proven.consensus,
                 name: String::new(),
-                description: String::new(),
-                logo: None,
+                profile: Vec::new(),
                 nameSerial: 0,
                 nameTime: 0,
                 consensus: proven.consensus,
@@ -625,10 +622,10 @@ pub mod service {
     }
 
     /// SETS WHAT A CHANNEL'S CHAIN CALLS ITSELF, on a proof. Anyone may
-    /// call. `serial`, `time`, `name`, `description`, `logo`: the value
-    /// of the name event the other chain's Branding service emitted (the
-    /// description is what it says of itself, and may be empty; the logo
-    /// is the SHA-256 of its logo image, or none). relay computes that
+    /// call. `serial`, `time`, `name`, `profile`: the value of the name
+    /// event the other chain's Branding service emitted (the profile is
+    /// the content id of its profile document, 36 bytes, or empty for
+    /// none). relay computes that
     /// event's leaf itself (emitter `branding`, the key `name`, the pssz
     /// of the three) and requires it among the leaves `events` proves
     /// under a checkpoint of THIS channel, as `accept` requires a
@@ -643,19 +640,19 @@ pub mod service {
     /// one), and not that it still is (nothing removes a name the chain
     /// has since changed: `nameTime` says how old it is).
     #[action]
-    fn setName(channel: ChannelId, checkpoint: Option<CheckpointClaim>, events: EventsClaim, serial: u32, time: i64, name: String, description: String, logo: Option<Checksum256>) {
+    fn setName(channel: ChannelId, checkpoint: Option<CheckpointClaim>, events: EventsClaim, serial: u32, time: i64, name: String, profile: Vec<u8>) {
         if name.len() > relay_core::MAX_NAME || serial == 0 {
             abort_message("that is not a name event: a name is an account name, and its serial is at least 1");
         }
-        if !relay_core::is_description(&description) {
-            abort_message("that is not a name event: a description is one line of plain text, at most 80 characters");
+        if !profile.is_empty() && !relay_core::is_content_id(&profile) {
+            abort_message("that is not a name event: a profile is named by the content id of one raw chunk, 36 bytes");
         }
         let table = ChainTable::read_write();
         let Some(row) = table.get_index_pk().get(&channel) else {
             abort_message("there is no such channel");
         };
         let leaves = leaves_proven(&row, checkpoint, events, now());
-        let event = relay_core::NameEvent { serial, time, name, description, logo };
+        let event = relay_core::NameEvent { serial, time, name, profile };
         if !leaves.contains(&relay_core::name_leaf(&event)) {
             abort_message("that name is not among the leaves proven: only what the chain's branding service emitted names it");
         }
@@ -665,11 +662,51 @@ pub mod service {
             return;
         }
         row.name = event.name;
-        row.description = event.description;
-        row.logo = event.logo;
+        row.profile = event.profile;
         row.nameSerial = serial;
         row.nameTime = time;
         table.put(&row).unwrap();
+    }
+
+    /// KEEPS A CHANNEL'S PROFILE IN THIS CHAIN'S OWN CONTENT STORE, so that
+    /// every device here reads it with no call to another network.
+    /// Anyone may call, and pays for the storage (the content store bills
+    /// the transaction's payer). `document`: the profile document, whose
+    /// content id must be the one the channel holds (one raw chunk, at
+    /// most 16 KiB). `icon`: the image the document names as its `icon`,
+    /// if it names one and the caller has it: its content id must be that
+    /// one (one raw chunk, at most 32 KiB). Each is stored under this
+    /// account's files (`profile-<id>`, `icon-<id>`), where it stays.
+    ///
+    /// Nothing is trusted but the two hashes: the bytes are the ones
+    /// proven, whoever hands them in.
+    #[action]
+    fn keep(channel: ChannelId, document: Vec<u8>, icon: Option<Vec<u8>>) {
+        let Some(row) = ChainTable::read().get_index_pk().get(&channel) else {
+            abort_message("there is no such channel");
+        };
+        if document.len() > relay_core::MAX_PROFILE || row.profile.is_empty() || relay_core::content_id(&document) != row.profile {
+            abort_message("that is not the profile document proven for the channel");
+        }
+        let store = |name: &str, content: Vec<u8>| {
+            let id = ipfs_core::Cid::of_chunk(&content);
+            // The objective tier: the one that is certain to be kept.
+            ipfs::Wrapper::call().putChunks(vec![ipfs::ChunkIn { hash: id.digest, data: content }], 0);
+            ipfs::Wrapper::call().setPath(format!("{name}-{id}"), id.to_string());
+        };
+        if let Some(icon) = icon {
+            // The icon the document names: its `icon` member, a content
+            // id in text.
+            let named = psio::pjson::decode(&document).ok().and_then(|value| match value {
+                psio::pjson::Value::Object(members) => members.into_iter().find(|(name, _)| *name == b"icon").and_then(|(_, value)| value.as_str()).and_then(ipfs_core::Cid::parse),
+                _ => None,
+            });
+            if icon.len() > relay_core::MAX_ICON || named != Some(ipfs_core::Cid::of_chunk(&icon)) || !named.is_some_and(|id| id.is_raw()) {
+                abort_message("that is not the icon the profile document names");
+            }
+            store("icon", icon);
+        }
+        store("profile", document);
     }
 
     /// THE ONE CHECK OF A RECORD AGAINST ITS PROOF, the same for

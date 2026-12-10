@@ -31,31 +31,19 @@ mod tables {
         fn by_key(&self) {}
     }
 
-    /// A SHORT DESCRIPTION OF THE NETWORK, in its own words: plain text,
-    /// at most [`crate::MAX_DESCRIPTION`] characters. No row: none, which
-    /// is the empty text. It goes out with the name, in the name event.
-    #[table(name = "DescriptionTable", index = 2)]
-    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct Description {
-        pub description: String,
-    }
-
-    impl Description {
-        #[primary_key]
-        fn by_key(&self) {}
-    }
-
-    /// THE NETWORK'S LOGO, AS IT IS PROVEN: the SHA-256 of the image this
-    /// service stored at `/network_logo` on its own site. No row: no logo.
-    /// It goes out with the name, in the name event, so that whoever
-    /// fetches the image elsewhere can check it.
-    #[table(name = "LogoTable", index = 3)]
+    /// THE NETWORK'S PROFILE, AS IT IS PROVEN: the content id of its
+    /// profile document (a pjson document in the content store, `ipfs`;
+    /// the id the IPFS tools give its bytes: one raw chunk, CIDv1,
+    /// sha2-256; 36 bytes). No row: no profile. The id goes out with the
+    /// name, in the name event: the document is then fetched from
+    /// anywhere and checked against it.
+    #[table(name = "ProfileTable", index = 2)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct Logo {
-        pub hash: psibase::Checksum256,
+    pub struct Profile {
+        pub id: Vec<u8>,
     }
 
-    impl Logo {
+    impl Profile {
         #[primary_key]
         fn by_key(&self) {}
     }
@@ -83,28 +71,30 @@ pub struct NameEvent {
     pub time: i64,
     /// The network's name: an account name.
     pub name: String,
-    /// What the network says of itself: plain text, at most
-    /// [`MAX_DESCRIPTION`] characters; empty: nothing.
-    pub description: String,
-    /// The SHA-256 of the network's logo (the image at `/network_logo` on
-    /// the `branding` site); none: it has no logo.
-    pub logo: Option<psibase::Checksum256>,
+    /// The content id of the network's profile document, 36 bytes (CIDv1,
+    /// a raw leaf, sha2-256: `01 55 12 20` and the SHA-256 of the
+    /// document); empty: it has none. The document is pjson, in the
+    /// network's content store by that id; what it holds is a convention
+    /// (`PROFILE.md`), not this service's to check.
+    pub profile: Vec<u8>,
 }
+
+/// The most bytes a profile document has: one chunk, and small enough to
+/// travel in an action and a plugin call.
+pub const MAX_PROFILE: usize = 16 * 1024;
 
 /// The most bytes a network's logo has.
 pub const MAX_LOGO: usize = 32 * 1024;
 
-/// Where the logo is served, on the `branding` account's site.
-pub const LOGO_PATH: &str = "/network_logo";
+/// Where the profile document and the logo are in the `branding`
+/// account's files in the content store. (Each is found by its id; the
+/// path is what keeps it stored.)
+pub const PROFILE_PATH: &str = "network_profile";
+pub const LOGO_PATH: &str = "network_logo";
 
-/// The most characters a network's description has.
-pub const MAX_DESCRIPTION: usize = 80;
-
-/// Whether `text` may be a network's description: at most
-/// [`MAX_DESCRIPTION`] characters, none of them a control character (one
-/// line of plain text).
-pub fn is_description(text: &str) -> bool {
-    text.chars().count() <= MAX_DESCRIPTION && !text.chars().any(char::is_control)
+/// Whether these bytes begin as a PNG, a JPEG or a WebP image does.
+pub fn is_image(bytes: &[u8]) -> bool {
+    matches!(bytes, [0x89, b'P', b'N', b'G', ..] | [0xff, 0xd8, 0xff, ..] | [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..])
 }
 
 /// The key of the name event: the four bytes `name`.
@@ -173,73 +163,98 @@ mod service {
         Wrapper::emit().history().networkNameChanged(name);
     }
 
-    /// Sets what the network says of itself, shown beside its name
-    /// wherever the name is: one line of plain text, at most 80
-    /// characters; empty removes it. Only the `branding` account. A
+    /// Stores one chunk in the content store under this account's files
+    /// at `path`, in the objective tier (the replicated tier is not yet a
+    /// place that is certain to be kept), and answers its content id. The
+    /// storage is the transaction's payer's, by the content store's rule.
+    fn stored(path: &str, content: Vec<u8>) -> ipfs_core::Cid {
+        let id = ipfs_core::Cid::of_chunk(&content);
+        ipfs::Wrapper::call().putChunks(vec![ipfs::ChunkIn { hash: id.digest, data: content }], 0);
+        ipfs::Wrapper::call().setPath(path.to_string(), id.to_string());
+        id
+    }
+
+    /// The document as the network's profile: checked, stored, recorded,
+    /// and emitted with the name.
+    fn profile_is(document: Vec<u8>) {
+        assert_eq!(get_sender(), SERVICE, "Only the 'branding' account is authorized to set network branding");
+        if document.is_empty() || document.len() > crate::MAX_PROFILE {
+            abort_message("a network's profile is a document of at most 16 KiB");
+        }
+        if psio::pjson::validate(&document).is_err() {
+            abort_message("a network's profile is a pjson document");
+        }
+        let table = ProfileTable::new();
+        let id = ipfs_core::Cid::of_chunk(&document).to_bytes().to_vec();
+        if table.get_index_pk().get(&()).is_some_and(|held| held.id == id) {
+            return;
+        }
+        stored(crate::PROFILE_PATH, document);
+        table.put(&Profile { id }).unwrap();
+        let name = NetworkNameTable::read().get_index_pk().get(&()).unwrap_or_default().name;
+        emit_name(&name);
+    }
+
+    /// SETS THE NETWORK'S PROFILE: one pjson document of at most 16 KiB,
+    /// which says whatever the network says of itself (`PROFILE.md` has
+    /// the members pages read: `name`, `description`, `icon`, `about`,
+    /// `links`; anything else is kept and ignored). Only the `branding`
+    /// account. The document is stored in the content store (`ipfs`)
+    /// under this account's files; the chain keeps its content id, and a
     /// change is emitted at once with the name, as a new name event, so
-    /// that another chain can be shown a proof of it.
+    /// that another chain can be shown a proof of which document it is.
+    /// The same document again emits nothing.
     #[action]
     #[allow(non_snake_case)]
-    fn setDescription(description: String) {
-        assert_eq!(get_sender(), SERVICE, "Only the 'branding' account is authorized to set network branding");
-        if !crate::is_description(&description) {
-            abort_message("a network's description is one line of plain text, at most 80 characters");
-        }
-        let table = DescriptionTable::new();
-        if table.get_index_pk().get(&()).unwrap_or_default().description == description {
-            return;
-        }
-        match description.is_empty() {
-            true => table.erase(&()),
-            false => table.put(&Description { description }).unwrap(),
-        }
-        let name = NetworkNameTable::read().get_index_pk().get(&()).unwrap_or_default().name;
-        emit_name(&name);
+    fn setProfile(document: Vec<u8>) {
+        profile_is(document);
     }
 
-    /// Sets the network's logo: a PNG, JPEG or WebP image of at most 32
-    /// KiB, stored at `/network_logo` on this account's site. Only the
-    /// `branding` account. Its SHA-256 is kept and is emitted at once
-    /// with the name, as a new name event, so that another chain can be
-    /// shown a proof of which image it is. The same image again emits
-    /// nothing.
+    /// As `setProfile`, from the document as JSON text: it is turned into
+    /// pjson here. For a person or a script, which write JSON.
     #[action]
     #[allow(non_snake_case)]
-    fn setLogo(contentType: String, content: Vec<u8>) {
-        assert_eq!(get_sender(), SERVICE, "Only the 'branding' account is authorized to set network branding");
-        use psibase::image_content_type as image;
-        let kind = image::parse(&contentType).filter(|kind| [image::PNG, image::JPEG, image::WEBP].contains(kind)).and_then(image::mime);
-        let Some(kind) = kind else {
-            abort_message("a network's logo is a PNG, JPEG or WebP image");
+    fn setProfileJson(text: String) {
+        let Ok(document) = psio::pjson_json::from_json(&text) else {
+            abort_message("that is not JSON text");
         };
-        if content.is_empty() || content.len() > crate::MAX_LOGO {
-            abort_message("a network's logo is at most 32 KiB");
-        }
-        let hash = sha256(&content);
-        Sites::call().storeSys(crate::LOGO_PATH.to_string().into(), kind.to_string(), None, content.into());
-        let table = LogoTable::new();
-        if table.get_index_pk().get(&()).is_some_and(|held| held.hash == hash) {
-            return;
-        }
-        table.put(&Logo { hash }).unwrap();
-        let name = NetworkNameTable::read().get_index_pk().get(&()).unwrap_or_default().name;
-        emit_name(&name);
+        profile_is(document);
     }
 
-    /// Removes the network's logo. Only the `branding` account. Emitted
-    /// at once with the name; with no logo set it does nothing.
+    /// Removes the network's profile: the document leaves this account's
+    /// files in the content store. Only the `branding` account. Emitted
+    /// at once with the name; with no profile set it does nothing.
     #[action]
     #[allow(non_snake_case)]
-    fn removeLogo() {
+    fn removeProfile() {
         assert_eq!(get_sender(), SERVICE, "Only the 'branding' account is authorized to set network branding");
-        let table = LogoTable::new();
+        let table = ProfileTable::new();
         if table.get_index_pk().get(&()).is_none() {
             return;
         }
-        Sites::call().remove(crate::LOGO_PATH.to_string().into());
+        ipfs::Wrapper::call().unpin(crate::PROFILE_PATH.to_string());
         table.erase(&());
         let name = NetworkNameTable::read().get_index_pk().get(&()).unwrap_or_default().name;
         emit_name(&name);
+    }
+
+    /// STORES AN IMAGE FOR THE NETWORK'S LOGO and answers its content id
+    /// in text (`bafkrei…`): a PNG, JPEG or WebP image (told by its first
+    /// bytes) of at most 32 KiB, kept in the content store under this
+    /// account's files. Only the `branding` account. A CONVENIENCE: it
+    /// proves nothing by itself. The logo other chains are shown is the
+    /// one the profile document names (`icon`: this id).
+    #[action]
+    #[allow(non_snake_case)]
+    fn setLogo(content: Vec<u8>) -> String {
+        assert_eq!(get_sender(), SERVICE, "Only the 'branding' account is authorized to set network branding");
+        if content.is_empty() || content.len() > crate::MAX_LOGO {
+            abort_message("a network's logo is at most 32 KiB");
+        }
+        if !crate::is_image(&content) {
+            abort_message("a network's logo is a PNG, JPEG or WebP image");
+        }
+        stored(crate::LOGO_PATH, content).to_string()
     }
 
     fn status() -> StatusRow {
@@ -254,7 +269,7 @@ mod service {
         sha256(&psio::to_pssz(&status.consensus.current))
     }
 
-    /// Emits the name and the description as a merkle event (emitter
+    /// Emits the name and the profile's id as a merkle event (emitter
     /// this service, key `name`, value `NameEvent`), and writes down that
     /// it did. Nothing here depends on what the emission answers.
     fn emit_name(name: &str) {
@@ -262,8 +277,8 @@ mod service {
         let serial = table.get_index_pk().get(&()).map_or(0, |row| row.serial) + 1;
         let status = status();
         let time = status.current.time.floor::<psio::time::Seconds>().ticks();
-        let description = DescriptionTable::read().get_index_pk().get(&()).unwrap_or_default().description;
-        services::merkle::Wrapper::call().emit(0, crate::NAME_KEY.to_vec(), psio::to_pssz(&crate::NameEvent { serial, time, name: name.to_string(), description, logo: LogoTable::read().get_index_pk().get(&()).map(|logo| logo.hash) }), crate::NAME_DAYS);
+        let profile = ProfileTable::read().get_index_pk().get(&()).map(|profile| profile.id).unwrap_or_default();
+        services::merkle::Wrapper::call().emit(0, crate::NAME_KEY.to_vec(), psio::to_pssz(&crate::NameEvent { serial, time, name: name.to_string(), profile }), crate::NAME_DAYS);
         table.put(&Emitted { serial, time, consensus: consensus_now(&status) }).unwrap();
     }
 
@@ -304,15 +319,11 @@ mod service {
 
     #[Object]
     impl Query {
-        /// The SHA-256 of the network's logo (hex), the image at
-        /// `/network_logo` on this site; null: it has none.
-        async fn network_logo(&self) -> Option<String> {
-            LogoTable::read().get_index_pk().get(&()).map(|logo| logo.hash.iter().map(|b| format!("{b:02x}")).collect())
-        }
-
-        /// What the network says of itself; empty: nothing.
-        async fn network_description(&self) -> String {
-            DescriptionTable::read().get_index_pk().get(&()).unwrap_or_default().description
+        /// The content id of the network's profile document, in text
+        /// (`bafkrei…`): the document is `ipfs.<this network>/ipfs/<id>`.
+        /// Null: it has none.
+        async fn network_profile(&self) -> Option<String> {
+            ProfileTable::read().get_index_pk().get(&()).and_then(|profile| ipfs_core::Cid::from_bytes(&profile.id)).map(|id| id.to_string())
         }
 
         async fn network_name(&self) -> String {

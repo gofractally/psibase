@@ -12,10 +12,15 @@ server = "branding"
 plugins = ["branding-plugin"]
 
 [dependencies]
-psio.workspace = true
+# pjson: the profile document is checked to be one, and made from JSON text.
+psio = { workspace = true, features = ["pjson"] }
 psibase.workspace = true
 psibase_service.workspace = true
 psibase_macros.workspace = true
+# The network's logo is stored through the content store, and named by
+# its content id.
+ipfs = { path = "../../Ipfs/service", version = "0.29.0" }
+ipfs-core = { path = "../../Ipfs/core", version = "0.29.0" }
 async-graphql.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -25,4 +30,5 @@ psibase-user-workspace-hack.workspace = true
 branding-pkg = { path = "..", version = "0.29.0" }
 # The name is emitted as a merkle event.
 merkle-pkg = { path = "../../Merkle", version = "0.29.0" }
+ipfs-pkg = { path = "../../Ipfs", version = "0.29.0" }
 serde_json.workspace = true
