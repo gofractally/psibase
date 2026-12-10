@@ -1716,7 +1716,9 @@ namespace psibase::net
 
       // \pre _state == leader
       // \pre no pending block
-      // \post pending block
+      // \post pending block, or none if the block could not be opened:
+      // the block timer is armed all the same, and produce_block tries
+      // again when the block's time is over
       void start_leader()
       {
          assert(_state == producer_state::leader);
@@ -1731,10 +1733,34 @@ namespace psibase::net
                                      floor2(Timer::clock_type::now(), _block_interval));
          _block_timer.expires_at(block_start + _block_interval);
          auto commit_index = chain().commit_index();
-         chain().start_block(TimePointSec{duration_cast<Seconds>(block_start.time_since_epoch())},
-                             self, current_term, commit_index);
+         bool started      = false;
+         try
+         {
+            chain().start_block(
+                TimePointSec{duration_cast<Seconds>(block_start.time_since_epoch())}, self,
+                current_term, commit_index);
+            started = true;
+         }
+         catch (std::exception& e)
+         {
+            // The block could not be opened. A node that has no reference
+            // of the state delta of its head does not produce
+            // (doc/consensus/state-deltas.md, section 1, rule 6, and the
+            // table of section 6: it logs it and neither runs nor
+            // produces the next block). The exception must not leave
+            // here: the caller is the handler of the block timer, or of
+            // a message that made this node the leader, and an exception
+            // out of a handler ends the node. As the Rust node
+            // (producer.rs, start_leader): nothing is left open, it is
+            // logged, the node stays the leader with no block open, and
+            // the timer tries again one block time later.
+            if (chain().getBlockContext())
+               chain().abort_block();
+            PSIBASE_LOG(consensus().logger, error) << "Failed to start a block: " << e.what();
+         }
          // A new block: what was deferred in the last one is offered again.
-         retry_deferred_transactions();
+         if (started)
+            retry_deferred_transactions();
          _block_timer.async_wait(
              [this, saved_leader_cancel = _leader_cancel](const std::error_code& ec)
              {
@@ -1743,14 +1769,16 @@ namespace psibase::net
                    produce_block();
                 }
              });
-         schedule_process_transactions();
+         if (started)
+            schedule_process_transactions();
       }
 
       // The open block ends here: it is finished and goes to the peers, and
       // the next one is opened (start_leader), unless this producer may not
       // sign and stands down.
       // \pre _state == leader
-      // \pre pending block
+      // \pre pending block, or none because the last start_leader could
+      // not open one: then this is the next attempt
       void produce_block()
       {
           // A block is a signed consensus message like the others
@@ -1779,6 +1807,12 @@ namespace psibase::net
           if (!save_consensus_record())
           {
              stand_down();
+             return;
+          }
+          if (!chain().getBlockContext())
+          {
+             // The last start_leader could not open a block.
+             start_leader();
              return;
           }
           if (auto* b = chain().finish_block([this](const BlockHeaderState* state)
@@ -1836,7 +1870,9 @@ namespace psibase::net
             ++_leader_cancel;
             _block_timer.cancel();
             PSIBASE_LOG(consensus().logger, info) << log_message;
-            chain().abort_block();
+            // (none is open if the last start_leader could not open one)
+            if (chain().getBlockContext())
+               chain().abort_block();
          }
       }
 
@@ -2286,8 +2322,11 @@ namespace psibase::net
             consensus().set_producers(std::move(producers));
             network().on_producer_change();
          }
-         if (_state == producer_state::leader &&
-             chain().getBlockContext()->current.header.previous != head.blockId)
+         // (a leader with no block open: its last start_leader could not
+         // open one, and it tries again on the new head)
+         if (auto* bc = chain().getBlockContext();
+             _state == producer_state::leader &&
+             (!bc || bc->current.header.previous != head.blockId))
          {
             stop_leader("Pending block aborted because the head block changed");
             start_leader();
