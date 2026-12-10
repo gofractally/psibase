@@ -1031,6 +1031,11 @@ fn run_with(
     if keys != 0 {
         log::info!(target: "psinode", "Checked {keys} keys");
     }
+    // A node that joins by state deltas itself (`delta_join.rs`): its
+    // database is brought to the block before the trusted one before
+    // anything of the node is on it. The join has the store to itself and
+    // closes it again.
+    crate::delta_join::join(settings, &options.rust.delta_sync)?;
     let (system_context, shared) = open_database(settings)?;
     // The merge thread (doc/consensus/state-deltas.md, section 12): it
     // merges block deltas as their blocks become irreversible and writes

@@ -19,7 +19,7 @@ a checkpoint. There is no other snapshot format in this design.
 | Canonical delta bytes, IPFS file id, 1 MiB chunks | state-deltas.md 2 to 4 | Yes |
 | Merging on a schedule every node derives from the chain: fan-out F, lowest level L, rate R; checkpoint = last block of a level-L range (every F^L blocks; 256 at F = 16, L = 2) once irreversible; the base moves when what follows reaches half of it; a merge's result takes its place at a checkpoint fixed when the merge is decided | state-deltas.md 10, 11 | Yes; F, L, R are node settings, not chain state |
 | The delta set: one IPFS directory block naming every delta up to the checkpoint; set id = its sha256 | book, "The delta set" | Yes; the schedule of decided merges travels beside the set, not in it as `pending` |
-| Joining from a set, then the block deltas after it, then running blocks | state-deltas.md 12 | Yes, by the tool `psinode-rs-delta-sync` filling a database from ONE peer's admin stream before the node starts. Unattested: the set id is that peer's word |
+| Joining from a set, then the block deltas after it, then running blocks | state-deltas.md 12 | Yes: by the node itself (`--delta-sync-from`, `--trusted-head`; step 1 of section 7, state-deltas.md 12, "In the node") and by the tool `psinode-rs-delta-sync`, from ONE peer's admin stream, before the node starts. Unattested: the set id is that peer's word |
 | A state loaded from a set carries the reference of its head's delta | state-deltas.md 6a | Yes |
 | Commit, then reveal: `DeltaCommit`, `deltaSet` in a header, two thirds | book, "Attesting" (decided: PB-N-O5, O12) | No |
 | Light validation of the headers a joiner is given | book, "Joining" | No |
@@ -138,7 +138,7 @@ block: two thirds of the producers refused to sign unless C5 held.
 
 | Step | Consensus change | Depends on |
 |---|---|---|
-| 1. Joining in the node from peers, unattested, tied to a block the operator names (L4 without steps 1 and 2) | No | Nothing: the night's work |
+| 1. Joining in the node from peers, unattested, tied to a block the operator names (L4 without steps 1 and 2) | No | BUILT (branch `claude/rs-sync`), from one peer, over that peer's admin listener: state-deltas.md 12, "In the node" |
 | 2. F, L, R as chain state; the `pending` entry inside the set | Yes (state) | Owner: PB-N-O46 |
 | 3. `DeltaCommit` rows and block member, `deltaSet` in the header, the reveal (section 3) | Yes (block and header format) | Owner: this file |
 | 4. Light validation of headers and the kept proof (L1) | No | Step 3 |

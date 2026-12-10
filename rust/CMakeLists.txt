@@ -587,6 +587,27 @@ set_tests_properties(rust-node-live-mounts PROPERTIES
     TIMEOUT 1800
 )
 
+# A node that joins by state deltas itself (doc/consensus/state-deltas.md,
+# section 12, "In the node"): psinode-rs nodes only, each reached through
+# the unix socket in its directory, nothing on TCP.
+# psinode/live/delta_join_live.py: one producer and joiners (killed part
+# way, far behind, a wrong trusted block, a changed byte), a producer that
+# joins, three and seven BFT producers. Its scratch directory is in /tmp
+# and removed when it ends; the nodes' logs are kept in
+# ${CMAKE_BINARY_DIR}/rust-node-live/delta-join when it fails.
+add_test(
+    NAME rust-node-live-delta-join
+    COMMAND ${rust_node_ci} delta-join --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
+            --psinode-rs ${rust_node_tools}/psinode-rs --pythonpath ${PSIBASE_PSIO_SOURCE_DIR}/python/src
+            --out ${CMAKE_BINARY_DIR}/rust-node-live/delta-join --time-limit 3000
+)
+set_tests_properties(rust-node-live-delta-join PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 3300
+)
+
 # Configuration changes, restart and shutdown through x-admin
 # (gofractally/psibase#2389; rust/node/psinode/ADMIN-CONFIG.md): one Rust
 # node, no C++ node, psinode/live/admin_config_live.py. It needs the

@@ -523,6 +523,46 @@ impl Job {
     }
 }
 
+/// The file of the schedule at `checkpoint` among the sets
+/// ([`Schedule::to_text`]), `<%08x>.state`.
+pub fn schedule_file(sets: &Path, checkpoint: u32) -> PathBuf {
+    sets.join(format!("{checkpoint:08x}.state"))
+}
+
+/// Keeps `schedule` beside the set of its checkpoint: written under
+/// another name and renamed when whole.
+pub fn keep_schedule(sets: &Path, schedule: &Schedule) -> Result<(), String> {
+    let Some(checkpoint) = schedule.checkpoint else { return Ok(()) };
+    let path = schedule_file(sets, checkpoint);
+    let partial = path.with_extension("state-partial");
+    std::fs::write(&partial, schedule.to_text())
+        .and_then(|()| std::fs::rename(&partial, &path))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The newest checkpoint below `before` whose schedule is kept in `sets`
+/// ([`keep_schedule`]), with that schedule. `None`: there is none.
+pub fn schedule_before(sets: &Path, before: u32) -> Option<Schedule> {
+    let mut found: Option<u32> = None;
+    for file in std::fs::read_dir(sets).ok()?.flatten() {
+        let name = file.file_name();
+        let Some(checkpoint) = name
+            .to_str()
+            .and_then(|name| name.strip_suffix(".state"))
+            .filter(|digits| digits.len() == 8)
+            .and_then(|digits| u32::from_str_radix(digits, 16).ok())
+        else {
+            continue;
+        };
+        if checkpoint < before && found.is_none_or(|best| checkpoint > best) {
+            found = Some(checkpoint);
+        }
+    }
+    let checkpoint = found?;
+    let text = std::fs::read_to_string(schedule_file(sets, checkpoint)).ok()?;
+    Schedule::from_text(&text, |_| None).ok().filter(|schedule| schedule.checkpoint == Some(checkpoint))
+}
+
 /// The schedule with the files. One owner.
 pub struct Merger {
     pub schedule: Schedule,
@@ -771,6 +811,10 @@ impl Merger {
             std::fs::create_dir_all(sets).map_err(|e| format!("{}: {e}", sets.display()))?;
             let path = sets.join(format!("{checkpoint:08x}.set"));
             std::fs::write(&path, &set.directory).map_err(|e| format!("{}: {e}", path.display()))?;
+            // The schedule at this checkpoint, beside its set: what a node
+            // that joins from this set (and not from the newest) is given
+            // to go on merging from.
+            keep_schedule(sets, &self.schedule)?;
         }
         self.keep_state()?;
         Ok(set)

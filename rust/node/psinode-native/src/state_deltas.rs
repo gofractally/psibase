@@ -568,7 +568,9 @@ pub fn apply_block_delta(
 ///    first block of a chain if the store has none);
 /// 3. the state after it says its head is that block, with the id the
 ///    header has as `previous`, and that id is the id of the header the
-///    state holds.
+///    state holds;
+/// 4. that block builds on the block the state was the state of before
+///    (the store's head, or the delta before it).
 ///
 /// All of them are applied in one transaction of the store with the move
 /// of the head (but a delta that changes the consensus begins and ends a
@@ -632,6 +634,15 @@ pub fn apply_block_deltas(
                 return Err(Error::msg("state delta: the state has no head block"));
             };
             check(new_head.header.blockNum == block_num, "state delta: the state is not the state of the delta's block")?;
+            // The block must build on the one whose state this is: a delta
+            // of another fork's block of the same number is named by that
+            // fork's header as well as this one is by its own.
+            if let Some(before) = status.as_ref().and_then(|status| status.head.as_ref()) {
+                check(
+                    new_head.header.previous == before.blockId,
+                    "state delta: the delta's block does not build on this node's head",
+                )?;
+            }
             check(
                 new_head.blockId == next_header.previous,
                 "state delta: the state is not the state of the block the next header builds on",
@@ -725,6 +736,43 @@ pub fn apply_set(
     deltas: &[&[u8]],
     checkpoint: u32,
 ) -> Result<Joined> {
+    apply_set_naming(system_context, writer, deltas, checkpoint, None)
+}
+
+/// The delta of a set's last block, which the set's state does not hold
+/// (`doc/consensus/state-deltas.md`, section 6): its canonical bytes, the
+/// header of the block after it, and where this node keeps its deltas.
+pub struct HeadDelta<'a> {
+    pub bytes: &'a [u8],
+    pub next_header: &'a psibase::BlockHeader,
+    pub store: Option<&'a Path>,
+}
+
+/// [`apply_set`], and in the same publication what names the delta of the
+/// checkpoint's own block is written to the head's entry: a node that
+/// stops at any point has either no state or a head whose delta it can
+/// name. Checked before anything is kept: the bytes are a delta of the
+/// checkpoint's block alone and the ones the next header names; that
+/// header is of the block after the checkpoint and builds on the head the
+/// set's state names. The bytes are kept in `store` and not applied (the
+/// set's state has them).
+pub fn apply_set_with_head_delta(
+    system_context: &crate::system_context::SystemContext,
+    writer: &crate::db::WriterPtr,
+    deltas: &[&[u8]],
+    checkpoint: u32,
+    head_delta: &HeadDelta<'_>,
+) -> Result<Joined> {
+    apply_set_naming(system_context, writer, deltas, checkpoint, Some(head_delta))
+}
+
+fn apply_set_naming(
+    system_context: &crate::system_context::SystemContext,
+    writer: &crate::db::WriterPtr,
+    deltas: &[&[u8]],
+    checkpoint: u32,
+    head_delta: Option<&HeadDelta<'_>>,
+) -> Result<Joined> {
     use psibase::{status_key, StatusRow};
     let shared = &system_context.shared_database;
     let mut times = [Duration::ZERO; 5];
@@ -760,12 +808,39 @@ pub fn apply_set(
         "delta set: the checkpoint is within a change of consensus; joining from such a set is not built",
     )?;
     database.set_prev_auth_services(None)?;
+    let named = match head_delta {
+        Some(head_delta) => {
+            let reference = state_delta::reference(head_delta.bytes);
+            let range = Reader::new(head_delta.bytes).map_err(|e| Error::msg(e.to_string()))?;
+            check(
+                range.first_block == checkpoint && range.last_block == checkpoint,
+                "delta set: not the delta of the checkpoint's own block",
+            )?;
+            check(
+                head_delta.next_header.previousDelta == Some(reference),
+                "delta set: the delta of the checkpoint's block is not the one the header of the next block names",
+            )?;
+            check(
+                head_delta.next_header.blockNum == checkpoint.wrapping_add(1) && head_delta.next_header.previous == head.blockId,
+                "delta set: the state is not the state of the block the next header builds on",
+            )?;
+            if let Some(directory) = head_delta.store {
+                write_stored(directory, &head.blockId, head_delta.bytes)
+                    .map_err(|e| Error::msg(format!("{}: {e}", directory.display())))?;
+            }
+            Some(reference)
+        }
+        None => None,
+    };
     times[1] = started.elapsed();
     let at = Instant::now();
     let revision = session.finish_revision(&head.blockId)?;
     times[3] = at.elapsed();
     let at = Instant::now();
-    shared.set_head(writer, revision)?;
+    match &named {
+        Some(reference) => shared.set_head_with_delta(writer, revision, reference)?,
+        None => shared.set_head(writer, revision)?,
+    }
     shared.remove_revisions(writer, &head.blockId)?;
     times[4] = at.elapsed();
     Ok(Joined { head, applied: total, times })
