@@ -104,6 +104,10 @@ namespace psibase::deltaAttest
    // the producer's number)
    std::vector<DeltaCommitRow> commits(Rows& rows);
 
+   // Whether the state holds a commit of `producer` to the checkpoint
+   // `through`
+   bool hasCommit(Rows& rows, BlockNum through, AccountNumber producer);
+
    // C8 and C9's record. `beforeIsWithinAChange`: the state after block
    // `num - 1` has a change of the producers pending (consensus.next,
    // read before this block promotes it). `irreversible`: the block's
