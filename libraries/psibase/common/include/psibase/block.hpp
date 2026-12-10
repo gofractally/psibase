@@ -394,6 +394,24 @@ namespace psibase
       friend bool operator==(const StateDeltaRef&, const StateDeltaRef&) = default;
    };
 
+   // A producer's commitment to the delta set it has at a checkpoint, made
+   // before any producer shows the set's id
+   // (doc/consensus/delta-set-attestation.md, section 3). It carries no
+   // claim: the key is the producer's block-signing key as the state has
+   // it at the block that includes the commit (C1).
+   struct DeltaCommit
+   {
+      AccountNumber producer;
+      // The checkpoint
+      BlockNum through = 0;
+      // sha256(set id, producer, through): 44 bytes are hashed
+      Checksum256 commit = {};
+      // The producer's signature
+      std::vector<char> proof;
+      PSIO_REFLECT(DeltaCommit, producer, through, commit, proof)
+      friend bool operator==(const DeltaCommit&, const DeltaCommit&) = default;
+   };
+
    // doc/consensus/header-v2.md
    struct BlockHeader
    {
@@ -494,6 +512,16 @@ namespace psibase
    {
       void pushTransaction(std::span<const char>                 transaction,
                            const std::vector<std::vector<char>>& subjectiveData);
+      // The block's record of failed events, after its last transaction
+      // (doc/consensus/header-v2.md, section 10): ff ff ff ff, where the
+      // length of a further transaction would stand and no transaction
+      // has that length, then le32(length) and the record. A block
+      // without the section feeds nothing.
+      void pushFailedEvents(std::span<const char> record);
+      // The block's commits to delta sets, after its last transaction and
+      // its record of failed events: fe ff ff ff, then le32(length) and
+      // the PSSZ of the list. A block without the section feeds nothing.
+      void pushDeltaCommits(std::span<const char> packed);
       void pushProofs(const std::vector<std::vector<char>>& proofs);
       // Both, of a transaction that has its subjective data (absent
       // counts as none)
@@ -527,12 +555,33 @@ namespace psibase
       // a block without its proofs section is the block's bytes without
       // it.
       std::optional<std::vector<std::vector<std::vector<char>>>> proofs;
-      PSIO_REFLECT(Block, header, transactions, subjectiveData, proofHash, proofs)
+      // The block's record of failed events (index requests that an
+      // index service did not index): a section of its own, written when
+      // the index threads have finished the block. Present exactly when
+      // an index request of the block failed. The header's trxHash
+      // covers it through the execution hash (header-v2.md, section 10).
+      std::optional<std::vector<char>> failedEvents;
+      // The commits to delta sets this block includes
+      // (delta-set-attestation.md, C2), in the order the block applies
+      // them. Present exactly when the block includes one. The header's
+      // trxHash covers the section through the execution hash, after the
+      // record of failed events.
+      std::optional<std::vector<DeltaCommit>> deltaCommits;
+      PSIO_REFLECT(Block,
+                   header,
+                   transactions,
+                   subjectiveData,
+                   proofHash,
+                   proofs,
+                   failedEvents,
+                   deltaCommits)
 
       // Transaction i as a SignedTransaction (with its subjective data;
       // with its proofs if the block has the section)
       SignedTransaction signedTransaction(std::size_t i) const;
-      // The execution hash of the two sections that are always there
+      // The execution hash: of the two sections that are always there
+      // and, where the block has them, of its record of failed events
+      // and of its commits to delta sets
       Checksum256 executionHash() const;
       // The hash of a proofs section
       static Checksum256 proofHashOf(const std::vector<std::vector<std::vector<char>>>& proofs);
