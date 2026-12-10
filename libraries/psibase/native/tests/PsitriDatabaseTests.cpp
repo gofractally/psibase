@@ -951,8 +951,8 @@ TEST_CASE("outside a section reads see what is published and writes are refused"
    REQUIRE(value(db, DbId::subjective, "a") == "two");
 }
 
-// The node's records (blockConfirm, producerChange, firstBlock): in the
-// node-local tree under their own bytes, written by native code only, read
+// The node's records (blockConfirm, producerChange, firstBlock,
+// deltaReveal): in the node-local tree under their own bytes, written by native code only, read
 // through a database as they are published, inside a section or not.
 TEST_CASE("the record databases are written by native code and read through a database",
           "[storage][psitri]")
@@ -970,7 +970,8 @@ TEST_CASE("the record databases are written by native code and read through a da
                          static_cast<char>(n >> 8), static_cast<char>(n)};
    };
 
-   for (DbId record : {DbId::blockConfirm, DbId::producerChange, DbId::firstBlock})
+   for (DbId record :
+        {DbId::blockConfirm, DbId::producerChange, DbId::firstBlock, DbId::deltaReveal})
    {
       REQUIRE(value(db, record, key(2)) == "<missing>");
       // no database session writes them, in a section or out of one
@@ -985,13 +986,16 @@ TEST_CASE("the record databases are written by native code and read through a da
    shared.kvPutSubjective(*writer, DbId::blockConfirm, span(key(300)), span("three hundred"));
    shared.kvPutSubjective(*writer, DbId::producerChange, span(key(5)), span("change"));
    shared.kvPutSubjective(*writer, DbId::firstBlock, span(key(2)), span("first"));
+   shared.kvPutSubjective(*writer, DbId::deltaReveal, span(key(7)), span("reveal"));
    // a row of a neighbour in the tree
    shared.kvPutSubjective(*writer, DbId::nativeSubjective, span(key(7)), span("other"));
 
    REQUIRE(value(db, DbId::blockConfirm, key(7)) == "seven");
    REQUIRE(value(db, DbId::producerChange, key(5)) == "change");
    REQUIRE(value(db, DbId::firstBlock, key(2)) == "first");
+   REQUIRE(value(db, DbId::deltaReveal, key(7)) == "reveal");
    REQUIRE(value(db, DbId::producerChange, key(7)) == "<missing>");
+   REQUIRE(value(db, DbId::deltaReveal, key(2)) == "<missing>");
 
    // in order of block number, and no other database's rows
    {
