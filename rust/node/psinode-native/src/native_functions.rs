@@ -1536,31 +1536,7 @@ impl Host for NativeFunctions {
             !db_mode.is_subjective && db_mode.is_sync && db_mode.index.is_none(),
             "index requests can only be made by a transaction",
         )?;
-        check(flags <= 1, "unknown index request flags")?;
-        check(thread < DbId::NUM_INDEX_THREADS, "no such index thread")?;
-        // (`events0` is the history index's until `x-index` takes index
-        // requests: INDEX-THREADS.md)
-        check(thread != 0, "index thread 0 takes no index requests")?;
-        check(
-            key.len as usize <= crate::index_threads::MAX_INDEX_KEY,
-            "index request key too long",
-        )?;
-        check(value.len as usize <= MAX_UI_EVENT_SIZE, "index request value too large")?;
-        // The work of a service that cannot fail is bounded by the number
-        // of its events and by their size: the same on every node.
-        if thread == psibase::IndexConfigRow::CANNOT_FAIL_INDEX_THREAD && value.len > psibase::IndexConfigRow::MAX_CANNOT_FAIL_EVENT_VALUE {
-            return Err(Error::msg(format!(
-                "index request value exceeds MAX_CANNOT_FAIL_EVENT_VALUE ({}): the value of an index request to the services that cannot fail",
-                psibase::IndexConfigRow::MAX_CANNOT_FAIL_EVENT_VALUE
-            ))
-            .into());
-        }
-        // The thread of the services that cannot fail takes no gas: its
-        // events are limited by their number.
-        check(
-            thread != psibase::IndexConfigRow::CANNOT_FAIL_INDEX_THREAD || gas == 0,
-            "an index request to the thread of the services that cannot fail states no gas",
-        )?;
+        crate::index_threads::check_index_request(thread, gas, key.len, value.len, flags)?;
         let (memory, host) = cx.memory_and_host();
         let key = memory.slice(key)?;
         let value = if flags & 1 != 0 { None } else { Some(memory.slice(value)?) };

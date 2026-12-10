@@ -1,0 +1,220 @@
+# Which indexEvent calls a node refuses, for a second implementation (INDEX-THREADS.md, "Vectors").
+# The test index_refusal_vectors (psinode-native/tests/index_threads.rs) runs every line against the node's rule:
+# index_threads::check_index_request (what a call must be whatever the block holds) and then
+# BlockContext::emit_index_event (what the block and the target allow).
+#
+# CONSENSUS is the set of calls that are refused (column "applies"): a refused call fails its transaction.
+# The text after "#" on a line is the Rust node's error. It is NOT consensus, and neither is the order of the checks:
+# a line that breaks two rules is refused either way. (For such a line column 15 is what the Rust node's order
+# gives; a producer with another order may postpone where this one refuses, or the reverse.)
+#
+# Lines are tab-separated. Two kinds.
+#
+# call  One indexEvent(gas, thread, service, key, value, flags) made by a transaction. Fields:
+#    1  "call"
+#    2  thread            the call's thread argument (u32)
+#    3  target flags      CodeRow::flags of the row of the call's service in the state of the PARENT block
+#                         (decimal; "-": the account has no CodeRow there). Bit 4 (16) is indexCannotFail.
+#                         Only that bit matters to this rule.
+#    4  gas               the call's gas argument (u64)
+#    5  key length        bytes
+#    6  value length      bytes (the length of the call's argument; it is held to its limit for a tombstone too)
+#    7  flags             the call's flags argument (bit 0: tombstone)
+#    8  events            index requests the block holds before this call (all threads; the call's number if accepted)
+#    9  of them by this transaction
+#   10  cannot-fail       index requests to thread 1 the block holds before this call
+#   11  of them by this transaction
+#   12  maxCannotFailEventsPerTransaction in force for the block (IndexConfigRow as the parent block left it; 7 if absent)
+#   13  maxCannotFailEventsPerBlock in force for the block (1000 if absent)
+#   14  applies           "accept" or "refuse": what every node does that executes the transaction in a block it was
+#                         given, or tries it. CONSENSUS.
+#   15  produces          what a node does that is building the block: "accept", "refuse", or "postpone" (the
+#                         transaction is not in this block and is offered to a later one). Not consensus: a producer
+#                         that refused instead would make a valid block. It postpones when the block is full
+#                         and the transaction is not over the limit alone.
+#
+# Not in the call lines: indexEvent outside a transaction (a query, a callback, a trial of a query, an index
+# thread) is always refused ("index requests can only be made by a transaction"). A failed transaction's
+# requests are forgotten: counts 8 to 11 are of transactions applied and of this one so far.
+# index-block-vectors.txt has the accepting side in whole blocks (requests to threads 1, 2 and 3 that are
+# accepted, numbered and run); it has no refused call. This file has the refusals.
+#
+# code  What the node does with the flag indexCannotFail (bit 4, 16) of a CodeRow. Fields after "code":
+#   row      flags, the packed row (hex) of { codeNum: account "idxvec", flags, codeHash: 32 bytes 01, vmType 0,
+#            vmVersion 0 }: the row keeps the bit. The node refuses a CodeRow for its form and its key only,
+#            never for a flag: a row with bit 4, or with a bit no node knows, is stored as written (to native by
+#            a privileged service, to nativeSubjective by a local one).
+#   running  "chain" or "local", the mask: the flags a service's code runs with are the row's AND this mask
+#            (ExecutionContext, getCode). Bit 4 is in neither mask: no running code is told it cannot fail,
+#            and a local service's row (nativeSubjective) with the bit means nothing. The node reads the bit
+#            from the row in native, in the parent block's state, when a call names the service
+#            (the call lines) and when the service's index thread starts on a block.
+#   name     the flag's name in a package's service description, its value
+#
+# The thread: 1, 2 or 3
+call	0	0	1000000000	2	5	0	0	0	0	0	7	1000	refuse	refuse	# index thread 0 takes no index requests
+call	0	16	0	2	5	0	0	0	0	0	7	1000	refuse	refuse	# index thread 0 takes no index requests
+call	0	-	1000000000	2	5	0	0	0	0	0	7	1000	refuse	refuse	# index thread 0 takes no index requests
+call	1	16	0	2	5	0	0	0	0	0	7	1000	accept	accept
+call	2	0	1000000000	2	5	0	0	0	0	0	7	1000	accept	accept
+call	3	0	1000000000	2	5	0	0	0	0	0	7	1000	accept	accept
+call	4	0	1000000000	2	5	0	0	0	0	0	7	1000	refuse	refuse	# no such index thread
+call	4	16	0	2	5	0	0	0	0	0	7	1000	refuse	refuse	# no such index thread
+call	5	0	1000000000	2	5	0	0	0	0	0	7	1000	refuse	refuse	# no such index thread
+call	255	0	1000000000	2	5	0	0	0	0	0	7	1000	refuse	refuse	# no such index thread
+call	4294967295	0	1000000000	2	5	0	0	0	0	0	7	1000	refuse	refuse	# no such index thread
+# Thread 1 takes the services that cannot fail and no other; threads 2 and 3 take every other and none of them
+call	1	0	0	2	5	0	0	0	0	0	7	1000	refuse	refuse	# only an index service that cannot fail is indexed on the thread of the services that cannot fail
+call	1	-	0	2	5	0	0	0	0	0	7	1000	refuse	refuse	# only an index service that cannot fail is indexed on the thread of the services that cannot fail
+call	1	1	0	2	5	0	0	0	0	0	7	1000	refuse	refuse	# only an index service that cannot fail is indexed on the thread of the services that cannot fail
+call	1	15	0	2	5	0	0	0	0	0	7	1000	refuse	refuse	# only an index service that cannot fail is indexed on the thread of the services that cannot fail
+call	1	32	0	2	5	0	0	0	0	0	7	1000	refuse	refuse	# only an index service that cannot fail is indexed on the thread of the services that cannot fail
+call	1	4294967296	0	2	5	0	0	0	0	0	7	1000	refuse	refuse	# only an index service that cannot fail is indexed on the thread of the services that cannot fail
+call	1	17	0	2	5	0	0	0	0	0	7	1000	accept	accept
+call	1	31	0	2	5	0	0	0	0	0	7	1000	accept	accept
+call	1	48	0	2	5	0	0	0	0	0	7	1000	accept	accept
+call	1	4294967312	0	2	5	0	0	0	0	0	7	1000	accept	accept
+call	2	16	1000000000	2	5	0	0	0	0	0	7	1000	refuse	refuse	# an index service that cannot fail is indexed on the thread of the services that cannot fail only
+call	3	16	1000000000	2	5	0	0	0	0	0	7	1000	refuse	refuse	# an index service that cannot fail is indexed on the thread of the services that cannot fail only
+call	2	17	1000000000	2	5	0	0	0	0	0	7	1000	refuse	refuse	# an index service that cannot fail is indexed on the thread of the services that cannot fail only
+call	3	31	1000000000	2	5	0	0	0	0	0	7	1000	refuse	refuse	# an index service that cannot fail is indexed on the thread of the services that cannot fail only
+call	2	48	1000000000	2	5	0	0	0	0	0	7	1000	refuse	refuse	# an index service that cannot fail is indexed on the thread of the services that cannot fail only
+call	2	-	1000000000	2	5	0	0	0	0	0	7	1000	accept	accept
+call	3	-	1000000000	2	5	0	0	0	0	0	7	1000	accept	accept
+call	2	1	1000000000	2	5	0	0	0	0	0	7	1000	accept	accept
+call	3	15	1000000000	2	5	0	0	0	0	0	7	1000	accept	accept
+call	2	32	1000000000	2	5	0	0	0	0	0	7	1000	accept	accept
+call	3	4294967296	1000000000	2	5	0	0	0	0	0	7	1000	accept	accept
+# Gas: 0 on thread 1; any on threads 2 and 3
+call	1	16	0	2	5	0	0	0	0	0	7	1000	accept	accept
+call	1	16	1	2	5	0	0	0	0	0	7	1000	refuse	refuse	# an index request to the thread of the services that cannot fail states no gas
+call	1	16	1000000000	2	5	0	0	0	0	0	7	1000	refuse	refuse	# an index request to the thread of the services that cannot fail states no gas
+call	1	16	18446744073709551615	2	5	0	0	0	0	0	7	1000	refuse	refuse	# an index request to the thread of the services that cannot fail states no gas
+call	1	17	1	2	5	0	0	0	0	0	7	1000	refuse	refuse	# an index request to the thread of the services that cannot fail states no gas
+call	1	0	1	2	5	0	0	0	0	0	7	1000	refuse	refuse	# an index request to the thread of the services that cannot fail states no gas
+call	2	0	0	2	5	0	0	0	0	0	7	1000	accept	accept
+call	2	0	1	2	5	0	0	0	0	0	7	1000	accept	accept
+call	2	0	18446744073709551615	2	5	0	0	0	0	0	7	1000	accept	accept
+call	3	0	0	2	5	0	0	0	0	0	7	1000	accept	accept
+call	3	0	1	2	5	0	0	0	0	0	7	1000	accept	accept
+call	3	0	18446744073709551615	2	5	0	0	0	0	0	7	1000	accept	accept
+call	2	16	0	2	5	0	0	0	0	0	7	1000	refuse	refuse	# an index service that cannot fail is indexed on the thread of the services that cannot fail only
+call	3	16	0	2	5	0	0	0	0	0	7	1000	refuse	refuse	# an index service that cannot fail is indexed on the thread of the services that cannot fail only
+# The key: at most 64 bytes
+call	1	16	0	0	5	0	0	0	0	0	7	1000	accept	accept
+call	1	16	0	1	5	0	0	0	0	0	7	1000	accept	accept
+call	1	16	0	64	5	0	0	0	0	0	7	1000	accept	accept
+call	1	16	0	65	5	0	0	0	0	0	7	1000	refuse	refuse	# index request key too long
+call	1	16	0	1000	5	0	0	0	0	0	7	1000	refuse	refuse	# index request key too long
+call	2	0	1000000000	0	5	0	0	0	0	0	7	1000	accept	accept
+call	2	0	1000000000	1	5	0	0	0	0	0	7	1000	accept	accept
+call	2	0	1000000000	64	5	0	0	0	0	0	7	1000	accept	accept
+call	2	0	1000000000	65	5	0	0	0	0	0	7	1000	refuse	refuse	# index request key too long
+call	2	0	1000000000	1000	5	0	0	0	0	0	7	1000	refuse	refuse	# index request key too long
+call	3	0	1000000000	0	5	0	0	0	0	0	7	1000	accept	accept
+call	3	0	1000000000	1	5	0	0	0	0	0	7	1000	accept	accept
+call	3	0	1000000000	64	5	0	0	0	0	0	7	1000	accept	accept
+call	3	0	1000000000	65	5	0	0	0	0	0	7	1000	refuse	refuse	# index request key too long
+call	3	0	1000000000	1000	5	0	0	0	0	0	7	1000	refuse	refuse	# index request key too long
+# The value: at most 2,591 bytes (a UI event) on threads 2 and 3, at most 1,024 on thread 1
+call	1	16	0	2	0	0	0	0	0	0	7	1000	accept	accept
+call	1	16	0	2	1024	0	0	0	0	0	7	1000	accept	accept
+call	1	16	0	2	1025	0	0	0	0	0	7	1000	refuse	refuse	# index request value exceeds MAX_CANNOT_FAIL_EVENT_VALUE (1024): the value of an index request to the services that cannot fail
+call	1	16	0	2	2591	0	0	0	0	0	7	1000	refuse	refuse	# index request value exceeds MAX_CANNOT_FAIL_EVENT_VALUE (1024): the value of an index request to the services that cannot fail
+call	1	16	0	2	2592	0	0	0	0	0	7	1000	refuse	refuse	# index request value too large
+call	2	0	1000000000	2	0	0	0	0	0	0	7	1000	accept	accept
+call	2	0	1000000000	2	1024	0	0	0	0	0	7	1000	accept	accept
+call	2	0	1000000000	2	1025	0	0	0	0	0	7	1000	accept	accept
+call	2	0	1000000000	2	2591	0	0	0	0	0	7	1000	accept	accept
+call	2	0	1000000000	2	2592	0	0	0	0	0	7	1000	refuse	refuse	# index request value too large
+call	2	0	1000000000	2	65536	0	0	0	0	0	7	1000	refuse	refuse	# index request value too large
+call	3	0	1000000000	2	0	0	0	0	0	0	7	1000	accept	accept
+call	3	0	1000000000	2	1024	0	0	0	0	0	7	1000	accept	accept
+call	3	0	1000000000	2	1025	0	0	0	0	0	7	1000	accept	accept
+call	3	0	1000000000	2	2591	0	0	0	0	0	7	1000	accept	accept
+call	3	0	1000000000	2	2592	0	0	0	0	0	7	1000	refuse	refuse	# index request value too large
+call	3	0	1000000000	2	65536	0	0	0	0	0	7	1000	refuse	refuse	# index request value too large
+# The flags argument: 0 or 1 (a tombstone). The value of a tombstone is not read, and its length is still held to the limit
+call	1	16	0	2	5	1	0	0	0	0	7	1000	accept	accept
+call	2	0	1000000000	2	5	1	0	0	0	0	7	1000	accept	accept
+call	3	0	1000000000	2	5	1	0	0	0	0	7	1000	accept	accept
+call	1	16	0	2	5	2	0	0	0	0	7	1000	refuse	refuse	# unknown index request flags
+call	2	0	1000000000	2	5	2	0	0	0	0	7	1000	refuse	refuse	# unknown index request flags
+call	3	0	1000000000	2	5	3	0	0	0	0	7	1000	refuse	refuse	# unknown index request flags
+call	2	0	1000000000	2	5	4294967295	0	0	0	0	7	1000	refuse	refuse	# unknown index request flags
+call	1	16	0	2	1024	1	0	0	0	0	7	1000	accept	accept
+call	1	16	0	2	1025	1	0	0	0	0	7	1000	refuse	refuse	# index request value exceeds MAX_CANNOT_FAIL_EVENT_VALUE (1024): the value of an index request to the services that cannot fail
+call	2	0	1000000000	2	2591	1	0	0	0	0	7	1000	accept	accept
+call	2	0	1000000000	2	2592	1	0	0	0	0	7	1000	refuse	refuse	# index request value too large
+call	2	0	1000000000	2	0	1	0	0	0	0	7	1000	accept	accept
+call	2	0	1000000000	65	5	1	0	0	0	0	7	1000	refuse	refuse	# index request key too long
+# Numbering: a block holds at most 65,535 index requests, on all threads together
+call	2	0	1000000000	2	5	0	1	1	0	0	7	1000	accept	accept
+call	3	0	1000000000	2	5	0	65534	0	0	0	7	1000	accept	accept
+call	3	0	1000000000	2	5	0	65534	65534	0	0	7	1000	accept	accept
+call	1	16	0	2	5	0	65534	3	3	3	7	1000	accept	accept
+call	2	0	1000000000	2	5	0	65535	0	0	0	7	1000	refuse	postpone	# transaction exceeds the index requests a block may hold
+call	3	0	1000000000	2	5	0	65535	1	0	0	7	1000	refuse	postpone	# transaction exceeds the index requests a block may hold
+call	2	0	1000000000	2	5	0	65535	65534	0	0	7	1000	refuse	postpone	# transaction exceeds the index requests a block may hold
+call	2	0	1000000000	2	5	0	65535	65535	0	0	7	1000	refuse	refuse	# transaction exceeds the index requests a block may hold
+call	1	16	0	2	5	0	65535	0	0	0	7	1000	refuse	postpone	# transaction exceeds the index requests a block may hold
+call	1	16	0	2	5	0	65535	65535	0	0	7	1000	refuse	refuse	# transaction exceeds the index requests a block may hold
+# Thread 1, a transaction: at most maxCannotFailEventsPerTransaction, 7 unless the chain says otherwise. Requests to threads 2 and 3 do not count
+call	1	16	0	2	5	0	6	6	6	6	7	1000	accept	accept
+call	1	16	0	2	5	0	7	7	7	7	7	1000	refuse	refuse	# transaction exceeds maxCannotFailEventsPerTransaction (7): the index requests a transaction may make to the services that cannot fail
+call	1	16	0	2	5	0	8	8	8	8	7	1000	refuse	refuse	# transaction exceeds maxCannotFailEventsPerTransaction (7): the index requests a transaction may make to the services that cannot fail
+call	1	16	0	2	5	0	100	6	94	6	7	1000	accept	accept
+call	1	16	0	2	5	0	100	7	94	7	7	1000	refuse	refuse	# transaction exceeds maxCannotFailEventsPerTransaction (7): the index requests a transaction may make to the services that cannot fail
+call	1	16	0	2	5	0	500	500	6	6	7	1000	accept	accept
+call	1	16	0	2	5	0	500	500	0	0	7	1000	accept	accept
+call	2	0	1000000000	2	5	0	7	7	7	7	7	1000	accept	accept
+call	3	0	1000000000	2	5	0	7	7	7	7	7	1000	accept	accept
+call	2	0	1000000000	2	5	0	100	100	0	0	7	1000	accept	accept
+call	1	16	0	2	5	0	2	2	2	2	3	1000	accept	accept
+call	1	16	0	2	5	0	3	3	3	3	3	1000	refuse	refuse	# transaction exceeds maxCannotFailEventsPerTransaction (3): the index requests a transaction may make to the services that cannot fail
+call	2	0	1000000000	2	5	0	3	3	3	3	3	1000	accept	accept
+call	1	16	0	2	5	0	7	7	7	7	8	1000	accept	accept
+call	1	16	0	2	5	0	19	19	19	19	20	1000	accept	accept
+call	1	16	0	2	5	0	20	20	20	20	20	1000	refuse	refuse	# transaction exceeds maxCannotFailEventsPerTransaction (20): the index requests a transaction may make to the services that cannot fail
+call	1	16	0	2	5	0	0	0	0	0	0	1000	refuse	refuse	# transaction exceeds maxCannotFailEventsPerTransaction (0): the index requests a transaction may make to the services that cannot fail
+call	2	0	1000000000	2	5	0	0	0	0	0	0	1000	accept	accept
+call	1	16	0	2	5	0	0	0	0	0	1	1000	accept	accept
+call	1	16	0	2	5	0	1	1	1	1	1	1000	refuse	refuse	# transaction exceeds maxCannotFailEventsPerTransaction (1): the index requests a transaction may make to the services that cannot fail
+call	1	16	0	2	5	0	10	0	10	0	1	1000	accept	accept
+# Thread 1, a block: at most maxCannotFailEventsPerBlock, 1,000 unless the chain says otherwise
+call	1	16	0	2	5	0	999	0	999	0	7	1000	accept	accept
+call	1	16	0	2	5	0	999	6	999	6	7	1000	accept	accept
+call	1	16	0	2	5	0	1000	0	1000	0	7	1000	refuse	postpone	# block exceeds maxCannotFailEventsPerBlock (1000): the index requests a block may make to the services that cannot fail
+call	1	16	0	2	5	0	1000	6	1000	6	7	1000	refuse	postpone	# block exceeds maxCannotFailEventsPerBlock (1000): the index requests a block may make to the services that cannot fail
+call	1	16	0	2	5	0	1000	7	1000	7	7	1000	refuse	refuse	# transaction exceeds maxCannotFailEventsPerTransaction (7): the index requests a transaction may make to the services that cannot fail
+call	1	16	0	2	5	0	5000	0	1000	0	7	1000	refuse	postpone	# block exceeds maxCannotFailEventsPerBlock (1000): the index requests a block may make to the services that cannot fail
+call	2	0	1000000000	2	5	0	1000	0	1000	0	7	1000	accept	accept
+call	3	0	1000000000	2	5	0	1000	7	1000	7	7	1000	accept	accept
+call	1	16	0	2	5	0	5000	0	999	0	7	1000	accept	accept
+call	1	16	0	2	5	0	6	0	6	0	3	7	accept	accept
+call	1	16	0	2	5	0	7	0	7	0	3	7	refuse	postpone	# block exceeds maxCannotFailEventsPerBlock (7): the index requests a block may make to the services that cannot fail
+call	1	16	0	2	5	0	7	2	7	2	3	7	refuse	postpone	# block exceeds maxCannotFailEventsPerBlock (7): the index requests a block may make to the services that cannot fail
+call	1	16	0	2	5	0	7	3	7	3	3	7	refuse	refuse	# transaction exceeds maxCannotFailEventsPerTransaction (3): the index requests a transaction may make to the services that cannot fail
+call	1	16	0	2	5	0	65534	0	65534	0	7	65535	accept	accept
+call	1	16	0	2	5	0	1000	0	1000	0	7	65535	accept	accept
+# A transaction that is over the block's limit alone is refused by the producer too (the limits 10 a transaction, 5 a block)
+call	1	16	0	2	5	0	4	4	4	4	10	5	accept	accept
+call	1	16	0	2	5	0	5	5	5	5	10	5	refuse	refuse	# block exceeds maxCannotFailEventsPerBlock (5): the index requests a block may make to the services that cannot fail
+call	1	16	0	2	5	0	5	4	5	4	10	5	refuse	postpone	# block exceeds maxCannotFailEventsPerBlock (5): the index requests a block may make to the services that cannot fail
+call	1	16	0	2	5	0	5	0	5	0	10	5	refuse	postpone	# block exceeds maxCannotFailEventsPerBlock (5): the index requests a block may make to the services that cannot fail
+call	1	16	0	2	5	0	0	0	0	0	7	0	refuse	refuse	# block exceeds maxCannotFailEventsPerBlock (0): the index requests a block may make to the services that cannot fail
+call	2	0	1000000000	2	5	0	0	0	0	0	7	0	accept	accept
+# More than one rule broken: refused
+call	1	0	5	65	2000	0	7	7	7	7	7	1000	refuse	refuse	# index request key too long
+call	4	16	0	65	5	0	0	0	0	0	7	1000	refuse	refuse	# no such index thread
+call	2	16	1000000000	2	2592	0	0	0	0	0	7	1000	refuse	refuse	# index request value too large
+call	1	0	0	2	5	0	1000	0	1000	0	7	1000	refuse	refuse	# only an index service that cannot fail is indexed on the thread of the services that cannot fail
+#
+# The flag in the row, in the running code, and its name
+code	row	16	32005bdffa16777408100000000000000001010101010101010101010101010101010101010101010101010101010101010000
+code	row	17	32005bdffa16777408110000000000000001010101010101010101010101010101010101010101010101010101010101010000
+code	row	0	32005bdffa16777408000000000000000001010101010101010101010101010101010101010101010101010101010101010000
+code	row	4294967312	32005bdffa16777408100000000100000001010101010101010101010101010101010101010101010101010101010101010000
+code	running	chain	15
+code	running	local	4294967297
+code	name	indexCannotFail	16

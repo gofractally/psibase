@@ -1862,6 +1862,19 @@ impl BlockContext {
         self.max_cannot_fail.set([per_block, per_transaction]);
     }
 
+    /// For the test of `tests/data/index-refusal-vectors.txt`: the block
+    /// is taken to hold `events` index requests, `events_by_transaction`
+    /// of them made by the transaction being executed, and of those
+    /// `cannot_fail` and `cannot_fail_by_transaction` to the thread of the
+    /// services that cannot fail.
+    #[doc(hidden)]
+    pub fn index_counts_for_test(&self, events: u32, events_by_transaction: u32, cannot_fail: u32, cannot_fail_by_transaction: u32) {
+        self.index_event_count.set(events);
+        self.index_tx_start.set(events - events_by_transaction);
+        self.cannot_fail_count.set(cannot_fail);
+        self.cannot_fail_tx_start.set(cannot_fail - cannot_fail_by_transaction);
+    }
+
     /// An index request of the transaction being executed (`indexEvent`):
     /// numbers it and logs it for its index thread. Returns the event's
     /// number in the block. Fails if the block cannot take it.

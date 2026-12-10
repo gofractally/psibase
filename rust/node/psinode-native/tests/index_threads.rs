@@ -3493,3 +3493,163 @@ fn a_node_built_from_deltas_has_the_same_events_databases() {
     );
     assert!(seen[0] > 0, "{seen:?}");
 }
+
+/// `tests/data/index-refusal-vectors.txt`: which `indexEvent` calls are
+/// refused, for a second implementation. Every `call` line is run against
+/// the node's rule, as a node that applies a block and as one that builds
+/// it; the text after `#` is held to the node's error. The `code` lines
+/// are held to the flag's constants and the row's bytes. With
+/// `PSINODE_WRITE_INDEX_VECTORS` set the texts and the rows' bytes are
+/// written; the cases and their outcomes are the file's and are never
+/// written by the test.
+#[test]
+fn index_refusal_vectors() {
+    use psinode_native::error::Error;
+    use psinode_native::index_threads::check_index_request;
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/index-refusal-vectors.txt");
+    let recorded = std::fs::read_to_string(&path).expect("tests/data/index-refusal-vectors.txt");
+    let write = std::env::var_os("PSINODE_WRITE_INDEX_VECTORS").is_some();
+
+    // The target of a call: an account whose CodeRow in the parent
+    // block's state has the line's flags ("-": no row).
+    let known: Vec<&str> = {
+        let mut known = Vec::new();
+        for line in recorded.lines().filter(|line| line.starts_with("call\t")) {
+            let flags = line.split('\t').nth(2).unwrap();
+            if !known.contains(&flags) {
+                known.push(flags);
+            }
+        }
+        known
+    };
+    assert!(known.len() <= 26);
+    let target = |flags: &str| -> AccountNumber {
+        if flags == "-" {
+            return account("idxvnone");
+        }
+        let at = known.iter().position(|known| *known == flags).unwrap();
+        let name = format!("idxv{}", (b'a' + at as u8) as char);
+        let account = account(&name);
+        assert_ne!(account.value, 0);
+        account
+    };
+    let row_of = |account: AccountNumber, flags: u64| CodeRow { codeNum: account, flags, codeHash: [1; 32], vmType: 0, vmVersion: 0 };
+
+    let mut node = Node::new("refusal-vectors", Mode::None);
+    node.produce_genesis(Load::One);
+    // A block that leaves the rows
+    {
+        let bc = node.begin();
+        for flags in known.iter().filter(|flags| **flags != "-") {
+            let row = row_of(target(flags), flags.parse().unwrap());
+            bc.db.kv_put(DbId::Native, &row.key(), &row).unwrap();
+        }
+        node.finish(&bc);
+    }
+    let bc = node.begin();
+    let emitter = account("transact");
+
+    let mut text = String::new();
+    let (mut calls, mut refused, mut postponed) = (0, 0, 0);
+    for (at, line) in recorded.lines().enumerate() {
+        let at = at + 1;
+        if line.starts_with('#') || line.is_empty() {
+            text += line;
+            text.push('\n');
+            continue;
+        }
+        let (fields, comment) = match line.split_once("\t# ") {
+            Some((fields, comment)) => (fields, Some(comment)),
+            None => (line, None),
+        };
+        let f: Vec<&str> = fields.split('\t').collect();
+        match f[0] {
+            "call" => {
+                assert_eq!(f.len(), 15, "line {at}");
+                let n = |i: usize| -> u32 { f[i].parse().unwrap_or_else(|_| panic!("line {at}, field {}", i + 1)) };
+                let (thread, gas, key_len, value_len, flags) = (n(1), f[3].parse::<u64>().unwrap(), n(4), n(5), n(6));
+                let (events, events_trx, cannot_fail, cannot_fail_trx, per_trx, per_block) = (n(7), n(8), n(9), n(10), n(11), n(12));
+                assert!(events_trx <= events && cannot_fail_trx <= cannot_fail && cannot_fail <= events && cannot_fail_trx <= events_trx, "line {at}: counts");
+                let service = target(f[2]);
+                let key = vec![7u8; key_len as usize];
+                let value = vec![9u8; value_len as usize];
+                let run = |producing: bool| -> (&'static str, String) {
+                    bc.max_cannot_fail_for_test(per_block, per_trx);
+                    bc.index_counts_for_test(events, events_trx, cannot_fail, cannot_fail_trx);
+                    bc.defer_uncompiled_code.set(producing);
+                    let result = check_index_request(thread, gas, key_len, value_len, flags).and_then(|()| {
+                        let value = if flags & 1 != 0 { None } else { Some(value.as_slice()) };
+                        bc.emit_index_event(emitter, gas, thread, service, &key, value)
+                    });
+                    match result {
+                        Ok(number) => {
+                            assert_eq!(number, events, "line {at}: the number of the request");
+                            ("accept", String::new())
+                        }
+                        Err(Error::Deferred(why)) => ("postpone", why),
+                        Err(e) => ("refuse", e.to_string()),
+                    }
+                };
+                let (applies, error) = run(false);
+                let (produces, _) = run(true);
+                assert_eq!(applies, f[13], "line {at}: {line}\n{error}");
+                assert_eq!(produces, f[14], "line {at}: {line}");
+                assert!(applies != "accept" || produces == "accept", "line {at}");
+                calls += 1;
+                refused += usize::from(applies == "refuse");
+                postponed += usize::from(produces == "postpone");
+                if write {
+                    text += fields;
+                    if !error.is_empty() {
+                        text += "\t# ";
+                        text += &error;
+                    }
+                    text.push('\n');
+                } else {
+                    assert_eq!(comment.unwrap_or(""), error, "line {at}: the error's text (PSINODE_WRITE_INDEX_VECTORS=1 writes it)");
+                }
+            }
+            "code" => {
+                match f[1] {
+                    "row" => {
+                        let flags: u64 = f[2].parse().unwrap();
+                        let row = row_of(account("idxvec"), flags);
+                        let bytes = psio::to_pssz(&row);
+                        if write {
+                            text += &format!("code\trow\t{flags}\t{}\n", psio::hex::to_hex(&bytes).to_lowercase());
+                            continue;
+                        }
+                        assert_eq!(psio::hex::to_hex(&bytes).to_lowercase(), f[3], "line {at}");
+                        let back: CodeRow = psio::from_pssz(&bytes).unwrap();
+                        assert_eq!(back.flags, flags, "line {at}: the row keeps its flags");
+                    }
+                    "running" => {
+                        let mask: u64 = f[3].parse().unwrap();
+                        let ours = match f[2] {
+                            "chain" => CodeRow::CHAIN_SERVICE_FLAGS,
+                            "local" => CodeRow::LOCAL_SERVICE_FLAGS,
+                            other => panic!("line {at}: {other}"),
+                        };
+                        assert_eq!(mask, ours, "line {at}");
+                        assert_eq!(mask & CodeRow::INDEX_CANNOT_FAIL, 0, "line {at}");
+                    }
+                    "name" => {
+                        let info = psibase::ServiceInfo { flags: vec![f[2].to_string()], ..Default::default() };
+                        assert_eq!(info.parse_flags(), f[3].parse::<u64>().unwrap(), "line {at}");
+                        assert_eq!(info.parse_flags(), CodeRow::INDEX_CANNOT_FAIL, "line {at}");
+                    }
+                    other => panic!("line {at}: {other}"),
+                }
+                text += line;
+                text.push('\n');
+            }
+            other => panic!("line {at}: {other}"),
+        }
+    }
+    if write {
+        std::fs::write(&path, &text).unwrap();
+    }
+    // (the file has every rule: see its sections)
+    assert!(calls >= 140 && refused >= 60 && postponed >= 10, "{calls} calls, {refused} refused, {postponed} postponed");
+    println!("index-refusal-vectors: {calls} calls, {refused} refused on every node, {postponed} postponed by a producer");
+}
