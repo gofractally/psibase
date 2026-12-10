@@ -874,6 +874,9 @@ await step("1e", "A lets the bridge see their balances: the wallet's own sentenc
     if (await home.isVisible().catch(() => false)) await home.click();
     else await page.goto(`${a.app}/send`);
     await until(a, "the person did not get back to the bridge's page", async () => onBridge(a), 60000);
+    // (The wallet's link is to the bridge's site: its front page, from which Send is one press.)
+    const toSend = page.locator('[data-testid="portal"] [data-testid="to-send"]');
+    if (await toSend.isVisible({ timeout: 8000 }).catch(() => false)) await toSend.click();
     await drawnFor(a);
     const allow = asked.allow;
     const shot = asked.shots;

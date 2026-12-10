@@ -446,6 +446,25 @@ describe("another app's link names the token by its name", () => {
     });
 });
 
+describe("History has no form", () => {
+    it("“Send back” there goes to Send's own page with the token and where it goes filled in; nothing is sent", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.held = { wrapped: [{ token: 12, token_name: "bridge.chainb.TEA", home_chain: THERE, home_token: 3 }], locked: [] };
+        plugin.providers[THERE] = "chain-b.example";
+        const went: string[] = [];
+        const host = document.createElement("div");
+        document.body.append(host);
+        root = createRoot(host);
+        await act(async () => root!.render(<App plugin={plugin} view="history" framed={false} windows={win.windows} pause={() => Promise.resolve()} leave={(path) => went.push(path)} />));
+        for (let i = 0; i < 10; i++) await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+        expect(section("send")).toBeNull();
+        expect(section("received")).toBeTruthy();
+        await press(one("send-back"));
+        expect(went).toEqual(["/send?token=12&to=%40chain-b.example"]);
+        expect(plugin.made("send")).toEqual([]);
+    });
+});
+
 describe("in the dock the page does not mount the account menu", () => {
     it("ON ITS OWN HOST the shared account menu is there; FRAMED it is not mounted at all (its watch of this host's session would send the frame to the sign-in page)", async () => {
         await show(new FakePlugin("alice"));

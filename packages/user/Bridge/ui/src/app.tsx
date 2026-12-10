@@ -206,6 +206,7 @@ export const App = ({
     framed = window.top !== window,
     windows = framed ? underTheDock : browserWindows,
     view = "send",
+    leave = (path: string) => window.location.assign(path),
     openApp = (app: string, path: string) => dock.open(app, path),
     pause = (ms: number) => new Promise<void>((done) => window.setTimeout(done, ms)),
 }: {
@@ -216,6 +217,8 @@ export const App = ({
     plugin: BridgePlugin;
     /** The page is not the top window: it runs as a frame of the home page (the dock). */
     framed?: boolean;
+    /** Goes to another of the bridge's OWN pages (a path of this origin; under the dock the frame moves within its app). */
+    leave?: (path: string) => void;
     /** WHICH PAGE: "send" (the form first, then everything of the person's transfers) or "history" (the transfers, without the form). */
     view?: "send" | "history";
     /** Framed: asks the dock to show another app at a path of its own (the library's `dock.open`). */
@@ -1061,6 +1064,12 @@ export const App = ({
                                                 variant="outline"
                                                 data-testid="send-back"
                                                 onClick={() => {
+                                                    // (On History there is no form: Send's own page takes it, with the token and where it goes filled in.)
+                                                    if (view !== "send") {
+                                                        const to = providerOfChain(wrapped.home_chain);
+                                                        leave(`${SEND_PATH}?${new URLSearchParams({ token: String(wrapped.token), ...(to ? { to: `@${to}` } : {}) })}`);
+                                                        return;
+                                                    }
                                                     // A wrapped token goes only home: the form says where.
                                                     setForm({ ...form, token: String(wrapped.token), from: OWN_BALANCE, to: providerOfChain(wrapped.home_chain) ? `@${providerOfChain(wrapped.home_chain)}` : form.to, amount: "" });
                                                     setReceipt(null);
