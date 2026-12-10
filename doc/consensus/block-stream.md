@@ -273,17 +273,70 @@ For the owner:
    proposal had a fixed 125 ms.
 3. The level `sequenced` (section 9).
 4. Whether there is a third level of trust that never reruns (3.2 has two).
+5. Whether a hop also reports that it passed a transaction on. As written
+   a hop reports only a failure (`TransactionRefused`); success is seen in
+   the stream. A mark per hop would be a few bytes per batch.
 
 Design, to be settled by reading and measuring:
 
 5. `failedEvents` and the index threads on a following node (4.4).
 6. The cost of publishing the partial state per bundle (section 5).
 7. The bundle thread needs a signer usable off the block thread.
-8. What the node gives the service: the to-leader call, the refusal coming
-   back, the partial state for trials, a notice of a change of leader.
-   `RTransact` is psibase-ea's; the interface is to be agreed there.
+8. The interface of section 11 is psibase-ea's proposal, not yet built on
+   either side.
 9. The bound on what a node remembers of where a transaction came from
    (3.2), and a false `TransactionRefused` (only the peer the node sent to
    is believed).
 10. `BlockSeal` under CFT: whether a `commitNum` without a proof is worth
     passing on.
+
+## 11. Between the node and the service (proposed by psibase-ea)
+
+The service (`RTransact`) keeps: what is run (claim checks and dry runs are
+run rows it schedules), the pending store the block thread reads, the
+client's levels and answers, sending again at the origin. The node has:
+messages 50 and 51, the memory of which peer an id came from, routes, the
+leader of the moment, bundles.
+
+Calls the service makes (local to the node; they work on a node that is not
+a producer):
+
+- `toLeader(trx, checkedAt) -> { routed, leader, isSelf }`. `isSelf`: this
+  node is the leader, nothing is sent, the service queues the transaction
+  for the block thread. `routed` false: no route now; the service keeps it.
+- `refuse(id, reason)`: the node sends `TransactionRefused` toward the peer
+  the id came from. At the origin it does nothing; the service answers its
+  client.
+- `partialState() -> PartialState`.
+
+Calls the node makes into the service:
+
+- `relayed(trx, checkedAt, trust, rerun)`: a `TransactionRelay` arrived.
+  `rerun` is the node's answer to whether its partial state is past
+  `checkedAt` (another `previous` counts as past). The node drops a relay
+  whose id it remembers before it calls the service. The service: not
+  trusted, claim check and dry run; trusted and not `rerun`, `toLeader`
+  unchanged; trusted and `rerun`, dry run without the claim check. Passed:
+  `toLeader` with its own partial state. Failed: `refuse`.
+- `refused(id, at, reason)`: a `TransactionRefused` came back for an id this
+  node sent on. The node passes it on by itself; the service drops its
+  pending row and, at the origin, answers the client. `reason` is passed on
+  unchanged and shown to the submitter; only the peer the node sent the
+  transaction to is believed.
+- `sequenced(previous, seq, ids)`: once per bundle applied (on the leader:
+  taken by the bundle thread). The service clears the ids from pending,
+  stops sending them again, and answers clients that wait for `sequenced`.
+- `leaderChanged(leader, term)` and `openBlockDropped(previous)`.
+- A transaction that fails when the leader applies it is told as today
+  (`onTrx`), and the service calls `refuse`.
+
+Run rows: a trial says which state it wants (partial when there is one) and
+its result names the `PartialState` it ran against, which is what goes into
+`checkedAt`. A verify row for a pushed transaction carries the
+transaction's bytes (as gofractally/psibase#2480 also needs).
+
+Sending again (section 7) is the service's: on `leaderChanged`, or two
+blocks after `toLeader` with the id neither sequenced nor refused.
+
+This replaces `sendProds` for transactions, `recv` from producers and the
+`received` mark of `claude/rtransact-relay`, which is the interim.
