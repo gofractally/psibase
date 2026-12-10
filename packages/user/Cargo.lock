@@ -2410,6 +2410,7 @@ dependencies = [
  "ipfs-core",
  "ipfs-pkg",
  "ipfs-site-test-pkg",
+ "merkle-pkg",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_macros",
