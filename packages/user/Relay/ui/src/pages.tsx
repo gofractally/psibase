@@ -8,7 +8,7 @@
 import type { ClientPluginState } from "@psibase/common-lib";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 
-import type { Found, Made, Network, Relay, Since } from "@/lib/relay";
+import type { Found, Made, Network, Own, Relay, Since } from "@/lib/relay";
 import { NoAnswer } from "@/lib/windows";
 import { ADD, addressOf, networkPath, thisNetwork } from "@/lib/routes";
 import * as W from "@/lib/words";
@@ -162,6 +162,22 @@ const Facts = ({ network, since, now }: { network: Network; since: Since | null;
     </dl>
 );
 
+/** The network with its picture, where this device has none yet and the person (signed in) has allowed its host: see `fetchPicture`. */
+const usePictured = (relay: Relay, network: Network | undefined, user: string | undefined): Network | undefined => {
+    const [picture, setPicture] = useState("");
+    const [channel, logo, has] = [network?.channel ?? "", network?.logo ?? "", !!network?.picture];
+    useEffect(() => {
+        setPicture("");
+        if (!user || !channel || !logo || has) return;
+        let on = true;
+        void relay.fetchPicture({ channel, logo }).then((got) => on && setPicture(got));
+        return () => {
+            on = false;
+        };
+    }, [relay, user, channel, logo, has]);
+    return network && picture ? { ...network, picture } : network;
+};
+
 const useSince = (relay: Relay, channel: string | undefined) => {
     const [since, setSince] = useState<Since | null>(null);
     useEffect(() => {
@@ -178,7 +194,8 @@ const useSince = (relay: Relay, channel: string | undefined) => {
     return since;
 };
 
-const Card = ({ relay, network, now }: { relay: Relay; network: Network; now: number }) => {
+const Card = ({ relay, network: held, now, user }: { relay: Relay; network: Network; now: number; user: string | undefined }) => {
+    const network = usePictured(relay, held, user) ?? held;
     const since = useSince(relay, network.channel);
     return (
         <li className="bg-card space-y-3 rounded-2xl border p-4 shadow-xs sm:p-5" data-testid="network-card" data-chain={network.chain}>
@@ -232,7 +249,7 @@ export const Networks = ({ relay, now = Date.now() / 1000 }: { relay: Relay; now
                 {networks && networks.length > 0 && (
                     <ul className="space-y-3">
                         {networks.map((network) => (
-                            <Card key={network.chain} relay={relay} network={network} now={now} />
+                            <Card key={network.chain} relay={relay} network={network} now={now} user={user} />
                         ))}
                     </ul>
                 )}
@@ -245,7 +262,7 @@ export const Networks = ({ relay, now = Date.now() / 1000 }: { relay: Relay; now
 export const NetworkPage = ({ relay, name, now = Date.now() / 1000 }: { relay: Relay; name: string; now?: number }) => {
     const user = useUser(relay);
     const { networks, failed } = useNetworks(relay, user);
-    const network = networks ? W.find(networks, name) : undefined;
+    const network = usePictured(relay, networks ? W.find(networks, name) : undefined, user);
     const since = useSince(relay, network?.channel);
     return (
         <Shell back>
@@ -307,6 +324,33 @@ export const AddNetwork = ({
     const [found, setFound] = useState<Found | null>(null);
     const [busy, setBusy] = useState(false);
     const [made, setMade] = useState<Made | null>(null);
+    /** The other direction, in the same visit: this network's own word (read once Connect is done), and how far it is. */
+    const [own, setOwn] = useState<Own | null>(null);
+    const [there, setThere] = useState<"" | "busy" | "done">("");
+    const [thereBad, setThereBad] = useState("");
+    useEffect(() => {
+        if (!made) return;
+        let on = true;
+        relay
+            .own()
+            .then((got) => on && setOwn(got))
+            .catch(() => undefined);
+        return () => {
+            on = false;
+        };
+    }, [made, relay]);
+    const connectThere = () => {
+        if (!found || !own || there === "busy") return;
+        setThere("busy");
+        setThereBad("");
+        relay
+            .connectThere(found, own)
+            .then(() => setThere("done"))
+            .catch((error: unknown) => {
+                setThere("");
+                setThereBad(error instanceof NoAnswer ? (error.kind === "blocked" ? W.BLOCKED : error.kind === "closed" ? W.closedEarly(found.address) : W.plain(error)) : W.plain(error));
+            });
+    };
     /** The app that sent the person here, by its request. */
     const [from, setFrom] = useState<{ app: string } | null>(null);
 
@@ -477,11 +521,17 @@ export const AddNetwork = ({
                 {made && (
                     <section className="space-y-3 rounded-2xl border border-emerald-300 bg-emerald-50 p-4 sm:p-5 dark:border-emerald-900 dark:bg-emerald-950" data-testid="add-done" data-usable={made.usable ? "true" : "false"}>
                         <p className="text-base font-semibold" role="status" data-testid="done-text">
-                            {made.usable ? W.connectedNow(made.name || found?.address || "") : W.connectedNotReady(made.name || found?.address || "")}
+                            {there === "done" ? W.bothWays(made.name || found?.address || "") : made.usable ? W.connectedNow(made.name || found?.address || "") : W.connectedNotReady(made.name || found?.address || "")}
                         </p>
                         <p className="flex flex-wrap items-center gap-3">
+                            {/* BOTH SIDES IN ONE VISIT: that network's window, where the person (with an account there) presses Connect. */}
+                            {found && there !== "done" && (
+                                <Button type="button" variant={from ? "outline" : "default"} onClick={connectThere} disabled={!own || there === "busy"} data-testid="connect-there">
+                                    {there === "busy" ? W.CONNECTING_THERE : W.connectThere(made.name || found.address)}
+                                </Button>
+                            )}
                             {from && (
-                                <Button type="button" onClick={goBack} data-testid="go-back">
+                                <Button type="button" variant={there === "done" ? "default" : "outline"} onClick={goBack} data-testid="go-back">
                                     {W.backTo(W.appName(from.app))}
                                 </Button>
                             )}
@@ -489,7 +539,12 @@ export const AddNetwork = ({
                                 {W.SEE_ALL}
                             </a>
                         </p>
-                        {found && (
+                        {thereBad && (
+                            <p role="alert" className="text-destructive text-sm" data-testid="there-bad">
+                                {thereBad}
+                            </p>
+                        )}
+                        {found && there !== "done" && (
                             <p className="text-sm" data-testid="other-way">
                                 {W.otherWay(made.name || found.address)}{" "}
                                 {/* (That network's own Add page, this network's address filled in: a tab of its own; the dock opens it.) */}

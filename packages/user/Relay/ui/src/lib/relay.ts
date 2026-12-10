@@ -9,8 +9,8 @@
 import type { ClientPluginState } from "@psibase/common-lib";
 
 import { keptPicture, provenPicture } from "./picture";
-import { toPlugin } from "./talk";
-import type { Asker } from "./windows";
+import { fromPlugin, toPlugin } from "./talk";
+import type { Exchange } from "./windows";
 
 /** What the pages have of the plugin: `clientPlugin()` of common-lib is one; the tests give another. */
 export interface Plugin {
@@ -39,6 +39,8 @@ export type Network = {
     address: string;
     /** Its picture, where this device holds the one its name's proof names (a `data:` address); empty: the neutral mark. */
     picture: string;
+    /** The hash its name's proof gives for its picture (hex); empty: it shows none. */
+    logo: string;
 };
 
 /** When a network was connected here, and by whom; what the node no longer has is empty. */
@@ -61,6 +63,9 @@ export type Found = {
     claim: Uint8Array;
     proof: Uint8Array;
 };
+
+/** What a network says of itself, as bytes. */
+export type Own = { claim: Uint8Array; name: Uint8Array };
 
 /** What Connect did. */
 export type Made = { name: string; usable: boolean };
@@ -93,11 +98,12 @@ const networkOf = (row: Row, address: string): Network => ({
     lastHeard: Number(row.checkpoint_time) || 0,
     address,
     picture: keptPicture(row.logo ?? ""),
+    logo: (row.logo ?? "").toLowerCase(),
 });
 
 export type Relay = ReturnType<typeof relayOf>;
 
-export const relayOf = (plugin: Plugin, ask: Asker) => ({
+export const relayOf = (plugin: Plugin, exchange: Exchange) => ({
     plugin,
     /** Every network this one knows: one row a network (the usable connection where there are several). */
     async networks(): Promise<Network[]> {
@@ -126,6 +132,22 @@ export const relayOf = (plugin: Plugin, ask: Asker) => ({
             ),
         );
     },
+    /**
+     * A NETWORK'S PICTURE ON A DEVICE THAT DID NOT LOOK IT UP: asked of the relay app's plugin (`logo`), which
+     * fetches `branding.<its address>/network_logo` through the host's `outside` call, so ONLY WHERE THE PERSON HAS
+     * PUT THAT HOST ON THEIR LIST OF OUTSIDE HOSTS for the relay app (a browser never asks: the list is the
+     * supervisor's own screen). Shown only if the bytes hash to what the name's proof says, and kept then. Any
+     * refusal, or a plugin without the call: "" (the neutral mark), without a word.
+     */
+    async fetchPicture(network: Pick<Network, "channel" | "logo">): Promise<string> {
+        if (!network.logo) return "";
+        try {
+            const bytes = fromPlugin((await plugin.call("logo", { channel: network.channel })) as string);
+            return await provenPicture(bytes, network.logo);
+        } catch {
+            return "";
+        }
+    },
     /** When it was connected and by whom: one read of this network's history. */
     async since(channel: string): Promise<Since> {
         const got = (await plugin.call("connected", { channel })) as { registered_by: string; registered_time: number };
@@ -138,7 +160,8 @@ export const relayOf = (plugin: Plugin, ask: Asker) => ({
      * says what those bytes say and what this network holds of it.
      */
     async lookUp(address: string): Promise<Found> {
-        const got = await ask(address);
+        const got = await exchange(address, { type: "which" });
+        if (got.type !== "offered") throw new Error("no answer");
         const said = (await plugin.call("offered", { claim: toPlugin(got.claim), name: got.name.length ? toPlugin(got.name) : null })) as {
             chain: string;
             this_network: boolean;
@@ -167,6 +190,24 @@ export const relayOf = (plugin: Plugin, ask: Asker) => ({
         // (Whether it can be used is relay's row's to say; a row not readable yet is not called unusable.)
         const row = (await plugin.call("network", { channel: linked.channel }).catch(() => null)) as Row | null;
         return { name: linked.name || found.name, usable: row ? row.endorsed : true };
+    },
+    /** This network's own word of itself, as its relay app's plugin exports it (bytes): who its block producers are, and its name (none: it can prove none yet). */
+    async own(): Promise<Own> {
+        const claim = fromPlugin((await plugin.call("own_claim", {})) as string);
+        const name = await plugin.call("export_name", { changes_known: null }).then(
+            (got) => fromPlugin(got as string),
+            () => new Uint8Array(),
+        );
+        return { claim, name };
+    },
+    /**
+     * THE OTHER DIRECTION, in the same visit, for a person who has an account there too: this network's own word
+     * (`own`, read beforehand: the window opens on the press itself) is handed to that network's window, where the
+     * person presses Connect: that network's relay app's own transaction.
+     */
+    async connectThere(found: Found, own: Own): Promise<void> {
+        const got = await exchange(found.address, { type: "connect", ...own });
+        if (got.type !== "connected") throw new Error("no answer");
     },
     /** Another app's request, by the id in this page's address; null: none such (or not this person's, or closed). */
     async wanted(request: string): Promise<Wanted | null> {

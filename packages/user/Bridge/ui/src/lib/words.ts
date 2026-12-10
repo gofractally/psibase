@@ -217,8 +217,7 @@ export const APPROVED_NOT_SIGNED = `Your wallet approved it, but ${CANNOT_SIGN_F
 export const NOT_SIGNED = `T${CANNOT_SIGN_FOR_TWO_APPS.slice(1)}`;
 /** The plugin's answer where the wallet's part of a receive was not signed. */
 
-export const CANNOT_SEE_BALANCES = "The bridge cannot see your balances yet.";
-export const LET_IT_SEE = "Let the bridge see your balances";
+export const LET_IT_SEE = "Choose from my tokens";
 export const NOT_LET = "You did not let the bridge see your balances: name the token by its symbol or its number.";
 /**
  * AFTER A NO, the wallet does not put the bridge before the person again

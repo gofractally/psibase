@@ -43,8 +43,8 @@ page.
    opened as you on this device, and one press takes you through
    "Continue as" and back. A new account is sent 100 PSI, which waits in
    the wallet: accept it.
-3. **Open the Token Bridge** from the list. The first time, press **Let the
-   bridge see your balances**: the wallet's own page comes up on top, and
+3. **Open the Token Bridge** from the list. The first time, press **Choose
+   from my tokens** under Token: the wallet's own page comes up on top, and
    **Approve** there lets the bridge list what you can send.
 4. **Send.** Choose PSI, type an amount, and in **To** type
    `bobbydemo@closed.localhost:8843`. Press **Send**.

@@ -13,7 +13,7 @@ import "@shared/styles/globals.css";
 
 import { type Plugin, relayOf } from "@/lib/relay";
 import { routeOf } from "@/lib/routes";
-import { browserAsker, dockAsker } from "@/lib/windows";
+import { browserExchange, dockExchange } from "@/lib/windows";
 import * as W from "@/lib/words";
 
 import { AddNetwork, NetworkPage, Networks, useUser } from "./pages";
@@ -21,7 +21,7 @@ import { AddNetwork, NetworkPage, Networks, useUser } from "./pages";
 // This page's own app's client plugin: nothing here names a service.
 const framed = window.top !== window;
 /** UNDER THE DOCK a frame opens no window: the dock asks the person, opens it, and passes the messages. */
-const relay = relayOf(clientPlugin() as unknown as Plugin, framed ? dockAsker((address) => dock.window(address)) : browserAsker());
+const relay = relayOf(clientPlugin() as unknown as Plugin, framed ? dockExchange((address) => dock.window(address)) : browserExchange());
 
 const Pages = () => {
     const { mutate: signIn } = useConnectAccount();
