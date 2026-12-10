@@ -1241,8 +1241,13 @@ await step("5", `B sends ${BACK} of it back from the page (“Send back” fills
     const send = part(page, "send");
     // The token is filled in: named in the field, or chosen in the list where B's wallet lets the bridge see the balances.
     const named = send.locator('[data-testid="send-token"]');
-    const filled = (await named.count()) ? (await named.inputValue()) !== "" : (await send.locator('[data-testid="token-choice"] input:checked').count()) === 1;
-    if (!filled) throw new Error("“Send back” did not fill the token in");
+    // (Pressed on History, it goes to Send's own page with the token filled in: waited for.)
+    let filled = false;
+    await until(b, "“Send back” did not fill the token in", async () => {
+        if (!(await send.count())) return false;
+        filled = (await named.count()) ? (await named.inputValue()) !== "" : (await send.locator('[data-testid="token-choice"] input:checked').count()) === 1;
+        return filled;
+    }, 30000);
     await send.locator('[data-testid="send-amount"]').fill(BACK);
     // Checked with chain A's window first, as A's send was with chain B's.
     const checked = await checkAndSend(b, "A", NAME.A);
