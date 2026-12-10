@@ -322,7 +322,7 @@ pub fn check(deltas: &Path) -> Result<(Vec<Checked>, Vec<PathBuf>), String> {
     if let Ok(text) = std::fs::read_to_string(crate::state_delta_merger::state_file(deltas)) {
         let _ = Schedule::from_text(&text, |words| {
             if words[0] == "ready" && words.len() == 6 {
-                named.extend(psibase::files_format::digest_of_hex(words[3]));
+                named.extend(crate::state_delta_set::id_of_hex(words[3]));
             }
             Some(())
         })

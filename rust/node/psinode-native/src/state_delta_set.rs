@@ -297,7 +297,7 @@ impl Schedule {
                     last: number(words[2])?,
                     kind: kind(words[3])?,
                     made: Made {
-                        reference: StateDeltaRef { id: files_format::digest_of_hex(words[4]).ok_or_else(bad)?, size: number(words[5])? },
+                        reference: StateDeltaRef { id: id_of_hex(words[4]).ok_or_else(bad)?, size: number(words[5])? },
                         tsize: number(words[6])?,
                     },
                     reserved: words[7] == "1",
@@ -502,6 +502,15 @@ impl Output {
     }
 }
 
+/// The id a word of the merge state, or of a kept schedule, names: the
+/// word is exactly the hex the node writes for the id
+/// (`files_format::hex`), in its letter case. The same id in the other
+/// case, or with anything about it, names nothing: the text is one this
+/// node did not write.
+pub fn id_of_hex(word: &str) -> Option<Checksum256> {
+    files_format::digest_of_hex(word).filter(|id| files_format::hex(id) == word)
+}
+
 /// The file of the merged delta `id` in `directory`.
 pub fn file_of(directory: &Path, id: &Checksum256) -> PathBuf {
     directory.join(format!("{}.delta", files_format::hex(id)))
@@ -648,7 +657,7 @@ impl Merger {
                 return None;
             }
             let made = Made {
-                reference: StateDeltaRef { id: files_format::digest_of_hex(words[3])?, size: words[4].parse().ok()? },
+                reference: StateDeltaRef { id: id_of_hex(words[3])?, size: words[4].parse().ok()? },
                 tsize: words[5].parse().ok()?,
             };
             ready.insert((words[1].parse().ok()?, words[2].parse().ok()?), made);
@@ -1005,5 +1014,48 @@ mod tests {
         assert_eq!(&rest[42..59], b"00000004-000001ff");
         assert_eq!(directory[directory.len() - 4..], [0x0a, 0x02, 0x08, 0x01]);
         assert_eq!(set_id(&directory), psibase::sha256(&directory));
+    }
+
+    /// An id in the merge state's text, or a kept schedule's, is exactly
+    /// the hex this node writes: the same id in the other letter case
+    /// names nothing, and a text that has it is refused.
+    #[test]
+    fn an_id_in_the_other_letter_case_names_nothing() {
+        let id: Checksum256 = psibase::sha256(b"a merged delta");
+        let written = files_format::hex(&id);
+        let other = if written.to_uppercase() != written { written.to_uppercase() } else { written.to_lowercase() };
+        assert_ne!(other, written);
+        assert_eq!(files_format::digest_of_hex(&other), Some(id), "a reader of hex takes both");
+        assert_eq!(id_of_hex(&written), Some(id));
+        for word in [other.clone(), format!("+{}", &written[1..]), written[1..].to_string(), format!("{written}0"), String::new()] {
+            assert_eq!(id_of_hex(&word), None, "{word}");
+        }
+        let mut schedule = Schedule::new(Params::default());
+        schedule.entries.push(Entry {
+            first: FIRST_BLOCK,
+            last: FIRST_BLOCK + 3,
+            kind: Kind::Level(0),
+            made: Made { reference: StateDeltaRef { id, size: 1000 }, tsize: 1000 },
+            reserved: false,
+        });
+        let text = schedule.to_text();
+        assert!(text.contains(&written));
+        assert_eq!(Schedule::from_text(&text, |_| None).unwrap(), schedule);
+        assert!(Schedule::from_text(&text.replace(&written, &other), |_| None).is_err(), "an entry whose id is in the other case");
+        // A "ready" line of the merge state.
+        let ready = |word: &str| {
+            let mut merger_ready = Vec::new();
+            let line = format!("{text}ready 4 7 {word} 1000 1000\n");
+            Schedule::from_text(&line, |words| {
+                if words[0] != "ready" || words.len() != 6 {
+                    return None;
+                }
+                merger_ready.push(id_of_hex(words[3])?);
+                Some(())
+            })
+            .map(|_| merger_ready)
+        };
+        assert_eq!(ready(&written).unwrap(), vec![id]);
+        assert!(ready(&other).is_err());
     }
 }
