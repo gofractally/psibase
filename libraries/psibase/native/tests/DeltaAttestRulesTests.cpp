@@ -32,6 +32,8 @@
 #include <psio/pssz.hpp>
 #include <rapidjson/document.h>
 
+#include <algorithm>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -405,4 +407,151 @@ TEST_CASE("delta attest rules: the rows of the first blocks of a chain", "[delta
    CHECK(blocks == 5);
    // from block 3 on
    CHECK(withRow == 4);
+}
+
+// The leader's choice (attest::takeCommits, attest::newestRevealable): of
+// the commits a leader holds its block takes, for each producer, the one
+// to the newest checkpoint that is valid in the block.
+//
+// Three of seven producers do not commit for forty checkpoints, then do:
+// the leader's blocks take the commits to the newest checkpoint, and a set
+// is revealed in the first block that has five of them. (With the oldest
+// held commit offered first the rows of the four went round in a circle
+// and nothing was ever revealed again.) The twin of
+// after_many_open_checkpoints_the_newest_is_revealed in
+// rust/node/psinode-native/src/delta_attest.rs.
+TEST_CASE("delta attest rules: after many open checkpoints the newest is revealed",
+          "[delta-attest][rules][leader]")
+{
+   std::vector<AccountNumber> all;
+   for (auto name : {"a", "b", "c", "d", "e", "f", "g"})
+      all.push_back(AccountNumber{name});
+   attest::Producers producers{.current = all};
+   Mem               rows;
+   auto              id = [](BlockNum through)
+   {
+      char bytes[4];
+      std::memcpy(bytes, &through, 4);
+      return sha256(bytes, 4);
+   };
+   // What a leader holds: every commit it was sent that no reveal has
+   // closed
+   std::vector<DeltaCommit>                   held;
+   std::optional<std::pair<BlockNum, BlockNum>> revealed;
+   std::size_t                                mostInABlock = 0;
+   for (BlockNum block = 10; block < 400; ++block)
+   {
+      // A checkpoint every fourth block; its commits are made when it is
+      // irreversible, here two blocks later.
+      if (block % 4 == 1)
+      {
+         const BlockNum    through    = block - 2;
+         const std::size_t committing = through < 170 ? 4 : 7;
+         for (std::size_t i = 0; i < committing; ++i)
+            held.push_back(attest::makeCommit(all[i], through, id(through), {}));
+      }
+      const auto taken = attest::takeCommits(rows, block - 1, producers, held);
+      mostInABlock     = std::max(mostInABlock, taken.size());
+      // at most one of a producer, each the newest it could be
+      for (std::size_t i = 0; i < taken.size(); ++i)
+         for (std::size_t j = 0; j < i; ++j)
+            REQUIRE(taken[i].producer != taken[j].producer);
+      std::vector<DeltaSetRef> known;
+      for (const auto& c : held)
+         known.push_back(DeltaSetRef{.through = c.through, .id = id(c.through)});
+      if (auto set = attest::newestRevealable(rows, producers, known))
+      {
+         attest::applyReveal(rows, block, producers, *set);
+         std::erase_if(held, [&](const DeltaCommit& c) { return c.through <= set->through; });
+         revealed = std::pair{block, set->through};
+         break;
+      }
+      // No producer has more rows than the bound.
+      const auto open = attest::commits(rows);
+      for (const auto& producer : all)
+         REQUIRE(static_cast<std::size_t>(std::ranges::count_if(
+                     open, [&](const DeltaCommitRow& c) { return c.producer == producer; })) <=
+                 attest::maxOpenCommits);
+   }
+   // The first checkpoint all seven commit to is 171 (block 173): the
+   // newest checkpoint is revealed in the block its commits come in
+   REQUIRE(revealed.has_value());
+   CHECK(revealed->first == 173);
+   CHECK(revealed->second == 171);
+   CHECK(mostInABlock <= 7);
+   // The reveal closes every older checkpoint
+   CHECK(attest::commits(rows).empty());
+}
+
+// What takeCommits takes and leaves, case by case
+TEST_CASE("delta attest rules: the commits a leader's block takes", "[delta-attest][rules][leader]")
+{
+   std::vector<AccountNumber> all;
+   for (auto name : {"a", "b", "c", "d"})
+      all.push_back(AccountNumber{name});
+   attest::Producers producers{.current = all};
+   const Checksum256 set{7};
+   auto commit = [&](std::string_view who, BlockNum through)
+   { return attest::makeCommit(AccountNumber{who}, through, set, {}); };
+
+   // The newest of a producer, whatever the order they are held in; one
+   // that is not valid in the block (not irreversible yet, not a
+   // producer) is left, and an older one of the same producer is taken
+   // in its place
+   {
+      Mem  rows;
+      auto taken = attest::takeCommits(
+          rows, 20, producers,
+          {commit("b", 8), commit("a", 12), commit("a", 16), commit("b", 24), commit("z", 16),
+           commit("c", 16)});
+      REQUIRE(taken.size() == 3);
+      // by checkpoint, the newest first, then by the producer's number
+      const bool aFirst = AccountNumber{"a"}.value < AccountNumber{"c"}.value;
+      CHECK(taken[0] == commit(aFirst ? "a" : "c", 16));
+      CHECK(taken[1] == commit(aFirst ? "c" : "a", 16));
+      CHECK(taken[2] == commit("b", 8));
+      // they are applied: the rows
+      const auto open = attest::commits(rows);
+      REQUIRE(open.size() == 3);
+      CHECK(open[0].producer == AccountNumber{"b"});
+      CHECK(open[0].through == 8);
+      // what the chain has already is not taken again
+      CHECK(attest::takeCommits(rows, 20, producers, {commit("a", 16), commit("b", 8)}).empty());
+      // and a set is revealed when two thirds (3 of 4) commit to it
+      const DeltaSetRef sixteen{.through = 16, .id = set};
+      CHECK(!attest::newestRevealable(rows, producers, std::vector{sixteen}));
+      CHECK(attest::takeCommits(rows, 20, producers, {commit("d", 16)}).size() == 1);
+      // of the sets known, the newest the commits let a block reveal
+      const std::vector<DeltaSetRef> known{DeltaSetRef{.through = 8, .id = set}, sixteen,
+                                           DeltaSetRef{.through = 16, .id = Checksum256{9}},
+                                           DeltaSetRef{.through = 24, .id = set}};
+      auto best = attest::newestRevealable(rows, producers, known);
+      REQUIRE(best.has_value());
+      CHECK(*best == sixteen);
+      CHECK(!attest::newestRevealable(rows, producers, std::span<const DeltaSetRef>{}));
+   }
+
+   // A producer whose rows are full (maxOpenCommits): a commit below its
+   // lowest row is not taken (it would drop the row it puts back next),
+   // one above is, and its lowest row goes
+   {
+      Mem rows;
+      for (BlockNum through = 100; through < 100 + attest::maxOpenCommits; ++through)
+         attest::applyCommit(rows, 1000, producers, commit("a", through));
+      REQUIRE(attest::commits(rows).size() == attest::maxOpenCommits);
+      CHECK(attest::takeCommits(rows, 1000, producers, {commit("a", 50)}).empty());
+      CHECK(attest::commits(rows).size() == attest::maxOpenCommits);
+      CHECK(attest::commits(rows).front().through == 100);
+      // (a producer with room takes one below its rows)
+      CHECK(attest::takeCommits(rows, 1000, producers, {commit("b", 50)}).size() == 1);
+      auto taken = attest::takeCommits(rows, 1000, producers, {commit("a", 50), commit("a", 200)});
+      REQUIRE(taken.size() == 1);
+      CHECK(taken[0] == commit("a", 200));
+      const auto open = attest::commits(rows);
+      CHECK(std::ranges::count_if(open, [](const DeltaCommitRow& c)
+                                  { return c.producer == AccountNumber{"a"}; }) ==
+            static_cast<std::ptrdiff_t>(attest::maxOpenCommits));
+      CHECK(std::ranges::none_of(open, [](const DeltaCommitRow& c)
+                                 { return c.producer == AccountNumber{"a"} && c.through == 100; }));
+   }
 }
