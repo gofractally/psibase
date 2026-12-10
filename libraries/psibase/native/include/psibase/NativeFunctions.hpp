@@ -78,4 +78,35 @@ namespace psibase
       std::uint32_t fileSize(std::span<const char> name, std::uint32_t pending);
       std::uint32_t fileRead(std::span<const char> name, std::uint64_t offset, std::uint32_t length);
    };  // NativeFunctions
+
+   // A row of `native` that reaches the store without a block that writes
+   // it: a record of a delta or of a set that a joining node applies
+   // (state_delta::apply; doc/consensus/state-deltas.md, section 12). The
+   // bytes are a peer's, and the node reads these rows afterwards as rows
+   // it wrote. So the row is held to what a put by a service is held to
+   // in a block, by the table in its key, without the parts that need the
+   // block (the row before, the transaction):
+   //
+   //   1 status              the form (exactly a packing), the key
+   //   2 code                the form, the key of its codeNum
+   //   3 codeByHash          the form, codeHash is the hash of the code,
+   //                         the key
+   //   5, 6 wasm config      the form, the key, the limits
+   //   7 config              the form, the key, the limits
+   //   8 notify              nothing (a put in a block gets no check)
+   //   12 scheduledSnapshot  the form, the key
+   //   25 deltaCommit        the form, the key (the node alone writes
+   //   26 deltaAttest        these; they are state as the others are)
+   //   any other             refused
+   //
+   // Code is not admitted or compiled: a node that joined admits a
+   // service's code when it first runs it.
+   //
+   // Throws std::runtime_error with the write check's own text. The
+   // caller says which table (state_delta::apply: "state delta: native
+   // table N: " before it).
+   void verifyNativeRowOfDelta(std::span<const char> key, std::span<const char> value);
+   // The removal of a row of `native` likewise: the key is of one of the
+   // tables above.
+   void verifyNativeRemovalOfDelta(std::span<const char> key);
 }  // namespace psibase
