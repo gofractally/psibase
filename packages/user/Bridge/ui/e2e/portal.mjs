@@ -210,7 +210,7 @@ const lookUpAndConnect = async (within, there, opened) => {
     const windowAt = tab.url();
     await until("the look-up was not answered", async () => (await t("add-found", within).count()) > 0 || (await t("add-bad", within).count()) > 0, 90000);
     if (!(await t("add-found", within).count())) throw new Error(`the look-up ended with: ${await flat(t("add-bad", within))}; the window (${windowAt}): ${(await flat(tab.locator("body")).catch(() => "closed")).slice(0, 300)}`);
-    const found = `${await flat(t("found-name", within))} · ${await t("found-description", within).innerText().catch(() => "(no description)")} · ${await flat(t("found-address", within))} · ${await flat(t("found-secured", within))}`;
+    const found = `${await flat(t("found-name", within))} · ${await flat(t("found-address", within))} · ${await flat(t("found-secured", within))}`;
     const closed = tab.isClosed();
     const shotFound = await shot(`add-found-${there.split(".")[0]}`);
     const pushes = [];
@@ -223,12 +223,22 @@ const lookUpAndConnect = async (within, there, opened) => {
     const done = await flat(t("done-text", within));
     return { done, usable: (await t("add-done", within).getAttribute("data-usable")) === "true", pushes: pushes.length, out: `that network's window: ${windowAt}${closed ? " (answered and was closed)" : " (left open)"}; found: ${found}; ${pushes.length} transaction(s) pushed; “${done}”; ${shotFound}; ${await shot(`add-done-${there.split(".")[0]}`)}` };
 };
+/**
+ * THE PERSON'S LIST OF OUTSIDE HOSTS, as the supervisor's own page keeps it (its console's `outsideHosts.set`): a
+ * browser has no screen for it yet, so the walk adds a host there, as the person will once they can. `app`: whose
+ * page asks and whose plugin calls (the relay app's, both).
+ */
+const allowOutside = async (tab, root, user, host) => {
+    let frame;
+    await until("the page has no host frame of the supervisor", async () => !!(frame = tab.frames().find((f) => f.url().startsWith(`https://supervisor.${root}/host.html`))), 30000);
+    await frame.evaluate(([user, host]) => globalThis.outsideHosts.set(user, "relay", "relay", host, true), [user, host]);
+};
 /** The card of the one network on the relay app's page in `within`, as it reads. */
 const cardOf = async (within) => {
     const card = t("network-card", within).first();
     const facts = {};
     for (const name of ["secured", "heard", "connected", "address"]) facts[name] = await t(`fact-${name}`, card).locator("dd").innerText().then((x) => x.replace(/\s+/g, " ").replace(name === "secured" ? / ?i$/ : /$^/, "").trim());
-    return { card, name: await flat(t("network-name", card)), description: await t("network-description", card).innerText().catch(() => ""), badge: await flat(t("network-status", card)), usable: (await t("network-status", card).getAttribute("data-usable")) === "true", facts };
+    return { card, picture: (await t("network-picture", card).count()) > 0, name: await flat(t("network-name", card)), description: await t("network-description", card).innerText().catch(() => ""), badge: await flat(t("network-status", card)), usable: (await t("network-status", card).getAttribute("data-usable")) === "true", facts };
 };
 
 if (PHASE === "1") {
@@ -301,6 +311,27 @@ if (PHASE === "1") {
         const made = await lookUpAndConnect(page, rootB, byPress(null));
         if (made.pushes !== 1) throw new Error(`connecting pushed ${made.pushes} transactions: ${made.out}`);
         if (!made.usable) throw new Error(`after Connect the page says: ${made.done}`);
+        // ITS PROFILE KEPT HERE, in one press. The document is on the other network, and this browser may not ask it:
+        // said plainly. (A browser has no screen yet for the list of outside hosts: the walk then adds the host the
+        // way the supervisor's own console does, and the same press keeps it.)
+        const keepSays = await flat(t("keep-profile"));
+        if (!/^Keep .+'s profile here ?Uses a little of your storage\. Then everyone on this network sees its name, description and icon\.$/.test(keepSays)) throw new Error(`the offer to keep its profile reads: ${keepSays}`);
+        await t("keep").click();
+        await until("Keep was not answered", async () => (await t("kept").count()) > 0 || (await t("keep-bad").count()) > 0, 60000);
+        const refusedKeep = (await t("keep-bad").count()) ? await flat(t("keep-bad")) : "(kept at once)";
+        if ((await t("keep-bad").count()) && !refusedKeep.includes(`ipfs.${rootB}`)) throw new Error(`Keep was refused with: ${refusedKeep}`);
+        if (await t("keep-bad").count()) {
+            await allowOutside(page, rootA, NAME, `ipfs.${rootB}`);
+            const keeps = [];
+            const seenKeep = (request) => request.method() === "POST" && new URL(request.url()).pathname.endsWith("/push_transaction") && keeps.push(request.url());
+            context.on("request", seenKeep);
+            await t("keep").click();
+            await until("with the host allowed, Keep was not done", async () => (await t("kept").count()) > 0 || ((await t("keep-bad").count()) > 0 && (await t("keep").isEnabled())), 90000);
+            context.off("request", seenKeep);
+            if (!(await t("kept").count())) throw new Error(`with ipfs.${rootB} on the person's list, Keep says: ${await flat(t("keep-bad"))}`);
+            if (keeps.length !== 1) throw new Error(`keeping the profile pushed ${keeps.length} transactions`);
+        }
+        made.out += `; “${keepSays.slice(0, 40)}…”: first “${refusedKeep}”; with ipfs.${rootB} on the person's list of outside hosts: “${await flat(t("kept"))}” (1 transaction); ${await shot("profile-kept")}`;
         // BOTH SIDES IN ONE VISIT: the person has an account there too. One press here opens that network's window with
         // this network's own word of itself; there, signed in as the same person, ONE press: that network's own Connect.
         const offer = await flat(t("connect-there"));
@@ -323,6 +354,9 @@ if (PHASE === "1") {
             const connect = t("offer-connect", thereTab);
             if (await connect.isVisible().catch(() => false)) {
                 if (!askedThere) {
+                    // (Its profile is kept there with the same press, where that stays ticked; the host it is fetched from, allowed as above.)
+                    if (!(await t("offer-keep", thereTab).isChecked())) throw new Error("keeping the profile there is not offered ticked");
+                    await allowOutside(thereTab, rootB, NAME, `ipfs.${rootA}`);
                     askedThere = `${await flat(t("offer-what", thereTab))} · ${await flat(t("offer-name", thereTab))} · ${await flat(t("offer-address", thereTab))} · ${await flat(t("offer-secured", thereTab))}`;
                     shotThere = await shot("window-there-asks", thereTab);
                     await connect.click().catch(() => {});
@@ -334,12 +368,12 @@ if (PHASE === "1") {
             return false;
         }, 240000).catch(async (e) => { throw new Error(`${e.message}; the window (${thereTab.isClosed() ? "closed" : thereTab.url()}): ${thereTab.isClosed() ? "" : (await flat(thereTab.locator("body")).catch(() => "")).slice(0, 300)}; this page: ${(await flat(t("add-done")).catch(() => "")).slice(0, 200)}`); });
         context.off("request", seenThere);
-        if (pushesThere.length !== 1) throw new Error(`connecting there pushed ${pushesThere.length} transactions`);
+        if (pushesThere.length !== 2) throw new Error(`connecting and keeping the profile there pushed ${pushesThere.length} transactions, not 2`);
         if (!askedThere.includes(rootA)) throw new Error(`that network's window showed: ${askedThere}`);
         const both = await flat(t("done-text"));
         if (await t("other-way").count()) throw new Error("after both ways the page still says the other side needs connecting");
         const shotBoth = await shot("both-ways");
-        made.out += `; THEN “${offer}”: that network's window${signedThere ? " (Sign in pressed once there)" : ""} showed “${askedThere}”, Connect there = 1 transaction there; this page: “${both}”; ${shotThere}; ${shotBoth}`;
+        made.out += `; THEN “${offer}”: that network's window${signedThere ? " (Sign in pressed once there)" : ""} showed “${askedThere}”, Connect and its profile kept there = 2 transactions there; this page: “${both}”; ${shotThere}; ${shotBoth}`;
         const back = await flat(t("go-back"));
         if (back !== "Back to Token Bridge") throw new Error(`the way back reads: ${back}`);
         await t("go-back").click();
@@ -367,6 +401,8 @@ if (PHASE === "1") {
         if (!seen.facts.connected.includes(`@${NAME}`)) throw new Error(`“Connected” reads: ${seen.facts.connected}`);
         if (seen.facts.address !== rootB) throw new Error(`“Address” reads: ${seen.facts.address}`);
         if (!/block producers/.test(seen.facts.secured)) throw new Error(`“Security” reads: ${seen.facts.secured}`);
+        // ITS PROFILE IS KEPT HERE: its description and its icon, read on this network.
+        if (!seen.description || !seen.picture) throw new Error(`the card shows description “${seen.description}” and ${seen.picture ? "its icon" : "NO icon"}`);
         await plainWords('[data-testid="relay"]');
         const shotCard = await shot("relay-card");
         await t("card-details", seen.card).click();
@@ -381,7 +417,7 @@ if (PHASE === "1") {
         await until("the visitor sees no card", async () => (await t("network-card", tab).count()) === 1, 60000, tab);
         const theirs = await cardOf(tab);
         await other.close();
-        if (theirs.name !== seen.name || theirs.badge !== seen.badge) throw new Error(`a visitor's card reads ${theirs.name} · ${theirs.badge}`);
+        if (theirs.name !== seen.name || theirs.badge !== seen.badge || theirs.description !== seen.description || !theirs.picture) throw new Error(`a visitor's card reads ${theirs.name} · ${theirs.badge} · “${theirs.description}” · ${theirs.picture ? "icon" : "no icon"}`);
         return `“${seen.name}” · “${seen.description}” · badge “${seen.badge}” · ${Object.entries(seen.facts).map(([k, v]) => `${k}: ${v}`).join(" · ")}; ${shotCard}; ${shotPage}`;
     });
 
@@ -394,6 +430,7 @@ if (PHASE === "1") {
         await until("the card does not say who connected it", async () => (await cardOf(page)).facts.connected.includes(NAME), 30000).catch(() => {});
         const seen = await cardOf(page);
         if (!seen.usable || !seen.facts.connected.includes(`@${NAME}`)) throw new Error(`the card there reads ${seen.badge} · ${seen.facts.connected}`);
+        if (!seen.description || !seen.picture) throw new Error(`the card there shows description “${seen.description}” and ${seen.picture ? "its icon" : "NO icon"}`);
         return `“${seen.name}” · “${seen.description}” · “${seen.badge}” · ${Object.entries(seen.facts).map(([k, v]) => `${k}: ${v}`).join(" · ")}; ${await shot("relay-card-there")}`;
     });
 }
@@ -418,6 +455,7 @@ if (PHASE === "2") {
         const seen = await cardOf(page);
         if (!seen.usable || seen.badge !== "Connected") throw new Error(`the badge reads ${seen.badge}`);
         if (seen.facts.heard === "not yet") throw new Error("after transfers both ways the card says this network has not heard from it");
+        if (!seen.description || !seen.picture) throw new Error(`a visitor's card shows description “${seen.description}” and ${seen.picture ? "its icon" : "NO icon"}`);
         await plainWords('[data-testid="relay"]');
         return `“${seen.name}” · “${seen.description}” · “${seen.badge}” · ${Object.entries(seen.facts).map(([k, v]) => `${k}: ${v}`).join(" · ")}; ${await shot("relay-visitor")}`;
     });

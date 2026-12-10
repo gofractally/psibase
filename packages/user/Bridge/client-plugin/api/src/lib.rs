@@ -381,9 +381,13 @@ pub struct Network {
     pub provider: String,
     /// One of [`link`].
     pub status: String,
-    /// What its name's proof names as its picture (the relay app's own
-    /// id for it, hex; its form is relay's matter); empty: it shows none.
+    /// The id of its profile document, which names its picture (the
+    /// relay app's id, hex; its form is relay's matter); empty: it has none.
     pub logo: String,
+    /// The name its profile document gives it, where this network's own
+    /// store holds the document (so that everybody reads it here); empty
+    /// otherwise: the page shows the confirmed name.
+    pub display_name: String,
     /// How many changes of its block producers this network has followed.
     pub changes: u32,
     /// When this network last took in something new from it (seconds
@@ -692,7 +696,8 @@ interface! {
         fn relay_to(address: String, chain: String, back: String) -> RelayTo;
         /// THE PICTURE OF THE NETWORK `chain` (hex), for the line of
         /// networks that can be sent to: asked of the relay app's plugin
-        /// (its `logo`), which fetches it from that network's branding
+        /// (its `logo`), which reads it from this network's own store, else
+        /// fetches it from that network's content host
         /// host through the host's `outside` call (only where the person
         /// has that host on their list of outside hosts) and answers it
         /// only if it hashes to what the network's name proof says. No

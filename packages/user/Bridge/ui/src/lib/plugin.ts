@@ -278,8 +278,10 @@ export type Network = {
     same_name: boolean;
     provider: string;
     status: string;
-    /** Its name's proof names a picture (non-empty); what names it is relay's matter. */
+    /** It has a profile document, which names its picture (non-empty); what names it is relay's matter. */
     logo: string;
+    /** The name its profile gives it, where this network holds the profile; empty: the confirmed name is shown. */
+    display_name: string;
     changes: number;
     /** When this network last took in something new from it (seconds since 1970, this network's clock); 0: nothing held. */
     last_update: number;

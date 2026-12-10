@@ -3006,7 +3006,7 @@ fn a_relay_to_a_network_is_the_relay_apps_to_answer_and_to_make_and_the_bridge_s
     host.relay_asked.pop();
     // A NETWORK'S PICTURE is the relay app's to fetch and check: asked by the channel relay lists for that network; a
     // network relay does not list is asked of nobody.
-    host.relay_networks = vec![relay_client_api::Network { channel: vec![0xc7; 32], chain: logic::chain_id(&there()).unwrap().to_vec(), endorsed: true, logo: vec![1; 32], ..Default::default() }];
+    host.relay_networks = vec![relay_client_api::Network { channel: vec![0xc7; 32], chain: logic::chain_id(&there()).unwrap().to_vec(), endorsed: true, profile: vec![1; 36], ..Default::default() }];
     let logo: bridge_client_plugin::api::Logo = psio::from_pssz(&host.view("logo", psio::to_pssz(&(there(),))).unwrap()).unwrap();
     assert_eq!((logo.image.as_slice(), logo.content_type.as_str()), (&[0x89u8, 0x50, 0x4e, 0x47][..], "image/png"));
     assert_eq!(host.relay_logo_asked, vec![vec![0xc7; 32]]);
