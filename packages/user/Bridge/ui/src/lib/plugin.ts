@@ -190,8 +190,8 @@ export type Methods = {
     this_chain: { args: Record<string, never>; result: string };
     /** Notes on this device that the other network's page reported the transfer arrived. */
     arrived: { args: { to_chain: string; seq: number; by: string }; result: null };
-    /** Is there a relay to the network at an address? The relay app answers; where there is none it ends `needs-user` (relay's own page makes one). */
-    relay_to: { args: { address: string; back: string }; result: { chain: string; name: string; usable: boolean } };
+    /** Is there a relay to the network at an address (`chain`: which network its own window said it is)? The relay app answers; where there is none it ends `needs-user` (relay's own page makes one). */
+    relay_to: { args: { address: string; chain: string; back: string }; result: { chain: string; name: string; usable: boolean } };
     /** The other networks relay knows, each with the tokens that crossed: for anybody. */
     networks: { args: Record<string, never>; result: Network[] };
     /** What the bridge says of a token, named by its number or its symbol. Anyone may ask. */

@@ -79,15 +79,19 @@ const Help = ({ about, children }: { about: string; children: string }) => {
     );
 };
 
-export const Mark = ({ name, chain, large = false }: { name: string; chain: string; large?: boolean }) => (
-    <span
-        className={`${W.hueOf(chain)} flex shrink-0 items-center justify-center rounded-2xl font-semibold text-white ${large ? "size-14 text-2xl" : "size-11 text-lg"}`}
-        aria-hidden="true"
-        data-testid="network-mark"
-    >
-        {name.slice(0, 1).toUpperCase() || "?"}
-    </span>
-);
+/** A network's mark: its picture where this device holds the proven one, else its first letter on a colour made from its id. */
+export const Mark = ({ name, chain, picture = "", large = false }: { name: string; chain: string; picture?: string; large?: boolean }) =>
+    picture ? (
+        <img src={picture} alt="" className={`shrink-0 rounded-2xl object-cover ${large ? "size-14" : "size-11"}`} data-testid="network-picture" />
+    ) : (
+        <span
+            className={`${W.hueOf(chain)} flex shrink-0 items-center justify-center rounded-2xl font-semibold text-white ${large ? "size-14 text-2xl" : "size-11 text-lg"}`}
+            aria-hidden="true"
+            data-testid="network-mark"
+        >
+            {name.slice(0, 1).toUpperCase() || "?"}
+        </span>
+    );
 
 const TONES = {
     good: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300",
@@ -113,7 +117,7 @@ const Tile = ({ label, children, name }: { label: string; children: ReactNode; n
 
 const Identity = ({ network, large = false }: { network: Network; large?: boolean }) => (
     <div className="flex items-start gap-3">
-        <Mark name={W.nameOf(network)} chain={network.chain} large={large} />
+        <Mark name={W.nameOf(network)} chain={network.chain} picture={network.picture} large={large} />
         <div className="min-w-0 flex-1 space-y-1">
             <p className="flex flex-wrap items-center gap-2">
                 <span className={large ? "text-2xl font-semibold tracking-tight" : "text-base font-semibold"} data-testid="network-name">
@@ -278,6 +282,8 @@ export const AddNetwork = ({
     signIn,
     address: asked = "",
     request = "",
+    asAccount = "",
+    switchTo,
     host = window.location.host,
     framed = window.top !== window,
     go = (href: string) => window.location.assign(href),
@@ -286,6 +292,9 @@ export const AddNetwork = ({
     signIn: () => void;
     address?: string;
     request?: string;
+    /** The account another app's request was made as (a hint from the address), and how this app is opened as it. */
+    asAccount?: string;
+    switchTo?: (account: string) => void;
     host?: string;
     framed?: boolean;
     /** Returns the person to the page of the app that sent them. */
@@ -362,42 +371,61 @@ export const AddNetwork = ({
         <Shell back>
             <div className="space-y-4" data-testid="add-page">
                 <h1 className="text-2xl font-semibold tracking-tight">{W.ADD_TITLE}</h1>
-                <form
-                    className="bg-card space-y-2 rounded-2xl border p-4 sm:p-5"
-                    data-testid="add-form"
-                    onSubmit={(event) => {
-                        event.preventDefault();
-                        lookUp(address);
-                    }}
-                >
-                    <Label htmlFor="add-address">{W.ADDRESS_LABEL}</Label>
-                    <div className="flex flex-wrap gap-2">
-                        <Input
-                            id="add-address"
-                            className="max-w-sm"
-                            value={address}
-                            onChange={(event) => setAddress(event.target.value)}
-                            placeholder={W.ADDRESS_PLACEHOLDER}
-                            autoCapitalize="none"
-                            autoComplete="off"
-                            spellCheck={false}
-                            data-testid="add-address"
-                        />
-                        <Button type="submit" variant={found ? "outline" : "default"} disabled={looking} data-testid="look-up">
-                            {looking ? W.LOOKING : W.LOOK_UP}
+                {user === "" ? (
+                    // AN ACCOUNT CONNECTS A NETWORK, and another app's request is read as the account it was made as: first.
+                    <p className="bg-card flex flex-wrap items-center gap-2 rounded-2xl border p-4 text-sm sm:p-5" data-testid="add-signed-out">
+                        <Button type="button" onClick={signIn} data-testid="add-sign-in" data-dock-hide>
+                            {W.SIGN_IN}
                         </Button>
-                    </div>
-                    {looking && (
-                        <p className="text-muted-foreground text-sm" role="status" data-testid="add-looking">
-                            {framed ? W.openInBar(addressOf(address) ?? address) : W.opening(addressOf(address) ?? address)}
-                        </p>
-                    )}
-                    {bad && (
-                        <p role="alert" className="text-destructive text-sm" data-testid="add-bad">
-                            {bad}
-                        </p>
-                    )}
-                </form>
+                        {W.SIGN_IN_TO_ADD}
+                    </p>
+                ) : user && asAccount && asAccount !== user && !framed ? (
+                    <p className="bg-card flex flex-wrap items-center gap-3 rounded-2xl border p-4 text-sm sm:p-5" data-testid="add-other-account">
+                        {W.askedAs(asAccount, user)}
+                        {switchTo && (
+                            <Button type="button" onClick={() => switchTo(asAccount)} data-testid="add-switch">
+                                {W.openAs(asAccount)}
+                            </Button>
+                        )}
+                    </p>
+                ) : user ? (
+                    <form
+                        className="bg-card space-y-2 rounded-2xl border p-4 sm:p-5"
+                        data-testid="add-form"
+                        onSubmit={(event) => {
+                            event.preventDefault();
+                            lookUp(address);
+                        }}
+                    >
+                        <Label htmlFor="add-address">{W.ADDRESS_LABEL}</Label>
+                        <div className="flex flex-wrap gap-2">
+                            <Input
+                                id="add-address"
+                                className="max-w-sm"
+                                value={address}
+                                onChange={(event) => setAddress(event.target.value)}
+                                placeholder={W.ADDRESS_PLACEHOLDER}
+                                autoCapitalize="none"
+                                autoComplete="off"
+                                spellCheck={false}
+                                data-testid="add-address"
+                            />
+                            <Button type="submit" variant={found ? "outline" : "default"} disabled={looking} data-testid="look-up">
+                                {looking ? W.LOOKING : W.LOOK_UP}
+                            </Button>
+                        </div>
+                        {looking && (
+                            <p className="text-muted-foreground text-sm" role="status" data-testid="add-looking">
+                                {framed ? W.openInBar(addressOf(address) ?? address) : W.opening(addressOf(address) ?? address)}
+                            </p>
+                        )}
+                        {bad && (
+                            <p role="alert" className="text-destructive text-sm" data-testid="add-bad">
+                                {bad}
+                            </p>
+                        )}
+                    </form>
+                ) : null}
 
                 {found && !made && (
                     <section className="bg-card space-y-4 rounded-2xl border p-4 sm:p-5" data-testid="add-found">
@@ -406,7 +434,7 @@ export const AddNetwork = ({
                             <Help about="Before you connect">{W.FOUND_HELP}</Help>
                         </h2>
                         <div className="flex items-start gap-3">
-                            <Mark name={W.foundName(found)} chain={found.chain} large />
+                            <Mark name={W.foundName(found)} chain={found.chain} picture={found.picture} large />
                             <div className="min-w-0 space-y-0.5">
                                 <p className="text-xl font-semibold" data-testid="found-name">
                                     {W.foundName(found)}
@@ -433,17 +461,10 @@ export const AddNetwork = ({
                                     </Button>
                                 )}
                             </p>
-                        ) : user ? (
+                        ) : (
                             <Button type="button" size="lg" onClick={connect} disabled={busy} data-testid="connect">
                                 {busy ? W.CONNECTING : W.CONNECT}
                             </Button>
-                        ) : (
-                            <p className="flex flex-wrap items-center gap-2 text-sm">
-                                <Button type="button" onClick={signIn} data-testid="add-sign-in">
-                                    {W.SIGN_IN}
-                                </Button>
-                                {W.SIGN_IN_TO_CONNECT}
-                            </p>
                         )}
                     </section>
                 )}

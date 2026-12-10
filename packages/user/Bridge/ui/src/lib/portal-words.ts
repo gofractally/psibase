@@ -38,7 +38,7 @@ export const tokenTiles = (token: NetworkToken): [string, string][] => [
 /** No relay to the network a person typed (the owner's words, with this page's word for the other side). */
 export const NO_RELAY = `No relay exists to this ${NETWORK}. Would you like to create one?`;
 export const CREATE = "Create";
-export const RELAY_NOT_READY = `The relay to this ${NETWORK} is not ready yet.`;
+export const RELAY_NOT_READY = `The relay to this ${NETWORK} is not in use.`;
 /** The relay app's own page for a network to be added, on this network, the address filled in (a visit with no request behind it). */
 export const relayAdd = (address: string) => `/add?${new URLSearchParams({ address })}`;
 /** THE MARK'S COLOUR, made from an id (a network's, or a token's name): the same everywhere, as on the relay app's page. */

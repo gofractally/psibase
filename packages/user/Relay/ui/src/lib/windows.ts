@@ -14,7 +14,7 @@ export class NoAnswer extends Error {
         super(why || kind);
     }
 }
-export type Asker = (address: string) => Promise<Pick<Offer, "claim" | "name">>;
+export type Asker = (address: string) => Promise<Pick<Offer, "claim" | "name" | "logo">>;
 
 export const REPEAT_MS = 500;
 
@@ -38,7 +38,7 @@ export const dockAsker =
                         if (!message || message.id !== id || message.type === "which") return;
                         done();
                         made.close();
-                        if (message.type === "offered") resolve({ claim: message.claim, name: message.name });
+                        if (message.type === "offered") resolve({ claim: message.claim, name: message.name, logo: message.logo });
                         else reject(new NoAnswer("failed", message.why));
                     });
                     void made.closed.then(() => {
@@ -81,7 +81,7 @@ export const browserAsker =
                 if (!message || message.id !== id || message.type === "which") return;
                 done();
                 peer.close();
-                if (message.type === "offered") resolve({ claim: message.claim, name: message.name });
+                if (message.type === "offered") resolve({ claim: message.claim, name: message.name, logo: message.logo });
                 else reject(new NoAnswer("failed", message.why));
             });
             const done = () => {
