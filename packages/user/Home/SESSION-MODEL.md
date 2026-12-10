@@ -628,6 +628,109 @@ The owner's addition of 12-09. Not built.
       ...                                              [Show older]
     Bridge       0 transactions    Never allowed to publish
 
+### (F) Settings in the dock: each app's level, and what it did
+
+The owner's words of 12-09: "a settings tab in the dock, within settings you
+can see all the apps you have authorized and the permissions associated with
+them including: 1. blocked 2. read access (default) 3. write access (ask on
+first write) 4. background write requests. Then we can see for each app: 1.
+transactions initiated by app 2. actions involving that app". Not built.
+This replaces the Resources page as the main place for (E): Resources shows
+costs and links here.
+
+**Four levels, for an account and an app, in order.**
+
+| Level | What the app may do in the dock | How it is reached |
+|---|---|---|
+| Blocked | Nothing: not opened as the person, no queries, nothing signed. Pressing it shows one line, "You blocked <App>.", and a link to Settings | set in Settings |
+| Read (the default) | Opens; reads as the person; nothing signed. A write raises the dock's question | the first press in the dock's list |
+| Write | Its page IN FRONT may have its transactions signed | the dock's question with "don't ask me again" ticked, or set in Settings. "Allow this one" without the tick signs that one and leaves the app at Read |
+| Write in the background | Also when it is not in front | set in Settings, or by a second question of its own; never by the first |
+
+**Where each level is checked.** The level is a record in the supervisor's
+own store, written only by the supervisor's frame on a message from the
+dock's origin on the dock's own channel. Checked in three places, all in the
+supervisor's frame, none in the dock's page alone:
+- when the dock opens a channel as an app's view (`host/frame.ts`, `enter`):
+  Blocked gets no channel, so no query and no call;
+- in the check before the key (`host/consent.ts`): below Write, refused
+  unless there is a yes for this one transaction;
+- at the same check: Write but not in the background is signed only if the
+  app is in front.
+A framed app's page is another origin: it cannot read the supervisor's
+store, and a message it sends the supervisor's frame is seen with its own
+origin and is not the dock's (`host/frame.ts:410`, `:431-436`). The dock's
+own page also blocks (it makes no frame for a Blocked app) but that is a
+courtesy; the record is what holds.
+
+**CANNOT AS STATED: "in front" is the dock's word, at one moment.** The
+supervisor's frame cannot see which frame the person is looking at. The dock
+would say which app is in front; the frame would believe it, as it believes
+the dock about presses. A transaction begun in front and signed a moment
+after the person went elsewhere is one or the other by when the check runs.
+
+**Two lists for each app**, both from the signing record of (E), so the
+record keeps a row per ACTION:
+- "Started by <App>": the transactions this app's page proposed, each with
+  its actions (service · method, and which app's plugin added each), the
+  result, and the cost where known.
+- "Actions of <App>": every action of this app's service in any transaction
+  this dock signed, whoever started it, with the starting app named. A
+  wallet transfer inside a transaction the Bridge started is listed under
+  Wallet here, "started by Bridge".
+- The Terminal: a transaction a screen in the Terminal proposed is listed
+  under the app whose screen it was, marked "in the Terminal"; that app's
+  level is the one that applies, and the question names that app.
+
+**CANNOT AS STATED: "what it was in the app's own short words".** Nothing a
+plugin hands the supervisor says what a transaction is in words: an action
+arrives as a service, a method and packed bytes. The lines would read
+service · method. Words would need a new thing a plugin may add beside an
+action, shown as that app's claim, or the action's bytes read by the
+service's published schema; neither exists.
+
+**CANNOT AS STATED: fuel on each line.** As in (E): the supervisor is told
+the block, not the cost; the chain's history is by block, opt-in, and is of
+disk. Where there is none the line says so.
+
+**The tab is the dock's own page**, not a framed app: it asks the
+supervisor's frame on the dock's own channel. No app can read any of it;
+the rule in (E) that let Resources read the record is not needed and is
+dropped.
+
+**The Settings tab, as a text mock.**
+
+    Settings  ›  Apps                                   as alice, on this device
+
+    App         May                      Last used
+    Wallet      Publish                  today 14:02        ›
+    Symbols     Read only                today 13:58        ›
+    Bridge      Publish, also unseen     Dec 8              ›
+    Favor       Blocked                  never              ›
+
+    Settings  ›  Apps  ›  Symbols
+
+    What Symbols may do as alice                               i
+      ( ) Blocked           It cannot open as you here.
+      (•) Read only         It opens and reads. It asks before publishing.
+      ( ) Publish           It may publish while you are looking at it.
+      ( ) Publish, also unseen   Also while another app is in front.
+    Publishing uses your fuel.
+
+    Started by Symbols (3)
+      today 14:02   symbol · buy            applied, block 8,112   cost: 1.2500 PSI disk
+                    tokens · transfer  (added by Wallet)
+      today 13:58   symbol · create         applied, block 8,090   cost not recorded
+      Dec 8         symbol · buy            refused: not enough balance
+
+    Actions of Symbols in any app's transactions (4)
+      today 14:02   symbol · buy            started by Symbols
+      today 13:40   symbol · map            started by Wallet
+      ...                                                    [Show older]
+
+    Only what this dock signed on this device. Not other devices, an app's
+    own tab, or a terminal.
+
 ### What each party can do
 
 | | Before any press | After the press in the list (A) | After "Allow this one" | After "Don't ask again" |
@@ -645,6 +748,9 @@ The owner's addition of 12-09. Not built.
 2. Whether "trust" covers what the app does when it is not in front.
 3. Whether the question exists on an app's own host (see (C)).
 4. The order of the two questions for a first payment (see (B)).
+5. Whether "in front" at the moment of signing is enough for Write (see (F)).
+6. Whether lines may carry words an app's plugin supplies, shown as its own
+   claim (see (F)).
 
 ### What is built toward it, and what is not
 
