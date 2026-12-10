@@ -372,30 +372,70 @@ end of this section). `VS` = `packages/system/VirtualServer/service/src`.
 2. *"A consensus producer config."* CPU's parameters are not set by
    producers as such: they are set by whoever controls the resource
    service's own account. They are consensus state (rows of a service), but
-   there is no producers' configuration row for them today. Either the
-   claim parameters are set the same way (the service's account), or a
-   producers' row is new for both: a decision. **NOT ESTABLISHED:** who
-   controls that account on a running network.
+   there is no producers' configuration row for them today. **AGREED with
+   the node side:** the target is a row producers set IN THE RESOURCE
+   SERVICE, beside CPU's; nothing native for it, because the price is
+   computed by the service, in state. **NOT ESTABLISHED:** who controls
+   that service's account on a running network, that is, by what producers
+   set a row there.
 
 **What each party builds:**
 
 | Party | Builds |
 |---|---|
-| THE NODE (the Rust node session, and the C++ twin). A transaction format change, with or after `claude/rs-index-v2` | A claim carries its stated gas. The node meters each verification with the engine's count, fails the claim if it uses more than stated, and records the transaction's total STATED claim gas in the block. Hands that total to `Transact` |
-| TRANSACT | One call to the resource service for each transaction with that total, `useClaimSys(user, gas)`, after `useCpuSys` and before `finishTx` (`VS/lib.rs:79-89`) |
+| THE NODE (the Rust node session, and the C++ twin). A transaction format change, with or after `claude/rs-index-v2` | A claim carries its stated gas. Verification runs on the metered engine with the stated gas as the limit: running out is the claim failing, the same on every node. NOTHING extra is recorded in the block: billing is on STATED gas, which is in the claims (see the question below). No new native call |
+| TRANSACT | Sums the stated gas of the transaction's claims itself and makes one call to the resource service with the total, `useClaimSys(user, gas)`, after `useCpuSys` and before `finishTx` (`VS/lib.rs:79-89`) |
 | THE RESOURCE SERVICE | Claim gas as a rate-limited resource beside size and CPU: a third `ResourceType` (`VS/resource_type.rs:4-7`) with its own `RateLimitPricing` row and `DiffAdjust` controller, so its own price, moving by the SAME rule with its OWN parameters; its capacity in gas per block as a variable beside CPU's (`NetworkVariables`, `VS/tables.rs:105-130`); the actions that set them (`claim_thresholds`, `claim_rates`, `claim_blocks_avg`, `claim_min_unit`, as CPU's); `claim_units` and `claim_cost` in the `Billed` record, counted in `cost` (`VS/events.rs:27-56`); taken from the same fuel; shown on the Resources page beside the others; "full" by the same test |
 | CLIENTS | State the gas WITHOUT the browser meter: the measured constant for each kind of key on the vault's signing path; the relay's plugin computing its proof's figure, with headroom. The host's attach calls and `Evidence` gain the figure (`rust/psibase_client_plugin/src/host.rs:91`, `:575`, `:723`), and the broker, both hosts and the signing check carry it |
 
+**A QUESTION FOR THE OWNER: is USED gas recorded?** Billing needs only the
+stated gas, which every node reads from the claims; so by itself phase 1
+records nothing new in a block. The owner's rule was "even if we use
+objective gas, we should record the gas so that replay doesn't have to track
+it". Applied here that would mean recording what each check USED, which
+nothing bills. Recorded: a replay need not meter the checks (it must still
+know none ran out). Not recorded: the block is smaller and a replay meters
+again. The node side asks which.
+
+**PROPOSAL 1, for the owner (the node side's): A HARD CAP, native.** The
+price reacts only after a block; it does not bound what ONE block makes
+every validating node verify. Claim gas is objective, so it can be bounded
+exactly:
+- for a claim, its stated gas is itself the limit;
+- for a transaction and for a block, the sum of stated claim gas is at most
+  a maximum. A block over it is refused by every node; the producer
+  postpones a transaction that does not fit, as it does for index events;
+- the two maxima are in a native row read at the start of a block (as the
+  index configuration row is), set through `Transact` by producers, with a
+  default that is a multiple of the target, so that the price has room to
+  act before the cap does.
+If the owner wants the price only, the node enforces nothing beyond each
+claim's own limit.
+
+**PROPOSAL 2, for the owner (the node side's): PAYABLE BEFORE VERIFYING.**
+The order of work in the transaction service when a transaction is pushed,
+as a subjective gate (only the block's application can charge):
+1. the cheap checks: shape, as many proofs as claims, expiration, tapos,
+   each claim's stated gas within the per-transaction maximum;
+2. a read of the payer's standing in the resource service against stated gas
+   times the current price: one query-mode call, node-local, no proofs;
+3. only then the verify runs and the trial, side by side as today.
+A payer that cannot afford its own stated claims is refused before anything
+is verified. "Verified, and then the trial fails" stays charged to nothing
+and is covered by the node's limit for the session.
+
 **The default capacity (a proposal, to be replaced when the node side's
-measurements arrive):** `G × 1,000` gas per block, where `G` is the measured
+measurements arrive; the measured constants for each kind of key come from
+the run in progress):** `G × 1,000` gas per block, where `G` is the measured
 gas of one key signature: room for a thousand single-signature transactions
 in a block. Shares, averaging and doubling and halving times: CPU's own
 defaults, until there is use to judge by. I do not have `G`.
 
-**The order of landing.** The format change, the node's metering and
-recording, `Transact`'s call and the resource service's new resource land
-TOGETHER: a node that records claim gas with no service to bill it, or a
-service that expects a call the node never makes, is a fork. Before them, in
+**The order of landing.** The format change, the node's metered
+verification, `Transact`'s call and the resource service's new resource land
+TOGETHER: nodes that disagree on whether a claim can run out, or on whether
+claim gas is billed, fork. The native cap row, if proposal 1 is taken, lands
+with them. Before them, in
 any order and harmless alone: the measured constants; the client's attach
 calls taking a figure (ignored by a node that does not read it yet: **NOT
 ESTABLISHED** whether an older node accepts a claim with the extra field, so
@@ -409,8 +449,14 @@ Resources page's figures.
 - a claim that states more than its check uses passes and is billed the
   STATED figure: `claim_units` in `Billed` equals what was stated, not what
   was used;
-- the block records the transaction's total stated claim gas, and a replay
-  reads it and meters nothing;
+- every node agrees on which claims run out: the same block is valid or
+  refused everywhere (and, if used gas is recorded, a replay reads it and
+  meters nothing);
+- if proposal 1 is taken: a block whose stated claim gas is over the maximum
+  is refused by every node, and the producer postpones the transaction that
+  would not fit;
+- if proposal 2 is taken: a payer that cannot afford its stated claims is
+  refused before any verify run is posted;
 - with blocks held above the congested share of the capacity, the claim
   price rises from block to block at the doubling time; below the idle
   share it falls; CPU's price does not move with it;
