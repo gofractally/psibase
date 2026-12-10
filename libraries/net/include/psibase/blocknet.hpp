@@ -24,7 +24,9 @@
 #include <optional>
 #include <random>
 #include <set>
+#include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -311,9 +313,37 @@ namespace psibase::net
       AccountNumber             producer;
       Claim                     signer;
 
+      // The producer the message says it is from
+      static AccountNumber namedProducer(const auto& packed) { return packed->producer(); }
+
       std::string to_string() const { return "wasm prod: producer=" + producer.str(); }
    };
    PSIO_REFLECT(WasmProducerMessage, data, producer, signer)
+
+   // Whether `claim` is the claim `producer` has in the current schedule
+   // or in the next one. If it is not: which of the two things failed.
+   // (producer_claim_check in rust/node/psinode/src/node.rs.)
+   inline std::optional<std::string> producerClaimRefusal(const ProducerSet* current,
+                                                          const ProducerSet* next,
+                                                          AccountNumber      producer,
+                                                          const Claim&       claim)
+   {
+      bool known = false;
+      for (const ProducerSet* set : {current, next})
+      {
+         if (!set)
+            continue;
+         if (auto theirs = set->getClaim(producer))
+         {
+            if (*theirs == claim)
+               return std::nullopt;
+            known = true;
+         }
+      }
+      if (!known)
+         return producer.str() + " is not a producer of the head's schedule nor of the next";
+      return "the claim it names is not the one the schedule has for " + producer.str();
+   }
 
    // The producers a service's message could not be sent to for lack of
    // a route: since when, for each, and when that was last said. A
@@ -2988,7 +3018,8 @@ namespace psibase::net
       // becomes)
       struct ProducerMessageStats
       {
-         // Those that came for this node and had a signature that
+         // Those that came for this node from a producer of the
+         // schedule, under its claim there, with a signature that
          // verified
          std::uint64_t received = 0;
          // Those this node sent, one for each producer it went to
@@ -3099,12 +3130,29 @@ namespace psibase::net
          }
       }
 
+      // A service's message for the producers is taken, and carried on
+      // by a relay, only from a producer of the head's schedule or of the
+      // one that is coming, under the claim that schedule has for it. The
+      // signature alone says nothing of who sent it: the claim is the
+      // message's own. The network asks this before it looks at the
+      // signature (routing_base::verify_signature), where the message
+      // arrives and where it is passed on.
+      void check_claim(std::type_identity<WasmProducerMessage>,
+                       AccountNumber producer,
+                       const Claim&  claim) const
+      {
+         if (auto refused = producerClaimRefusal(active_producers[0].get(),
+                                                 active_producers[1].get(), producer, claim))
+            throw std::runtime_error(*refused);
+      }
+
       // An envelope with a service's message for the producers is passed
       // on toward its destination as a consensus message is, so that it
       // reaches a producer this node's peer is not connected to: at
-      // once, and never to the peer it came from. (Its signature was
-      // checked as theirs is before this is asked: a relay does not
-      // carry what does not verify.)
+      // once, and never to the peer it came from. (It was held to the
+      // schedule's claim for its producer, and its signature checked,
+      // before this is asked: a relay does not carry what the producer
+      // it is for would not take.)
       ForwardNotBack validate_message(const WasmProducerMessage&) { return {true}; }
 
       void recv(peer_id origin, const WasmProducerMessage& msg)
