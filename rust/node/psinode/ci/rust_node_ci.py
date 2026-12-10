@@ -41,9 +41,16 @@ What each step writes below F, and the variable that names it to the tests:
            copies of the *.wasm files directly in B (the admission test
            walks a directory recursively and B holds much else)
 
-`live` runs one phase of live/sync_live.py with its scratch directory in
-/tmp (nodes listen on unix sockets, whose paths are short) and its reports
-in --out; the scratch directory is removed when the phase ends, however it
+Every step's scratch directory is made under --work-root, which is
+rust-node-work beside F unless --work-root or $PSINODE_RS_CI_WORK_ROOT names
+another place: a build's tests write nothing outside its build directory.
+Nodes listen on unix sockets, whose paths are short; when the scratch
+directory's path leaves no room for one, the step is given a symbolic link
+/tmp/rsci-<hash of the root>-<random> to it, and the files stay under the
+root.
+
+`live` runs one phase of live/sync_live.py with its scratch directory
+as above and its reports in --out; the scratch directory is removed when the phase ends, however it
 ends. --out is removed when the phase passes (the reports hold a state dump
 of every node, hundreds of MB) and kept when it fails.
 
@@ -64,7 +71,7 @@ where PSIO's Python package is (CMake: the pinned checkout).
 
 `logging` runs psinode/live/logging_live.py: one psinode-rs with file
 loggers, made to log, its files rotated by size, by time and at its end
-(LOGGING.md). Its scratch directory is in /tmp; on a failure the node's
+(LOGGING.md). Its scratch directory is under --work-root; on a failure the node's
 directory (the log files) is copied to --out.
 
 `mounts` runs live/mounts_live.py the same way: psinode-rs with mounts,
@@ -84,6 +91,7 @@ the node's socket, so nothing is set here. The capture scripts kill their
 children by PID and fail if one is left.
 """
 import argparse
+import hashlib
 import os
 import shutil
 import stat
@@ -148,15 +156,55 @@ def fresh(path):
     os.makedirs(path)
 
 
+# Where the scratch directories are made: main() sets it from --work-root,
+# $PSINODE_RS_CI_WORK_ROOT, or the directory beside --fixtures (in a CMake
+# build, <build>/rust-node-work). Nothing a step writes is outside it.
+WORK_ROOT = None
+
+# A unix socket's path is limited to 104 bytes on macOS and 108 on Linux,
+# and a node's socket is at most 45 bytes below its scratch directory
+# (<scenario>/<node>/socket, with room to spare).
+SOCKET_PATH_LIMIT = 104
+SOCKET_PATH_BELOW = 45
+
+# scratch directory under WORK_ROOT -> its short name in /tmp, when it has one
+ALIASES = {}
+
+
 def scratch(prefix):
-    # Short: a unix socket's path is limited to about 100 bytes.
-    return tempfile.mkdtemp(prefix=prefix, dir='/tmp')
+    """A new directory under WORK_ROOT. When its path leaves no room for a
+    socket's path, the steps are given a short symbolic link to it in /tmp
+    instead: the files are still under WORK_ROOT, and the link's name carries
+    eight hex digits of the root's hash, so that two builds' links differ."""
+    os.makedirs(WORK_ROOT, exist_ok=True)
+    real = tempfile.mkdtemp(prefix=prefix, dir=WORK_ROOT)
+    if len(os.fsencode(real)) + 1 + SOCKET_PATH_BELOW <= SOCKET_PATH_LIMIT:
+        return real
+    tag = hashlib.sha256(os.fsencode(WORK_ROOT)).hexdigest()[:8]
+    while True:
+        link = '/tmp/rsci-%s-%s' % (tag, os.urandom(3).hex())
+        try:
+            os.symlink(real, link)
+            break
+        except FileExistsError:
+            continue
+    ALIASES[link] = real
+    print('scratch: %s is %s (a short name for the unix sockets)' % (link, real), flush=True)
+    return link
 
 
 def remove_scratch(path):
+    real = ALIASES.pop(path, None)
+    if real is not None:
+        os.unlink(path)
+        path = real
     shutil.rmtree(path, ignore_errors=True)
     if os.path.lexists(path):
         print('could not remove %s' % path, flush=True)
+    try:
+        os.rmdir(WORK_ROOT)     # only when nothing else is in it
+    except OSError:
+        pass
 
 
 def capture(args, out, scenario, extra, work, keep=False):
@@ -208,7 +256,7 @@ def step_kept(args):
     work = scratch('psinode-rs-ci-')
     try:
         capture(args, out, 'single', ['--follow-seconds', '20'], work, keep=True)
-        # The node directories, out of /tmp and without their sockets.
+        # The node directories, out of the scratch directory and without their sockets.
         for node in ('a', '1'):
             source = os.path.join(work, 'single', node)
             need(os.path.join(source, 'state'), 'the store of the stopped C++ node %s' % node)
@@ -437,6 +485,9 @@ def main():
     parser.add_argument('--pythonpath', help="node-test, delta-join, delta-attest: where PSIO's Python package is")
     parser.add_argument('--phase', help='live: the phase of sync_live.py')
     parser.add_argument('--out', help='live, p2p, mounts, delta-join, delta-attest: where the reports and logs go')
+    parser.add_argument('--work-root', default=os.environ.get('PSINODE_RS_CI_WORK_ROOT'),
+                        help='where the scratch directories are made (default: $PSINODE_RS_CI_WORK_ROOT, '
+                             'else rust-node-work beside --fixtures, which in a CMake build is in the build directory)')
     parser.add_argument('--time-limit', type=int, default=1400, help='live, p2p, mounts: seconds')
     # live, p2p: options this script does not know go to the live script as
     # they are.
@@ -444,6 +495,8 @@ def main():
     if args.rest and args.step not in ('live', 'p2p', 'node-test', 'delta-join', 'delta-attest'):
         parser.error('unknown arguments: %s' % ' '.join(args.rest))
     args.fixtures = os.path.abspath(args.fixtures)
+    global WORK_ROOT
+    WORK_ROOT = os.path.abspath(args.work_root or os.path.join(os.path.dirname(args.fixtures), 'rust-node-work'))
     if args.step == 'clean':
         return step_clean(args)
 
