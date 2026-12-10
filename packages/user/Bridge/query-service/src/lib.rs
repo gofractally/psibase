@@ -48,6 +48,50 @@ pub struct TokenTotals {
     pub received_units_that_day: String,
 }
 
+/// ONE TOKEN THAT CROSSED between this chain and another, for a network's
+/// card: which way it goes, what stands behind it now, and its totals.
+#[derive(async_graphql::SimpleObject, Debug, Clone)]
+pub struct NetworkToken {
+    /// The token's number here.
+    pub token: u32,
+    /// It stands for a token of that chain (it was received here); false:
+    /// a token of this chain, sent there.
+    pub wrapped: bool,
+    /// For a wrapped token: its number, name and issuer on that chain, as
+    /// the last transfer of it said (empty: not said).
+    pub home_token: u32,
+    pub home_name: String,
+    pub home_issuer: String,
+    /// What stands behind it now, in its smallest unit (decimal text):
+    /// for a token of this chain, what is held here for that chain; for a
+    /// wrapped token, what is issued here.
+    pub standing: String,
+    pub totals: TokenTotals,
+}
+
+/// ANOTHER NETWORK THIS ONE KNOWS, as relay holds it: the one its
+/// producers accepted for that chain id where there is one, else the
+/// first registered.
+#[derive(async_graphql::SimpleObject, Debug, Clone)]
+pub struct NetworkSeen {
+    pub chain: String,
+    pub channel: String,
+    /// What it calls itself, as proven here; empty: not proven yet. And
+    /// that event's time (seconds since 1970, its own clock).
+    pub name: String,
+    pub name_time: String,
+    /// Another network here holds the same name.
+    pub same_name: bool,
+    /// This chain's producers accepted it: the bridge sends and receives.
+    pub endorsed: bool,
+    /// Its proofs are the word of any ONE of its producers.
+    pub any_one_producer: bool,
+    /// Changes of its producers followed here.
+    pub changes: u32,
+    /// The tokens that crossed, at most 20, by their number here.
+    pub tokens: Vec<NetworkToken>,
+}
+
 /// Where a wrapped token comes from.
 #[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
 pub struct Home {
@@ -298,6 +342,24 @@ mod service {
         }
     }
 
+    fn token_totals(row: &bridge::tables::TotalsRow) -> TokenTotals {
+        let t = bridge::chain::totals_of(row);
+        TokenTotals {
+            token: row.token,
+            sent: t.sent.transfers.to_string(),
+            sent_units: t.sent.units.to_string(),
+            received: t.received.transfers.to_string(),
+            received_units: t.received.units.to_string(),
+            returned: t.returned.transfers.to_string(),
+            returned_units: t.returned.units.to_string(),
+            day: t.day,
+            sent_that_day: t.sent_that_day.transfers.to_string(),
+            sent_units_that_day: t.sent_that_day.units.to_string(),
+            received_that_day: t.received_that_day.transfers.to_string(),
+            received_units_that_day: t.received_that_day.units.to_string(),
+        }
+    }
+
     #[Object]
     impl Query {
         /// The local token that stands for a token of another chain, if
@@ -358,6 +420,66 @@ mod service {
             Ok(relay::Wrapper::call().endorsed(chain_of(&chain)?).map(|channel| hex(&channel)))
         }
 
+        /// THE OTHER NETWORKS THIS ONE KNOWS (at most 50), each with the
+        /// tokens that crossed and their totals. PUBLIC: what relay+1
+        /// answers of a channel, and totals; nothing of who.
+        async fn networks(&self) -> Vec<NetworkSeen> {
+            let rows: Vec<relay::tables::Channel> = relay::tables::ChainTable::with_service(relay::SERVICE).get_index_pk().iter().take(200).collect();
+            let mut seen: Vec<relay::tables::Channel> = Vec::new();
+            for row in &rows {
+                match seen.iter_mut().find(|other| other.chain == row.chain) {
+                    // (One card a chain id: the accepted channel wins.)
+                    Some(other) => {
+                        if row.endorsed && !other.endorsed {
+                            *other = row.clone();
+                        }
+                    }
+                    None => seen.push(row.clone()),
+                }
+            }
+            seen.truncate(50);
+            seen.iter()
+                .map(|row| NetworkSeen {
+                    chain: hex(&row.chain),
+                    channel: hex(&row.channel),
+                    name: row.name.clone(),
+                    name_time: row.nameTime.to_string(),
+                    same_name: !row.name.is_empty() && seen.iter().any(|other| other.chain != row.chain && other.name == row.name),
+                    endorsed: row.endorsed,
+                    any_one_producer: row.anyOneProducer,
+                    changes: row.changes,
+                    tokens: TotalsTable::with_service(bridge::SERVICE)
+                        .get_index_pk()
+                        .range((row.chain, 0u32)..=(row.chain, u32::MAX))
+                        .take(20)
+                        .map(|totals| {
+                            let home = table().get_index_pk().get(&totals.token).filter(|home| home.homeChain == row.chain);
+                            let heard = home.as_ref().and_then(|_| bridge::tables::HeardTable::with_service(bridge::SERVICE).get_index_pk().get(&totals.token));
+                            let standing = match &home {
+                                Some(_) => tokens::Wrapper::call()
+                                    .getToken(totals.token)
+                                    .map(|token| {
+                                        let pool = tokens::Wrapper::call().getEscrow(totals.token, bridge::chain::address(&bridge_core::pool(bridge::SERVICE.value)));
+                                        bridge_core::wrapped_supply(token.issued, token.retired, pool.amount.value)
+                                    })
+                                    .unwrap_or(0),
+                                None => tokens::Wrapper::call().getEscrow(totals.token, bridge::chain::address(&bridge_core::vault(bridge::SERVICE.value, &row.chain))).amount.value,
+                            };
+                            NetworkToken {
+                                token: totals.token,
+                                wrapped: home.is_some(),
+                                home_token: home.as_ref().map_or(0, |home| home.homeToken),
+                                home_name: heard.as_ref().map(|heard| heard.homeName.clone()).unwrap_or_default(),
+                                home_issuer: heard.filter(|heard| heard.homeIssuer.value != 0).map(|heard| heard.homeIssuer.to_string()).unwrap_or_default(),
+                                standing: standing.to_string(),
+                                totals: token_totals(&totals),
+                            }
+                        })
+                        .collect(),
+                })
+                .collect()
+        }
+
         /// WHAT HAS CROSSED BETWEEN THIS CHAIN AND `chain` (hex), by
         /// token: transfers and amounts each way, since the first and on
         /// the day of the last. PUBLIC: totals, and nothing of who. At
@@ -368,23 +490,7 @@ mod service {
                 .get_index_pk()
                 .range((chain, 0u32)..=(chain, u32::MAX))
                 .take(100)
-                .map(|row| {
-                    let t = bridge::chain::totals_of(&row);
-                    TokenTotals {
-                        token: row.token,
-                        sent: t.sent.transfers.to_string(),
-                        sent_units: t.sent.units.to_string(),
-                        received: t.received.transfers.to_string(),
-                        received_units: t.received.units.to_string(),
-                        returned: t.returned.transfers.to_string(),
-                        returned_units: t.returned.units.to_string(),
-                        day: t.day,
-                        sent_that_day: t.sent_that_day.transfers.to_string(),
-                        sent_units_that_day: t.sent_that_day.units.to_string(),
-                        received_that_day: t.received_that_day.transfers.to_string(),
-                        received_units_that_day: t.received_that_day.units.to_string(),
-                    }
-                })
+                .map(|row| token_totals(&row))
                 .collect())
         }
 
