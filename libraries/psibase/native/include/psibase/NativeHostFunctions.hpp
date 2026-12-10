@@ -51,7 +51,8 @@
    X(socketSend)                         \
    X(socketSetFlags)                     \
    X(readFile)                           \
-   X(emitEvent)
+   X(emitEvent)                          \
+   X(sha256)
 
 // Host functions that only a node-local service may import. They are not
 // part of the chain's rules: a chain service that imports one is refused

@@ -381,6 +381,15 @@ namespace psibase
       PSIBASE_NATIVE(emitEvent)
       void emitEvent(std::uint32_t kind, const char* event, std::uint32_t size);
 
+      /// Writes the SHA-256 of the `size` bytes at `data` to the 32 bytes at
+      /// `out`. The node computes it; a service may call it in every kind of
+      /// run. The two ranges may overlap.
+      ///
+      /// A service that imports this is refused by a node that does not have
+      /// the function, so `psibase::sha256` does not call it.
+      PSIBASE_NATIVE(sha256)
+      void sha256(const char* data, std::uint32_t size, char* out);
+
       /// For node-local services: sets which UI events a WebSocket is sent
       /// (gofractally/psibase#2311). `subscription` is a packed
       /// [UiSubscription]; it replaces the socket's previous one, and with
