@@ -747,8 +747,11 @@ TEST_CASE("delta attest: producers commit to the set they have and a block revea
       // commit; the node knows that id too, and no block can reveal it)
       n->node.delta_set_finished(through, set);
       CHECK(n->node.chain().getDeltaSetsKnown() == std::vector{ref});
+      CHECK(n->node.delta_attest_state().ownSetsChanged == 0);
       const DeltaSetRef other{.through = through, .id = Checksum256{8}};
       n->node.delta_set_finished(through, other.id);
+      // (it says so, at error level, and goes on)
+      CHECK(n->node.delta_attest_state().ownSetsChanged == 1);
       CHECK(n->node.delta_attest_state().commitsMade == 1);
       REQUIRE(n->node.chain().getDeltaCommitsHeld().size() == 1);
       CHECK(n->node.chain().getDeltaCommitsHeld()[0] ==
@@ -795,6 +798,50 @@ TEST_CASE("delta attest: producers commit to the set they have and a block revea
       // a block; nothing of it is offered again
       CHECK(!node.chain().deltaSetRevealable(ref));
    }
+}
+
+// A node told of its own set at a checkpoint again with another id (its
+// merge made other bytes from the same blocks: a fault of the node, or
+// its files were changed) stays committed to the first, and says so:
+// "Delta set: this node made its set at block C twice with different ids:
+// X first, Y now. It stays committed to the first", at error level. The
+// twin of a_node_told_of_its_own_set_with_another_id_stays_committed_to_
+// the_first (rust/node/psinode/tests/consensus_sim/attest.rs).
+TEST_CASE("delta attest: a node told of its own set with another id stays committed to the first",
+          "[delta-attest][node]")
+{
+   TEST_START(logger);
+   boost::asio::io_context ctx;
+   NodeSet<cft_node>       nodes(ctx);
+   setup<CftConsensus>(nodes, {"a"});
+   runFor(ctx, 5s);
+   const auto through = irreversibleOnAll(nodes);
+   REQUIRE(through >= 3);
+   auto&             node = nodes[0];
+   const Checksum256 first{7, 7, 7};
+   const Checksum256 second{8, 8, 8};
+   node.delta_set_finished(through, first);
+   node.delta_set_finished(through, first);
+   // (the same id again is nothing)
+   CHECK(node.delta_attest_state().ownSetsChanged == 0);
+   node.delta_set_finished(through, second);
+   CHECK(node.delta_attest_state().ownSetsChanged == 1);
+   node.delta_set_finished(through, second);
+   CHECK(node.delta_attest_state().ownSetsChanged == 2);
+   CHECK(node.delta_attest_state().commitsMade == 1);
+   REQUIRE(waitAttested(ctx, nodes, through, 10s));
+   // (the first id is the one revealed)
+   REQUIRE(node.delta_set_attested().has_value());
+   CHECK(node.delta_set_attested()->second == DeltaSetRef{.through = through, .id = first});
+   // The ids of the node's own sets at the newest 64 checkpoints are
+   // kept to tell by
+   REQUIRE(node.delta_attest_state().ownSets.size() == 1);
+   for (BlockNum later = 1; later <= 70; ++later)
+      node.delta_set_finished(through + 4 * later, first);
+   CHECK(node.delta_attest_state().ownSets.size() == 64);
+   CHECK(node.delta_attest_state().ownSets.front().first == through + 4 * 7);
+   CHECK(node.delta_attest_state().ownSets.back().first == through + 4 * 70);
+   CHECK(node.delta_attest_state().ownSetsChanged == 2);
 }
 
 // C7: the leader does not have the set (its merge is behind, or it does
