@@ -217,25 +217,14 @@ namespace SystemService
          static constexpr std::size_t maxPriorOwners = 3;
 
          psibase::Checksum256 activeFingerprint() const { return active.key.fingerprint(); }
-         psibase::Checksum256 ownerFingerprint() const { return owner.key.fingerprint(); }
-         /// The partner, or the null account
-         psibase::AccountNumber partnerOrNone() const
-         {
-            return partner.value_or(psibase::AccountNumber{});
-         }
-         /// The partner if, as stored, the account is paused or frozen: what
-         /// a partner looks through to find the accounts waiting for it. The
-         /// null account otherwise.
-         psibase::AccountNumber waitingPartner() const
-         {
-            return state == AccountState::normal ? psibase::AccountNumber{} : partnerOrNone();
-         }
 
+         // THE ONE SECONDARY INDEX (gofractally/psibase#2476): by the active
+         // key, for a device that holds a key and asks which accounts it
+         // signs for (`accWithKey`). No action reads it. The indexes by
+         // owner key, by recovery partner and by waiting partner are gone:
+         // each cost every account a row whether or not it had a partner or
+         // was waiting, and only queries read them.
          using ByActiveKey = psibase::CompositeKey<&AuthRecord::activeFingerprint, &AuthRecord::account>;
-         using ByOwnerKey  = psibase::CompositeKey<&AuthRecord::ownerFingerprint, &AuthRecord::account>;
-         using ByPartner   = psibase::CompositeKey<&AuthRecord::partnerOrNone, &AuthRecord::account>;
-         using ByWaitingPartner =
-             psibase::CompositeKey<&AuthRecord::waitingPartner, &AuthRecord::account>;
       };
       PSIO_REFLECT(AuthRecord,
                    account,
@@ -277,10 +266,7 @@ namespace SystemService
          static constexpr auto service = psibase::AccountNumber("auth-sig");
          using AuthTable = psibase::Table<AuthRecord,
                                           &AuthRecord::account,
-                                          AuthRecord::ByActiveKey{},
-                                          AuthRecord::ByOwnerKey{},
-                                          AuthRecord::ByPartner{},
-                                          AuthRecord::ByWaitingPartner{}>;
+                                          AuthRecord::ByActiveKey{}>;
          using RecoveryTable = psibase::Table<RecoveryRequest, RecoveryRequest::Key{}>;
          using Tables        = psibase::ServiceTables<AuthTable, RecoveryTable>;
 

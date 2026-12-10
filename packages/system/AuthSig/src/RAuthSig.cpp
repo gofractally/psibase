@@ -82,17 +82,6 @@ namespace SystemService
                 range, page);
          }
 
-         /// The accounts whose owner key is this key
-         auto accWithOwnerKey(string                                  pubkeyPem,
-                              psio::graphql::key_range<AccountNumber> range,
-                              psio::graphql::page_args                page) const
-         {
-            return accounts(
-                authTable().getIndex<2>().subindex<AccountNumber>(
-                    keyFingerprint(SubjectPublicKeyInfo{parseSubjectPublicKeyInfo(pubkeyPem)})),
-                range, page);
-         }
-
          /// The account as of the current block
          //
          // READ WITHOUT A SESSION by the vault's terminal hand-off
@@ -109,40 +98,10 @@ namespace SystemService
                return std::nullopt;
             return status(std::move(*row));
          }
-
-         /// The accounts whose recovery partner is `partner`
-         auto accountsByPartner(AccountNumber                           partner,
-                                psio::graphql::key_range<AccountNumber> range,
-                                psio::graphql::page_args                page) const
-         {
-            return accounts(authTable().getIndex<3>().subindex<AccountNumber>(partner), range,
-                            page);
-         }
-
-         /// What is waiting for `partner`: its accounts that are paused, with the change
-         /// that is pending if there is one (`pending`; it takes effect by itself at
-         /// `stateUntil`), and its accounts that are frozen, with their recovery
-         /// requests.
-         ///
-         /// The accounts are found by the state that is stored. An account whose pause
-         /// has run out since its record was last written is still listed, in its
-         /// normal state, until its record is written again (`auth-sig::refresh`).
-         auto requestsForPartner(AccountNumber                           partner,
-                                 psio::graphql::key_range<AccountNumber> range,
-                                 psio::graphql::page_args                page) const
-         {
-            // The null account is where the accounts that wait for nobody are indexed.
-            check(partner != AccountNumber{}, "partner required");
-            return accounts(authTable().getIndex<4>().subindex<AccountNumber>(partner), range,
-                            page);
-         }
       };
       PSIO_REFLECT(AuthQuery,
                    method(accWithKey, pubkeyPem, range, page),
-                   method(accWithOwnerKey, pubkeyPem, range, page),
-                   method(account, name),
-                   method(accountsByPartner, partner, range, page),
-                   method(requestsForPartner, partner, range, page)
+                   method(account, name)
                    //
       );
       PSIO_TYPE_ATTRS(AuthQuery, psio::graphql::name_as{"Query"})
