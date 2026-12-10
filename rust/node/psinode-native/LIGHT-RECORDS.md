@@ -53,7 +53,7 @@ of E itself.
 | `BlockConfirm` | 96 | `blockConfirm` | number of the block the confirm is of | `pssz(BlockConfirm)`, the bytes the node holds |
 | `ProducerChange` | 97 | `producerChange` | number of the block that started the change | `pssz(ProducerChangeRecord)` |
 | `FirstBlock` | 98 | `firstBlock` | 2 | `pssz(BlockHeader)` of block 2, without `authCode` |
-| `DeltaReveal` | 99 | `deltaReveal` | the number of a block whose header has `deltaSet` | `psibase::DeltaRevealRecord`: `doc/consensus/delta-set-attestation.md`, section 10 |
+| `DeltaReveal` | 99 | `deltaReveal` | the number of a block whose header has `deltaSet`; and 0, on a node that joined by an attested set: the headers of the changes of the producers it was given (the PSSZ of a list of `SignedBlock`s) | `psibase::DeltaRevealRecord`: `doc/consensus/delta-set-attestation.md`, section 10 |
 
 96 to 99 are a new range, "node records" (`DbId::BEGIN_NODE_RECORDS` = 96,
 `END_NODE_RECORDS` = 100). The existing numbers are unchanged: 0 to 5 are the

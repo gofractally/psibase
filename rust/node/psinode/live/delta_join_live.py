@@ -154,6 +154,7 @@ class Live:
         self.transfers = [0]
         self.load_target = None
         self.times = []
+        self.packages = ['Minimal', 'Explorer', 'TestUsers']
 
     # ---- reporting ----
     def check(self, ok, text):
@@ -180,7 +181,7 @@ class Live:
     def boot(self, a):
         source = '--package-source=' + os.path.join(self.args.build, 'share', 'psibase', 'packages')
         started = time.time()
-        r = subprocess.run([self.psibase, 'boot'] + a.node_args() + ['-p', a.name, source, 'Minimal', 'Explorer', 'TestUsers'],
+        r = subprocess.run([self.psibase, 'boot'] + a.node_args() + ['-p', a.name, source] + self.packages,
                            capture_output=True, text=True, timeout=900)
         self.check(r.returncode == 0, 'boot in %.0f s%s' % (time.time() - started, '' if r.returncode == 0 else ': ' + (r.stdout + r.stderr)[-400:]))
         wait('the chain is booted', lambda: a.head()[0] >= 3)

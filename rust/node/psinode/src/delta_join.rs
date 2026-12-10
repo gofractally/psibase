@@ -123,6 +123,8 @@ fn attested(settings: &Settings, address: &str, host: &str, genesis: &Checksum25
     let chain = psinode_native::fork_db::ForkDb::new(system_context).map_err(|e| e.to_string())?;
     let found = crate::delta_proof::verify(&chain, genesis, &proof)
         .map_err(|e| format!("{address}: the proof of the attested delta set is refused: {e}. Nothing was applied"))?;
+    // Kept, for the node that joins from this one.
+    crate::delta_proof::keep(&shared, &proof)?;
     log::info!(target: "psinode",
         "Delta join: ATTESTED: the delta set at block {} is {}; block {} {} names it and is irreversible (proven at block {}, {} changes of the producers from the chain's first block {})",
         found.set.through,
@@ -179,7 +181,7 @@ pub fn join(settings: &Settings, options: &DeltaSync) -> Result<Outcome, String>
             Found::HasState => {}
             Found::Nothing if options.trusted_head.is_none() => {
                 return Err(format!(
-                    "{address}: the node has no attested delta set it can prove from the chain's first block (none is attested yet, or it joined after the first producers). Nothing was applied. With --trusted-head the node's newest set before that block is taken, unattested"
+                    "{address}: the node has no attested delta set it can prove from the chain's first block (none is attested yet; or it joined by --trusted-head; or it joined by an attested set and no later set is proven yet). Nothing was applied. With --trusted-head the node's newest set before that block is taken, unattested"
                 ));
             }
             Found::Nothing => {

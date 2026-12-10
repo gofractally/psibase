@@ -342,7 +342,8 @@ impl ForkDb {
     /// (CFT: the proof is this block's signature).
     fn record_delta_reveal(&mut self, state: &BlockHeaderState, own_confirm: Option<&[u8]>) -> Result<()> {
         let num = state.block_num();
-        let from = num.saturating_sub(MAX_FINALITY_DISTANCE);
+        // (key 0 is not a record: `psinode::delta_proof::inherited_key`)
+        let from = num.saturating_sub(MAX_FINALITY_DISTANCE).max(1);
         if let Some(set) = &state.info.header.deltaSet {
             let record = DeltaRevealRecord {
                 reveal: num,

@@ -1028,10 +1028,12 @@ fn execute_checked_block_state(
             }
             None => ctx.previous_delta.set(block.block.header.previousDelta),
         }
-        if verify_signature {
-            for commit in block.block.deltaCommits.iter().flatten() {
-                validate_delta_commit_signature(system_context, prev, commit)?;
-            }
+        // C1, always: `verify_signature` is false for a block whose own
+        // signature was verified when it was inserted (every block a
+        // node that follows takes), and that check does not cover the
+        // commits. They are few: at most one a producer a checkpoint.
+        for commit in block.block.deltaCommits.iter().flatten() {
+            validate_delta_commit_signature(system_context, prev, commit)?;
         }
         ctx.start_block(block.block.clone())?;
         phase(1, &mut since);
@@ -3474,6 +3476,11 @@ impl ForkDb {
             // (one the chain has already: kept until a reveal closes it,
             // for another fork, and not verified again for this block)
             if rows.get(&psio::to_key(&nt::delta_commit_key(commit.through, commit.producer)))?.is_some() {
+                continue;
+            }
+            // (for tests: a leader that includes what it was not to)
+            if crate::delta_attest::test_misbehaviour() == "bad-signature-in-block" {
+                commits.push(commit.clone());
                 continue;
             }
             match validate_delta_commit_signature(&self.system_context, &head, commit) {

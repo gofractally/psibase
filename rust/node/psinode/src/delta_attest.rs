@@ -32,6 +32,9 @@ pub struct DeltaAttestState {
     slot_seen: Option<(BlockNum, Checksum256)>,
     /// The checkpoints this node has committed to.
     committed: Vec<BlockNum>,
+    /// For tests (`PSINODE_RS_TEST_DELTA_COMMIT=old-key`): the key this
+    /// process signed its first commit with.
+    first_claim: Option<psibase::Claim>,
     pub commits_made: u64,
     pub commits_received: u64,
     pub reveals_sent: u64,
@@ -50,11 +53,26 @@ impl Node {
         // One commit for each key this node produces with at its head (a
         // producer has one; during a change of its key, the block takes
         // the one that verifies).
-        let Some(claim) = self.chain.delta_commit_claim_at_head(self.self_) else {
+        let Some(mut claim) = self.chain.delta_commit_claim_at_head(self.self_) else {
             return;
         };
+        // For tests, a producer that does not do as it should
+        // (`PSINODE_RS_TEST_DELTA_COMMIT`). `old-key`: it goes on signing
+        // with the key of its first commit after its key was changed.
+        // `bad-signature`, `bad-signature-in-block`: a byte of each
+        // signature is changed (and, for the second, the blocks it makes
+        // include commits without checking them: `ForkDb`).
+        let misbehave = psinode_native::delta_attest::test_misbehaviour();
+        if misbehave == "old-key" {
+            claim = self.delta_attest.first_claim.get_or_insert(claim).clone();
+        }
         match self.chain.make_delta_commit(self.self_, &claim, through, &id) {
-            Ok(commit) => {
+            Ok(mut commit) => {
+                if misbehave.starts_with("bad-signature") {
+                    if let Some(byte) = commit.proof.last_mut() {
+                        *byte ^= 1;
+                    }
+                }
                 self.delta_attest.committed.push(through);
                 self.delta_attest.commits_made += 1;
                 log::info!(target: "consensus", "Delta commit: {} commits to its set at block {through}", self.self_);

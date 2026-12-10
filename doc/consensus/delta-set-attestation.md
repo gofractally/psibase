@@ -242,9 +242,10 @@ Before the block's first transaction, in this order
 | 4. C5, `deltaSet` | Refused unless: `through` is above the set revealed last; and for the current producers, and for the next ones too during a change, the commits for `through` that are the hash of `id` with their producer are those of `n * 2 / 3 + 1` of them (5 of 7, 3 of 4, 3 of 3, 1 of 1: what the consensus calls two thirds; a producer listed twice counts once). Then C3 and C6: every commit with `through` at or below the set's is removed, the set is `revealed` and the block's number `revealedAt`, and the ranges of `changes` that end at or below it are dropped |
 
 A refused commit or reveal refuses the block, as a wrong
-`previousDelta` does. The signature is not checked for a block a
-catching-up node takes on its hash link (the block's own signature is
-not checked there either).
+`previousDelta` does. A commit's signature is checked by every
+node that runs the block, also where the block's own signature is not
+checked again (it was when the block was inserted) or was taken on its
+hash link by a node that catches up.
 
 Where this is more than section 3 says, each PROPOSED for the owner's
 word:
@@ -341,13 +342,24 @@ differ).
 | The real consensus code on a mock clock, 8 scenarios: one producer; seven BFT producers of which two never commit (attested) and of which three never commit (never attested, blocks go on); a producer that commits to garbage; a producer that is slow by many blocks; a leader that includes no commits (the next leader does); a change of the producers across a checkpoint (that checkpoint is skipped by every node, the next is attested); a node that is no producer | `rust/node/psinode/tests/consensus_sim/attest.rs` | `cargo test -p psinode --test consensus_sim attest` |
 | Live, real `psinode-rs` processes with F = 4, L = 1 under token transfers: one producer and a follower; three, then seven BFT producers; six of seven; the seventh back | `rust/node/psinode/live/delta_attest_live.py`; ctest `rust-node-live-delta-attest` | see the script's head |
 
-Not proved: that a node refuses a *received block* that breaks each
-rule is tested at the rule functions and through
-`BlockContext::start`, not by a peer that sends such a block. The
-simulation and the live networks sign with the empty claim, so C1's
-signature check ran only in unit form (`fork_db.rs`,
-`validate_delta_commit_signature`), not against a key service on a
-live chain.
+With keys (the script's phase `keys`: seven BFT producers, each with a
+secp256k1 key of its own that `verify-k1` verifies; the transactions
+that change the producers are signed with the producers' keys):
+
+| What | How it is seen |
+|---|---|
+| Every commit's signature is checked with the producer's key, by the leader that includes it and by every node that runs the block | Every checkpoint is attested on all seven and no commit is dropped while all sign rightly |
+| A commit signed with the key the producer had before its key was changed | g goes on signing with its first key (`PSINODE_RS_TEST_DELTA_COMMIT=old-key`). After the change the leaders drop its commits: `A delta commit of g for block N is dropped: ... service 'verify-k1' aborted with message: signature invalid`; no row of g enters the state; the other six attest on |
+| A commit with a bad signature, in a block | The leader is told to change a byte of its commits' signatures and to include the commits it holds unchecked (`bad-signature-in-block`). The other producers refuse its block for the first such commit in it, by `verify-k1` (`delta commit of g for block N: its signature does not verify: ... signature invalid <block id>`), the view changes, and attesting goes on under the next leader. This run found that a node which had the block's own signature settled did not check the commits' signatures again when it ran the block; it does now (`execute_checked_block_state`) |
+
+The words of `PSINODE_RS_TEST_DELTA_COMMIT` (for tests; `file:PATH`
+reads the word from a file each time, so a test changes it while the
+node runs): `old-key`, `bad-signature`, `bad-signature-in-block`.
+
+Not proved: that a node refuses a *received block* that breaks each of
+the other rules (C2's bounds, C5's count) is tested at the rule
+functions and through `BlockContext::start`, not by a peer that sends
+such a block.
 
 ## 10. Joining by an attested set, as built on the Rust node
 
@@ -385,12 +397,18 @@ snapshot, and is written by the node alone.
 | A block with `deltaSet` becomes irreversible on the node | The record with `proofKind` 0 and no headers |
 | A later block X, at most 256 after it, becomes irreversible, no change of the producers is pending at X, every header from the revealing block to X has X's `consensusState`, and: the producers are BFT and the node holds a `BlockConfirm` of X that passes the consensus's check; or they are CFT and X's header has `commitNum` at or after the revealing block | `headers`: those from the revealing block to X, each without `authCode` (the bytes its id is the hash of). `proofKind` 2 and the `BlockConfirm` (BFT), or `proofKind` 1 and X's signature (CFT). Once; the record is then never changed and never removed (`confirm-retention` does not reach it: the record has its own copy of the confirm) |
 
-A reveal inside a change of the producers never gets a proof (the
-condition on `consensusState` fails), nor does one on a node that held
-no confirm within 256 blocks. A joiner is then given an older or a
-newer reveal. With checkpoints far apart and a change of the producers
-at each of them a chain would have no reveal a joiner can use; proving
-a reveal inside a change (both sets' commits) is NOT BUILT.
+**A reveal inside a change of the producers.** Three things, apart:
+
+| What | What happens |
+|---|---|
+| The checkpoint's attestation, in the chain | Nothing differs. The set is revealed by C5 (with the commits of two thirds of both sets) and is the attested one when the revealing block is irreversible (C8, `DeltaAttestRow.attested`): on every node, in the state. (C9 is another matter: a checkpoint whose *own block* is inside a change is skipped, not attested at all, and the next one is) |
+| The node's record of that revealing block | It never gets a proof: the headers from it to the proven block do not all have one `consensusState`. The same for a reveal of which the node held no confirm within 256 blocks |
+| A joiner | Is given the newest record that has a proof: the reveal before the change. It takes that older set, a longer tail (the block deltas up to that revealing block), and then runs the blocks from there, through the change, as any node does. Once a reveal after the change is proven it is given that one, with the change's headers. `light_records.rs`, `a_joiner_is_given_the_reveal_before_a_change_until_one_after_it_is_proven` |
+
+With checkpoints far apart and a change of the producers under way at
+every reveal a chain would have no new reveal a joiner can use, and
+its tail would grow; proving a reveal inside a change (both sets'
+commits on the proven block) is NOT BUILT.
 
 ### What is served
 
@@ -445,7 +463,8 @@ there).
 
 | What | State |
 |---|---|
-| A node that joined by deltas serves the set and the stream, but not the proof for another joiner | It has no block log before its join, so no headers of the earlier changes with their `authCode`. It serves proofs for nothing until then; a joiner must name a node that ran the chain from its first block. Keeping the headers a joiner was given, to hand them on, is NOT BUILT |
+| A node that joined by an attested set gives a proof to the next joiner, but not at once | It keeps the headers of `changes` it was given (`deltaReveal`, key 0: the PSSZ of that list) and the record it was given, and gives the next joiner those headers followed by its own later `producerChange` records. The record it gives is the newest proven one whose set it has the blocks after (block `through + 1` is in its block log): the joiner will ask it for the block deltas from the checkpoint on, each with the next header, and of the set it took itself it has not those blocks. So it answers 404 until the first set after its join is revealed and proven on it: about two checkpoints where the node learns at once what is irreversible. A node that does not vote on a BFT chain learned it in steps, up to 45 s apart in the live runs, and gives nothing until then. Keeping the tail's headers too, to give at once, is NOT BUILT |
+| A node that joined by `--trusted-head` | Gives no proof, ever: it was given no headers of the changes before it. Joiners with `--trusted-genesis` alone are refused by it; with `--trusted-head` too they fall back, unattested |
 | A change of the producers that was replaced before it ended | The validator's behaviour is the snapshot path's (`LIGHT-RECORDS.md`); not tested for this proof |
 | A reveal inside a change | No proof (above) |
 | Several peers, fetch by hash (L2, L3 in full; step 5 of section 7) | One peer, over its admin listener, as step 1 |
@@ -459,10 +478,11 @@ there).
 | The proof a node builds is accepted by an empty node that has the first block's id alone, and refused, each for its reason: another first block, a change left out, headers that stop inside a change, a change's end without its confirm or with the old set's alone, a confirm by too few / by a producer of another set / by one named twice / of another block, the wrong kind, another set id or checkpoint than the header names, a header that reveals nothing, headers that do not link, a reveal from before the last change, a database with a state | the same file: `the_proof_of_an_attested_set_from_the_chains_first_block` | the same |
 | Live: one producer (CFT): a joiner from the producer and one from the node that follows it; a wrong first block refused with nothing taken. Seven producers (BFT) under transfers: an eighth node joins from one of them with `--trusted-genesis` alone, follows, has the state and the attested sets of the others | `rust/node/psinode/live/delta_attest_live.py`; ctest `rust-node-live-delta-attest` | the script's head |
 
-Not proved: the tests' producers have no key (a claim that names no
-service has nothing to verify), so that a signature of a confirm is
-checked against a key is the consensus code's own path
-(`bft::verify_msig`, `ForkDb::verify_revision`) and was not run with a
-key service here. With keyless producers a header whose bytes were
-changed is caught only where its id is linked (`previous`), which is
-why the test above changes what links and counts, not signatures.
+| A node that joined keeps what it was given and gives it on; a chain of joins | `light_records.rs`: `a_node_that_joined_gives_the_headers_it_was_given`. Live, phase `one`: b ran the chain from its first block; k joins from b; m joins from k alone (its only peer). Phase `keys`: h joins from e, i from h alone, with keys |
+| With keys (phase `keys`) | The eighth node checks three changes of the producers and the proof of finality with `verify-k1`, run in its own empty database on the code the headers carry. A node told to forge (`PSINODE_RS_TEST_DELTA_PROOF`) is refused: `bad-signature` (a byte of a signature of the `BlockConfirm`): `the BlockConfirm of block N: service 'verify-k1' aborted with message: signature invalid`; `other-set` (the revealing header and the record name another set id, the headers after it made to follow): refused by the same check, the commits being of another block id. Nothing is taken in either case |
+| The fallback | Phase `one`: u joined by `--trusted-head`; x, with `--trusted-genesis` alone, is refused by u; v, with both, joins from u by `--trusted-head` and its log says the set is UNATTESTED |
+
+The unit tests' producers have no key (a claim that names no service
+has nothing to verify): there a changed header is caught where its id
+is linked or counted. That a signature is checked against a key is
+what the phase `keys` shows.

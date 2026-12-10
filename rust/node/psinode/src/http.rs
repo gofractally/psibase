@@ -440,7 +440,10 @@ fn hub_config(args: &HubArgs, system: &Rc<SystemContext>, events: &mpsc::Unbound
                 return None;
             }
             match crate::delta_proof::build(&node.system.shared_database) {
-                Ok(proof) => proof.map(|proof| psio::to_pssz(&proof)),
+                Ok(proof) => proof.map(|proof| match std::env::var("PSINODE_RS_TEST_DELTA_PROOF") {
+                    Ok(how) => psio::to_pssz(&crate::delta_proof::forged(proof, &how)),
+                    Err(_) => psio::to_pssz(&proof),
+                }),
                 Err(e) => {
                     log::warn!(target: "psinode", "No proof of an attested delta set is given: {e}");
                     None

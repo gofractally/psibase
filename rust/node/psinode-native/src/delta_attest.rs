@@ -53,6 +53,20 @@ impl Rows for crate::db::Database {
 /// remove commits; this bounds the rows when nothing is revealed (and
 /// what a producer that commits to blocks that are not checkpoints can
 /// add).
+/// For tests: how this node is to misbehave when it attests
+/// (`PSINODE_RS_TEST_DELTA_COMMIT`; empty: it does not). `file:PATH`: the
+/// word is read from that file each time, so a test can change it while
+/// the node runs. The words: `psinode::delta_attest`.
+pub fn test_misbehaviour() -> String {
+    match std::env::var("PSINODE_RS_TEST_DELTA_COMMIT") {
+        Ok(word) => match word.strip_prefix("file:") {
+            Some(path) => std::fs::read_to_string(path).map(|text| text.trim().to_string()).unwrap_or_default(),
+            None => word,
+        },
+        Err(_) => String::new(),
+    }
+}
+
 pub const MAX_OPEN_COMMITS: usize = 16;
 
 /// The producers a block is made under: the current set, and the next

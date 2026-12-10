@@ -20,9 +20,11 @@ use psinode_native::db::{Database, SharedDatabase};
 use psinode_native::fork_db::{read_light_header, ConsensusAlgorithm, ForkDb, MAX_FINALITY_DISTANCE};
 use psinode_net::BlockConfirm;
 
-/// The newest revealing block this node holds a proof of, with the
-/// headers of every change of the producers before it. `None`: the node
-/// has no such record (nothing is attested yet, or it has no proof).
+/// The newest revealing block this node holds a proof of and has the
+/// blocks after the set's checkpoint of, with the headers of every
+/// change of the producers before it. `None`: the node has no such
+/// record (nothing is attested yet, it has no proof, or it joined and
+/// no set after its join is proven yet).
 /// An error: it has one and cannot give the headers before it (it joined
 /// after a change of the producers and has not that part of the block
 /// log).
@@ -34,8 +36,20 @@ pub fn build(shared: &SharedDatabase) -> Result<Option<DeltaSetProof>, String> {
     let mut reveal = None;
     let mut looked = 0;
     while let Some(row) = found {
+        if row.key == inherited_key() {
+            break;
+        }
         let record: DeltaRevealRecord = psio::from_pssz(&row.value).map_err(|e| format!("DeltaRevealRecord: {e}"))?;
-        if record.proofKind != DeltaRevealRecord::NONE {
+        // One this node can also give the tail of: the joiner asks it for
+        // the block deltas from the set's checkpoint on, each with the
+        // header of the block after. A node that joined has those from
+        // the block it began to run at, so not for the record it was
+        // given itself: it gives its first own record after that.
+        let has_tail = database
+            .kv_get_raw(DbId::BlockLog, &psio::to_key(&(record.through + 1)))
+            .map_err(|e| e.to_string())?
+            .is_some();
+        if record.proofKind != DeltaRevealRecord::NONE && has_tail {
             reveal = Some(record);
             break;
         }
@@ -48,9 +62,22 @@ pub fn build(shared: &SharedDatabase) -> Result<Option<DeltaSetProof>, String> {
     let Some(reveal) = reveal else {
         return Ok(None);
     };
-    // The changes of the producers that ended before it.
-    let mut changes = Vec::new();
-    let mut last: BlockNum = 0;
+    // The changes of the producers that ended before it: those this
+    // node was given when it joined ([`keep`]), then its own.
+    let mut changes: Vec<Vec<u8>> = match database.kv_get_raw(DbId::DeltaReveal, &inherited_key()).map_err(|e| e.to_string())? {
+        Some(bytes) => psio::from_pssz(&bytes).map_err(|e| format!("the headers this node was given when it joined: {e}"))?,
+        None => Vec::new(),
+    };
+    let mut last: BlockNum = match changes.last() {
+        Some(bytes) => {
+            psio::from_pssz::<SignedBlock>(bytes)
+                .map_err(|e| format!("the headers this node was given when it joined: {e}"))?
+                .block
+                .header
+                .blockNum
+        }
+        None => 0,
+    };
     let mut from = Vec::new();
     while let Some(row) = database.kv_greater_equal_raw(DbId::ProducerChange, &from, 0).map_err(|e| e.to_string())? {
         from = row.key.clone();
@@ -86,6 +113,69 @@ pub fn build(shared: &SharedDatabase) -> Result<Option<DeltaSetProof>, String> {
         return Err("this node has no record of the chain's first producers (it joined after them)".to_string());
     }
     Ok(Some(DeltaSetProof { changes, reveal }))
+}
+
+/// The key, in [`DbId::DeltaReveal`], of the headers a node was given
+/// when it joined: the PSSZ of `DeltaSetProof::changes`. (No block 0
+/// reveals anything.)
+pub fn inherited_key() -> Vec<u8> {
+    psio::to_key(&0u32)
+}
+
+/// A node that joined by `proof` keeps it, after [`verify`] accepted it:
+/// the record of the revealing block as its own, and the headers of the
+/// changes of the producers before it, which it has no block log of. It
+/// can then give the next joiner what it was given ([`build`]), and
+/// later its own newer records on top of these headers.
+pub fn keep(shared: &SharedDatabase, proof: &DeltaSetProof) -> Result<(), String> {
+    let writer = shared.create_writer();
+    shared
+        .kv_put_subjective(&writer, DbId::DeltaReveal, &inherited_key(), &psio::to_pssz(&proof.changes))
+        .and_then(|()| {
+            shared.kv_put_subjective(&writer, DbId::DeltaReveal, &psio::to_key(&proof.reveal.reveal), &psio::to_pssz(&proof.reveal))
+        })
+        .map_err(|e| e.to_string())
+}
+
+/// For tests (`PSINODE_RS_TEST_DELTA_PROOF`): the proof this node gives
+/// is forged. `bad-signature`: one byte of a signature in the proof of
+/// finality is changed. `other-set`: the revealing header and the record
+/// name another set id.
+pub fn forged(mut proof: DeltaSetProof, how: &str) -> DeltaSetProof {
+    match how {
+        "bad-signature" => {
+            if proof.reveal.proofKind == DeltaRevealRecord::BLOCK_CONFIRM {
+                if let Ok(mut confirm) = psio::from_pssz::<BlockConfirm>(&proof.reveal.proof) {
+                    if let Some(byte) = confirm.commits.first_mut().and_then(|c| c.signature.last_mut()) {
+                        *byte ^= 1;
+                    }
+                    proof.reveal.proof = psio::to_pssz(&confirm);
+                }
+            } else if let Some(byte) = proof.reveal.proof.last_mut() {
+                *byte ^= 1;
+            }
+        }
+        "other-set" => {
+            let other = psibase::sha256(&proof.reveal.id);
+            if let Some(mut header) = proof.reveal.headers.first().and_then(|bytes| psio::from_pssz::<psibase::BlockHeader>(bytes).ok()) {
+                header.deltaSet = Some(DeltaSetRef { through: proof.reveal.through, id: other });
+                proof.reveal.headers[0] = psio::to_pssz(&header);
+                proof.reveal.id = other;
+                // (and the headers after it are made to follow it, so that
+                // what is wrong with the proof is its signatures alone)
+                let mut previous = psibase::block_id(&header);
+                for bytes in proof.reveal.headers.iter_mut().skip(1) {
+                    if let Ok(mut next) = psio::from_pssz::<psibase::BlockHeader>(bytes) {
+                        next.previous = previous;
+                        previous = psibase::block_id(&next);
+                        *bytes = psio::to_pssz(&next);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    proof
 }
 
 /// What [`verify`] found: the revealing block and the set its header

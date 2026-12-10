@@ -1739,3 +1739,92 @@ fn the_proof_of_an_attested_set_under_cft() {
     bad.reveal.proofKind = psibase::DeltaRevealRecord::BLOCK_CONFIRM;
     assert!(checked(&genesis, &bad).unwrap_err().contains("not of the kind"));
 }
+
+/// A node that joined by a proof keeps the headers it was given. It has
+/// nothing to give the next joiner until it has a record of its own
+/// whose set it has the blocks after (it cannot give the tail of the set
+/// it took itself); then it gives that record on the headers it was
+/// given, and the next joiner accepts it.
+#[test]
+fn a_node_that_joined_gives_the_headers_it_was_given() {
+    let s = attested_bft_chain();
+    let genesis = psibase::block_id(s.header(2));
+    let proof = psinode::delta_proof::build(&s.shared).unwrap().expect("a proof");
+
+    // A node with no state: it checks the proof and keeps it.
+    let dir = tempfile::tempdir().unwrap();
+    let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
+    assert!(psinode::delta_proof::build(&shared).unwrap().is_none());
+    let chain = ForkDb::new(system_context).unwrap();
+    psinode::delta_proof::verify(&chain, &genesis, &proof).unwrap();
+    psinode::delta_proof::keep(&shared, &proof).unwrap();
+    // It has the record, and no block after the set's checkpoint.
+    assert!(shared
+        .kv_get_subjective(&shared.create_writer(), DbId::DeltaReveal, &psio::to_key(&16u32))
+        .unwrap()
+        .is_some());
+    assert!(psinode::delta_proof::build(&shared).unwrap().is_none());
+
+    // A node that has the later blocks and records but not the records
+    // of the changes of the producers (as one that joined, later): with
+    // the headers it was given it gives its own record.
+    let later = attested_bft_chain();
+    let writer = later.shared.create_writer();
+    for start in [2u32, 5] {
+        later.shared.kv_remove_subjective(&writer, DbId::ProducerChange, &psio::to_key(&start)).unwrap();
+    }
+    assert!(psinode::delta_proof::build(&later.shared).unwrap_err().contains("no record of the chain's first producers"));
+    let mut given = proof.clone();
+    given.reveal = reveal_record(&s, 13);
+    psinode::delta_proof::keep(&later.shared, &given).unwrap();
+    let passed_on = psinode::delta_proof::build(&later.shared).unwrap().expect("a proof");
+    assert_eq!(passed_on.changes, proof.changes);
+    assert_eq!(passed_on.reveal, reveal_record(&later, 16));
+    assert_eq!(checked(&genesis, &passed_on).unwrap().set, a_set(13));
+}
+
+/// A reveal inside a change of the producers: the chain attests the set
+/// as any other (that is the state's, not the record's), but no proof
+/// is kept for that revealing block. A joiner is given the reveal before
+/// it (an older attested set, a longer tail) until a reveal after the
+/// change is proven; then that one, with the change's headers.
+#[test]
+fn a_joiner_is_given_the_reveal_before_a_change_until_one_after_it_is_proven() {
+    let p1 = ["a", "b", "e"];
+    let p2 = ["a", "b", "f"];
+    let mut s = attested_bft_chain();
+    let genesis = psibase::block_id(s.header(2));
+    // Block 19 starts a change and reveals the set at 17.
+    s.block(Next {
+        aux: Some(confirm(18, &p1, None)),
+        new_consensus: Some(consensus(true, &["a", "b", "c", "f"])),
+        delta_set: Some(a_set(17)),
+        ..commit(18)
+    });
+    s.block(commit(18));
+    s.block(Next { aux: Some(confirm(20, &p1, Some(&p2))), ..commit(19) });
+    s.block(Next { aux: Some(confirm(21, &p1, Some(&p2))), ..commit(21) });
+    for num in 23..=24 {
+        s.block(Next { aux: Some(confirm(num - 1, &p2, None)), ..commit(num - 1) });
+    }
+    s.no_errors();
+    assert_eq!(s.keys(DbId::ProducerChange), [2, 5, 19]);
+    assert_eq!(reveal_record(&s, 19).proofKind, psibase::DeltaRevealRecord::NONE);
+    // The joiner gets the reveal of block 16 (the set at 13), with the
+    // headers of the two changes before it, and accepts it.
+    let proof = psinode::delta_proof::build(&s.shared).unwrap().expect("a proof");
+    assert_eq!((proof.reveal.reveal, proof.reveal.through, proof.changes.len()), (16, 13, 4));
+    let found = checked(&genesis, &proof).unwrap();
+    assert_eq!((found.reveal, found.set.clone(), found.changes), (16, a_set(13), 2));
+
+    // A reveal after the change, and its confirm.
+    s.block(Next { aux: Some(confirm(24, &p2, None)), delta_set: Some(a_set(21)), ..commit(24) });
+    s.block(Next { aux: Some(confirm(25, &p2, None)), ..commit(25) });
+    s.no_errors();
+    let proof = psinode::delta_proof::build(&s.shared).unwrap().expect("a proof");
+    assert_eq!((proof.reveal.reveal, proof.reveal.through), (25, 21));
+    let found = checked(&genesis, &proof).unwrap();
+    assert_eq!((found.reveal, found.set.clone(), found.changes), (25, a_set(21), 3));
+    // The record of block 19 never gets one.
+    assert_eq!(reveal_record(&s, 19).proofKind, psibase::DeltaRevealRecord::NONE);
+}
