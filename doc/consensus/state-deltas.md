@@ -521,10 +521,12 @@ the true block N, as a node with a false row in its state would.
 
 | | |
 |---|---|
-| Confirmation of a delta set by producers (`DeltaCommit`, `deltaSet` in a header), pruning of replaced files and of blocks | Not built |
+| Confirmation of a delta set by producers (`DeltaCommit`, `deltaSet` in a header) | Built on the Rust node: delta-set-attestation.md, sections 9 and 10 |
+| Removing the delta files an attested set has replaced | Built on the Rust node: delta-set-attestation.md, section 11 |
+| Removing blocks behind the base from the block log | Not built |
 | Transaction delta size, recorded and charged | Not built |
 | Compression of stored and sent deltas | None |
-| A delta of a block that a fork replaced | Its file stays |
+| A delta of a block that a fork replaced | Removed once the chain is irreversible past it, while a set is attested (delta-set-attestation.md, section 11); otherwise its file stays |
 | The largest block delta | Not limited. The delta thread holds a block's rows in memory; a delta is one message of the stream |
 | A node whose state came from a snapshot | Has the reference of its head's delta and not the bytes: it runs and produces the next block, and a peer that asks it for that one delta gets none (section 6) |
 | A delta file that is lost | The node goes on (section 6). The bytes are not fetched again from a peer in this version |
@@ -778,9 +780,9 @@ parameters than its files were made with refuses to start.
 | `sets/<checkpoint, 8 hex digits>.state` | The schedule at that checkpoint as text (as in `merge-state.txt`, without the results made ahead): what a joiner that takes this set, and not the newest, is given to go on merging from |
 | `merge-state.txt` | The schedule after the last finished checkpoint, as text: the parameters, the checkpoint, each standing delta (range, kind, id, size, `Tsize`, reserved), each decided merge (range, kind, place, bytes), and each decided merge whose result is already made. Replaced whole, after the files it names are there |
 
-Nothing is removed yet: not a replaced delta, not a block's delta (the
-design removes them after the set that no longer names them is
-attested). Nothing is compressed.
+The files an attested set has replaced are removed by this thread:
+delta-set-attestation.md, section 11. With no attested set nothing is
+removed. Nothing is compressed.
 
 **Through a stop at any point.** A node that starts again reads
 `merge-state.txt`, removes `*.partial`, and goes on: a merge that was
@@ -793,8 +795,10 @@ the decided merges, as JSON, read from `merge-state.txt`.
 **Joining from a set.** The stream of section 5 has two more messages.
 A joiner with no state sends `{"after": 1, "set": true}`, or
 `{"after": 1, "set": true, "before": N}` for the newest set whose
-checkpoint is below block N (the schedules kept beside the sets; every
-delta an older set names is still there, since nothing is removed yet).
+checkpoint is below block N (the schedules kept beside the sets; a set
+an attested one has replaced is there for its grace time, then removed,
+and a joiner that asks for it is told so: delta-set-attestation.md,
+section 11).
 A joiner that stops at a trusted block asks so, with that block's
 number: the headers after the set must lead to the trusted block. If
 the node has such a set it answers with:

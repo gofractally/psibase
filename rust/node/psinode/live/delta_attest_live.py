@@ -596,7 +596,8 @@ class Live(delta_join_live.Live):
         rows = end()
         self.print_curve(['a (at once)', 'b (15 Mbit/s)', 'k (keeps)'], rows, 'one producer')
         self.prune_verdict(rows, 'one producer', kept=2)
-        self.note('packages installed meanwhile: %s' % ' '.join(self.installed))
+        self.check(len(self.installed) >= 20 or not self.not_installed,
+                   'packages installed meanwhile: %s%s' % (' '.join(self.installed), '; not: ' + self.not_installed if self.not_installed else ''))
         self.end_load()
         time.sleep(3)
         for node in [a, b, k, r] + joined:
@@ -610,7 +611,7 @@ class Live(delta_join_live.Live):
         self.check(same_state(a, r) and same_state(a, b), 'a, b and r have the same state')
         self.stop_all()
 
-    def prune_verdict(self, rows, what, kept):
+    def prune_verdict(self, rows, what, kept, moves=2):
         """The node that removes at once (the first column) holds a
         bounded multiple of the current set; the one that keeps
         everything (column `kept`) only grows."""
@@ -625,7 +626,7 @@ class Live(delta_join_live.Live):
         # (a base that is being made stands beside the one it replaces:
         # twice the set, and the deltas of the levels)
         ratio = max(row[4][0] / row[3][1] for row in rows)
-        self.check(ratio <= 2.6 and rows[-1][4][0] < keeps[-1] and bases >= 3,
+        self.check(ratio <= 2.6 and rows[-1][4][0] < keeps[-1] and bases - 1 >= moves,
                    '%s: on the node that removes at once merged/ was never more than %.2f times the bytes of the current set (the set: %.1f MB to %.1f MB; the base moved %d times in the samples); at the end %.1f MB against %.1f MB on the node that keeps everything, %d sets kept against %d'
                    % (what, ratio, rows[0][3][1] / 1e6, rows[-1][3][1] / 1e6, bases - 1, rows[-1][4][0] / 1e6, keeps[-1] / 1e6, rows[-1][4][3], rows[-1][4 + kept][3]))
 
@@ -634,6 +635,7 @@ class Live(delta_join_live.Live):
         load runs: the state grows by megabytes, so that the base moves."""
         source = '--package-source=' + os.path.join(self.args.build, 'share', 'psibase', 'packages')
         self.installed = []
+        self.not_installed = ''
 
         def run():
             for package in ['Tokens', 'Symbol', 'Nft', 'Sites', 'Docs', 'Supervisor', 'Evaluations', 'Ipfs', 'Exchange', 'Escrow', 'Favor',
@@ -645,9 +647,48 @@ class Live(delta_join_live.Live):
                     r = subprocess.run([self.psibase, 'install'] + node.node_args() + [source, package], capture_output=True, text=True, timeout=300)
                     if r.returncode == 0:
                         self.installed.append(package)
+                    elif not self.not_installed:
+                        self.not_installed = '%s: %s' % (package, (r.stdout + r.stderr).strip()[-240:])
                 except Exception:
                     pass
                 self.stop_load.wait(6)
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        self.loaders.append(thread)
+
+    def uploads(self, node, sender='alice', size=2000000, pause=5):
+        """A file of random bytes is uploaded to the sender's site every
+        few seconds, for as long as the load runs: the state grows by
+        megabytes, so that the base moves.
+
+        Not `heavy`: where the producers have keys, a package is not
+        installed by a transaction nobody signed. `root` is the sender of
+        an install, its authority is the producers' (auth-delg), and
+        transact refuses it: "Authorization for root ->
+        setcode::stagecode failed". That is the chain's rule, and on the
+        chain of one producer without a key the same install passes."""
+        self.uploaded = [0, 0]
+        self.stop_uploads = threading.Event()
+        self.not_uploaded = ''
+        blob = os.path.join(node.dir, '..', 'upload.bin')
+
+        def run():
+            n = 0
+            while not self.stop_load.is_set() and not self.stop_uploads.is_set():
+                n += 1
+                with open(blob, 'wb') as out:
+                    out.write(os.urandom(size))
+                try:
+                    r = subprocess.run([self.psibase, 'upload'] + node.node_args() + ['-S', sender, '-t', 'application/octet-stream', blob, '/blob/%d' % n],
+                                       capture_output=True, text=True, timeout=120)
+                    if r.returncode == 0:
+                        self.uploaded = [self.uploaded[0] + 1, self.uploaded[1] + size]
+                    elif not self.not_uploaded:
+                        self.not_uploaded = 'upload %d: %s' % (n, (r.stdout + r.stderr).strip()[-300:])
+                except Exception as e:
+                    if not self.not_uploaded:
+                        self.not_uploaded = 'upload %d: %s' % (n, e)
+                self.stop_uploads.wait(pause)
         thread = threading.Thread(target=run, daemon=True)
         thread.start()
         self.loaders.append(thread)
@@ -658,7 +699,7 @@ class Live(delta_join_live.Live):
         env = {name: {self.RATE: '0'} for name in 'abcdef'}
         producers, keys, first = self.keyed_seven('prune7', env=env)
         a, g = producers[0], producers[6]
-        self.heavy(a)
+        self.uploads(a)
         end = self.curve([a, producers[3], g])
         wait('attested under seven', lambda: min((attested_of(p) or (0,))[0] for p in producers) >= first + 6 * SPAN, limit=400)
         genesis = a.api().get_block_header(3)['previous']
@@ -673,7 +714,10 @@ class Live(delta_join_live.Live):
         rows = end()
         self.print_curve(['a (at once)', 'd (at once)', 'g (keeps)'], rows, 'seven producers with keys')
         self.prune_verdict(rows, 'seven producers with keys', kept=2)
-        self.note('packages installed meanwhile: %s' % ' '.join(self.installed))
+        # (the transfers go on; the state has grown enough)
+        self.stop_uploads.set()
+        self.check(self.uploaded[0] >= 20 and not self.not_uploaded,
+                   'alice uploaded %d files, %.1f MB, meanwhile%s' % (self.uploaded[0], self.uploaded[1] / 1e6, ': ' + self.not_uploaded if self.not_uploaded else ''))
 
         # three of the seven never commit: no set is attested, and
         # nothing is removed, ever
