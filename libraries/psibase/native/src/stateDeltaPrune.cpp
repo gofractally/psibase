@@ -37,43 +37,41 @@ namespace psibase::state_delta::prune
          return -1;
       }
 
-      // A number in hexadecimal digits, as the Rust node reads one
-      // (u32::from_str_radix: a `+` may stand before the digits)
-      std::optional<std::uint32_t> hexNumber(std::string_view digits)
+      // An id in 64 hexadecimal digits, as a text has it
+      std::optional<Checksum256> idOfHex(std::string_view digits)
       {
-         if (!digits.empty() && digits.front() == '+')
-            digits.remove_prefix(1);
-         if (digits.empty())
-            return std::nullopt;
-         std::uint64_t value = 0;
-         for (char ch : digits)
-         {
-            int v = nibble(ch);
-            if (v < 0)
-               return std::nullopt;
-            value = value * 16 + static_cast<std::uint64_t>(v);
-            if (value > 0xffffffffu)
-               return std::nullopt;
-         }
-         return static_cast<std::uint32_t>(value);
-      }
-
-      // The id a file `<64 hexadecimal digits>.delta` is named by
-      std::optional<Checksum256> idOfName(std::string_view name)
-      {
-         if (!name.ends_with(".delta"))
-            return std::nullopt;
-         name.remove_suffix(6);
          Checksum256 id;
-         if (name.size() != 2 * id.size())
+         if (digits.size() != 2 * id.size())
             return std::nullopt;
          for (std::size_t i = 0; i < id.size(); ++i)
          {
-            int high = nibble(name[2 * i]), low = nibble(name[2 * i + 1]);
+            int high = nibble(digits[2 * i]), low = nibble(digits[2 * i + 1]);
             if (high < 0 || low < 0)
                return std::nullopt;
             id[i] = static_cast<Checksum256::value_type>(high * 16 + low);
          }
+         return id;
+      }
+
+      // The id of the block a block delta's file is named for
+      // (blockOfDeltaName: exactly the name the node writes)
+      std::optional<Checksum256> blockIdOfName(std::string_view name)
+      {
+         if (!blockOfDeltaName(name))
+            return std::nullopt;
+         return idOfHex(name.substr(0, name.size() - 6));
+      }
+
+      // The id a merged delta's file is named for: exactly what the
+      // merger writes (fileOf). Any other name names none: a file that
+      // is not the node's is left alone, and --check names it.
+      std::optional<Checksum256> idOfName(std::string_view name)
+      {
+         if (!name.ends_with(".delta"))
+            return std::nullopt;
+         const auto id = idOfHex(name.substr(0, name.size() - 6));
+         if (!id || fileOf({}, *id).filename().string() != name)
+            return std::nullopt;
          return id;
       }
 
@@ -274,10 +272,7 @@ namespace psibase::state_delta::prune
       std::map<std::uint32_t, Kept> found;
       for (const auto& file : filesOf(sets))
       {
-         const auto name = file.path().filename().string();
-         if (name.size() != 8 + 6 || !name.ends_with(".state"))
-            continue;
-         const auto checkpoint = hexNumber(std::string_view{name}.substr(0, 8));
+         const auto checkpoint = checkpointOfName(file.path().filename().string(), ".state");
          if (!checkpoint)
             continue;
          const auto text = readText(file.path());
@@ -364,7 +359,7 @@ namespace psibase::state_delta::prune
                 *text, [&](std::span<const std::string_view> words)
                 {
                    if (words[0] == "ready" && words.size() == 6)
-                      if (auto id = idOfName(std::string(words[3]) + ".delta"))
+                      if (auto id = idOfHex(words[3]))
                          ready.insert(*id);
                    return true;
                 });
@@ -512,11 +507,7 @@ namespace psibase::state_delta::prune
       {
          for (const auto& file : filesOf(sets))
          {
-            const auto name = file.path().filename().string();
-            if (!name.ends_with(".set"))
-               continue;
-            const auto checkpoint =
-                hexNumber(std::string_view{name}.substr(0, name.size() - 4));
+            const auto checkpoint = checkpointOfName(file.path().filename().string(), ".set");
             if (!checkpoint)
                continue;
             std::error_code ec;
@@ -554,9 +545,7 @@ namespace psibase::state_delta::prune
       {
          const auto& path = file.path();
          const auto  name = path.filename().string();
-         if (name.size() != 70 || !name.ends_with(".delta"))
-            continue;
-         const auto number = hexNumber(std::string_view{name}.substr(0, 8));
+         const auto number = blockOfDeltaName(name);
          if (!number)
             continue;
          const auto bytes = sizeOf(path);
@@ -575,7 +564,7 @@ namespace psibase::state_delta::prune
          bool foreign = false;
          if (*number <= irreversible)
          {
-            if (const auto id = idOfName(name))
+            if (const auto id = blockIdOfName(name))
                if (const auto own = canonical(*number))
                   foreign = *own != *id;
          }
