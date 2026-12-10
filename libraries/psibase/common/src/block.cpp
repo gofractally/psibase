@@ -27,10 +27,49 @@ namespace psibase
       }
    }  // namespace
 
+   namespace
+   {
+      thread_local bool exactGuardOff = false;
+   }
+   bool exactGuardIsOff()
+   {
+      return exactGuardOff;
+   }
+   ExactGuardOffForATest::ExactGuardOffForATest() : before(exactGuardOff)
+   {
+      exactGuardOff = true;
+   }
+   ExactGuardOffForATest::~ExactGuardOffForATest()
+   {
+      exactGuardOff = before;
+   }
+
    std::vector<char> headerWithoutAuthCode(std::span<const char> packed)
    {
-      if (!psio::validate_pssz<BlockHeader>(packed).ok())
-         notAHeader("its bytes are not those of a header");
+      std::vector<char> storage;
+      auto              hashed = headerWithoutAuthCode(packed, storage);
+      if (hashed.data() == packed.data())
+         storage.assign(packed.begin(), packed.end());
+      return storage;
+   }
+
+   std::span<const char> headerWithoutAuthCode(std::span<const char> packed,
+                                               std::vector<char>&    out)
+   {
+      out.clear();
+      // The members are held to their types, and the bytes are the
+      // packing of that header and nothing else (isExactPssz): a place
+      // this node does not know, or a place at the end that holds
+      // nothing, would give one header two byte strings and two hashes.
+      // Nothing is unpacked for it.
+      if (!isExactPssz<BlockHeader>(packed))
+      {
+         if (!psio::validate_pssz<BlockHeader>(packed).ok())
+            notAHeader("its bytes are not those of a header");
+         notAHeader("its bytes are not exactly the packing of the header they hold");
+      }
+      // (From here on only the bytes given are read: with the guard off,
+      // in a test, the answer is still made of them.)
       auto le32 = [&](std::size_t at)
       {
          std::uint32_t value;
@@ -64,7 +103,7 @@ namespace psibase
          notAHeader("its last member is absent and has a place");
       // No place for authCode: these are the bytes
       if (places <= authCodePlace)
-         return {packed.begin(), packed.end()};
+         return packed;
       const auto code = body.subspan(offset(authCodePlace), end(authCodePlace) - offset(authCodePlace));
       if (places == authCodePlace + 1)
       {
@@ -72,8 +111,7 @@ namespace psibase
          // a newConsensus that is absent
          if (code[0] != 1)
             notAHeader("authCode is neither absent nor present");
-         const auto        consensus = body.subspan(fixed, offset(authCodePlace) - fixed);
-         std::vector<char> out;
+         const auto consensus = body.subspan(fixed, offset(authCodePlace) - fixed);
          out.reserve(4 + headerFixedMembers + 4 + consensus.size());
          if (consensus.empty())
          {
@@ -91,11 +129,10 @@ namespace psibase
       }
       // A member follows: the place stays and holds 00
       if (code.size() == 1 && code[0] == 0)
-         return {packed.begin(), packed.end()};
+         return packed;
       if (code.empty() || code[0] != 1)
          notAHeader("authCode is neither absent nor present");
-      const auto        less = code.size() - 1;
-      std::vector<char> out;
+      const auto less = code.size() - 1;
       out.reserve(packed.size() - less);
       out.insert(out.end(), packed.begin(),
                  packed.begin() + 4 + headerFixedMembers + 4 * (authCodePlace + 1));
@@ -146,12 +183,66 @@ namespace psibase
 
    Checksum256 packedHeaderBlockId(std::span<const char> packed)
    {
-      auto hashed = headerWithoutAuthCode(packed);
-      auto id     = sha256(hashed.data(), hashed.size());
-      auto num    = packedHeaderBlockNum(packed);
+      // The bytes given are hashed where they lie; only a header with
+      // authCode is written out again, without the code
+      std::vector<char> storage;
+      auto              hashed = headerWithoutAuthCode(packed, storage);
+      auto              id     = sha256(hashed.data(), hashed.size());
+      auto              num    = packedHeaderBlockNum(packed);
       for (int i = 0; i < 4; ++i)
          id[i] = static_cast<unsigned char>(num >> (24 - 8 * i));
       return id;
+   }
+
+   namespace
+   {
+      // Where a member's bytes lie in a packed record whose members up
+      // to it are variable-size (each an offset of four bytes in the
+      // fixed part): the bytes of member `index`, which end where the
+      // next member's begin. Offsets are from the start of the fixed
+      // part.
+      std::span<const char> variableMember(std::span<const char> packed,
+                                           std::size_t           index,
+                                           const char*           what)
+      {
+         auto le32 = [&](std::size_t at) -> std::optional<std::size_t>
+         {
+            if (packed.size() < 4 || at > packed.size() - 4)
+               return std::nullopt;
+            std::uint32_t value;
+            std::memcpy(&value, packed.data() + at, 4);
+            return static_cast<std::size_t>(value);
+         };
+         auto start = le32(4 + 4 * index);
+         auto end   = le32(4 + 4 * (index + 1));
+         if (!start || !end || *start > *end || *end > packed.size() - 4)
+            abortMessage(what);
+         return packed.subspan(4 + *start, *end - *start);
+      }
+   }  // namespace
+
+   std::span<const char> packedBlockHeaderBytes(std::span<const char> block)
+   {
+      return variableMember(block, 0, "the bytes are not those of a block");
+   }
+
+   std::span<const char> packedSignedBlockBlockBytes(std::span<const char> signedBlock)
+   {
+      return variableMember(signedBlock, 0, "the bytes are not those of a signed block");
+   }
+
+   std::span<const char> packedSignedBlockHeaderBytes(std::span<const char> signedBlock)
+   {
+      return packedBlockHeaderBytes(packedSignedBlockBlockBytes(signedBlock));
+   }
+
+   BlockInfo BlockInfo::fromPacked(std::span<const char> header)
+   {
+      BlockInfo result;
+      // (refuses bytes that are not exactly a header)
+      result.blockId = packedHeaderBlockId(header);
+      result.header  = psio::from_pssz<BlockHeader>(psio::trusted{header});
+      return result;
    }
 
    namespace
