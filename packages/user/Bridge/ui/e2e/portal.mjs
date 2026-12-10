@@ -103,6 +103,66 @@ const plainWords = async (within = page) => {
     if (found) throw new Error(`the page says “${found[0]}”: ${text.slice(Math.max(0, found.index - 60), found.index + 60)}`);
 };
 
+/** Signs a new account up from the front page of the bridge on `root` (its Sign in), until the page is back with the address. */
+const signUp = async (root, name) => {
+    await t("portal-sign-in").click();
+    const visible = (sel) => page.locator(sel).isVisible().catch(() => false);
+    const end = Date.now() + 150000;
+    let started = false, approved = false, created = false, how = false, named = false, kept = false;
+    while (!(hostOf(page.url()) === `bridge.${root}` && (await t("address").isVisible().catch(() => false)))) {
+        if (Date.now() > end) throw new Error(`sign-up did not come back to the front page with an address; at ${page.url()}`);
+        const host = hostOf(page.url());
+        if (!started && (await visible("#start-providers button"))) { await page.click("#start-providers button >> nth=0"); started = true; }
+        else if (!approved && (await visible("#login"))) { await page.fill("#login", name); await page.click("#approve"); approved = true; }
+        else if (!created && (await visible("#acct-create:not([disabled])"))) { await page.click("#acct-create"); created = true; }
+        else if (!how && host.startsWith("x-signup.") && (await visible("#providers button"))) { await page.click("#providers button >> nth=0"); how = true; }
+        else if (!named && host.startsWith("x-signup.") && (await visible("#form:not([hidden]) #create"))) {
+            if ((await page.inputValue("#name")) !== name) await page.fill("#name", name);
+            await page.waitForSelector("#create:not([disabled])", { timeout: T });
+            await page.click("#create");
+            named = true;
+        } else if (!kept && (await visible("#fb-keep:not([hidden]) #fb-kept"))) { await page.click("#fb-kept"); kept = true; }
+        else if (named || approved) {
+            for (const frame of page.frames()) {
+                const go = frame.getByRole("button", { name: /^Continue as / }).first();
+                if (await go.isVisible().catch(() => false)) await go.click().catch(() => {});
+            }
+        }
+        await page.waitForTimeout(250);
+    }
+};
+/** From the Add page of the bridge on `here`: `there` typed, looked up in its window, and connected. What each step showed. */
+const addNetwork = async (here, there, prefilled) => {
+    await t("add-domain").waitFor({ timeout: T });
+    if (prefilled) {
+        if ((await t("add-domain").inputValue()) !== there) throw new Error(`the address is not filled in: “${await t("add-domain").inputValue()}”`);
+    } else await t("add-domain").fill(there);
+    const [tab] = await Promise.all([context.waitForEvent("page", { timeout: 30000 }), t("look-up").click()]).catch(() => { throw new Error("“Look it up” opened no window"); });
+    watch(tab, "window");
+    await equip(tab);
+    await tab.waitForURL(`https://bridge.${there}/check.html`, { timeout: 30000 });
+    await until("the second step did not come up", async () => (await t("add-step-2").count()) > 0 || ((await t("add-said").getAttribute("data-bad").catch(() => "")) === "true"), 90000);
+    if (!(await t("add-step-2").count())) throw new Error(`the look-up ended with: ${await flat(t("add-said"))}; the window: ${(await flat(tab.locator("body")).catch(() => "")).slice(0, 300)}`);
+    const windowSays = await flat(tab.locator("body"));
+    const shotWindow = await shot(`add-window-${here.split(".")[0]}`, tab);
+    if ((await flat(t("found-domain"))) !== there) throw new Error(`the second step names ${await flat(t("found-domain"))}`);
+    const facts = (await t("found-facts").locator("li").allInnerTexts()).map((f) => f.trim());
+    const checks = await t("found-checks").locator("li").allInnerTexts();
+    if (checks.length !== 3) throw new Error(`the checks are: ${checks.join(" | ")}`);
+    await plainWords();
+    const shotStep2 = await shot(`add-step-2-${here.split(".")[0]}`);
+    const pushes = [];
+    const seen = (request) => request.method() === "POST" && new URL(request.url()).pathname.endsWith("/push_transaction") && pushes.push(request.url());
+    context.on("request", seen);
+    await t("connect").click();
+    await until("Connect was not answered", async () => (await t("add-done").count()) > 0 || ((await t("add-said").getAttribute("data-bad").catch(() => "")) === "true"), 180000);
+    context.off("request", seen);
+    await tab.close().catch(() => {});
+    if (!(await t("add-done").count())) throw new Error(`NOT CONNECTED: the page says “${await flat(t("add-said"))}”; the window said: “${windowSays.slice(0, 160)}”; step 2: ${facts.join(" | ")}; ${shotWindow}; ${shotStep2}; ${await shot("add-refused")}`);
+    const finish = await t("finish-there").getAttribute("href");
+    return { text: await flat(t("connected-text")), finish, pushes: pushes.length, out: `the window said: “${windowSays.slice(0, 160)}”; step 2: ${facts.join(" | ")}; ${pushes.length} transaction(s) pushed; “${await flat(t("connected-text"))}”; the way on: ${finish}; ${shotWindow}; ${shotStep2}; ${await shot(`add-done-${here.split(".")[0]}`)}` };
+};
+
 if (PHASE === "1") {
     await step("P1", "A FIRST VISIT, nobody signed in, no network connected: the welcome, one Sign in, “Connected networks (0)”, and the way to connect the first one", async () => {
         await page.goto(`${APP}/`);
@@ -118,31 +178,7 @@ if (PHASE === "1") {
     });
 
     await step("P2", `sign up as ${NAME} from the front page: back on it, the person's address is ${NAME}@${rootA}, and Copy copies it`, async () => {
-        await t("portal-sign-in").click();
-        const visible = (sel) => page.locator(sel).isVisible().catch(() => false);
-        const end = Date.now() + 150000;
-        let started = false, approved = false, created = false, how = false, named = false, kept = false;
-        while (!(hostOf(page.url()) === `bridge.${rootA}` && (await t("address").isVisible().catch(() => false)))) {
-            if (Date.now() > end) throw new Error(`sign-up did not come back to the front page with an address; at ${page.url()}`);
-            const host = hostOf(page.url());
-            if (!started && (await visible("#start-providers button"))) { await page.click("#start-providers button >> nth=0"); started = true; }
-            else if (!approved && (await visible("#login"))) { await page.fill("#login", NAME); await page.click("#approve"); approved = true; }
-            else if (!created && (await visible("#acct-create:not([disabled])"))) { await page.click("#acct-create"); created = true; }
-            else if (!how && host.startsWith("x-signup.") && (await visible("#providers button"))) { await page.click("#providers button >> nth=0"); how = true; }
-            else if (!named && host.startsWith("x-signup.") && (await visible("#form:not([hidden]) #create"))) {
-                if ((await page.inputValue("#name")) !== NAME) await page.fill("#name", NAME);
-                await page.waitForSelector("#create:not([disabled])", { timeout: T });
-                await page.click("#create");
-                named = true;
-            } else if (!kept && (await visible("#fb-keep:not([hidden]) #fb-kept"))) { await page.click("#fb-kept"); kept = true; }
-            else if (named || approved) {
-                for (const frame of page.frames()) {
-                    const go = frame.getByRole("button", { name: /^Continue as / }).first();
-                    if (await go.isVisible().catch(() => false)) await go.click().catch(() => {});
-                }
-            }
-            await page.waitForTimeout(250);
-        }
+        await signUp(rootA, NAME);
         const address = await flat(t("address"));
         if (address !== `${NAME}@${rootA}`) throw new Error(`the address shown is ${address}`);
         await t("copy-address").click();
@@ -152,37 +188,15 @@ if (PHASE === "1") {
         return `${address}; ${await shot("signed-in")}`;
     });
 
-    let outcome = "";
-    await step("P3", `ADD A NETWORK from the browser: “Add a network”, ${rootB} typed, “Look it up” opens that network's bridge's window, which says which network it is; the second step shows the address, how it is secured and what to check; “Connect” is one press`, async () => {
+    let finish = "";
+    await step("P3", `ADD A NETWORK from the browser: “Add a network”, ${rootB} typed, “Look it up” opens that network's bridge's window, which says which network it is; the second step shows the address, how it is secured and what to check; “Connect” is ONE transaction, whose actions the relay app's plugin added itself`, async () => {
         await t("add-network").click();
-        await t("add-domain").waitFor({ timeout: T });
-        if (new URL(page.url()).pathname !== "/add") throw new Error(`“Add a network” went to ${page.url()}`);
-        await t("add-domain").fill(rootB);
-        const [tab] = await Promise.all([context.waitForEvent("page", { timeout: 30000 }), t("look-up").click()]).catch(() => { throw new Error("“Look it up” opened no window"); });
-        watch(tab, "window");
-        await equip(tab);
-        await tab.waitForURL(`https://bridge.${rootB}/check.html`, { timeout: 30000 });
-        await until("the second step did not come up", async () => (await t("add-step-2").count()) > 0 || ((await t("add-said").getAttribute("data-bad").catch(() => "")) === "true"), 90000);
-        if (!(await t("add-step-2").count())) throw new Error(`the look-up ended with: ${await flat(t("add-said"))}; the window: ${(await flat(tab.locator("body")).catch(() => "")).slice(0, 300)}`);
-        const windowSays = await flat(tab.locator("body"));
-        const shotWindow = await shot("add-window", tab);
-        const found = await flat(t("found-domain"));
-        if (found !== rootB) throw new Error(`the second step names ${found}`);
-        const facts = await t("found-facts").locator("li").allInnerTexts();
-        const checks = await t("found-checks").locator("li").allInnerTexts();
-        if (checks.length !== 3) throw new Error(`the checks are: ${checks.join(" | ")}`);
-        await plainWords();
-        const shotStep2 = await shot("add-step-2");
-        await t("connect").click();
-        await until("Connect was not answered", async () => (await t("add-done").count()) > 0 || ((await t("add-said").getAttribute("data-bad").catch(() => "")) === "true"), 180000);
-        if (await t("add-done").count()) {
-            outcome = `connected: “${await flat(t("connected-text"))}”; the way on: “${await flat(t("finish-there"))}” -> ${await t("finish-there").getAttribute("href")}`;
-        } else {
-            outcome = `NOT CONNECTED: the page says “${await flat(t("add-said"))}”`;
-        }
-        const out = `the window said: “${windowSays.slice(0, 200)}”; step 2: ${facts.map((f) => f.trim()).join(" | ")}; ${outcome}; ${shotWindow}; ${shotStep2}; ${await shot("add-done")}`;
-        if (outcome.startsWith("NOT CONNECTED")) throw new Error(out);
-        return out;
+        if (new URL(page.url()).pathname !== "/add") await page.waitForURL(/\/add$/, { timeout: T });
+        const done = await addNetwork(rootA, rootB, false);
+        finish = done.finish;
+        if (done.pushes !== 1) throw new Error(`connecting pushed ${done.pushes} transactions: ${done.out}`);
+        if (finish !== `https://bridge.${rootB}/add?network=${encodeURIComponent(rootA)}`) throw new Error(`“Finish on …” leads to ${finish}`);
+        return done.out;
     });
 
     await step("P4", "back on the front page the network has a card: Proposed, waiting for this network's block producers, with no Send; its own page says what happens next", async () => {
@@ -201,6 +215,38 @@ if (PHASE === "1") {
         await page.locator('[data-testid="network-page"][data-loaded="true"]').waitFor({ timeout: T });
         const next = await flat(t("what-next"));
         return `the card: “${name}” · “${status}”; its page: “${next.slice(0, 160)}”; ${shotCard}; ${await shot("network-proposed")}`;
+    });
+
+    await step("P5", "ANOTHER VISITOR, in a browser of their own and signed in nowhere, sees the same card: Proposed", async () => {
+        const other = await browser.newContext({ viewport: { width: 1280, height: 1000 }, colorScheme: "dark" });
+        const tab = await other.newPage();
+        watch(tab, "visitor");
+        await tab.goto(`${APP}/`);
+        await portalDrawn(tab);
+        const cards = t("network-card", tab);
+        await until("the visitor sees no card", async () => (await cards.count()) === 1, 60000, tab);
+        const status = await t("network-status", cards.first()).getAttribute("data-status");
+        if (status !== "proposed") throw new Error(`the visitor's card says: ${await flat(t("network-status", cards.first()))}`);
+        const out = `“${await flat(t("network-name", cards.first()))}” · “${await flat(t("network-status", cards.first()))}”; ${await shot("card-proposed-visitor", tab)}`;
+        await other.close();
+        return out;
+    });
+
+    const NAME_B = `pob${rand()}`;
+    await step("P6", `“Finish on ${rootB}”: its own Add page with this network's address filled in; signed up there as ${NAME_B}, looked up and connected there the same way: Proposed on that network too`, async () => {
+        if (!finish) throw new Error("the step before gave no way on");
+        await page.goto(`https://bridge.${rootB}/`);
+        await portalDrawn();
+        await signUp(rootB, NAME_B);
+        await page.goto(finish);
+        const done = await addNetwork(rootB, rootA, true);
+        if (done.pushes !== 1) throw new Error(`connecting there pushed ${done.pushes} transactions: ${done.out}`);
+        await page.goto(`https://bridge.${rootB}/`);
+        await portalDrawn();
+        await until("no card on the other network", async () => (await t("network-card").count()) === 1, 60000);
+        const status = await t("network-status", t("network-card").first()).getAttribute("data-status");
+        if (status !== "proposed") throw new Error(`the card there says: ${await flat(t("network-status"))}`);
+        return `${done.out}; its card there: “${await flat(t("network-name"))}” · “${await flat(t("network-status"))}”; ${await shot("card-proposed-there")}`;
     });
 }
 
