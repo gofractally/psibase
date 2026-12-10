@@ -24,6 +24,8 @@
 #include <psibase/db.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/stateDelta.hpp>
+#include <psibase/stateDeltaMerger.hpp>
+#include <psibase/stateDeltaPrune.hpp>
 #include <psibase/storageLayout.hpp>
 #include <psio/key.hpp>
 // The engine's test seam for a system that refuses address space
@@ -1970,6 +1972,98 @@ TEST_CASE("a record of native in a delta is held to the write check of its table
       auto kept = db.kvGetRaw(DbId::native, chars(configKey));
       REQUIRE(kept);
       CHECK(sd::Bytes(kept->begin(), kept->end()) == packed(ConfigRow{}));
+   }
+}
+
+// doc/consensus/state-deltas.md, section 12, the mark of a join that did
+// not finish: a database that holds one is opened by the join alone.
+// Everything else that opens a database, and the check of the files of
+// the deltas, is refused with one text. The twin of
+// a_database_with_an_unfinished_join_is_opened_only_by_the_join in
+// rust/node/psinode-native/tests/state_deltas.rs.
+TEST_CASE("a database with an unfinished join is opened only by the join",
+          "[storage][psitri][state-delta][join-mark]")
+{
+   namespace sd = psibase::state_delta;
+   using psibase::storage::open_mode;
+   const auto database = directory("join-mark");
+   {
+      SharedDatabase made(database, config, open_mode::create_new);
+      // (the mark is at the database's directory, not the store's)
+      CHECK(made.root() == database);
+      CHECK(made.directory() == database / "state");
+   }
+   auto textOf = [](const std::filesystem::path& path)
+   {
+      std::ifstream in{path, std::ios::binary};
+      REQUIRE(in.good());
+      return std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+   };
+   Checksum256 trusted;
+   trusted.fill(0xAB);
+   sd::markJoin(database, trusted);
+   const auto mark = database / "join-unfinished";
+   CHECK(sd::joinMark(database) == mark);
+   CHECK(sd::joinIsUnfinished(database));
+   std::string line;
+   for (int i = 0; i < 32; ++i)
+      line += "AB";
+   CHECK(textOf(mark) == line + "\n");
+   const std::string text =
+       "this database holds a join by deltas that did not finish: start with --delta-sync-from "
+       "to continue it";
+   CHECK(std::string(sd::joinUnfinished) == text);
+   for (auto mode : {open_mode::read_only, open_mode::read_write, open_mode::resize,
+                     open_mode::create})
+   {
+      INFO("mode " << static_cast<int>(mode));
+      try
+      {
+         SharedDatabase opened(database, config, mode);
+         FAIL("a database with an unfinished join was opened");
+      }
+      catch (std::exception& e)
+      {
+         CHECK(e.what() == text);
+      }
+   }
+   const auto deltas = sd::deltasDirectory(database / "state");
+   try
+   {
+      sd::prune::check(deltas);
+      FAIL("the files of a database with an unfinished join were checked");
+   }
+   catch (sd::Fault& e)
+   {
+      CHECK(e.what() == text);
+   }
+   // The join opens it
+   {
+      SharedDatabase joining(database, config, open_mode::resize, SharedDatabase::ToJoin{});
+      CHECK(joining.root() == database);
+   }
+   // With no trusted head the line is `-`; putting the mark again is no
+   // error, and neither is removing one that is not there
+   sd::markJoin(database, std::nullopt);
+   CHECK(textOf(mark) == "-\n");
+   sd::unmarkJoin(database);
+   sd::unmarkJoin(database);
+   CHECK(!sd::joinIsUnfinished(database));
+   CHECK(!std::filesystem::exists(mark));
+   {
+      SharedDatabase opened(database, config, open_mode::resize);
+   }
+   CHECK_NOTHROW(sd::prune::check(deltas));
+   // A temporary database is made new below the directory it is given: a
+   // mark there is not its own
+   {
+      const auto above = directory("join-mark-above");
+      std::filesystem::create_directories(above);
+      sd::markJoin(above, std::nullopt);
+      SharedDatabase temporary(above, config, open_mode::temporary);
+      CHECK(temporary.root() == temporary.directory());
+      CHECK(temporary.root() != above);
+      CHECK(!sd::joinIsUnfinished(temporary.root()));
    }
 }
 

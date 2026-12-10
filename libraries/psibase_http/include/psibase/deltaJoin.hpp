@@ -36,11 +36,27 @@
 // holds what was applied before it, each group of deltas whole. Started
 // again with the same options the node goes on from its head.
 //
+// THE MARK. From before the first thing a join applies until the join is
+// at the block before the trusted one, the database holds the file
+// `join-unfinished` (state_delta::joinMark): its state is the peer's word,
+// not yet tied to the trusted block, and nothing but a join opens it
+// (SharedDatabase; state_delta::joinUnfinished is what the others are
+// refused with). A node started on such a database with
+// `--delta-sync-from` continues the join from the head it finds, by block
+// deltas however near the trusted block is (the threshold is for a
+// database with no mark). First the peer's block of the head's number
+// must be the head; if not: `this database holds a join by deltas that
+// did not finish, and it is not of the chain the options name: ...`, and
+// nothing is applied. A join that finds the database at or past its block
+// removes a mark that was left. (The Rust node's other way to continue,
+// from the proof an attested join kept, comes with `--trusted-genesis`.)
+//
 // For tests, PSINODE_TEST_DELTA_JOIN_PAUSE=STAGE:MS makes the join sleep
 // MS milliseconds each time it is at STAGE (`base`: a chunk of the set's
 // first delta is written; `merged`: a chunk of a later one; `set`: the
 // set is whole and not applied; `applied`: the set is applied; `tail`: a
-// group of block deltas is applied), after it has logged `Delta join: at
+// group of block deltas is applied; `unmark`: the join is at its block
+// and the mark is still there), after it has logged `Delta join: at
 // STAGE`. PSINODE_TEST_DELTA_JOIN_BATCH=N makes a group of block deltas N
 // deltas (64 otherwise). The Rust node's PSINODE_RS_TEST_... of the same
 // names.
@@ -136,9 +152,16 @@ namespace psibase::http
       std::uint64_t                deltas = 0;
    };
 
+   // What a database with an unfinished join of another chain is refused
+   // with (before the reason)
+   inline constexpr std::string_view joinUnfinishedOther =
+       "this database holds a join by deltas that did not finish, and it is not of the chain "
+       "the options name";
+
    // Joins by deltas if the options ask for it and the database is far
    // enough behind. `shared`: the node's database, which nothing else
-   // has begun to use. Throws std::runtime_error: the node does not
-   // start.
+   // has begun to use, opened for a join if `options.from`
+   // (SharedDatabase::ToJoin). Throws std::runtime_error: the node does
+   // not start.
    DeltaJoined deltaJoin(SharedDatabase shared, const DeltaSync& options);
 }  // namespace psibase::http
