@@ -2019,7 +2019,10 @@ a refused transfer.)
 **Light headers** (`LightHeaderState::push`, `ForkDb.hpp:567-620`):
 
 1. a header at or below the validator's block is skipped;
-2. `newConsensus` while a change is pending: "Already in joint consensus";
+2. `newConsensus` while a change is pending: "a change of consensus is
+   pending" (the C++: "Already in joint consensus"), and one that changes
+   both sides or has a claim under no verify service of it
+   (`doc/consensus/header-v2.md`, L5 and L6);
    a change of verify services must come with their code
    (`BlockAuthState::next`: "code must be provided when changing auth
    services");

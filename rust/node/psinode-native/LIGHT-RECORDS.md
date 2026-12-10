@@ -378,21 +378,17 @@ dd dd dd                     confirm (to the end)
   counts it, and the node goes on.
 * On a node that joins from a snapshot: see the next section.
 
-**A change that is replaced.** A producer does not make one: while a
+**One announcement for each change.** A header that announces
+`newConsensus` while a change is pending is refused by every node, the
+light validators included: "a change of consensus is pending"
+(`doc/consensus/header-v2.md`, L6). A producer does not make one: while a
 change is pending, a block whose state changes a verify service's code or
 the proof wasm configuration announces nothing, and the first block after
-the change has ended announces the difference (`doc/consensus/header-v2.md`,
-L5; `block_context.rs`, `write_revision`). So each change has one
-announcement and one record.
-
-A header that announces `newConsensus` again while a change is pending,
-if a node is sent one that is within L5: a node that follows block by
-block takes it, the change starts over at that block and the record is of
-the last announcement (`start` is the later block; `BlockHeaderState::next`
-works out the verify services from those of the pending consensus). A node
-that joins from a snapshot refuses the headers if it is sent both
-announcements ("Already in joint consensus"), and joins if it is sent the
-last one alone.
+the change has ended announces the difference (L5; `block_context.rs`,
+`write_revision`). So each change has one announcement and one record,
+and a node that joins from a snapshot is sent the headers of each change
+in turn (`a_joiner_takes_a_change_announced_after_the_end_of_another`,
+`psinode/tests/light_records.rs`).
 
 ## `firstBlock` (98)
 

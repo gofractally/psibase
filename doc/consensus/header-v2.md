@@ -442,7 +442,38 @@ that fail), `consensus_sim/joint.rs`
 (`producers_are_not_moved_to_claims_under_a_verify_service_in_the_block_that_installs_it`,
 `a_verify_service_installed_in_the_block_that_changes_the_producers_waits`,
 `a_change_of_the_verify_services_while_one_is_pending_waits`),
-`tests/light_records.rs` (a node that follows, and one that joins).
+`tests/light_records.rs`
+(`a_node_that_follows_takes_a_header_that_changes_one_thing`,
+`a_node_that_joins_takes_a_header_that_changes_one_thing`).
+
+**L6. One change of consensus at a time.** A change is pending from the
+block whose header announces it until a block's `commitNum` reaches that
+block; the block after that one is the first under the new consensus. A
+header with `newConsensus` while a change is pending is refused, whatever
+it announces: "a change of consensus is pending". The first header that
+may announce again is the one of the first block under the new
+consensus. (Before this rule a second announcement replaced the first
+and the change started over at its block.)
+
+Where it is checked: `BlockHeaderState::next` (every node) and both
+light validators, before L5. The auth state a header's change starts
+from is therefore always the current consensus's.
+
+A producer never makes such a block, by L5's table: the verify services
+of the state are announced only by a block with no change pending. And
+a service's write of the status row that changes the pending consensus
+while a change announced by an earlier block is pending fails with the
+same text, whether it sets another, the same again from this block, or
+none. (A change asked for in the block being built is not announced
+yet; the same block may ask again.)
+
+Tests: `tests/replaced_change.rs`
+(`a_block_asked_for_producers_and_a_verify_service_announces_the_producers`:
+the writes that fail and the header that is refused),
+`tests/light_records.rs`
+(`a_node_that_follows_refuses_a_second_announcement_while_a_change_is_pending`,
+`a_node_that_joins_refuses_a_second_announcement_while_a_change_is_pending`,
+`a_joiner_takes_a_change_announced_after_the_end_of_another`).
 
 **A test reads a block's header by number.** The Rust tester has
 `Chain::block_header_bytes(num)` (the header's packed bytes as the block

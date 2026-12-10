@@ -2310,7 +2310,8 @@ fn update_auth_services(
         vmOptions: proof_wasm_config.vmOptions,
     };
 
-    // Check for changes and update the consensus field
+    // Check for changes and update the consensus field. (A consensus is
+    // pending here in the genesis block alone: `write_revision`.)
     if modified_auth_services != current_auth_services || old_wasm_config != new_wasm_config {
         current.header.authCode = Some(auth_code);
         match &mut status.consensus.next {

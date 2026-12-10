@@ -22,6 +22,8 @@ pub const CHANGES_BOTH: &str = "a change of consensus changes the producers or t
 /// A claim under a service that is not one of the verify services
 /// (header-v2.md, L5).
 pub const CLAIM_WITHOUT_SERVICE: &str = "a producer's claim names a verify service the chain does not have yet";
+/// A header announces a change while one is pending (header-v2.md, L6).
+pub const CHANGE_PENDING: &str = "a change of consensus is pending";
 /// A verify service that a claim names is taken away (header-v2.md, L5: what keeps a change of the services inside the rule).
 pub const SERVICE_OF_A_CLAIM: &str = "a producer's claim names this verify service";
 

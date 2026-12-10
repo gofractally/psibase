@@ -1,5 +1,5 @@
-//! A change of consensus changes one thing (doc/consensus/header-v2.md,
-//! L5), with every header made by a real block context: what a block
+//! A change of consensus changes one thing, and there is one at a time
+//! (doc/consensus/header-v2.md, L5 and L6), with every header made by a real block context: what a block
 //! announces when it is asked for a change of the producers and of the
 //! verify services, or for a change of the verify services while a change
 //! is pending; which writes of a service fail; and what
@@ -384,9 +384,19 @@ fn a_block_asked_for_producers_and_a_verify_service_announces_the_producers() {
     assert_eq!(header3.authCode, None);
     assert_eq!(state3.next_producers_block_num, 3);
 
-    // Block 4: y, while the change is pending (block 4 commits 2).
+    // Block 4: y, while the change is pending (block 4 commits 2). A
+    // service asks nothing of the consensus now (L6): not other
+    // producers, not the same again, not that the change be dropped.
     let bc = node.start();
     node.put(&bc, &Producing::verify_service("verify-y", &y));
+    let other = Producing::ask(&bc, |consensus| consensus.data = producers(&["a", "b"], None));
+    let again = Producing::ask(&bc, |consensus| consensus.data = producers(&["a", "b", "c"], None));
+    let mut dropped: StatusRow = bc.db.kv_get(StatusRow::DB, &psibase::status_key()).unwrap().unwrap();
+    dropped.consensus.next = None;
+    for asked in [other, again, Put::Status(dropped)] {
+        let error = node.try_put(&bc, &[asked]).expect_err("a change is pending");
+        assert_eq!(error, psinode_native::header_validation::CHANGE_PENDING);
+    }
     let (header4, state4) = node.finish(bc);
     let state4 = state4.expect("block 4 is produced");
     assert_eq!((header4.blockNum, header4.commitNum), (4, 2));
@@ -394,6 +404,13 @@ fn a_block_asked_for_producers_and_a_verify_service_announces_the_producers() {
     assert_eq!(header4.authCode, None);
     assert_eq!(state4.next_producers_block_num, 3);
     node.follow(&state3, &header4).unwrap();
+    // The same block announcing, whatever it announces, is refused by a
+    // node that is sent the header (L6).
+    for announced in [header3.newConsensus.clone().unwrap(), Consensus::default()] {
+        let mut second = header4.clone();
+        second.newConsensus = Some(announced);
+        assert_eq!(node.follow(&state3, &second).unwrap_err(), psinode_native::header_validation::CHANGE_PENDING);
+    }
 
     // Block 5 commits 3: the change ends with it.
     let bc = node.start_with(3);

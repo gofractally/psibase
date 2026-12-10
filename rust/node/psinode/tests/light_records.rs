@@ -1159,119 +1159,48 @@ fn verify_service(name: &str, code: &[u8]) -> (psibase::BlockHeaderAuthAccount, 
     )
 }
 
-/// The BFT chain of the other tests with the change announced twice: by
-/// block 5, and again by block 6 with another proof wasm configuration.
-/// The joint period is measured from block 6: block 8 is the first whose
-/// commitNum reaches 6.
-fn replaced_chain() -> Script {
-    let old = ["a", "b", "c"];
-    let new = ["a", "b", "e"];
-    let mut s = Script::new();
-    s.chain().set_confirm_retention(None);
-    s.block(Next {
-        new_consensus: Some(consensus(true, &["a", "b", "c", "d"])),
-        ..commit(2)
-    });
-    s.block(commit(2));
-    s.block(Next {
-        aux: Some(confirm(3, &old, None)),
-        ..commit(3)
-    });
-    s.block(Next {
-        aux: Some(confirm(4, &old, None)),
-        new_consensus: Some(consensus(true, &["a", "b", "c", "e"])),
-        ..commit(4)
-    });
-    // The same producers again, announced by block 6. (With another
-    // proof wasm configuration as well it would change both sides and be
-    // refused: header-v2.md, L5.)
-    s.block(Next {
-        aux: Some(confirm(5, &old, Some(&new))),
-        new_consensus: Some(consensus(true, &["a", "b", "c", "e"])),
-        ..commit(5)
-    });
-    // Block 7 commits 5, the first announcement: with one announcement it
-    // would end the change. It does not: the second is at 6.
-    s.block(Next {
-        aux: Some(confirm(6, &old, Some(&new))),
-        ..commit(5)
-    });
-    s.block(Next {
-        aux: Some(confirm(7, &old, Some(&new))),
-        ..commit(6)
-    });
-    s.block(Next {
-        aux: Some(confirm(8, &old, Some(&new))),
-        ..commit(8)
-    });
-    for num in 10..=12 {
+/// header-v2.md, L6, for a node that follows the chain block by block: a
+/// header that announces a change while one is pending is refused,
+/// whatever it announces.
+#[test]
+fn a_node_that_follows_refuses_a_second_announcement_while_a_change_is_pending() {
+    use psinode_native::header_validation::CHANGE_PENDING;
+    // The BFT chain of the other tests: block 5 announces {a, b, c, e}.
+    // `second`: what block 6 announces.
+    let bft = |second: Consensus| -> Result<(), String> {
+        let old = ["a", "b", "c"];
+        let new = ["a", "b", "e"];
+        let mut s = Script::new();
+        s.chain().set_confirm_retention(None);
         s.block(Next {
-            aux: Some(confirm(num - 1, &new, None)),
-            ..commit(num - 1)
+            new_consensus: Some(consensus(true, &["a", "b", "c", "d"])),
+            ..commit(2)
         });
+        s.block(commit(2));
+        s.block(Next {
+            aux: Some(confirm(3, &old, None)),
+            ..commit(3)
+        });
+        s.block(Next {
+            aux: Some(confirm(4, &old, None)),
+            new_consensus: Some(consensus(true, &["a", "b", "c", "e"])),
+            ..commit(4)
+        });
+        s.try_block(Next {
+            aux: Some(confirm(5, &old, Some(&new))),
+            new_consensus: Some(second),
+            ..commit(5)
+        })
+        .map(|_| ())
+    };
+    // the same again; other producers; what it changes from
+    for second in [consensus(true, &["a", "b", "c", "e"]), consensus(true, &["a", "b", "c", "f"]), consensus(true, &["a", "b", "c", "d"])] {
+        let error = bft(second).expect_err("a second announcement");
+        assert!(error.contains(CHANGE_PENDING), "{error}");
     }
-    s
-}
 
-/// Hazard 1: the light validator refuses a second `newConsensus` while a
-/// change is pending ("Already in joint consensus"). Outcome:
-///
-/// * a node that follows the chain block by block accepts the replaced
-///   change, and records it from the second announcement;
-/// * a node that joins from a snapshot is refused if it is sent both
-///   announcements, and joins if it is sent the second one alone, which is
-///   what a sender sends for a change that has ended (the consensus change
-///   row has the second announcement as its start, `block_context.rs`
-///   `write_revision`; the scripted chain has no such row, so the list of
-///   headers is put together here by that rule).
-#[test]
-fn a_replaced_change_and_the_light_validator() {
-    let source = replaced_chain();
-    source.no_errors();
-    assert_eq!(source.harness.node.chain.commit_index(), 11);
-    // The record: from the second announcement, 6, to block 8.
-    assert_eq!(source.keys(DbId::ProducerChange), [2, 6]);
-    let record = source.change(6);
-    assert_eq!((record.start, record.commit, record.end), (6, 7, 8));
-    assert_eq!(
-        read_light_header(&record.startHeader).unwrap().header.newConsensus,
-        Some(consensus(true, &["a", "b", "c", "e"]))
-    );
-    // Block 8 is still under both sets, block 9 under the new one.
-    assert_eq!(source.header(8).consensusState, source.header(6).consensusState);
-    assert_ne!(source.header(9).consensusState, source.header(8).consensusState);
-    assert_ne!(source.header(6).consensusState, source.header(4).consensusState);
-
-    // Both announcements: refused at the second.
-    let (_dir, chain, result) = join(&source, &headers_of(&source, &[2, 5, 6, 7, 8]), 10);
-    let error = result.expect_err("both announcements");
-    assert!(error.contains("Already in joint consensus"), "{error}");
-    nothing_recorded(&chain);
-    // Every header from the first announcement on: the same.
-    let (_dir, chain, result) = join(&source, &headers_of(&source, &[2, 5, 6]), 10);
-    let error = result.expect_err("both announcements");
-    assert!(error.contains("Already in joint consensus"), "{error}");
-    nothing_recorded(&chain);
-
-    // The second announcement alone, the block its end commits and its
-    // end: accepted, and the record is the source's (without the
-    // `finality` part).
-    let (_dir, chain, result) = join(&source, &headers_of(&source, &[2, 6, 7, 8]), 10);
-    result.unwrap();
-    let changes = chain.light_records(DbId::ProducerChange).unwrap();
-    assert_eq!(changes.iter().map(|(num, _)| *num).collect::<Vec<_>>(), [2, 6]);
-    let joined: ProducerChangeRecord = psio::from_pssz(&changes[1].1).unwrap();
-    assert_eq!((joined.start, joined.end), (6, 8));
-    assert_eq!(joined.startHeader, record.startHeader);
-    assert_eq!(joined.endHeader, record.endHeader);
-}
-
-/// A second announcement while a change of the verify services is
-/// pending: `BlockHeaderState::next` works out the verify services from
-/// those of the *pending* consensus, so the header of a second
-/// announcement is taken also when the first brought in a verify service.
-#[test]
-fn a_replaced_change_whose_first_announcement_added_a_verify_service() {
+    // A CFT chain of one producer; block 4 announces the verify service x
+    // and carries its code; block 5, which commits 3, announces again.
     let (x, x_code) = verify_service("verify-x", b"code of x");
     let (y, y_code) = verify_service("verify-y", b"code of y");
     let with_services = |services: &[&psibase::BlockHeaderAuthAccount]| {
@@ -1280,10 +1209,7 @@ fn a_replaced_change_whose_first_announcement_added_a_verify_service() {
         consensus.services.sort_by_key(|s| s.codeNum);
         consensus
     };
-    // A CFT chain of one producer; block 4 announces the verify service x
-    // and carries its code. `second`: what block 5 then announces and
-    // carries. Block 5 commits 3: the change is pending.
-    let run = |second: Consensus, code: Vec<psibase::BlockHeaderCode>| -> Result<(), String> {
+    let cft = |second: Consensus, code: Vec<psibase::BlockHeaderCode>| -> Result<(), String> {
         let mut s = Script::new();
         s.block(Next {
             new_consensus: Some(consensus(false, &["a"])),
@@ -1302,24 +1228,76 @@ fn a_replaced_change_whose_first_announcement_added_a_verify_service() {
         })
         .map(|_| ())
     };
+    for (second, code) in [
+        (with_services(&[&x, &y]), vec![y_code.clone()]),
+        (with_services(&[&x, &y]), vec![x_code.clone(), y_code.clone()]),
+        (with_wasm_config(with_services(&[&x]), 7), Vec::new()),
+        (with_services(&[]), Vec::new()),
+    ] {
+        let error = cft(second, code).expect_err("a second announcement");
+        assert!(error.contains(CHANGE_PENDING), "{error}");
+    }
+}
 
-    // y is new against the pending consensus, so the header carries the
-    // code of y alone.
-    run(with_services(&[&x, &y]), vec![y_code.clone()]).unwrap();
-    // The same for a change of the proof wasm configuration alone: no
-    // code is new against the pending consensus.
-    run(with_wasm_config(with_services(&[&x]), 7), Vec::new()).unwrap();
-    // The code of a service the pending consensus already had may come
-    // too: any code of the announced services is allowed.
-    run(with_services(&[&x, &y]), vec![x_code.clone(), y_code.clone()]).unwrap();
-    // A second announcement that drops x again needs no code.
-    run(with_wasm_config(with_services(&[]), 7), Vec::new()).unwrap();
-    // What is new against the pending consensus must come: y without its
-    // code is refused.
-    let error = run(with_services(&[&x, &y]), Vec::new()).expect_err("y without its code");
-    assert!(error.contains("Missing required code"), "{error}");
-    let error = run(with_services(&[&x, &y]), vec![x_code.clone()]).expect_err("the code of x alone");
-    assert!(error.contains("Missing required code"), "{error}");
+/// The same for a node that joins from a snapshot: the headers of a chain
+/// whose block 5 changes the producers, with a header inside the change
+/// made to announce again.
+#[test]
+fn a_node_that_joins_refuses_a_second_announcement_while_a_change_is_pending() {
+    let source = bft_chain(None, 10);
+    let mut headers = headers_for_a_new_node(&source);
+    assert_eq!(headers[2].block.header.blockNum, 6);
+    headers[2].block.header.newConsensus = headers[1].block.header.newConsensus.clone();
+    let (_dir, chain, result) = join(&source, &headers, 9);
+    let error = result.expect_err("a second announcement");
+    assert!(error.contains(psinode_native::header_validation::CHANGE_PENDING), "{error}");
+    nothing_recorded(&chain);
+}
+
+/// Two changes one after the other, as a chain has them when the second
+/// waited for the first to end (header-v2.md, L5): the BFT chain of the
+/// other tests, whose change of the producers ends with block 7, and then
+/// block 10 announces the verify service x and block 11 ends that. A node
+/// that joins from a snapshot is given the headers of both and takes
+/// them.
+#[test]
+fn a_joiner_takes_a_change_announced_after_the_end_of_another() {
+    let (x, x_code) = verify_service("verify-x", b"code of x");
+    let new = ["a", "b", "e"];
+    let mut with_x = consensus(true, &["a", "b", "c", "e"]);
+    with_x.services = vec![x];
+    let mut source = bft_chain(None, 9);
+    source.block(Next {
+        aux: Some(confirm(9, &new, None)),
+        new_consensus: Some(with_x),
+        auth_code: Some(vec![x_code]),
+        ..commit(9)
+    });
+    // (under both consensuses, which have the same producers, until the
+    // block after the one whose commitNum reaches 10)
+    for num in 11..=12 {
+        source.block(Next {
+            aux: Some(confirm(num - 1, &new, Some(&new))),
+            ..commit(num - 1)
+        });
+    }
+    for num in 13..=15 {
+        source.block(Next {
+            aux: Some(confirm(num - 1, &new, None)),
+            ..commit(num - 1)
+        });
+    }
+    source.no_errors();
+    assert_eq!(source.keys(DbId::ProducerChange), [2, 5, 10]);
+    let record = source.change(10);
+    let (_dir, chain, result) = join(&source, &headers_of(&source, &[2, 5, 6, 7, record.start, record.commit, record.end]), 14);
+    result.unwrap();
+    let changes = chain.light_records(DbId::ProducerChange).unwrap();
+    assert_eq!(changes.iter().map(|(num, _)| *num).collect::<Vec<_>>(), [2, 5, 10]);
+    let joined: ProducerChangeRecord = psio::from_pssz(&changes[2].1).unwrap();
+    assert_eq!((joined.start, joined.end), (record.start, record.end));
+    assert_eq!(joined.startHeader, record.startHeader);
+    assert_eq!(joined.endHeader, record.endHeader);
 }
 
 fn keyed(mut consensus: Consensus, service: &str) -> Consensus {

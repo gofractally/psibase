@@ -106,21 +106,30 @@ fn verify_status_row(key: &[u8], value: &[u8]) -> Result<()> {
 /// the verify services are the node's to announce, from the state. Its
 /// claims are under verify services that the consensus has and the state
 /// still has. In a block that announces the verify services, no change of
-/// the producers is asked for. The genesis block sets both.
+/// the producers is asked for. While a change is pending nothing is asked
+/// (L6): the pending consensus stays as it is until it is the current
+/// one. The genesis block sets both.
 fn verify_status_change(tc: &TransactionContext, value: &[u8], old_value: Option<&[u8]>) -> Result<()> {
-    use crate::header_validation::{check_claims, claimed_services, producers_differ, services_differ, CHANGES_BOTH, CLAIM_WITHOUT_SERVICE};
+    use crate::header_validation::{check_claims, claimed_services, producers_differ, services_differ, CHANGES_BOTH, CHANGE_PENDING, CLAIM_WITHOUT_SERVICE};
     let bc = &tc.block_context;
     if bc.is_genesis_block.get() {
         return Ok(());
     }
     let status: StatusRow = psio::from_pssz_trusted(value);
     let old = old_value.and_then(|old| psio::pssz::try_from_pssz_trusted::<StatusRow>(old).ok());
+    let old_next = old.as_ref().and_then(|old| old.consensus.next.as_ref());
+    if old_next == status.consensus.next.as_ref() {
+        return Ok(());
+    }
+    // (One asked for in this block is not announced yet: it may be asked
+    // for again, or not at all.)
+    check(
+        !old_next.is_some_and(|pending| pending.blockNum != status.current.blockNum),
+        CHANGE_PENDING,
+    )?;
     let Some(next) = &status.consensus.next else {
         return Ok(());
     };
-    if old.as_ref().is_some_and(|old| old.consensus.next.as_ref() == Some(next)) {
-        return Ok(());
-    }
     let current = &status.consensus.current;
     check(!services_differ(current, &next.consensus), CHANGES_BOTH)?;
     check(
