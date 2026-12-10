@@ -89,6 +89,9 @@ pub struct DeltaFrame<'a> {
     pub block_num: u32,
     pub reference: psibase::StateDeltaRef,
     pub next_header: BlockHeader,
+    /// P: the id of the next block, of the header's bytes as the message
+    /// has them (not of the header packed again).
+    pub next_id: Checksum256,
     pub delta: &'a [u8],
 }
 
@@ -127,10 +130,13 @@ pub fn read_delta_frame(frame: &[u8]) -> Result<DeltaFrame<'_>, String> {
     }
     let next_header: BlockHeader = psibase::exact_pssz(&rest[..header_len])
         .map_err(|e| format!("the header of block {}: {e}", block_num.wrapping_add(1)))?;
+    let next_id = psibase::packed_header_block_id(&rest[..header_len])
+        .map_err(|e| format!("the header of block {}: {e}", block_num.wrapping_add(1)))?;
     Ok(DeltaFrame {
         block_num,
         reference: psibase::StateDeltaRef { id, size },
         next_header,
+        next_id,
         delta: &rest[header_len..],
     })
 }

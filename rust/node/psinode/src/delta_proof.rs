@@ -224,7 +224,7 @@ pub fn verify(chain: &ForkDb, genesis: &Checksum256, proof: &DeltaSetProof) -> R
         }
         previous = num;
         chain
-            .push_light_header(&mut state, &block, &mut |c, s, i, b| crate::snapshot::light_verify(c, s, i, b))
+            .push_light_header(&mut state, &block, bytes, &mut |c, s, i, b| crate::snapshot::light_verify(c, s, i, b))
             .map_err(|e| format!("the header of block {num}: {e}"))?;
     }
     if proof.changes.is_empty() {

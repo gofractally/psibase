@@ -126,6 +126,69 @@ pub fn packed_signed_block_header_bytes(signed: &[u8]) -> Result<&[u8], PackedHe
     packed_block_header_bytes(packed_signed_block_block_bytes(signed)?)
 }
 
+/// The members of a packed [`Block`] as they lie in its bytes
+/// ([`packed_block_parts`]). Nothing is copied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackedBlockParts<'a> {
+    pub header: &'a [u8],
+    /// The packing of the list of transactions.
+    pub transactions: &'a [u8],
+    /// The packing of the list of subjective data.
+    pub subjective_data: &'a [u8],
+    pub proof_hash: &'a [u8],
+    /// The packing of the list of proofs, where the block has the section.
+    pub proofs: Option<&'a [u8]>,
+    /// The record of failed events, where the block has one.
+    pub failed_events: Option<&'a [u8]>,
+    /// The packing of the list of commits to delta sets, where the block
+    /// has them: what `trxHash` covers (P: the bytes received).
+    pub delta_commits: Option<&'a [u8]>,
+}
+
+/// Where the members of a packed [`Block`] lie. For bytes that are
+/// exactly a block's packing ([`exact_pssz`]: members in order, nothing
+/// between them); anything else that is found on the way is refused.
+pub fn packed_block_parts(block: &[u8]) -> Result<PackedBlockParts<'_>, PackedHeaderError> {
+    const NOT: PackedHeaderError = PackedHeaderError("the bytes are not those of a block");
+    // header, transactions, subjectiveData, proofHash (32 bytes, in
+    // place), proofs, failedEvents, deltaCommits
+    const SLOTS: [usize; 6] = [0, 4, 8, 44, 48, 52];
+    const REQUIRED: usize = 44;
+    let le32 = |bytes: &[u8], at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let fixed = le32(block, 0).ok_or(NOT)?;
+    let body = block.get(4..).ok_or(NOT)?;
+    if fixed < REQUIRED || fixed > body.len() || fixed > SLOTS[5] + 4 || (fixed - REQUIRED) % 4 != 0 {
+        return Err(NOT);
+    }
+    let present = SLOTS.iter().filter(|slot| **slot + 4 <= fixed).count();
+    let mut members: [Option<&[u8]>; 6] = [None; 6];
+    for index in 0..present {
+        let start = le32(body, SLOTS[index]).ok_or(NOT)?;
+        let end = if index + 1 < present { le32(body, SLOTS[index + 1]).ok_or(NOT)? } else { body.len() };
+        if start < fixed || end < start {
+            return Err(NOT);
+        }
+        members[index] = Some(body.get(start..end).ok_or(NOT)?);
+    }
+    // An optional list: `00`, or `01` and the list's packing.
+    fn optional(member: Option<&[u8]>) -> Result<Option<&[u8]>, PackedHeaderError> {
+        match member {
+            None | Some([0]) => Ok(None),
+            Some([1, rest @ ..]) => Ok(Some(rest)),
+            Some(_) => Err(PackedHeaderError("the bytes are not those of a block")),
+        }
+    }
+    Ok(PackedBlockParts {
+        header: members[0].ok_or(NOT)?,
+        transactions: members[1].ok_or(NOT)?,
+        subjective_data: members[2].ok_or(NOT)?,
+        proof_hash: &body[12..44],
+        proofs: optional(members[3])?,
+        failed_events: optional(members[4])?,
+        delta_commits: optional(members[5])?,
+    })
+}
+
 /// The refusal of [`exact_pssz`].
 pub const NOT_EXACT: psio::pssz::PsszError =
     psio::pssz::PsszError::new("its bytes are not exactly the packing of what they hold");
@@ -450,6 +513,14 @@ impl BlockHashes {
 /// subjective data and, where the block has one, its record of failed
 /// events. `None` if the two sections differ in length.
 pub fn execution_hash(block: &Block) -> Option<Checksum256> {
+    execution_hash_with(block, block.deltaCommits.as_ref().map(|commits| psio::to_pssz(commits)).as_deref())
+}
+
+/// [`execution_hash`] of a block that was received, with its part of
+/// commits to delta sets as it lies in the bytes received
+/// ([`PackedBlockParts::delta_commits`]): P, the hash is over the bytes
+/// received, not over the commits packed again.
+pub fn execution_hash_with(block: &Block, delta_commits: Option<&[u8]>) -> Option<Checksum256> {
     if block.transactions.len() != block.subjectiveData.len() {
         return None;
     }
@@ -460,8 +531,8 @@ pub fn execution_hash(block: &Block) -> Option<Checksum256> {
     if let Some(record) = &block.failedEvents {
         hashes.push_failed_events(record);
     }
-    if let Some(commits) = &block.deltaCommits {
-        hashes.push_delta_commits(&psio::to_pssz(commits));
+    if let Some(commits) = delta_commits {
+        hashes.push_delta_commits(commits);
     }
     Some(hashes.execution_hash())
 }
@@ -489,6 +560,23 @@ pub fn trx_hash(block: &Block) -> Option<Checksum256> {
 pub fn body_matches_header(block: &Block) -> bool {
     block.check_sections().is_ok()
         && trx_hash(block) == Some(block.header.trxHash)
+        && block
+            .proofs
+            .as_ref()
+            .map_or(true, |p| proof_hash(p) == block.proofHash)
+}
+
+/// [`body_matches_header`] for a block that was received, given its
+/// packed bytes (those of the [`Block`], the block read from them): the
+/// part of commits to delta sets is hashed as it lies in those bytes.
+pub fn received_body_matches_header(block: &Block, packed: &[u8]) -> bool {
+    let Ok(parts) = packed_block_parts(packed) else {
+        return false;
+    };
+    block.check_sections().is_ok()
+        && parts.delta_commits.is_some() == block.deltaCommits.is_some()
+        && execution_hash_with(block, parts.delta_commits).map(|execution| trx_hash_of(&execution, &block.proofHash))
+            == Some(block.header.trxHash)
         && block
             .proofs
             .as_ref()

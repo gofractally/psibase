@@ -90,10 +90,44 @@ pub fn confirm_block_num(confirm: &[u8]) -> Option<BlockNum> {
 ///
 /// The rule is `psibase::header_without_auth_code`'s
 /// (doc/consensus/header-v2.md, sections 2 and 4, L1).
+///
+/// This packs the header: for a header this node made, or holds only as
+/// a value. A block that was received has [`light_header_of`] (P: the
+/// bytes received).
 pub fn light_header_bytes(header: &BlockHeader) -> Vec<u8> {
     psibase::header_without_auth_code(&psio::to_pssz(header))
         .expect("a header this node packed")
         .into_owned()
+}
+
+/// P: the header of a block the node holds, as the records hold it, from
+/// the bytes the block came as: `header_without_auth_code` of the header
+/// as it lies in them, not of the header packed again.
+pub fn light_header_of(block: &super::StoredBlock) -> Vec<u8> {
+    psibase::packed_signed_block_header_bytes(&block.packed)
+        .and_then(psibase::header_without_auth_code)
+        .map(|bytes| bytes.into_owned())
+        .unwrap_or_else(|_| light_header_bytes(&block.block.block.header))
+}
+
+/// P: the id of a block the node holds, of the bytes it came as.
+pub fn block_info_of(block: &super::StoredBlock) -> BlockInfo {
+    match psibase::packed_signed_block_header_bytes(&block.packed).and_then(psibase::packed_header_block_id) {
+        Ok(id) => BlockInfo { blockId: id, header: block.block.block.header.clone() },
+        Err(_) => BlockInfo::new(block.block.block.header.clone()),
+    }
+}
+
+impl ForkDb {
+    /// [`light_header_of`] the block of a state, where the fork database
+    /// holds the block; of the header packed otherwise (a state made
+    /// from a snapshot or by this node).
+    pub(super) fn light_header_of_state(&self, state: &BlockHeaderState) -> Vec<u8> {
+        match self.blocks.get(state.block_id()) {
+            Some(block) => light_header_of(block),
+            None => light_header_bytes(&state.info.header),
+        }
+    }
 }
 
 /// The header and id of a header a record holds.
@@ -258,7 +292,7 @@ impl ForkDb {
         let id = *state.block_id();
         if num == 2 {
             // The chain's first block. (There is no block 1.)
-            self.put_light_record(DbId::FirstBlock, num, &light_header_bytes(&state.info.header))?;
+            self.put_light_record(DbId::FirstBlock, num, &self.light_header_of_state(state))?;
         }
         let mut own_confirm = None;
         if state.producers.algorithm == ConsensusAlgorithm::Bft {
@@ -404,11 +438,11 @@ impl ForkDb {
         let mut headers = Vec::new();
         let mut previous: Option<Checksum256> = None;
         for between in reveal..=num {
-            let header = if between == num {
-                state.info.header.clone()
+            let (header, id, bytes) = if between == num {
+                (state.info.header.clone(), state.info.blockId, self.light_header_of_state(state))
             } else {
                 match self.get_block_by_num(between)? {
-                    Some(block) => block.block.block.header.clone(),
+                    Some(block) => (block.block.block.header.clone(), block_info_of(&block).blockId, light_header_of(&block)),
                     None => return Ok(None),
                 }
             };
@@ -418,8 +452,8 @@ impl ForkDb {
             {
                 return Ok(None);
             }
-            previous = Some(BlockInfo::new(header.clone()).blockId);
-            headers.push(light_header_bytes(&header));
+            previous = Some(id);
+            headers.push(bytes);
         }
         match state.producers.algorithm {
             ConsensusAlgorithm::Bft => {
@@ -526,10 +560,10 @@ impl ForkDb {
         let mut headers = Vec::new();
         for between in end + 1..=num {
             if between == num {
-                headers.push(light_header_bytes(&state.info.header));
+                headers.push(self.light_header_of_state(state));
             } else {
                 match self.get_block_by_num(between)? {
-                    Some(block) => headers.push(light_header_bytes(&block.block.block.header)),
+                    Some(block) => headers.push(light_header_of(&block)),
                     None => return Ok(None),
                 }
             }
@@ -586,10 +620,11 @@ impl ForkDb {
         let end = state.block_num();
         let missing = |num: BlockNum| Error::msg(format!("producer change {start}..{end}: block {num} is missing"));
         let end_block = self.get(state.block_id())?.ok_or_else(|| missing(end))?;
-        let start_header = if start == end {
-            state.info.header.clone()
+        // (P: the headers of the record are of the bytes the blocks came as)
+        let start_bytes = if start == end {
+            self.light_header_of_state(state)
         } else {
-            self.get_block_by_num(start)?.ok_or_else(|| missing(start))?.block.block.header.clone()
+            light_header_of(&self.get_block_by_num(start)?.ok_or_else(|| missing(start))?)
         };
         let revision = state
             .revision
@@ -670,20 +705,20 @@ impl ForkDb {
             commit >= start && commit <= end,
             "the block a producer change commits is outside the change",
         )?;
-        let commit_header = if commit == end {
-            state.info.header.clone()
+        let commit_bytes = if commit == end {
+            self.light_header_of_state(state)
         } else if commit == start {
-            start_header.clone()
+            start_bytes.clone()
         } else {
-            self.get_block_by_num(commit)?.ok_or_else(|| missing(commit))?.block.block.header.clone()
+            light_header_of(&self.get_block_by_num(commit)?.ok_or_else(|| missing(commit))?)
         };
         let record = ProducerChangeRecord {
             start,
             commit,
             end,
-            startHeader: light_header_bytes(&start_header),
-            commitHeader: light_header_bytes(&commit_header),
-            endHeader: light_header_bytes(&state.info.header),
+            startHeader: start_bytes,
+            commitHeader: commit_bytes,
+            endHeader: self.light_header_of_state(state),
             proofKind: proof_kind,
             proof,
             finality: None,

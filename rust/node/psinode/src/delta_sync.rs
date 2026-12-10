@@ -381,12 +381,12 @@ impl Join {
     /// join can tell: it builds on the header before, and if it is of the
     /// trusted block's number it is the trusted block. `true`: it is the
     /// trusted block.
-    fn link(&mut self, header: &BlockHeader) -> Result<bool, String> {
+    /// `id`: the header's id, of the bytes it came as (P).
+    fn link(&mut self, header: &BlockHeader, id: Checksum256) -> Result<bool, String> {
         let block = header.blockNum.wrapping_sub(1);
         if self.last_header.is_some_and(|id| id != header.previous) {
             return Err(format!("the header of block {} does not build on the header of block {block}", header.blockNum));
         }
-        let id = psibase::block_id(header);
         if let Some(trusted) = self.options.trusted_head {
             let number = psibase::get_block_num(&trusted);
             if header.blockNum == number && id != trusted {
@@ -548,7 +548,7 @@ impl Join {
                 if delta.block_num != expected || delta.next_header.blockNum != expected + 1 {
                     return Err(format!("block {expected}: not the delta of the delta set's last block"));
                 }
-                let found = self.link(&delta.next_header)?;
+                let found = self.link(&delta.next_header, delta.next_id)?;
                 let taken = self.whole.take().expect("checked");
                 self.result.fetching += self.since.elapsed();
                 let started = Instant::now();
@@ -603,7 +603,7 @@ impl Join {
                 if delta.next_header.blockNum != expected + 1 || delta.next_header.previousDelta != Some(delta.reference) {
                     return Err(format!("block {expected}: the message's header does not name the message's delta"));
                 }
-                let found = self.link(&delta.next_header)?;
+                let found = self.link(&delta.next_header, delta.next_id)?;
                 self.result.delta_bytes += delta.delta.len() as u64;
                 self.waiting_bytes += delta.delta.len();
                 self.waiting.push((delta.delta.to_vec(), delta.next_header));

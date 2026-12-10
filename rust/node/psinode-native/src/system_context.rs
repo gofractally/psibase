@@ -70,6 +70,11 @@ pub struct SystemContext {
     /// behind the block thread (`block_compressor`). `None`: rows stay as
     /// they are written.
     pub block_compressor: RefCell<Option<crate::block_compressor::BlockCompressor>>,
+    /// Rust only: the block log's row of the received block that is being
+    /// executed, made of the bytes it came as (P of
+    /// doc/consensus/header-v2.md). The fork database sets it around the
+    /// execution; `block_context` writes it.
+    pub received_row: RefCell<Option<(psibase::Checksum256, std::sync::Arc<Vec<u8>>)>>,
     /// The merge thread's slot: the delta set of the checkpoint it
     /// finished last (`state_delta_merger`). The node reads it after a
     /// block and waits for nothing
@@ -125,6 +130,7 @@ impl SystemContext {
             files: RefCell::new(None),
             event_indexer: RefCell::new(None),
             block_compressor: RefCell::new(None),
+            received_row: RefCell::new(None),
             delta_set_slot: RefCell::new(None),
             state_deltas: RefCell::new(None),
             index_threads: RefCell::new(None),

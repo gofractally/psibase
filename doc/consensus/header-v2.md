@@ -232,19 +232,19 @@ taken over; **received** is a slice of the bytes that came.
 | `read_light_header` (`fork_db_light_records.rs`): headers of records 97, 98, 99 and of a proof's `reveal.headers` | the block id | **received**: the record's bytes (L1). WAS a repack | the header |
 | `delta_proof::verify`, `delta_join::attested` | the first block's id against the trusted genesis; the ids of the changes and of the reveal | **received** for the first block (the header's bytes in the proof's `SignedBlock`) and for the reveal's headers. The headers of `changes` after the first go through `ForkDb`'s light path (next row) | the proof, each `SignedBlock`, the `BlockConfirm` |
 | A delta's next-header: `delta_join` (`--trusted-head`), `delta_sync` | the id held against the trusted head | **received**. WAS a repack. The chain link between the headers of one run (`previous` against the header before) is still `block_id` of the header read: REMAINS a repack, equal by L3 | the header |
-| `delta_stream::read_delta_frame` | the next-header of a streamed delta | REMAINS a repack where its id is taken later (`delta_sync::link`), equal by L3 | the header |
-| `BlockHeaderMessage` (44) and the snapshot's light headers (`snapshot.rs` `recv_block_header`, `fork_db_snapshot.rs` `push_light_header`) | the block id | REMAINS a repack: `push_light_header` takes the block read, not its bytes. Equal by L3 | the frame, and the `SignedBlock` the message carries as bytes. WAS a reader that skips |
-| `execute` of a block already inserted (`fork_db.rs`, `BlockInfo::new` again), `create_snapshot.rs`, the checks of a state's own head (`state_deltas.rs`) | the id of a block this node already holds | REMAINS a repack of a header that was held to L3 when it came in | (inside) |
+| `delta_stream::read_delta_frame`, `delta_sync::link` | the next-header of a streamed delta: its id, held against the trusted head and the link of the next | **received**: the frame carries `next_id`, of the header's bytes as the message has them. WAS a repack | the header |
+| `BlockHeaderMessage` (44), the headers of a delta proof (`delta_proof.rs`) and the snapshot's light headers (`snapshot.rs` `recv_block_header`, `fork_db_snapshot.rs` `push_light_header`) | the block id; the light record's header; the block log's row of the header | **received**: `push_light_header` is given the signed block's bytes; the id, the record's header (`header_without_auth_code` of the bytes) and the row (`stored_from_packed`) are of them. WAS a repack | the frame, and the `SignedBlock` the message carries as bytes. WAS a reader that skips |
+| `execute` of a block the fork database holds (`ForkDb::execute_block`) | the id of the block's state | **received**: the state made at insert, whose id is of the bytes that came, is the one executed; the id the executor computes from the header it built is compared with it. The free function `execute_block` (replay, tests), `create_snapshot.rs` and the checks of a state's own head (`state_deltas.rs`) take the id of a header this node holds as a value: REMAINS a repack, of a header that was held to L3 when it came in | (inside) |
 | A snapshot file (`load_snapshot.rs`) | ids of the blocks in it; the state signature | REMAINS a repack, equal by L3 | each block, the `StateChecksum`, each `StateSignature`, the `BlockConfirm` |
 | A transaction (`transaction_id`; `trxHash`'s leaves; the proofs over it) | the transaction id, the leaves of `trxHash`, what its signatures are over | **received**, always was: the carried bytes of `Nested<Transaction>` | the lists around the transactions; the inside of one by `Nested`'s own validation |
-| `trxHash`, the part of commits (`execution_hash`, `block_context.rs`) | the digest of `deltaCommits` | REMAINS a repack (`to_pssz(commits)`): a block holds the commits as values (`Block.deltaCommits`), not the part's bytes as `failedEvents` is held. Equal by L3 for a block that came in | the list of commits |
+| `trxHash`, the part of commits, of a block that is received (`ForkDb::insert`: `received_body_matches_header`, R7) | the digest of `deltaCommits` | **received**: the part's bytes as they lie in the block's bytes (`packed_block_parts`). WAS a repack. When a block is executed without that check having been made on these very bytes (a block read from the block log; `block_context.rs`), the commits are packed again: REMAINS a repack, of a row held to L3 when it was read | the list of commits |
 | Signed peer messages (prepare, commit, view change, confirm, leave: `node.rs` `check_signature`; `SignedMessage::unpack`) | the signature of the sender | **received**, always was: the type byte and the message's bytes as carried (`data`) | the frame in the serializer, and `data` where the message is read (`SignedMessage::unpack`). WAS a reader that skips for `data`: a prepare with a place no node knows verified as a message over its bytes as carried, and could not verify again inside a `BlockConfirm`, where the message is packed from its members (D3) |
 | `auxConsensusData` (`bft.rs`, `snapshot.rs`, `load_snapshot.rs`), stored in the block's data row and record 96 | the producers' signatures inside it | a derived form, D3 | the `BlockConfirm`. WAS a reader that skips; the bytes were stored as they came |
 | `DeltaCommit` (48) and a block's commits | the producer's signature | a derived form, D2. Nothing is hashed from a commit's packing except the `trxHash` part above | the message; the list in a block |
 | State signatures (message 42, a snapshot file: `StateSignatureInfo::new(checksum)`) | the producer's signature | a derived form, D5, built from a `StateChecksum` that was READ: its packing (65 to 203 bytes, with optional places) is hashed after being packed again. REMAINS a repack, equal by L3 | the message; the file's rows. WAS a reader that skips |
 | `consensusState` and the hash of a `JointConsensus` (`BlockHeaderState`) from a received header's `newConsensus` | the header's `consensusState`, checked against the node's own | REMAINS a repack: the node packs the `JointConsensus` it holds (the current set and, from `newConsensus` as read, the next) and hashes that. Equal by L3 for the part that came in a header; the rest is the node's own | the header |
-| A light record's header written by a node that received the block (`light_header_bytes`) | what the record holds, and what the next reader hashes | REMAINS a repack: `header_without_auth_code` of the header packed again, not of the block's bytes. Equal by L3 | (written, not read) |
-| The block log row of a block that came as message 34 (`block_context.rs`, `to_stored`) | what later readers take the id from | REMAINS a repack of the header (a row is built from the block read; its parts are compressed anew). A block that came as parts (47) is stored as the row that came. Equal by L3 | (written, not read) |
+| A light record's header written by a node that received the block (`light_header_of`, `light_header_of_state`) | what the record holds, and what the next reader hashes | **received**: `header_without_auth_code` of the header as it lies in the bytes the fork database holds for the block. WAS a repack. A state the fork database holds no block for (made from a snapshot, or by this node) has its header packed | (written, not read) |
+| The block log row of a block that came as message 34 (`block_context.rs`; the row a sender makes for the compressor, `blocknet.rs`) | what later readers take the id from | **received**: `stored_from_packed`, the header and every part as they lie in the bytes that came; none is packed again. WAS a repack. A block that came as parts (47) is stored as the row that came | (written, not read) |
 
 **Derived forms**: digests that are not over a slice of received bytes.
 Each is built from named members in a fixed layout, so no choice of
@@ -261,14 +261,30 @@ packing enters it.
 | D7 | `trxHash` (`block-sections.md`): hashes of the parts, each over its list packed | A block's parts come as separate compressed parts or inside one `SignedBlock`; the digest is defined over each list's packing. Its leaves for transactions are the carried bytes |
 
 **What remains a repack** (the rows above that say REMAINS): L3 makes
-each equal to the received bytes, so no id or digest can differ today;
-L2 asks for more, that the bytes themselves are carried to where the
-hash is taken. To finish: `Block` carries the bytes of its part of
-commits; `push_light_header` and the snapshot loader take header bytes;
-a state's header state carries its header's bytes, so that light
-records and block log rows are written from them and `execute` does not
-take the id again; a delta frame carries its next-header's id;
-`StateSignatureInfo` hashes the checksum's bytes as they came.
+each equal to the received bytes, so no id or digest can differ today.
+They are of two kinds.
+
+1. A value this node holds, not a received object: the id of a header
+   read back from the node's own state or block log (the free function
+   `execute_block` of replay, `create_snapshot.rs`, `state_deltas.rs`,
+   a block of the block log executed again); the header of a light
+   record for a state that has no block in the fork database.
+2. A derived form built from a value that was read. The hash of a
+   `JointConsensus` is of the node's own consensus state (which holds
+   `newConsensus` as read from a header) and is compared with the
+   header's `consensusState`. `StateSignatureInfo` (D5) is built from a
+   `StateChecksum` as read from message 42 or a snapshot file, packed
+   again. A snapshot file's block ids (`load_snapshot.rs`) are of
+   headers as read. To finish: the handler of message 42 and the
+   snapshot loader carry the checksum's and each header's bytes as they
+   lie in what came; a consensus state keeps the bytes of the
+   `newConsensus` it was given.
+
+Shown below L3 (`rust/psibase/src/block_store.rs`,
+`a_row_and_the_hash_of_the_commits_are_of_the_bytes_received`): for a
+block whose part of commits is not what packing gives, the hash is over
+the bytes that came and the row holds them; and for every combination
+of sections the row made of the bytes is the row made of the block.
 
 What L3 does not reach, and why that is sound:
 

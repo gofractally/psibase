@@ -651,7 +651,15 @@ impl Node {
             }
             None => {
                 let block = self.chain.get(id)?.ok_or_else(|| other("the next block to send is missing"))?;
-                let plain = || std::sync::Arc::new(psibase::to_stored_with(&block.block.block, None));
+                // (P: of the bytes the block came as, not of the block
+                // packed again)
+                let plain = || {
+                    std::sync::Arc::new(
+                        psibase::packed_signed_block_block_bytes(&block.packed)
+                            .and_then(psibase::stored_from_packed)
+                            .unwrap_or_else(|_| psibase::to_stored_with(&block.block.block, None)),
+                    )
+                };
                 let row = match &*compressor {
                     Some(compressor) => compressor.want(num, *id, plain),
                     None => Wanted::Ready(plain()),

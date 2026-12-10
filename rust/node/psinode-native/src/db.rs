@@ -3609,6 +3609,11 @@ impl Database {
     /// Writes a block to the block log, in the form blocks are stored in
     /// (`psibase::to_stored`; doc/consensus/block-sections.md, section 11).
     /// Every write of a block to the log is this one.
+    /// P: the row of a block that was received, made of the bytes it came
+    /// as (`psibase::stored_from_packed`).
+    pub fn put_block_row(&self, num: psibase::BlockNum, row: &[u8]) -> Result<()> {
+        self.kv_put_raw(DbId::BlockLog, &psio::to_key(&num), row)
+    }
     pub fn put_block(&self, block: &psibase::Block) -> Result<()> {
         self.kv_put_raw(DbId::BlockLog, &psio::to_key(&block.header.blockNum), &psibase::to_stored(block))
     }

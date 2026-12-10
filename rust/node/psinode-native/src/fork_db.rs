@@ -42,7 +42,7 @@ pub use snapshot::{
 #[path = "fork_db_light_records.rs"]
 mod light_records;
 pub use light_records::{
-    check_producer_change_shape, confirm_block_num, light_header_bytes, read_light_header,
+    check_producer_change_shape, confirm_block_num, light_header_bytes, light_header_of, read_light_header,
     AggregateConfirmBytes, BlockConfirmBytes, ConfirmVerifyFn, LightVerifyFn, PendingLightRecords,
     ProducerConfirmBytes, DEFAULT_CONFIRM_RETENTION_SECS, MAX_FINALITY_DISTANCE,
 };
@@ -1627,7 +1627,11 @@ impl ForkDb {
             // The body is the one the header names (R7): before the
             // signature is verified, and before anything of the block is
             // kept, executed or passed on.
-            if !psibase::body_matches_header(&block.block) {
+            // (P: the part of commits is hashed as it lies in the bytes
+            // received, not packed again.)
+            let matches = psibase::packed_signed_block_block_bytes(&packed)
+                .is_ok_and(|bytes| psibase::received_body_matches_header(&block.block, bytes));
+            if !matches {
                 return Err(Error::msg(format!("{text}: {BODY_IS_NOT_THE_HEADERS}")));
             }
             self.bodies_checked += 1;
@@ -2266,7 +2270,14 @@ impl ForkDb {
                 state.revision = Some(revision.for_block(id));
                 state
             }),
-            None => execute_checked_block_state(
+            None => {
+                // P: the block log's row of a block that was received is
+                // made of the bytes received (`block_context.rs` writes it).
+                *self.system_context.received_row.borrow_mut() = psibase::packed_signed_block_block_bytes(&stored.packed)
+                    .and_then(psibase::stored_from_packed)
+                    .ok()
+                    .map(|row| (*id, std::sync::Arc::new(row)));
+                let result = execute_checked_block_state(
                 &self.system_context,
                 &self.writer,
                 &prev_state,
@@ -2287,7 +2298,10 @@ impl ForkDb {
                 self.executed_ui_stream = executed.ui_stream.map(|stream| (*id, stream));
                 executed.state
             })
-            .map_err(|failure| failure.error),
+            .map_err(|failure| failure.error);
+                self.system_context.received_row.borrow_mut().take();
+                result
+            }
         };
         match result {
             Ok(executed) => {
