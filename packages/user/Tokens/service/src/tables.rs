@@ -87,26 +87,6 @@ pub mod tables {
         pub cancelled: u32,
     }
 
-    /// A TOKEN'S PUBLIC TOTALS as `getStats` answers them: how much the
-    /// token is used (`tokens_core::stats`). Volumes are in the token's
-    /// smallest unit, each as the two halves of a 128-bit number.
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct TokenStats {
-        /// Movements after which the funds were another account's.
-        pub transfers: u64,
-        pub volume_hi: u64,
-        pub volume_lo: u64,
-        /// Movements after which the same account's funds were in
-        /// another's keeping (into an app's, or out of it).
-        pub moves: u64,
-        pub moved_hi: u64,
-        pub moved_lo: u64,
-        /// The accounts whose own balance of the token is not zero.
-        pub holders: u32,
-        /// The day (days since 1970) of the last movement that counted.
-        pub day: u16,
-    }
-
     /// A token's icon: the hash of a file stored by `sites`. Public.
     #[table(name = "IconTable", index = 2)]
     #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]

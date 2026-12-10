@@ -1942,9 +1942,8 @@ fn an_issuer_names_its_token_and_a_page_reads_the_whole_name(chain: psibase::Cha
 }
 
 /// A TOKEN'S PUBLIC TOTALS ON A CHAIN (gofractally/psibase#2470): kept in
-/// the token's record with each movement, read by another service
-/// (`getStats`) and by anybody's page (the query's `tokenStats`), with no
-/// sign-in.
+/// the token's record with each movement and read by anybody's page (the
+/// query's `tokenStats`), with no sign-in.
 #[psibase::test_case(packages("Tokens"))]
 fn a_tokens_totals_are_public_and_count_what_changes_hands_and_what_changes_keeper(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let alice = account!("alice");
@@ -1956,7 +1955,8 @@ fn a_tokens_totals_are_public_and_count_what_changes_hands_and_what_changes_keep
     let a = Wrapper::push_from(&chain, alice);
     let b = Wrapper::push_from(&chain, bob);
     let token = a.create(Precision::new(2).unwrap(), 1_000_000.into()).get()?;
-    let stats = || Wrapper::push(&chain).getStats(token).get().unwrap().unwrap();
+    // (The record itself: the totals are its own members.)
+    let stats = || chain.open::<_, TokenTable>().get_index_pk().get(&token).unwrap();
     assert_eq!((stats().transfers, stats().holders), (0, 0), "a token nobody holds yet");
     // Issued into the issuer's own balance: the issuer's, kept by the
     // issuer: in no total. The issuer holds some now.
@@ -1980,7 +1980,6 @@ fn a_tokens_totals_are_public_and_count_what_changes_hands_and_what_changes_keep
         (2, 0, 2_600, 1, 0, 400, 2)
     );
     // (The day of the block: a test chain's clock starts in 1970.)
-    assert_eq!(Wrapper::push(&chain).getStats(999).get()?, None);
     chain.finish_block();
 
     // A page, signed in or not.
