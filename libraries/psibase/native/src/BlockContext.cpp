@@ -1,3 +1,4 @@
+#include <psibase/deltaAttest.hpp>
 #include <psibase/stateDelta.hpp>
 #include <psio/to_hex.hpp>
 #include <algorithm>
@@ -90,6 +91,48 @@ namespace psibase
       return false;
    }
 
+   // The attesting of delta sets in a block, before its first transaction
+   // (doc/consensus/delta-set-attestation.md, section 9): C8 and C9's
+   // record, then the commits and the reveal of a block that was given.
+   // `status` is the state before the block with this block's promotion
+   // of a pending change of the producers made; `header` has the block's
+   // number and its commitNum as this node sets it. The twin of
+   // apply_delta_attest in rust/node/psinode-native/src/block_context.rs.
+   static void applyDeltaAttest(Database&          db,
+                                const StatusRow&   status,
+                                const BlockHeader& header,
+                                bool               changePendingBefore,
+                                const Block*       received)
+   {
+      deltaAttest::DatabaseRows rows{db};
+      deltaAttest::noteBlock(rows, header.blockNum, header.commitNum, changePendingBefore);
+      if (!received || (!received->deltaCommits && !received->header.deltaSet))
+         return;
+      auto names = [](const ConsensusData& data)
+      {
+         std::vector<AccountNumber> result;
+         std::visit(
+             [&](const auto& c)
+             {
+                for (const auto& producer : c.producers)
+                   result.push_back(producer.name);
+             },
+             data);
+         return result;
+      };
+      const auto                                current = names(status.consensus.current.data);
+      std::optional<std::vector<AccountNumber>> next;
+      if (status.consensus.next)
+         next = names(status.consensus.next->consensus.data);
+      deltaAttest::Producers producers{.current = current};
+      if (next)
+         producers.next = std::span<const AccountNumber>{*next};
+      deltaAttest::applyReceived(
+          rows, header.blockNum, header.commitNum, producers,
+          received->deltaCommits ? &*received->deltaCommits : nullptr,
+          received->header.deltaSet ? &*received->header.deltaSet : nullptr);
+   }
+
    // TODO: (or elsewhere) graceful shutdown when db size hits threshold
    StatusRow BlockContext::start(std::optional<BlockTime> time,
                                  AccountNumber            producer,
@@ -125,6 +168,8 @@ namespace psibase
          if (time)
             current.header.time = *time;
       }
+      // (delta-set-attestation.md, C9: read before this block promotes it)
+      const bool changePendingBefore = status->head && status->consensus.next;
       if (status->consensus.next &&
           status->consensus.next->blockNum <= status->head->header.commitNum)
       {
@@ -143,6 +188,15 @@ namespace psibase
       {
          current.header.commitNum = irreversible;
       }
+      // The rows of attesting delta sets are rows of this block: they are
+      // in its delta
+      if (!isReadOnly)
+      {
+         db.logWrites(makeDelta);
+         applyDeltaAttest(db, *status, current.header, changePendingBefore, receivedForAttest);
+      }
+      if (receivedForAttest)
+         current.header.deltaSet = receivedForAttest->header.deltaSet;
       if (!status->head)
       {
          status->consensus.next.emplace(Consensus{}, current.header.blockNum);
@@ -153,7 +207,6 @@ namespace psibase
       status->current              = current.header;
       if (!isReadOnly)
       {
-         db.logWrites(makeDelta);
          db.kvPut(StatusRow::db, status->key(), *status);
       }
       // A change to the limit takes effect with the block after the one that
@@ -225,7 +278,11 @@ namespace psibase
          // The header carries what it was given
          previousDelta = src.header.previousDelta;
       }
-      auto status =
+      // (its commits to delta sets and the set it reveals are held to
+      // the rules as it starts)
+      receivedForAttest = &src;
+      psibase::finally  noReceived{[&] { receivedForAttest = nullptr; }};
+      auto              status =
           start(src.header.time, src.header.producer, src.header.term, src.header.commitNum);
       active = false;
       check(src.header.previous == current.header.previous,
