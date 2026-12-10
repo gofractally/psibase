@@ -1455,7 +1455,7 @@ impl Node {
     /// True if the commits were verified; false if they could not be (the
     /// block they commit is irreversible here and its state is gone).
     pub(crate) fn validate_aux_consensus_data(&mut self, state: &BlockHeaderState, aux: &[u8]) -> ForkResult<bool> {
-        let data: BlockConfirm = psio::from_pssz(aux).map_err(|e| other(e.to_string()))?;
+        let data: BlockConfirm = psibase::exact_pssz(aux).map_err(|e| other(e.to_string()))?;
         let header = &state.info.header;
         if !(data.blockNum >= header.commitNum && data.blockNum <= header.blockNum) {
             return Err(other("blockNum out of range"));

@@ -100,7 +100,7 @@ impl SnapshotStats {
 /// over. For the `finality` part of a producer change record
 /// (`LIGHT-RECORDS.md`).
 pub fn verify_block_confirm(chain: &ForkDb, state: &BlockHeaderState, aux: &[u8]) -> Result<(), Error> {
-    let commits: BlockConfirm = psio::from_pssz(aux).map_err(|e| Error::msg(format!("BlockConfirm: {e}")))?;
+    let commits: BlockConfirm = psibase::exact_pssz(aux).map_err(|e| Error::msg(format!("BlockConfirm: {e}")))?;
     if commits.blockNum != state.block_num() {
         return Err(Error::msg("the BlockConfirm is of another block"));
     }
@@ -165,7 +165,7 @@ pub fn light_verify(
                 return Err(Error::msg("Consensus data missing for producer change"));
             };
             let commits: BlockConfirm =
-                psio::from_pssz(aux).map_err(|e| Error::msg(format!("BlockConfirm: {e}")))?;
+                psibase::exact_pssz(aux).map_err(|e| Error::msg(format!("BlockConfirm: {e}")))?;
             // (C++: the last pending block with that number.)
             let Some(committed) = state
                 .pending_blocks
@@ -398,7 +398,7 @@ impl Node {
     }
 
     pub(crate) fn recv_block_header(&mut self, origin: PeerId, msg: &BlockHeaderMessage) -> ForkResult<()> {
-        let block: SignedBlock = msg.block.decode().map_err(|e| other(format!("block header: {e}")))?;
+        let block: SignedBlock = psibase::exact_pssz(msg.block.bytes()).map_err(|e| other(format!("block header: {e}")))?;
         self.start_receive_fast_forward(origin, block.block.header.blockNum)?;
         if let Some(ConnectionState::ReceiveFastForward) = self.peer_state(origin) {
             let Node { chain, snapshot, .. } = self;

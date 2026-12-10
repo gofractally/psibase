@@ -471,7 +471,9 @@ StateChecksum {
    | there | there | 203: `42`, the two roots, `42 a2`, the three roots, the id, the size |
 
    Vectors: `doc/consensus/vectors/state-checksum.json` (eight
-   checksums, two of each form, each with its members, its packed bytes
+   checksums: one of each form without `eventsRoots`, 65 and 107
+   bytes, and three of each form with it, 162 and 203 bytes; each with
+   its members, its packed bytes
    and the 36 bytes a producer signs; one packed form that is refused).
    The same bytes are the lines `state-checksum` of
    `rust/node/psinode-native/tests/data/index-bytes-vectors.txt`. The

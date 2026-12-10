@@ -3632,6 +3632,16 @@ impl Database {
                 .map_err(|e| Error::Message(format!("block {num}: {e}"))),
         }
     }
+    /// The id of a block of the block log, from its header's bytes as they
+    /// lie in the row (P of doc/consensus/header-v2.md).
+    pub fn stored_block_id(&self, num: psibase::BlockNum) -> Result<Option<psibase::Checksum256>> {
+        match self.kv_get_raw(DbId::BlockLog, &psio::to_key(&num))? {
+            None => Ok(None),
+            Some(row) => psibase::stored_block_id(&row)
+                .map(Some)
+                .map_err(|e| Error::Message(format!("block {num}: {e}"))),
+        }
+    }
     /// C++ `kvGet<V>(db, key)`. The C++ decodes the row as trusted bytes;
     /// here a row that is not a `V` is an error.
     pub fn kv_get<V, K>(&self, db: DbId, key: &K) -> Result<Option<V>>

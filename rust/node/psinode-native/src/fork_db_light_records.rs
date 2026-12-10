@@ -98,10 +98,10 @@ pub fn light_header_bytes(header: &BlockHeader) -> Vec<u8> {
 
 /// The header and id of a header a record holds.
 pub fn read_light_header(bytes: &[u8]) -> Result<BlockInfo> {
-    let header: BlockHeader =
-        psio::from_pssz(bytes).map_err(|e| Error::msg(format!("header of a light record: {e}")))?;
-    check(header.authCode.is_none(), "a header of a light record has authCode")?;
-    Ok(BlockInfo::new(header))
+    // L1 and P: the id is the hash of the bytes the record holds.
+    let info = BlockInfo::from_packed(bytes).map_err(|e| Error::msg(format!("header of a light record: {}", e.0)))?;
+    check(info.header.authCode.is_none(), "a header of a light record has authCode")?;
+    Ok(info)
 }
 
 /// What a [`ProducerChangeRecord`] must be whatever chain it is of: what a

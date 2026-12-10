@@ -181,6 +181,129 @@ SHA-256 of `hashed` with the number over it. Held by
 (the rows a node wrote, for headers with `previousDelta` and a block that
 has `authCode`).
 
+**L2 (P). A hash is over the bytes on the wire.** Every id and every
+signed digest of an object that arrives as bytes is computed over THE
+BYTES RECEIVED, a slice of them, never over a value unpacked and packed
+again. A node that makes an object packs it once, and from then on
+carries, stores, sends and hashes those bytes. (The owner's word,
+2026-12-10: "hashes should always be over bytes on the wire, not
+decoded re-encoded data".) Where a digest is over something other than
+a slice of the bytes, it is a DERIVED FORM, and each is listed below:
+there are no others.
+
+**L3 (G). Received bytes are refused unless they are exactly the packing
+of what is read from them.** The bytes of a header, a block, a signed
+block, a commit to a delta set, a `BlockConfirm`, a peer message, a
+state checksum or its signature, taken from a peer, a block log row, a
+record, a proof, a joiner's stream or a snapshot: no place the type does
+not have, no place at the end that holds nothing, no offset or byte that
+packing would not write. Refused with a message that says so, before
+any hash is taken, any signature is checked or anything is stored or
+sent on. So one object has one byte string. With L2 in place this is a
+guard, not what makes a hash right: L2 gives the same id on every node
+for the same bytes with or without it; L3 keeps a second byte string
+for the same object from existing at all.
+
+Why both: PSSZ lets a reader skip places it does not know. A header with
+five places whose fourth (`deltaSet`) and fifth hold nothing reads as
+the header without them, but its bytes hash to another id. A node that
+hashed the bytes and a node that packed what it read would disagree
+about the block; a node that packed and hashed would still store and
+send on the other bytes under the first id. (Found by the C++ twinning
+agent, on both nodes: `header_without_auth_code` and
+`headerWithoutAuthCode` took such bytes; with four places and the fourth
+empty both refused.)
+
+In Rust: L3 is one function, `psibase::exact_pssz` (read, pack, compare).
+L2 is `packed_header_block_id(bytes)` for a header's bytes wherever they
+lie: `packed_signed_block_header_bytes` and `packed_block_header_bytes`
+find them in a block's bytes, `stored_header_bytes` in a stored row,
+`BlockInfo::from_packed` gives the header with that id, and
+`stored_block_id(row)` the id of a row.
+
+Each place bytes come in. "Digest": what an id or signed digest there is
+taken over; **received** is a slice of the bytes that came.
+
+| Entry | Object, from | Digest | L3 |
+|---|---|---|---|
+| `ForkDb::insert` (`psinode-native/src/fork_db.rs`), from `BlockMessage` (34) | the block id, of a `SignedBlock` from a peer | **received**: the header's bytes as they lie in the block's bytes. WAS a repack (`BlockInfo::new(header)`) | the whole `SignedBlock`. WAS a reader that skips; the raw bytes were kept, stored and sent on |
+| A block this node makes (`insert_block`) | the block id | the bytes it packed once, the same path | its own |
+| `from_stored`, `stored_block_id`, `stored_header` (`rust/psibase/src/block_store.rs`): `BlockPartsMessage` (47) and block log rows; `ForkDb::get`, `get_block_id`, `get_block_by_num`, `get_stored`; the block compressor | the block id of a stored row | **received**: bytes 5 to 5 + n of the row. WAS a repack (`block_id(&stored_header(row))`). A row of message 47 is first made a `SignedBlock` this node packs (the parts are inflated), and that is what `insert` hashes: a derived form, D4 | the header's bytes and each inflated part (transactions, subjective data, proofs, commits). WAS a reader that skips |
+| `read_light_header` (`fork_db_light_records.rs`): headers of records 97, 98, 99 and of a proof's `reveal.headers` | the block id | **received**: the record's bytes (L1). WAS a repack | the header |
+| `delta_proof::verify`, `delta_join::attested` | the first block's id against the trusted genesis; the ids of the changes and of the reveal | **received** for the first block (the header's bytes in the proof's `SignedBlock`) and for the reveal's headers. The headers of `changes` after the first go through `ForkDb`'s light path (next row) | the proof, each `SignedBlock`, the `BlockConfirm` |
+| A delta's next-header: `delta_join` (`--trusted-head`), `delta_sync` | the id held against the trusted head | **received**. WAS a repack. The chain link between the headers of one run (`previous` against the header before) is still `block_id` of the header read: REMAINS a repack, equal by L3 | the header |
+| `delta_stream::read_delta_frame` | the next-header of a streamed delta | REMAINS a repack where its id is taken later (`delta_sync::link`), equal by L3 | the header |
+| `BlockHeaderMessage` (44) and the snapshot's light headers (`snapshot.rs` `recv_block_header`, `fork_db_snapshot.rs` `push_light_header`) | the block id | REMAINS a repack: `push_light_header` takes the block read, not its bytes. Equal by L3 | the frame, and the `SignedBlock` the message carries as bytes. WAS a reader that skips |
+| `execute` of a block already inserted (`fork_db.rs`, `BlockInfo::new` again), `create_snapshot.rs`, the checks of a state's own head (`state_deltas.rs`) | the id of a block this node already holds | REMAINS a repack of a header that was held to L3 when it came in | (inside) |
+| A snapshot file (`load_snapshot.rs`) | ids of the blocks in it; the state signature | REMAINS a repack, equal by L3 | each block, the `StateChecksum`, each `StateSignature`, the `BlockConfirm` |
+| A transaction (`transaction_id`; `trxHash`'s leaves; the proofs over it) | the transaction id, the leaves of `trxHash`, what its signatures are over | **received**, always was: the carried bytes of `Nested<Transaction>` | the lists around the transactions; the inside of one by `Nested`'s own validation |
+| `trxHash`, the part of commits (`execution_hash`, `block_context.rs`) | the digest of `deltaCommits` | REMAINS a repack (`to_pssz(commits)`): a block holds the commits as values (`Block.deltaCommits`), not the part's bytes as `failedEvents` is held. Equal by L3 for a block that came in | the list of commits |
+| Signed peer messages (prepare, commit, view change, confirm, leave: `node.rs` `check_signature`; `SignedMessage::unpack`) | the signature of the sender | **received**, always was: the type byte and the message's bytes as carried (`data`) | the frame in the serializer, and `data` where the message is read (`SignedMessage::unpack`). WAS a reader that skips for `data`: a prepare with a place no node knows verified as a message over its bytes as carried, and could not verify again inside a `BlockConfirm`, where the message is packed from its members (D3) |
+| `auxConsensusData` (`bft.rs`, `snapshot.rs`, `load_snapshot.rs`), stored in the block's data row and record 96 | the producers' signatures inside it | a derived form, D3 | the `BlockConfirm`. WAS a reader that skips; the bytes were stored as they came |
+| `DeltaCommit` (48) and a block's commits | the producer's signature | a derived form, D2. Nothing is hashed from a commit's packing except the `trxHash` part above | the message; the list in a block |
+| State signatures (message 42, a snapshot file: `StateSignatureInfo::new(checksum)`) | the producer's signature | a derived form, D5, built from a `StateChecksum` that was READ: its packing (65 to 203 bytes, with optional places) is hashed after being packed again. REMAINS a repack, equal by L3 | the message; the file's rows. WAS a reader that skips |
+| `consensusState` and the hash of a `JointConsensus` (`BlockHeaderState`) from a received header's `newConsensus` | the header's `consensusState`, checked against the node's own | REMAINS a repack: the node packs the `JointConsensus` it holds (the current set and, from `newConsensus` as read, the next) and hashes that. Equal by L3 for the part that came in a header; the rest is the node's own | the header |
+| A light record's header written by a node that received the block (`light_header_bytes`) | what the record holds, and what the next reader hashes | REMAINS a repack: `header_without_auth_code` of the header packed again, not of the block's bytes. Equal by L3 | (written, not read) |
+| The block log row of a block that came as message 34 (`block_context.rs`, `to_stored`) | what later readers take the id from | REMAINS a repack of the header (a row is built from the block read; its parts are compressed anew). A block that came as parts (47) is stored as the row that came. Equal by L3 | (written, not read) |
+
+**Derived forms**: digests that are not over a slice of received bytes.
+Each is built from named members in a fixed layout, so no choice of
+packing enters it.
+
+| | Digest | Why it is not a slice |
+|---|---|---|
+| D1 | The block id: SHA-256 of the header's bytes with `authCode` cut out (section 2) | `authCode` is megabytes at times and is not part of the id. Done as an edit of the RECEIVED bytes (`header_without_auth_code`: the code's place is dropped or made `00` and the offsets after it moved), never by unpacking and packing; for a header without `authCode` it is the bytes themselves |
+| D2 | What a commit to a delta set signs: `"psibase.dcommit\0"`, the producer (8 bytes), `through` (4), `commit` (32): 60 bytes | Joins members under a domain tag; the commit's packing also holds the proof |
+| D3 | What a prepare or commit inside a `BlockConfirm` signs: the type byte and the packing of `{blockId, producer, signer}` (and for a prepare its own members) | A `BlockConfirm` carries the signatures and the signers, not the messages that were signed: the message is built again from the block's id and each signer. `CommitMessage` cannot change; `PrepareMessage` is extensible in PSSZ, so its signed form is "packed with exactly its members" |
+| D4 | The id of a block that came as parts (message 47) | The parts come compressed; the header's bytes in the row ARE the header's, and the id is taken from them once the row is stored. On receipt the node inflates the parts and packs the `SignedBlock` once, and from then on that is the block's bytes |
+| D5 | What a state signature signs: SHA-256 of the packing of `StateSignatureInfo` (a prefix and the `StateChecksum`'s two hashes, fixed size) | Joins a domain prefix and members; the object has no variable part |
+| D6 | What a block signature signs: the packing of `BlockSignatureInfo` (a prefix and the block id) | The same |
+| D7 | `trxHash` (`block-sections.md`): hashes of the parts, each over its list packed | A block's parts come as separate compressed parts or inside one `SignedBlock`; the digest is defined over each list's packing. Its leaves for transactions are the carried bytes |
+
+**What remains a repack** (the rows above that say REMAINS): L3 makes
+each equal to the received bytes, so no id or digest can differ today;
+L2 asks for more, that the bytes themselves are carried to where the
+hash is taken. To finish: `Block` carries the bytes of its part of
+commits; `push_light_header` and the snapshot loader take header bytes;
+a state's header state carries its header's bytes, so that light
+records and block log rows are written from them and `execute` does not
+take the id again; a delta frame carries its next-header's id;
+`StateSignatureInfo` hashes the checksum's bytes as they came.
+
+What L3 does not reach, and why that is sound:
+
+| | |
+|---|---|
+| The inside of a transaction (`Nested<Transaction>`) | Its id and its signatures are over its carried bytes (L2 holds outright). Two byte strings that read as the same actions are two transactions with two ids, each needing its own signatures |
+| How a part of a stored block is compressed | The row is not hashed. Two rows with the same parts inflated are the same block |
+| Rows of the node's own store read back | They were held to L3 when they came in, and are read through the same functions |
+
+Vectors: `refused` of `block-header-v2.json` (ten forms that are not a
+header: a fifth place no node knows, packed as a later program would
+pack it, holding a number, bytes or nothing, after an absent `deltaSet`
+and after one that is there; four places with the fourth empty; one
+empty place) and `notExact` of `delta-attest.json` (a commit with a
+second place, empty and not; message 48 and a stored block row with
+it). Tests, `rust/node/psinode-net/tests/block_header_v2.rs`:
+`bytes_that_are_not_exactly_a_packed_header_are_refused` (L3 on the
+file's forms) and
+`a_block_a_signed_block_and_a_message_with_a_place_nobody_knows_are_refused`
+(a `Block`, a `SignedBlock`, message 34 and a prepare with a place
+after their own that holds a number, bytes or nothing) and
+`an_id_is_of_the_bytes_received_and_bytes_that_are_not_exact_are_refused`
+(for a header's bytes, a signed block's and a stored row's: refused
+with L3 on; and with L3 switched off for the test, the id is that of
+the received bytes and not of the header packed again, which shows L2
+on its own); `delta_attest_vectors.rs` for the commits. The switch is
+`psibase::with_the_exact_guard_off_for_a_test`: a thread's flag that no
+node code sets and no setting reaches.
+
+Cost of L3, measured (`the_cost_of_exactness_on_a_block_of_a_thousand_transactions`,
+release build, an M-series Mac): a `SignedBlock` of 1,000 transactions,
+302,342 bytes, is read in 84 us and read and held to its packing in
+109 us: 25 us more a block, against 620 us for one SHA-256 of its
+bytes. So every object is checked whole, always.
+
 **A test reads a block's header by number.** The Rust tester has
 `Chain::block_header_bytes(num)` (the header's packed bytes as the block
 has it), `Chain::block_header(num)` (decoded) and

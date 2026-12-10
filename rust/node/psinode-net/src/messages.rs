@@ -142,8 +142,14 @@ impl<T: NeedsSignature> SignedMessage<T> {
         raw
     }
 
+    /// The message, if `data` is exactly its packing
+    /// (`psibase::exact_pssz`, L3 of doc/consensus/header-v2.md). The
+    /// signature is over `data` as carried; a prepare or a commit is
+    /// verified again inside a `BlockConfirm` over the message packed
+    /// from its members, so the two must be the same bytes: a message
+    /// with a place no node knows is not taken here.
     pub fn unpack(&self) -> psio::pssz::PsszResult<T> {
-        self.data.decode()
+        psibase::exact_pssz(self.data.bytes())
     }
 
     /// C++ `SignedMessage::to_string`: that of the message.

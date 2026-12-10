@@ -16,6 +16,91 @@ pub fn block_id(header: &BlockHeader) -> Checksum256 {
     id
 }
 
+/// THE RULE for the bytes of a consensus object that come from outside
+/// (a peer, a block log, a record, a proof, a joiner's stream, a
+/// snapshot): they are taken only if they are EXACTLY the packing of what
+/// is read from them. No place the type does not have, no place at the
+/// end that holds nothing, no byte that packing would not write. So one
+/// value has one byte string, and a hash of the bytes as given is the hash
+/// of the value packed (doc/consensus/header-v2.md, L2).
+///
+/// PSSZ itself lets a reader skip places it does not know
+/// (`psio::from_pssz`): that is for services and their rows, not for what
+/// nodes hash, sign and hand on.
+///
+/// A transaction inside (`Nested<Transaction>`) is carried as its bytes
+/// and its id is the hash of those bytes: packing copies them, so this
+/// holds the list around them and not their inside, which
+/// `Nested`'s own validation and the signatures over those bytes do.
+pub fn exact_pssz<T>(bytes: &[u8]) -> psio::pssz::PsszResult<T>
+where
+    T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>,
+{
+    let value: T = psio::from_pssz(bytes)?;
+    if !exact_guard_is_off() && psio::to_pssz(&value) != bytes {
+        return Err(NOT_EXACT);
+    }
+    Ok(value)
+}
+
+thread_local! {
+    static EXACT_GUARD_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn exact_guard_is_off() -> bool {
+    EXACT_GUARD_OFF.with(|off| off.get())
+}
+
+/// FOR TESTS ONLY. Runs `f` on this thread with the guard G
+/// ([`exact_pssz`]) off, so that a test can show the principle P on its
+/// own: with bytes that are not the packing of what they hold let in, an
+/// id is still that of the bytes received, not of the value packed again.
+/// No node code calls this, and no setting reaches it.
+#[doc(hidden)]
+pub fn with_the_exact_guard_off_for_a_test<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            EXACT_GUARD_OFF.with(|off| off.set(self.0));
+        }
+    }
+    let _restore = Restore(EXACT_GUARD_OFF.with(|off| off.replace(true)));
+    f()
+}
+
+/// Where a member's bytes lie in a packed record whose first `before`
+/// members are variable-size (each an offset of four bytes in the fixed
+/// part): the bytes of member `index`, which end where the next member's
+/// begin. Offsets are from the start of the fixed part.
+fn variable_member<'a>(packed: &'a [u8], index: usize, what: &'static str) -> Result<&'a [u8], PackedHeaderError> {
+    let le32 = |at: usize| packed.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let body = packed.get(4..).ok_or(PackedHeaderError(what))?;
+    let start = le32(4 + 4 * index).ok_or(PackedHeaderError(what))?;
+    let end = le32(4 + 4 * (index + 1)).ok_or(PackedHeaderError(what))?;
+    body.get(start..end).ok_or(PackedHeaderError(what))
+}
+
+/// The header's bytes as they lie in a packed [`Block`]: its first
+/// member, up to where `transactions` begins. Nothing is copied.
+pub fn packed_block_header_bytes(block: &[u8]) -> Result<&[u8], PackedHeaderError> {
+    variable_member(block, 0, "the bytes are not those of a block")
+}
+
+/// The block's bytes as they lie in a packed [`crate::SignedBlock`]: its
+/// first member, up to where `signature` begins.
+pub fn packed_signed_block_block_bytes(signed: &[u8]) -> Result<&[u8], PackedHeaderError> {
+    variable_member(signed, 0, "the bytes are not those of a signed block")
+}
+
+/// The header's bytes as they lie in a packed [`crate::SignedBlock`].
+pub fn packed_signed_block_header_bytes(signed: &[u8]) -> Result<&[u8], PackedHeaderError> {
+    packed_block_header_bytes(packed_signed_block_block_bytes(signed)?)
+}
+
+/// The refusal of [`exact_pssz`].
+pub const NOT_EXACT: psio::pssz::PsszError =
+    psio::pssz::PsszError::new("its bytes are not exactly the packing of what they hold");
+
 /// Why bytes are not a packed [`BlockHeader`]
 /// ([`header_without_auth_code`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,9 +125,10 @@ const KNOWN_PLACES: usize = 4;
 /// The bytes a block's id is the hash of (`hashed` of
 /// doc/consensus/header-v2.md, section 2), from a header's packed bytes:
 /// the header packed with `authCode` absent and every other member as it
-/// is, `previousDelta` included. Nothing is decoded and packed again, so
-/// a member this build does not know (a place after `previousDelta`) is
-/// kept as it is.
+/// is, `previousDelta` included. The bytes must be exactly the packing
+/// of the header ([`exact_pssz`]): a member this build does not know (a
+/// place after `deltaSet`) is refused, as a place at the end that holds
+/// nothing is.
 ///
 /// Borrowed when the bytes are that already (a header without
 /// `authCode`: a light record's, the first block's). Otherwise:
@@ -59,11 +145,20 @@ const KNOWN_PLACES: usize = 4;
 pub fn header_without_auth_code(packed: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, PackedHeaderError> {
     use std::borrow::Cow;
     let err = |why| Err(PackedHeaderError(why));
-    // The members are held to their types here (nothing is copied); what
-    // follows only finds where they lie.
+    // The members are held to their types here; what follows finds where
+    // they lie.
     if psio::validate_pssz::<BlockHeader>(packed).is_err() {
         return err("its bytes are not those of a header");
     }
+    // And the bytes are the packing of that header and nothing else
+    // ([`exact_pssz`]): a place this node does not know, or a place at the
+    // end that holds nothing, would give one header two byte strings and
+    // two hashes.
+    if exact_pssz::<BlockHeader>(packed).is_err() {
+        return err("its bytes are not exactly the packing of the header they hold");
+    }
+    // (From here on only the bytes given are read: with the guard off, in
+    // a test, the answer is still made of them.)
     let le32 = |at: usize| u32::from_le_bytes([packed[at], packed[at + 1], packed[at + 2], packed[at + 3]]) as usize;
     if packed.len() < 4 + HEADER_FIXED_MEMBERS {
         return err("it ends before its fixed members do");
@@ -182,6 +277,18 @@ impl BlockInfo {
     pub fn new(header: BlockHeader) -> Self {
         let blockId = block_id(&header);
         BlockInfo { header, blockId }
+    }
+
+    /// P: the header and id of a header that came as bytes (a block's, a
+    /// stored row's, a record's, a proof's). The id is the hash of THOSE
+    /// bytes, with `authCode` cut out of them if it is there
+    /// ([`packed_header_block_id`]); the header is read from them and
+    /// never packed again. Refused unless the bytes are exactly a packed
+    /// header (G).
+    pub fn from_packed(header: &[u8]) -> Result<Self, PackedHeaderError> {
+        let blockId = packed_header_block_id(header)?;
+        let header = psio::from_pssz(header).map_err(|_| PackedHeaderError("its bytes are not those of a header"))?;
+        Ok(BlockInfo { header, blockId })
     }
 
     /// C++ `BlockInfo(const Block&)`.

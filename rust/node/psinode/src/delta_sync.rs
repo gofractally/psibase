@@ -96,8 +96,11 @@ pub fn delta_sync(
         let Some(bytes) = fetch(&format!("{number}/next-header"))? else {
             break;
         };
+        // P: the id of the bytes the peer gave
+        let header_id =
+            psibase::packed_header_block_id(&bytes).map_err(|e| format!("the header of block {}: {e}", number + 1))?;
         let header: BlockHeader =
-            psio::from_pssz(&bytes).map_err(|e| format!("the header of block {}: {e}", number + 1))?;
+            psibase::exact_pssz(&bytes).map_err(|e| format!("the header of block {}: {e}", number + 1))?;
         if header.blockNum != number + 1 {
             return Err(format!("asked for the header of block {}, given that of block {}", number + 1, header.blockNum));
         }
@@ -110,7 +113,7 @@ pub fn delta_sync(
                 return Err(format!("the peer's block {} does not build on this database's head", header.blockNum));
             }
         }
-        let is_trusted = trusted_head.is_some_and(|id| id == psibase::block_id(&header));
+        let is_trusted = trusted_head.is_some_and(|id| id == header_id);
         headers.push(header);
         if is_trusted {
             found_trusted = true;
