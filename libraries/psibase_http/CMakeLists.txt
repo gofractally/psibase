@@ -17,6 +17,8 @@ add_library(psibase_http
     unix_http_session.cpp
     websocket_log_session.cpp
     websocket_health_session.cpp
+    websocket_delta_stream_session.cpp
+    delta_join.cpp
     send_request.cpp
     websocket.cpp)
 target_include_directories(psibase_http PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
