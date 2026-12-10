@@ -31,6 +31,7 @@
 pub use bridge_client_api as api;
 
 pub mod logic;
+mod portal;
 mod query;
 
 use api::{events, state, About, ApiHandler, Asked, ChainSeen, Deposit, Sendable, UsedProvider, Holdings, Locked, Progress, Receipt, Received, SendReceipt, Waiting, WrappedToken};
@@ -1232,6 +1233,132 @@ impl ApiHandler for Bridge {
             }
         }
         Ok(about)
+    }
+
+    async fn networks(&self) -> Result<Vec<api::Network>> {
+        own()?;
+        let today = (pcp::now_ms() / 86_400_000) as u32;
+        let mut networks = Vec::new();
+        for row in query::networks().await? {
+            // Where this device reaches it: the relay app's record (set when the person entered it).
+            let provider = the_carrier().provider(row.chain.clone()).await.unwrap_or_default();
+            let mut tokens = Vec::with_capacity(row.tokens.len());
+            let (mut sent, mut received) = (0u64, 0u64);
+            for token in &row.tokens {
+                // (The wallet's own label and places; a token it does not know: its number, in its smallest unit.)
+                let (name, places) = match the_wallet().token(token.token).await {
+                    Ok(Some(info)) => (name_of(&info), info.precision),
+                    _ => (format!("#{}", token.token), 0),
+                };
+                let amount = |units: u128| logic::decimal_wide(units, places);
+                let of_today = |pair: (u64, u128)| if token.day == today { pair } else { (0, 0) };
+                let (sent_today, received_today) = (of_today(token.sent_that_day), of_today(token.received_that_day));
+                sent += token.sent.0;
+                received += token.received.0;
+                tokens.push(api::NetworkToken {
+                    token: token.token,
+                    token_name: name,
+                    received_here: token.wrapped,
+                    home_name: token.home_name.clone(),
+                    home_issuer: token.home_issuer.clone(),
+                    standing: amount(token.standing),
+                    sent: token.sent.0.to_string(),
+                    sent_amount: amount(token.sent.1),
+                    received: token.received.0.to_string(),
+                    received_amount: amount(token.received.1),
+                    returned: token.returned.0.to_string(),
+                    returned_amount: amount(token.returned.1),
+                    sent_today: sent_today.0.to_string(),
+                    sent_amount_today: amount(sent_today.1),
+                    received_today: received_today.0.to_string(),
+                    received_amount_today: amount(received_today.1),
+                });
+            }
+            networks.push(api::Network {
+                chain: row.chain,
+                name: row.name,
+                name_time: row.name_time,
+                same_name: row.same_name,
+                provider,
+                status: logic::link_status(row.endorsed, row.any_one_producer).to_string(),
+                changes: row.changes,
+                tokens,
+                sent: sent.to_string(),
+                received: received.to_string(),
+            });
+        }
+        Ok(networks)
+    }
+
+    async fn offer(&self) -> Result<api::Offer> {
+        own()?;
+        // This network's own word, through the relay app's plugin: that its block producers are its own, and
+        // its name where it can prove one (none yet: the network is connected unnamed, and named later).
+        let claim = the_carrier().own_claim().await?;
+        let name_proof = portal::export_name().await.unwrap_or_default();
+        Ok(api::Offer { chain: here_hex()?, name: String::new(), claim, name_proof })
+    }
+
+    async fn offered(&self, claim: Vec<u8>) -> Result<api::Offered> {
+        own()?;
+        let Ok(relay_core::ClaimProof { claim: relay_core::RelayClaim::Descent(descent), .. }) = psio::from_pssz::<relay_core::ClaimProof>(&claim) else {
+            return Err(Error::new("that is not what a network says of itself to be connected"));
+        };
+        let chain = logic::hex(&descent.chain);
+        let known = query::networks().await?.into_iter().find(|row| row.chain == chain);
+        Ok(api::Offered {
+            this_network: chain == here_hex()?,
+            known: known.as_ref().map(|row| logic::link_status(row.endorsed, row.any_one_producer).to_string()).unwrap_or_default(),
+            name_here: known.map(|row| row.name).unwrap_or_default(),
+            chain,
+            changes: descent.changes,
+            any_one_producer: descent.anyOneProducer,
+        })
+    }
+
+    async fn connect(&self, claim: Vec<u8>, name_proof: Vec<u8>, provider: String) -> Result<api::Connected> {
+        mine()?;
+        let provider = provider_of(&provider)?;
+        // ONE TRANSACTION, and every action in it is the relay app's own: its plugin is asked through the host,
+        // attaches its proof and adds its `register` and `setName`. The bridge adds nothing of its own here.
+        let tx = host::open_transaction().await?;
+        let registered = match portal::register_from(tx.handle(), claim).await {
+            Ok(registered) => registered,
+            Err(error) => {
+                tx.drop().await?;
+                return Err(error);
+            }
+        };
+        let mut name = String::new();
+        if !name_proof.is_empty() {
+            match portal::set_name_from(tx.handle(), name_proof, registered.channel.clone()).await {
+                Ok(named) => name = named.name,
+                // (A network whose name cannot be proven yet is connected without one; its name is confirmed later.)
+                Err(error) if error.kind() == "not-ready" => {}
+                Err(error) => {
+                    tx.drop().await?;
+                    return Err(error);
+                }
+            }
+        }
+        let chain = registered.chain.to_lowercase();
+        if registered.held && name.is_empty() {
+            tx.drop().await?;
+        } else {
+            tx.submit().await.map_err(plain)?;
+        }
+        // Where this device reaches it: kept as the person typed it, for the relay app too.
+        if Table::<Used>::new().get(&provider).await?.is_none() {
+            the_carrier().set_provider(chain.clone(), provider.clone()).await?;
+            Table::<Used>::new().put(&Used { provider: provider.clone(), chain: chain.clone(), since: pcp::now_ms() / 1000 }).await?;
+        }
+        emit().transfers_changed();
+        let called = if name.is_empty() { provider.clone() } else { name.clone() };
+        let text = match registered.held {
+            true => format!("{called} was known to this network already."),
+            false => format!("{called} is now known to this network. It waits for this network's block producers to accept it; until then nothing can be sent to it or received from it."),
+        };
+        Ok(api::Connected { chain, name, held: registered.held, text })
     }
 
     async fn chains(&self) -> Result<Vec<ChainSeen>> {

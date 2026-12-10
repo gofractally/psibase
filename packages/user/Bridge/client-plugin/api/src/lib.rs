@@ -316,6 +316,124 @@ pub struct ChainSeen {
     pub problem: String,
 }
 
+/// ONE TOKEN THAT CROSSED between this network and another, for a
+/// network's card. Counts are decimal text; amounts are written as a
+/// person writes them, in the token's own places.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct NetworkToken {
+    pub token: u32,
+    /// As this network's wallet calls it.
+    pub token_name: String,
+    /// It stands for a token of that network (it was received here);
+    /// false: a token of this network, sent there.
+    pub received_here: bool,
+    /// For a token received here: what that network calls it and who
+    /// issues it there, as the last transfer of it said; empty: not said.
+    pub home_name: String,
+    pub home_issuer: String,
+    /// What stands behind it now: held here for that network (a token of
+    /// this network), or issued here (one received here).
+    pub standing: String,
+    /// Since the first transfer: how many left for that network and how
+    /// much, how many were received from it and how much, and how many
+    /// of those sent came back (not received there in time).
+    pub sent: String,
+    pub sent_amount: String,
+    pub received: String,
+    pub received_amount: String,
+    pub returned: String,
+    pub returned_amount: String,
+    /// TODAY, by this device's clock against the network's day: the same
+    /// two ways. "0" where the last transfer was on another day.
+    pub sent_today: String,
+    pub sent_amount_today: String,
+    pub received_today: String,
+    pub received_amount_today: String,
+}
+
+/// How far a connection to another network is.
+pub mod link {
+    /// This network's block producers accepted it, and its own block
+    /// producers stand behind what it says: tokens move.
+    pub const CONNECTED: &str = "connected";
+    /// Accepted, but what it says rests on any ONE of its producers.
+    /// (Relay does not accept such a network today; kept for the day it
+    /// reports one.)
+    pub const ONE_PRODUCER: &str = "one-producer";
+    /// Known here, and waiting for this network's block producers:
+    /// nothing moves yet.
+    pub const PROPOSED: &str = "proposed";
+}
+
+/// ANOTHER NETWORK THIS ONE KNOWS, as a card shows it. Never by its id as
+/// the label: the name it confirmed here, and the address this device
+/// reaches it at where it has one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Network {
+    /// Its id, hex: for details and for calls, not for a label.
+    pub chain: String,
+    /// The name it confirmed here; empty: none yet. And when (seconds
+    /// since 1970 by ITS clock; 0 with no name).
+    pub name: String,
+    pub name_time: i64,
+    /// Another network here holds the same name.
+    pub same_name: bool,
+    /// The address this device reaches it at (a DNS name, with a port
+    /// where it has one); empty: this device has none for it.
+    pub provider: String,
+    /// One of [`link`].
+    pub status: String,
+    /// How many changes of its block producers this network has followed.
+    pub changes: u32,
+    pub tokens: Vec<NetworkToken>,
+    /// All its tokens together: transfers sent there and received from
+    /// it, since the first (decimal text).
+    pub sent: String,
+    pub received: String,
+}
+
+/// WHAT A NETWORK SAYS OF ITSELF TO ANOTHER NETWORK'S PAGE, so that it can
+/// be connected there: its id, what it calls itself (its own word until
+/// proven there), and the two things proven there: that its block
+/// producers are its own (`claim`) and its name (`name`; empty: it has
+/// none it can prove yet).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Offer {
+    pub chain: String,
+    pub name: String,
+    pub claim: Vec<u8>,
+    pub name_proof: Vec<u8>,
+}
+
+/// WHAT AN OFFER SAYS, read here before anything is signed: nothing is
+/// proven yet (relay checks it when it is connected).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Offered {
+    pub chain: String,
+    /// It is this network itself: there is nothing to connect.
+    pub this_network: bool,
+    /// This network knows it already, and how far that is ([`link`]);
+    /// empty: it does not.
+    pub known: String,
+    /// The name it has confirmed here, where it is known; empty otherwise.
+    pub name_here: String,
+    /// Changes of its block producers since its first block.
+    pub changes: u32,
+    /// What it says rests on any ONE of its producers.
+    pub any_one_producer: bool,
+}
+
+/// What became of `connect`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Connected {
+    pub chain: String,
+    /// The name proven with it; empty: none could be.
+    pub name: String,
+    /// It was known here already: nothing was signed for it.
+    pub held: bool,
+    pub text: String,
+}
+
 /// What became of `take` or of `take_back`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Receipt {
@@ -571,6 +689,26 @@ interface! {
         /// [`back_to_take`]'s path and the view calls `take` again, the
         /// same. Declined in the wallet: the kind `declined`.
         fn take(token: u32) -> Receipt;
+
+        // ---- the front page: the networks ----
+        /// THE OTHER NETWORKS THIS ONE KNOWS, each as its card shows it:
+        /// what the chain says (public: for anybody, signed in or not),
+        /// with the address this device reaches it at.
+        fn networks() -> Vec<Network>;
+        /// ON THE NETWORK ASKED ABOUT (its window): what it says of itself
+        /// for another network to connect it. Read only; nobody signed in
+        /// is needed.
+        fn offer() -> Offer;
+        /// What an offer says, before anything is signed.
+        fn offered(claim: Vec<u8>) -> Offered;
+        /// CONNECTS ANOTHER NETWORK HERE, in ONE transaction of the
+        /// signed-in account: the relay app's plugin is asked, through the
+        /// host, to register it on its proof and to set its proven name;
+        /// relay's plugin adds its own actions and the bridge adds none.
+        /// `provider`: the address the person typed for it, kept on this
+        /// device. The network is then known here and waits for this
+        /// network's block producers.
+        fn connect(claim: Vec<u8>, name_proof: Vec<u8>, provider: String) -> Connected;
 
         // ---- everywhere ----
         fn holdings() -> Holdings;
