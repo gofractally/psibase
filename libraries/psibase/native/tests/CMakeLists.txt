@@ -20,6 +20,8 @@ target_link_libraries(saturatingTests psibase)
 # The store's root numbers and fork-database keys, byte for byte: the Rust
 # node's psinode_storage::layout asserts the same hex.
 add_executable(StorageLayoutTests StorageLayoutTests.cpp)
+target_compile_definitions(StorageLayoutTests PRIVATE
+    PSIBASE_STATE_DELTA_REFERENCE_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/state-delta-reference.json")
 target_link_directories(StorageLayoutTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(StorageLayoutTests PRIVATE psibase Catch2::Catch2WithMain)
 add_test(NAME StorageLayoutTests COMMAND StorageLayoutTests)

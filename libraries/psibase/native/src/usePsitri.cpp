@@ -384,11 +384,12 @@ namespace psibase
       }
 
       // Appends a block to the fork database: its entry is the trees of its
-      // state, each linked whole. Committed without a flush; the head has
-      // not moved.
-      void writeRevision(storage::write_session& session,
-                         const Checksum256&      blockId,
-                         const Revision&         r)
+      // state, each linked whole, and what names its state delta where
+      // there is one. Committed without a flush; the head has not moved.
+      void writeRevision(storage::write_session&             session,
+                         const Checksum256&                  blockId,
+                         const Revision&                     r,
+                         const std::optional<StateDeltaRef>& deltaRef)
       {
          check(trie->owns(session), "writer belongs to another database view");
          const auto      id = idBytes(blockId);
@@ -400,6 +401,12 @@ namespace psibase
                              r.roots[objectiveTree]);
          session.upsert_tree(proposed, layout::blockPartKey(id, layout::eventIndex(0)),
                              r.roots[eventTree]);
+         if (deltaRef)
+         {
+            const auto value = layout::deltaRefValue(idBytes(deltaRef->id), deltaRef->size);
+            session.upsert(proposed, layout::blockPartKey(id, layout::BlockPart::deltaRef),
+                           std::span<const char>{value});
+         }
          accounting::Publication publication;
          session.set_top_root(proposed, false);
          topRoot = std::move(proposed);
@@ -486,6 +493,25 @@ namespace psibase
    {
       check(impl->trie->owns(writer), "writer belongs to another database view");
       return loadRevision(writer, impl->getTopRoot(), blockId);
+   }
+
+   std::optional<StateDeltaRef> SharedDatabase::getDeltaRef(Writer&            writer,
+                                                           const Checksum256& blockId)
+   {
+      check(impl->trie->owns(writer), "writer belongs to another database view");
+      std::vector<char> value;
+      if (!writer.get(impl->getTopRoot(),
+                      layout::blockPartKey(idBytes(blockId), layout::BlockPart::deltaRef), &value,
+                      nullptr))
+         return std::nullopt;
+      check(value.size() == layout::deltaRefSize,
+            "wrong size of the reference of a state delta in the fork database");
+      layout::DeltaRefValue bytes;
+      std::memcpy(bytes.data(), value.data(), bytes.size());
+      StateDeltaRef result;
+      std::memcpy(result.id.data(), bytes.data(), result.id.size());
+      result.size = layout::deltaRefSizeOf(bytes);
+      return result;
    }
 
    void SharedDatabase::removeRevisions(Writer& writer, const Checksum256& irreversible)
@@ -1145,7 +1171,8 @@ namespace psibase
             throw std::runtime_error("mismatched commit");
       }
 
-      ConstRevisionPtr writeRevision(const Checksum256& blockId)
+      ConstRevisionPtr writeRevision(const Checksum256&                  blockId,
+                                     const std::optional<StateDeltaRef>& deltaRef)
       {
          check((bool)writeSession, "writeSession is missing");
          check(writing && frames.empty(), "not final commit");
@@ -1153,7 +1180,7 @@ namespace psibase
          writeLight();
          auto rev     = work.clone();
          rev->blockId = blockId;
-         shared.impl->writeRevision(*writeSession, blockId, *rev);
+         shared.impl->writeRevision(*writeSession, blockId, *rev, deltaRef);
          baseRevision = std::move(rev);
          endWrite();
          return baseRevision;
@@ -1460,9 +1487,11 @@ namespace psibase
       impl->commit();
    }
 
-   ConstRevisionPtr Database::writeRevision(Database::Session& session, const Checksum256& blockId)
+   ConstRevisionPtr Database::writeRevision(Database::Session&                  session,
+                                            const Checksum256&                  blockId,
+                                            const std::optional<StateDeltaRef>& deltaRef)
    {
-      return impl->writeRevision(blockId);
+      return impl->writeRevision(blockId, deltaRef);
    }
 
    void Database::abort(Database::Session&)
