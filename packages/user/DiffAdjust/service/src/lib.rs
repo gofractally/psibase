@@ -241,10 +241,17 @@ pub mod tables {
 
         pub fn increment(&mut self, activity: u32) -> u64 {
             self.check_sender_is_consumer();
+            // The record is written only if it changed: a consumer that
+            // reports every block (the resource service: three records a
+            // block) changes nothing in a block with no activity and no
+            // window run out (gofractally/psibase#2476).
+            let before = psio::to_pssz(&*self);
             let difficulty = self.check_difficulty_decrease();
             self.activity_count = self.activity_count.saturating_add(activity);
             self.check_difficulty_increase(false);
-            self.save();
+            if psio::to_pssz(&*self) != before {
+                self.save();
+            }
             difficulty
         }
 
