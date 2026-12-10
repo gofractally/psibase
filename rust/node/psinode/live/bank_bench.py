@@ -681,23 +681,38 @@ class Chain:
 
     # ---- a fresh node to the producer's head ---------------------------------
 
-    def same_state(self, sock, limit=180):
+    def same_state(self, sock, pid=None, limit=900):
         """Whether the node at `sock` has the producer's state checksum at
-        one block (state_deltas_live.py's `same_state`)."""
+        one block (state_deltas_live.py's `same_state`). The node is
+        first let reach the producer's head; then both are asked at the
+        same moment, again and again, until both have answered for one
+        block (a checksum of a large state takes many blocks' time)."""
         deadline = time.time() + limit
-        seen = ({}, {})
         while time.time() < deadline:
-            for path, answers in zip((self.socket, sock), seen):
-                try:
-                    checksum = admin_get(path, '/native/admin/rs/state-checksum', timeout=120)
-                    answers[checksum['blockId']] = checksum
-                except Exception:
-                    pass
+            try:
+                if admin_get(sock, '/native/admin/rs/status', timeout=10)['head']['blockNum'] >= self.head() - 1:
+                    break
+            except Exception:
+                pass
+            time.sleep(0.5)
+        seen = ({}, {})
+
+        def ask(path, answers):
+            try:
+                checksum = admin_get(path, '/native/admin/rs/state-checksum', timeout=600)
+                answers[checksum['blockId']] = checksum
+            except Exception:
+                time.sleep(0.2)
+        while time.time() < deadline:
+            threads = [threading.Thread(target=ask, args=(path, answers)) for path, answers in zip((self.socket, sock), seen)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
             both = set(seen[0]) & set(seen[1])
             if both:
                 block = max(both)
                 return seen[0][block] == seen[1][block], block
-            time.sleep(0.05)
         return False, None
 
     def follower(self, directory, extra):
