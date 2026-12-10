@@ -47,6 +47,27 @@ namespace psibase::state_delta
          return psio::from_pssz<StatusRow>(psio::trusted{std::span<const char>{*row}});
       }
 
+      // Whether the head the status row names has the id of its header:
+      // of the header's bytes as they lie in the row that was applied (P
+      // of doc/consensus/header-v2.md), not of a header read from them
+      // and packed again. False as well where those bytes are not exactly
+      // a header's. (The twin of head_id_is_of_its_header.)
+      bool headIdIsOfItsHeader(Database& database)
+      {
+         const auto row = database.kvGetRaw(StatusRow::db, psio::encode(psio::key{}, statusKey()));
+         if (!row)
+            return false;
+         try
+         {
+            const auto head = packedStatusHead(*row);
+            return head && packedHeaderBlockId(head->header) == head->blockId;
+         }
+         catch (std::exception&)
+         {
+            return false;
+         }
+      }
+
       Joined applySetNaming(SharedDatabase&       shared,
                             const WriterPtr&      writer,
                             std::span<const View> deltas,
@@ -77,7 +98,7 @@ namespace psibase::state_delta
          const auto& head = *after->head;
          must(head.header.blockNum == checkpoint,
               "delta set: the state is not the state of the checkpoint");
-         must(BlockInfo{head.header}.blockId == head.blockId,
+         must(headIdIsOfItsHeader(database),
               "delta set: the state's head has another id than its header");
          // The light tree of a block within a change of consensus holds
          // the auth services of the outgoing producers as they were when
@@ -178,7 +199,7 @@ namespace psibase::state_delta
                     "state delta: the delta's block does not build on this node's head");
             must(newHead.blockId == nextHeader.previous,
                  "state delta: the state is not the state of the block the next header builds on");
-            must(BlockInfo{newHead.header}.blockId == newHead.blockId,
+            must(headIdIsOfItsHeader(database),
                  "state delta: the state's head has another id than its header");
             const bool changed = !status || !sameConsensus(status->consensus, after->consensus);
             if (changed && head)
