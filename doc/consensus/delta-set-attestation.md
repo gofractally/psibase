@@ -1,7 +1,9 @@
 # Producers certifying the state: attesting a delta set
 
-Status: DESIGN, for the owner's approval. Nothing in this file is built
-except where section 1 says so. It gathers what is already written
+Status: DECIDED by the owner, 2026-12-09 (section 8: "yes on 1 through 6,
+we will have the c++ work after you work out the kinks in rust"). What is
+built is what section 1 and section 7 say is built; the Rust node is built
+first and the C++ node follows. It gathers what is already written
 (`doc/consensus/state-deltas.md` in this repository; the book's page
 "State deltas", sections "The delta set", "Attesting", "Joining", and its
 decisions PB-N-O2, O5, O12, O44, O45, O46) and fills in what those leave
@@ -69,7 +71,7 @@ struct DeltaReveal { through: BlockNum, id: Checksum256 }   // between producers
 
 | Rule | Specification |
 |---|---|
-| C1. Signing key | The producer's block-signing key as the state has it at the block that includes the commit. The commit carries no claim (PROPOSED, a change from the book's struct: the key is in state, and 100 bytes a commit are saved) |
+| C1. Signing key | The producer's block-signing key as the state has it at the block that includes the commit. The commit carries no claim (DECIDED 2026-12-09, a change from the book's struct: the key is in state, and 100 bytes a commit are saved) |
 | C2. In a block | A list `deltaCommits`, a last optional member of the block beside `failedEvents`, covered by the block's hash the way that member is. A commit is valid in a block when: its checkpoint C is irreversible in that block's chain; no set with `through >= C` has been revealed; the producer is a producer of that block (either set during a change); the signature verifies; no commit of that producer for C is already in the chain |
 | C3. As state | Each accepted commit is a row of `native` keyed by (through, producer). The rows of every checkpoint at or below C are removed by the block that reveals C. So the rows are bounded by producers x outstanding checkpoints, and they travel in deltas like any state |
 | C4. No deadline | A commit for C may come in any later block until C2 closes it. A producer commits to each checkpoint it finishes, in order |
@@ -77,7 +79,7 @@ struct DeltaReveal { through: BlockNum, id: Checksum256 }   // between producers
 | C6. Which checkpoint | The leader reveals the newest checkpoint for which it holds an id that satisfies C5. Revealing C closes every checkpoint at or below C |
 | C7. Who gives the id | A leader that committed has it. Otherwise any producer sends `DeltaReveal`; it needs no signature because the leader checks it against the rows by hashing before using it |
 | C8. Attested | When the block that reveals is final |
-| C9. A checkpoint inside a producer change (answers PB-N-O45; PROPOSED) | A level-L boundary block at which a producer change is pending is not a checkpoint for attesting: no commit for it is valid. The next boundary is. Every node sees this in the chain |
+| C9. A checkpoint inside a producer change (answers PB-N-O45; DECIDED 2026-12-09) | A level-L boundary block at which a producer change is pending is not a checkpoint for attesting: no commit for it is valid. The next boundary is. Every node sees this in the chain |
 | C10. Sizes | A commit is about 110 bytes: 7 producers cost under 1 kB a checkpoint. A reveal is 36 bytes in one header. A block takes at most one commit a producer a checkpoint by C2 |
 
 ## 4. Tolerance of delay
@@ -118,7 +120,7 @@ block: two thirds of the producers refused to sign unless C5 held.
 
 | Rule | Specification |
 |---|---|
-| L1. The proof kept (PROPOSED) | A node keeps the proof of finality of every block that reveals a set, as it does for a block that ends a producer change (gofractally/psibase#2469), and serves it with the header. Without it step 2 cannot be answered for a block that is no longer near the head |
+| L1. The proof kept (DECIDED 2026-12-09) | A node keeps the proof of finality of every block that reveals a set, as it does for a block that ends a producer change (gofractally/psibase#2469), and serves it with the header. Without it step 2 cannot be answered for a block that is no longer near the head |
 | L2. Finding the reveal | The serving peer names the block. A lying peer can only offer an older true one or fail the check |
 | L3. A full node that is not a producer | Need not merge. It may fetch each attested set's files instead of making them, and serve them |
 | L4. In the node, not a tool | A node started on an empty database with peers and a trusted block does steps 1 to 7 itself and then runs blocks. The tool remains for filling a database offline |
@@ -146,11 +148,14 @@ block: two thirds of the producers refused to sign unless C5 held.
 | 6. Removing replaced deltas and blocks behind the base | No | Step 3 attested on a live network |
 | 7. Compression of each chunk as stored and sent | No | |
 
-## 8. For the owner to decide
+## 8. Decided by the owner, 2026-12-09
+
+All six were put to the owner and answered "yes on 1 through 6, we will
+have the c++ work after you work out the kinks in rust".
 
 1. C1: commits carry no claim; the key is the one in state.
 2. C3: commits are rows of `native` as well as a block member.
 3. C6: the newest checkpoint with two thirds is revealed, and closes the older ones.
 4. C9: a boundary inside a producer change is skipped.
 5. L1: the proof of finality of a revealing block is kept and served.
-6. Whether step 3 may be built now on the Rust node alone (the C++ node follows later).
+6. Step 3 is built now on the Rust node alone; the C++ node follows when the Rust node has it working.
