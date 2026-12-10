@@ -586,12 +586,17 @@ namespace psibase::net
          requires has_validate_message<Derived, T>
       auto validate_message(const SignedMessage<T>& msg)
       {
+         // A relay holds a signed message to what it is held to where
+         // it arrives: it does not carry on what does not verify, or
+         // what is not its producer's by the schedule.
          try
          {
             this->verify_signature(msg);
          }
-         catch (std::runtime_error&)
+         catch (std::runtime_error& e)
          {
+            ++this->signedDropped;
+            PSIBASE_LOG(logger, debug) << "Message not carried on: " << e.what();
             return decltype(consensus().validate_message(msg.data.unpack())){};
          }
          return consensus().validate_message(msg.data.unpack());
