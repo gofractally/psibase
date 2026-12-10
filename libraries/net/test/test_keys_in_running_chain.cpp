@@ -39,6 +39,7 @@
 // "new" without a fault), with the controls and the faults beside them.
 
 #include <psibase/OpenSSLProver.hpp>
+#include <psibase/node_status.hpp>
 #include <psibase/peer_manager.hpp>
 #include <psibase/shortest_path_routing.hpp>
 #include <psibase/verifier.hpp>
@@ -250,6 +251,27 @@ TEST_CASE("producers take keys in a running chain", "[keyed-change]")
    }
    REQUIRE(leader.has_value());
    INFO("the change began in a block of " << names[*leader]);
+   // What a node says of itself while the change is pending (GET
+   // /native/admin/rs/status): both sets, each in the order of its
+   // producers' numbers, as the Rust node writes them
+   {
+      const auto text = [&](const std::vector<std::size_t>& who)
+      {
+         std::vector<AccountNumber> accounts;
+         for (auto i : who)
+            accounts.emplace_back(names[i]);
+         std::ranges::sort(accounts, {}, &AccountNumber::value);
+         std::string out = row.bft ? "BFT:[" : "CFT:[";
+         for (const auto& account : accounts)
+            out += (out.back() == '[' ? "" : ",") + account.str();
+         return out + "]";
+      };
+      const auto shows = rsStatus(net[0]);
+      INFO(shows);
+      CHECK(shows.find(std::string{"\"algorithm\":\""} + (row.bft ? "bft" : "cft") +
+                       "\",\"producers\":\"" + text(first) + ", " + text(second) +
+                       "\",\"peers\":") != std::string::npos);
+   }
    const std::size_t watch = *leader == 0 ? 1 : 0;
    // (a producer of the next set that is neither)
    std::size_t other = names.size();

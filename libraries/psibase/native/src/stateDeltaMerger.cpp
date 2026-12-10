@@ -64,6 +64,55 @@ namespace psibase::state_delta
    {
       return deltas / "sets";
    }
+   std::string setStatus(const std::filesystem::path& deltas)
+   {
+      std::optional<Schedule> schedule;
+      if (std::ifstream in{stateFile(deltas), std::ios::binary})
+      {
+         const std::string text{std::istreambuf_iterator<char>{in}, {}};
+         try
+         {
+            schedule = Schedule::fromText(text, [](auto) { return true; });
+         }
+         catch (std::exception&)
+         {
+         }
+      }
+      if (!schedule || !schedule->checkpoint)
+         return "{\"checkpoint\":null}";
+      const auto kind = [](const Rank& rank)
+      { return rank.base ? std::string{"\"base\""} : std::to_string(rank.level); };
+      const auto range = [&](const auto& entry)
+      {
+         return "{\"first\":" + std::to_string(entry.first) +
+                ",\"last\":" + std::to_string(entry.last) + ",\"kind\":" + kind(entry.rank);
+      };
+      std::string standing;
+      for (const auto& entry : schedule->entries)
+      {
+         if (!standing.empty())
+            standing += ',';
+         standing += range(entry) + ",\"id\":\"" + hexOf(entry.file.ref.id) +
+                     "\",\"size\":" + std::to_string(entry.file.ref.size) +
+                     ",\"reserved\":" + (entry.reserved ? "true" : "false") + "}";
+      }
+      std::string decided;
+      for (const auto& merge : schedule->decided)
+      {
+         if (!decided.empty())
+            decided += ',';
+         decided += range(merge) + ",\"place\":" + std::to_string(merge.place) +
+                    ",\"bytes\":" + std::to_string(merge.bytes) + "}";
+      }
+      const auto directory = setDirectory(schedule->entries);
+      return "{\"checkpoint\":" + std::to_string(*schedule->checkpoint) + ",\"id\":\"" +
+             hexOf(sha256(directory.data(), directory.size())) +
+             "\",\"fanOut\":" + std::to_string(schedule->params.fanOut) +
+             ",\"lowestLevel\":" + std::to_string(schedule->params.lowestLevel) +
+             ",\"rate\":" + std::to_string(schedule->params.rate) + ",\"deltas\":[" + standing +
+             "],\"decided\":[" + decided + "]}";
+   }
+
    std::filesystem::path stateFile(const std::filesystem::path& deltas)
    {
       return deltas / "merge-state.txt";
