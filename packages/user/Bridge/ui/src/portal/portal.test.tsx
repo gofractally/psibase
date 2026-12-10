@@ -17,6 +17,12 @@ import { AddNetwork, NetworkPage, Portal } from "./portal";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+/** A plugin whose relay knows no network yet (each test says what it knows). */
+const fresh = (user: string) => {
+    const plugin = new FakePlugin(user);
+    plugin.networkRows = [];
+    return plugin;
+};
 const HOST = "bridge.open.example:8841";
 const DOMAIN = "closed.example:8843";
 const THIRD = "cc".repeat(32);
@@ -67,7 +73,7 @@ afterEach(async () => {
 
 describe("the front page", () => {
     it("A FIRST VISIT, no network connected: the welcome, the person's address with Copy, History and Send, and the way to connect the first one", async () => {
-        const plugin = new FakePlugin("alicedemo");
+        const plugin = fresh("alicedemo");
         const copied: string[] = [];
         Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: (text: string) => (copied.push(text), Promise.resolve()) } });
         await draw(<Portal plugin={plugin} signIn={() => {}} host={HOST} />);
@@ -92,7 +98,7 @@ describe("the front page", () => {
     });
 
     it("NOBODY SIGNED IN: no address, one Sign in; the networks are shown all the same", async () => {
-        const plugin = new FakePlugin("");
+        const plugin = fresh("");
         plugin.networkRows = [closed];
         let asked = 0;
         await draw(<Portal plugin={plugin} signIn={() => asked++} host={HOST} />);
@@ -104,7 +110,7 @@ describe("the front page", () => {
     });
 
     it("A CARD: a mark made from the name (no picture is fetched), the confirmed name, where this device reaches it, how it is secured in plain words, each token with what stands behind it, the transfers, Send and Details", async () => {
-        const plugin = new FakePlugin("alicedemo");
+        const plugin = fresh("alicedemo");
         plugin.networkRows = [closed, proposed];
         await draw(<Portal plugin={plugin} signIn={() => {}} host={HOST} />);
         expect(words(one("networks-title"))).toBe("Connected networks (2)");
@@ -135,7 +141,7 @@ describe("the front page", () => {
     });
 
     it("two networks of one name: each card says so, and neither is addressed by the name", async () => {
-        const plugin = new FakePlugin("alicedemo");
+        const plugin = fresh("alicedemo");
         plugin.networkRows = [{ ...closed, same_name: true }, { ...closed, chain: THIRD, same_name: true, provider: "other.example" }];
         await draw(<Portal plugin={plugin} signIn={() => {}} host={HOST} />);
         expect(all("same-name").map(words)).toEqual(Array(2).fill("Another network known here calls itself the same. Check the address before you send: a name alone does not tell them apart."));
@@ -143,7 +149,7 @@ describe("the front page", () => {
     });
 
     it("what could not be read is said, and nothing is made up", async () => {
-        const plugin = new FakePlugin("alicedemo");
+        const plugin = fresh("alicedemo");
         plugin.refuse.networks = "the bridge service's answer has no data";
         await draw(<Portal plugin={plugin} signIn={() => {}} host={HOST} />);
         expect(words(one("networks-failed"))).toBe("The networks could not be read. Try again.");
@@ -153,7 +159,7 @@ describe("the front page", () => {
 
 describe("a network's own page", () => {
     it("everything its card has, and every token: direction, who issues it there, what stands behind it now, what moved, how many transfers, and today", async () => {
-        const plugin = new FakePlugin("alicedemo");
+        const plugin = fresh("alicedemo");
         plugin.networkRows = [closed];
         await draw(<NetworkPage plugin={plugin} name="closed-net" />);
         expect(words(one("network-name"))).toBe("closed-net");
@@ -172,7 +178,7 @@ describe("a network's own page", () => {
         expect((one("back-home") as HTMLAnchorElement).getAttribute("href")).toBe("/");
     });
     it("a proposed one says what happens next; a name that is no network here is said so", async () => {
-        const plugin = new FakePlugin("alicedemo");
+        const plugin = fresh("alicedemo");
         plugin.networkRows = [{ ...proposed, provider: DOMAIN }];
         await draw(<NetworkPage plugin={plugin} name={THIRD} />);
         expect(words(one("what-next"))).toBe(
@@ -218,7 +224,7 @@ describe("add a network", () => {
         return win;
     };
     it("STEP 1: what is no address, and this network's own, are refused before anything opens", async () => {
-        const plugin = new FakePlugin("alicedemo");
+        const plugin = fresh("alicedemo");
         const win = window_();
         await draw(<AddNetwork plugin={plugin} windows={win.windows} signIn={() => {}} framed={false} host={HOST} />);
         await type(one("add-domain"), "not an address");
@@ -231,7 +237,7 @@ describe("add a network", () => {
         expect(plugin.calls.filter((call) => call.method !== "networks")).toEqual([]);
     });
     it("LOOK IT UP opens that network's bridge's window and asks which network it is; STEP 2 shows the address large, how it is secured and the three checks; CONNECT is one call, and what happens next is said with the way to finish there", async () => {
-        const plugin = new FakePlugin("alicedemo");
+        const plugin = fresh("alicedemo");
         const win = await lookedUp(plugin);
         expect(win.opened).toEqual([`https://bridge.${DOMAIN}/check.html`]);
         expect(win.posted[0]).toMatchObject({ bridge: 1, type: "network" });
@@ -260,7 +266,7 @@ describe("add a network", () => {
         expect(words(document.body)).not.toMatch(/\b(proof|channel|endorse|consensus|chain)\b/i);
     });
     it("IN THE DOCK the page says to press Open in the dock's bar; a window not opened is said so", async () => {
-        const plugin = new FakePlugin("alicedemo");
+        const plugin = fresh("alicedemo");
         await lookedUp(plugin, true);
         expect(words(one("add-said"))).toBe(`Press “Open” in the bar at the top to open ${DOMAIN}'s window. Asking ${DOMAIN} which network it is. A window of ${DOMAIN} opens: leave it open.`);
         await act(async () => root?.unmount());
@@ -273,14 +279,14 @@ describe("add a network", () => {
         expect(words(one("add-said"))).toBe("Your browser blocked the window. Allow pop-ups for this page, then press again.");
     });
     it("a network already known is said so and is not connected again; an answer about another network than it claims is not taken; nobody signed in is asked to sign in", async () => {
-        const plugin = new FakePlugin("alicedemo");
+        const plugin = fresh("alicedemo");
         plugin.networkRows = [closed];
         const win = await lookedUp(plugin);
         await win.say({ bridge: 1, type: "offered", id: win.posted[0].id, chain: THERE, claim: claimOf(THERE), name: new Uint8Array(0) });
         expect(words(one("found-known"))).toBe("This network is connected to it already, as closed-net.");
         expect(one("connect")).toBeNull();
         // Its id and what its claim is of do not agree: not taken.
-        const other = new FakePlugin("alicedemo");
+        const other = fresh("alicedemo");
         await act(async () => root?.unmount());
         document.body.innerHTML = "";
         const win2 = await lookedUp(other);
@@ -288,7 +294,7 @@ describe("add a network", () => {
         expect(words(one("add-said"))).toBe(`${DOMAIN} did not answer. Check the address; it must be a psibase network with the Bridge app.`);
         expect(one("add-step-2")).toBeNull();
         // Signed out: looked up all the same; to connect, sign in.
-        const visitor = new FakePlugin("");
+        const visitor = fresh("");
         await act(async () => root?.unmount());
         document.body.innerHTML = "";
         const win3 = await lookedUp(visitor);
@@ -297,7 +303,7 @@ describe("add a network", () => {
         expect(words(one("add-sign-in")!.parentElement)).toBe("Sign inSign in to connect a network: you sign for it once.");
     });
     it("a relay app that cannot do this yet: said plainly", async () => {
-        const plugin = new FakePlugin("alicedemo");
+        const plugin = fresh("alicedemo");
         plugin.refuse.connect = "plugin: relay has no method register_from";
         const win = await lookedUp(plugin);
         await win.say({ bridge: 1, type: "offered", id: win.posted[0].id, chain: THERE, claim: claimOf(THERE), name: new Uint8Array(0) });
