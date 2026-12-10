@@ -300,18 +300,21 @@ TEST_CASE("delta attest: headers with deltaSet", "[delta-attest][block][header-v
       CHECK_THROWS_WITH(headerWithoutAuthCode(four),
                         ContainsSubstring("not a packed block header"));
       CHECK_THROWS_WITH(packedHeaderBlockId(four), ContainsSubstring("not a packed block header"));
-      // With one more place, which this program does not know, the bytes
-      // are a header again and are hashed as they are: the set is absent
-      // and the member after it is kept. (The Rust function takes the
-      // same bytes the same way. They are not what packing that header
-      // gives, so their id is not the id of the header read from them.)
+      // With one more place, which this program does not know, a reader
+      // that skips reads the header of `three` from other bytes. They
+      // are not what packing that header gives, so they are not a
+      // header either: their hash would be another id for the same
+      // header (doc/consensus/header-v2.md, L3; the forms of `refused`
+      // of block-header-v2.json are held in exact_pssz.cpp).
       const auto five = withEmptyLastPlace(four);
-      CHECK(headerWithoutAuthCode(five) == five);
       auto read5 = psio::from_pssz<BlockHeader>(std::span<const char>{five});
       CHECK(!read5.deltaSet);
       CHECK(read5.previousDelta == read[2].previousDelta);
       CHECK(psio::to_pssz(read5) == three);
-      CHECK(packedHeaderBlockId(five) != packedHeaderBlockId(three));
+      CHECK_THROWS_WITH(
+          headerWithoutAuthCode(five),
+          ContainsSubstring("its bytes are not exactly the packing of the header they hold"));
+      CHECK_THROWS_WITH(packedHeaderBlockId(five), ContainsSubstring("not a packed block header"));
       // and a set that is cut short is not one
       auto cut = unhex(headers[1]["header"]);
       cut.pop_back();
@@ -657,5 +660,65 @@ TEST_CASE("delta attest: blocks with commits", "[delta-attest][block-sections][s
       }
       CHECK_THROWS_WITH(fromStored(emptyRow), Equals(emptyList));
       CHECK(storedParts(emptyRow)[4] == StoredPart{storedPartPlain, 0});
+   }
+}
+
+// Bytes are a commit only if they are exactly the packing of the commit
+// read from them (doc/consensus/header-v2.md, L3): `notExact` of the
+// file. Each form: the commit's bytes, a block's part of commits with it
+// alone, and the stored row of a block that has that part. A reader that
+// skips places it does not know reads the commit of `commit` from each;
+// the node refuses each. (Message 48 with it is held in
+// libraries/net/test/test_delta_attest.cpp.)
+TEST_CASE("delta attest: bytes that are not exactly a commit are refused",
+          "[delta-attest][stored][exact]")
+{
+   using Catch::Matchers::Equals;
+   auto        doc    = loadVectors();
+   const auto  exact  = unhex(doc["commit"]["packed"]);
+   const auto  commit = exactPssz<DeltaCommit>(exact);
+   const auto& forms  = doc["notExact"];
+   REQUIRE(forms.IsArray());
+   REQUIRE(forms.Size() == 2);
+   const std::string why = std::string("block log row is not a stored block: ") +
+                           doc["notExactWhy"]["stored"].GetString();
+   CHECK(std::string_view{doc["notExactWhy"]["stored"].GetString()} ==
+         doc["notStoredWhy"][1].GetString());
+   for (const auto& form : forms.GetArray())
+   {
+      INFO(form["what"].GetString());
+      const auto raw  = unhex(form["commit"]);
+      const auto part = unhex(form["deltaCommits"]);
+      // a reader that skips reads the same commit from other bytes
+      REQUIRE(psio::validate_pssz<DeltaCommit>(std::span<const char>{raw}).ok());
+      CHECK(psio::from_pssz<DeltaCommit>(std::span<const char>{raw}) == commit);
+      CHECK(raw != exact);
+      CHECK(!isExactPssz<DeltaCommit>(raw));
+      CHECK_THROWS_WITH(exactPssz<DeltaCommit>(raw), Equals(std::string(notExactPssz)));
+      // ... and the list of it
+      REQUIRE(psio::validate_pssz<std::vector<DeltaCommit>>(std::span<const char>{part}).ok());
+      CHECK(psio::from_pssz<std::vector<DeltaCommit>>(std::span<const char>{part}) ==
+            std::vector<DeltaCommit>{commit});
+      CHECK(!isExactPssz<std::vector<DeltaCommit>>(part));
+      // the stored row is refused, for the reason the file gives
+      const auto row = unhex(form["stored"]);
+      CHECK_THROWS_WITH(fromStored(row), Equals(why));
+      CHECK_THROWS_WITH(fromStoredWithin(row, 16 * 1024 * 1024), Equals(why));
+      // (its header is one, and its id is the header's: the row is
+      // refused where the part is read)
+      CHECK_NOTHROW(storedHeader(row));
+      CHECK(storedBlockId(row) == BlockInfo{storedHeader(row)}.blockId);
+      // The same row with the commit as it is packed is a stored block
+      {
+         std::vector<char> good(row.begin(), row.end() - (4 + part.size()));
+         std::vector<char> list{4, 0, 0, 0};
+         list.insert(list.end(), exact.begin(), exact.end());
+         for (int i = 0; i < 4; ++i)
+            good.push_back(static_cast<char>(list.size() >> (8 * i)));
+         good.insert(good.end(), list.begin(), list.end());
+         auto block = fromStored(good);
+         REQUIRE(block.deltaCommits);
+         CHECK(*block.deltaCommits == std::vector<DeltaCommit>{commit});
+      }
    }
 }
