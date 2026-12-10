@@ -2304,7 +2304,15 @@ namespace psibase::net
          if (!chain().in_best_chain(committed->xid()))
          {
             verify_commit(committed);
-            //chain().set_subtree(committed, "made irreversible by a subsequent block");
+            // The block is irreversible: a quorum of the producers in force
+            // at it committed it, and the proof was checked above. The node
+            // leaves whatever subtree it was held to (a block it prepared,
+            // a view that never became ready) for this one. Without this a
+            // node that is not a producer on the chain that won, and so is
+            // sent no commit messages, stayed on a fork the producers had
+            // left (gofractally/psibase#2468). The Rust node:
+            // validate_aux_consensus_data.
+            chain().set_subtree(committed, "made irreversible by a subsequent block");
             // fork switch will be handled by the caller
             auto [iter, _] = confirmations.try_emplace(committed->blockId(), state->producers,
                                                        state->nextProducers);
@@ -2322,6 +2330,29 @@ namespace psibase::net
          }
       }
 
+      // A copy of a block the node holds without a proof of
+      // irreversibility arrived with one. The proof is not part of the
+      // block's id, so the copy is "already known"; before, what it proved
+      // was never looked at. It is verified, acted on as a proof in a new
+      // block is, and kept. A proof that does not verify throws, as for a
+      // new block. (gofractally/psibase#2469)
+      void on_block_proof(const BlockHeaderState*               state,
+                          const psio::shared_pssz<SignedBlock>& block)
+      {
+         if (state->producers->algorithm == ConsensusAlgorithm::bft)
+         {
+            if (auto aux = block->auxConsensusData())
+            {
+               validate_aux_consensus_data(state, *aux);
+               chain().takeProof(state, block);
+            }
+         }
+         else
+         {
+            Base::on_block_proof(state, block);
+         }
+      }
+
       void on_accept_block_header(const BlockHeaderState* state)
       {
          if (state->producers->algorithm == ConsensusAlgorithm::bft)
@@ -2333,6 +2364,9 @@ namespace psibase::net
             if (auto aux = block->auxConsensusData())
             {
                validate_aux_consensus_data(state, *aux);
+               // verified: it stays with the block across a restart
+               // (gofractally/psibase#2469)
+               chain().keepProof(state);
             }
             else
             {
