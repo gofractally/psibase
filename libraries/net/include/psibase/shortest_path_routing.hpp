@@ -410,6 +410,8 @@ namespace psibase::net
             route.second.metric = msg.metric;
             route.second.seqno  = msg.seqno;
             selectRoute(route.first.producer, route.first.peer);
+            if (msg.metric != RouteMetric::infinite)
+               askForNewerRoute(route.first);
          }
       }
       bool isSelected(const RouteKey& key)
@@ -495,6 +497,20 @@ namespace psibase::net
             multicast(RouteSeqnoRequest{producer, iter->second.seqno + 1});
          }
       }
+      // A route that was just advertised could not be taken (it is not
+      // feasible against what this node remembers of its source) and this
+      // node has no route to the producer at all: the peer that advertised
+      // it is asked for a newer sequence number, which makes the route
+      // feasible when it comes. (selectRoute asks when a route is lost, of
+      // the peers there are at that moment; a route that is offered later,
+      // by a peer that was not there then, is asked for here.)
+      void askForNewerRoute(const RouteKey& key)
+      {
+         if (selectedRoutes.find(key.producer) != selectedRoutes.end())
+            return;
+         if (auto source = sourceTable.find(key.sourceKey()); source != sourceTable.end())
+            async_send(key.peer, RouteSeqnoRequest{key.producer, source->second.seqno + 1});
+      }
       void recv(peer_id peer, const RouteUpdateMessage& msg)
       {
          PSIBASE_LOG(peers().logger(peer), debug) << "Received message: " << msg.to_string();
@@ -516,6 +532,7 @@ namespace psibase::net
             {
                routeTable.try_emplace(routeKey, msg.seqno, msg.metric);
                selectRoute(msg.producer, peer);
+               askForNewerRoute(routeKey);
             }
          }
          else
