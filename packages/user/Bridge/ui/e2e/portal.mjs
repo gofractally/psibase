@@ -232,7 +232,8 @@ const cardOf = async (within) => {
 };
 
 if (PHASE === "1") {
-    const RECEIVER = "bobdemo12";
+    // (Sent to the person's own account on the other network: an account that exists there.)
+    const RECEIVER = NAME;
     await step("R1", "THE RELAY APP'S PAGE on a first visit, nobody signed in: “Networks”, a friendly empty state, and one thing to do", async () => {
         await page.goto(`${RELAY}/`);
         await relayDrawn();
