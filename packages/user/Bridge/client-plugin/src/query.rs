@@ -294,6 +294,8 @@ pub struct NetworkRow {
     pub endorsed: bool,
     pub any_one_producer: bool,
     pub changes: u32,
+    /// What its name's proof names as its picture (relay's id for it, hex); empty: none.
+    pub logo: String,
     pub tokens: Vec<CardToken>,
 }
 
@@ -338,6 +340,7 @@ pub async fn networks(asked: &[(String, Option<String>)]) -> Result<Vec<Option<N
                 endorsed: row["endorsed"].as_bool().unwrap_or(false),
                 any_one_producer: row["anyOneProducer"].as_bool().unwrap_or(false),
                 changes: row["changes"].as_u64().unwrap_or(0) as u32,
+                logo: String::new(),
                 tokens: row["tokens"]
                     .as_array()
                     .map(|tokens| {

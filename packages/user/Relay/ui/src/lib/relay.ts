@@ -8,7 +8,7 @@
 // as a label.
 import type { ClientPluginState } from "@psibase/common-lib";
 
-import { keptPicture, provenPicture } from "./picture";
+import { pictureOf } from "./picture";
 import { fromPlugin, toPlugin } from "./talk";
 import type { Exchange } from "./windows";
 
@@ -37,10 +37,10 @@ export type Network = {
     lastHeard: number;
     /** The address this device has for it; empty: none. */
     address: string;
-    /** Its picture, where this device holds the one its name's proof names (a `data:` address); empty: the neutral mark. */
+    /** Its picture, once the plugin answered it (a `data:` address); empty: the neutral mark. */
     picture: string;
-    /** The hash its name's proof gives for its picture (hex); empty: it shows none. */
-    logo: string;
+    /** Its name's proof names a picture (what names it is the plugin's matter; only whether there is one is read here). */
+    hasLogo: boolean;
 };
 
 /** When a network was connected here, and by whom; what the node no longer has is empty. */
@@ -57,8 +57,6 @@ export type Found = {
     connected: boolean;
     /** It is this network itself. */
     thisNetwork: boolean;
-    /** Its picture, if what its window handed over hashes to what its name's proof says; empty: the neutral mark. */
-    picture: string;
     /** What its own window handed over, as bytes: who its block producers are, and its name (none: it can prove none yet). */
     claim: Uint8Array;
     proof: Uint8Array;
@@ -97,8 +95,8 @@ const networkOf = (row: Row, address: string): Network => ({
     anyOneProducer: row.any_one_producer,
     lastHeard: Number(row.checkpoint_time) || 0,
     address,
-    picture: keptPicture(row.logo ?? ""),
-    logo: (row.logo ?? "").toLowerCase(),
+    picture: "",
+    hasLogo: !!row.logo,
 });
 
 export type Relay = ReturnType<typeof relayOf>;
@@ -133,17 +131,16 @@ export const relayOf = (plugin: Plugin, exchange: Exchange) => ({
         );
     },
     /**
-     * A NETWORK'S PICTURE ON A DEVICE THAT DID NOT LOOK IT UP: asked of the relay app's plugin (`logo`), which
-     * fetches `branding.<its address>/network_logo` through the host's `outside` call, so ONLY WHERE THE PERSON HAS
-     * PUT THAT HOST ON THEIR LIST OF OUTSIDE HOSTS for the relay app (a browser never asks: the list is the
-     * supervisor's own screen). Shown only if the bytes hash to what the name's proof says, and kept then. Any
-     * refusal, or a plugin without the call: "" (the neutral mark), without a word.
+     * A NETWORK'S PICTURE: asked of the relay app's plugin (`logo`), which resolves it, checks it against what the
+     * network's name proof names, and answers the image and its kind. Where it has to reach the other network it
+     * goes through the host's `outside` call, so only where the person has that host on their list of outside hosts
+     * (a browser never asks: the list is the supervisor's own screen). The page checks nothing and keeps nothing.
+     * Any refusal, no bytes, or a plugin without the call: "" (the neutral mark), without a word.
      */
-    async fetchPicture(network: Pick<Network, "channel" | "logo">): Promise<string> {
-        if (!network.logo) return "";
+    async fetchPicture(network: Pick<Network, "channel" | "hasLogo">): Promise<string> {
+        if (!network.hasLogo) return "";
         try {
-            const bytes = fromPlugin((await plugin.call("logo", { channel: network.channel })) as string);
-            return await provenPicture(bytes, network.logo);
+            return pictureOf((await plugin.call("logo", { channel: network.channel })) as { image: string; content_type: string });
         } catch {
             return "";
         }
@@ -169,7 +166,6 @@ export const relayOf = (plugin: Plugin, exchange: Exchange) => ({
             name: string;
             description: string;
             any_one_producer: boolean;
-            logo?: string;
         };
         return {
             address,
@@ -179,7 +175,6 @@ export const relayOf = (plugin: Plugin, exchange: Exchange) => ({
             anyOneProducer: said.any_one_producer,
             connected: !!said.channel,
             thisNetwork: said.this_network,
-            picture: await provenPicture(got.logo, said.logo ?? ""),
             claim: got.claim,
             proof: got.name,
         };

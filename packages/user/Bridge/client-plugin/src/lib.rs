@@ -242,6 +242,7 @@ async fn known_networks() -> Result<Vec<query::NetworkRow>> {
             any_one_producer: row.any_one_producer,
             changes: row.changes,
             checkpoint_time: row.checkpoint_time,
+            logo: logic::hex(&row.logo),
             tokens: counted.map(|counted| counted.tokens).unwrap_or_default(),
         })
         .collect())
@@ -1338,12 +1339,26 @@ impl ApiHandler for Bridge {
                 status: logic::link_status(row.endorsed, row.any_one_producer).to_string(),
                 changes: row.changes,
                 last_update: row.checkpoint_time,
+                logo: row.logo.clone(),
                 tokens,
                 sent: sent.to_string(),
                 received: received.to_string(),
             });
         }
         Ok(networks)
+    }
+
+    async fn logo(&self, chain: String) -> Result<api::Logo> {
+        own()?;
+        let chain = logic::hex(&chain_of(&chain)?);
+        // THE RELAY APP'S TO FETCH AND TO CHECK (its plugin's `logo`): from that network's own branding host, through
+        // the host's `outside` call, so only where the person has that host on their list; the image must hash to what
+        // the network's name proof says. Nothing is kept here.
+        let Some(row) = known_networks().await?.into_iter().find(|row| row.chain == chain) else {
+            return Ok(api::Logo::default());
+        };
+        let logo = the_carrier().logo(id_bytes(&row.channel)).await?;
+        Ok(api::Logo { image: logo.image, content_type: logo.content_type })
     }
 
     async fn relay_to(&self, address: String, chain: String, back: String) -> Result<api::RelayTo> {

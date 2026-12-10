@@ -16,12 +16,8 @@ const MOST = 32 * 1024;
 
 /** Asking page to window, repeated until answered: "which network are you?" */
 export type Which = { relay: 1; type: "which"; id: string };
-/**
- * Window to asking page: its claim with its proof; its name with its proof (no bytes: it can prove none yet); and
- * its picture as its own branding host serves it (no bytes: none). The picture is shown only if it hashes to what
- * the name's proof says.
- */
-export type Offer = { relay: 1; type: "offered"; id: string; claim: Uint8Array; name: Uint8Array; logo: Uint8Array };
+/** Window to asking page: its claim with its proof; its name with its proof (no bytes: it can prove none yet). */
+export type Offer = { relay: 1; type: "offered"; id: string; claim: Uint8Array; name: Uint8Array };
 /** Window to asking page: it could not say (its relay app's sentence). */
 export type Failed = { relay: 1; type: "failed"; id: string; why: string };
 /**
@@ -47,7 +43,7 @@ export const readMessage = (data: unknown): Message | null => {
         case "which":
             return keys(m, "relay", "type", "id") ? { relay: 1, type: "which", id: m.id } : null;
         case "offered":
-            return keys(m, "relay", "type", "id", "claim", "name", "logo") && bytes(m.claim, 1) && bytes(m.name, 0) && bytes(m.logo, 0) ? { relay: 1, type: "offered", id: m.id, claim: m.claim, name: m.name, logo: m.logo } : null;
+            return keys(m, "relay", "type", "id", "claim", "name") && bytes(m.claim, 1) && bytes(m.name, 0) ? { relay: 1, type: "offered", id: m.id, claim: m.claim, name: m.name } : null;
         case "connect":
             return keys(m, "relay", "type", "id", "claim", "name") && bytes(m.claim, 1) && bytes(m.name, 0) ? { relay: 1, type: "connect", id: m.id, claim: m.claim, name: m.name } : null;
         case "connected":

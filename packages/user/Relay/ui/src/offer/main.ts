@@ -2,8 +2,7 @@
 //
 // "WHICH NETWORK IS THIS?" is answered with this network's own public
 // word, exported by its relay app's plugin (`own_claim`, `export_name`)
-// and its picture from its own branding host: nobody need be signed in
-// and nothing is signed.
+// : nobody need be signed in and nothing is signed.
 //
 // "CONNECT MY NETWORK HERE TOO" (after that page connected this network
 // there, for a person with an account on both): what the asking network
@@ -143,13 +142,7 @@ window.addEventListener("message", (event: MessageEvent) => {
             const claim = fromPlugin(await plugin.call("own_claim", {}));
             // (No name it can prove yet: it is connected unnamed, and named later.)
             const name = await plugin.call("export_name", { changes_known: null }).then(fromPlugin, () => new Uint8Array());
-            // ITS PICTURE, as this network's own branding host serves it (at most 32 KiB; none: no bytes). The asking
-            // page shows it only if it hashes to what the name's proof says.
-            const logo = await fetch(`https://branding.${window.location.host.split(".").slice(1).join(".")}/network_logo`, { credentials: "omit" })
-                .then(async (reply) => (reply.ok ? new Uint8Array(await reply.arrayBuffer()) : new Uint8Array()))
-                .then((got) => (got.length <= 32 * 1024 ? got : new Uint8Array()))
-                .catch(() => new Uint8Array());
-            tell({ relay: 1, type: "offered", id, claim, name, logo });
+            tell({ relay: 1, type: "offered", id, claim, name });
             draw(ANSWERED, answeredTo(asker.network));
         } catch (error) {
             tell({ relay: 1, type: "failed", id, why: plain(error) });

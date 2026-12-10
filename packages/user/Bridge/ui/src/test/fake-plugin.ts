@@ -103,7 +103,7 @@ export class FakePlugin implements BridgePlugin {
     /** What a test adds to what the bridge says of token 12. */
     aboutMore: Partial<About> = {};
     /** The networks this one knows, as their cards show them; and what an offer says beyond the played default. */
-    networkRows: Network[] = [THERE, THIRD].map((chain) => ({ chain, name: "", name_time: 0, same_name: false, provider: "", status: "connected", changes: 0, last_update: 0, tokens: [], sent: "0", received: "0" }));
+    networkRows: Network[] = [THERE, THIRD].map((chain) => ({ chain, name: "", name_time: 0, same_name: false, provider: "", status: "connected", logo: "", changes: 0, last_update: 0, tokens: [], sent: "0", received: "0" }));
     /** How many times `export` still answers that the transfer cannot be proven yet. */
     notReady = 0;
     /** What each chain has proven of its name, and what the relay app could not say of one. */
@@ -124,6 +124,8 @@ export class FakePlugin implements BridgePlugin {
     /** A method that is refused with this text, until a test takes it away. */
     refuse: Partial<Record<keyof Methods, string>> = {};
     /** What the relay app answers when asked for a relay to the network at an address. */
+    /** A network's picture as the plugin answers it, by its id; none: refused. */
+    logos: Record<string, { image: string; content_type: string }> = {};
     relayTo: Record<string, { chain: string; name: string; usable: boolean }> = {};
     /** The hops the page handed back on the person's press (`proceed`), in order. */
     proceeded: string[] = [];
@@ -139,7 +141,7 @@ export class FakePlugin implements BridgePlugin {
     }
     /** The calls that are not the reads of a load. */
     acts() {
-        const reads = ["holdings", "sent", "waiting", "deposits", "provider", "chain", "chains", "sendable", "used_providers", "this_chain", "networks", "relay_to"];
+        const reads = ["holdings", "sent", "waiting", "deposits", "provider", "chain", "chains", "sendable", "used_providers", "this_chain", "networks", "relay_to", "logo"];
         return this.calls.filter((call) => !reads.includes(call.method));
     }
 
@@ -290,6 +292,9 @@ export class FakePlugin implements BridgePlugin {
                 const ids = [...new Set([...this.sentRows.map((row) => row.to_chain), ...this.waitingRows.map((row) => row.from_chain)])];
                 return done(ids.map((id) => this.seen(id)));
             }
+            case "logo":
+                if (!this.logos[String(a.chain)]) throw new Error("not-allowed: the host is not on your list of outside hosts");
+                return done(this.logos[String(a.chain)]);
             case "relay_to": {
                 // (Played: the relay app answers for an address a test names; any other it cannot say, and the page reads relay's list later.)
                 const reached = this.relayTo[String(a.address)];
