@@ -21,7 +21,10 @@
 //! it names are there. A node that starts again goes on from its state
 //! file; a merge that was under way is made again from its inputs.
 //!
-//! Not built: nothing is removed (no set is attested yet).
+//! Removing: between its other work the thread removes the files an
+//! attested set has replaced (`state_delta_prune.rs`: the rule, and why
+//! a stop at any point is safe). The attested set is read from the
+//! state at the head; with none, nothing is removed.
 
 use crate::db::{Database, SharedDatabaseRef};
 use crate::state_delta_set::{Merger, Params, SetAt};
@@ -83,7 +86,9 @@ pub struct MergeThread {
 
 impl MergeThread {
     /// `deltas`: the directory of the node's block deltas.
-    pub fn start(database: SharedDatabaseRef, deltas: PathBuf, params: Params) -> Result<MergeThread, String> {
+    /// `slowest_rate`: bits a second, for the grace time of a replaced
+    /// file (`state_delta_prune.rs`).
+    pub fn start(database: SharedDatabaseRef, deltas: PathBuf, params: Params, slowest_rate: u64) -> Result<MergeThread, String> {
         params.check()?;
         let slot: Slot = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
@@ -91,7 +96,7 @@ impl MergeThread {
         let thread = std::thread::Builder::new()
             .name("state-delta-merge".to_string())
             .spawn(move || {
-                if let Err(e) = run(database, &deltas, params, &thread_slot, &thread_stop) {
+                if let Err(e) = run(database, &deltas, params, slowest_rate, &thread_slot, &thread_stop) {
                     log::error!(target: "psinode", "The merge thread has stopped: {e}");
                 }
             })
@@ -121,13 +126,20 @@ fn publish(slot: &Slot, merger: &Merger) {
     }
 }
 
-fn run(database: SharedDatabaseRef, deltas: &Path, params: Params, slot: &Slot, stop: &AtomicBool) -> Result<(), String> {
+fn run(database: SharedDatabaseRef, deltas: &Path, params: Params, slowest_rate: u64, slot: &Slot, stop: &AtomicBool) -> Result<(), String> {
     let shared = database.attach().map_err(|e| e.to_string())?;
     let mut merger = Merger::open(params, &merged_directory(deltas), Some(&sets_directory(deltas)), Some(&state_file(deltas)))?;
     publish(slot, &merger);
     // For the tests of a stop in the middle of a merge: every merge
     // waits this long with its file written and not yet named.
     merger.pause = std::env::var("PSINODE_RS_TEST_STATE_DELTA_MERGE_LATE_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map(Duration::from_millis);
+    let mut pruner = crate::state_delta_prune::Pruner::new(deltas, slowest_rate);
+    // For the tests of a stop in the middle of a removal: every file's
+    // removal waits this long.
+    pruner.pause = std::env::var("PSINODE_RS_TEST_STATE_DELTA_PRUNE_LATE_MS")
         .ok()
         .and_then(|ms| ms.parse().ok())
         .map(Duration::from_millis);
@@ -142,6 +154,14 @@ fn run(database: SharedDatabaseRef, deltas: &Path, params: Params, slot: &Slot, 
                 .kv_get::<StatusRow, _>(StatusRow::DB, &psibase::status_key())
                 .map_err(|e| e.to_string())?
                 .and_then(|status| status.head);
+            // The attested set: the state at the head has it, and the
+            // block that reveals it is irreversible on this node's chain
+            // by the node's own word (not by a header's).
+            let irreversible = pruner.irreversible();
+            let attested = crate::delta_attest::state(&reading)
+                .ok()
+                .and_then(|row| row.attested.filter(|_| row.attestedAt <= irreversible))
+                .map(|set| (set.through, set.id));
             if let Some(head) = head.filter(|head| next <= head.header.commitNum as u64) {
                 let checkpoint = next as u32;
                 let mut missing = false;
@@ -180,6 +200,11 @@ fn run(database: SharedDatabaseRef, deltas: &Path, params: Params, slot: &Slot, 
                     Err(e) => return Err(format!("checkpoint {checkpoint}: {e}")),
                 }
             }
+            // What an attested set has replaced is removed. (The id of
+            // block N is what the header of N + 1 builds on.)
+            pruner.pass(attested, &merger.names(), &merger.writing(), irreversible, &mut |number| {
+                reading.get_block_header(number + 1).ok().flatten().map(|header| header.previous)
+            });
             drop(session);
         }
         if !done {

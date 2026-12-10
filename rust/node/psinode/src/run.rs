@@ -1053,10 +1053,20 @@ fn run_with(
             };
             params = psinode_native::state_delta_set::Params { fan_out: fan_out as u32, lowest_level: lowest_level as u32, rate };
         }
+        // PROVISIONAL: the slowest supported rate, bits a second, is the
+        // node's until the chain has the parameter (PB-N-O22). A file an
+        // attested set has replaced is kept for the size of that set at
+        // this rate, so that a joiner that began to fetch it can finish.
+        // 0: no wait.
+        let slowest_rate = match std::env::var("PSINODE_RS_STATE_DELTA_SLOWEST_RATE") {
+            Ok(text) => text.trim().parse::<u64>().map_err(|_| format!("PSINODE_RS_STATE_DELTA_SLOWEST_RATE={text}: not bits a second"))?,
+            Err(_) => psinode_native::state_delta_prune::DEFAULT_RATE,
+        };
         psinode_native::state_delta_merger::MergeThread::start(
             shared.share(),
             psinode_native::state_deltas::directory_of(&shared.directory()),
             params,
+            slowest_rate,
         )?
     };
     // What it finished last is read by the node after each block: a

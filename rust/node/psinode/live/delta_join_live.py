@@ -146,7 +146,12 @@ class Live:
         self.args = args
         self.failures = []
         self.nodes = []
-        self.env = {'PSINODE_RS_STATE_DELTA_MERGE': '%d,%d,%d' % (FAN_OUT, LOWEST_LEVEL, args.rate)}
+        # (the slowest supported rate, 1 bit a second: a set an attested
+        # one has replaced is kept for the length of any run. These
+        # phases compare the sets of every checkpoint between nodes;
+        # removing is delta_attest_live.py's phases `prune` and `prune7`)
+        self.env = {'PSINODE_RS_STATE_DELTA_MERGE': '%d,%d,%d' % (FAN_OUT, LOWEST_LEVEL, args.rate),
+                    'PSINODE_RS_STATE_DELTA_SLOWEST_RATE': '1'}
         self.psibase = os.path.join(args.build, 'rust', 'release', 'psibase')
         self.chain_args = None
         self.stop_load = threading.Event()

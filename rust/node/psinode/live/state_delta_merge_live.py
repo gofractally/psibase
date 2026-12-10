@@ -95,7 +95,9 @@ def main():
     psibase = os.path.join(args.build, 'rust', 'release', 'psibase')
     sync = os.path.join(os.path.dirname(args.psinode_rs), 'psinode-rs-delta-sync')
     env = {'PSINODE_RS_STATE_DELTA_MERGE': '%d,%d,%d' % (FAN_OUT, LOWEST_LEVEL, args.rate),
-           'PSINODE_RS_TEST_STATE_DELTA_MERGE_LATE_MS': str(args.late_ms)}
+           'PSINODE_RS_TEST_STATE_DELTA_MERGE_LATE_MS': str(args.late_ms),
+           # (every set is kept: the sets of every checkpoint are compared)
+           'PSINODE_RS_STATE_DELTA_SLOWEST_RATE': '1'}
     nodes = []
     failures = []
     stop_load = threading.Event()

@@ -48,6 +48,7 @@
 //! For tests, `PSINODE_RS_TEST_DELTA_JOIN_PAUSE=STAGE:MS` makes the join
 //! sleep `MS` milliseconds each time it is at `STAGE` (`base`: a chunk of
 //! the set's first delta is written; `merged`: a chunk of a later one;
+//! `proof`: the proof of the attested set is verified and nothing is asked for yet;
 //! `set`: the set is whole and not applied; `applied`: the set is
 //! applied; `tail`: a group of block deltas is applied), after it has
 //! logged `Delta join: at STAGE`. `PSINODE_RS_TEST_DELTA_JOIN_BATCH=N`
@@ -125,6 +126,8 @@ fn attested(settings: &Settings, address: &str, host: &str, genesis: &Checksum25
         .map_err(|e| format!("{address}: the proof of the attested delta set is refused: {e}. Nothing was applied"))?;
     // Kept, for the node that joins from this one.
     crate::delta_proof::keep(&shared, &proof)?;
+    // (for tests: the node this joins from goes on meanwhile)
+    pause_for("proof");
     log::info!(target: "psinode",
         "Delta join: ATTESTED: the delta set at block {} is {}; block {} {} names it and is irreversible (proven at block {}, {} changes of the producers from the chain's first block {})",
         found.set.through,

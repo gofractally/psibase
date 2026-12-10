@@ -322,6 +322,11 @@ pub fn serve(
         Some(number) if number >= 2 => number,
         _ => return fail("after: not a block number".to_string()),
     };
+    // What this stream gives is not removed while it gives it
+    // (`state_delta_prune.rs`): the blocks' deltas from here on, and the
+    // set, which `send_set` holds for itself.
+    use psinode_native::state_delta_prune::{lease, Lease};
+    let held = lease(directory, Lease { set: None, from_block: number });
     let mut first = true;
     // The set first, if it is asked for and there is one: its block, then
     // every delta it names, a chunk a message, read from the files. The
@@ -335,10 +340,12 @@ pub fn serve(
     let mut waited = 0;
     if from_set {
         match send_set(directory, before, put) {
-            Ok(Some(checkpoint)) => {
+            Ok(Some((checkpoint, set_held))) => {
                 number = checkpoint;
                 first = false;
                 keep = Some(checkpoint);
+                held.moved_to(Lease { set: None, from_block: checkpoint });
+                drop(set_held);
             }
             Ok(None) => {}
             Err(Some(reason)) => return fail(reason),
@@ -413,26 +420,55 @@ pub fn serve(
 ///
 /// `before`: the newest set whose checkpoint is below that block, from the
 /// schedules kept beside the sets (`state_delta_set::keep_schedule`);
-/// its deltas are still there, since nothing is removed yet.
-fn send_set(directory: &std::path::Path, before: Option<u32>, put: &dyn Fn(Vec<u8>) -> bool) -> Result<Option<u32>, Option<String>> {
+/// a set an attested one has replaced is there for its grace time, and
+/// for as long as a stream holds it: the stream holds the set it has
+/// chosen and then looks whether it is still there (a removal takes the
+/// schedule first), and chooses again if not. With the checkpoint, what
+/// holds the set: the caller lets go of it when it holds the blocks'
+/// deltas from the checkpoint on.
+fn send_set(
+    directory: &std::path::Path,
+    before: Option<u32>,
+    put: &dyn Fn(Vec<u8>) -> bool,
+) -> Result<Option<(u32, psinode_native::state_delta_prune::LeaseGuard)>, Option<String>> {
     use psinode_native::state_delta_merger::{merged_directory, sets_directory, state_file};
     use psinode_native::state_delta_set::{file_of, schedule_before, set_directory, set_id, Schedule};
+    use psinode_native::state_delta_prune::{lease, Lease};
+    use psinode_native::state_delta_set::schedule_file;
     use std::io::Read;
-    let schedule = match before {
-        Some(before) => match schedule_before(&sets_directory(directory), before) {
-            Some(schedule) => schedule,
-            None => return Ok(None),
-        },
-        None => {
-            let Ok(text) = std::fs::read_to_string(state_file(directory)) else {
-                return Ok(None);
-            };
-            // (the lines about merges that are done before their place are the node's own)
-            Schedule::from_text(&text, |_| Some(())).map_err(Some)?
+    let sets = sets_directory(directory);
+    let mut tries = 0;
+    let (schedule, checkpoint, held) = loop {
+        let schedule = match before {
+            Some(before) => match schedule_before(&sets, before) {
+                Some(schedule) => schedule,
+                // (a node that has made no set yet gives the blocks' deltas alone)
+                None if schedule_before(&sets, u32::MAX).is_none() => return Ok(None),
+                None => {
+                    return Err(Some(format!(
+                        "this node's delta sets below block {before} have been removed: a newer set is attested and has replaced them"
+                    )))
+                }
+            },
+            None => {
+                let Ok(text) = std::fs::read_to_string(state_file(directory)) else {
+                    return Ok(None);
+                };
+                // (the lines about merges that are done before their place are the node's own)
+                Schedule::from_text(&text, |_| Some(())).map_err(Some)?
+            }
+        };
+        let Some(checkpoint) = schedule.checkpoint else {
+            return Ok(None);
+        };
+        let held = lease(directory, Lease { set: Some(checkpoint), from_block: checkpoint });
+        if schedule_file(&sets, checkpoint).exists() {
+            break (schedule, checkpoint, held);
         }
-    };
-    let Some(checkpoint) = schedule.checkpoint else {
-        return Ok(None);
+        tries += 1;
+        if tries == 8 {
+            return Err(Some(format!("the delta set at block {checkpoint} has been removed")));
+        }
     };
     let block = set_directory(&schedule.entries);
     let mut frame = vec![FRAME_SET];
@@ -469,5 +505,5 @@ fn send_set(directory: &std::path::Path, before: Option<u32>, put: &dyn Fn(Vec<u
             }
         }
     }
-    Ok(Some(checkpoint))
+    Ok(Some((checkpoint, held)))
 }

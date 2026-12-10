@@ -1057,7 +1057,12 @@ mod tests {
 /// `attested`: the newest set whose revealing block (`revealedBy`) the
 /// chain of the head says is irreversible; `revealed`: the set revealed
 /// last, which may not be attested yet; `commits`: the commits no reveal
-/// has closed.
+/// has closed. `files`: what the merge thread's last look at the delta
+/// files found (`state_delta_prune.rs`): the bytes in files that stand
+/// (of the attested set, of newer sets, the tail), the bytes in files an
+/// attested set has replaced and that wait (the grace time, a stream),
+/// what was removed since the node started, and the slowest supported
+/// rate the grace time is counted with.
 fn delta_set_attested_status(node: &HttpNode) -> Vec<u8> {
     use psinode_native::db::Database;
     use psinode_native::delta_attest;
@@ -1079,8 +1084,17 @@ fn delta_set_attested_status(node: &HttpNode) -> Vec<u8> {
             .iter()
             .map(|c| format!("{{\"through\":{},\"producer\":\"{}\"}}", c.through, c.producer))
             .collect();
+        let files = {
+            let deltas = psinode_native::state_deltas::directory_of(&shared.directory());
+            let files = psinode_native::state_delta_prune::shared(&deltas);
+            let files = files.lock().unwrap_or_else(|e| e.into_inner());
+            format!(
+                "{{\"standingBytes\":{},\"waitingBytes\":{},\"freedBytes\":{},\"removedFiles\":{},\"slowestRate\":{}}}",
+                files.held.standing_bytes, files.held.waiting_bytes, files.held.freed_bytes, files.held.removed_files, files.rate
+            )
+        };
         Some(format!(
-            "{{\"attested\":{},\"revealed\":{},\"commits\":[{}]}}",
+            "{{\"attested\":{},\"revealed\":{},\"commits\":[{}],\"files\":{files}}}",
             set(&row.attested, row.attestedAt),
             set(&row.revealed, row.revealedAt),
             commits.join(",")

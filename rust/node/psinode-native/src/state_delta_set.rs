@@ -667,6 +667,18 @@ impl Merger {
         &self.merged
     }
 
+    /// Every delta this state names: those that stand, and the merges
+    /// that are done before their place.
+    pub fn names(&self) -> std::collections::BTreeSet<Checksum256> {
+        let standing = self.schedule.entries.iter().map(|entry| entry.made.reference.id);
+        standing.chain(self.ready.values().map(|made| made.reference.id)).collect()
+    }
+
+    /// The files the merges under way are writing.
+    pub fn writing(&self) -> std::collections::BTreeSet<PathBuf> {
+        self.jobs.values().map(|job| job.output.partial.clone()).collect()
+    }
+
     fn job_of(&mut self, decided: &Decided) -> Result<&mut Job, String> {
         let range = (decided.first, decided.last);
         if !self.jobs.contains_key(&range) {

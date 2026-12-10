@@ -34,7 +34,7 @@ Phases (each boots a chain of its own):
          commits of one that signs wrongly, and the block in which it
          includes one itself
 
-  delta_attest_live.py --build <cmake build dir> --psinode-rs <binary> --work <empty dir> [--phases one,seven,keys]
+  delta_attest_live.py --build <cmake build dir> --psinode-rs <binary> --work <empty dir> [--phases one,seven,keys,prune,prune7]
 
 Nothing listens on TCP. The interpreter needs the modules of
 programs/psinode/tests/requirements.txt.
@@ -44,14 +44,16 @@ import hashlib
 import os
 import re
 import signal
+import subprocess
 import sys
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
 sys.path.insert(0, HERE)
 from state_deltas_live import same_state, unix_get, wait  # noqa: E402
-from state_delta_merge_live import sets_of  # noqa: E402
+from state_delta_merge_live import deltas_dir, sets_of, the_set  # noqa: E402
 import delta_join_live  # noqa: E402
 from delta_join_live import SPAN  # noqa: E402
 
@@ -165,11 +167,18 @@ class Live(delta_join_live.Live):
             found += ['%s: %s' % (node.name, line.strip()[-300:]) for line in node.log_text(this_start=False).splitlines() if re.search(pattern, line)]
         return found
 
-    def phase_keys(self):
-        print('--- keys: seven producers (BFT) with keys', flush=True)
-        self.chain('keys')
+    def keyed_seven(self, name, first_words=None, env=None):
+        """A chain of seven BFT producers a to g, each with a secp256k1
+        key of its own. `first_words`: what a node's `misbehave` file
+        says at first (name -> word). `env`: more of a node's
+        environment (name -> dict). (producers, keys, the first
+        checkpoint that is surely after the change)"""
+        first_words = first_words or {}
+        env = env or {}
+        self.chain(name)
         self.packages = ['Minimal', 'Explorer', 'TestUsers', 'AuthSig']
         a = self.node('a', producer=True)
+        a.env.update(env.get('a', {}))
         with open(os.path.join(a.dir, 'misbehave'), 'w') as out:
             out.write('')
         a.env['PSINODE_RS_TEST_DELTA_COMMIT'] = 'file:' + os.path.join(a.dir, 'misbehave')
@@ -184,10 +193,10 @@ class Live(delta_join_live.Live):
             # any producer does.
             word = os.path.join(node.dir, 'misbehave')
             with open(word, 'w') as out:
-                out.write('old-key' if name == 'g' else '')
+                out.write(first_words.get(name, ''))
             node.env['PSINODE_RS_TEST_DELTA_COMMIT'] = 'file:' + word
+            node.env.update(env.get(name, {}))
             producers.append(node.start())
-        f, g = producers[5], producers[6]
         wait('all at a\'s head', lambda: min(p.head()[0] for p in producers) >= a.head()[0] - 2, limit=300)
         self.load(a)
         self.signers = {}
@@ -201,7 +210,14 @@ class Live(delta_join_live.Live):
         self.set_keyed(a, auth(names), [keys[n] for n in ['a', 'b', 'c']])
         wait('seven producers', lambda: self.producers_are(a, names), limit=300)
         changed_at = a.head()[0]
-        first = (changed_at + 2 * SPAN) // SPAN * SPAN + SPAN - 1
+        return producers, keys, (changed_at + 2 * SPAN) // SPAN * SPAN + SPAN - 1
+
+    def phase_keys(self):
+        print('--- keys: seven producers (BFT) with keys', flush=True)
+        producers, keys, first = self.keyed_seven('keys', first_words={'g': 'old-key'})
+        a, f, g = producers[0], producers[5], producers[6]
+        names = [p.name for p in producers]
+        auth = lambda names: [{'name': n, 'auth': keys[n]} for n in names]
         wait('attested under seven', lambda: min((attested_of(p) or (0,))[0] for p in producers) >= first + 6 * SPAN, limit=400)
         last = min(attested_of(p)[0] for p in producers)
         self.every_checkpoint_attested(producers, first, last, 'seven producers with keys')
@@ -357,6 +373,356 @@ class Live(delta_join_live.Live):
         self.end_load()
         self.stop_all()
 
+    # ---- removing the files an attested set has replaced ----
+    def on_disk(self, node):
+        """(bytes in the node's merged deltas, how many, how many blocks'
+        deltas, the checkpoints of the sets it keeps)"""
+        d = deltas_dir(node)
+
+        def sized(directory):
+            total = count = 0
+            try:
+                for f in os.listdir(directory):
+                    if f.endswith('.delta'):
+                        try:
+                            total += os.path.getsize(os.path.join(directory, f))
+                            count += 1
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+            return total, count
+        merged, blocks = sized(os.path.join(d, 'merged')), sized(d)
+        try:
+            kept = sorted(int(f[:8], 16) for f in os.listdir(os.path.join(d, 'sets')) if f.endswith('.state'))
+        except OSError:
+            kept = []
+        return merged[0], merged[1], blocks[1], kept
+
+    def names_on_disk(self, node):
+        d = deltas_dir(node)
+        names = set()
+        for sub in ['', 'merged', 'sets']:
+            try:
+                names |= set(os.path.join(sub, f) for f in os.listdir(os.path.join(d, sub)) if '.partial' not in f and '-partial' not in f)
+            except OSError:
+                pass
+        return names
+
+    def files_of(self, node):
+        return unix_get(node.socket, ATTESTED, timeout=10)['files']
+
+    def held_to_their_names(self, node, what, attested=None, unnamed=None):
+        """Every file the sets `node` keeps name is read and is what its
+        name says (psinode-rs-delta-merge --check); the attested set is
+        among them with the attested id."""
+        tool = os.path.join(os.path.dirname(self.args.psinode_rs), 'psinode-rs-delta-merge')
+        for _ in range(4):
+            # (asked first: the set that is attested now is kept from now on)
+            now = attested or (attested_of(node) if node.running() else None)
+            r = subprocess.run([tool, '--check', deltas_dir(node)], capture_output=True, text=True, timeout=600)
+            if r.returncode == 0:
+                break
+            # (a running node removes files while they are read)
+            time.sleep(1)
+        sets = {int(l.split()[1]): (l.split()[2], int(l.split()[4])) for l in r.stdout.splitlines() if l.startswith('set ')}
+        loose = [int(l.split()[1]) for l in r.stdout.splitlines() if l.startswith('unnamed ')]
+        ok = r.returncode == 0 and bool(sets) and (now is None or sets.get(now[0], ('',))[0] == now[1]) and (unnamed is None or loose == [unnamed])
+        self.check(ok, '%s: every file the %d sets %s keeps name (blocks %s to %s) is there and is of its id and size%s; %s merged deltas that nothing names%s'
+                   % (what, len(sets), node.name, min(sets, default='-'), max(sets, default='-'),
+                      '' if now is None else '; the attested set, at block %d, is among them with the attested id' % now[0],
+                      loose[0] if loose else '?', '' if r.returncode == 0 else ': ' + r.stderr.strip()[-300:]))
+        return sets
+
+    def curve(self, nodes, seconds=None):
+        """Samples what the nodes hold, every 4 s, until told to stop."""
+        rows = []
+        stop = threading.Event()
+        started = time.time()
+
+        def run():
+            while not stop.is_set():
+                row = [time.time() - started]
+                try:
+                    row.append(nodes[0].head()[0])
+                    row.append((attested_of(nodes[0]) or (0,))[0])
+                    status = the_set(nodes[0])
+                    deltas = status.get('deltas') or []
+                    row.append((deltas[0]['last'] if deltas else 0, sum(d['size'] for d in deltas)))
+                    for node in nodes:
+                        merged, count, blocks, kept = self.on_disk(node)
+                        row.append((merged, count, blocks, len(kept)))
+                    rows.append(row)
+                except Exception:
+                    pass
+                stop.wait(4)
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+
+        def end():
+            stop.set()
+            thread.join(30)
+            return rows
+        return end
+
+    def print_curve(self, nodes, rows, what):
+        print('      %s: what is in merged/, sampled (MB; the number of merged deltas; of blocks\' deltas; of sets kept)' % what)
+        print('      %6s %6s %9s %8s %7s  %s' % ('s', 'head', 'attested', 'base to', 'set MB', '  '.join('%-22s' % n for n in nodes)))
+        for row in rows:
+            print('      %6.0f %6d %9d %8d %7.1f  %s' % (row[0], row[1], row[2], row[3][0], row[3][1] / 1e6,
+                                               '  '.join('%7.1f %4d %4d %4d' % (m / 1e6, c, b, k) for m, c, b, k in row[4:])), flush=True)
+
+    RATE = 'PSINODE_RS_STATE_DELTA_SLOWEST_RATE'
+
+    def attested_set_of_join(self, node):
+        found = re.search(r'Delta join: ATTESTED: the delta set at block (\d+)', node.log_text())
+        return int(found.group(1)) if found else None
+
+    def prune_joiners(self, a, slow, genesis, what):
+        """Joiners against a node that removes at once (`a`) and one
+        that waits the grace time (`slow`)."""
+        options = lambda source: ['--delta-sync-from', source.socket, '--trusted-genesis', genesis]
+        # (ii) the grace time: the joiner has the proof of the set at X,
+        # then waits 10 s before it asks for the set; meanwhile newer
+        # sets are attested on the node it joins from.
+        files = self.files_of(slow)
+        g1 = self.node('g1', peers=[a.socket])
+        g1.start(extra=options(slow), env={'PSINODE_RS_TEST_DELTA_JOIN_PAUSE': 'proof:10000'})
+        x = self.attested_set_of_join(g1)
+        line = self.joined_line(g1)
+        now = attested_of(slow)[0]
+        self.check(x is not None and line is not None and int(line[2]) == x and now > x,
+                   '%s, the grace time: g1 took the proof of the set at block %s from %s, waited 10 s, and was then given that set, though the set at block %d had replaced it by then (the node keeps a replaced set for the size of what replaced it at %d bit/s: about %d s here)'
+                   % (what, x, slow.name, now, files['slowestRate'], int(line[4]) * 8 // max(files['slowestRate'], 1) if line else 0))
+        self.follows(g1, a, '%s, the grace time' % what, blocks=4)
+        # ... and from a node that does not wait: the set is gone, the
+        # joiner is told so and takes nothing
+        g2 = self.node('g2', peers=[a.socket])
+        self.refused(g2, options(a), ['have been removed', 'a newer set is attested'], env={'PSINODE_RS_TEST_DELTA_JOIN_PAUSE': 'proof:10000'})
+        merged = os.path.join(g2.dir, 'state', 'state-deltas', 'merged')
+        self.check(not os.path.exists(merged) or not os.listdir(merged), '%s, no grace time: g2, which waited 10 s after the proof, took no delta' % what)
+        # a joiner after the removal is given the new set
+        at = attested_of(a)[0]
+        wait('a has removed what is older', lambda: min(self.on_disk(a)[3], default=0) >= at, limit=60)
+        g3 = self.attested_join('g3', a, [a], a, '%s, after the removal' % what)
+        x3 = self.attested_set_of_join(g3)
+        self.check(x3 is not None and x3 >= at, '%s, after the removal: the set g3 was given, at block %s, is the attested one or newer (%s kept none below block %d when it asked)'
+                   % (what, x3, a.name, at))
+        # (iii) a stream: the joiner takes 500 ms for each chunk of the
+        # base; the node goes on attesting and keeps what it is giving
+        g4 = self.node('g4', peers=[a.socket])
+        g4.spawn(extra=options(a), env={'PSINODE_RS_TEST_DELTA_JOIN_PAUSE': 'base:500'})
+        seen = []
+        deadline = time.time() + 240
+        while time.time() < deadline and g4.child.poll() is None:
+            try:
+                if g4.status() is not None:
+                    break
+            except Exception:
+                pass
+            x4 = self.attested_set_of_join(g4)
+            # (while the set is being taken: once it is whole the stream
+            # is at the blocks' deltas and no longer holds the set)
+            if x4 is not None and 'Delta join: the delta set is applied' not in g4.log_text():
+                try:
+                    seen.append((attested_of(a)[0], x4 in self.on_disk(a)[3]))
+                except Exception:
+                    pass
+            time.sleep(0.5)
+        x4 = self.attested_set_of_join(g4)
+        line = self.joined_line(g4)
+        replaced = [kept for attested, kept in seen if x4 is not None and attested >= x4 + SPAN]
+        self.check(x4 is not None and line is not None and int(line[2]) == x4 and len(replaced) >= 2 and all(replaced),
+                   '%s, a stream: g4 took %s s to take the set at block %s from %s, which removes at once; newer sets were attested meanwhile (seen %d times, to block %d) and the set was kept each time'
+                   % (what, line[1] if line else '?', x4, a.name, len(replaced), max((s[0] for s in seen), default=0)))
+        if x4 is not None:
+            try:
+                wait('the set g4 took is removed', lambda: x4 not in self.on_disk(a)[3], limit=60)
+                self.check(True, '%s, a stream: once it ended, the set at block %d was removed' % (what, x4))
+            except Exception as e:
+                self.check(False, '%s, a stream: %r' % (what, e))
+        self.follows(g4, a, '%s, a stream' % what, blocks=4)
+        return [g1, g3, g4]
+
+    def phase_prune(self):
+        print('--- prune: one producer; the files an attested set has replaced are removed', flush=True)
+        self.chain('prune')
+        a = self.node('a', producer=True)
+        a.env[self.RATE] = '0'
+        a.start()
+        self.boot(a)
+        # b: the default rate; k: keeps everything (as every node did before)
+        b = self.node('b', peers=[a.socket])
+        del b.env[self.RATE]
+        b.start()
+        k = self.node('k', peers=[a.socket]).start()
+        self.load(a)
+        self.heavy(a)
+        end = self.curve([a, b, k])
+        first = wait('a first attested set', lambda: attested_of(a), limit=240)[0]
+        wait('some more', lambda: attested_of(a)[0] >= first + 6 * SPAN, limit=240)
+        genesis = a.api().get_block_header(3)['previous']
+        files = {n.name: self.files_of(n) for n in [a, b, k]}
+        self.check(files['a']['slowestRate'] == 0 and files['b']['slowestRate'] == 15000000 and files['k']['slowestRate'] == 1,
+                   'the slowest supported rate: a 0 (removes at once), b 15,000,000 bit/s (the default), k 1 bit/s (keeps everything)')
+        joined = self.prune_joiners(a, b, genesis, 'one producer')
+
+        # a node that is killed while it removes
+        r = self.node('r', peers=[a.socket])
+        r.env[self.RATE] = '0'
+        late = {'PSINODE_RS_TEST_STATE_DELTA_PRUNE_LATE_MS': '400'}
+        r.start(env=late)
+        self.follows(r, a, 'r', blocks=2)
+        kills = []
+        for round in range(4):
+            at = wait('r has an attested set', lambda: attested_of(r), limit=120)[0]
+            wait('a newer one', lambda: attested_of(r)[0] > at, limit=120)
+            before = self.files_of(r)['removedFiles']
+            time.sleep(0.3 + 0.35 * round)
+            names = self.names_on_disk(r)
+            r.kill()
+            gone = len(names - self.names_on_disk(r))
+            sets = self.held_to_their_names(r, 'r, killed while it removed (round %d)' % (round + 1))
+            kills.append((before, len(sets)))
+            r.start(env=late)
+            wait('r is up', lambda: r.head()[0] > 0, limit=120)
+        r.stop()
+        r.start()
+        self.follows(r, a, 'r, after four kills', blocks=6)
+        at = attested_of(r)[0]
+        wait('r has removed what is older', lambda: min(self.on_disk(r)[3], default=0) >= at, limit=120)
+
+        wait('the base has moved', lambda: time.time() > 0 and attested_of(a)[0] >= first + self.args.prune_blocks, limit=self.args.prune_blocks * 3 + 300)
+        rows = end()
+        self.print_curve(['a (at once)', 'b (15 Mbit/s)', 'k (keeps)'], rows, 'one producer')
+        self.prune_verdict(rows, 'one producer', kept=2)
+        self.note('packages installed meanwhile: %s' % ' '.join(self.installed))
+        self.end_load()
+        time.sleep(3)
+        for node in [a, b, k, r] + joined:
+            self.held_to_their_names(node, 'at the end')
+        final = {n.name: self.files_of(n) for n in [a, b, k, r]}
+        for name, f in final.items():
+            self.note('%s says: %d bytes stand, %d are replaced and wait, %d bytes in %d files were removed since it started'
+                      % (name, f['standingBytes'], f['waitingBytes'], f['freedBytes'], f['removedFiles']))
+        self.check(final['a']['removedFiles'] > 0 and final['a']['waitingBytes'] == 0 and final['k']['removedFiles'] <= final['a']['removedFiles'] and final['k']['waitingBytes'] > 0,
+                   'a has removed files and none waits; on k, which keeps every set, the replaced files wait')
+        self.check(same_state(a, r) and same_state(a, b), 'a, b and r have the same state')
+        self.stop_all()
+
+    def prune_verdict(self, rows, what, kept):
+        """The node that removes at once (the first column) holds a
+        bounded multiple of the current set; the one that keeps
+        everything (column `kept`) only grows."""
+        rows = [row for row in rows if row[2] > 0 and row[3][1] > 0]
+        if len(rows) < 8:
+            return self.check(False, '%s: too few samples (%d)' % (what, len(rows)))
+        keeps = [row[4 + kept][0] for row in rows]
+        counts = [row[4 + kept][1] for row in rows]
+        bases = len(set(row[3][0] for row in rows))
+        self.check(all(y >= x for x, y in zip(keeps, keeps[1:])) and counts[-1] > counts[0],
+                   '%s: on the node that keeps everything merged/ only grew: %.1f MB in %d deltas to %.1f MB in %d' % (what, keeps[0] / 1e6, counts[0], keeps[-1] / 1e6, counts[-1]))
+        # (a base that is being made stands beside the one it replaces:
+        # twice the set, and the deltas of the levels)
+        ratio = max(row[4][0] / row[3][1] for row in rows)
+        self.check(ratio <= 2.6 and rows[-1][4][0] < keeps[-1] and bases >= 3,
+                   '%s: on the node that removes at once merged/ was never more than %.2f times the bytes of the current set (the set: %.1f MB to %.1f MB; the base moved %d times in the samples); at the end %.1f MB against %.1f MB on the node that keeps everything, %d sets kept against %d'
+                   % (what, ratio, rows[0][3][1] / 1e6, rows[-1][3][1] / 1e6, bases - 1, rows[-1][4][0] / 1e6, keeps[-1] / 1e6, rows[-1][4][3], rows[-1][4 + kept][3]))
+
+    def heavy(self, node):
+        """Packages are installed one after another, for as long as the
+        load runs: the state grows by megabytes, so that the base moves."""
+        source = '--package-source=' + os.path.join(self.args.build, 'share', 'psibase', 'packages')
+        self.installed = []
+
+        def run():
+            for package in ['Tokens', 'Symbol', 'Nft', 'Sites', 'Docs', 'Supervisor', 'Evaluations', 'Ipfs', 'Exchange', 'Escrow', 'Favor',
+                            'Contacts', 'Profiles', 'StagedTx', 'Identity', 'Www', 'AuthRecover', 'Registry', 'Chainmail', 'Branding',
+                            'BtcWallet', 'Bridge', 'Relay', 'Host', 'XAdmin']:
+                if self.stop_load.is_set():
+                    return
+                try:
+                    r = subprocess.run([self.psibase, 'install'] + node.node_args() + [source, package], capture_output=True, text=True, timeout=300)
+                    if r.returncode == 0:
+                        self.installed.append(package)
+                except Exception:
+                    pass
+                self.stop_load.wait(6)
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        self.loaders.append(thread)
+
+    def phase_prune7(self):
+        print('--- prune7: seven producers (BFT) with keys; removing; three that never commit', flush=True)
+        # a to f remove at once; g keeps everything
+        env = {name: {self.RATE: '0'} for name in 'abcdef'}
+        producers, keys, first = self.keyed_seven('prune7', env=env)
+        a, g = producers[0], producers[6]
+        self.heavy(a)
+        end = self.curve([a, producers[3], g])
+        wait('attested under seven', lambda: min((attested_of(p) or (0,))[0] for p in producers) >= first + 6 * SPAN, limit=400)
+        genesis = a.api().get_block_header(3)['previous']
+        # a follower with the default rate, for the grace time
+        d2 = self.node('s', peers=[p.socket for p in producers])
+        del d2.env[self.RATE]
+        d2.start()
+        self.follows(d2, a, 's', blocks=2)
+        wait('s has what to give', lambda: (attested_of(d2) or (0,))[0] >= first + 8 * SPAN, limit=300)
+        joined = self.prune_joiners(producers[4], d2, genesis, 'seven producers with keys')
+        wait('the base has moved', lambda: attested_of(a)[0] >= first + self.args.prune_blocks, limit=self.args.prune_blocks * 3 + 300)
+        rows = end()
+        self.print_curve(['a (at once)', 'd (at once)', 'g (keeps)'], rows, 'seven producers with keys')
+        self.prune_verdict(rows, 'seven producers with keys', kept=2)
+        self.note('packages installed meanwhile: %s' % ' '.join(self.installed))
+
+        # three of the seven never commit: no set is attested, and
+        # nothing is removed, ever
+        quiet = producers[4:]
+        for p in quiet:
+            with open(os.path.join(p.dir, 'misbehave'), 'w') as out:
+                out.write('silent')
+        removing = producers[:4]
+
+        def settled():
+            seen = [attested_of(p) for p in producers]
+            time.sleep(3 * SPAN)
+            return seen == [attested_of(p) for p in producers] and seen[0]
+        stuck = wait('nothing more is attested', settled, limit=300)
+        time.sleep(2)
+        names = {p.name: self.names_on_disk(p) for p in removing}
+        removed = {p.name: self.files_of(p)['removedFiles'] for p in removing}
+        sets = {p.name: len(self.on_disk(p)[3]) for p in removing}
+        at = a.head()[0]
+        wait('fifteen checkpoints with four of seven', lambda: min(p.head()[0] for p in producers) >= at + 15 * SPAN and min(max(self.on_disk(p)[3], default=0) for p in removing) >= at + 13 * SPAN, limit=400)
+        now = [attested_of(p) for p in producers]
+        lost = {p.name: sorted(names[p.name] - self.names_on_disk(p))[:3] for p in removing}
+        grown = {p.name: len(self.on_disk(p)[3]) - sets[p.name] for p in removing}
+        self.check(all(n == stuck for n in now), 'e, f and g never commit: after %d more blocks the attested set is still the one at block %d on all seven' % (a.head()[0] - at, stuck[0]))
+        self.check(not any(lost.values()) and all(self.files_of(p)['removedFiles'] == removed[p.name] for p in removing) and min(grown.values()) >= 12,
+                   'and a, b, c and d, which remove at once, removed nothing: every file of %d blocks before is there, and each keeps %s more sets%s'
+                   % (a.head()[0] - at, sorted(set(grown.values())), '' if not any(lost.values()) else '; gone: %r' % lost))
+        opened = [c for c in unix_get(a.socket, ATTESTED, timeout=10)['commits']]
+        self.note('open commits in the state: %d, of %s' % (len(opened), sorted(set(c['producer'] for c in opened))))
+        # they commit again: attesting goes on, and what was kept goes
+        for p in quiet:
+            with open(os.path.join(p.dir, 'misbehave'), 'w') as out:
+                out.write('')
+        wait('attested again', lambda: min((attested_of(p) or (0,))[0] for p in producers) >= max(self.on_disk(a)[3]) - 2 * SPAN and attested_of(a)[0] > stuck[0] + 15 * SPAN, limit=400)
+        after = attested_of(a)[0]
+        wait('a has removed what is older', lambda: min(self.on_disk(a)[3], default=0) >= after, limit=120)
+        self.check(True, 'e, f and g commit again: the set at block %d is attested, and a keeps no set below it (it kept %d sets a moment before)'
+                   % (after, sets['a'] + grown['a']))
+        self.end_load()
+        time.sleep(3)
+        for node in producers + [d2] + joined:
+            self.held_to_their_names(node, 'at the end')
+        for p in [a, g, d2]:
+            f = self.files_of(p)
+            self.note('%s says: %d bytes stand, %d are replaced and wait, %d bytes in %d files were removed since it started'
+                      % (p.name, f['standingBytes'], f['waitingBytes'], f['freedBytes'], f['removedFiles']))
+        self.stop_all()
+
+
     def phase_seven(self):
         print('--- seven: three, then seven producers (BFT)', flush=True)
         self.chain('seven')
@@ -424,6 +790,8 @@ def main():
     parser.add_argument('--pythonpath', default=os.path.join(ROOT, 'external', 'psio', 'python', 'src'),
                         help="where PSIO's Python package is")
     parser.add_argument('--rate', type=int, default=3000000)
+    parser.add_argument('--prune-blocks', type=int, default=240,
+                        help='phases prune and prune7: how many blocks of attested sets the curve covers')
     args = parser.parse_args()
     args.build = os.path.abspath(args.build)
     args.psinode_rs = os.path.abspath(args.psinode_rs)
@@ -440,7 +808,8 @@ def main():
         raise KeyboardInterrupt()
     signal.signal(signal.SIGTERM, bail)
     try:
-        for name, run in [('one', live.phase_one), ('seven', live.phase_seven), ('keys', live.phase_keys)]:
+        for name, run in [('one', live.phase_one), ('seven', live.phase_seven), ('keys', live.phase_keys),
+                          ('prune', live.phase_prune), ('prune7', live.phase_prune7)]:
             if name not in phases:
                 continue
             try:

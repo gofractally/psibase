@@ -62,6 +62,7 @@ pub mod socket;
 pub mod state_delta;
 pub mod state_delta_merge;
 pub mod state_delta_merger;
+pub mod state_delta_prune;
 pub mod state_delta_set;
 pub mod state_deltas;
 pub mod system_context;

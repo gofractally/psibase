@@ -63,6 +63,10 @@ impl Node {
         // signature is changed (and, for the second, the blocks it makes
         // include commits without checking them: `ForkDb`).
         let misbehave = psinode_native::delta_attest::test_misbehaviour();
+        // `silent`: it never commits.
+        if misbehave == "silent" {
+            return;
+        }
         if misbehave == "old-key" {
             claim = self.delta_attest.first_claim.get_or_insert(claim).clone();
         }
@@ -96,6 +100,12 @@ impl Node {
     /// After a block was made or taken: what became attested, and the ids
     /// the producers can now be told.
     pub(crate) fn delta_attest_tick(&mut self) {
+        // The merge thread removes what an attested set has replaced
+        // once this node says the revealing block is irreversible.
+        {
+            let deltas = psinode_native::state_deltas::directory_of(&self.chain.system_context().shared_database.directory());
+            psinode_native::state_delta_prune::note_irreversible(&deltas, self.chain.commit_index());
+        }
         // The merge thread's slot: read, never waited for.
         let finished = self.chain.system_context().delta_set_slot.borrow().as_ref().and_then(|slot| {
             let slot = slot.lock().unwrap_or_else(|e| e.into_inner());
