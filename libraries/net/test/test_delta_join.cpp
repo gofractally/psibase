@@ -197,8 +197,14 @@ namespace
       // `largeSize` bytes
       std::set<BlockNum>           large;
       static constexpr std::size_t largeSize = (2 << 20) + (300 << 10);
+      // The blocks that install a verify service of ordinary size: a
+      // change of the consensus with little in it
+      std::set<BlockNum> changes;
+      // The blocks whose state is within a change of the consensus
+      std::set<BlockNum> within;
 
-      explicit Chain(BlockNum last, std::set<BlockNum> large = {}) : large(std::move(large))
+      explicit Chain(BlockNum last, std::set<BlockNum> large = {}, std::set<BlockNum> changes = {})
+          : large(std::move(large)), changes(std::move(changes))
       {
          nodes.add(producers);
          nodes[0].chain().stateDeltas = true;
@@ -223,9 +229,13 @@ namespace
          {
             if (large.contains(headNum() + 1))
                install(headNum() + 1);
+            else if (changes.contains(headNum() + 1))
+               change(headNum() + 1);
             runFor(ctx, 1s);
             const auto head = chain().get_head_state();
             states.try_emplace(head->blockNum(), stateOf(shared(), head->revision));
+            if (head->nextProducers)
+               within.insert(head->blockNum());
          }
          merge();
       }
@@ -247,6 +257,16 @@ namespace
          }
          setVerify(block, "large-" + std::string(1, static_cast<char>('a' + n % 26)),
                    file.string());
+      }
+      // The block the producer is building, which is block `n`, makes
+      // the K1 module a verify service under another name
+      void change(BlockNum n)
+      {
+         auto* block = nodes.getBlockContext();
+         REQUIRE(block != nullptr);
+         REQUIRE(block->current.header.blockNum == n);
+         setVerify(block, "verify-" + std::string(1, static_cast<char>('a' + n % 26)),
+                   "VerifyK1.wasm");
       }
       void merge()
       {
@@ -1216,9 +1236,10 @@ TEST_CASE("delta join: deltas of several chunks and headers with authCode are jo
          CHECK(get32(frames[0], 1) == 35);
          const auto headDelta = position(frames, sd::frameDelta, 0);
          CHECK(!feed(join, frames, headDelta));
-         refused([&] { join.frame(frames[headDelta]); },
-                 "the delta set at block 35: delta set: the checkpoint is within a change of "
-                 "consensus");
+         CHECK(refused([&] { join.frame(frames[headDelta]); }, "within a change of consensus") ==
+               "the delta set at block 35: delta set: the checkpoint is within a change of "
+               "consensus: such a set cannot be joined from, an older one can");
+         CHECK(join.withinChange() == std::optional{BlockNum{35}});
       }
       CHECK(!stored(part).first.has_value());
       CHECK(stored(part).second.rows == 0);
@@ -1706,6 +1727,261 @@ TEST_CASE("delta join: a node joins over a socket as psinode does at its start",
 
    // The node: it runs the blocks from the trusted one on.
    runsOn(chain, std::move(db), 35, 44);
+}
+
+// A set whose checkpoint is within a change of the consensus cannot be
+// joined from, and the joiner takes the newest set before it by itself
+// (doc/consensus/state-deltas.md, section 12). The chain: a change of the
+// consensus begun at block 30 and another at block 34, so that the sets
+// at blocks 31 and 35 are both within a change and the set at block 27 is
+// not. The trusted block is 38.
+//
+// The first part is by messages alone: with the trusted block's id, what
+// the joiner asks (the text of its request) and what it is answered (the
+// stream's messages) are all that goes in. PSIBASE_TEST_JOIN_FALLBACK_VECTOR
+// names a file they are written to as JSON, with what came of each
+// request and the head and state at the end: the case as a joiner of
+// either node can be run through it.
+TEST_CASE("delta join: a joiner given a set within a change of consensus takes the newest set "
+          "before it",
+          "[deltas][delta-join][fallback]")
+{
+   TEST_START(logger);
+   Chain          chain{40, {}, {30, 34}};
+   const BlockNum trusted = 38;
+   // (what the case stands on)
+   for (BlockNum n : {30u, 31u, 34u, 35u})
+      CHECK(chain.within.contains(n));
+   CHECK(!chain.within.contains(27));
+   for (std::uint32_t checkpoint : {27u, 31u, 35u})
+      CHECK(chain.sets().contains(checkpoint));
+
+   const std::string withinChange =
+       "delta set: the checkpoint is within a change of consensus: such a set cannot be joined "
+       "from, an older one can";
+   CHECK(std::string_view{sd::setWithinChange} == withinChange);
+
+   // One request of the joiner and what came of it
+   struct Step
+   {
+      std::string             request;
+      std::vector<sd::Bytes>  frames;
+      // The messages taken: all a join that ended needed, or those
+      // before the one that was refused
+      std::size_t             taken = 0;
+      std::string             refusal;
+      std::optional<BlockNum> within;
+   };
+   std::vector<Step>       steps;
+   TempDatabase            db;
+   const auto              root = sharedOf(db).root();
+   std::optional<BlockNum> setBefore;
+   sd::Synced              synced;
+   for (bool joined = false; !joined;)
+   {
+      REQUIRE(steps.size() < 3);
+      auto joinOptions      = options(chain.id(trusted), 4);
+      joinOptions.setBefore = setBefore;
+      sd::Join join{sharedOf(db), joinOptions};
+      Step     step{.request = join.request().toText()};
+      // (what a node answers that text with)
+      step.frames = chain.serve(sd::Request::fromText(step.request));
+      try
+      {
+         bool done = false;
+         while (!done)
+         {
+            REQUIRE(step.taken < step.frames.size());
+            done = join.frame(step.frames[step.taken]);
+            ++step.taken;
+         }
+         std::vector<std::string> notes;
+         synced = join.finish(notes);
+         // (the mark is there until whoever runs the join removes it)
+         CHECK(sd::joinIsUnfinished(root));
+         join.unmark();
+         joined = true;
+      }
+      catch (sd::Fault& e)
+      {
+         step.refusal = e.what();
+         step.within  = join.withinChange();
+         // Nothing of the set is applied, and a database that had no
+         // state has no join in it.
+         CHECK(!join.head().has_value());
+         CHECK(!join.isMarked());
+         REQUIRE(step.within.has_value());
+         setBefore = step.within;
+      }
+      if (!joined)
+      {
+         const auto [head, state] = stored(db);
+         CHECK(!head.has_value());
+         CHECK(state.rows == 0);
+         CHECK(!sd::joinIsUnfinished(root));
+      }
+      steps.push_back(std::move(step));
+   }
+   REQUIRE(steps.size() == 3);
+   const auto setOf = [](const Step& step)
+   {
+      REQUIRE(step.frames[0][0] == sd::frameSet);
+      std::uint32_t checkpoint = 0;
+      for (int i = 0; i < 4; ++i)
+         checkpoint |= static_cast<std::uint32_t>(step.frames[0][1 + i]) << (8 * i);
+      return checkpoint;
+   };
+   // The newest set below the trusted block: within the change begun at
+   // block 34. The joiner has all of it before it can tell (the node that
+   // serves offers the newest below a block): it is refused at the delta
+   // of its last block, the message after the set's last piece.
+   CHECK(steps[0].request == "{\"after\":1,\"set\":true,\"before\":38}");
+   CHECK(setOf(steps[0]) == 35);
+   CHECK(steps[0].taken == position(steps[0].frames, sd::frameDelta, 0));
+   CHECK(steps[0].refusal == "the delta set at block 35: " + withinChange);
+   CHECK(steps[0].within == std::optional{BlockNum{35}});
+   // The newest before that one: within the change begun at block 30.
+   CHECK(steps[1].request == "{\"after\":1,\"set\":true,\"before\":35}");
+   CHECK(setOf(steps[1]) == 31);
+   CHECK(steps[1].taken == position(steps[1].frames, sd::frameDelta, 0));
+   CHECK(steps[1].refusal == "the delta set at block 31: " + withinChange);
+   CHECK(steps[1].within == std::optional{BlockNum{31}});
+   // The set at block 27, and the block deltas after it through both
+   // changes, to the block before the trusted one.
+   CHECK(steps[2].request == "{\"after\":1,\"set\":true,\"before\":31}");
+   CHECK(setOf(steps[2]) == 27);
+   CHECK(steps[2].refusal.empty());
+   REQUIRE(synced.set.has_value());
+   CHECK(synced.set->checkpoint == 27);
+   CHECK(synced.deltas == trusted - 1 - 27);
+   CHECK(synced.head == std::optional{std::pair{trusted - 1, chain.id(trusted - 1)}});
+   {
+      const auto [head, state] = stored(db);
+      CHECK(head == std::optional{std::pair{trusted - 1, chain.id(trusted - 1)}});
+      CHECK(state == chain.state(trusted - 1));
+      CHECK(!sd::joinIsUnfinished(root));
+   }
+   if (const char* file = std::getenv("PSIBASE_TEST_JOIN_FALLBACK_VECTOR"))
+   {
+      // (lower-case hex, as the vectors of doc/consensus/vectors have
+      // bytes and ids)
+      const auto hex = [](const auto& bytes)
+      {
+         static const char digits[] = "0123456789abcdef";
+         std::string       out;
+         for (auto b : bytes)
+         {
+            out += digits[static_cast<unsigned char>(b) >> 4];
+            out += digits[static_cast<unsigned char>(b) & 15];
+         }
+         return out;
+      };
+      const auto quoted = [](std::string_view text)
+      {
+         std::string out = "\"";
+         for (char c : text)
+         {
+            if (c == '"' || c == '\\')
+               out += '\\';
+            out += c;
+         }
+         return out + "\"";
+      };
+      const auto&   state = chain.state(trusted - 1);
+      std::ofstream out{file, std::ios::trunc};
+      out << "{\n  \"trusted\": \"" << hex(chain.id(trusted)) << "\",\n  \"steps\": [\n";
+      for (std::size_t i = 0; i < steps.size(); ++i)
+      {
+         const auto& step = steps[i];
+         out << "    {\n      \"request\": " << quoted(step.request) << ",\n      \"frames\": [\n";
+         for (std::size_t f = 0; f < step.frames.size(); ++f)
+            out << "        \"" << hex(step.frames[f]) << "\""
+                << (f + 1 < step.frames.size() ? ",\n" : "\n");
+         out << "      ],\n      \"taken\": " << step.taken << ",\n      \"refused\": "
+             << (step.refusal.empty() ? std::string{"null"} : quoted(step.refusal)) << "\n    }"
+             << (i + 1 < steps.size() ? ",\n" : "\n");
+      }
+      out << "  ],\n  \"head\": {\"number\": " << trusted - 1 << ", \"id\": \""
+          << hex(chain.id(trusted - 1)) << "\"},\n  \"state\": {\"rows\": " << state.rows
+          << ", \"sha256\": \"" << hex(state.hash) << "\"}\n}\n";
+      out.close();
+      REQUIRE(out.good());
+   }
+
+   // A node that answers with the set that was refused, or a later one,
+   // is not asked again: a set from before one that was refused is below
+   // it.
+   {
+      TempDatabase other;
+      auto         joinOptions = options(chain.id(trusted), 4);
+      joinOptions.setBefore    = 35;
+      sd::Join join{sharedOf(other), joinOptions};
+      CHECK(refused([&] { join.frame(steps[0].frames[0]); }, "not below block 35") ==
+            "the delta set is at block 35, which is not below block 35, where a set was asked "
+            "for from before: nothing of it is applied");
+      CHECK(!join.withinChange().has_value());
+      CHECK(!join.isMarked());
+      CHECK(!stored(other).first.has_value());
+      CHECK(stored(other).second.rows == 0);
+   }
+   // What is asked: from before the lower of the two; from before the
+   // block alone where no block is trusted.
+   {
+      TempDatabase other;
+      const auto   asked = [&](sd::JoinOptions joinOptions)
+      {
+         sd::Join join{sharedOf(other), std::move(joinOptions)};
+         return join.request();
+      };
+      CHECK(asked({.fromSet = true, .trustedHead = chain.id(trusted), .setBefore = 39}) ==
+            sd::Request{1, std::nullopt, true, trusted});
+      CHECK(asked({.fromSet = true, .setBefore = 35}) == sd::Request{1, std::nullopt, true, 35});
+      // (with no set asked for, none is)
+      CHECK(asked({.trustedHead = chain.id(trusted), .setBefore = 35}) == sd::Request{});
+   }
+
+   // As psinode joins at its start, over a socket: the same, by itself.
+   DeltaServer server{chain.shared(), chain.deltas()};
+   {
+      TempDatabase viaSocket;
+      const auto   joined = http::deltaJoin(
+          sharedOf(viaSocket), {.from = server.address, .trustedHead = chain.id(trusted)});
+      CHECK(joined.kind == http::DeltaJoined::joined);
+      CHECK(joined.head == trusted - 1);
+      CHECK(joined.fromSet == std::optional{std::uint32_t{27}});
+      CHECK(joined.deltas == trusted - 1 - 27);
+      const auto [head, state] = stored(viaSocket);
+      CHECK(head == std::optional{std::pair{trusted - 1, chain.id(trusted - 1)}});
+      CHECK(state == chain.state(trusted - 1));
+      CHECK(!sd::joinIsUnfinished(sharedOf(viaSocket).root()));
+   }
+   // A node with no set before the one that cannot be joined from: the
+   // join fails with what that node says, nothing applied. (A chain whose
+   // first set, at block 3, is within a change begun at block 3.)
+   {
+      Chain first{8, {}, {3}};
+      CHECK(first.within.contains(3));
+      CHECK(first.sets().contains(3));
+      DeltaServer  firstServer{first.shared(), first.deltas()};
+      TempDatabase none;
+      const auto   why = failed(
+          [&]
+          {
+             http::deltaJoin(sharedOf(none),
+                             {.from = firstServer.address, .trustedHead = first.id(6)});
+          });
+      CHECK(why == firstServer.address +
+                       ": this node's delta sets below block 3 have been removed: a newer set is "
+                       "attested and has replaced them");
+      CHECK(!stored(none).first.has_value());
+      CHECK(stored(none).second.rows == 0);
+      CHECK(!sd::joinIsUnfinished(sharedOf(none).root()));
+   }
+
+   // The node: it runs the blocks from the trusted one on, and its merges
+   // go on from the schedule of the set it joined from (what the two
+   // refused sets left in its files is replaced by its own).
+   runsOn(chain, std::move(db), trusted, 47);
 }
 
 // What a joiner asks, as text
