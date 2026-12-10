@@ -238,4 +238,26 @@ namespace psibase
    {
       return runOriginKey(run);
    }
+
+   auto deltaCommitKey(BlockNum through, AccountNumber producer) -> DeltaCommitKeyType
+   {
+      return std::tuple{deltaCommitTable, nativeTablePrimaryIndex, through, producer};
+   }
+   auto deltaCommitPrefix() -> KeyPrefixType
+   {
+      return std::tuple{deltaCommitTable, nativeTablePrimaryIndex};
+   }
+   auto DeltaCommitRow::key() const -> DeltaCommitKeyType
+   {
+      return deltaCommitKey(through, producer);
+   }
+
+   auto deltaAttestKey() -> KeyPrefixType
+   {
+      return std::tuple{deltaAttestTable, nativeTablePrimaryIndex};
+   }
+   auto DeltaAttestRow::key() -> KeyPrefixType
+   {
+      return deltaAttestKey();
+   }
 }  // namespace psibase
