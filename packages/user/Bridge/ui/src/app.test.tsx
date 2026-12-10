@@ -510,6 +510,16 @@ describe("the Token Bridge's front page", () => {
         out.user = "";
         await show(out);
         expect(out.made("logo")).toEqual([]);
+        // KEPT ON THIS NETWORK (its profile's name is read here): its picture is read here too, for anybody.
+        await act(async () => root?.unmount());
+        document.body.innerHTML = "";
+        const kept = withNetworks();
+        kept.user = "";
+        kept.networkRows[0].display_name = "Closed Network";
+        kept.logos[THERE] = { image: "89504E470102", content_type: "image/png" };
+        await show(kept);
+        expect(kept.made("logo")).toEqual([{ chain: THERE }]);
+        expect(one("send-to-picture")).not.toBeNull();
     });
     it("a network whose profile this network holds is called by its profile's name, as text", async () => {
         const plugin = withNetworks();
