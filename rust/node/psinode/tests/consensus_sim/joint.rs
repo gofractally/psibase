@@ -1,2 +1,429 @@
-#![allow(unused_imports)]
+//! `libraries/net/test/test_consensus.cpp`: changes of the producers and of
+//! the consensus algorithm (joint consensus).
+
 use crate::harness::*;
+use psibase::{BlockHeader, BlockInfo, Checksum256, ConsensusData, DbId, ProducerChangeRecord};
+use psinode_native::fork_db::ProducerSet;
+use psinode_native::fork_db::confirm_block_num;
+use std::collections::BTreeSet;
+
+type Set = (bool, &'static [&'static str]);
+
+const fn c(names: &'static [&'static str]) -> Set {
+    (false, names)
+}
+const fn b(names: &'static [&'static str]) -> Set {
+    (true, names)
+}
+
+fn consensus(set: Set) -> ConsensusData {
+    if set.0 {
+        bft(set.1)
+    } else {
+        cft(set.1)
+    }
+}
+
+/// C++ `transitions`.
+const TRANSITIONS: &[(Set, Set)] = &[
+    (c(&["a"]), c(&["b"])),
+    (c(&["a"]), c(&["a", "b", "c"])),
+    (c(&["a"]), c(&["b", "c", "d"])),
+    (c(&["a"]), b(&["b"])),
+    (c(&["a"]), b(&["a"])),
+    (c(&["a"]), b(&["a", "b", "c", "d"])),
+    (c(&["a"]), b(&["b", "c", "d", "e"])),
+    (c(&["a", "b", "c"]), c(&["a"])),
+    (c(&["a", "b", "c"]), c(&["d"])),
+    (c(&["a", "b", "c"]), c(&["a", "b", "d"])),
+    (c(&["a", "b", "c"]), c(&["a", "d", "e"])),
+    (c(&["a", "b", "c"]), c(&["d", "e", "f"])),
+    (c(&["a", "b", "c"]), c(&["a", "b", "c", "d", "e"])),
+    (c(&["a", "b", "c"]), c(&["a", "b", "d", "e", "f"])),
+    (c(&["a", "b", "c"]), c(&["a", "d", "e", "f", "g"])),
+    (c(&["a", "b", "c"]), c(&["d", "e", "f", "g", "h"])),
+    (c(&["a", "b", "c"]), b(&["a"])),
+    (c(&["a", "b", "c"]), b(&["d"])),
+    (c(&["a", "b", "c"]), b(&["a", "b", "c", "d"])),
+    (c(&["a", "b", "c"]), b(&["a", "b", "d", "e"])),
+    (c(&["a", "b", "c"]), b(&["a", "d", "e", "f"])),
+    (c(&["a", "b", "c"]), b(&["d", "e", "f", "g"])),
+    (c(&["a", "b", "c", "d", "e"]), c(&["a", "b", "c"])),
+    (c(&["a", "b", "c", "d", "e"]), c(&["a", "b", "f"])),
+    (c(&["a", "b", "c", "d", "e"]), c(&["a", "f", "g"])),
+    (c(&["a", "b", "c", "d", "e"]), c(&["f", "g", "h"])),
+    (c(&["a", "b", "c", "d", "e"]), b(&["a", "b", "c", "d"])),
+    (c(&["a", "b", "c", "d", "e"]), b(&["a", "b", "c", "f"])),
+    (c(&["a", "b", "c", "d", "e"]), b(&["a", "b", "f", "g"])),
+    (c(&["a", "b", "c", "d", "e"]), b(&["a", "f", "g", "h"])),
+    (c(&["a", "b", "c", "d", "e"]), b(&["f", "g", "h", "i"])),
+    (c(&["a", "b", "c", "d", "e", "f", "g"]), b(&["a", "b", "c", "d", "e", "f", "g"])),
+    (b(&["a"]), c(&["a"])),
+    (b(&["a"]), c(&["b"])),
+    (b(&["a"]), c(&["a", "b", "c"])),
+    (b(&["a"]), c(&["b", "c", "d"])),
+    (b(&["a"]), b(&["b"])),
+    (b(&["a"]), b(&["a", "b", "c", "d"])),
+    (b(&["a"]), b(&["b", "c", "d", "e"])),
+    (b(&["a", "b", "c", "d"]), c(&["a"])),
+    (b(&["a", "b", "c", "d"]), c(&["b"])),
+    (b(&["a", "b", "c", "d"]), c(&["a", "b", "c"])),
+    (b(&["a", "b", "c", "d"]), c(&["a", "b", "e"])),
+    (b(&["a", "b", "c", "d"]), c(&["a", "e", "f"])),
+    (b(&["a", "b", "c", "d"]), c(&["e", "f", "g"])),
+    (b(&["a", "b", "c", "d"]), c(&["a", "b", "c", "d", "e"])),
+    (b(&["a", "b", "c", "d"]), c(&["a", "b", "c", "e", "f"])),
+    (b(&["a", "b", "c", "d"]), c(&["a", "b", "e", "f", "g"])),
+    (b(&["a", "b", "c", "d"]), c(&["a", "e", "f", "g", "h"])),
+    (b(&["a", "b", "c", "d"]), c(&["e", "f", "g", "h", "i"])),
+    (b(&["a", "b", "c", "d"]), b(&["a"])),
+    (b(&["a", "b", "c", "d"]), b(&["e"])),
+    (b(&["a", "b", "c", "d"]), b(&["a", "b", "c", "e"])),
+    (b(&["a", "b", "c", "d"]), b(&["a", "b", "e", "f"])),
+    (b(&["a", "b", "c", "d"]), b(&["a", "e", "f", "g"])),
+    (b(&["a", "b", "c", "d"]), b(&["e", "f", "g", "h"])),
+    (b(&["a", "b", "c", "d"]), b(&["a", "b", "c", "d", "e", "f", "g"])),
+    (b(&["a", "b", "c", "d"]), b(&["a", "b", "c", "e", "f", "g", "h"])),
+    (b(&["a", "b", "c", "d"]), b(&["a", "b", "e", "f", "g", "h", "i"])),
+    (b(&["a", "b", "c", "d"]), b(&["a", "e", "f", "g", "h", "i", "j"])),
+    (b(&["a", "b", "c", "d"]), b(&["e", "f", "g", "h", "i", "j", "k"])),
+    (b(&["a", "b", "c", "d", "e", "f", "g"]), c(&["a", "b", "c", "d", "e", "f", "g"])),
+    (b(&["a", "b", "c", "d", "e", "f", "g"]), b(&["a", "b", "c", "d"])),
+    (b(&["a", "b", "c", "d", "e", "f", "g"]), b(&["a", "b", "c", "h"])),
+    (b(&["a", "b", "c", "d", "e", "f", "g"]), b(&["a", "b", "h", "i"])),
+    (b(&["a", "b", "c", "d", "e", "f", "g"]), b(&["a", "h", "i", "j"])),
+    (b(&["a", "b", "c", "d", "e", "f", "g"]), b(&["h", "i", "j", "k"])),
+];
+
+/// The rows to run: all of them, or `SIM_ROW=<n>` alone.
+fn rows() -> Vec<usize> {
+    match std::env::var("SIM_ROW") {
+        Ok(text) => vec![text.parse().expect("SIM_ROW is a row number")],
+        Err(_) => (0..TRANSITIONS.len()).collect(),
+    }
+}
+
+fn describe_row(index: usize) -> String {
+    let (start, change) = TRANSITIONS[index];
+    let text = |set: Set| format!("{}: {}", if set.0 { "BFT" } else { "CFT" }, set.1.join(" "));
+    format!("row {index} (SIM_ROW={index}): {} -> {}", text(start), text(change))
+}
+
+/// The same producers and algorithm (C++ `removeServices(...) == ProducerSet(change)`).
+fn same_set(set: &ProducerSet, data: &ConsensusData) -> bool {
+    let expected = ProducerSet::new(data);
+    set.algorithm == expected.algorithm && set.active_producers == expected.active_producers
+}
+
+fn id_of_header(header: &[u8]) -> Checksum256 {
+    BlockInfo::new(psio::from_pssz::<BlockHeader>(header).expect("a header")).blockId
+}
+
+/// What the C++ cases check of the chain at their end.
+fn assert_final(sim: &Sim, row: &str) {
+    sim.assert_one_head();
+    sim.assert_head_is_current(0, secs(0));
+    let state = sim.node(0).chain.get_head_state();
+    let head = &state.info.header;
+    assert!(head.commitNum >= head.blockNum - 2, "{row}\n{}", sim.describe());
+    assert!(state.next_producers.is_none(), "{row}\n{}", sim.describe());
+}
+
+/// C++ "joint consensus", every row.
+#[test]
+fn joint_consensus() {
+    for index in rows() {
+        joint_consensus_row(index);
+    }
+}
+
+fn joint_consensus_row(index: usize) {
+    let row = describe_row(index);
+    note(&row);
+    let (start, change) = (consensus(TRANSITIONS[index].0), consensus(TRANSITIONS[index].1));
+    let mut sim = Sim::new(seed_or(31));
+    sim.add_producers(&start);
+    sim.connect_all();
+    sim.boot(0, &start);
+    sim.run_for(secs(15));
+
+    sim.add_producers(&change);
+    let producing = sim.producing().unwrap_or_else(|| panic!("{row}: nobody is producing\n{}", sim.describe()));
+    sim.set_producers(producing, &change);
+    sim.connect_all();
+    sim.run_for(secs(15));
+
+    assert_final(&sim, &row);
+    let state = sim.node(0).chain.get_head_state();
+    assert!(same_set(&state.producers, &change), "{row}: the producers are {}\n{}", state.producers, sim.describe());
+
+    // The node's records for a light client (LIGHT-RECORDS.md): the first
+    // block, and one record for each change of the producers, the first
+    // block's and this one, with this chain's own headers and a proof of
+    // the kind the outgoing set gives.
+    let chain = &sim.node(0).chain;
+    let first = chain.light_record(DbId::FirstBlock, 2).unwrap().expect("the record of the first block");
+    assert_eq!(id_of_header(&first), chain.get_block_id(2).unwrap(), "{row}");
+    assert_eq!(chain.light_records(DbId::FirstBlock).unwrap().len(), 1, "{row}");
+    assert_eq!(chain.light_record_errors, 0, "{row}: {:?}", chain.last_light_record_error);
+
+    let changes = chain.light_records(DbId::ProducerChange).unwrap();
+    assert_eq!(changes.len(), 2, "{row}");
+    {
+        let record: ProducerChangeRecord = psio::from_pssz(&changes[0].1).unwrap();
+        assert_eq!(changes[0].0, 2, "{row}");
+        assert_eq!((record.start, record.commit, record.end), (2, 2, 2), "{row}");
+        assert_eq!(record.startHeader, first, "{row}");
+        assert_eq!(record.commitHeader, first, "{row}");
+        assert_eq!(record.endHeader, first, "{row}");
+        assert_eq!(record.proofKind, ProducerChangeRecord::END_SIGNATURE, "{row}");
+    }
+    {
+        let record: ProducerChangeRecord = psio::from_pssz(&changes[1].1).unwrap();
+        assert_eq!(changes[1].0, record.start, "{row}");
+        assert!(record.start > 2, "{row}");
+        assert!(record.start <= record.commit && record.commit <= record.end, "{row}");
+        assert_eq!(id_of_header(&record.startHeader), chain.get_block_id(record.start).unwrap(), "{row}");
+        assert_eq!(id_of_header(&record.commitHeader), chain.get_block_id(record.commit).unwrap(), "{row}");
+        assert_eq!(id_of_header(&record.endHeader), chain.get_block_id(record.end).unwrap(), "{row}");
+        let start_header: BlockHeader = psio::from_pssz(&record.startHeader).unwrap();
+        let end_header: BlockHeader = psio::from_pssz(&record.endHeader).unwrap();
+        assert!(start_header.newConsensus.is_some(), "{row}");
+        assert!(start_header.authCode.is_none(), "{row}");
+        assert!(end_header.commitNum >= record.start, "{row}");
+        if is_bft(&start) {
+            assert_eq!(record.proofKind, ProducerChangeRecord::BLOCK_CONFIRM, "{row}");
+            assert_eq!(confirm_block_num(&record.proof), Some(record.commit), "{row}");
+            // the same bytes are the row of blockConfirm
+            assert_eq!(chain.light_record(DbId::BlockConfirm, record.commit).unwrap(), Some(record.proof.clone()), "{row}");
+        } else {
+            assert_eq!(record.proofKind, ProducerChangeRecord::END_SIGNATURE, "{row}");
+        }
+        // The finality part: there if the new set is BFT (this node then
+        // holds a confirm of a block at or after the end).
+        if is_bft(&change) {
+            assert!(record.finality.is_some(), "{row}: no finality part");
+        }
+        if let Some(finality) = &record.finality {
+            assert!(finality.blockNum >= record.end, "{row}");
+            assert_eq!(finality.headers.len() as u32, finality.blockNum - record.end, "{row}");
+            let mut previous = id_of_header(&record.endHeader);
+            for header in &finality.headers {
+                assert_eq!(psio::from_pssz::<BlockHeader>(header).unwrap().previous, previous, "{row}");
+                previous = id_of_header(header);
+            }
+            assert_eq!(previous, chain.get_block_id(finality.blockNum).unwrap(), "{row}");
+            assert_eq!(confirm_block_num(&finality.confirm), Some(finality.blockNum), "{row}");
+            // The row of that block is kept. (Its bytes may be a later
+            // confirm of the same block with more signatures.)
+            let kept = chain.light_record(DbId::BlockConfirm, finality.blockNum).unwrap().expect("the confirm");
+            assert_eq!(confirm_block_num(&kept), Some(finality.blockNum), "{row}");
+        }
+    }
+    // a confirm is only of the block it is the row of
+    for (num, confirm) in chain.light_records(DbId::BlockConfirm).unwrap() {
+        assert_eq!(confirm_block_num(&confirm), Some(num), "{row}");
+    }
+}
+
+/// C++ "joint consensus crash", every row: the nodes are partitioned at
+/// random while the change is made.
+#[test]
+fn joint_consensus_crash() {
+    for index in rows() {
+        joint_consensus_crash_row(index);
+    }
+}
+
+fn joint_consensus_crash_row(index: usize) {
+    let row = describe_row(index);
+    note(&row);
+    let (start, change) = (consensus(TRANSITIONS[index].0), consensus(TRANSITIONS[index].1));
+    let mut sim = Sim::new(seed_or(32));
+    sim.add_producers(&start);
+    sim.connect_all();
+    sim.boot(0, &start);
+    sim.run_for(secs(15));
+
+    let producing = sim.producing().unwrap_or_else(|| panic!("{row}: nobody is producing\n{}", sim.describe()));
+    sim.set_producers(producing, &change);
+    sim.add_producers(&change);
+    sim.partition_subset(0.5);
+    for _ in 0..12 {
+        sim.run_for(secs(10));
+        sim.partition_subset(0.5);
+    }
+
+    sim.connect_all();
+    sim.run_for(secs(30));
+
+    assert_final(&sim, &row);
+    // Whether the change actually happens depends on how the network is partitioned
+    // TODO (C++): Once we have better transaction handling, the change should always
+    // take effect.
+    let state = sim.node(0).chain.get_head_state();
+    assert!(
+        same_set(&state.producers, &start) || same_set(&state.producers, &change),
+        "{row}: the producers are {}\n{}",
+        state.producers,
+        sim.describe()
+    );
+}
+
+/// C++ "fork at commit consensus change".
+#[test]
+fn fork_at_commit_consensus_change() {
+    let mut node = SingleNode::new(&["a", "b", "c", "d"]);
+    let boot = node.head_arg();
+    let transition = make_block_trx(&boot, "d", 3, set_producers_trx(&cft(&["e", "f", "g"])));
+    let block1 = make_block(&transition, "b", 5);
+    let block2 = make_block_confirming(
+        &transition,
+        "c",
+        6,
+        make_block_confirm(&transition, &["b", "c", "d"], Some(&["e", "f"])),
+    );
+    let block3 = make_block_committing(&block2, "e", 7, &block2);
+    node.send_block(&transition);
+    node.send_block(&block1);
+    for producer in ["b", "c", "d"] {
+        node.send(make_prepare(&block1, producer));
+    }
+    node.send_block(&block2);
+    node.send_block(&block3);
+    assert_eq!(node.head_id(), block3.id(), "{}", node.sim.describe());
+}
+
+/// C++ "confirms are dropped after the retention, except those a change
+/// rests on": a row of blockConfirm is dropped once its block's time is
+/// more than the retention behind the newest irreversible block, except
+/// the confirms a producer change record names. A pruning mistake would
+/// delete proofs for good.
+#[test]
+fn confirms_are_dropped_after_the_retention_except_those_a_change_rests_on() {
+    let start = bft(&["a", "b", "c", "d"]);
+    let change = bft(&["a", "b", "c", "e"]);
+    let mut sim = Sim::new(seed_or(33));
+    sim.add_producers(&start);
+    sim.connect_all();
+    sim.boot(0, &start);
+    let retention = secs(5);
+    sim.nodes[0].node_mut().chain.set_confirm_retention(Some(retention));
+    sim.nodes[1].node_mut().chain.set_confirm_retention(None);
+    sim.run_for(secs(15));
+    sim.add_producers(&change);
+    let producing = sim.producing().unwrap();
+    sim.set_producers(producing, &change);
+    sim.connect_all();
+    sim.run_for(secs(60));
+
+    let pruned = &sim.node(0).chain;
+    let whole = &sim.node(1).chain;
+    let time_of = |chain: &psinode_native::fork_db::ForkDb, num: u32| {
+        chain.get_block_by_num(num).unwrap().expect("the block").block.block.header.time.ticks()
+    };
+
+    let changes = pruned.light_records(DbId::ProducerChange).unwrap();
+    assert_eq!(changes.len(), 2);
+    let record: ProducerChangeRecord = psio::from_pssz(&changes[1].1).unwrap();
+    assert_eq!(record.proofKind, ProducerChangeRecord::BLOCK_CONFIRM);
+    // What is never dropped: the confirm each record names as its proof
+    // and the one of its finality part (the first block's record has one
+    // too: the first confirm the node held).
+    let mut kept = BTreeSet::new();
+    for (_, bytes) in &changes {
+        let r: ProducerChangeRecord = psio::from_pssz(bytes).unwrap();
+        if r.proofKind == ProducerChangeRecord::BLOCK_CONFIRM {
+            kept.insert(r.commit);
+        }
+        if let Some(finality) = &r.finality {
+            kept.insert(finality.blockNum);
+        }
+    }
+    assert!(kept.contains(&record.commit));
+
+    let limit = time_of(pruned, pruned.commit_index()) - retention.as_micros() as i64;
+    // the change is older than the retention, so sparing its confirm matters
+    assert!(time_of(pruned, record.commit) < limit);
+    for num in &kept {
+        let row = pruned.light_record(DbId::BlockConfirm, *num).unwrap().unwrap_or_else(|| panic!("kept: {num}"));
+        assert_eq!(confirm_block_num(&row), Some(*num));
+    }
+    let rows = pruned.light_records(DbId::BlockConfirm).unwrap();
+    let mut recent = 0;
+    for (num, _) in &rows {
+        if kept.contains(num) {
+            continue;
+        }
+        assert!(time_of(pruned, *num) >= limit, "row: {num}");
+        recent += 1;
+    }
+    // something newer than the retention is there
+    assert!(recent > 0);
+    // A node that keeps everything has the old ones too
+    let all = whole.light_records(DbId::BlockConfirm).unwrap();
+    assert!(all.len() > rows.len());
+    assert!(time_of(whole, all[0].0) < limit);
+    assert_eq!(pruned.light_record_errors, 0);
+}
+
+/// The code of a verify service: a module that does nothing, different for
+/// each `tag`. (The C++ case installs VerifyK1.wasm and VerifyR1.wasm;
+/// what the code does is not what is tested.)
+fn verify_code(tag: u8) -> Vec<u8> {
+    // (module (memory 1)
+    //   (func (export "start") (param i64))
+    //   (func (export "called") (param i64 i64))
+    //   (func (export "tag") (result i32) (i32.const tag)))
+    let mut code = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+    // types: (i64), (i64 i64), () -> i32
+    code.extend_from_slice(&[0x01, 0x0e, 0x03, 0x60, 0x01, 0x7e, 0x00, 0x60, 0x02, 0x7e, 0x7e, 0x00, 0x60, 0x00, 0x01, 0x7f]);
+    code.extend_from_slice(&[0x03, 0x04, 0x03, 0x00, 0x01, 0x02]);
+    code.extend_from_slice(&[0x05, 0x03, 0x01, 0x00, 0x01]);
+    code.extend_from_slice(&[0x07, 0x18, 0x03]);
+    code.extend_from_slice(b"\x05start\x00\x00\x06called\x00\x01\x03tag\x00\x02");
+    code.extend_from_slice(&[0x0a, 0x0c, 0x03, 0x02, 0x00, 0x0b, 0x02, 0x00, 0x0b, 0x04, 0x00, 0x41, tag & 0x3f, 0x0b]);
+    code
+}
+
+/// C++ "a pending change replaced by a change of the verify services"
+/// (gofractally/psibase#2462). A change that is pending is replaced when a
+/// later block changes the auth services again. The producer lists in
+/// authCode the code that is new against the pending change; a node that
+/// follows the chain must judge the header against the same.
+#[test]
+fn a_pending_change_replaced_by_a_change_of_the_verify_services() {
+    // true: the second verify service is installed in the block after the
+    // first, while that change is pending. false (the control): after the
+    // first change has ended.
+    for replaced in [true, false] {
+        let mut sim = Sim::new(seed_or(34));
+        sim.add("a");
+        sim.add("client");
+        sim.connect_all();
+        sim.boot(0, &cft(&["a"]));
+        sim.run_for(secs(3));
+
+        sim.set_verify(0, "verify-x", verify_code(1));
+        let first = sim.nodes[0].head().header.blockNum + 1;
+        sim.run_for(secs(if replaced { 1 } else { 4 }));
+        sim.set_verify(0, "verify-y", verify_code(2));
+        let second = sim.nodes[0].head().header.blockNum + 1;
+        if replaced {
+            assert_eq!(second, first + 1);
+        }
+        sim.run_for(secs(6));
+
+        let state = sim.node(0).chain.get_head_state();
+        // the producer went on from its own block
+        assert!(state.block_num() >= second + 3, "replaced={replaced}\n{}", sim.describe());
+        // and the node that follows it has the same chain
+        sim.assert_one_head();
+        assert!(state.next_producers.is_none(), "replaced={replaced}");
+        // both services are the chain's verify services
+        let auth = state.producers.auth_state.borrow();
+        let auth = auth.as_ref().expect("the auth state");
+        let names: Vec<_> = auth.services.iter().map(|service| service.codeNum).collect();
+        assert_eq!(names, vec![account("verify-x"), account("verify-y")], "replaced={replaced}");
+    }
+}

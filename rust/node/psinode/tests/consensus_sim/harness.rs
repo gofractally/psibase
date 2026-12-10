@@ -28,7 +28,7 @@
 
 use psibase::{
     AccountNumber, Action, BftConsensus, BlockHeader, BlockInfo, BlockTime, CftConsensus, Checksum256, Claim,
-    CodeRow, Consensus, ConsensusData, GenesisActionData, GenesisService, JointConsensus, MethodNumber,
+    CodeRow, ConsensusData, GenesisActionData, GenesisService, JointConsensus, MethodNumber,
     PendingConsensus, Producer, SignedBlock, SignedTransaction, Tapos, TermNum, TimePointSec, Transaction,
 };
 use psinode::blocknet::ProducerState;
