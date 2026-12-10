@@ -23,6 +23,7 @@
 #include <psibase/api.hpp>
 #include <psibase/db.hpp>
 #include <psibase/nativeTables.hpp>
+#include <psibase/stateDelta.hpp>
 #include <psibase/storageLayout.hpp>
 #include <psio/key.hpp>
 // The engine's test seam for a system that refuses address space
@@ -1415,6 +1416,240 @@ TEST_CASE("the store has the v2 layout", "[storage][psitri][layout]")
    CHECK(s->is_empty(firstLight, span("\x01"), span("\x02")));
    // node-local: the DbId, then the key
    CHECK(text(s->get_local_root(), withByte(0x41, span("node-local"))) == "row");
+}
+
+// doc/consensus/state-deltas.md, sections 2 and 14; header-v2.md, M5, 3
+TEST_CASE("the write log of a block: the covered databases, nested sessions, a second writer",
+          "[storage][psitri][write-log]")
+{
+   SharedDatabase shared(directory("write-log"), config, psibase::storage::open_mode::create_new);
+   auto           writer = shared.createWriter();
+   using Log             = Database::WriteLog;
+   auto record           = [](DbId id, std::string_view key)
+   { return std::pair{id, std::vector<char>(key.begin(), key.end())}; };
+
+   Database db(shared, shared.emptyRevision());
+   auto     session = db.startWrite(writer);
+   // Nothing is kept until it is asked for
+   put(db, DbId::service, "v", "before");
+   CHECK(db.takeWritten().empty());
+
+   db.logWrites(true);
+   put(db, DbId::service, "v", "a");
+   put(db, DbId::native, "v", "b");
+   // A database no delta covers is not logged (writeOnly is events0, the
+   // history index, each node's own)
+   put(db, DbId::writeOnly, "v", "event");
+   put(db, DbId::blockLog, "v", "log");
+   put(db, DbId::blockProof, "v", "proof");
+   // A removal is a record like a put; a row written again has a record
+   // for each write
+   db.kvRemoveRaw(DbId::service, span("a"));
+   {
+      // A nested session that is abandoned takes its records with it
+      auto nested = db.startWrite(writer);
+      put(db, DbId::service, "v", "gone");
+      db.kvRemoveRaw(DbId::native, span("b"));
+   }
+   {
+      auto nested = db.startWrite(writer);
+      put(db, DbId::native, "v", "kept");
+      nested.commit();
+   }
+   // A second writer's records join the log at its end, in their order
+   db.appendWritten(
+       Log{record(DbId::events1, "e1"), record(DbId::events3, "e3"), record(DbId::events1, "e1")});
+   put(db, DbId::service, "v", "after");
+   // A record of a database no delta covers is refused, and none of the
+   // records it came with is kept
+   REQUIRE_THROWS(db.appendWritten(Log{record(DbId::events2, "e2"), record(DbId::writeOnly, "x")}));
+   REQUIRE_THROWS(db.appendWritten(Log{record(DbId::blockLog, "x")}));
+   CHECK(db.takeWritten() == Log{record(DbId::service, "a"), record(DbId::native, "b"),
+                                 record(DbId::service, "a"), record(DbId::native, "kept"),
+                                 record(DbId::events1, "e1"), record(DbId::events3, "e3"),
+                                 record(DbId::events1, "e1"), record(DbId::service, "after")});
+
+   // Taken: the log is empty and goes on
+   CHECK(db.takeWritten().empty());
+   put(db, DbId::service, "v", "next");
+   CHECK(db.takeWritten() == Log{record(DbId::service, "next")});
+   // Records appended in a nested session that is abandoned go with it
+   {
+      auto nested = db.startWrite(writer);
+      db.appendWritten(Log{record(DbId::events2, "e2")});
+   }
+   CHECK(db.takeWritten().empty());
+   {
+      auto nested = db.startWrite(writer);
+      db.appendWritten(Log{record(DbId::events2, "e2")});
+      nested.commit();
+   }
+   CHECK(db.takeWritten() == Log{record(DbId::events2, "e2")});
+
+   // A session that keeps no log keeps none of another writer's records
+   db.logWrites(false);
+   db.appendWritten(Log{record(DbId::events1, "e1")});
+   put(db, DbId::service, "v", "unlogged");
+   CHECK(db.takeWritten().empty());
+   // (and still refuses what is no record of a write log)
+   REQUIRE_THROWS(db.appendWritten(Log{record(DbId::writeOnly, "x")}));
+}
+
+// doc/consensus/state-deltas.md, section 14: the one table of the node's
+// databases and their numbers in a delta.
+// (rust/node/psinode-native/src/state_delta.rs: number_of, database_of,
+// is_covered.)
+TEST_CASE("the databases of a delta and their numbers", "[state-delta][databases]")
+{
+   namespace sd = psibase::state_delta;
+   struct Row
+   {
+      std::uint32_t number;
+      DbId          db;
+      bool          covered;
+   };
+   const Row rows[] = {{0, DbId::native, true},     {1, DbId::service, true},
+                       {2, DbId::writeOnly, false}, {3, DbId::events1, true},
+                       {4, DbId::events2, true},    {5, DbId::events3, true}};
+   for (const auto& row : rows)
+   {
+      INFO("database " << row.number);
+      CHECK(sd::numberOf(row.db) == std::optional{row.number});
+      CHECK(sd::databaseOf(row.number) == std::optional{row.db});
+      CHECK(sd::isCovered(row.db) == row.covered);
+   }
+   CHECK(sd::dbNative == 0);
+   CHECK(sd::dbService == 1);
+   CHECK(sd::dbEvents0 == 2);
+   CHECK(sd::dbEvents1 == 3);
+   CHECK(sd::dbEvents2 == 4);
+   CHECK(sd::dbEvents3 == 5);
+   CHECK(sd::dbLast == 5);
+   // (the numbers services open the index databases by are not these)
+   CHECK(static_cast<std::uint32_t>(DbId::events1) == 17);
+   CHECK(static_cast<std::uint32_t>(DbId::events3) == 19);
+   // The form defines no other number, and no other database of the node
+   // is in a delta
+   CHECK(!sd::databaseOf(6));
+   CHECK(!sd::databaseOf(17));
+   for (auto db : {DbId::blockLog, DbId::blockProof, DbId::prevAuthServices, DbId::subjective,
+                   DbId::nativeSubjective, DbId::temporary})
+   {
+      CHECK(!sd::numberOf(db));
+      CHECK(!sd::isCovered(db));
+   }
+}
+
+// doc/consensus/state-deltas.md, section 14, rule 10: a delta is refused
+// at its first record of database 2 (events0), whatever the record's
+// kind, and what was written before that record is not kept
+TEST_CASE("a delta with events0 is refused when it is applied", "[storage][psitri][state-delta]")
+{
+   namespace sd = psibase::state_delta;
+   SharedDatabase shared(directory("delta-events0"), config,
+                         psibase::storage::open_mode::create_new);
+   auto           writer = shared.createWriter();
+   auto           bytes = [](std::string_view text) { return sd::Bytes(text.begin(), text.end()); };
+   const std::string refusal =
+       "state delta: database 2 (events0) is in the delta and is no part of the chain's state";
+
+   // The state the deltas are applied to: a row in `service`
+   ConstRevisionPtr base;
+   {
+      Database db(shared, shared.emptyRevision());
+      auto     session = db.startWrite(writer);
+      put(db, DbId::service, "old", "row");
+      base = db.getModifiedRevision();
+   }
+   auto delta = [&](sd::Kind kind, bool serviceFirst)
+   {
+      sd::Writer out{7, 7};
+      // (a record of `service` before it: database 1 comes before 2)
+      if (serviceFirst)
+         out.put(sd::dbService, bytes("row"), bytes("new"));
+      if (kind == sd::Kind::put)
+         out.put(sd::dbEvents0, bytes("event"), bytes("value"));
+      else if (kind == sd::Kind::remove)
+         out.remove(sd::dbEvents0, bytes("event"));
+      else
+         out.part(sd::dbEvents0, bytes("event"), sd::Bytes{1, 0, 0});
+      return out.finish();
+   };
+   for (auto kind : {sd::Kind::put, sd::Kind::remove, sd::Kind::part})
+   {
+      for (bool serviceFirst : {false, true})
+      {
+         INFO("kind " << int(kind) << (serviceFirst ? ", after a record of service" : ""));
+         auto file = delta(kind, serviceFirst);
+         // Reading takes it: the form defines the number
+         {
+            sd::Reader  reader{file};
+            std::size_t records = 0;
+            bool        events0 = false;
+            while (auto record = reader.next())
+            {
+               ++records;
+               events0 = events0 || record->database == sd::dbEvents0;
+            }
+            CHECK(records == (serviceFirst ? 2u : 1u));
+            CHECK(events0);
+         }
+         // Applying refuses it
+         {
+            Database db(shared, base);
+            auto     session = db.startWrite(writer);
+            try
+            {
+               sd::apply(db, file);
+               FAIL("the delta was applied");
+            }
+            catch (sd::Fault& e)
+            {
+               CHECK(e.what() == refusal);
+            }
+            // (the record before it was written to the session, which the
+            // caller drops: nothing is published)
+            if (serviceFirst)
+               CHECK(value(db, DbId::service, "row") == "new");
+            CHECK(!db.kvGetRaw(DbId::writeOnly, span("event")));
+         }
+         // The store is as it was
+         Database again(shared, base);
+         auto     reading = again.startRead();
+         CHECK(value(again, DbId::service, "row") == "old");
+         CHECK(!again.kvGetRaw(DbId::writeOnly, span("event")));
+      }
+   }
+
+   // Databases 3 to 5 are the chain's state: the delta rule passes their
+   // records on to the database. (This store has no tree of an index
+   // thread yet, and says so itself; nothing of state_delta refuses.)
+   for (std::uint32_t number : {sd::dbEvents1, sd::dbEvents2, sd::dbEvents3})
+   {
+      INFO("database " << number);
+      sd::Writer out{7, 7};
+      out.put(number, bytes("event"), bytes("value"));
+      auto     file = out.finish();
+      Database db(shared, base);
+      auto     session = db.startWrite(writer);
+      try
+      {
+         auto applied = sd::apply(db, file);
+         // The index threads' databases are in the store: the row is there
+         CHECK(applied.records[0] == 1);
+         auto row = db.kvGetRaw(*sd::databaseOf(number), span("event"));
+         REQUIRE(row);
+         CHECK(std::string(row->begin(), row->end()) == "value");
+      }
+      catch (sd::Fault& e)
+      {
+         FAIL("refused as a delta: " << e.what());
+      }
+      catch (std::exception& e)
+      {
+         CHECK(std::string(e.what()) == "not a chain database");
+      }
+   }
 }
 
 TEST_CASE("psitri persistent subjective survives while session databases reset",
