@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <thread>
+#include <variant>
 
 namespace psibase::http
 {
@@ -283,9 +284,29 @@ namespace psibase::http
          runStream<tcp_stream>(join, address, host, readTimeout, progress);
    }
 
+   namespace
+   {
+      // The set a join was given has its checkpoint within a change of
+      // consensus and cannot be joined from (state_delta::setWithinChange);
+      // nothing was applied.
+      struct WithinChange
+      {
+         BlockNum checkpoint = 0;
+      };
+   }  // namespace
+
+   // One join to the block before `trusted`. `setBefore`: a database with
+   // no state takes the newest set from before this block (the set at it
+   // was refused).
+   static std::variant<DeltaJoined, WithinChange> joinFrom(SharedDatabase          shared,
+                                                           const DeltaSync&        options,
+                                                           const std::string&      address,
+                                                           const std::string&      host,
+                                                           const Checksum256&      trusted,
+                                                           std::optional<BlockNum> setBefore);
+
    DeltaJoined deltaJoin(SharedDatabase shared, const DeltaSync& options)
    {
-      using state_delta::Progress;
       if (!options.from)
       {
          if (options.trustedHead)
@@ -301,7 +322,35 @@ namespace psibase::http
              "operator vouches for. Without one the chain would be the word of the node the "
              "deltas come from");
       const auto& trusted = *options.trustedHead;
-      const auto  number  = blockNumOf(trusted);
+      // A set whose checkpoint is within a change of consensus cannot be
+      // joined from. The join falls back by itself to the newest set
+      // before it, and fails only when the node has none (or not the
+      // deltas after it). Each set that is taken is below the one that
+      // was refused (state_delta::Join holds it to that): this ends.
+      std::optional<BlockNum> setBefore;
+      for (;;)
+      {
+         auto result = joinFrom(shared, options, address, host, trusted, setBefore);
+         if (auto* joined = std::get_if<DeltaJoined>(&result))
+            return *joined;
+         const auto checkpoint = std::get<WithinChange>(result).checkpoint;
+         PSIBASE_LOG(logger(), warning)
+             << "Delta join: the delta set at block " << checkpoint
+             << " is within a change of the producers and cannot be joined from: nothing of it "
+                "was applied. The newest set before it is asked for";
+         setBefore = checkpoint;
+      }
+   }
+
+   static std::variant<DeltaJoined, WithinChange> joinFrom(SharedDatabase          shared,
+                                                           const DeltaSync&        options,
+                                                           const std::string&      address,
+                                                           const std::string&      host,
+                                                           const Checksum256&      trusted,
+                                                           std::optional<BlockNum> setBefore)
+   {
+      using state_delta::Progress;
+      const auto number = blockNumOf(trusted);
       if (number < 3)
          throw Failed("trusted-head " + upperHex(trusted) + " is block " + std::to_string(number) +
                       ": a block after the chain's first is needed");
@@ -311,8 +360,9 @@ namespace psibase::http
       if (const char* text = std::getenv("PSINODE_TEST_DELTA_JOIN_BATCH"))
          if (const auto deltas = std::strtoull(text, nullptr, 10); deltas > 0)
             batch.deltas = deltas;
-      state_delta::Join join{std::move(shared),
-                             {.fromSet = true, .trustedHead = trusted, .batch = batch}};
+      state_delta::Join join{
+          std::move(shared),
+          {.fromSet = true, .trustedHead = trusted, .batch = batch, .setBefore = setBefore}};
       const auto        from   = join.head();
       const bool        marked = join.isMarked();
       if (marked && from)
@@ -375,7 +425,7 @@ namespace psibase::http
                    << "Delta join: the mark of a join that did not finish is removed: the "
                       "database is at the block the join was for";
             }
-            return {.kind = DeltaJoined::atTrusted, .head = head};
+            return DeltaJoined{.kind = DeltaJoined::atTrusted, .head = head};
          }
          const auto behind = target - head;
          // (an unfinished join is continued by deltas however near it is:
@@ -386,7 +436,7 @@ namespace psibase::http
                 << "Delta join: the database is at block " << head << ", " << behind
                 << " blocks before block " << target << ": within delta-sync-threshold ("
                 << options.threshold << "), it catches up by blocks";
-            return {.kind = DeltaJoined::near, .behind = behind, .head = head};
+            return DeltaJoined{.kind = DeltaJoined::near, .behind = behind, .head = head};
          }
       }
       // The peer's block of the trusted block's number, before anything
@@ -420,9 +470,9 @@ namespace psibase::http
                                      << target << " by the block deltas of " << address;
       else
          PSIBASE_LOG(logger(), info)
-             << "Delta join: an empty database; to block " << target
-             << " by a delta set and block deltas of " << address
-             << ". UNATTESTED: the set is that node's word";
+             << "Delta join: an empty database; to block " << target << " by a delta set"
+             << (setBefore ? " from before block " + std::to_string(*setBefore) : std::string{})
+             << " and block deltas of " << address << ". UNATTESTED: the set is that node's word";
       auto lastLogged = std::chrono::steady_clock::now();
       auto due        = [&]
       {
@@ -465,7 +515,17 @@ namespace psibase::http
                break;
          }
       };
-      deltaRunStream(join, address, host, deltaReadTimeout, progress);
+      try
+      {
+         deltaRunStream(join, address, host, deltaReadTimeout, progress);
+      }
+      catch (std::exception&)
+      {
+         // Nothing of that set was applied: the caller takes an older one.
+         if (const auto checkpoint = join.withinChange(); checkpoint && !join.head())
+            return WithinChange{*checkpoint};
+         throw;
+      }
       std::vector<std::string> notes;
       state_delta::Synced      synced;
       try
