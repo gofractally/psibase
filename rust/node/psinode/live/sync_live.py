@@ -7116,6 +7116,13 @@ class Live(cc.Capture):
                 os.remove(path)
         self.save(scenario, cluster, rust_nodes)
 
+    def segment_bytes(self, directory):
+        """The size `database-max-size` is held against: the store's
+        segment file, `state/segs` (the engine's `size_bytes`, the
+        `Storage size` of the node's log). The other files under `state/`
+        (the header, the control blocks, the state deltas) are not in it."""
+        return os.path.getsize(os.path.join(directory, 'state', 'segs'))
+
     def store_bytes(self, directory):
         """The bytes of the files of a node's store."""
         total = 0
@@ -7168,7 +7175,12 @@ class Live(cc.Capture):
         activity(15)
         self.step('rsref follows', lambda: rsref.wait_head(self.head(a)['blockNum'], timeout=240), required=True)
         MIB = 1 << 20
-        needed = self.store_bytes(rsref.dir)
+        # The limit is held against the segment file alone, so it is
+        # worked out from that file and not from everything under
+        # `state/` (which was 160 MiB more on a store of 224 MiB: no node
+        # ever reached a limit taken from the sum).
+        needed = self.segment_bytes(rsref.dir)
+        files = self.store_bytes(rsref.dir)
         m = re.search(r'Storage size (\d+) MiB, may grow to (\d+) MiB', rsref.log_text())
         # Below what a node needs for this chain, by a segment (32 MiB) or
         # more, and above the 128 MiB the engine keeps for removes and
@@ -7176,9 +7188,11 @@ class Live(cc.Capture):
         # made at all, and both nodes end with the engine's error);
         # --storage-full-limit overrides it.
         limit = self.args.storage_full_limit or max(192 * MIB, (needed // (32 * MIB) - 1) * 32 * MIB)
-        self.say('storage-full: a follower of this chain holds %d MiB (its log at start: %s); the limit is %d MiB' % (
-            needed // MIB, m.group(0) if m else '?', limit // MIB))
-        self.report['limit'] = {'reference_store_bytes': needed, 'limit_bytes': limit}
+        self.say('storage-full: the segment file of a follower of this chain is %d MiB (all its store\'s files: %d MiB; its log at start: %s); the limit is %d MiB' % (
+            needed // MIB, files // MIB, m.group(0) if m else '?', limit // MIB))
+        self.check(self.args.storage_full_limit or limit < needed,
+                   'the limit (%d MiB) is below the segment file of a node that holds the chain (%d MiB)' % (limit // MIB, needed // MIB))
+        self.report['limit'] = {'reference_store_bytes': needed, 'reference_files_bytes': files, 'limit_bytes': limit}
         REACHED = r'\[critical\][^\n]*: The database has reached database-max-size: (\d+) MiB of (\d+) MiB\. Stopping\.'
         STOPPED = r'\[critical\][^\n]*: Stopped because the database is full; see database-max-size and database-min-free-space'
 
