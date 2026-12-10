@@ -19,7 +19,7 @@ pub const NOT_IMPLEMENTED: &str = "not implemented in psinode-rs yet";
 
 /// The options of the C++ `psinode` that `psinode-rs` acts on. Everything
 /// else that is given is reported.
-pub const IMPLEMENTED: [&str; 20] = [
+pub const IMPLEMENTED: [&str; 23] = [
     // The node's light records (`psinode_native::fork_db`,
     // `LIGHT-RECORDS.md`): how long a BlockConfirm is kept.
     "confirm-retention",
@@ -47,6 +47,11 @@ pub const IMPLEMENTED: [&str; 20] = [
     "vm-engine",
     // Per value: see `Settings::new`.
     "listen",
+    // The consensus record (`consensus_record.rs`): the wait of a producer
+    // that has none, and the operator's word that ends it.
+    "skip-consensus-record-wait",
+    "consensus-record-wait-min",
+    "consensus-record-wait-max",
 ];
 
 /// The options of `psinode-rs` only (`options::rust_only_options`).

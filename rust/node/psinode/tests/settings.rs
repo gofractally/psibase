@@ -155,6 +155,21 @@ fn every_option_is_acted_on_or_named() {
 }
 
 #[test]
+fn the_consensus_record_options_are_not_named() {
+    let scratch = Scratch::new("consensus-record-options");
+    let (options, startup) = read(
+        &scratch,
+        &["db", "--skip-consensus-record-wait", "--consensus-record-wait-min", "5", "--consensus-record-wait-max", "10"],
+    );
+    let settings = Settings::new(&options, &startup, None).unwrap();
+    assert!(
+        !settings.not_implemented.iter().any(|text| text.contains("consensus-record")),
+        "{:?}",
+        settings.not_implemented
+    );
+}
+
+#[test]
 fn defaults_and_empty_values_are_not_named() {
     let scratch = Scratch::new("defaults");
     let (options, startup) = read(&scratch, &["db"]);
