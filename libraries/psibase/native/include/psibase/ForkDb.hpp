@@ -1036,6 +1036,9 @@ namespace psibase
       }
       void keepDelta(const id_type& id, const BlockContext& ctx)
       {
+         // (a block that was opened before deltas were turned on made none)
+         if (!ctx.makeDelta)
+            return;
          auto path = deltaFile(id);
          std::filesystem::create_directories(path.parent_path());
          auto partial = path;
@@ -1052,9 +1055,16 @@ namespace psibase
          std::filesystem::rename(partial, path);
          deltaRefs[id] = ctx.deltaRef;
       }
-      // What names the delta of `block` as this node made it: what the
-      // header of the next block carries. None for a state with no block
-      // (the first block's header has none).
+      // What names the delta of `block`: what the header of the next block
+      // carries. None for a state with no block (the first block's header
+      // has none).
+      //
+      // It is the reference in the block's entry in the fork database
+      // (doc/consensus/state-deltas.md, section 6), whatever the state
+      // came from: a block this node ran or produced, or a snapshot. The
+      // delta's file is not asked: it may be gone, and a state from a
+      // snapshot never had one. A node without the reference neither runs
+      // nor produces the next block (section 1, rule 6).
       std::optional<StateDeltaRef> deltaOf(const BlockHeaderState* block)
       {
          if (block->blockNum() < 2)
@@ -1062,19 +1072,13 @@ namespace psibase
          auto id = block->blockId();
          if (auto pos = deltaRefs.find(id); pos != deltaRefs.end())
             return pos->second;
-         // After a stop: the file
-         std::ifstream in{deltaFile(id), std::ios::binary};
-         if (!in)
-            throw std::runtime_error(
-                "this node does not have the state delta of block " +
-                std::to_string(block->blockNum()) +
-                " (a state from a snapshot has none): it cannot make or check the next block");
-         std::vector<unsigned char> bytes{std::istreambuf_iterator<char>{in},
-                                          std::istreambuf_iterator<char>{}};
-         auto          ref = state_delta::fileId(bytes).ref;
-         StateDeltaRef result{ref.id, ref.size};
-         deltaRefs[id] = result;
-         return result;
+         // After a stop: the store
+         auto stored = systemContext->sharedDatabase.getDeltaRef(*writer, id);
+         if (!stored)
+            throw std::runtime_error("this node has no reference of the state delta of block " +
+                                     loggers::to_string(id));
+         deltaRefs[id] = *stored;
+         return stored;
       }
 
       // The block in its stored form (doc/consensus/block-sections.md,
@@ -1786,14 +1790,17 @@ namespace psibase
          set_subtree(&pos->second, "received snapshot");
          // The reference of the head's delta is what the snapshot's
          // checksum says. A peer has the bytes; this node names them.
+         std::optional<StateDeltaRef> headDelta;
          if (stateDeltas && hash.headDelta)
-            deltaRefs[id] = *hash.headDelta;
+            headDelta = deltaRefs[id] = *hash.headDelta;
          {
             Database database{systemContext->sharedDatabase, revision};
             auto     session = database.startWrite(writer);
             // The stored revision is the block's entry in the fork database:
-            // the loaded state and the light tree made from it.
-            revision             = database.writeRevision(session, id);
+            // the loaded state, the light tree made from it, and the
+            // reference of the head's delta (section 6a, rule 9: written
+            // with the entry, before the head moves to it).
+            revision             = database.writeRevision(session, id, headDelta);
             pos->second.revision = revision;
          }
          systemContext->sharedDatabase.setHead(*writer, revision);
@@ -2630,13 +2637,19 @@ namespace psibase
       void start_block(A&&... a)
       {
          assert(!blockContext);
+         // The header names this node's delta of the block it builds on.
+         // Read before the block is opened: a node without the reference
+         // does not produce (doc/consensus/state-deltas.md, section 1,
+         // rule 6), and no block is left open.
+         std::optional<StateDeltaRef> previousDelta;
+         if (stateDeltas)
+            previousDelta = deltaOf(head);
          blockContext.emplace(*systemContext, head->revision, writer, true);
          blockContext->keepUiEvents = true;
-         // The header names this node's delta of the block it builds on
          if (stateDeltas)
          {
             blockContext->makeDelta     = true;
-            blockContext->previousDelta = deltaOf(head);
+            blockContext->previousDelta = previousDelta;
          }
          blockContext->start(std::forward<A>(a)...);
          blockContext->callStartBlock();
