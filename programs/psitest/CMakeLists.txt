@@ -64,6 +64,17 @@ add_test(NAME psitest-module-trap COMMAND psitest "${psitest_modules}/trap.wat")
 set_tests_properties(psitest-module-trap PROPERTIES
     PASS_REGULAR_EXPRESSION "test module trapped: .*unreachable" TIMEOUT 60)
 
+# pushStoredBlock: rows a chain made with the node's library are pushed to a
+# tester chain by a module (the twin of rust/node/psitest/tests/stored_block.rs)
+add_executable(psitest-stored-block tests/stored_block.cpp)
+target_include_directories(psitest-stored-block PRIVATE
+    "${CMAKE_SOURCE_DIR}/libraries/psibase/native/tests")
+target_link_directories(psitest-stored-block PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(psitest-stored-block PRIVATE psibase Catch2::Catch2WithMain)
+add_test(NAME psitest-stored-block COMMAND psitest-stored-block)
+set_tests_properties(psitest-stored-block PROPERTIES
+    ENVIRONMENT "PSITEST_EXECUTABLE=$<TARGET_FILE:psitest>" TIMEOUT 120)
+
 # No engine but wasmtime is tried.
 add_test(NAME psitest-module-unknown-import
     COMMAND psitest "${psitest_modules}/unknown-import.wat")
