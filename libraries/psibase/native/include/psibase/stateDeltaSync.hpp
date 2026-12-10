@@ -176,7 +176,9 @@ namespace psibase::state_delta
       // Whether the database held an unfinished join, or holds this one
       bool isMarked() const;
       // The mark is removed: for a join that found the database at the
-      // block it was for already, with a mark that was left
+      // block it was for already, with a mark that was left. (`finish`
+      // is at the test stage `unmark` before it removes the mark:
+      // pauseFor.)
       void unmark();
       // The checkpoint of the set this join was given and refused because
       // it is within a change of consensus (setWithinChange): nothing of
@@ -235,4 +237,12 @@ namespace psibase::state_delta
       // the delta of its last block
       std::optional<Taking> _whole;
    };
+
+   // For tests, PSINODE_TEST_DELTA_JOIN_PAUSE=STAGE:MS (the Rust node's
+   // PSINODE_RS_TEST_DELTA_JOIN_PAUSE): a join sleeps MS milliseconds
+   // each time it is at STAGE, after it has logged `Delta join: at
+   // STAGE`. The stages are those of psibase/deltaJoin.hpp; `unmark` is
+   // Join::finish's: the join has ended at its block and the mark of an
+   // unfinished join is still there, about to be removed.
+   void pauseFor(std::string_view stage);
 }  // namespace psibase::state_delta
