@@ -350,7 +350,20 @@ namespace psibase::net
          Base::on_produce_block(state);
          if (is_cft())
          {
-            update_match_index(self, state->blockNum());
+            // The leader's own block counts for a set as a follower's
+            // confirmation does: when it signs for it under the claim
+            // that set has for it. (The confirmation is not sent.)
+            bool producer = false;
+            for_each_key(
+                [&](const Claim& k)
+                {
+                   producer = true;
+                   if (signs(ConfirmMessage{current_term, self, state->blockNum(), k}))
+                      update_match_index(self, k, state->blockNum());
+                });
+            // (a chain with no producers yet: its first blocks)
+            if (!producer)
+               update_match_index(self, Claim{}, state->blockNum());
          }
       }
       void on_accept_block(const BlockHeaderState* state)
@@ -362,10 +375,29 @@ namespace psibase::net
          }
       }
       // ------------------- Implementation utilities ----- -----------
-      void update_match_index(producer_id producer, block_num match)
+      // Whether this node signs `message` under the claim it names: whether
+      // it holds that claim's key.
+      template <typename Msg>
+      bool signs(const Msg& message)
       {
-         auto jointCommitIndex = std::min(update_match_index(producer, match, 0),
-                                          update_match_index(producer, match, 1));
+         try
+         {
+            network().sign_message(message);
+            return true;
+         }
+         catch (std::exception&)
+         {
+            return false;
+         }
+      }
+      // `claim`: the claim the confirmation is signed under. It counts for
+      // a set whose claim for the producer that is (as bft.hpp counts a
+      // prepare or a commit): a producer whose claim differs between the
+      // two sets confirms under each.
+      void update_match_index(producer_id producer, const Claim& claim, block_num match)
+      {
+         auto jointCommitIndex = std::min(update_match_index(producer, claim, match, 0),
+                                          update_match_index(producer, claim, match, 1));
          if (jointCommitIndex == std::numeric_limits<BlockNum>::max())
          {
             assert(active_producers[0]->size() == 0);
@@ -380,11 +412,14 @@ namespace psibase::net
             consensus().set_producers(chain().getProducers());
          }
       }
-      BlockNum update_match_index(producer_id producer, BlockNum confirmed, std::size_t group)
+      BlockNum update_match_index(producer_id  producer,
+                                  const Claim& claim,
+                                  BlockNum     confirmed,
+                                  std::size_t  group)
       {
          if (active_producers[group])
          {
-            if (auto idx = active_producers[group]->getIndex(producer))
+            if (auto idx = active_producers[group]->getIndex(producer, claim))
             {
                match_index[group][*idx] = std::max(match_index[group][*idx], confirmed);
             }
@@ -558,11 +593,19 @@ namespace psibase::net
          voted_for = self;
          votes_for_me[0].clear();
          votes_for_me[1].clear();
-         if (active_producers[0]->isProducer(self) || active_producers[0]->size() == 0)
+         // Its own vote counts for a set as any vote does: when it signs
+         // its request under the claim that set has for it.
+         auto signsUnder = [&](const std::optional<Claim>& claim)
+         {
+            return claim &&
+                   signs(RequestVoteRequest{current_term, self, chain().get_head()->blockNum,
+                                            chain().get_head()->term, *claim});
+         };
+         if (active_producers[0]->size() == 0 || signsUnder(active_producers[0]->getClaim(self)))
          {
             votes_for_me[0].push_back(self);
          }
-         if (active_producers[1] && active_producers[1]->isProducer(self))
+         if (active_producers[1] && signsUnder(active_producers[1]->getClaim(self)))
          {
             votes_for_me[1].push_back(self);
          }
@@ -620,7 +663,7 @@ namespace psibase::net
          {
             if (_state == producer_state::leader)
             {
-               update_match_index(response.follower_id, response.head_num);
+               update_match_index(response.follower_id, response.signer, response.head_num);
             }
          }
          // otherwise ignore out-dated response
@@ -712,7 +755,10 @@ namespace psibase::net
             for (auto i : {0, 1})
             {
                auto& votes = votes_for_me[i];
-               if (active_producers[i] && active_producers[i]->isProducer(response.voter_id) &&
+               // (a vote counts for a set when it is signed under the
+               // claim that set has for the voter)
+               if (active_producers[i] &&
+                   active_producers[i]->getIndex(response.voter_id, response.signer) &&
                    std::find(votes.begin(), votes.end(), response.voter_id) == votes.end())
                {
                   votes.push_back(response.voter_id);
