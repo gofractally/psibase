@@ -27,6 +27,9 @@
 # PRODUCERS: the producers chain A changes to in step 4, as the JSON list
 # `setConsensus` takes ([{"name":..,"auth":{..}},..]); every one of them
 # must be running and joined. Without it: the one producer again.
+# CHANGE_ARGS: carrier arguments for step 4; --wait-checkpoint has that
+# message proven by its checkpoint, so the checkpoint proof carries the
+# change.
 set -euo pipefail
 BUILD=$(cd "${1:?usage: claims.sh <build-dir> <work-dir> <out-dir>}" && pwd -P)
 WORK=${2:?usage: claims.sh <build-dir> <work-dir> <out-dir>}
@@ -100,7 +103,7 @@ for _ in $(seq 1 60); do
 done
 SEQ=$(query $A relay "sent(toChain: \"$ID_B\")" | field sent)
 send "after a change"
-carried 4-change "$SEQ"
+carried 4-change "$SEQ" ${CHANGE_ARGS:-}
 
 echo "== 5: a message by its own block, the channel having followed the change"
 SEQ=$(query $A relay "sent(toChain: \"$ID_B\")" | field sent)
