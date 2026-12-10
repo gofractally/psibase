@@ -14,13 +14,18 @@ namespace SystemService
    // ------------------------------------------------------------------
    // The stored block (doc/consensus/block-sections.md, section 11)
    //
-   //   row  = 01  le32(n) header  proofHash(32)  part part part
+   //   row  = 01  le32(n) header  proofHash(32)  part part part  [01 le32(n) bytes]
    //   part = 00 | 01 le32(n) bytes | 02 le32(n) le32(m) bytes
    //
    // The three parts are the block's transactions, its subjective data and
    // its proofs; `02` is a deflated part of m bytes that is n bytes once
    // inflated. Nothing here inflates or decodes a part: the header is plain
    // and each part says how long it is.
+   //
+   // A FOURTH PART may follow the proofs: the block's record of failed
+   // index events (doc/consensus/header-v2.md, section 10, S8). It is
+   // there only for a block that has one, and is always `01` (as it is):
+   // `00` and `02` are not forms of it. Nothing follows it.
    //
    // This is the form of every row of the block log. blockLogHeaderSlice
    // below is what the block log's headers are read through.
@@ -43,12 +48,15 @@ namespace SystemService
       std::span<const char> header;
       // transactions, subjective data, proofs
       std::array<StoredRowPart, 3> parts;
+      // The record of failed index events, if the row has one
+      std::optional<StoredRowPart> failedEvents;
    };
 
    /// The layout of a stored block's row, or nothing if the bytes are not
    /// one: another form byte (a block's PSSZ, as rows were before, among
    /// them), a row that ends in the middle of anything, a part of an
-   /// unknown kind, bytes after the last part. What is inside the header
+   /// unknown kind, bytes after the last part. A row ends after its proofs
+   /// part, or after a fourth part of kind 01. What is inside the header
    /// and the parts is not looked at.
    inline std::optional<StoredRow> readStoredRow(std::span<const char> row)
    {
@@ -105,7 +113,17 @@ namespace SystemService
          part.stored = static_cast<std::uint32_t>(pos - start);
       }
       if (left() != 0)
-         return std::nullopt;
+      {
+         // The fourth part: `01 le32(n) bytes`, and nothing after it.
+         const auto    start = pos;
+         StoredRowPart part;
+         part.kind = static_cast<std::uint8_t>(row[pos++]);
+         if (part.kind != 1 || !le32(part.size) || left() != part.size)
+            return std::nullopt;
+         pos += part.size;
+         part.stored         = static_cast<std::uint32_t>(pos - start);
+         result.failedEvents = part;
+      }
       return result;
    }
 

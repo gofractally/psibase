@@ -371,7 +371,7 @@ impl TestChain {
         let proof = relay_core::BlockProof {
             changes: following.iter().map(|change| self.change_proof(change)).collect(),
             consensus: psio::to_pssz(&joint),
-            headers: (number..=confirmed).map(|block| psio::to_pssz(&self.header(block))).collect(),
+            headers: (number..=confirmed).map(|block| self.header_bytes(block)).collect(),
             confirm: self.confirm(confirmed),
             from: if following.is_empty() { None } else { from },
         };

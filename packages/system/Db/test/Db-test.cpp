@@ -227,6 +227,45 @@ TEST_CASE("bytes that are not a stored block")
    auto header = unhex(stored_row_vectors::rows[0].header);
    row[1 + 4 + header.size() + 32] = 3;
    CHECK(!readStoredRow(row).has_value());
+   // A FOURTH PART: the block's record of failed index events
+   // (doc/consensus/header-v2.md, S8). `01 le32(n) bytes` after the
+   // proofs part, and nothing else: a row without it is as it was.
+   for (const auto& vector : stored_row_vectors::rows)
+   {
+      auto plain = unhex(vector.row);
+      auto read  = readStoredRow(plain);
+      REQUIRE(read.has_value());
+      CHECK(!read->failedEvents.has_value());
+
+      auto with = plain;
+      for (char byte : {'\x01', '\x03', '\x00', '\x00', '\x00', '\x00', '\x02', '\x00'})
+         with.push_back(byte);
+      auto fourth = readStoredRow(with);
+      REQUIRE(fourth.has_value());
+      REQUIRE(fourth->failedEvents.has_value());
+      CHECK(fourth->failedEvents->kind == 1);
+      CHECK(fourth->failedEvents->size == 3);
+      CHECK(fourth->failedEvents->stored == 8);
+      CHECK(fourth->parts == read->parts);
+      CHECK(fourth->header.size() == read->header.size());
+      // The header is read from where it was.
+      CHECK(storedRowHeaderBytes(with) == unhex(vector.header));
+
+      // Not a form of the fourth part: 00, 02; a length that is not the
+      // rest of the row; a byte after it.
+      for (char kind : {'\x00', '\x02', '\x03'})
+      {
+         auto other                = with;
+         other[plain.size()]       = kind;
+         CHECK(!readStoredRow(other).has_value());
+      }
+      auto shorter = with;
+      shorter.pop_back();
+      CHECK(!readStoredRow(shorter).has_value());
+      auto longer = with;
+      longer.push_back('\x00');
+      CHECK(!readStoredRow(longer).has_value());
+   }
 }
 
 
