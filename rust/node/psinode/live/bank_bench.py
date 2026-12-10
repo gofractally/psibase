@@ -923,6 +923,14 @@ class Chain:
         _, whole = self.scan(2, self.head() - 1, 0)
         chain = {'blocks': whole['blocks'], 'transactions': whole['transactions'], 'bank_transfers': whole['transfers'],
                  'block_bytes': whole['block_bytes'], 'proof_bytes': whole['proof_bytes'], 'through': whole['to']}
+        # --from-dir: set and deltas are taken from a node started on that
+        # directory (one that kept every block's delta: a producer that
+        # prunes has only those after the attested set)
+        source, source_pid = self.socket, None
+        if a.from_dir:
+            source_pid, _ = self.follower(a.from_dir, [])
+            source = os.path.join(a.from_dir, 'socket')
+            self.wait_head(source, source_pid, self.head() - 1, 900)
         for way in a.ways.split(','):
             directory = os.path.join(self.work, 'sync-' + way)
             subprocess.run(['rm', '-rf', directory])
@@ -932,7 +940,8 @@ class Chain:
             pid = None
             try:
                 if way in ('set', 'deltas'):
-                    argv = [sync_tool] + (['--block-deltas'] if way == 'deltas' else []) + [directory, self.socket]
+                    argv = [sync_tool] + (['--block-deltas'] if way == 'deltas' else []) + [directory, source]
+                    out['source'] = a.from_dir or 'the producer'
                     before = os.times()
                     t = time.time()
                     r = subprocess.run(argv, capture_output=True, text=True, timeout=a.limit)
@@ -1037,6 +1046,8 @@ class Chain:
             self.result(out)
             if not a.keep:
                 subprocess.run(['rm', '-rf', directory])
+        if source_pid:
+            self.stop_pid(source_pid)
 
     def offline(self):
         """psinode-rs-delta-bench on the stopped producer's directory: no
@@ -1126,6 +1137,7 @@ def main():
     p.add_argument('--follow', type=int, default=0, help='set, deltas, join: then follow as a peer for this many seconds')
     p.add_argument('--source', type=int, default=1, help='join: the deltas are taken from this producer (0: the one that booted)')
     p.add_argument('--keep', action='store_true')
+    p.add_argument('--from-dir', default='', help='set, deltas: from a node started on this directory instead of the producer')
     p = sub.add_parser('offline', help='psinode-rs-delta-bench on the stopped producer\'s directory')
     p.add_argument('--ways', default='set,deltas,replay-noproofs,replay')
     p.add_argument('--ranges', default='')
