@@ -21,6 +21,7 @@
 #include <psibase/http.hpp>
 #include <psibase/log.hpp>
 #include <psibase/node.hpp>
+#include <psibase/node_status.hpp>
 #include <psibase/prefix.hpp>
 #include <psibase/serviceEntry.hpp>
 #include <psibase/storageDiagnostics.hpp>
@@ -2589,6 +2590,19 @@ void run(const std::string&              db_path,
       http_config->delta_stream = http::deltaStreamConfig(
           system->sharedDatabase,
           psibase::state_delta::deltasDirectory(system->sharedDatabase.directory()));
+
+      // What the node says about itself, with the Rust node's names:
+      // read on the node's thread, between two events (not while a block
+      // executes).
+      http_config->get_rs_status = [&chainContext, &node](auto callback)
+      {
+         boost::asio::post(chainContext,
+                           [&node, callback = std::move(callback)]()
+                           {
+                              callback([text = psibase::net::rsStatus(node)]() mutable
+                                       { return std::vector<char>(text.begin(), text.end()); });
+                           });
+      };
 
       http_config->get_metrics = [sharedState](auto callback)
       {
