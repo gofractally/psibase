@@ -712,3 +712,36 @@ fn a_services_writes_to_the_rows_of_attesting_are_as_the_vectors_say() {
     println!("{} cases: {refused} refused, {nothing} that change nothing", cases.len());
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// L4 of doc/consensus/header-v2.md, for a transaction: a claim that
+/// names no service is refused whatever its proof, the empty one too. A
+/// transaction's claim is checked by calling the service it names, and
+/// there is none (doc/consensus/vectors/claim-without-service.json).
+#[test]
+fn a_transactions_claim_that_names_no_service_is_refused() {
+    let vectors: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../doc/consensus/vectors/claim-without-service.json")).unwrap();
+    let chain = Chain::new("claim-without-service");
+    let mut cases = 0;
+    for case in vectors["cases"].as_array().unwrap() {
+        if case["where"] != "a transaction's claim" {
+            continue;
+        }
+        cases += 1;
+        assert_eq!(case["outcome"], "refused");
+        let transaction = Transaction {
+            tapos: Default::default(),
+            actions: vec![Action { sender: conf(), service: conf(), ..Default::default() }],
+            claims: vec![Claim::default()],
+        };
+        let trx = Rc::new(SignedTransaction {
+            transaction: psio::pssz::Nested::new(&transaction).unwrap(),
+            proofs: vec![unhex(case["proof"].as_str().unwrap())],
+            subjectiveData: None,
+        });
+        let bc = chain.block();
+        let (_trace, result) = bc.verify_proof(&trx, 0, None, &[0u8; 32]);
+        assert!(result.is_err(), "a proof of {:?} was taken", case["proof"]);
+    }
+    assert_eq!(cases, 2);
+}

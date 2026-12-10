@@ -109,6 +109,11 @@ pub fn packed_signed_block_header_bytes(signed: &[u8]) -> Result<&[u8], PackedHe
 pub const NOT_EXACT: psio::pssz::PsszError =
     psio::pssz::PsszError::new("its bytes are not exactly the packing of what they hold");
 
+/// The refusal of a proof of any bytes for a claim that names no service
+/// (L4 of doc/consensus/header-v2.md): such a claim has exactly the empty
+/// proof.
+pub const NO_SERVICE_PROOF: &str = "a claim that names no service has the empty proof";
+
 /// Why bytes are not a packed [`BlockHeader`]
 /// ([`header_without_auth_code`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

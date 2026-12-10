@@ -306,6 +306,46 @@ release build, an M-series Mac): a `SignedBlock` of 1,000 transactions,
 109 us: 25 us more a block, against 620 us for one SHA-256 of its
 bytes. So every object is checked whole, always.
 
+**L4. A claim that names no service has exactly the empty proof.** A
+claim is `{service, rawData}`; a proof is the bytes that are checked
+against it by calling `service`. A claim with `service` 0 (a producer
+without a key has `{0, empty}` in the producers' set) names no service:
+nothing is called, and its proof is the empty byte string and no other.
+A proof of one byte or more for such a claim is refused, wherever a
+proof is held to a claim:
+
+| Where | Refused means | Objective |
+|---|---|---|
+| A block's signature (`SignedBlock.signature`), producer without a key | the block is refused | yes: every node that runs the block checks it (a node that catches up on hash links checks the linked blocks' signatures as the link rule says) |
+| A commit to a delta set (`DeltaCommit.proof`) | the block that holds it is refused; a commit that came as message 48 is dropped | yes |
+| A signed peer message (prepare, commit, view change, ...) and each signature inside a `BlockConfirm` | the check of that signature fails, and the node does with the message or the `BlockConfirm` what it does with any signature that does not verify | yes for a `BlockConfirm` that a block or a proof carries |
+| A block signature in a snapshot's headers | the header is refused | (a snapshot load) |
+| A transaction's claim | refused WHATEVER the proof, the empty one too: a transaction's claim is checked by calling the service it names, and there is none. Not new | yes, for a node that verifies transaction proofs; when a producer takes the transaction (speculative), in a block, and on replay it is the same call. A node set to take the producers' word for transaction proofs (`verify_transaction_proofs` off) checks only that there are as many proofs as claims |
+| A state signature in a snapshot's footer | refused whatever the proof. Not new | (a snapshot load) |
+
+What existed before, and why it mattered. `VerifyProver::prove`
+(`psinode-native`, and the same in `psinode-prover` and in the C++
+`VerifyProver`) returned for such a claim before it looked at the
+proof. Which hashes cover a proof:
+
+| Proof | Covered by |
+|---|---|
+| A block's signature | NOTHING. The block id is of the header; the signature travels beside the block and is stored in `blockProof`. So anyone handing on a block of a producer without a key could put any bytes there, up to a message's size: every node took the block, stored the bytes and sent them on, and two nodes could hold different "signatures" of one block |
+| `auxConsensusData` (a `BlockConfirm`) | nothing either; the same for each signature in it of a producer without a key |
+| A commit's `proof` | `trxHash` (the part of commits), so only the block's producer chooses it; a producer could put bytes there that every node then stored |
+| A transaction's proofs | `proofHash`, which the header's `trxHash` covers |
+
+Chains whose producers all have keys were not affected. The block's
+signature and the transaction's claim are tested; a commit's proof, a
+message's signature and a `BlockConfirm`'s go through the same function
+(`VerifyProver::prove`) and have no test of their own. Vectors:
+`vectors/claim-without-service.json`. Tests, each seen to fail before
+the fix where the rule is new:
+`a_block_of_a_producer_without_a_key_has_the_empty_signature`
+(`psinode-native/tests/state_deltas.rs`: the block with one byte of
+signature was taken), `a_transactions_claim_that_names_no_service_is_refused`
+(`native_functions.rs`: passed before, the rule is not new there).
+
 **A test reads a block's header by number.** The Rust tester has
 `Chain::block_header_bytes(num)` (the header's packed bytes as the block
 has it), `Chain::block_header(num)` (decoded) and

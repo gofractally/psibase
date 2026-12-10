@@ -1,0 +1,24 @@
+{
+ "definition": "doc/consensus/header-v2.md, section 4, L4: a claim that names no service (service 0) has exactly the empty proof.",
+ "note": [
+  "`claim` is the packing of the claim {service: 0, rawData: empty}: what a producer without a key has in the producers' set.",
+  "Each case: where a proof is held to such a claim, the proof (hex), and whether it is accepted. `refused` there means: a block signed so is refused by every node that runs it; a commit to a delta set so signed refuses the block that holds it; for a message or a signature in a BlockConfirm the check of the signature fails, as for any signature that does not verify.",
+  "A TRANSACTION's claim that names no service is refused whatever its proof, the empty one too: a transaction's claim is checked by calling the service it names, and there is none. That was so before this rule.",
+  "`why` is the Rust node's text and is not consensus."
+ ],
+ "claim": "0c00000000000000000000000c000000",
+ "cases": [
+  {"where": "a block's signature", "proof": "", "outcome": "accepted"},
+  {"where": "a block's signature", "proof": "07", "outcome": "refused"},
+  {"where": "a block's signature", "proof": "00", "outcome": "refused"},
+  {"where": "a commit to a delta set", "proof": "", "outcome": "accepted"},
+  {"where": "a commit to a delta set", "proof": "07", "outcome": "refused"},
+  {"where": "a signed message (prepare, commit, view change) and a signature in a BlockConfirm", "proof": "", "outcome": "accepted"},
+  {"where": "a signed message (prepare, commit, view change) and a signature in a BlockConfirm", "proof": "07", "outcome": "refused"},
+  {"where": "a state signature of a snapshot", "proof": "", "outcome": "refused"},
+  {"where": "a state signature of a snapshot", "proof": "07", "outcome": "refused"},
+  {"where": "a transaction's claim", "proof": "", "outcome": "refused"},
+  {"where": "a transaction's claim", "proof": "07", "outcome": "refused"}
+ ],
+ "why": "a claim that names no service has the empty proof"
+}

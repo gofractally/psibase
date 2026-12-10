@@ -358,7 +358,12 @@ fn verify_on(
     claim: &Claim,
     signature: &[u8],
 ) -> std::result::Result<(), psinode_native::Error> {
+    // A claim that names no service has exactly the empty proof (L4 of
+    // doc/consensus/header-v2.md).
     if claim.service == AccountNumber::default() {
+        if !signature.is_empty() {
+            return Err(psinode_native::Error::msg(psibase::NO_SERVICE_PROOF));
+        }
         return Ok(());
     }
     let bc = BlockContext::new_read_only(system_context, revision.clone())?;

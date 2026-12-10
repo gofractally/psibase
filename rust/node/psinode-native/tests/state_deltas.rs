@@ -1029,3 +1029,50 @@ fn what_the_write_log_costs_the_executing_thread() {
         (per(sums[1]) - per(sums[0])) * WRITES as f64
     );
 }
+
+/// L4 of doc/consensus/header-v2.md: a claim that names no service has
+/// exactly the empty proof. The producer of this chain has no key; its
+/// blocks carry the empty signature. The same block with one byte of
+/// signature is refused by a node that runs it
+/// (doc/consensus/vectors/claim-without-service.json).
+#[test]
+fn a_block_of_a_producer_without_a_key_has_the_empty_signature() {
+    let vectors: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../doc/consensus/vectors/claim-without-service.json")).unwrap();
+    assert_eq!(
+        vectors["claim"].as_str().unwrap(),
+        psio::hex::to_hex(&psio::to_pssz(&psibase::Claim::default())).to_lowercase()
+    );
+    let why = vectors["why"].as_str().unwrap();
+    let made = produced("no-key");
+    let mut validator = Node::new("no-key-validator");
+    let last = 3;
+    for block in &made.blocks[..last] {
+        assert!(block.signature.is_empty());
+        validator.receive(block).unwrap_or_else(|e| panic!("block {}: {e}", block.block.header.blockNum));
+    }
+    let mut cases = 0;
+    for case in vectors["cases"].as_array().unwrap() {
+        if case["where"] != "a block's signature" {
+            continue;
+        }
+        cases += 1;
+        let proof = psio::hex::from_hex(case["proof"].as_str().unwrap()).unwrap();
+        let mut block = made.blocks[last].clone();
+        block.signature = proof;
+        let prev = validator.db.get_head_state().clone();
+        let result = execute_block(&validator.system_context, validator.db.writer(), &prev, &block);
+        match case["outcome"].as_str().unwrap() {
+            "refused" => {
+                let text = result.err().expect("the block is refused").error.to_string();
+                assert!(text.contains(why), "{text}");
+                assert!(validator.receive(&block).is_err());
+            }
+            "accepted" => assert!(result.is_ok(), "{:?}", result.err().map(|f| f.error.to_string())),
+            other => panic!("{other}"),
+        }
+    }
+    assert_eq!(cases, 3);
+    // the block as it was made becomes the head
+    validator.receive(&made.blocks[last]).unwrap();
+}

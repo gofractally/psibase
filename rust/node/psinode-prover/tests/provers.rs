@@ -130,8 +130,9 @@ fn verify_prover() {
         prover.prove(b"other", &claim).err().unwrap().to_string(),
         "signature invalid"
     );
-    // A claim with no service is accepted without running anything, with
-    // the empty proof.
+    // A claim with no service has exactly the empty proof (L4 of
+    // doc/consensus/header-v2.md): nothing is run, the empty proof is
+    // accepted, and a proof of any bytes is refused.
     struct Never;
     impl ProofVerifier for Never {
         fn exec_verify_proof(&self, _: &psibase::Checksum256, _: &Claim, _: &[u8]) -> Result<(), Error> {
@@ -139,7 +140,13 @@ fn verify_prover() {
         }
     }
     let none = Claim { service: AccountNumber::new(0), rawData: vec![] };
-    assert!(VerifyProver::new(Never, proof.clone()).prove(b"block", &none).unwrap().is_empty());
+    assert!(VerifyProver::new(Never, Vec::new()).prove(b"block", &none).unwrap().is_empty());
+    for bytes in [vec![7u8], vec![0u8], proof.clone()] {
+        assert_eq!(
+            VerifyProver::new(Never, bytes).prove(b"block", &none).err().unwrap().to_string(),
+            psibase::NO_SERVICE_PROOF
+        );
+    }
     // The verifier is given sha256(data).
     struct Expect(psibase::Checksum256);
     impl ProofVerifier for Expect {
