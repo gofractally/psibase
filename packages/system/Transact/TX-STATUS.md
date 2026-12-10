@@ -380,9 +380,50 @@ Today the signature checks are separate runs, and nothing charges for them
   transaction that passes its trial and fails a signature, or is never
   included) is held to the node's own subjective limit for the sender and
   the connection, as the unqueued trial is.
-- **NOT ESTABLISHED:** whether the units are time or gas (the owner allows
-  either); how the producer's figure for claims is kept apart from the time
-  it records for the run today.
+- **NOT ESTABLISHED:** how the producer's figure for claims is kept apart
+  from the time it records for the run today.
+
+### An option, NOT SETTLED (the owner leans to it): claims in objective gas, known before signing
+
+**The owner (12-09):** "The truth is the claims gas prices can be checked in
+the browser if we go with objective; the node only has to estimate the
+runtime of the actual actions."
+
+Under it: the checking of claims is charged in gas, not measured time; the
+browser knows the claim part of the charge before signing; the estimate of
+(f) (the `do_not_broadcast` trial, which has no proofs) estimates only the
+ACTIONS; the node still records the claims' total in the block, so replay
+reads it. Two forms, side by side:
+
+| | (i) A stated gas for each verify service (the node side's proposal) | (ii) The gas stated with the claim (the coordinator's addition) |
+|---|---|---|
+| Who states it | the verify service, once: so much gas per claim | the claim itself, a figure computed by the plugin that built the proof; or the verify service publishes a formula over the claim's own fields |
+| What is billed | the stated gas, in full, whatever the check used | the stated gas, in full |
+| A check that runs past it | fails the claim | fails the claim |
+| Fits | a key's signature: the work is the same every time | a relay proof, whose work depends on its content: how many producers' commits to check, how many headers, producer changes not yet followed |
+| Does not fit | a proof whose work varies: the one figure must cover the worst case, so every such claim pays for it | nothing by its form; a plugin that states too little has its claim fail, one that states too much pays for it |
+| How the browser knows the charge | a lookup: verify service to gas, times the price | it reads the figure in the claim (or works the formula), times the price |
+
+Both can stand together: (i) for services whose work is fixed, (ii) where a
+service says its work depends on the claim.
+
+**What the dock shows in its first-write question, under either:** two
+lines, kept apart, because one is exact and one is not:
+
+    Checking its proofs:   0.0008 PSI     (exact)
+    Running it:            about 0.0042 PSI
+
+The first is gas times the price the browser read; it is exact as long as
+the price does not change before inclusion (**NOT ESTABLISHED:** whether the
+claim category's price moves within a block's time, as the spot prices of
+the others do). The second is the estimate of (f), with its caveats. Under
+(i) the first line needs no proof to exist yet; under (ii) it needs the
+plugin to have built the proof, or the formula and the claim's fields.
+
+**NOT ESTABLISHED:** where a verify service would state its gas or its
+formula (its own table, its package's metadata), and how the node enforces
+"fails if exceeded" for a run off the main thread; both are the node
+session's.
 
 ## (g) What changes, and in what order
 
