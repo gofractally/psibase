@@ -565,6 +565,20 @@ pub struct Joined {
     pub times: [Duration; 5],
 }
 
+/// Whether the head the status row names has the id of its header: of
+/// the header's bytes as they lie in the row that was applied (P of
+/// doc/consensus/header-v2.md), not of a header read from them and packed
+/// again. `false` as well where those bytes are not exactly a header's.
+fn head_id_is_of_its_header(database: &Database) -> Result<bool> {
+    let Some(row) = database.kv_get_raw(psibase::StatusRow::DB, &psio::to_key(&psibase::status_key()))? else {
+        return Ok(false);
+    };
+    Ok(match psibase::packed_status_head(&row) {
+        Ok(Some((header, id))) => psibase::packed_header_block_id(header).is_ok_and(|of_bytes| of_bytes == id),
+        _ => false,
+    })
+}
+
 /// One step of joining by deltas: [`apply_block_deltas`] of one delta.
 pub fn apply_block_delta(
     system_context: &crate::system_context::SystemContext,
@@ -671,10 +685,7 @@ pub fn apply_block_deltas(
                 new_head.blockId == next_header.previous,
                 "state delta: the state is not the state of the block the next header builds on",
             )?;
-            check(
-                psibase::block_id(&new_head.header) == new_head.blockId,
-                "state delta: the state's head has another id than its header",
-            )?;
+            check(head_id_is_of_its_header(&database)?, "state delta: the state's head has another id than its header")?;
             let after = after.expect("checked");
             let changed = status.as_ref().is_none_or(|before| before.consensus != after.consensus);
             if changed && head.is_some() {
@@ -823,7 +834,7 @@ fn apply_set_naming(
         return Err(Error::msg("delta set: the state has no head block"));
     };
     check(head.header.blockNum == checkpoint, "delta set: the state is not the state of the checkpoint")?;
-    check(psibase::block_id(&head.header) == head.blockId, "delta set: the state's head has another id than its header")?;
+    check(head_id_is_of_its_header(&database)?, "delta set: the state's head has another id than its header")?;
     // The light tree of a block within a change of consensus holds the
     // auth services of the outgoing producers as they were when the
     // change began: a set does not carry them.

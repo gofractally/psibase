@@ -516,7 +516,7 @@ impl ForkDb {
                 return Ok(bytes.clone());
             }
             match self.get_block_by_num(num)? {
-                Some(own) => Ok(light_header_of(&own)),
+                Some(own) => light_header_of(&own),
                 None => Err(Error::msg(format!(
                     "Missing header of block {num} of the producer change {start}..{}",
                     end.header.blockNum

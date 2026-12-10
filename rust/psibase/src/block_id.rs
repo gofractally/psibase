@@ -126,6 +126,31 @@ pub fn packed_signed_block_header_bytes(signed: &[u8]) -> Result<&[u8], PackedHe
     packed_block_header_bytes(packed_signed_block_block_bytes(signed)?)
 }
 
+/// The head block of a packed [`crate::StatusRow`] as it lies in the
+/// row's bytes: the header's bytes and the id the row gives it. `None`:
+/// the row has no head. For bytes that are exactly a status row's packing
+/// ([`exact_pssz`]); nothing is copied but the id.
+pub fn packed_status_head(row: &[u8]) -> Result<Option<(&[u8], Checksum256)>, PackedHeaderError> {
+    const NOT: PackedHeaderError = PackedHeaderError("the bytes are not those of a status row");
+    let le32 = |bytes: &[u8], at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    // chainId (32 bytes, in place), current, head, consensus
+    let body = row.get(4..).ok_or(NOT)?;
+    let (start, end) = (le32(body, 36).ok_or(NOT)?, le32(body, 40).ok_or(NOT)?);
+    if end < start {
+        return Err(NOT);
+    }
+    match body.get(start..end).ok_or(NOT)? {
+        [] => Ok(None),
+        info => {
+            // header, blockId (32 bytes, in place)
+            let body = info.get(4..).ok_or(NOT)?;
+            let header = body.get(le32(body, 0).ok_or(NOT)?..).ok_or(NOT)?;
+            let id: [u8; 32] = body.get(4..36).ok_or(NOT)?.try_into().map_err(|_| NOT)?;
+            Ok(Some((header, id.into())))
+        }
+    }
+}
+
 /// The members of a packed [`Block`] as they lie in its bytes
 /// ([`packed_block_parts`]). Nothing is copied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1006,6 +1031,67 @@ mod tests {
     /// `exact_pssz` answers as the rule does. A transaction with a place
     /// nobody knows inside it is the one input the exact reader refuses
     /// and the rule takes: L3 does not reach inside a packed value.
+    /// The head of a status row is found where the packing puts it.
+    #[test]
+    fn the_head_of_a_packed_status_row() {
+        use crate::{BlockInfo, StatusRow};
+        let mut header = BlockHeader::default();
+        header.blockNum = 35;
+        header.previous = [7u8; 32].into();
+        header.newConsensus = Some(Default::default());
+        header.authCode = Some(Default::default());
+        let id = super::block_id(&header);
+        let mut row = StatusRow {
+            chainId: [3u8; 32].into(),
+            current: header.clone(),
+            head: Some(BlockInfo { header: header.clone(), blockId: id }),
+            consensus: Default::default(),
+        };
+        let packed = psio::to_pssz(&row);
+        let (bytes, named) = super::packed_status_head(&packed).unwrap().expect("a head");
+        assert_eq!(bytes, &psio::to_pssz(&header)[..]);
+        assert_eq!(named, id);
+        assert_eq!(super::packed_header_block_id(bytes).unwrap(), id);
+        row.head = None;
+        assert_eq!(super::packed_status_head(&psio::to_pssz(&row)).unwrap(), None);
+        for cut in 0..packed.len() {
+            let _ = super::packed_status_head(&packed[..cut]);
+        }
+
+        // P: the id is of the header's bytes as the row has them. A row
+        // whose head's header has three more places, each holding
+        // nothing, reads (with a reader that skips) as the
+        // same header, and that header packed again has the id the row
+        // gives; what the row holds is not a header's bytes.
+        let plain = psio::to_pssz(&header);
+        assert_eq!(u32::from_le_bytes(plain[..4].try_into().unwrap()), 156 + 8, "two places after the fixed members");
+        let mut longer = (156u32 + 8 + 12).to_le_bytes().to_vec();
+        longer.extend_from_slice(&plain[4..4 + 156]);
+        for place in 0..2 {
+            let at = 4 + 156 + 4 * place;
+            longer.extend_from_slice(&(u32::from_le_bytes(plain[at..at + 4].try_into().unwrap()) + 12).to_le_bytes());
+        }
+        for _ in 0..3 {
+            longer.extend_from_slice(&((plain.len() - 4 + 12) as u32).to_le_bytes());
+        }
+        longer.extend_from_slice(&plain[4 + 156 + 8..]);
+        let at = |n: usize| u32::from_le_bytes(packed[n..n + 4].try_into().unwrap()) as usize;
+        let (head, consensus) = (4 + at(4 + 36), 4 + at(4 + 40));
+        let mut other = packed[..4 + 40].to_vec();
+        other.extend_from_slice(&((consensus - 4 + 12) as u32).to_le_bytes());
+        other.extend_from_slice(&packed[4 + 44..head + 4 + 36]);
+        other.extend_from_slice(&longer);
+        other.extend_from_slice(&packed[consensus..]);
+        let read: StatusRow = psio::from_pssz(&other).expect("a reader that skips reads it");
+        let read = read.head.expect("a head");
+        assert_eq!(read.header, header);
+        assert_eq!(super::block_id(&read.header), read.blockId, "packed again, the header has the id the row gives");
+        let (bytes, named) = super::packed_status_head(&other).unwrap().expect("a head");
+        assert_eq!(bytes, &longer[..]);
+        assert_eq!(named, id);
+        assert!(super::packed_header_block_id(bytes).is_err(), "the bytes the row holds are no header's (L3), and have no id");
+    }
+
     #[test]
     fn the_exact_reader_and_packing_again_answer_the_same() {
         use crate::{Block, SignedBlock};
