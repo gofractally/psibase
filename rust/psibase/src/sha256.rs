@@ -28,3 +28,24 @@ pub fn host_sha256(data: &[u8]) -> Checksum256 {
         sha256(data)
     }
 }
+
+#[cfg(test)]
+mod speed {
+    /// How fast this build hashes 302,342 bytes (a block of a thousand
+    /// transactions). Printed, not asserted: `cargo test --release -p
+    /// psibase how_fast_this_build_hashes -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn how_fast_this_build_hashes() {
+        const LEN: usize = 302_342;
+        let bytes: Vec<u8> = (0..LEN).map(|i| (i * 31 + i / 7) as u8).collect();
+        let us = (0..200)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                std::hint::black_box(super::sha256(std::hint::black_box(&bytes)));
+                started.elapsed().as_secs_f64() * 1e6
+            })
+            .fold(f64::MAX, f64::min);
+        println!("psibase::sha256, {LEN} bytes: {us:.0} us, {:.0} MB/s", LEN as f64 / us);
+    }
+}

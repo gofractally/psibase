@@ -36,6 +36,27 @@ pub fn exact_pssz<T>(bytes: &[u8]) -> psio::pssz::PsszResult<T>
 where
     T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>,
 {
+    // The rule is `exact_by_packing_again`: read, pack, compare. psio's
+    // exact reader (`decode_strict`) refuses a place the type does not
+    // have as it reads, at the cost of the read alone, and whatever it
+    // takes is its own packing (held to the rule over the vectors and
+    // every one-byte neighbour of them by this crate's tests, and on every
+    // call in a build with debug assertions). It also looks inside a
+    // packed value (a transaction), which the rule does not: so what it
+    // refuses is not refused here, but decided by the rule.
+    if let Ok(value) = psio::pssz::decode_strict::<psio::pssz::Pssz, T>(bytes) {
+        debug_assert!(psio::to_pssz(&value) == bytes, "psio's exact reader took bytes that are not a packing");
+        return Ok(value);
+    }
+    exact_by_packing_again(bytes)
+}
+
+/// L3 as it is defined: the bytes are read and must be what packing the
+/// value read gives. [`exact_pssz`] answers the same for every input.
+fn exact_by_packing_again<T>(bytes: &[u8]) -> psio::pssz::PsszResult<T>
+where
+    T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>,
+{
     let value: T = psio::from_pssz(bytes)?;
     if !exact_guard_is_off() && psio::to_pssz(&value) != bytes {
         return Err(NOT_EXACT);
@@ -103,6 +124,94 @@ pub fn packed_signed_block_block_bytes(signed: &[u8]) -> Result<&[u8], PackedHea
 /// The header's bytes as they lie in a packed [`crate::SignedBlock`].
 pub fn packed_signed_block_header_bytes(signed: &[u8]) -> Result<&[u8], PackedHeaderError> {
     packed_block_header_bytes(packed_signed_block_block_bytes(signed)?)
+}
+
+/// The head block of a packed [`crate::StatusRow`] as it lies in the
+/// row's bytes: the header's bytes and the id the row gives it. `None`:
+/// the row has no head. For bytes that are exactly a status row's packing
+/// ([`exact_pssz`]); nothing is copied but the id.
+pub fn packed_status_head(row: &[u8]) -> Result<Option<(&[u8], Checksum256)>, PackedHeaderError> {
+    const NOT: PackedHeaderError = PackedHeaderError("the bytes are not those of a status row");
+    let le32 = |bytes: &[u8], at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    // chainId (32 bytes, in place), current, head, consensus
+    let body = row.get(4..).ok_or(NOT)?;
+    let (start, end) = (le32(body, 36).ok_or(NOT)?, le32(body, 40).ok_or(NOT)?);
+    if end < start {
+        return Err(NOT);
+    }
+    match body.get(start..end).ok_or(NOT)? {
+        [] => Ok(None),
+        info => {
+            // header, blockId (32 bytes, in place)
+            let body = info.get(4..).ok_or(NOT)?;
+            let header = body.get(le32(body, 0).ok_or(NOT)?..).ok_or(NOT)?;
+            let id: [u8; 32] = body.get(4..36).ok_or(NOT)?.try_into().map_err(|_| NOT)?;
+            Ok(Some((header, id.into())))
+        }
+    }
+}
+
+/// The members of a packed [`Block`] as they lie in its bytes
+/// ([`packed_block_parts`]). Nothing is copied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackedBlockParts<'a> {
+    pub header: &'a [u8],
+    /// The packing of the list of transactions.
+    pub transactions: &'a [u8],
+    /// The packing of the list of subjective data.
+    pub subjective_data: &'a [u8],
+    pub proof_hash: &'a [u8],
+    /// The packing of the list of proofs, where the block has the section.
+    pub proofs: Option<&'a [u8]>,
+    /// The record of failed events, where the block has one.
+    pub failed_events: Option<&'a [u8]>,
+    /// The packing of the list of commits to delta sets, where the block
+    /// has them: what `trxHash` covers (P: the bytes received).
+    pub delta_commits: Option<&'a [u8]>,
+}
+
+/// Where the members of a packed [`Block`] lie. For bytes that are
+/// exactly a block's packing ([`exact_pssz`]: members in order, nothing
+/// between them); anything else that is found on the way is refused.
+pub fn packed_block_parts(block: &[u8]) -> Result<PackedBlockParts<'_>, PackedHeaderError> {
+    const NOT: PackedHeaderError = PackedHeaderError("the bytes are not those of a block");
+    // header, transactions, subjectiveData, proofHash (32 bytes, in
+    // place), proofs, failedEvents, deltaCommits
+    const SLOTS: [usize; 6] = [0, 4, 8, 44, 48, 52];
+    const REQUIRED: usize = 44;
+    let le32 = |bytes: &[u8], at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let fixed = le32(block, 0).ok_or(NOT)?;
+    let body = block.get(4..).ok_or(NOT)?;
+    if fixed < REQUIRED || fixed > body.len() || fixed > SLOTS[5] + 4 || (fixed - REQUIRED) % 4 != 0 {
+        return Err(NOT);
+    }
+    let present = SLOTS.iter().filter(|slot| **slot + 4 <= fixed).count();
+    let mut members: [Option<&[u8]>; 6] = [None; 6];
+    for index in 0..present {
+        let start = le32(body, SLOTS[index]).ok_or(NOT)?;
+        let end = if index + 1 < present { le32(body, SLOTS[index + 1]).ok_or(NOT)? } else { body.len() };
+        if start < fixed || end < start {
+            return Err(NOT);
+        }
+        members[index] = Some(body.get(start..end).ok_or(NOT)?);
+    }
+    // An optional list: `00`, or `01` and the list's packing.
+    fn optional(member: Option<&[u8]>) -> Result<Option<&[u8]>, PackedHeaderError> {
+        match member {
+            None | Some([0]) => Ok(None),
+            Some([1, rest @ ..]) => Ok(Some(rest)),
+            Some(_) => Err(PackedHeaderError("the bytes are not those of a block")),
+        }
+    }
+    Ok(PackedBlockParts {
+        header: members[0].ok_or(NOT)?,
+        transactions: members[1].ok_or(NOT)?,
+        subjective_data: members[2].ok_or(NOT)?,
+        proof_hash: &body[12..44],
+        proofs: optional(members[3])?,
+        failed_events: optional(members[4])?,
+        delta_commits: optional(members[5])?,
+    })
 }
 
 /// The refusal of [`exact_pssz`].
@@ -429,6 +538,14 @@ impl BlockHashes {
 /// subjective data and, where the block has one, its record of failed
 /// events. `None` if the two sections differ in length.
 pub fn execution_hash(block: &Block) -> Option<Checksum256> {
+    execution_hash_with(block, block.deltaCommits.as_ref().map(|commits| psio::to_pssz(commits)).as_deref())
+}
+
+/// [`execution_hash`] of a block that was received, with its part of
+/// commits to delta sets as it lies in the bytes received
+/// ([`PackedBlockParts::delta_commits`]): P, the hash is over the bytes
+/// received, not over the commits packed again.
+pub fn execution_hash_with(block: &Block, delta_commits: Option<&[u8]>) -> Option<Checksum256> {
     if block.transactions.len() != block.subjectiveData.len() {
         return None;
     }
@@ -439,8 +556,8 @@ pub fn execution_hash(block: &Block) -> Option<Checksum256> {
     if let Some(record) = &block.failedEvents {
         hashes.push_failed_events(record);
     }
-    if let Some(commits) = &block.deltaCommits {
-        hashes.push_delta_commits(&psio::to_pssz(commits));
+    if let Some(commits) = delta_commits {
+        hashes.push_delta_commits(commits);
     }
     Some(hashes.execution_hash())
 }
@@ -468,6 +585,23 @@ pub fn trx_hash(block: &Block) -> Option<Checksum256> {
 pub fn body_matches_header(block: &Block) -> bool {
     block.check_sections().is_ok()
         && trx_hash(block) == Some(block.header.trxHash)
+        && block
+            .proofs
+            .as_ref()
+            .map_or(true, |p| proof_hash(p) == block.proofHash)
+}
+
+/// [`body_matches_header`] for a block that was received, given its
+/// packed bytes (those of the [`Block`], the block read from them): the
+/// part of commits to delta sets is hashed as it lies in those bytes.
+pub fn received_body_matches_header(block: &Block, packed: &[u8]) -> bool {
+    let Ok(parts) = packed_block_parts(packed) else {
+        return false;
+    };
+    block.check_sections().is_ok()
+        && parts.delta_commits.is_some() == block.deltaCommits.is_some()
+        && execution_hash_with(block, parts.delta_commits).map(|execution| trx_hash_of(&execution, &block.proofHash))
+            == Some(block.header.trxHash)
         && block
             .proofs
             .as_ref()
@@ -889,4 +1023,240 @@ mod tests {
         // And taken apart it is the transactions it was made of.
         assert_eq!(block.take_transactions().collect::<Vec<_>>(), vec![trx]);
     }
+
+    /// `exact_pssz` reads with psio's exact reader and falls back to the
+    /// rule (read, pack, compare). Over the vectors, the refused forms, a
+    /// block with transactions and every one-byte neighbour, cut and tail
+    /// of each: whatever the exact reader takes the rule takes, and
+    /// `exact_pssz` answers as the rule does. A transaction with a place
+    /// nobody knows inside it is the one input the exact reader refuses
+    /// and the rule takes: L3 does not reach inside a packed value.
+    /// The head of a status row is found where the packing puts it.
+    #[test]
+    fn the_head_of_a_packed_status_row() {
+        use crate::{BlockInfo, StatusRow};
+        let mut header = BlockHeader::default();
+        header.blockNum = 35;
+        header.previous = [7u8; 32].into();
+        header.newConsensus = Some(Default::default());
+        header.authCode = Some(Default::default());
+        let id = super::block_id(&header);
+        let mut row = StatusRow {
+            chainId: [3u8; 32].into(),
+            current: header.clone(),
+            head: Some(BlockInfo { header: header.clone(), blockId: id }),
+            consensus: Default::default(),
+        };
+        let packed = psio::to_pssz(&row);
+        let (bytes, named) = super::packed_status_head(&packed).unwrap().expect("a head");
+        assert_eq!(bytes, &psio::to_pssz(&header)[..]);
+        assert_eq!(named, id);
+        assert_eq!(super::packed_header_block_id(bytes).unwrap(), id);
+        row.head = None;
+        assert_eq!(super::packed_status_head(&psio::to_pssz(&row)).unwrap(), None);
+        for cut in 0..packed.len() {
+            let _ = super::packed_status_head(&packed[..cut]);
+        }
+
+        // P: the id is of the header's bytes as the row has them. A row
+        // whose head's header has three more places, each holding
+        // nothing, reads (with a reader that skips) as the
+        // same header, and that header packed again has the id the row
+        // gives; what the row holds is not a header's bytes.
+        let plain = psio::to_pssz(&header);
+        assert_eq!(u32::from_le_bytes(plain[..4].try_into().unwrap()), 156 + 8, "two places after the fixed members");
+        let mut longer = (156u32 + 8 + 12).to_le_bytes().to_vec();
+        longer.extend_from_slice(&plain[4..4 + 156]);
+        for place in 0..2 {
+            let at = 4 + 156 + 4 * place;
+            longer.extend_from_slice(&(u32::from_le_bytes(plain[at..at + 4].try_into().unwrap()) + 12).to_le_bytes());
+        }
+        for _ in 0..3 {
+            longer.extend_from_slice(&((plain.len() - 4 + 12) as u32).to_le_bytes());
+        }
+        longer.extend_from_slice(&plain[4 + 156 + 8..]);
+        let at = |n: usize| u32::from_le_bytes(packed[n..n + 4].try_into().unwrap()) as usize;
+        let (head, consensus) = (4 + at(4 + 36), 4 + at(4 + 40));
+        let mut other = packed[..4 + 40].to_vec();
+        other.extend_from_slice(&((consensus - 4 + 12) as u32).to_le_bytes());
+        other.extend_from_slice(&packed[4 + 44..head + 4 + 36]);
+        other.extend_from_slice(&longer);
+        other.extend_from_slice(&packed[consensus..]);
+        let read: StatusRow = psio::from_pssz(&other).expect("a reader that skips reads it");
+        // A strict reader refuses the row, and the header alone, as the
+        // exact one does: every reader that holds bytes to a type's
+        // packing descends into the header inside the row. (So a delta
+        // that brings this row is refused for the row's format before
+        // its head's id is looked at: `state_deltas::apply`, 3a.)
+        use psio::pssz::Pssz;
+        assert!(psio::pssz::validate_strict::<Pssz, StatusRow>(&other).is_err());
+        assert!(psio::pssz::decode_strict::<Pssz, StatusRow>(&other).is_err());
+        assert!(super::exact_pssz::<StatusRow>(&other).is_err());
+        assert!(psio::pssz::validate_strict::<Pssz, BlockHeader>(&longer).is_err());
+        assert!(psio::pssz::decode_strict::<Pssz, BlockHeader>(&longer).is_err());
+        assert!(psio::validate_pssz::<StatusRow>(&other).is_ok(), "the validator that is not strict takes it");
+        let read = read.head.expect("a head");
+        assert_eq!(read.header, header);
+        assert_eq!(super::block_id(&read.header), read.blockId, "packed again, the header has the id the row gives");
+        let (bytes, named) = super::packed_status_head(&other).unwrap().expect("a head");
+        assert_eq!(bytes, &longer[..]);
+        assert_eq!(named, id);
+        assert!(super::packed_header_block_id(bytes).is_err(), "the bytes the row holds are no header's (L3), and have no id");
+    }
+
+    #[test]
+    fn the_exact_reader_and_packing_again_answer_the_same() {
+        use crate::{Block, SignedBlock};
+        use psio::pssz::{Pssz, PsszPack, PsszUnpack};
+        // (inputs, taken by both, taken by the rule alone)
+        type Counts = (usize, usize, usize);
+        fn compare<T>(what: &str, bytes: &[u8], counts: &mut Counts)
+        where
+            T: PsszPack<Pssz> + PsszUnpack<Pssz> + PartialEq + std::fmt::Debug,
+        {
+            let rule = super::exact_by_packing_again::<T>(bytes);
+            let reader = psio::pssz::decode_strict::<Pssz, T>(bytes);
+            let ours = super::exact_pssz::<T>(bytes);
+            counts.0 += 1;
+            assert!(reader.is_err() || rule.is_ok(), "{what}: the exact reader took bytes that are not a packing");
+            assert_eq!(ours.is_ok(), rule.is_ok(), "{what}");
+            if let (Ok(ours), Ok(rule)) = (&ours, &rule) {
+                assert_eq!(ours, rule, "{what}");
+                if reader.is_ok() { counts.1 += 1 } else { counts.2 += 1 }
+            }
+        }
+        fn neighbours<T>(what: &str, bytes: &[u8], counts: &mut Counts)
+        where
+            T: PsszPack<Pssz> + PsszUnpack<Pssz> + PartialEq + std::fmt::Debug,
+        {
+            compare::<T>(what, bytes, counts);
+            for at in 0..bytes.len() {
+                for change in [1u8, 4, 0x80, 0xff] {
+                    let mut other = bytes.to_vec();
+                    other[at] ^= change;
+                    compare::<T>(what, &other, counts);
+                }
+            }
+            for cut in 0..bytes.len() {
+                compare::<T>(what, &bytes[..cut], counts);
+            }
+            for tail in [&[0u8][..], &[1], &[0, 0, 0, 0], &[4, 0, 0, 0]] {
+                let mut other = bytes.to_vec();
+                other.extend_from_slice(tail);
+                compare::<T>(what, &other, counts);
+            }
+        }
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../doc/consensus/vectors/block-header-v2.json");
+        let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut counts = (0, 0, 0);
+        for form in file["refused"].as_array().unwrap() {
+            neighbours::<BlockHeader>("a refused header", &unhex(form["bytes"].as_str().unwrap()), &mut counts);
+        }
+        for case in file["cases"].as_array().unwrap() {
+            let bytes = unhex(case["header"].as_str().unwrap());
+            neighbours::<BlockHeader>("a header", &bytes, &mut counts);
+            let header: BlockHeader = psio::from_pssz(&bytes).unwrap();
+            let signed = psio::to_pssz(&SignedBlock {
+                block: Block { header, proofs: Some(Vec::new()), ..Default::default() },
+                signature: vec![1],
+                auxConsensusData: Some(vec![2]),
+            });
+            neighbours::<SignedBlock>("a signed block", &signed, &mut counts);
+        }
+
+        // A block with transactions, each with a claim and a proof.
+        let transaction = |n: u32| crate::Transaction {
+            tapos: Default::default(),
+            actions: vec![crate::Action {
+                sender: crate::AccountNumber::from(11u64),
+                service: crate::AccountNumber::from(12u64),
+                method: crate::MethodNumber::from("credit"),
+                rawData: n.to_le_bytes().repeat(40).into(),
+            }],
+            claims: vec![crate::Claim { service: crate::AccountNumber::from(13u64), rawData: vec![7; 33].into() }],
+        };
+        let block_of = |transactions: Vec<psio::pssz::Nested<crate::Transaction>>| {
+            let count = transactions.len();
+            SignedBlock {
+                block: Block {
+                    header: BlockHeader::default(),
+                    transactions,
+                    subjectiveData: (0..count).map(|n| vec![vec![n as u8; 3]]).collect(),
+                    proofs: Some((0..count).map(|_| vec![vec![9; 64]]).collect()),
+                    failedEvents: Some(vec![1, 2, 3]),
+                    ..Default::default()
+                },
+                signature: vec![5; 64],
+                auxConsensusData: None,
+            }
+        };
+        let packed = |n: u32| psio::pssz::Nested::new(&transaction(n)).unwrap();
+        neighbours::<SignedBlock>("a block with transactions", &psio::to_pssz(&block_of(vec![packed(0), packed(1)])), &mut counts);
+        assert_eq!(counts.2, 0, "no neighbour is taken by the rule and not by the exact reader");
+        assert!(counts.0 > 40_000 && counts.1 > 20, "{counts:?}");
+
+        // A transaction with a place nobody knows inside it.
+        #[derive(psio::PsszPack, psio::PsszUnpack)]
+        struct TransactionOfLater {
+            tapos: crate::Tapos,
+            actions: Vec<crate::Action>,
+            claims: Vec<crate::Claim>,
+            later: Option<u32>,
+        }
+        let of_now = transaction(3);
+        let of_later = psio::to_pssz(&TransactionOfLater {
+            tapos: of_now.tapos.clone(),
+            actions: of_now.actions.clone(),
+            claims: of_now.claims.clone(),
+            later: Some(7),
+        });
+        assert_ne!(of_later, psio::to_pssz(&of_now));
+        let block = psio::to_pssz(&block_of(vec![packed(0), psio::pssz::Nested::unchecked(of_later.clone())]));
+        assert!(psio::pssz::decode_strict::<Pssz, SignedBlock>(&block).is_err());
+        let read: SignedBlock = crate::exact_pssz(&block).expect("L3 does not reach inside a transaction");
+        assert_eq!(read.block.transactions[1].bytes(), of_later);
+        let mut inside = (0, 0, 0);
+        compare::<SignedBlock>("a transaction of later", &block, &mut inside);
+        assert_eq!(inside, (1, 0, 1));
+    }
+
+    /// What the exact reader costs against read, pack and compare. Printed:
+    /// `cargo test --release -p psibase the_cost_of_the_exact_reader -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn the_cost_of_the_exact_reader() {
+        use crate::{Block, SignedBlock};
+        let transaction = |n: u32| psio::pssz::Nested::new(&crate::Transaction {
+            tapos: Default::default(),
+            actions: vec![crate::Action {
+                sender: crate::AccountNumber::from(11u64),
+                service: crate::AccountNumber::from(12u64),
+                method: crate::MethodNumber::from("credit"),
+                rawData: n.to_le_bytes().repeat(40).into(),
+            }],
+            claims: vec![crate::Claim { service: crate::AccountNumber::from(13u64), rawData: vec![7; 33].into() }],
+        }).unwrap();
+        let big = psio::to_pssz(&SignedBlock {
+            block: Block {
+                transactions: (0..1000).map(transaction).collect(),
+                subjectiveData: (0..1000).map(|n| vec![vec![n as u8; 3]]).collect(),
+                proofs: Some((0..1000).map(|_| vec![vec![9; 64]]).collect()),
+                ..Default::default()
+            },
+            signature: vec![5; 64],
+            auxConsensusData: None,
+        });
+        let best = |f: &dyn Fn()| {
+            (0..300).map(|_| { let t = std::time::Instant::now(); f(); t.elapsed().as_secs_f64() * 1e6 }).fold(f64::MAX, f64::min)
+        };
+        println!(
+            "a signed block of 1,000 transactions, {} bytes: read {:.0} us; read, pack, compare {:.0} us; exact_pssz {:.0} us; psio validate_strict alone {:.0} us",
+            big.len(),
+            best(&|| { std::hint::black_box(psio::from_pssz::<SignedBlock>(&big).unwrap()); }),
+            best(&|| { std::hint::black_box(super::exact_by_packing_again::<SignedBlock>(&big).unwrap()); }),
+            best(&|| { std::hint::black_box(crate::exact_pssz::<SignedBlock>(&big).unwrap()); }),
+            best(&|| { psio::pssz::validate_strict::<psio::pssz::Pssz, SignedBlock>(&big).unwrap(); }),
+        );
+    }
+
 }

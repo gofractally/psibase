@@ -637,7 +637,7 @@ fn join_with(
         let mut validator = Box::new(chain.light_validate().map_err(|e| e.to_string())?);
         for header in headers {
             chain
-                .push_light_header(&mut validator, header, &mut |c, s, i, b| {
+                .push_light_header(&mut validator, header, &psio::to_pssz(header), &mut |c, s, i, b| {
                     psinode::snapshot::light_verify(c, s, i, b)
                 })
                 .map_err(|e| e.to_string())?;

@@ -436,10 +436,13 @@ fn hub_config(args: &HubArgs, system: &Rc<SystemContext>, events: &mpsc::Unbound
     http.extra_get_under.push((
         DELTA_SET_PROOF_TARGET,
         Box::new(|node: &HttpNode, rest: &[u8]| {
-            if rest != b"newest" {
-                return None;
-            }
-            match crate::delta_proof::build(&node.system.shared_database) {
+            // `newest`, or `before/<N>`: the newest whose set has its
+            // checkpoint before block N.
+            let before = match rest {
+                b"newest" => None,
+                _ => Some(std::str::from_utf8(rest).ok()?.strip_prefix("before/")?.parse::<u32>().ok().filter(|n| n.to_string().as_bytes() == &rest[7..])?),
+            };
+            match crate::delta_proof::build_before(&node.system.shared_database, before) {
                 Ok(proof) => proof.map(|proof| match std::env::var("PSINODE_RS_TEST_DELTA_PROOF") {
                     Ok(how) => psio::to_pssz(&crate::delta_proof::forged(proof, &how)),
                     Err(_) => psio::to_pssz(&proof),
@@ -1093,8 +1096,15 @@ fn delta_set_attested_status(node: &HttpNode) -> Vec<u8> {
                 files.held.standing_bytes, files.held.waiting_bytes, files.held.freed_bytes, files.held.removed_files, files.rate
             )
         };
+        // What the node holds for the blocks it makes: bounded on every
+        // node (`ForkDb::forget_closed_delta_attest`).
+        let held = format!(
+            "{{\"commits\":{},\"sets\":{}}}",
+            delta_attest::HELD_COMMITS.load(std::sync::atomic::Ordering::Relaxed),
+            delta_attest::KNOWN_SETS.load(std::sync::atomic::Ordering::Relaxed)
+        );
         Some(format!(
-            "{{\"attested\":{},\"revealed\":{},\"commits\":[{}],\"files\":{files}}}",
+            "{{\"attested\":{},\"revealed\":{},\"commits\":[{}],\"held\":{held},\"files\":{files}}}",
             set(&row.attested, row.attestedAt),
             set(&row.revealed, row.revealedAt),
             commits.join(",")

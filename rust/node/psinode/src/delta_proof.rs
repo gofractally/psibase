@@ -29,6 +29,13 @@ use psinode_net::BlockConfirm;
 /// after a change of the producers and has not that part of the block
 /// log).
 pub fn build(shared: &SharedDatabase) -> Result<Option<DeltaSetProof>, String> {
+    build_before(shared, None)
+}
+
+/// [`build`], of the newest such revealing block whose set has its
+/// checkpoint before the block `before`: for a joiner that cannot join
+/// from a newer set (its checkpoint is within a change of consensus).
+pub fn build_before(shared: &SharedDatabase, before: Option<BlockNum>) -> Result<Option<DeltaSetProof>, String> {
     let database = Database::new(shared.clone(), shared.get_head());
     let _reading = database.start_read().map_err(|e| e.to_string())?;
     // The newest record that has its proof.
@@ -49,7 +56,7 @@ pub fn build(shared: &SharedDatabase) -> Result<Option<DeltaSetProof>, String> {
             .kv_get_raw(DbId::BlockLog, &psio::to_key(&(record.through + 1)))
             .map_err(|e| e.to_string())?
             .is_some();
-        if record.proofKind != DeltaRevealRecord::NONE && has_tail {
+        if record.proofKind != DeltaRevealRecord::NONE && has_tail && before.is_none_or(|before| record.through < before) {
             reveal = Some(record);
             break;
         }
@@ -135,6 +142,47 @@ pub fn keep(shared: &SharedDatabase, proof: &DeltaSetProof) -> Result<(), String
             shared.kv_put_subjective(&writer, DbId::DeltaReveal, &psio::to_key(&proof.reveal.reveal), &psio::to_pssz(&proof.reveal))
         })
         .map_err(|e| e.to_string())
+}
+
+/// A joiner whose database has no state forgets the proof it kept: the
+/// set of that proof could not be joined from, and it takes an older
+/// one. A joiner keeps one proof, the one it joins by ([`kept`]). (With
+/// no state no record here is the node's own.)
+pub fn forget_kept(shared: &SharedDatabase) -> Result<(), String> {
+    let writer = shared.create_writer();
+    let mut from = Vec::new();
+    loop {
+        let found = {
+            let database = Database::new(shared.clone(), shared.get_head());
+            let _reading = database.start_read().map_err(|e| e.to_string())?;
+            database.kv_greater_equal_raw(DbId::DeltaReveal, &from, 0).map_err(|e| e.to_string())?
+        };
+        let Some(row) = found else { break };
+        shared.kv_remove_subjective(&writer, DbId::DeltaReveal, &row.key).map_err(|e| e.to_string())?;
+        from = row.key;
+        from.push(0);
+    }
+    Ok(())
+}
+
+/// The proof a node that joined keeps ([`keep`]), as it was given: for a
+/// join that did not finish and is continued, on a database no node has
+/// run on since (its newest record is the one it was given). `None`: it
+/// kept none.
+pub fn kept(shared: &SharedDatabase) -> Result<Option<DeltaSetProof>, String> {
+    let database = Database::new(shared.clone(), shared.get_head());
+    let _reading = database.start_read().map_err(|e| e.to_string())?;
+    let Some(changes) = database.kv_get_raw(DbId::DeltaReveal, &inherited_key()).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let changes: Vec<Vec<u8>> = psio::from_pssz(&changes).map_err(|e| format!("the headers this node was given when it joined: {e}"))?;
+    match database.kv_max_raw(DbId::DeltaReveal, &[]).map_err(|e| e.to_string())? {
+        Some(row) if row.key != inherited_key() => {
+            let reveal: DeltaRevealRecord = psio::from_pssz(&row.value).map_err(|e| format!("DeltaRevealRecord: {e}"))?;
+            Ok(Some(DeltaSetProof { changes, reveal }))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// For tests (`PSINODE_RS_TEST_DELTA_PROOF`): the proof this node gives
@@ -224,7 +272,7 @@ pub fn verify(chain: &ForkDb, genesis: &Checksum256, proof: &DeltaSetProof) -> R
         }
         previous = num;
         chain
-            .push_light_header(&mut state, &block, &mut |c, s, i, b| crate::snapshot::light_verify(c, s, i, b))
+            .push_light_header(&mut state, &block, bytes, &mut |c, s, i, b| crate::snapshot::light_verify(c, s, i, b))
             .map_err(|e| format!("the header of block {num}: {e}"))?;
     }
     if proof.changes.is_empty() {

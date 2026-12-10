@@ -1076,3 +1076,234 @@ fn a_block_of_a_producer_without_a_key_has_the_empty_signature() {
     // the block as it was made becomes the head
     validator.receive(&made.blocks[last]).unwrap();
 }
+
+/// state-deltas.md, section 12: a node started with other parameters
+/// than its files were made with refuses to start. The merge thread is
+/// not started at all, and the error is the start's own (it was only a
+/// line the thread logged before it ended, with the node running on).
+#[test]
+fn a_merge_thread_is_not_started_with_other_parameters_than_its_files_were_made_with() {
+    use psinode_native::state_delta_merger::{merged_directory, sets_directory, state_file, MergeThread};
+    use psinode_native::state_delta_set::{Merger, Params};
+    let scratch = Scratch::new("merge-thread-parameters");
+    let shared = SharedDatabase::open(&scratch.join("node"), &DatabaseConfig::with_sizes(1 << 28), OpenMode::CreateNew).unwrap();
+    let deltas = state_deltas::directory_of(&shared.directory());
+    std::fs::create_dir_all(&deltas).unwrap();
+    let made_with = Params { fan_out: 2, lowest_level: 2, rate: 100_000_000 };
+    let merger = Merger::open(made_with, &merged_directory(&deltas), Some(&sets_directory(&deltas)), Some(&state_file(&deltas))).unwrap();
+    std::fs::write(state_file(&deltas), merger.state_text()).unwrap();
+    drop(merger);
+
+    // the same parameters: it starts, and stops when dropped
+    let thread = MergeThread::start(shared.share(), deltas.clone(), made_with, 0).expect("the parameters of the files");
+    assert_eq!(thread.failure(), None);
+    drop(thread);
+
+    let other = Params { fan_out: 4, lowest_level: 2, rate: 100_000_000 };
+    let error = match MergeThread::start(shared.share(), deltas.clone(), other, 0) {
+        Ok(_) => panic!("started with other parameters"),
+        Err(error) => error,
+    };
+    assert!(
+        error.contains("this node's merged deltas were made with fan-out 2, lowest level 2 and rate 100000000, and it is started with 4, 2 and 100000000"),
+        "{error}"
+    );
+}
+
+/// A row of `native` in a delta a joiner applies is held to what a write
+/// in a block gets: no block could have left any other row there. The
+/// refusal names the table and gives the write check's own text.
+#[test]
+fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
+    use psibase as nt;
+    let mut node = Node::new("native-rows");
+    node.produce(Vec::new());
+    let before = node.state();
+    let key_of = |table: u16| vec![(table >> 8) as u8, table as u8, 0];
+    let apply = |records: &dyn Fn(&mut state_delta::Writer)| -> Result<[u64; 3], String> {
+        let mut delta = state_delta::Writer::new(3, 3);
+        records(&mut delta);
+        let bytes = delta.finish();
+        let writer = node.shared.create_writer();
+        let database = Database::new(node.shared.clone(), node.shared.get_head());
+        let _session = database.start_write(writer.clone()).unwrap();
+        state_deltas::apply(&database, &bytes).map(|applied| applied.records).map_err(|e| e.to_string())
+    };
+    let put = |key: Vec<u8>, value: Vec<u8>| apply(&move |delta| delta.put(state_delta::NATIVE, &key, &value));
+    let refused = |key: Vec<u8>, value: Vec<u8>| put(key.clone(), value).err().unwrap_or_else(|| panic!("not refused: key {key:?}"));
+
+    // The form of each table's row.
+    for (table, what) in [
+        (nt::STATUS_TABLE, "StatusRow"),
+        (nt::CODE_TABLE, "CodeRow"),
+        (nt::CODE_BY_HASH_TABLE, "CodeByHashRow"),
+        (nt::TRANSACTION_WASM_CONFIG_TABLE, "WasmConfigRow"),
+        (nt::PROOF_WASM_CONFIG_TABLE, "WasmConfigRow"),
+        (nt::CONFIG_TABLE, "ConfigRow"),
+        (nt::SCHEDULED_SNAPSHOT_TABLE, "ScheduledSnapshotRow"),
+        (nt::INDEX_CONFIG_TABLE, "IndexConfigRow"),
+        (nt::DELTA_COMMIT_TABLE, "DeltaCommitRow"),
+        (nt::DELTA_ATTEST_TABLE, "DeltaAttestRow"),
+    ] {
+        assert_eq!(refused(key_of(table), b"junk".to_vec()), format!("state delta: native table {table}: {what} has invalid format"));
+    }
+    // A row of the right form under another key.
+    let mut config = nt::ConfigRow::default();
+    let wrong = vec![0, nt::CONFIG_TABLE as u8, 1];
+    assert_eq!(refused(wrong, psio::to_pssz(&config)), "state delta: native table 7: ConfigRow has incorrect key");
+    let commit = nt::DeltaCommitRow { producer: AccountNumber::from(11u64), through: 7, commit: [1u8; 32].into() };
+    let other = psio::to_key(&nt::delta_commit_key(8, commit.producer));
+    assert_eq!(refused(other, psio::to_pssz(&commit)), "state delta: native table 25: DeltaCommitRow has incorrect key");
+    assert_eq!(
+        refused(vec![0, nt::DELTA_ATTEST_TABLE as u8, 1], psio::to_pssz(&nt::DeltaAttestRow::default())),
+        "state delta: native table 26: DeltaAttestRow has incorrect key"
+    );
+    // A limit of the write check.
+    config.maxKeySize = 129;
+    assert_eq!(
+        refused(psio::to_key(&config.key()), psio::to_pssz(&config)),
+        "state delta: native table 7: maxKeySize too big for the storage engine"
+    );
+    // A code whose hash is another.
+    let code = nt::CodeByHashRow { codeHash: [9u8; 32].into(), vmType: 0, vmVersion: 0, code: b"not this".to_vec() };
+    assert_eq!(
+        refused(psio::to_key(&code.key()), psio::to_pssz(&code)),
+        "state delta: native table 3: CodeByHashRow has incorrect codeHash"
+    );
+    // A byte after a code row is one more byte of its code (the code is
+    // the row's last member): the row is of the right form and its hash
+    // is another.
+    let hashed_code = nt::CodeByHashRow { codeHash: psibase::sha256(b"not this"), ..code.clone() };
+    let mut longer = psio::to_pssz(&hashed_code);
+    longer.push(0);
+    assert_eq!(
+        refused(psio::to_key(&hashed_code.key()), longer),
+        "state delta: native table 3: CodeByHashRow has incorrect codeHash"
+    );
+    // Any 44 bytes are a row of a commit (it has no member of variable size).
+    assert_eq!(psio::to_pssz(&commit).len(), 44);
+    assert_eq!(
+        refused(psio::to_key(&nt::delta_commit_key(commit.through, commit.producer)), vec![1u8; 44]),
+        "state delta: native table 25: DeltaCommitRow has incorrect key"
+    );
+    for wrong in [vec![1u8; 43], vec![1u8; 45]] {
+        assert_eq!(
+            refused(psio::to_key(&nt::delta_commit_key(commit.through, commit.producer)), wrong),
+            "state delta: native table 25: DeltaCommitRow has invalid format"
+        );
+    }
+    // The wasm configuration: the row's form, its key, the memories of an
+    // execution, the ceilings, then the two policies, in that order.
+    let mut wasm = nt::WasmConfigRow::default();
+    let wasm_key = psio::to_key(&nt::WasmConfigRow::key(nt::TRANSACTION_WASM_CONFIG_TABLE));
+    assert!(put(wasm_key.clone(), psio::to_pssz(&wasm)).is_ok(), "the default configuration");
+    wasm.vmOptions.max_pages = u32::MAX;
+    let refusal = refused(wasm_key.clone(), psio::to_pssz(&wasm));
+    assert!(
+        refusal.starts_with("state delta: native table 5: wasm configuration: ") && refusal.contains(", above its ceiling of "),
+        "{refusal}"
+    );
+    // A status row whose head's header has three more places, each
+    // holding nothing: a reader that skips reads it as a status row whose
+    // head has the id of its header packed again. The strict reader of
+    // the row descends into the header and refuses the row, so it does
+    // not come to the check of the head's id.
+    let mut header = psibase::BlockHeader::default();
+    header.blockNum = 3;
+    header.newConsensus = Some(Default::default());
+    header.authCode = Some(Default::default());
+    let status = nt::StatusRow {
+        chainId: [3u8; 32].into(),
+        current: header.clone(),
+        head: Some(psibase::BlockInfo { header: header.clone(), blockId: psibase::block_id(&header) }),
+        consensus: Default::default(),
+    };
+    let packed = psio::to_pssz(&status);
+    let plain = psio::to_pssz(&header);
+    let mut more = (156u32 + 8 + 12).to_le_bytes().to_vec();
+    more.extend_from_slice(&plain[4..4 + 156]);
+    for place in 0..2 {
+        let at = 4 + 156 + 4 * place;
+        more.extend_from_slice(&(u32::from_le_bytes(plain[at..at + 4].try_into().unwrap()) + 12).to_le_bytes());
+    }
+    for _ in 0..3 {
+        more.extend_from_slice(&((plain.len() - 4 + 12) as u32).to_le_bytes());
+    }
+    more.extend_from_slice(&plain[4 + 156 + 8..]);
+    let at = |n: usize| u32::from_le_bytes(packed[n..n + 4].try_into().unwrap()) as usize;
+    let (head, consensus) = (4 + at(4 + 36), 4 + at(4 + 40));
+    let mut other_row = packed[..4 + 40].to_vec();
+    other_row.extend_from_slice(&((consensus - 4 + 12) as u32).to_le_bytes());
+    other_row.extend_from_slice(&packed[4 + 44..head + 4 + 36]);
+    other_row.extend_from_slice(&more);
+    other_row.extend_from_slice(&packed[consensus..]);
+    let read: nt::StatusRow = psio::from_pssz(&other_row).expect("a reader that skips reads it");
+    assert_eq!(read, status);
+    assert_eq!(refused(psio::to_key(&nt::status_key()), other_row), "state delta: native table 1: StatusRow has invalid format");
+    assert!(put(psio::to_key(&nt::status_key()), packed).is_ok(), "the row as it is packed");
+
+    // A table that is no table of `native`, written or removed; a key too short to name one.
+    assert_eq!(refused(key_of(nt::SNAPSHOT_TABLE), b"row".to_vec()), "state delta: native table 11: Unrecognized key in nativeConstrained");
+    assert_eq!(
+        apply(&|delta| delta.remove(state_delta::NATIVE, &[0, nt::SNAPSHOT_TABLE as u8, 0])).unwrap_err(),
+        "state delta: native table 11: Unrecognized key in nativeConstrained"
+    );
+    assert_eq!(refused(vec![7], b"row".to_vec()), "state delta: native table none: Unrecognized key in nativeConstrained");
+    assert_eq!(node.state(), before, "nothing of a refused delta is kept");
+
+    // What a block could have written is applied: rows of the right
+    // form under their keys, the notify table unchecked, a removal.
+    config.maxKeySize = 64;
+    let commit_key = psio::to_key(&nt::delta_commit_key(commit.through, commit.producer));
+    let hashed = nt::CodeByHashRow { codeHash: psibase::sha256(b"not this"), ..code.clone() };
+    let mut records: Vec<(Vec<u8>, Option<Vec<u8>>)> = vec![
+        (psio::to_key(&config.key()), Some(psio::to_pssz(&config))),
+        (commit_key, Some(psio::to_pssz(&commit))),
+        (psio::to_key(&nt::delta_attest_key()), Some(psio::to_pssz(&nt::DeltaAttestRow::default()))),
+        (psio::to_key(&hashed.key()), Some(psio::to_pssz(&hashed))),
+        (key_of(nt::NOTIFY_TABLE), Some(b"anything".to_vec())),
+        (psio::to_key(&nt::delta_commit_key(3, commit.producer)), None),
+    ];
+    records.sort();
+    let applied = apply(&|delta| {
+        for (key, value) in &records {
+            match value {
+                Some(value) => delta.put(state_delta::NATIVE, key, value),
+                None => delta.remove(state_delta::NATIVE, key),
+            }
+        }
+    });
+    assert_eq!(applied, Ok([5, 1, 0]));
+}
+
+/// A database that holds a join by deltas that did not finish is opened
+/// by the join alone: everything else that opens a database, and the
+/// check of the files of the deltas, is refused with one text.
+#[test]
+fn a_database_with_an_unfinished_join_is_opened_only_by_the_join() {
+    let scratch = Scratch::new("join-mark");
+    let database = scratch.join("node");
+    let config = DatabaseConfig::with_sizes(1 << 28);
+    drop(SharedDatabase::open(&database, &config, OpenMode::CreateNew).unwrap());
+    let trusted: Checksum256 = [0xAB; 32].into();
+    state_deltas::mark_join(&database, Some(&trusted)).unwrap();
+    let mark = database.join("join-unfinished");
+    assert_eq!(state_deltas::join_mark(&database), mark);
+    assert_eq!(std::fs::read_to_string(&mark).unwrap(), format!("{}\n", "AB".repeat(32)));
+    const TEXT: &str = "this database holds a join by deltas that did not finish: start with --delta-sync-from to continue it";
+    for mode in [OpenMode::ReadOnly, OpenMode::ReadWrite, OpenMode::Resize] {
+        let refused = SharedDatabase::open(&database, &config, mode).map(|_| ()).unwrap_err().to_string();
+        assert_eq!(refused, TEXT);
+    }
+    let deltas = state_deltas::directory_of(&database);
+    assert_eq!(psinode_native::state_delta_prune::check(&deltas).map(|_| ()).unwrap_err(), TEXT);
+    drop(SharedDatabase::open_to_join(&database, &config, OpenMode::Resize).unwrap());
+    // With no trusted head the line is `-`; putting the mark again is no error.
+    state_deltas::mark_join(&database, None).unwrap();
+    assert_eq!(std::fs::read_to_string(&mark).unwrap(), "-\n");
+    state_deltas::unmark_join(&database).unwrap();
+    state_deltas::unmark_join(&database).unwrap();
+    assert!(!state_deltas::join_is_unfinished(&database));
+    drop(SharedDatabase::open(&database, &config, OpenMode::Resize).unwrap());
+    assert!(psinode_native::state_delta_prune::check(&deltas).is_ok());
+}

@@ -194,6 +194,35 @@ pub fn to_stored_with(block: &Block, level: Option<u32>) -> Vec<u8> {
     out
 }
 
+/// The row of a block that was received, from the bytes received (those
+/// of the packed [`Block`], held to [`crate::exact_pssz`]): the header
+/// and every part are the bytes as they came, none is packed again. The
+/// same row as [`to_stored_with`] of the block read gives, with no part
+/// compressed.
+pub fn stored_from_packed(block: &[u8]) -> Result<Vec<u8>, crate::PackedHeaderError> {
+    let parts = crate::packed_block_parts(block)?;
+    let mut out = Vec::with_capacity(block.len() + 32);
+    out.push(STORED_BLOCK_FORM);
+    out.extend_from_slice(&le32(parts.header.len()));
+    out.extend_from_slice(parts.header);
+    out.extend_from_slice(parts.proof_hash);
+    put_plain(&mut out, parts.transactions);
+    put_plain(&mut out, parts.subjective_data);
+    match parts.proofs {
+        Some(proofs) => put_plain(&mut out, proofs),
+        None => out.push(PART_ABSENT),
+    }
+    match (parts.failed_events, parts.delta_commits) {
+        (Some(record), _) => put_plain(&mut out, record),
+        (None, Some(_)) => out.push(PART_ABSENT),
+        (None, None) => {}
+    }
+    if let Some(commits) = parts.delta_commits {
+        put_plain(&mut out, commits);
+    }
+    Ok(out)
+}
+
 struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
@@ -466,6 +495,126 @@ mod tests {
         block.proofHash = crate::proof_hash(block.proofs.as_ref().unwrap());
         block.header.trxHash = crate::trx_hash(&block).unwrap();
         block
+    }
+
+    /// P for the block log row, the body check and `trxHash`'s part of
+    /// commits: they are of the bytes received. For every combination of
+    /// the sections a block may have, the row made from the block's packed
+    /// bytes is the row made from the block read, the members found in the
+    /// bytes are the members' packings, and the received body matches its
+    /// header. And with a part of commits that is not what packing gives
+    /// (a reader that skips reads it; L3 refuses the block, so this is seen
+    /// only below L3), the row holds, and the hash is over, the bytes that
+    /// came, not the commits packed again.
+    #[test]
+    fn a_row_and_the_hash_of_the_commits_are_of_the_bytes_received() {
+        let commit = |n: u8| crate::DeltaCommit {
+            producer: AccountNumber::from_exact("prod").unwrap(),
+            through: 255,
+            commit: crate::Checksum256::from([n; 32]),
+            proof: vec![9, 8, n],
+        };
+        let mut seen = 0;
+        for proofs in [false, true] {
+            for failed in [None, Some(vec![]), Some(vec![1, 2, 3])] {
+                for commits in [None, Some(vec![commit(1)]), Some(vec![commit(1), commit(2)])] {
+                    for count in [0, 2] {
+                        let mut block = block((0..count).map(|n| transaction(vec![n; 9])).collect());
+                        if !proofs {
+                            block.proofs = None;
+                        }
+                        block.failedEvents = failed.clone();
+                        block.deltaCommits = commits.clone();
+                        block.header.trxHash = crate::trx_hash(&block).unwrap();
+                        let packed = psio::to_pssz(&block);
+                        assert_eq!(crate::exact_pssz::<Block>(&packed).unwrap(), block);
+                        let parts = crate::packed_block_parts(&packed).unwrap();
+                        assert_eq!(parts.header, psio::to_pssz(&block.header));
+                        assert_eq!(parts.header, crate::packed_block_header_bytes(&packed).unwrap());
+                        assert_eq!(parts.transactions, psio::to_pssz(&block.transactions));
+                        assert_eq!(parts.subjective_data, psio::to_pssz(&block.subjectiveData));
+                        assert_eq!(parts.proof_hash, &block.proofHash[..]);
+                        assert_eq!(parts.proofs.map(<[u8]>::to_vec), block.proofs.as_ref().map(|p| psio::to_pssz(p)));
+                        assert_eq!(parts.failed_events.map(<[u8]>::to_vec), block.failedEvents);
+                        assert_eq!(parts.delta_commits.map(<[u8]>::to_vec), block.deltaCommits.as_ref().map(|c| psio::to_pssz(c)));
+                        let row = stored_from_packed(&packed).unwrap();
+                        assert_eq!(row, to_stored_with(&block, None));
+                        assert_eq!(from_stored(&row).unwrap(), block);
+                        assert!(crate::received_body_matches_header(&block, &packed));
+                        assert!(crate::body_matches_header(&block));
+                        // every cut of the bytes is refused or panics nowhere
+                        for cut in 0..packed.len() {
+                            let _ = crate::packed_block_parts(&packed[..cut]);
+                        }
+                        seen += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(seen, 36);
+
+        // A part of commits with a place after `proof` that no node knows.
+        #[derive(psio::PsszPack, psio::PsszUnpack)]
+        struct CommitOfLater {
+            producer: AccountNumber,
+            through: u32,
+            commit: crate::Checksum256,
+            proof: Vec<u8>,
+            later: Option<u32>,
+        }
+        let exact = vec![commit(1)];
+        let other = psio::to_pssz(&vec![CommitOfLater {
+            producer: exact[0].producer,
+            through: exact[0].through,
+            commit: exact[0].commit,
+            proof: exact[0].proof.clone(),
+            later: Some(7),
+        }]);
+        let read: Vec<crate::DeltaCommit> = psio::from_pssz(&other).expect("a reader that skips reads it");
+        assert_eq!(read, exact);
+        let exact_bytes = psio::to_pssz(&exact);
+        assert_ne!(other, exact_bytes);
+        let mut block = block(vec![transaction(vec![1; 9])]);
+        block.deltaCommits = Some(exact);
+        // the block's bytes with the other part in place of the exact one:
+        // the commits are the last member, so nothing else moves
+        let packed = psio::to_pssz(&block);
+        let mut received = packed[..packed.len() - exact_bytes.len()].to_vec();
+        received.extend_from_slice(&other);
+        assert_eq!(psio::from_pssz::<Block>(&received).expect("a reader that skips reads it"), block);
+        assert!(crate::exact_pssz::<Block>(&received).is_err(), "L3 refuses it");
+        let parts = crate::packed_block_parts(&received).unwrap();
+        assert_eq!(parts.delta_commits, Some(&other[..]));
+        // the hash is over the bytes that came
+        let of_received = crate::execution_hash_with(&block, parts.delta_commits).unwrap();
+        let of_repacked = crate::execution_hash(&block).unwrap();
+        assert_ne!(of_received, of_repacked);
+        let mut hashes = crate::BlockHashes::default();
+        hashes.push_transaction(block.transactions[0].bytes(), &block.subjectiveData[0]);
+        hashes.push_delta_commits(&other);
+        assert_eq!(of_received, hashes.execution_hash());
+        // a header that names the commits packed again is not matched by
+        // the body that came, and the other way round
+        block.header.trxHash = crate::trx_hash(&block).unwrap();
+        assert!(crate::body_matches_header(&block));
+        assert!(!crate::received_body_matches_header(&block, &received));
+        block.header.trxHash = crate::trx_hash_of(&of_received, &block.proofHash);
+        // (the header changed: put the new one in the received bytes; it has
+        // the same length)
+        let header = psio::to_pssz(&block.header);
+        let at = received.len() - other.len() - 1 - {
+            let p = crate::packed_block_parts(&received).unwrap();
+            p.transactions.len() + p.subjective_data.len() + p.proofs.map_or(1, |x| x.len() + 1) + 1 + p.header.len()
+        };
+        received[at..at + header.len()].copy_from_slice(&header);
+        assert_eq!(crate::packed_block_parts(&received).unwrap().header, header);
+        assert!(crate::received_body_matches_header(&block, &received));
+        assert!(!crate::body_matches_header(&block));
+        // and the row holds the part as it came
+        let row = stored_from_packed(&received).unwrap();
+        assert!(row.ends_with(&other));
+        assert_ne!(row, to_stored_with(&block, None));
+        assert_eq!(crate::stored_block_id(&row).unwrap(), crate::packed_header_block_id(&header).unwrap());
     }
 
     /// The kinds of the three parts of a row, in order.

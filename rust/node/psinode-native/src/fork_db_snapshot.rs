@@ -398,9 +398,18 @@ impl ForkDb {
         &self,
         state: &mut LightHeaderState,
         block: &SignedBlock,
+        packed: &[u8],
         light_verify: LightVerify<'_>,
     ) -> Result<()> {
-        let info = BlockInfo::new(block.block.header.clone());
+        // P: `packed` is the signed block as it came (`block` was read from
+        // it, exactly: L3). The id, the light record's header and the
+        // block log's row are of those bytes, not of the block packed
+        // again.
+        let received_header = psibase::packed_signed_block_header_bytes(packed).map_err(|e| Error::msg(format!("block header: {e}")))?;
+        let info = BlockInfo {
+            blockId: psibase::packed_header_block_id(received_header).map_err(|e| Error::msg(format!("block header: {e}")))?,
+            header: block.block.header.clone(),
+        };
         // The initial state used to contruct the light validator
         // might be ahead of the point that the peer starts sending.
         if info.header.blockNum <= state.prev_block_num {
@@ -433,7 +442,9 @@ impl ForkDb {
             "consensus state does not match",
         )?;
         // Rust only: the node's light records (`light_records`).
-        let header_bytes = light_header_bytes(&info.header);
+        let header_bytes = psibase::header_without_auth_code(received_header)
+            .map_err(|e| Error::msg(format!("block header: {e}")))?
+            .into_owned();
         if info.header.blockNum == 2 {
             state.records.first_block = Some(header_bytes.clone());
         }
@@ -466,7 +477,10 @@ impl ForkDb {
         let block_num_key = psio::to_key(&info.header.blockNum);
         let database = Database::new(self.system_context.shared_database.clone(), state.revision.clone());
         let _session = database.start_write(self.writer.clone())?;
-        database.put_block(&block.block)?;
+        let row = psibase::packed_signed_block_block_bytes(packed)
+            .and_then(psibase::stored_from_packed)
+            .map_err(|e| Error::msg(format!("block header: {e}")))?;
+        database.put_block_row(info.header.blockNum, &row)?;
         if !block.signature.is_empty() {
             database.kv_put_raw(DbId::BlockProof, &block_num_key, &psio::to_pssz(&block.signature))?;
         }
@@ -502,7 +516,7 @@ impl ForkDb {
                 return Ok(bytes.clone());
             }
             match self.get_block_by_num(num)? {
-                Some(own) => Ok(light_header_bytes(&own.block.block.header)),
+                Some(own) => light_header_of(&own),
                 None => Err(Error::msg(format!(
                     "Missing header of block {num} of the producer change {start}..{}",
                     end.header.blockNum

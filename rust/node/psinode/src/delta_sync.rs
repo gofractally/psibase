@@ -69,7 +69,7 @@ pub fn delta_sync(
 ) -> Result<Synced, String> {
     std::fs::create_dir_all(database).map_err(|e| format!("{}: {e}", database.display()))?;
     let config = DatabaseConfig::with_sizes(32 * 1024 * 1024);
-    let shared = SharedDatabase::open(database, &config, OpenMode::Resize)
+    let shared = SharedDatabase::open_to_join(database, &config, OpenMode::Resize)
         .map_err(|e| format!("{}: {e}", database.display()))?;
     // (a system context to name the store; nothing is ever executed in it)
     let wasm_cache = WasmCache::new(1, None).map_err(|e| e.to_string())?;
@@ -132,6 +132,9 @@ pub fn delta_sync(
     result.fetching += started.elapsed();
 
     let mut head = None;
+    if !headers.is_empty() {
+        state_deltas::mark_join(database, trusted_head.as_ref()).map_err(|e| format!("{}: {e}", state_deltas::join_mark(database).display()))?;
+    }
     for (i, next) in headers.iter().enumerate() {
         let number = first + i as u32;
         let started = Instant::now();
@@ -154,6 +157,7 @@ pub fn delta_sync(
         state_deltas::finish_join(&system_context, &writer, head).map_err(|e| e.to_string())?;
     }
     result.head = head.or(local_head).map(|head| (head.header.blockNum, head.blockId));
+    state_deltas::unmark_join(database).map_err(|e| format!("{}: {e}", state_deltas::join_mark(database).display()))?;
     Ok(result)
 }
 
@@ -190,6 +194,10 @@ pub struct JoinOptions {
     /// this id, which a header of an irreversible block names
     /// (`crate::delta_proof`). Then `trusted_head` is that block.
     pub attested: Option<(BlockNum, Checksum256)>,
+    /// A set is asked for from before this block, where that is lower
+    /// than what the trusted head asks: the set at this checkpoint was
+    /// refused (`state_deltas::SET_WITHIN_CHANGE`).
+    pub set_before: Option<BlockNum>,
 }
 
 /// What a [`Join`] has just done, for whoever watches it.
@@ -246,6 +254,13 @@ struct Taking {
 /// says so). The caller that can should ask the peer for that header
 /// first (`crate::delta_join`).
 pub struct Join {
+    /// The database's directory, and whether this join has put its mark
+    /// there (`state_deltas::join_mark`).
+    database: std::path::PathBuf,
+    marked: bool,
+    /// The checkpoint of the set this join was given and refused because
+    /// it is within a change of consensus: nothing was applied.
+    pub within_change: Option<BlockNum>,
     system_context: Rc<SystemContext>,
     writer: psinode_native::db::WriterPtr,
     store: std::path::PathBuf,
@@ -275,13 +290,14 @@ impl Join {
     /// anywhere else.
     pub fn open(database: &Path, config: &DatabaseConfig, options: JoinOptions) -> Result<Join, String> {
         std::fs::create_dir_all(database).map_err(|e| format!("{}: {e}", database.display()))?;
-        let shared = SharedDatabase::open(database, config, OpenMode::Resize)
+        let shared = SharedDatabase::open_to_join(database, config, OpenMode::Resize)
             .map_err(|e| format!("{}: {e}", database.display()))?;
         // (a system context to name the store; nothing is ever executed in it)
         let wasm_cache = WasmCache::new(1, None).map_err(|e| e.to_string())?;
         let system_context = Rc::new(SystemContext::new(shared.clone(), wasm_cache));
         let writer = shared.create_writer();
         let store = state_deltas::directory_of(&shared.directory());
+        let database = database.to_path_buf();
         let local_head = {
             let db = Database::new(shared.clone(), shared.get_head());
             let _reading = db.start_read().map_err(|e| e.to_string())?;
@@ -291,6 +307,9 @@ impl Join {
         };
         let from = local_head.as_ref().map(|head| head.header.blockNum);
         Ok(Join {
+            database,
+            marked: false,
+            within_change: None,
             system_context,
             writer,
             merged: psinode_native::state_delta_merger::merged_directory(&store),
@@ -309,6 +328,28 @@ impl Join {
             whole: None,
             since: Instant::now(),
         })
+    }
+
+    /// The mark of an unfinished join is put, and synced, before the
+    /// first thing of this join is applied.
+    fn mark(&mut self) -> Result<(), String> {
+        if !self.marked {
+            state_deltas::mark_join(&self.database, self.options.trusted_head.as_ref())
+                .map_err(|e| format!("{}: {e}", state_deltas::join_mark(&self.database).display()))?;
+            self.marked = true;
+        }
+        Ok(())
+    }
+
+    /// Whether the database held an unfinished join, or holds this one.
+    pub fn is_marked(&self) -> bool {
+        state_deltas::join_is_unfinished(&self.database)
+    }
+
+    /// The join has ended at the block it was for: the mark is removed.
+    pub fn unmark(&mut self) -> Result<(), String> {
+        self.marked = false;
+        state_deltas::unmark_join(&self.database).map_err(|e| format!("{}: {e}", state_deltas::join_mark(&self.database).display()))
     }
 
     /// The head of the database as it is now.
@@ -345,7 +386,10 @@ impl Join {
                 before: match self.options.attested {
                     // (the newest set before the block after the checkpoint)
                     Some((through, _)) => Some(through + 1),
-                    None => self.trusted_num(),
+                    None => match (self.trusted_num(), self.options.set_before) {
+                        (Some(trusted), Some(before)) => Some(trusted.min(before)),
+                        (trusted, before) => trusted.or(before),
+                    },
                 }
                 .filter(|_| self.options.from_set),
             },
@@ -356,6 +400,7 @@ impl Join {
         if self.waiting.is_empty() {
             return Ok(());
         }
+        self.mark()?;
         let started = Instant::now();
         let group: Vec<(&[u8], &BlockHeader)> = self.waiting.iter().map(|(bytes, header)| (&bytes[..], header)).collect();
         let first = group[0].1.blockNum - 1;
@@ -381,12 +426,12 @@ impl Join {
     /// join can tell: it builds on the header before, and if it is of the
     /// trusted block's number it is the trusted block. `true`: it is the
     /// trusted block.
-    fn link(&mut self, header: &BlockHeader) -> Result<bool, String> {
+    /// `id`: the header's id, of the bytes it came as (P).
+    fn link(&mut self, header: &BlockHeader, id: Checksum256) -> Result<bool, String> {
         let block = header.blockNum.wrapping_sub(1);
         if self.last_header.is_some_and(|id| id != header.previous) {
             return Err(format!("the header of block {} does not build on the header of block {block}", header.blockNum));
         }
-        let id = psibase::block_id(header);
         if let Some(trusted) = self.options.trusted_head {
             let number = psibase::get_block_num(&trusted);
             if header.blockNum == number && id != trusted {
@@ -548,7 +593,7 @@ impl Join {
                 if delta.block_num != expected || delta.next_header.blockNum != expected + 1 {
                     return Err(format!("block {expected}: not the delta of the delta set's last block"));
                 }
-                let found = self.link(&delta.next_header)?;
+                let found = self.link(&delta.next_header, delta.next_id)?;
                 let taken = self.whole.take().expect("checked");
                 self.result.fetching += self.since.elapsed();
                 let started = Instant::now();
@@ -558,6 +603,7 @@ impl Join {
                     maps.push(Mapped::open(&path).map_err(|e| format!("{}: {e}", path.display()))?);
                 }
                 let slices: Vec<&[u8]> = maps.iter().map(|m| m.as_ref()).collect();
+                self.mark()?;
                 // The node that starts on this database goes on merging
                 // from here: the schedule is its own before the state is
                 // (a join stopped between the two has no state and takes
@@ -579,7 +625,18 @@ impl Join {
                     expected,
                     &state_deltas::HeadDelta { bytes: delta.delta, next_header: &delta.next_header, store: Some(&self.store) },
                 )
-                .map_err(|e| format!("the delta set at block {expected}: {e}"))?;
+                .map_err(|e| {
+                    let e = e.to_string();
+                    if e.contains(state_deltas::SET_WITHIN_CHANGE) {
+                        self.within_change = Some(expected);
+                    }
+                    // Nothing of the set is applied: the database is as
+                    // it was, and has no join in it.
+                    if self.local_head.is_none() {
+                        let _ = self.unmark();
+                    }
+                    format!("the delta set at block {expected}: {e}")
+                })?;
                 state_deltas::finish_join(&self.system_context, &self.writer, &joined.head).map_err(|e| e.to_string())?;
                 let set = self.result.set.as_mut().expect("with the set");
                 set.records = joined.applied.records;
@@ -603,7 +660,7 @@ impl Join {
                 if delta.next_header.blockNum != expected + 1 || delta.next_header.previousDelta != Some(delta.reference) {
                     return Err(format!("block {expected}: the message's header does not name the message's delta"));
                 }
-                let found = self.link(&delta.next_header)?;
+                let found = self.link(&delta.next_header, delta.next_id)?;
                 self.result.delta_bytes += delta.delta.len() as u64;
                 self.waiting_bytes += delta.delta.len();
                 self.waiting.push((delta.delta.to_vec(), delta.next_header));
@@ -633,7 +690,17 @@ impl Join {
 
     /// After the last message ([`Self::frame`] gave `true`): what the join
     /// did, or why it is not where it was to end.
+    /// The join is over. `Ok`: it ended as it should (with a trusted head:
+    /// at the block before it, every header after what was applied
+    /// having led to it), and the mark of an unfinished join is removed.
     pub fn finish(mut self, notes: &mut Vec<String>) -> Result<Synced, String> {
+        let database = self.database.clone();
+        let synced = self.finish_checked(notes)?;
+        state_deltas::unmark_join(&database).map_err(|e| format!("{}: {e}", state_deltas::join_mark(&database).display()))?;
+        Ok(synced)
+    }
+
+    fn finish_checked(&mut self, notes: &mut Vec<String>) -> Result<Synced, String> {
         if self.taking.is_some() {
             return Err(self.failed.take().unwrap_or_else(|| "the stream ended before the delta set was whole".to_string()));
         }
@@ -656,7 +723,7 @@ impl Join {
                 "the database was at block {} already, at or past the block before the trusted block: nothing was taken",
                 self.result.from.unwrap_or(0)
             ));
-            return Ok(self.result);
+            return Ok(self.result.clone());
         }
         match self.options.trusted_head {
             Some(id) if !self.found_trusted && self.result.head.is_none_or(|(_, head)| head != id) => Err(format!(
@@ -664,10 +731,10 @@ impl Join {
                 psio::hex::to_hex(&id),
                 self.result.head.map_or(0, |(n, _)| n)
             )),
-            Some(_) => Ok(self.result),
+            Some(_) => Ok(self.result.clone()),
             None => {
                 notes.push("no trusted head was given: the headers are linked to each other and taken on the peer's word".to_string());
-                Ok(self.result)
+                Ok(self.result.clone())
             }
         }
     }
@@ -740,13 +807,20 @@ pub fn delta_sync_stream(
     progress: &mut dyn FnMut(BlockNum, u64),
 ) -> Result<Synced, String> {
     let config = DatabaseConfig::with_sizes(32 * 1024 * 1024);
-    let mut join = Join::open(database, &config, JoinOptions { from_set, trusted_head, batch, attested: None })?;
+    let mut join = Join::open(database, &config, JoinOptions { from_set, trusted_head, batch, attested: None, set_before: None })?;
     run_stream(&mut join, address, host, None, &mut |event| {
         if let Progress::Group { head, deltas } = event {
             progress(head, deltas);
         }
     })?;
-    join.finish(notes).map_err(|e| format!("{address}: {e}"))
+    // (a tool: it takes what the node has. The mark of this join goes
+    // when the stream ended as it should)
+    let marked = state_deltas::join_is_unfinished(database);
+    let synced = join.finish(notes).map_err(|e| format!("{address}: {e}"))?;
+    if marked {
+        state_deltas::unmark_join(database).map_err(|e| format!("{}: {e}", state_deltas::join_mark(database).display()))?;
+    }
+    Ok(synced)
 }
 
 /// One `GET` of `target` from the HTTP listener at `address` (`host:port`,

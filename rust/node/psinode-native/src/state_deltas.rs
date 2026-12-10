@@ -60,6 +60,68 @@ pub fn directory_of(database: &Path) -> PathBuf {
     database.join("state-deltas")
 }
 
+/// What a set whose checkpoint is within a change of consensus is refused
+/// with: a set does not carry the auth services of the outgoing
+/// producers as they were when the change began, which the light tree of
+/// such a block holds. Nothing of the set is applied; a joiner takes the
+/// newest set before it (`psinode::delta_join`).
+pub const SET_WITHIN_CHANGE: &str =
+    "delta set: the checkpoint is within a change of consensus: such a set cannot be joined from, an older one can";
+
+/// What a database that holds a join by deltas that did not finish is
+/// refused with by everything that opens it but the join
+/// ([`join_mark`]).
+pub const JOIN_UNFINISHED: &str =
+    "this database holds a join by deltas that did not finish: start with --delta-sync-from to continue it";
+
+/// The mark of a join by deltas that has not finished: the file
+/// `<database>/join-unfinished`, at the root of the database's directory
+/// wherever a node keeps its deltas. It is there, and synced, before
+/// the first delta of a join is applied, and is removed when the join has
+/// ended at the block it was for ([`mark_join`], [`unmark_join`]). While
+/// it is there the state is not one a node starts on: what was applied is
+/// the word of the node it came from until the headers after it have led
+/// to the block the operator trusts. A file and not a row: it is there
+/// before the first transaction of the store and gone after the last,
+/// and it is no state of the chain.
+pub fn join_mark(database: &Path) -> PathBuf {
+    database.join("join-unfinished")
+}
+
+/// Whether `database` holds a join that did not finish.
+pub fn join_is_unfinished(database: &Path) -> bool {
+    join_mark(database).exists()
+}
+
+/// [`JOIN_UNFINISHED`] if `database` holds a join that did not finish.
+pub fn refuse_unfinished_join(database: &Path) -> Result<()> {
+    check(!join_is_unfinished(database), JOIN_UNFINISHED)
+}
+
+/// Puts the mark ([`join_mark`]) and syncs it. One line, for the
+/// operator: the trusted head in upper-case hex, or `-`. It is not read
+/// back.
+pub fn mark_join(database: &Path, trusted_head: Option<&Checksum256>) -> std::io::Result<()> {
+    use std::io::Write;
+    let mark = join_mark(database);
+    std::fs::create_dir_all(database)?;
+    let mut file = std::fs::File::create(&mark)?;
+    let line = trusted_head.map_or_else(|| "-".to_string(), |id| psio::hex::to_hex(id));
+    file.write_all(format!("{line}\n").as_bytes())?;
+    file.sync_all()?;
+    std::fs::File::open(database)?.sync_all()
+}
+
+/// Removes the mark ([`join_mark`]); nothing if there is none.
+pub fn unmark_join(database: &Path) -> std::io::Result<()> {
+    let mark = join_mark(database);
+    match std::fs::remove_file(&mark) {
+        Ok(()) => std::fs::File::open(database)?.sync_all(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 fn file_of(directory: &Path, block_id: &Checksum256) -> PathBuf {
     directory.join(format!("{}.delta", psio::hex::to_hex(block_id)))
 }
@@ -528,11 +590,19 @@ pub fn apply(database: &Database, bytes: &[u8]) -> Result<Applied> {
     while let Some(record) = reader.next().map_err(malformed)? {
         match record {
             Record::Put { database: db, key, value } => {
-                database.kv_put_raw(covered(db)?, key, value)?;
+                let db = covered(db)?;
+                if db == DbId::Native {
+                    crate::native_functions::verify_native_row_of_delta(key, Some(value))?;
+                }
+                database.kv_put_raw(db, key, value)?;
                 applied.records[0] += 1;
             }
             Record::Remove { database: db, key } => {
-                database.kv_remove_raw(covered(db)?, key)?;
+                let db = covered(db)?;
+                if db == DbId::Native {
+                    crate::native_functions::verify_native_row_of_delta(key, None)?;
+                }
+                database.kv_remove_raw(db, key)?;
                 applied.records[1] += 1;
             }
             Record::Part { database: db, key, len, runs } => {
@@ -542,6 +612,9 @@ pub fn apply(database: &Database, bytes: &[u8]) -> Result<Applied> {
                 };
                 check(before.len() == len, "state delta: a part record of a row whose value has another length")?;
                 let after = state_delta::apply_part(&before, len, runs).map_err(malformed)?;
+                if db == DbId::Native {
+                    crate::native_functions::verify_native_row_of_delta(key, Some(&after))?;
+                }
                 database.kv_put_raw(db, key, &after)?;
                 applied.records[2] += 1;
             }
@@ -563,6 +636,20 @@ pub struct Joined {
     /// changes folded into the trees, the light tree); the publication
     /// (the head moved, the block before dropped).
     pub times: [Duration; 5],
+}
+
+/// Whether the head the status row names has the id of its header: of
+/// the header's bytes as they lie in the row that was applied (P of
+/// doc/consensus/header-v2.md), not of a header read from them and packed
+/// again. `false` as well where those bytes are not exactly a header's.
+fn head_id_is_of_its_header(database: &Database) -> Result<bool> {
+    let Some(row) = database.kv_get_raw(psibase::StatusRow::DB, &psio::to_key(&psibase::status_key()))? else {
+        return Ok(false);
+    };
+    Ok(match psibase::packed_status_head(&row) {
+        Ok(Some((header, id))) => psibase::packed_header_block_id(header).is_ok_and(|of_bytes| of_bytes == id),
+        _ => false,
+    })
 }
 
 /// One step of joining by deltas: [`apply_block_deltas`] of one delta.
@@ -671,10 +758,7 @@ pub fn apply_block_deltas(
                 new_head.blockId == next_header.previous,
                 "state delta: the state is not the state of the block the next header builds on",
             )?;
-            check(
-                psibase::block_id(&new_head.header) == new_head.blockId,
-                "state delta: the state's head has another id than its header",
-            )?;
+            check(head_id_is_of_its_header(&database)?, "state delta: the state's head has another id than its header")?;
             let after = after.expect("checked");
             let changed = status.as_ref().is_none_or(|before| before.consensus != after.consensus);
             if changed && head.is_some() {
@@ -823,14 +907,11 @@ fn apply_set_naming(
         return Err(Error::msg("delta set: the state has no head block"));
     };
     check(head.header.blockNum == checkpoint, "delta set: the state is not the state of the checkpoint")?;
-    check(psibase::block_id(&head.header) == head.blockId, "delta set: the state's head has another id than its header")?;
+    check(head_id_is_of_its_header(&database)?, "delta set: the state's head has another id than its header")?;
     // The light tree of a block within a change of consensus holds the
     // auth services of the outgoing producers as they were when the
     // change began: a set does not carry them.
-    check(
-        after.expect("checked").consensus.next.is_none(),
-        "delta set: the checkpoint is within a change of consensus; joining from such a set is not built",
-    )?;
+    check(after.expect("checked").consensus.next.is_none(), SET_WITHIN_CHANGE)?;
     database.set_prev_auth_services(None)?;
     let named = match head_delta {
         Some(head_delta) => {

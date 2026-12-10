@@ -641,9 +641,19 @@ impl Node {
                     Verdict::Drop
                 }
             }
+            // A service's message for the producers is forwarded toward
+            // its destination as a consensus message is, so that it
+            // reaches a producer this node's peer is not connected to.
+            // Its signature is checked here as theirs is: a relay does
+            // not carry what no producer signed. (The C++ node has no
+            // `validate_message` for it and forwards it to nobody: there
+            // it reaches neighbours only.)
+            Message::WasmProducer(m) => {
+                if self.check_signature(m, None).is_ok() { Verdict::Now } else { Verdict::Drop }
+            }
             // (C++: no `validate_message` for these, so an envelope with a
-            // view change, a wasm producer message or anything else is not
-            // forwarded. See NOTES.md, "In the C++".)
+            // view change or anything else is not forwarded. See NOTES.md,
+            // "In the C++".)
             _ => Verdict::WrongType,
         };
         match verdict {
@@ -656,6 +666,16 @@ impl Node {
             Verdict::Now | Verdict::After(_) => {
                 self.stats.signed_verified += u64::from(inner.is_signed());
                 match self.routing.selected_routes.get(&msg.destination).copied() {
+                    // An envelope has no hop limit: what bounds its way
+                    // is that the selected routes have no loop (the
+                    // feasibility condition of the routing). A service's
+                    // message comes once for every transaction, so for
+                    // it one more thing is held: it never goes back to
+                    // the peer it came from.
+                    Some(selected) if selected.peer == peer && matches!(inner, Message::WasmProducer(_)) => {
+                        self.stats.producer_messages_not_returned += 1;
+                        log::debug!(target: "p2p", "[peer {peer}] A producer message for {} is not sent back where it came from", msg.destination);
+                    }
                     Some(selected) => {
                         self.stats.envelopes_forwarded += 1;
                         let envelope = Message::RoutingEnvelope(msg);

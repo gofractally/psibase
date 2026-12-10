@@ -200,6 +200,23 @@ block N and the header of block N + 1.
    record removes it if it is there, a part record reads the row, changes
    it and writes it. A part record of a row that is not there, or of
    another length, refuses the delta.
+3a. A row of `native` (database 0) is held, before it is written, to
+   what a write by a service gets in a block, without what needs the
+   block (the row before, the sender): no block could have left any
+   other row there. By the table in the key: 1 `StatusRow`, 2 `CodeRow`,
+   3 `CodeByHashRow` (its `codeHash` is the hash of its code), 5 and 6
+   `WasmConfigRow` (with the limits of the write check), 7 `ConfigRow`
+   (with its limits), 12 `ScheduledSnapshotRow`, 24 `IndexConfigRow`
+   (with its limit), 25 `DeltaCommitRow`, 26 `DeltaAttestRow`: the bytes
+   are exactly a packing of the row (the strict reader) and the key is
+   the row's. 8 (notify): nothing, as in a block. Any other table is
+   refused; a remove record's key must be of one of these tables. A part
+   record is held to this with the row as it is after the change. The
+   refusal is `state delta: native table N: ` and the write check's own
+   text, for example `state delta: native table 7: ConfigRow has invalid
+   format`. The same for every delta of a set. Code is not admitted or
+   compiled when a delta is applied: a node that joined admits a code
+   when it first runs it.
 4. The state after it must say its head is block N, with the id the
    header of block N + 1 has as `previous`, and that id must be the id of
    the header the status row holds.
@@ -770,7 +787,13 @@ found by their names (a block's id begins with its number).
 defaults (16, 2, 100,000,000), or `PSINODE_RS_STATE_DELTA_MERGE=F,L,R`
 in the node's environment. PROVISIONAL: the design reads them from
 chain state, and R is not approved. A node started with other
-parameters than its files were made with refuses to start.
+parameters than its files were made with refuses to start. (The files
+are opened and the parameters held against them before the merge
+thread exists: the refusal is the start's own error, exit status 1.) A
+node whose merge thread ends by itself later, on an error of a file or
+of the database, stops too (`Stopping: the merge thread has stopped,
+and a node does not run without it: ...`, exit status 1): without the
+thread it would make no set, commit to none and remove no file.
 
 **The files**, under `state-deltas/` beside the database:
 
@@ -841,13 +864,44 @@ The joiner (`psinode-rs-delta-sync`, which asks for a set unless
    head's entry (section 6); its bytes are kept, not applied. The set
    is refused if the checkpoint is within a change of consensus (the
    light tree's record of the outgoing producers' auth services is not
-   in a delta: not built);
+   in a delta), with "delta set: the checkpoint is within a change of
+   consensus: such a set cannot be joined from, an older one can", and
+   nothing of it is applied. The joiner then falls back by itself: it
+   asks the same node for the newest set before that checkpoint (and
+   again, if that one is within a change too), says so in its log
+   ("Delta join: the delta set at block C is within a change of the
+   producers and cannot be joined from: nothing of it was applied. The
+   newest set before it is asked for"), and takes the block deltas from
+   that older checkpoint on, through the change. It fails only when the
+   node has no older set, or not the block deltas after it;
 7. goes on with the block deltas after the checkpoint as in section 5.
 
 A joiner that is stopped before step 6 is published has no state and
 takes a set again from its first chunk; one stopped after it has the
 checkpoint as its head, can name that block's delta, and goes on with
 the block deltas.
+
+**The mark of a join that did not finish.** The file
+`<database>/join-unfinished`, at the root of the database's directory
+(wherever a node keeps its deltas), is created and synced before the
+first thing of a join is applied (the set, or the first group of block
+deltas) and removed when the join has ended at the block before the
+trusted one. Its content is one line for the operator, the trusted head
+in upper-case hex or `-`; it is not read back. While it is there the
+state is the word of the node it came from, not yet tied to the block
+the operator trusts, and only the join opens the database:
+
+| Who opens a database with the mark | What happens |
+|---|---|
+| A node without `--delta-sync-from`; replay, the snapshot tools, the check of a store, the tester on a directory; `psinode-rs-delta-merge --check` | Refused: `this database holds a join by deltas that did not finish: start with --delta-sync-from to continue it` |
+| A node with `--delta-sync-from` and `--trusted-head` | Continues from the head it finds, by block deltas however near the trusted block is (the threshold is for a database with no mark). First the peer's block of the head's number must be the head; if not: `this database holds a join by deltas that did not finish, and it is not of the chain the options name: ...`, and nothing is applied |
+| A node with `--delta-sync-from` and `--trusted-genesis` | Continues to the block that revealed the attested set, from the proof the database kept when the join began, checked again from the chain's first block as the option names it now (in an empty database beside the mark, `join-unfinished.proof-check`, removed again). A proof that does not check is refused with the same text as above |
+| A join that finds the database at or past its block (it ended, and was stopped before the mark went) | Removes the mark |
+
+A set that is refused when it is applied leaves no mark on a database
+that had no state. A file and not a row: it is there before the first
+transaction of the store and gone after the last, and it is no state of
+the chain.
 
 UNATTESTED: the set id is the word of the node the joiner syncs from,
 and stays so until a set is attested

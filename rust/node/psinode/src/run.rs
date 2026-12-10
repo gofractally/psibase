@@ -84,6 +84,9 @@ pub enum Exit {
     LinkGone,
     /// A write was refused because the store is full (`storage_full.rs`).
     StorageFull,
+    /// The merge thread ended by itself: without it the node makes no
+    /// delta set, commits to none and removes no file.
+    MergeThreadStopped,
 }
 
 /// Something the node thread runs between two events.
@@ -625,6 +628,19 @@ async fn event_loop(
             // Nothing more is handled: whatever it is would write too.
             break Exit::StorageFull;
         }
+        // The merge thread ended by itself (an error of a file or of the
+        // database): the node does not run on without it.
+        let merge_failure = node
+            .chain
+            .system_context()
+            .merge_thread_failed
+            .borrow()
+            .as_ref()
+            .and_then(|failed| failed.lock().unwrap_or_else(|e| e.into_inner()).clone());
+        if let Some(e) = merge_failure {
+            log::error!(target: "psinode", "Stopping: the merge thread has stopped, and a node does not run without it: {e}");
+            break Exit::MergeThreadStopped;
+        }
         publish_health(node);
         if let Some(http) = &http {
             http.set_status(Status::of(node).json());
@@ -1036,6 +1052,10 @@ fn run_with(
     // anything of the node is on it. The join has the store to itself and
     // closes it again.
     crate::delta_join::join(settings, &options.rust.delta_sync)?;
+    // A database a join by deltas did not finish on is not one a node
+    // starts on (`state_deltas::join_mark`). (A join that was asked for
+    // and is within the threshold of its block leaves no mark.)
+    psinode_native::state_deltas::refuse_unfinished_join(&settings.database).map_err(|e| e.to_string())?;
     let (system_context, shared) = open_database(settings)?;
     // The merge thread (doc/consensus/state-deltas.md, section 12): it
     // merges block deltas as their blocks become irreversible and writes
@@ -1072,6 +1092,7 @@ fn run_with(
     // What it finished last is read by the node after each block: a
     // producer commits to it (doc/consensus/delta-set-attestation.md).
     *system_context.delta_set_slot.borrow_mut() = Some(merge_thread.slot.clone());
+    *system_context.merge_thread_failed.borrow_mut() = Some(merge_thread.failed());
     let _merge_thread = merge_thread;
     // From here a write the store has no room for stops the node
     // (`storage_full.rs`).
@@ -1293,6 +1314,7 @@ fn run_node(
         Exit::LinkGone => 1,
         // (the line is `Watch::finish`'s, after the store's last writes)
         Exit::StorageFull => 1,
+        Exit::MergeThreadStopped => 1,
     };
     // C++ `reportModules`
     let stats = node.chain.system_context().wasm_cache.stats();

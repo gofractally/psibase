@@ -1042,7 +1042,24 @@ pub struct SubjectiveWrite {
 impl SharedDatabase {
     /// C++ `SharedDatabase(dir, config, mode)`. The store is in `dir/state`
     /// (in a new directory under `dir` for [`storage::OpenMode::Temporary`]).
+    /// Opens the database at `dir`. One that holds a join by deltas that
+    /// did not finish is refused
+    /// ([`crate::state_deltas::JOIN_UNFINISHED`]): only the join opens
+    /// it ([`SharedDatabase::open_to_join`]).
     pub fn open(
+        dir: &Path,
+        config: &storage::DatabaseConfig,
+        mode: storage::OpenMode,
+    ) -> Result<Self> {
+        if crate::state_deltas::join_is_unfinished(dir) {
+            return Err(Error::Message(crate::state_deltas::JOIN_UNFINISHED.to_string()));
+        }
+        Self::open_to_join(dir, config, mode)
+    }
+
+    /// [`SharedDatabase::open`] for a join by deltas, which begins or
+    /// continues on a database that holds an unfinished one.
+    pub fn open_to_join(
         dir: &Path,
         config: &storage::DatabaseConfig,
         mode: storage::OpenMode,
@@ -3609,6 +3626,11 @@ impl Database {
     /// Writes a block to the block log, in the form blocks are stored in
     /// (`psibase::to_stored`; doc/consensus/block-sections.md, section 11).
     /// Every write of a block to the log is this one.
+    /// P: the row of a block that was received, made of the bytes it came
+    /// as (`psibase::stored_from_packed`).
+    pub fn put_block_row(&self, num: psibase::BlockNum, row: &[u8]) -> Result<()> {
+        self.kv_put_raw(DbId::BlockLog, &psio::to_key(&num), row)
+    }
     pub fn put_block(&self, block: &psibase::Block) -> Result<()> {
         self.kv_put_raw(DbId::BlockLog, &psio::to_key(&block.header.blockNum), &psibase::to_stored(block))
     }

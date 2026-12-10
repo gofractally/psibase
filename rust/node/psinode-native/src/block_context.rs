@@ -1267,7 +1267,24 @@ impl BlockContext {
                     && psibase::stored_header(row).is_ok_and(|header| header == current.header)
             });
         let was_kept = kept.is_some();
-        let row = kept.unwrap_or_else(|| std::sync::Arc::new(psibase::to_stored_with(&current, None)));
+        // P: a block that was received and has no kept row is stored as
+        // the bytes that came (the fork database made the row of them):
+        // its header and parts are not packed again.
+        let received = || {
+            self.system_context
+                .received_row
+                .borrow()
+                .as_ref()
+                .filter(|(id, row)| {
+                    *id == block_id
+                        && psibase::stored_parts(row).is_ok_and(|parts| (parts[2].0 != psibase::PART_ABSENT) == current.proofs.is_some())
+                        && psibase::stored_block_id(row).is_ok_and(|id| id == block_id)
+                })
+                .map(|(_, row)| row.clone())
+        };
+        let row = kept
+            .or_else(received)
+            .unwrap_or_else(|| std::sync::Arc::new(psibase::to_stored_with(&current, None)));
         self.db
             .kv_put_raw(DbId::BlockLog, &psio::to_key(&current.header.blockNum), &row)?;
         if was_kept {

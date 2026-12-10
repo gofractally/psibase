@@ -429,7 +429,17 @@ class Live:
             files = os.listdir(os.path.join(k.dir, merged)) if os.path.isdir(os.path.join(k.dir, merged)) else []
             self.check(killed, 'k%s killed (SIGKILL) %s; its merged directory: %d files, %d partial'
                        % (stage, what, len(files), len([f for f in files if f.endswith('.partial')])))
+            # The mark of a join that did not finish: there once something
+            # was applied, and then only the join opens the database.
+            mark = os.path.join(k.dir, 'join-unfinished')
+            if stage in ('applied', 'tail'):
+                line = open(mark).read() if os.path.exists(mark) else None
+                self.check(line == trusted[1].upper() + '\n', 'its database has the mark of a join that did not finish, with the trusted head: %s' % mark)
+                self.refused(k, [], [JOIN_UNFINISHED])
+            else:
+                self.check(not os.path.exists(mark), 'nothing was applied: its database has no mark')
             k.start(extra=options, env=env)
+            self.check(not os.path.exists(mark), 'started again with the options the join ends and the mark is gone')
             text = k.log_text()
             line = self.joined_line(k)
             again = 'an empty database' in text
@@ -625,6 +635,64 @@ class Live:
         self.note('%d transfers were pushed so far' % self.transfers[0])
         self.stop_all()
 
+    # ---- phase g: a set whose checkpoint is within a change of the producers ----
+    def phase_g(self):
+        print('--- g: the newest set below the trusted block is within a change of the producers', flush=True)
+        self.chain('within')
+        a = self.node('a', producer=True).start()
+        self.boot(a)
+        b = self.node('b', producer=True, peers=[a.socket]).start()
+        wait('b is at a\'s head', lambda: b.head()[0] >= a.head()[0] - 1, limit=120)
+        self.load(a)
+        wait('a has sets', lambda: len(sets_of(a)) >= 3, limit=300)
+        # The change begins one or two blocks before a checkpoint, so that
+        # the checkpoint's state has it pending (the case of the C++
+        # tests: a set at block 35 after a change begun at block 34).
+        step = sorted(sets_of(a))[-1] - sorted(sets_of(a))[-2]
+        wait('two blocks before a checkpoint', lambda: a.head()[0] % step == (sorted(sets_of(a))[-1] - 2) % step, limit=120)
+        asked_at = a.head()[0]
+        a.api().set_producers(['a', 'b'], 'cft')
+        wait('a and b are the producers', lambda: self.producers_are(a, ['a', 'b']), limit=180)
+        changed_at = a.head()[0]
+        def begins_a_change(number):
+            # (the packed header: `newConsensus` is its first place after
+            # the fixed members, and holds something)
+            packed = unix_get(a.socket, '/native/admin/rs/state-delta/%d/next-header' % (number - 1), timeout=10, raw=True)
+            body = packed[4:]
+            at = lambda i: int.from_bytes(body[i:i + 4], 'little')
+            return int.from_bytes(packed[:4], 'little') >= 164 and at(160) > at(156)
+        began = [n for n in range(asked_at, changed_at + 1) if begins_a_change(n)]
+        wait('a set at or after the block that began the change', lambda: began and max(sets_of(a), default=0) >= began[0], limit=300)
+        within = min(c for c in sets_of(a) if c >= began[0])
+        older = max(c for c in sets_of(a) if c < within)
+        wait('blocks after that set', lambda: a.head()[0] >= within + 4, limit=120)
+        header = a.api().get_block_header(within + 3)
+        trusted = (within + 2, header['previous'])
+        self.check(True, 'the change of the producers began at block %d and was over by block %d; a has a set at block %d and the one before it at block %d; the trusted block is %d'
+                   % (began[0], changed_at, within, older, trusted[0]))
+        w = self.node('w', peers=[a.socket, b.socket])
+        w.start(extra=self.join_options(a, trusted))
+        text = w.log_text()
+        line = self.joined_line(w)
+        fell_back = ('the delta set at block %d is within a change of the producers and cannot be joined from: nothing of it was applied. The newest set before it is asked for' % within) in text
+        self.check(fell_back and line is not None and line[2] == str(older) and not os.path.exists(os.path.join(w.dir, 'join-unfinished')),
+                   'w, whose newest set below the trusted block is within the change, falls back by itself to the set before it and joins: %s'
+                   % (' | '.join(l.split('Delta join: ')[1][:150] for l in text.splitlines() if 'Delta join' in l)[-700:] if text else w.log_tail()))
+        self.follows(w, a, 'g')
+        # The proof of an attested set from before a block (what a joiner
+        # by --trusted-genesis asks for when it falls back).
+        def proof(which):
+            try:
+                return unix_get(a.socket, '/native/admin/rs/delta-set-proof/' + which, timeout=10, raw=True)
+            except Exception:
+                return None
+        wait('a can prove an attested set', lambda: proof('newest') is not None, limit=300)
+        newest = proof('newest')
+        self.check(proof('before/4294967295') is not None and proof('before/2') is None and proof('before/x') is None and proof('before/007') is None,
+                   'a gives the proof of the newest attested set before a block (%d bytes for the newest of all); none before block 2; a malformed number is no target' % len(newest))
+        self.end_load()
+        self.stop_all()
+
     # ---- phase f: BFT ----
     def phase_f(self):
         print('--- f: three, then seven producers (BFT)', flush=True)
@@ -686,6 +754,9 @@ class Live:
         self.stop_all()
 
 
+JOIN_UNFINISHED = 'this database holds a join by deltas that did not finish: start with --delta-sync-from to continue it'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True)
@@ -713,7 +784,7 @@ def main():
         raise KeyboardInterrupt()
     signal.signal(signal.SIGTERM, bail)
     try:
-        for group, run in [('abcd', lambda: live.single(phases)), ('e', live.phase_e), ('f', live.phase_f)]:
+        for group, run in [('abcd', lambda: live.single(phases)), ('e', live.phase_e), ('f', live.phase_f), ('g', live.phase_g)]:
             if not any(p in group for p in phases):
                 continue
             try:

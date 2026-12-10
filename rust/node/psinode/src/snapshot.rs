@@ -406,7 +406,7 @@ impl Node {
                 .validators
                 .get_mut(&origin)
                 .ok_or_else(|| other("the light header state of the peer is missing"))?;
-            chain.push_light_header(state, &block, &mut light_verify)?;
+            chain.push_light_header(state, &block, msg.block.bytes(), &mut light_verify)?;
             snapshot.stats.headers_received += 1;
         }
         Ok(())

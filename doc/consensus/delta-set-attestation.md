@@ -335,11 +335,12 @@ own commit completes two thirds reveals in the same block as well.
 
 | When | What the node does |
 |---|---|
-| After each block, it reads the merge thread's slot (`SystemContext::delta_set_slot`; a mutex held for the copy of 36 bytes) | If the slot holds a checkpoint it has not seen: it knows that set's id; if it is a producer it signs a commit, holds it, and sends message 48 to every producer. Nothing waits for the merge thread, and a node that has not finished a checkpoint commits when it has |
-| Message 48 comes | The commit is held (`ForkDb::delta_commits_held`), until a set at or after it is revealed |
+| After each block, it reads the merge thread's slot (`SystemContext::delta_set_slot`; a mutex held for the copy of 36 bytes) | If the slot holds a checkpoint it has not seen: it knows that set's id; if it is a producer it signs a commit, holds it, and sends message 48 to every producer. **It sends it again every 4 seconds** until the state of the chain's irreversible block has the commit or a reveal there has closed the checkpoint (a single send would be lost for good to a leader that was not reached or whose head did not have this producer's key yet). Nothing waits for the merge thread, and a node that has not finished a checkpoint commits when it has |
+| Message 48 comes (unsigned as a message, from any peer) | The commit is checked as C1 asks of a block that follows this node's head: the producer has a key there, and the signature over the 60 bytes verifies with it. **Only what verifies is held** (`ForkDb::delta_commits_held`, one a producer and checkpoint, until a set at or after it is revealed); what does not is dropped, also when it would verify later, because its producer sends it again. So a commit somebody made up in a producer's name cannot take the place of the real one. One already held for the producer and checkpoint: the new one is not looked at. Before the signature, the checks that cost nothing: the checkpoint is above the set revealed at the head and not above the head, and the account has a key to commit with at the head (a commit of an account that is no producer is not held). A verification runs the producer's verify service, so they are rationed: after 8 commits in one producer's name that did not verify, no more in that name are looked at until the next block (the first of them is logged, `A delta commit of P for block C is dropped: ...`). A peer that sends made-up commits in a producer's name faster than that can delay that producer's real commit, which is offered again every 4 seconds; it cannot stop it for good, and it cannot make a node hold anything. (On a chain whose producers have no key the empty proof is the one that verifies, L4 of `header-v2.md`, and anybody can commit in a producer's name: such a chain has no signatures at all) |
 | It starts a block as leader | The held commits that the state does not have yet and whose signature verifies are offered to the block, **newest checkpoint first**; the block takes those that are valid in it, one a producer, and leaves out a commit below the lowest row of a producer that has 16 rows (the bound would drop it in the same block). A node holds at most 16 commits a producer. Then it reveals the newest set it knows the id of that step 4 allows (C6) |
-| After each block: a set it knows the id of can be revealed by the state at its head, and it has not said so | It sends message 49 to every producer, once (C7): a leader that did not merge then has the id |
-| Message 49 comes | The id is known. It is used only if step 4 holds for it |
+| After each block: a set it knows the id of can be revealed by the state at its head | It sends message 49 to every producer (C7), and again every 4 seconds until a block reveals a set at or after it: a leader that did not merge then has the id |
+| Message 49 comes (unsigned, from any peer) | The id is kept only if a producer's commit vouches for it: its checkpoint is above the set revealed at the head, and a commit for that checkpoint, in the state at the head or held by this node (so verified), is the hash of this id with its producer and the checkpoint. An id of a made-up checkpoint, or a made-up id of a real one, has no such commit and is not stored. Several ids may be known for one checkpoint (no more than it has commits): a wrong id does not take the place of the right one. It is used only if step 4 holds for it |
+| After each block, on every node, whether it makes blocks or not | What a reveal has closed is forgotten: held commits and known ids at or below the checkpoint revealed at the head, and commits of an account that has no key at the head. A node holds at most 16 commits a producer and the ids of the newest 16 checkpoints (its own sets included: during a stall of attesting the older ones go, as the rows do). `GET /native/admin/rs/delta-set-attested` says what is held: `held: {commits, sets}` |
 | A block with `deltaSet` becomes irreversible on this node | The line `Delta set attested: the set at block C is ID (revealed by block N, which is irreversible)` |
 
 **Why newest first.** Which valid commits a leader offers is its own
@@ -487,6 +488,23 @@ snapshot, and is written by the node alone.
 | The node's record of that revealing block | It never gets a proof: the headers from it to the proven block do not all have one `consensusState`. The same for a reveal of which the node held no confirm within 256 blocks |
 | A joiner | Is given the newest record that has a proof: the reveal before the change. It takes that older set, a longer tail (the block deltas up to that revealing block), and then runs the blocks from there, through the change, as any node does. Once a reveal after the change is proven it is given that one, with the change's headers. `light_records.rs`, `a_joiner_is_given_the_reveal_before_a_change_until_one_after_it_is_proven` |
 
+**A set whose checkpoint is within a change of the producers** cannot
+be joined from (`state-deltas.md`, section 12: a set does not carry the
+auth services of the outgoing producers). By C9 such a checkpoint is
+never attested, so the attested set a proof names is not one. A joiner
+does not rely on that: given a set that is refused for it, it applies
+nothing, asks the node for the proof of the newest attested set before
+that checkpoint (`delta-set-proof/before/<N>`, below), checks that proof
+from the chain's first block as it checked the first, and joins from
+that set. It fails only when the node has no older attested set it can
+prove and give the blocks after: "the attested delta set at block C is
+within a change of the producers and cannot be joined from, and the
+node has no older attested set it can prove and give the blocks after.
+Nothing was applied". With `--trusted-head` the same fallback takes the
+node's newest older set, unattested (live: `delta_join_live.py`, phase
+g). The attested fallback has no test on real nodes: no chain that
+follows C9 makes the case.
+
 With checkpoints far apart and a change of the producers under way at
 every reveal a chain would have no new reveal a joiner can use, and
 its tail would grow; proving a reveal inside a change (both sets'
@@ -503,6 +521,11 @@ DeltaSetProof {
   reveal:  DeltaRevealRecord  // the newest one that has its proof
 }
 ```
+
+`GET /native/admin/rs/delta-set-proof/before/<N>` (N a block number in
+decimal, no leading zero): the same, of the newest record that has its
+proof and whose set has its checkpoint before block N. 404 if there is
+none.
 
 `changes`: for every change of the producers that ended before the
 revealing block (the node's `producerChange` records), the headers of

@@ -135,6 +135,10 @@ pub struct ProductionState {
     pub key_update: Rc<Cell<bool>>,
     /// Socket 0 of the services.
     pub producer_outbox: ProducerOutbox,
+    /// When it was last said that a service's message did not go to
+    /// every producer, and how many such messages there were since.
+    pub unrouted_logged: Option<Instant>,
+    pub unrouted_since_log: u64,
     /// Rust only: what a node that is not a producer does with what its
     /// services send to the producers (a transaction `r-transact`
     /// forwards). `None`, as in the C++ and in `psinode-rs`: it is dropped,
@@ -164,6 +168,8 @@ impl Default for ProductionState {
             prover: None,
             key_update: Rc::new(Cell::new(false)),
             producer_outbox: Rc::new(RefCell::new(VecDeque::new())),
+            unrouted_logged: None,
+            unrouted_since_log: 0,
             #[cfg(feature = "embedding")]
             forward_when_not_producing: None,
             blocks_produced: 0,
@@ -199,6 +205,10 @@ fn empty_trace() -> TransactionTrace {
         error: None,
     }
 }
+
+/// How often at most a node says that a service's message for the
+/// producers did not go to all of them.
+const UNROUTED_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl Node {
     /// C++ `node_type node(chainContext, system.get(), prover);
@@ -332,6 +342,39 @@ impl Node {
         let producers: Vec<AccountNumber> = self.routing.selected_routes.keys().copied().collect();
         for producer in producers {
             self.sendto(producer, msg);
+        }
+    }
+
+    /// A service's message for the producers: one envelope toward every
+    /// producer of the head's schedule (and of the one that is coming)
+    /// but this node. A producer there is no route to does not get it:
+    /// that is counted, and said at most once in
+    /// [`UNROUTED_LOG_INTERVAL`] with how many messages it was.
+    pub(crate) fn multicast_producer_message(&mut self, msg: &Message) {
+        let mut unrouted = Vec::new();
+        for producer in self.chain.producers_at_head() {
+            if producer == self.self_ {
+                continue;
+            }
+            if self.sendto(producer, msg) {
+                self.stats.producer_messages_sent += 1;
+            } else {
+                self.stats.producer_messages_unrouted += 1;
+                unrouted.push(producer);
+            }
+        }
+        if unrouted.is_empty() {
+            return;
+        }
+        self.production.unrouted_since_log += 1;
+        let now = crate::clock::now();
+        if self.production.unrouted_logged.is_none_or(|last| now.duration_since(last) >= UNROUTED_LOG_INTERVAL) {
+            let names: Vec<String> = unrouted.iter().map(|p| p.to_string()).collect();
+            log::warn!(target: "consensus",
+                "A service's message for the producers did not go to {} of them: this node has no route to {} ({} such messages since this was last said)",
+                unrouted.len(), names.join(", "), self.production.unrouted_since_log);
+            self.production.unrouted_logged = Some(now);
+            self.production.unrouted_since_log = 0;
         }
     }
 
@@ -819,7 +862,7 @@ impl Node {
                     signer: key,
                 };
                 match self.sign_message(&msg) {
-                    Ok(signed) => self.multicast_producers(&Message::WasmProducer(signed)),
+                    Ok(signed) => self.multicast_producer_message(&Message::WasmProducer(signed)),
                     Err(e) => log::warn!(target: "consensus", "Failed to send to the producers: {e}"),
                 }
             }

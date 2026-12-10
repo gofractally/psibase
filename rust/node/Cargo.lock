@@ -2842,6 +2842,7 @@ dependencies = [
  "rand 0.9.4",
  "secp256k1",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "tokio-tungstenite",

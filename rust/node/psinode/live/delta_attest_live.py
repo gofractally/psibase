@@ -137,6 +137,32 @@ class Live(delta_join_live.Live):
         self.follows(node, follow, what, blocks=8)
         return node
 
+    def unfinished_attested_join(self, name, source, follow, what):
+        """A join from the attested set that is killed inside the block
+        deltas after the set: the database is refused without the option,
+        refused with the id of another chain's first block, and continued
+        with the options it began with."""
+        genesis = follow.api().get_block_header(3)['previous']
+        node = self.node(name, peers=[source.socket])
+        options = ['--delta-sync-from', source.socket, '--trusted-genesis', genesis]
+        env = {'PSINODE_RS_TEST_DELTA_JOIN_BATCH': '1'}
+        killed = self.kill_at(node, 'tail', options, env=env)
+        mark = os.path.join(node.dir, 'join-unfinished')
+        self.check(killed and os.path.exists(mark), '%s: %s is killed (SIGKILL) inside the block deltas after the attested set; its database has the mark %s'
+                   % (what, name, mark))
+        self.refused(node, [], [delta_join_live.JOIN_UNFINISHED])
+        other = genesis[:-2] + ('00' if genesis[-2:] != '00' else '01')
+        self.refused(node, ['--delta-sync-from', source.socket, '--trusted-genesis', other],
+                     ['this database holds a join by deltas that did not finish, and it is not of the chain the options name'])
+        self.check(os.path.exists(mark), '%s: the mark is still there after the two refusals' % what)
+        node.start(extra=options, env=env)
+        text = node.log_text()
+        self.check('this database holds a join that did not finish: it is continued. ATTESTED' in text and not os.path.exists(mark),
+                   '%s: started again with the options it began with, the join is continued from the proof it kept and the mark is gone: %s'
+                   % (what, ' | '.join(l.split('Delta join: ')[1][:110] for l in text.splitlines() if 'Delta join' in l)[-460:]))
+        self.follows(node, follow, what, blocks=6)
+        return node
+
     def new_key(self, node):
         """A secp256k1 key the node makes and keeps: its claim. The key
         itself is read from the node's config file, where the node wrote
@@ -305,6 +331,44 @@ class Live(delta_join_live.Live):
                        % (attested_of(seen)[0], seen.api().get_block_header(seen.head()[0])['producer']))
             wait('%s is with the others again' % bad.name, lambda: bad.head()[0] >= seen.head()[0] - 2, limit=300)
             self.check(same_state(seen, bad), 'keys: %s, signing rightly again, has the state of the others' % bad.name)
+        # A peer that is no producer floods the producers with made-up
+        # commits in each producer's name for the block numbers around the
+        # head (the next checkpoints are among them), commits of accounts
+        # that are no producers, and made-up ids of sets (messages 48 and
+        # 49 are not signed). Attesting goes on, and what every node holds
+        # stays bounded: at most 16 commits a producer, the ids of 16
+        # checkpoints.
+        held_of = lambda node: unix_get(node.socket, ATTESTED, timeout=10)['held']
+        z = self.node('z', peers=[p.socket for p in producers[:3]])
+        z.env['PSINODE_RS_TEST_DELTA_COMMIT'] = 'flood'
+        z.start()
+        try:
+            wait('z floods', lambda: 'this node floods its' in z.log_text(), limit=300)
+            wait('z is at the head', lambda: z.head()[0] >= a.head()[0] - 2, limit=600)
+            junk = lambda: len(self.logged(producers[:3], r'A delta commit of [a-f] for block \d+ is dropped'))
+            had = junk()
+            at = max((attested_of(p) or (0,))[0] for p in producers)
+            wait('attested under the flood', lambda: min((attested_of(p) or (0,))[0] for p in producers) >= at + 4 * SPAN, limit=600)
+            held = {n.name: held_of(n) for n in producers + [h, i]}
+            self.check(junk() > had + 20, 'keys: the producers z is connected to dropped made-up commits in the producers\' names (%d log lines, one a producer a block)' % (junk() - had))
+            self.check(True, 'keys: while z floods the producers with made-up commits and ids, attesting goes on: the set at block %d (it was %d)'
+                       % (min(attested_of(p)[0] for p in producers), at))
+            self.check(all(v['commits'] <= 16 * 7 and v['sets'] <= 16 * 7 for v in held.values()),
+                       'keys: what each node holds stays bounded under the flood: %s'
+                       % ', '.join('%s %d commits %d ids' % (n, v['commits'], v['sets']) for n, v in sorted(held.items())))
+            self.same_attested(producers, 'under the flood')
+        except Exception as e:
+            self.check(False, 'keys: attesting under a flood of made-up commits and ids: %r' % e)
+        z.stop()
+        # state-deltas.md, section 12: a node started with other merge
+        # parameters than its files were made with refuses to start; and a
+        # node whose merge thread ends by itself stops.
+        z.env.pop('PSINODE_RS_TEST_DELTA_COMMIT')
+        self.refused(z, [], ['this node\'s merged deltas were made with fan-out %d' % delta_join_live.FAN_OUT],
+                     env={'PSINODE_RS_STATE_DELTA_MERGE': '%d,%d,%d' % (delta_join_live.FAN_OUT + 1, delta_join_live.LOWEST_LEVEL, self.args.rate)})
+        self.check('The merge thread has stopped' not in z.log_text(), 'keys: (the refusal is the start\'s own, not a line of a thread)')
+        self.refused(z, [], ['Stopping: the merge thread has stopped, and a node does not run without it'],
+                     env={'PSINODE_RS_TEST_STATE_DELTA_MERGE_FAILS': '1'})
         self.follows(i, a, 'keys, at the end', blocks=4)
         self.end_load()
         self.stop_all()
@@ -351,6 +415,9 @@ class Live(delta_join_live.Live):
         # a chain of joins: m from k alone, which joined from b
         self.can_give(k, attested_of(k)[0])
         m = self.attested_join('m', k, [k], a, 'one producer, from the node that joined')
+        q = self.unfinished_attested_join('q', a, a, 'one producer, a join that did not finish')
+        q.stop()
+        self.nodes.remove(q)
         # the fallback: u joined by --trusted-head and has no proof to give
         u = self.node('u', peers=[a.socket])
         u.start(extra=self.join_options(a, self.trusted_of(a, back=3)))

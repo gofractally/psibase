@@ -53,6 +53,17 @@ pub struct Stats {
     pub state_checksums_rebroadcast: u64,
     pub peers_disconnected_for_error: u64,
     pub last_peer_error: Option<String>,
+    /// Messages of a service for the producers (`WasmProducerMessage`)
+    /// that came for this node and had a signature that verified.
+    pub producer_messages_received: u64,
+    /// Such messages this node sent, one for each producer it went to.
+    pub producer_messages_sent: u64,
+    /// Producers such a message of this node did not go to: there was
+    /// no route to them.
+    pub producer_messages_unrouted: u64,
+    /// Envelopes with such a message that were not forwarded because the
+    /// next hop is the peer they came from.
+    pub producer_messages_not_returned: u64,
 }
 
 pub struct Node {
@@ -491,6 +502,7 @@ impl Node {
                     // give it to.
                     let data = msg.unpack().map_err(|e| other(e.to_string()))?;
                     let usage = self.production.recv_usage.clone();
+                    self.stats.producer_messages_received += 1;
                     self.recv_wasm_producer(&data, usage);
                 }
                 Ok(())

@@ -40,3 +40,4 @@ mod fuzz;
 mod harness;
 mod joint;
 mod regressions;
+mod routing;

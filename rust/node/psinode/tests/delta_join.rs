@@ -353,7 +353,7 @@ impl Chain {
 }
 
 fn options(trusted: Checksum256, batch: usize) -> JoinOptions {
-    JoinOptions { from_set: true, trusted_head: Some(trusted), batch: Batch { deltas: batch, bytes: 8 << 20 }, attested: None }
+    JoinOptions { from_set: true, trusted_head: Some(trusted), batch: Batch { deltas: batch, bytes: 8 << 20 }, attested: None, set_before: None }
 }
 
 /// Feeds `frames` to `join` until it needs no more or `stop_after` of
@@ -370,7 +370,9 @@ fn feed(join: &mut Join, frames: &[Vec<u8>], stop_after: usize, events: &mut Vec
 /// The state and the head of the database at `directory`, which nothing
 /// has open.
 fn stored(directory: &Path) -> (Option<(u32, Checksum256)>, State) {
-    let shared = SharedDatabase::open(directory, &config(), OpenMode::ReadWrite).unwrap();
+    // (as the join opens it: a join that was stopped part way has left
+    // its mark, and nothing else opens such a database)
+    let shared = SharedDatabase::open_to_join(directory, &config(), OpenMode::ReadWrite).unwrap();
     let head = shared.get_head();
     let state = state_of(&shared, &head);
     let database = Database::new(shared.clone(), head);

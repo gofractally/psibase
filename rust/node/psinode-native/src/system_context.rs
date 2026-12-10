@@ -70,11 +70,19 @@ pub struct SystemContext {
     /// behind the block thread (`block_compressor`). `None`: rows stay as
     /// they are written.
     pub block_compressor: RefCell<Option<crate::block_compressor::BlockCompressor>>,
+    /// Rust only: the block log's row of the received block that is being
+    /// executed, made of the bytes it came as (P of
+    /// doc/consensus/header-v2.md). The fork database sets it around the
+    /// execution; `block_context` writes it.
+    pub received_row: RefCell<Option<(psibase::Checksum256, std::sync::Arc<Vec<u8>>)>>,
     /// The merge thread's slot: the delta set of the checkpoint it
     /// finished last (`state_delta_merger`). The node reads it after a
     /// block and waits for nothing
     /// (doc/consensus/delta-set-attestation.md). `None`: no merge thread.
     pub delta_set_slot: RefCell<Option<crate::state_delta_merger::Slot>>,
+    /// Why the merge thread ended by itself, if it did
+    /// (`MergeThread::failed`). The node's loop reads it and stops.
+    pub merge_thread_failed: RefCell<Option<crate::state_delta_merger::Failed>>,
     /// The node's state deltas (`state_deltas.rs`). With it, every block
     /// the fork database builds or applies has its delta made, a block
     /// this node builds names the delta of the block before it in its
@@ -125,7 +133,9 @@ impl SystemContext {
             files: RefCell::new(None),
             event_indexer: RefCell::new(None),
             block_compressor: RefCell::new(None),
+            received_row: RefCell::new(None),
             delta_set_slot: RefCell::new(None),
+            merge_thread_failed: RefCell::new(None),
             state_deltas: RefCell::new(None),
             index_threads: RefCell::new(None),
             ui_events: RefCell::new(None),
