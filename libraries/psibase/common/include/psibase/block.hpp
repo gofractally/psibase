@@ -536,6 +536,31 @@ namespace psibase
    std::span<const char> packedSignedBlockBlockBytes(std::span<const char> signedBlock);
    std::span<const char> packedSignedBlockHeaderBytes(std::span<const char> signedBlock);
 
+   // The members of a packed Block as they lie in its bytes
+   // (packedBlockParts). Nothing is copied. The twin of PackedBlockParts.
+   struct PackedBlockParts
+   {
+      std::span<const char> header;
+      // The packing of the list of transactions
+      std::span<const char> transactions;
+      // The packing of the list of subjective data
+      std::span<const char> subjectiveData;
+      std::span<const char> proofHash;
+      // The packing of the list of proofs, where the block has the section
+      std::optional<std::span<const char>> proofs;
+      // The record of failed events, where the block has one
+      std::optional<std::span<const char>> failedEvents;
+      // The packing of the list of commits to delta sets, where the block
+      // has them: what trxHash covers (P of doc/consensus/header-v2.md:
+      // the bytes received)
+      std::optional<std::span<const char>> deltaCommits;
+   };
+   // Where the members of a packed Block lie. For bytes that are exactly
+   // a block's packing (isExactPssz: members in order, nothing between
+   // them); anything else that is found on the way is refused. Nothing is
+   // unpacked. The twin of packed_block_parts.
+   PackedBlockParts packedBlockParts(std::span<const char> block);
+
    struct TransactionInfo
    {
       TransactionInfo(const SignedTransaction& trx)
@@ -652,12 +677,16 @@ namespace psibase
       // section if it is there, and the header's trxHash is the hash of
       // the two. Needs nothing but the block.
       bool bodyMatchesHeader() const;
-      // The same check of a packed block, read through its view: it says
-      // what bodyMatchesHeader() says of the block the bytes unpack to,
-      // and unpacks no part of it but the commits to delta sets (they
-      // are fed as the packing of the list, as executionHash() feeds
-      // them). A node holds each block it receives to its header with
-      // this, and a block of many transactions is not unpacked for it.
+      // The same check of a packed block, read through its view: for
+      // bytes that are exactly a block's packing it says what
+      // bodyMatchesHeader() says of the block they unpack to, and it
+      // unpacks no part of it. Every part is hashed as it lies in the
+      // bytes given (P of doc/consensus/header-v2.md): the transactions,
+      // the subjective data, the record of failed events and the commits
+      // to delta sets, which executionHash() packs again. A node holds
+      // each block it receives to its header with this
+      // (received_body_matches_header in the Rust node), and a block of
+      // many transactions is not unpacked for it.
       static bool bodyMatchesHeader(psio::pssz_view<Block> packed);
    };
 
