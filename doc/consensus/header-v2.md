@@ -289,14 +289,16 @@ it). Tests, `rust/node/psinode-net/tests/block_header_v2.rs`:
 file's forms) and
 `a_block_a_signed_block_and_a_message_with_a_place_nobody_knows_are_refused`
 (a `Block`, a `SignedBlock`, message 34 and a prepare with a place
-after their own that holds a number, bytes or nothing) and
-`an_id_is_of_the_bytes_received_and_bytes_that_are_not_exact_are_refused`
-(for a header's bytes, a signed block's and a stored row's: refused
-with L3 on; and with L3 switched off for the test, the id is that of
-the received bytes and not of the header packed again, which shows L2
-on its own); `delta_attest_vectors.rs` for the commits. The switch is
-`psibase::with_the_exact_guard_off_for_a_test`: a thread's flag that no
-node code sets and no setting reaches.
+after their own that holds a number, bytes or nothing);
+`delta_attest_vectors.rs` for the commits. L2 on its own, in the
+library's unit tests (`rust/psibase/src/block_id.rs`,
+`an_id_is_of_the_bytes_received_and_bytes_that_are_not_exact_are_refused`):
+for a header's bytes, a signed block's and a stored row's, refused with
+L3 on, and with L3 switched off the id is that of the received bytes
+and not of the header packed again. The switch exists only in that
+crate's unit-test build (`cfg(test)`): a build of the library for a
+node has no flag and no read of one (`nm psinode-rs` shows no
+`EXACT_GUARD` symbol).
 
 Cost of L3, measured (`the_cost_of_exactness_on_a_block_of_a_thousand_transactions`,
 release build, an M-series Mac): a `SignedBlock` of 1,000 transactions,
