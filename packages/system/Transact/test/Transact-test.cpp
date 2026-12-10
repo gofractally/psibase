@@ -1,6 +1,8 @@
 #include <catch2/catch_all.hpp>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
+#include <set>
 #include <psibase/DefaultTestChain.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/testerApi.hpp>
@@ -1850,4 +1852,83 @@ TEST_CASE("push_transaction: the largest transactions a chain accepts")
       t.finishBlock();
       CHECK(firstReply.get<PushReply>().outcome == "ok");
    }
+}
+
+// THE RECORDS OF APPLIED TRANSACTIONS DO NOT PILE UP (gofractally/psibase#2475).
+// A transaction's id is kept until the transaction has expired, so that it
+// cannot be applied twice; after that the record is of no use. A chain that
+// applies well over 20 transactions a block, for longer than they live, must
+// hold no row for a second that has passed, and no more rows than there are
+// seconds of expiration still to come.
+namespace
+{
+   // The rows of transact's table of included transactions (table 3, its
+   // primary index), read by their keys: a key is the table's prefix, the
+   // index (0), then the expiration (8 bytes, in the order of time).
+   struct IncludedRows
+   {
+      std::uint32_t                    rows    = 0;
+      std::uint32_t                    passed  = 0;  // rows whose second is not after `now`
+      std::set<std::vector<char>>      seconds;      // the expirations there are rows for
+      std::size_t                      bytes = 0;    // keys and values together
+   };
+   IncludedRows includedRows(TestChain& t, TimePointSec now)
+   {
+      auto prefix = psibase::tablePrefix(Transact::service, 3);
+      prefix.push_back(0);
+      auto bound = prefix;
+      psio::to_key(std::tuple{now}, bound);
+      auto         key = prefix;
+      IncludedRows result;
+      while (auto value = t.kvGreaterEqualRaw(DbId::service, key, prefix.size()))
+      {
+         key.resize(psibase::tester::raw::getKey(nullptr, 0));
+         psibase::tester::raw::getKey(key.data(), key.size());
+         REQUIRE(key.size() >= bound.size());
+         ++result.rows;
+         result.bytes += key.size() + value->size();
+         if (std::memcmp(key.data(), bound.data(), bound.size()) <= 0)
+            ++result.passed;
+         result.seconds.insert(std::vector<char>(key.begin() + prefix.size(), key.begin() + bound.size()));
+         key.push_back(0);
+      }
+      return result;
+   }
+   TimePointSec nowOf(TestChain& t)
+   {
+      return std::chrono::time_point_cast<Seconds>(
+          t.kvGet<StatusRow>(StatusRow::db, statusKey()).value().current.time);
+   }
+}  // namespace
+
+TEST_CASE("Transact: the records of applied transactions keep pace with the load")
+{
+   DefaultTestChain t;
+   t.setAutoBlockStart(false);
+   t.startBlock();
+   auto alice = t.addAccount("alice");
+
+   constexpr int           perBlock = 60;
+   constexpr int           blocks   = 12;
+   constexpr std::uint32_t lifetime = 2;  // seconds; a block is one second
+   for (int block = 0; block < blocks; ++block)
+   {
+      t.startBlock();
+      for (int i = 0; i < perBlock; ++i)
+      {
+         // (Each its own transaction: the number makes the id.)
+         Action nop{.sender  = alice,
+                    .service = AccountNumber{"nop"},
+                    .rawData = psio::to_pssz(std::uint32_t(block * 1000 + i))};
+         REQUIRE(Result<void>{t.pushTransaction(t.makeTransaction({nop}, lifetime))}.succeeded());
+      }
+   }
+   auto found = includedRows(t, nowOf(t));
+   INFO("rows: " << found.rows << ", for seconds that have passed: " << found.passed
+                 << ", seconds of expiration there are rows for: " << found.seconds.size());
+   // No row is left for a second that has passed,
+   CHECK(found.passed == 0);
+   // and what stands is no more than the seconds still to come.
+   CHECK(found.rows <= found.seconds.size());
+   CHECK(found.rows >= 1);
 }
