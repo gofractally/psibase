@@ -391,6 +391,8 @@ namespace psibase::state_delta
 
    // ---- the files (section 12) ----
 
+   // An id as the files, the texts and the log have it: lower-case hex
+   std::string hexOf(const Checksum256& id);
    // The file of the merged delta `id` in `directory`: `<id in lower-case
    // hex>.delta`
    std::filesystem::path fileOf(const std::filesystem::path& directory, const Checksum256& id);
