@@ -1448,7 +1448,7 @@ if (process.env.DOCK !== "0") {
         tabA = watchTab(a);
         const pressed = await enterDock(a);
         const names = await page.locator("#dock .item .label").allInnerTexts();
-        for (const name of ["Wallet", "Bridge"]) if (!names.includes(name)) throw new Error(`the dock lists ${names.join(", ")}: no ${name}`);
+        for (const name of ["Wallet", "Token Bridge"]) if (!names.includes(name)) throw new Error(`the dock lists ${names.join(", ")}: no ${name}`);
         const who = await flat(page.locator("#me .label"));
         if (who !== NAME.A) throw new Error(`the dock's header says ${who}`);
         const asked = await openInDock(a, "tokens", () => !!document.querySelector('[data-testid="token-row"]'));

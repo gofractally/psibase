@@ -176,6 +176,7 @@ describe("the page", () => {
         expect(Array.from(document.querySelectorAll("h2"), (h) => words(h))).toEqual([
             "Send to another network",
             "Arrived for you",
+            "Tokens",
             "Sent",
             "Open a transfer by its link",
             "Other networks",
@@ -443,6 +444,95 @@ describe("another app's link names the token by its name", () => {
         const chosenOnes = all("token-choice", section("send")).filter((row) => (row.querySelector("input") as HTMLInputElement).checked);
         expect(chosenOnes.map((row) => row.dataset.token)).toEqual(["7"]);
         expect((one("send-amount") as HTMLInputElement).value).toBe("2");
+    });
+});
+
+describe("the Token Bridge's front page", () => {
+    const fill = async () => {
+        await type(one("send-token"), "cfe");
+        await type(one("send-amount"), "10");
+        await type(one("send-to"), `bob@${PROVIDER}`);
+    };
+    const withNetworks = () => {
+        const plugin = new FakePlugin("alice");
+        const token = { token: 7, token_name: "CFE", received_here: false, home_name: "", home_issuer: "", standing: "60.00", sent: "3", sent_amount: "155.00", received: "1", received_amount: "40.00", returned: "0", returned_amount: "0.00", sent_today: "0", sent_amount_today: "0.00", received_today: "0", received_amount_today: "0.00" };
+        plugin.networkRows = [
+            { chain: THERE, name: "closed-net", name_time: 1, same_name: false, provider: PROVIDER, status: "connected", changes: 0, last_update: 0, tokens: [token, { ...token, token: 12, token_name: "bridge.closed.TEA", received_here: true, standing: "2.50", sent: "0", received: "2", received_amount: "2.50" }], sent: "3", received: "3" },
+            { chain: THIRD, name: "", name_time: 0, same_name: false, provider: "", status: "proposed", changes: 0, last_update: 0, tokens: [], sent: "0", received: "0" },
+        ];
+        return plugin;
+    };
+    it("is called Token Bridge; the person's address is a chip with Copy; the networks are ONE line, read from the relay app, with the way to manage them there", async () => {
+        const copied: string[] = [];
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: (text: string) => (copied.push(text), Promise.resolve()) } });
+        await show(withNetworks());
+        expect(words(one("to-front"))).toBe("Token Bridge");
+        expect(words(one("address"))).toBe("alice@chain-a.example");
+        await press(one("copy-address"));
+        expect(copied).toEqual(["alice@chain-a.example"]);
+        // Only a network that can be used is offered; nothing is said of one that cannot yet.
+        expect(all("send-to-network").map(words)).toEqual(["C closed-net"]);
+        expect(words(one("send-to-line"))).toBe("You can send to C closed-net Manage networks ›");
+        const manage = one("manage-networks") as HTMLAnchorElement;
+        expect(manage.getAttribute("href")).toBe("https://relay.chain-a.example/");
+        // No card of a network, no word of how a network is secured: that is the relay app's page.
+        expect(one("network-card")).toBeNull();
+        expect(words(document.body)).not.toMatch(/block producers|Proposed|secured/i);
+    });
+    it("the tokens it bridges are tiles: the token, where it is from or goes to, and three figures", async () => {
+        await show(withNetworks());
+        const tiles = all("token-tile");
+        expect(tiles.map((tile) => [words(one("tile-name", tile)), words(one("tile-where", tile))])).toEqual([["CFE", "to closed-net"], ["bridge.closed.TEA", "from closed-net"]]);
+        expect(Array.from(tiles[0].querySelectorAll("dl > div"), words)).toEqual(["60.00 Held here", "4 Transfers", "155.00 Moved"]);
+        expect(Array.from(tiles[1].querySelectorAll("dl > div"), words)).toEqual(["2.50 Issued here", "2 Transfers", "2.50 Moved"]);
+        // Nothing crossed yet: one inviting line.
+        await act(async () => root?.unmount());
+        document.body.innerHTML = "";
+        await show(new FakePlugin("alice"));
+        expect(words(section("tokens"))).toBe("Tokens No token has crossed yet. Yours can be the first.");
+    });
+    it("NO RELAY to the network typed: asked whether to create one; Create goes to the relay app's own page with the address and the way back to this form; nothing is sent", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.networkRows = [];
+        await show(plugin);
+        await fill();
+        await submit(section("send"));
+        await press(one("check-button"));
+        const asked = win.last("ask")!;
+        await win.say({ bridge: 1, type: "answer", id: asked[0].id, ok: true, chain: THERE });
+        expect(words(one("no-relay"))).toBe("No relay exists to this network. Would you like to create one? Create");
+        const create = one("create-relay") as HTMLAnchorElement;
+        const href = new URL(create.getAttribute("href")!);
+        expect(`${href.origin}${href.pathname}`).toBe("https://relay.chain-a.example/add");
+        expect(href.searchParams.get("address")).toBe(PROVIDER);
+        // The way back: this page, with the form as it was typed.
+        const back = new URL(href.searchParams.get("back")!);
+        expect([back.origin, back.pathname, back.searchParams.get("to"), back.searchParams.get("amount")]).toEqual([ORIGIN, "/", `bob@${PROVIDER}`, "10"]);
+        expect(plugin.made("send")).toEqual([]);
+        expect(plugin.made("use_provider")).toEqual([]);
+        expect(opened).toEqual([]);
+        // A new try clears the question.
+        await submit(section("send"));
+        expect(one("no-relay")).toBeNull();
+    });
+    it("IN THE DOCK, Create and “Manage networks” ask the dock for the relay app, and nothing navigates; a relay that is there but cannot be used yet is said so, with no Create", async () => {
+        const plugin = withNetworks();
+        plugin.networkRows = [plugin.networkRows[1]];
+        await show(plugin, "/", true);
+        await press(one("manage-networks"));
+        expect(opened).toEqual([["relay", "/"]]);
+        await fill();
+        await submit(section("send"));
+        await press(one("check-button"));
+        await win.say({ bridge: 1, type: "answer", id: win.last("ask")![0].id, ok: true, chain: THIRD });
+        expect(words(one("no-relay"))).toBe("The relay to this network is not ready yet.");
+        expect(one("create-relay")).toBeNull();
+        // Unknown to relay: Create asks the dock.
+        await submit(section("send"));
+        await press(one("check-button"));
+        await win.say({ bridge: 1, type: "answer", id: win.last("ask")![0].id, ok: true, chain: THERE });
+        await press(one("create-relay"));
+        expect(opened).toEqual([["relay", "/"], ["relay", `/add?address=${encodeURIComponent(PROVIDER)}`]]);
     });
 });
 
@@ -1438,7 +1528,7 @@ describe("a narrow screen", () => {
                 expect(classes, words(button)).not.toMatch(/\bmin-w-\[|\bw-\[\d/);
             }
             // Its row lets it go below what it belongs to.
-            const row = button.closest("li, form, [data-testid='chain-name'], [data-testid='signed-out'], [data-testid='send-receipt']");
+            const row = button.closest("li, form, [data-testid='chain-name'], [data-testid='signed-out'], [data-testid='send-receipt'], [data-testid='your-address']");
             expect(row, words(button)).toBeTruthy();
             const wraps = (button.parentElement?.getAttribute("class") ?? "").includes("flex-wrap") || button.getAttribute("type") === "submit" && !!button.closest("form");
             expect(wraps, words(button)).toBe(true);

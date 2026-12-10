@@ -11,9 +11,10 @@ import { type Bridge, useBridge } from "@/hooks/use-bridge";
 import { type NeedsUser, dock, needsUser } from "@psibase/common-lib";
 
 import { backToSend, backToTake, handedOver as handedOverForm, keepDraft, takeDraft } from "@/lib/ask";
+import * as P from "@/lib/portal-words";
 import { HISTORY as HISTORY_PATH, SEND as SEND_PATH, leaving, leftFor } from "@/lib/routes";
 import { type Other, type Windows, browserWindows, dockWindows, otherWindow } from "@/lib/other";
-import { type BridgePlugin, OWN_BALANCE, fromPlugin, type PaidFrom, type Progress, STATE, type UsedProvider, type Waiting } from "@/lib/plugin";
+import { type BridgePlugin, type Network, OWN_BALANCE, fromPlugin, type PaidFrom, type Progress, STATE, type UsedProvider, type Waiting } from "@/lib/plugin";
 import { type Ask, type Post, type Posted, newId, readMessage, receiverAt } from "@/lib/talk";
 import {
     CANNOT_ASK_YET,
@@ -26,7 +27,6 @@ import {
     FORGOTTEN,
     FROM,
     HOW_IT_COMES_BACK,
-    INTRO,
     KEEP_THE_LINK,
     LET_IT_SEE,
     type LinkParts,
@@ -239,6 +239,26 @@ export const App = ({
         });
     }, []);
 
+    /** The networks relay knows here, with the tokens that crossed: for the line "You can send to" and the tokens' tiles. */
+    const [networks, setNetworks] = useState<Network[]>([]);
+    const readNetworks = useCallback(() => {
+        plugin.call("networks", {}).then(setNetworks, () => setNetworks([]));
+    }, [plugin]);
+    useEffect(() => {
+        if (user !== undefined) readNetworks();
+    }, [user, readNetworks]);
+    useEffect(() => plugin.on("transfers_changed", readNetworks), [plugin, readNetworks]);
+    const [copied, setCopied] = useState(false);
+    const myAddress = user ? P.addressOf(user, window.location.host.split(".").slice(1).join(".")) : "";
+    /** The relay app's page on this network (in the dock the dock shows it; on a host of its own, a link). */
+    const relaySite = `${window.location.protocol}//relay.${window.location.host.split(".").slice(1).join(".")}`;
+    const toRelay = (path: string) => (event: { preventDefault(): void }) => {
+        if (!framed) return;
+        event.preventDefault();
+        openApp("relay", path);
+    };
+    /** The typed address is of a network relay does not know (or cannot use yet): asked whether to create the relay. */
+    const [noRelay, setNoRelay] = useState<{ provider: string; ready: boolean; back: string } | null>(null);
     /** This page's own address, without what it was opened with (never the front page's: a reload stays here). */
     const home = view === "history" ? HISTORY_PATH : SEND_PATH;
     // (Arrived on one of the two pages: whatever was kept for a way back is spent.)
@@ -515,6 +535,7 @@ export const App = ({
     /** Send, pressed: nothing is sent yet. What would be sent is read, and where it goes is shown. */
     const send = async (event: FormEvent) => {
         event.preventDefault();
+        setNoRelay(null);
         setReceipt(null);
         setGoing(null);
         say("send-post", null);
@@ -584,6 +605,16 @@ export const App = ({
                 setGoing(null);
                 return say("send", { text: notItsHome(asking.provider), bad: true });
             }
+            // NO RELAY TO IT (relay's own list says which networks can be used): asked whether to create one, and
+            // what was typed is kept for when the person is back.
+            const known = networks.find((network) => network.chain === answer.chain);
+            if (!known || !P.canSend(known)) {
+                setGoing(null);
+                say("send", null);
+                // (The way back, on a host of its own: this page with the form as it was typed. In the dock this page stays loaded.)
+                const back = `${window.location.origin}/?${new URLSearchParams({ to: `${asking.receiver}@${asking.provider}`, token: asking.token, amount: asking.amount })}`;
+                return setNoRelay({ provider: asking.provider, ready: !known, back });
+            }
             if (asking.chain) return void goOn({ ...asking, chain: answer.chain });
             // NOT USED BEFORE: the chain it names is shown, and sending takes one more press.
             bridge.name(answer.chain);
@@ -628,11 +659,11 @@ export const App = ({
             <header className="flex h-14 shrink-0 items-center gap-3 border-b px-4">
                 <h1 className="text-base font-semibold">
                     <a href="/" data-testid="to-front">
-                        Bridge
+                        {P.TITLE}
                     </a>
                 </h1>
-                <nav className="flex gap-3 text-sm" aria-label="Bridge">
-                    <a href={SEND_PATH} aria-current={view === "send" ? "page" : undefined} className={view === "send" ? "font-semibold" : "text-muted-foreground"} data-testid="nav-send">
+                <nav className="flex gap-3 text-sm" aria-label={P.TITLE}>
+                    <a href="/" aria-current={view === "send" ? "page" : undefined} className={view === "send" ? "font-semibold" : "text-muted-foreground"} data-testid="nav-send">
                         Send
                     </a>
                     <a href={HISTORY_PATH} aria-current={view === "history" ? "page" : undefined} className={view === "history" ? "font-semibold" : "text-muted-foreground"} data-testid="nav-history">
@@ -659,7 +690,50 @@ export const App = ({
 
             {/* EVERY SENTENCE BREAKS WHERE IT MUST: another app's words may hold a chain's 64 digits as one word, anywhere on the page. */}
             <main className="mx-auto w-full max-w-3xl space-y-4 p-3 [overflow-wrap:anywhere] sm:p-6" data-testid="bridge" data-loaded={bridge.loaded ? "true" : "false"}>
-                <Quiet>{INTRO}</Quiet>
+                {view === "send" && user && (
+                    <div className="flex flex-wrap items-center gap-2" data-testid="your-address">
+                        <span className="text-muted-foreground text-sm">{P.YOUR_ADDRESS}</span>
+                        <span className="bg-muted rounded-full px-3 py-1 font-mono text-sm font-medium" data-testid="address">
+                            {myAddress}
+                        </span>
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            data-testid="copy-address"
+                            onClick={() =>
+                                void navigator.clipboard?.writeText(myAddress).then(() => {
+                                    setCopied(true);
+                                    window.setTimeout(() => setCopied(false), 2000);
+                                })
+                            }
+                        >
+                            {copied ? P.COPIED : P.COPY}
+                        </Button>
+                    </div>
+                )}
+                {view === "send" && (
+                    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm" data-testid="send-to-line">
+                        {networks.filter(P.canSend).length > 0 ? (
+                            <>
+                                <span className="text-muted-foreground">{P.SEND_TO}</span>
+                                {networks.filter(P.canSend).map((network) => (
+                                    <span key={network.chain} className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5" data-testid="send-to-network">
+                                        <span className="bg-muted flex size-5 items-center justify-center rounded-full text-xs font-semibold" aria-hidden="true">
+                                            {P.markOf(network)}
+                                        </span>
+                                        {P.cardName(network)}
+                                    </span>
+                                ))}
+                            </>
+                        ) : (
+                            <span className="text-muted-foreground">{P.NO_NETWORKS_LINE}</span>
+                        )}
+                        <a href={`${relaySite}/`} onClick={toRelay("/")} className="underline underline-offset-2" data-testid="manage-networks">
+                            {P.MANAGE} ›
+                        </a>
+                    </p>
+                )}
                 {user === "" && (
                     <p className="flex flex-wrap items-center gap-3 text-sm" data-testid="signed-out">
                         <Button onClick={() => signIn()} data-testid="sign-in">Sign in</Button>
@@ -786,6 +860,23 @@ export const App = ({
                             ))}
                             <Button type="submit" disabled={busy.send || going?.stage === "asking"} data-testid="send-button">{SEND}</Button>
                         </form>
+                        {/* NO RELAY TO THE NETWORK TYPED: the relay app makes one, on its own page; the form is kept for the way back. */}
+                        {noRelay && (
+                            <div className="flex flex-wrap items-center gap-3 rounded-md border p-3 text-sm" data-testid="no-relay">
+                                <span>{noRelay.ready ? P.NO_RELAY : P.RELAY_NOT_READY}</span>
+                                {noRelay.ready && (
+                                    <Button asChild size="sm">
+                                        <a
+                                            href={`${relaySite}${P.relayAdd(noRelay.provider)}&back=${encodeURIComponent(noRelay.back)}`}
+                                            onClick={toRelay(P.relayAdd(noRelay.provider))}
+                                            data-testid="create-relay"
+                                        >
+                                            {P.CREATE}
+                                        </a>
+                                    </Button>
+                                )}
+                            </div>
+                        )}
                         {/* WHERE THIS GOES: shown before anything is opened or sent. */}
                         {going && (
                             <div className="space-y-2 rounded-md border p-3" data-testid="where" data-stage={going.stage}>
@@ -859,6 +950,39 @@ export const App = ({
                 )}
 
                 {/* 4. What the person sent from this device. */}
+                {view === "send" && (
+                    <Section id="tokens" title={P.TOKENS_TITLE}>
+                        {networks.every((network) => network.tokens.length === 0) ? (
+                            <Quiet>{P.NO_TOKENS}</Quiet>
+                        ) : (
+                            <ul className="grid gap-3 sm:grid-cols-2">
+                                {networks.flatMap((network) =>
+                                    network.tokens.map((token) => (
+                                        <li key={`${network.chain}:${token.token}`} className="space-y-3 rounded-lg border p-3" data-testid="token-tile" data-token={String(token.token)}>
+                                            <div className="flex items-center gap-2">
+                                                <span className="bg-muted flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold" aria-hidden="true">
+                                                    {token.token_name.replace(/^.*\./, "").slice(0, 1).toUpperCase()}
+                                                </span>
+                                                <div className="min-w-0">
+                                                    <p className="font-semibold" data-testid="tile-name">{token.token_name}</p>
+                                                    <p className="text-muted-foreground text-xs" data-testid="tile-where">{P.tokenWhere(token, P.cardName(network))}</p>
+                                                </div>
+                                            </div>
+                                            <dl className="grid grid-cols-3 gap-2 text-center">
+                                                {P.tokenTiles(token).map(([label, figure]) => (
+                                                    <div key={label} className="bg-muted/50 rounded-md px-1 py-2">
+                                                        <dd className="text-sm font-semibold tabular-nums">{figure}</dd>
+                                                        <dt className="text-muted-foreground text-xs">{label}</dt>
+                                                    </div>
+                                                ))}
+                                            </dl>
+                                        </li>
+                                    )),
+                                )}
+                            </ul>
+                        )}
+                    </Section>
+                )}
                 {user && (
                     <Section id="sent" title={TITLES.sent}>
                         <Quiet>{HOW_IT_COMES_BACK}</Quiet>

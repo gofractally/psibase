@@ -11,8 +11,6 @@ import { queryClient } from "@shared/lib/query-client";
 import { Toaster } from "@shared/shadcn/ui/sonner";
 import "@shared/styles/globals.css";
 
-import { useConnectAccount } from "@shared/hooks/use-connect-account";
-
 import { dock } from "@psibase/common-lib";
 
 import { browserWindows, dockWindows } from "@/lib/other";
@@ -20,7 +18,6 @@ import { leftFor, routeOf } from "@/lib/routes";
 
 import { AboutPage, aboutToken } from "./about";
 import { App } from "./app";
-import { AddNetwork, NetworkPage, Portal } from "./portal/portal";
 
 // This page's own app's client plugin: nothing here names a service.
 const plugin = clientPlugin<Methods, Events>() as unknown as BridgePlugin;
@@ -30,7 +27,6 @@ const windows = framed ? dockWindows((address) => dock.window(address)) : browse
 
 /** WHICH OF THE BRIDGE'S PAGES THIS ADDRESS IS (./lib/routes.ts): the front page, Send, History, a network, adding one. */
 const Pages = () => {
-    const { mutate: signIn } = useConnectAccount();
     const route = routeOf(window.location);
     // BACK FROM ANOTHER APP that had only the bridge's site to return to: on to the page the person left, once.
     const [goingOn] = useState(() => (route.page === "home" ? leftFor() : null));
@@ -39,16 +35,12 @@ const Pages = () => {
     }, [goingOn]);
     if (goingOn) return null;
     switch (route.page) {
-        case "send":
-            return <App plugin={plugin} view="send" windows={windows} />;
         case "history":
             return <App plugin={plugin} view="history" windows={windows} />;
-        case "network":
-            return <NetworkPage plugin={plugin} name={route.name} />;
-        case "add":
-            return <AddNetwork plugin={plugin} windows={windows} signIn={() => signIn()} domain={route.domain} />;
+        // THE NETWORKS ARE THE RELAY APP'S: its own page lists them and adds one. (The pages this bridge had for them
+        // moved there; an address of theirs given out meanwhile opens the bridge's front page.)
         default:
-            return <Portal plugin={plugin} signIn={() => signIn()} />;
+            return <App plugin={plugin} view="send" windows={windows} />;
     }
 };
 
