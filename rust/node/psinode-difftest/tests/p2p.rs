@@ -762,7 +762,8 @@ fn mutated_frames_never_panic() {
 fn framing_rules() {
     assert_eq!(decode_frame(&[]), Err(DecodeError::Empty));
     // Types with no handler are ignored, whatever follows.
-    for type_ in [0u8, 2, 7, 31, 33, 48, 63] {
+    // (48 and 49 are the two messages of attesting delta sets)
+    for type_ in [0u8, 2, 7, 31, 33, 50, 63] {
         assert_eq!(decode_frame(&[type_, 1, 2, 3]), Ok(Frame::Ignored(type_)));
     }
     // Every native type of the table is handled, and 2 is not in it.
