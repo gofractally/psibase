@@ -476,7 +476,23 @@ namespace
       const snapshot::StateChecksum  stateChecksum{digest, Checksum256{}};
       const snapshot::StateSignature stateSignature{AccountNumber{"prod1"}, claim, bytes};
       const SnapshotStateItem        stateItem{stateChecksum, {stateSignature}};
-      f.add<snapshot::StateChecksum>("StateChecksum", {snapshot::StateChecksum{}, stateChecksum});
+      // What producers sign for a state (doc/consensus/state-deltas.md,
+      // section 6a): the two roots alone, then with the delta of the
+      // head, with the roots of the events databases, and with both
+      snapshot::EventsRoots eventsRoots{};
+      eventsRoots.events3[0] = 0xe3;
+      StateDeltaRef headDelta{.size = 805};
+      headDelta.id[0]            = 0xa9;
+      auto checksumWithDelta     = stateChecksum;
+      checksumWithDelta.headDelta = headDelta;
+      auto checksumWithEvents    = stateChecksum;
+      checksumWithEvents.eventsRoots = eventsRoots;
+      auto checksumWithBoth      = checksumWithEvents;
+      checksumWithBoth.headDelta = headDelta;
+      f.add<snapshot::EventsRoots>("EventsRoots", {snapshot::EventsRoots{}, eventsRoots});
+      f.add<snapshot::StateChecksum>("StateChecksum",
+                                     {snapshot::StateChecksum{}, stateChecksum, checksumWithDelta,
+                                      checksumWithEvents, checksumWithBoth});
       f.add<snapshot::StateSignature>("StateSignature",
                                       {snapshot::StateSignature{}, stateSignature});
       f.add<SnapshotStateItem>("SnapshotStateItem", {SnapshotStateItem{}, stateItem});

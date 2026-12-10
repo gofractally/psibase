@@ -420,6 +420,7 @@ fn rust_and_cpp_declare_the_same_types() {
     same_schema_and_bytes::<CodeRow>(&mut f, "CodeRow");
     same_schema_and_bytes::<CodeByHashRow>(&mut f, "CodeByHashRow");
     same_schema_and_bytes::<BlockDataRow>(&mut f, "BlockDataRow");
+    same_schema_and_bytes::<EventsRoots>(&mut f, "EventsRoots");
     same_schema_and_bytes::<StateChecksum>(&mut f, "StateChecksum");
     same_schema_and_bytes::<StateSignature>(&mut f, "StateSignature");
     same_schema_and_bytes::<SnapshotStateItem>(&mut f, "SnapshotStateItem");
