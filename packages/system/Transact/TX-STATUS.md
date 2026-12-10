@@ -388,6 +388,62 @@ end of this section). `VS` = `packages/system/VirtualServer/service/src`.
 | THE RESOURCE SERVICE | Claim gas as a rate-limited resource beside size and CPU: a third `ResourceType` (`VS/resource_type.rs:4-7`) with its own `RateLimitPricing` row and `DiffAdjust` controller, so its own price, moving by the SAME rule with its OWN parameters; its capacity in gas per block as a variable beside CPU's (`NetworkVariables`, `VS/tables.rs:105-130`); the actions that set them (`claim_thresholds`, `claim_rates`, `claim_blocks_avg`, `claim_min_unit`, as CPU's); `claim_units` and `claim_cost` in the `Billed` record, counted in `cost` (`VS/events.rs:27-56`); taken from the same fuel; shown on the Resources page beside the others; "full" by the same test |
 | CLIENTS | State the gas WITHOUT the browser meter: the measured constant for each kind of key on the vault's signing path; the relay's plugin computing its proof's figure, with headroom. The host's attach calls and `Evidence` gain the figure (`rust/psibase_client_plugin/src/host.rs:91`, `:575`, `:723`), and the broker, both hosts and the signing check carry it |
 
+**PROPOSED to the owner (he asked for it; the node side checked it and has
+no objection; NOT yet decided): the claim's stated gas is a 16-bit code,
+`gas16`.**
+
+- **Where it is used: only in the Claim**, the one place a stated gas is
+  signed and stored for each transaction. Every counter, limit, sum and
+  price stays 64 bits. Index gas stays 64 bits (it is an argument of a host
+  call, not carried per event in a transaction or a block).
+- **The code `c`:** `e = c >> 11` (5 bits), `m = c & 0x7FF` (11 bits).
+
+      decode(c) = m                        when e == 0
+                = (0x800 | m) << (e - 1)   otherwise
+
+  0 to 4,095 are exact; above that, 12 significant bits. The largest value
+  is `4095 << 30` = 4,396,972,769,280.
+- **`encode_up(g)`** = the smallest `c` with `decode(c) >= g`. A figure above
+  the largest value cannot be stated. Rounding up overstates by less than
+  `g / 2048` (under 0.05%).
+- **ONLY `decode` IS CONSENSUS.** The node bills and limits on
+  `decode(code)`. `encode_up` is a client's convenience: a client that
+  rounds up further merely overpays, so a client's bug cannot make nodes
+  disagree.
+- **One way to write each amount.** Every 16-bit value is valid and
+  distinct, and `decode` is strictly increasing. Code 0 is gas 0: valid, and
+  it fails any claim whose check does work.
+- **Sums and caps are over the decoded 64-bit values.**
+- **A vector file for `decode`** (every exponent's boundaries, both ends)
+  sits beside the engine's gas vectors.
+- **Headroom:** about a million signature checks in one claim, at the low
+  millions of gas a signature is expected to cost (the node side's
+  measurement will confirm).
+- **The format.** A Claim is not of fixed size (it carries its data); the
+  gain is 2 bytes in its fixed part where 8 would be. The new form is the
+  ONLY form accepted from the block where it lands: no path for the old
+  one. It changes the id of every signed transaction, so EVERY BUILDER OF A
+  CLAIM changes in the same push. On the client and library side, found by
+  a search for what builds or reads a transaction's claims (read, not
+  exhaustively):
+
+  | What | Where |
+  |---|---|
+  | The Claim itself, Rust and C++ | `rust/psibase/src/block.rs:100`; `libraries/psibase/common/include/psibase/block.hpp:65` |
+  | The Rust library's transaction builder, boot and command line | `rust/psibase/src/transaction_builder.rs`, `boot.rs`, `main.rs` |
+  | The library's mirrors of the auth and other services that make or check claims | `rust/psibase/src/services/` (`auth_sig`, `auth_any`, `auth_delegate`, `auth_dyn`, `auth_none`, `auth_recover`, `credentials`, `producers`, `transact`) |
+  | The testers | `rust/psibase/src/tester.rs`; `libraries/psibase/tester/src/tester.cpp`; `programs/psitest/main.cpp` |
+  | The transaction plugin (where the key's claim is put on a transaction in the browser) | `packages/system/Transact/plugin/transact/src/lib.rs`, `plugin/admin/src/helpers.rs`, `plugin/shared/open_tx_table.rs` |
+  | The plugin library's attach call and `Evidence`; the broker | `rust/psibase_client_plugin/src/host.rs:91`, `:575`, `:723`; `rust/psibase_broker` |
+  | The browser host's packing and its check of the claims | `packages/user/Supervisor/ui/src/host/transaction.ts:32`, `host/consent.ts` |
+  | The sign-in pages' own transactions | `packages/user/Supervisor/ui/src/sign-in/owner-tx.ts` |
+  | The vault's signing path and its sign-up | `packages/user/Vault/ui/src/passkey/signup.ts`, and where the key's claim is made (**NOT ESTABLISHED** which file) |
+  | The terminal client | `rust/clpsi/src/driver.rs`, `node.rs` |
+
+  Also every plugin that attaches a claim of its own (the relay's), and the
+  services' own C++ and Rust sources that read `claims`, which are the node
+  session's and the services' builders' to list.
+
 **A QUESTION FOR THE OWNER: is USED gas recorded?** Billing needs only the
 stated gas, which every node reads from the claims; so by itself phase 1
 records nothing new in a block. The owner's rule was "even if we use
