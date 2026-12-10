@@ -138,7 +138,7 @@ is the next one. It then:
 2. on the block thread, applies each transaction in order into its open
    block, with the recorded subjective data, as a received block is run
    (`BlockContext::replay_transaction`);
-3. when no further bundle waits, publishes the partial state (section 5).
+3. publishes the partial state by the rule of section 5.2.
 
 A bundle that cannot be applied (a claim that fails, a transaction that
 fails or does not consume its subjective data, a limit passed): the node
@@ -190,23 +190,21 @@ chain's throughput. So (owner):
 - Each transaction is applied in a transient delta of its own over it. A
   transaction that succeeds has its delta merged into the open transaction;
   one that fails has its delta dropped, and has cost the tree nothing.
-- The open transaction is published, and a new one begun, only when the
-  block thread has no validated transaction waiting, and when the block is
-  closed.
+- The open transaction is published, and a new one begun, once every
+  0.25 s (owner), and when the block is closed.
 
-Under load the leader's dry runs therefore read a state that is behind, by
-at most a block as today. That is safe: the block thread is what decides,
-and a transaction that passes a stale dry run and conflicts is refused when
-it is applied. When the load is light the state is published often, at no
-cost to anything, because the block thread had nothing else to do.
+Dry runs therefore read a state that is behind by at most 0.25 s. That is
+safe: the block thread is what decides, and a transaction that passes a
+stale dry run and conflicts is refused when it is applied.
 
 ### 5.2 One rule for every node
 
-Every node publishes its open block's state **when its input is empty**:
-the leader when its queue of validated transactions is empty, any other
-node when it has applied a bundle and no further bundle waits. A following
-node applies a bundle as a batch and then publishes; under a backlog it
-applies several before it publishes.
+Every node publishes its open block's state **once every 0.25 s** (a node
+setting; the aim the owner set): between two transactions, when 0.25 s
+have passed since its last publication and something was applied since,
+and when the block is closed. With blocks of one second that is four
+publications a block. A following node applies bundles as they come and
+publishes by the same clock.
 
 A reader never waits. It takes the state that is published at the moment
 it starts, which is that of the last batch finished, and reads it to its
@@ -232,7 +230,8 @@ OPEN(previous, count)
                                ok   -> merge, count += 1, append to the log
                                fail -> drop the delta (leader: refuse it;
                                        other node: -> DROPPED)
-  input is empty          -> publish if count changed; wait
+  0.25 s since the last publication, count changed -> publish
+  input is empty          -> wait
   close (leader: the block's time is up; other: BlockClose and all bundles
          through lastSeq applied, headers the same)
                           -> the block is the head -> IDLE(new head)
@@ -266,8 +265,16 @@ Three things, each one way, none of which the block thread waits on:
 Nothing else is shared. The stream thread and the workers never touch the
 open transaction.
 
-To be measured: the cost of a publication when the open transaction is
-large, since an idle moment late in a full block publishes all of it.
+Measured (`psinode-native/tests/publish_cost.rs`, a loaded machine, 1M
+rows): a publication folds the rows changed since the last one, about 2 us
+a row in thousands, and is not extra work, since closing the block would
+do it; the writes after it are not slower; a reader that holds an older
+state is not disturbed. What grows with the block is the history database:
+its rows are kept aside until the block is closed and every publication
+applies all of them again to a copy, about 1 us a row each time (100 ms
+when 100,000 are kept aside). At four publications a block that is borne;
+a publication after every transaction is not, unless the published state
+leaves the history out, which a dry run does not read. That is open.
 
 ## 6. Messages
 
