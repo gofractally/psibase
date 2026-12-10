@@ -26,6 +26,7 @@ fn the_header_is_read_where_the_node_puts_it() {
         newConsensus: None,
         authCode: None,
         previousDelta: None,
+                    deltaSet: None,
     };
     let with_consensus = BlockHeader { newConsensus: Some(Default::default()), ..plain.clone() };
     for header in [plain, with_consensus] {
@@ -206,7 +207,7 @@ fn unhex_json(value: &serde_json::Value) -> Vec<u8> {
 
 /// THE NODE'S OWN BYTES (`doc/consensus/vectors/peer-messages.json`,
 /// `bft-proof`: the confirm a live BFT network of four producers carried
-/// for its block 21, captured from the wire). This crate reads that
+/// for one of its blocks, captured from the wire; the capture is made again when the node's forms change, so the block's number is read, not pinned). This crate reads that
 /// header to the id the node gives, unpacks that confirm, builds for each
 /// commit the bytes the producer signed, and what it then asks the verify
 /// service to check is a signature that verifies under the producer's
@@ -219,10 +220,13 @@ fn a_captured_confirm_is_checked_as_the_node_made_it() {
     let case = vectors.as_array().unwrap().iter().find(|case| case["name"] == "bft-proof").unwrap();
     let header = read_header(&unhex_json(&case["header"])).unwrap();
     assert_eq!(header.id.to_vec(), unhex_json(&case["blockId"]));
-    assert_eq!(header.blockNum, 21);
     let confirm: BlockConfirm = psio::from_pssz(&unhex_json(&case["auxConsensusData"])).unwrap();
     assert_eq!(psio::to_pssz(&confirm), unhex_json(&case["auxConsensusData"]), "one encoding");
-    assert_eq!((confirm.blockNum, confirm.commits.len(), &confirm.nextCommits, &confirm.aggregate), (21, 3, &None, &None));
+    assert_eq!((confirm.blockNum, confirm.commits.len(), &confirm.aggregate), (header.blockNum, 3, &None));
+    // (The block captured is one DURING A CHANGE OF PRODUCERS: the set in
+    // office and the incoming set both committed it.)
+    let incoming = confirm.nextCommits.clone().expect("the capture is of a block during a change of producers");
+    assert_eq!(incoming.len(), case["nextCommits"].as_array().unwrap().len());
 
     // The consensus that network had: the three who committed, and a
     // fourth producer.
@@ -239,16 +243,23 @@ fn a_captured_confirm_is_checked_as_the_node_made_it() {
         producers.push(psibase::Producer { name: commit.producer, auth: signer, finality: None });
     }
     producers.push(psibase::Producer { name: account!("zzz"), auth: producers[0].auth.clone(), finality: None });
-    let consensus = psibase::JointConsensus {
-        current: psibase::Consensus {
-            data: psibase::ConsensusData::BftConsensus(psibase::BftConsensus { producers }),
-            services: vec![psibase::BlockHeaderAuthAccount { codeNum: account!("verify-k1"), codeHash: [1; 32], vmType: 0, vmVersion: 0 }],
-            ..Default::default()
-        },
-        next: None,
+    // The incoming set: those who committed for it (a deciding share of
+    // a set of that size).
+    let mut next = Vec::new();
+    for (commit, told) in incoming.iter().zip(case["nextCommits"].as_array().unwrap()) {
+        let signer = psibase::Claim { service: AccountNumber::from_exact(told["signer"]["service"].as_str().unwrap()).unwrap(), rawData: unhex_json(&told["signer"]["rawData"]).into() };
+        assert_eq!(commit.producer.to_string(), told["producer"].as_str().unwrap());
+        assert_eq!(commit.signature, unhex_json(&told["signature"]));
+        next.push(psibase::Producer { name: commit.producer, auth: signer, finality: None });
+    }
+    let of = |producers: Vec<psibase::Producer>| psibase::Consensus {
+        data: psibase::ConsensusData::BftConsensus(psibase::BftConsensus { producers }),
+        services: vec![psibase::BlockHeaderAuthAccount { codeNum: account!("verify-k1"), codeHash: [1; 32], vmType: 0, vmVersion: 0 }],
+        ..Default::default()
     };
+    let consensus = psibase::JointConsensus { current: of(producers), next: Some(psibase::PendingConsensus { consensus: of(next), blockNum: header.blockNum }) };
     let checks = check_confirm(&consensus, &header, &confirm).unwrap();
-    assert_eq!(checks.len(), 3);
+    assert_eq!(checks.len(), 3 + incoming.len());
     for check in &checks {
         // The key: the last 33 bytes of the DER SubjectPublicKeyInfo.
         let key = k256::ecdsa::VerifyingKey::from_sec1_bytes(&check.claim.rawData[check.claim.rawData.len() - 33..]).unwrap();
@@ -267,8 +278,11 @@ fn a_captured_confirm_is_checked_as_the_node_made_it() {
     assert!(refused(&|c| c.commits.swap(0, 1)));
     assert!(refused(&|c| c.commits[1] = c.commits[0].clone()));
     assert!(refused(&|c| c.commits[2].producer = account!("stranger")));
-    assert!(refused(&|c| c.blockNum = 22));
-    assert!(refused(&|c| c.nextCommits = Some(c.commits.clone())));
+    assert!(refused(&|c| c.blockNum += 1));
+    // During a change both sets commit: the incoming set's commits left
+    // out, or given by another set.
+    assert!(refused(&|c| c.nextCommits = None));
+    assert!(refused(&|c| c.nextCommits = Some(vec![c.commits[2].clone()])));
     assert!(refused(&|c| c.aggregate = Some(Default::default())));
     // A PRODUCER WHOSE KEY NAMES NO SERVICE: the node accepts any bytes as
     // its signature. Such a consensus proves nothing and is refused.
@@ -388,6 +402,7 @@ mod line {
                     newConsensus: new,
                     authCode: None,
                     previousDelta: None,
+                    deltaSet: None,
                 };
                 previous = psibase::block_id(&header);
                 chain.headers.insert(number, header);
