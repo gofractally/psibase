@@ -509,3 +509,142 @@ TEST_CASE("delta attest: a commit of a producer without a key has the empty proo
    CHECK(accepted == 1);
    CHECK(refused == 1);
 }
+
+// The block a node makes (BlockContext::attestDeltaSets): of the commits
+// it is offered the block takes those that are valid in it, at most one
+// of a producer, and of the sets it is told the id of it reveals the
+// newest its state lets it. The block is started here on the node's head
+// as its producer "p" would start it, and what it took is read from it;
+// then the same block, made by hand, is given to the node, which holds it
+// to the rules of a block it receives and ends with the same rows.
+TEST_CASE("delta attest: a block this node makes takes what it is offered",
+          "[delta-attest][leader]")
+{
+   using Catch::Matchers::ContainsSubstring;
+   TEST_START(logger);
+   Follower f;
+   f.grow(5);
+   const auto        num = f.headNum();
+   const Checksum256 set{7, 7, 7};
+   const DeltaSetRef ref{.through = num, .id = set};
+   struct Made
+   {
+      std::optional<std::vector<DeltaCommit>> commits;
+      std::optional<DeltaSetRef>              reveal;
+      AttestRows                              rows;
+   };
+   struct Offer
+   {
+      std::vector<DeltaCommit> commits;
+      std::vector<DeltaSetRef> known;
+   };
+   auto make = [&](std::optional<Offer> offer)
+   {
+      auto         at = f.at();
+      BlockContext bc{*at.second, at.first->revision, at.second->sharedDatabase.createWriter(),
+                      true};
+      if (offer)
+         bc.attestDeltaSets(offer->commits, offer->known);
+      bc.start(std::nullopt, AccountNumber{"p"}, at.first->info.header.term, at.first->blockNum());
+      // (what was offered is the block's or is gone)
+      CHECK(!bc.offeredForAttest.has_value());
+      CHECK_THROWS_WITH(bc.attestDeltaSets({}, {}),
+                        ContainsSubstring("block has already been started"));
+      Made                      made{bc.current.deltaCommits, bc.current.header.deltaSet, {}};
+      deltaAttest::DatabaseRows rows{bc.db};
+      made.rows.commits = deltaAttest::commits(rows);
+      if (deltaAttest::hasState(rows))
+         made.rows.attest = deltaAttest::state(rows);
+      // The state has the header from the block that carries it
+      auto status = bc.db.kvGet<StatusRow>(StatusRow::db, statusKey());
+      REQUIRE(status.has_value());
+      CHECK(status->current.deltaSet == made.reveal);
+      CHECK(status->current.blockNum == num + 1);
+      return made;
+   };
+
+   // Offered nothing, or nothing that is valid: the block has neither
+   const auto plain = make(std::nullopt);
+   CHECK(!plain.commits.has_value());
+   CHECK(!plain.reveal.has_value());
+   CHECK(plain.rows.commits.empty());
+   {
+      auto made = make(Offer{});
+      CHECK(!made.commits.has_value());
+      CHECK(!made.reveal.has_value());
+      CHECK(made.rows == plain.rows);
+      // not a producer; not irreversible in this block; a set no commit
+      // is to
+      made = make(Offer{{commitOf("q", num, set), commitOf("p", num + 1, set)}, {ref}});
+      CHECK(!made.commits.has_value());
+      CHECK(!made.reveal.has_value());
+      CHECK(made.rows == plain.rows);
+   }
+
+   // A commit alone: taken, and its row
+   {
+      auto made = make(Offer{{commitOf("p", num, set)}, {}});
+      REQUIRE(made.commits.has_value());
+      CHECK(*made.commits == std::vector{commitOf("p", num, set)});
+      CHECK(!made.reveal.has_value());
+      REQUIRE(made.rows.commits.size() == 1);
+      CHECK(made.rows.commits[0].through == num);
+      CHECK(made.rows.commits[0].commit == deltaCommitHash(set, AccountNumber{"p"}, num));
+      // The block by hand with that commit, received: the same rows
+      auto block = f.next({{commitOf("p", num, set)}});
+      f.send(block);
+      REQUIRE(f.headId() == block.id());
+      CHECK(rowsAt(f.at()) == made.rows);
+   }
+   // (the head is one block on: `num` is still the checkpoint, and the
+   // chain has p's commit to it)
+   REQUIRE(f.headNum() == num + 1);
+   // The commit the chain has is not taken again, and with the set's id
+   // the block reveals the set: one of one producer has committed to it
+   {
+      auto at = f.at();
+      BlockContext bc{*at.second, at.first->revision, at.second->sharedDatabase.createWriter(),
+                      true};
+      bc.attestDeltaSets({commitOf("p", num, set)}, {DeltaSetRef{num, Checksum256{8}}, ref});
+      bc.start(std::nullopt, AccountNumber{"p"}, at.first->info.header.term, at.first->blockNum());
+      CHECK(!bc.current.deltaCommits.has_value());
+      REQUIRE(bc.current.header.deltaSet.has_value());
+      CHECK(*bc.current.header.deltaSet == ref);
+      deltaAttest::DatabaseRows rows{bc.db};
+      CHECK(deltaAttest::commits(rows).empty());
+      const auto row = deltaAttest::state(rows);
+      CHECK(row.revealed == std::optional{ref});
+      CHECK(row.revealedAt == num + 2);
+      // The block by hand that reveals it, received: the same row
+      auto block = f.next({}, ref);
+      f.send(block);
+      REQUIRE(f.headId() == block.id());
+      const auto after = rowsAt(f.at());
+      CHECK(after.commits.empty());
+      REQUIRE(after.attest.has_value());
+      CHECK(*after.attest == row);
+   }
+   // Of two commits of a producer, the one to the newest checkpoint
+   // (C10), and commit and reveal in one block
+   {
+      const auto        later = f.headNum();
+      const DeltaSetRef next{.through = later, .id = Checksum256{9}};
+      auto              at = f.at();
+      BlockContext bc{*at.second, at.first->revision, at.second->sharedDatabase.createWriter(),
+                      true};
+      bc.attestDeltaSets({commitOf("p", later - 1, Checksum256{9}), commitOf("p", later, next.id)},
+                         {next});
+      bc.start(std::nullopt, AccountNumber{"p"}, at.first->info.header.term, at.first->blockNum());
+      REQUIRE(bc.current.deltaCommits.has_value());
+      CHECK(*bc.current.deltaCommits == std::vector{commitOf("p", later, next.id)});
+      CHECK(bc.current.header.deltaSet == std::optional{next});
+      deltaAttest::DatabaseRows rows{bc.db};
+      CHECK(deltaAttest::commits(rows).empty());
+      CHECK(deltaAttest::state(rows).revealed == std::optional{next});
+      // received, by hand
+      auto block = f.next({{commitOf("p", later, next.id)}}, next);
+      f.send(block);
+      REQUIRE(f.headId() == block.id());
+      CHECK(rowsAt(f.at()).attest == std::optional{deltaAttest::state(rows)});
+   }
+}
