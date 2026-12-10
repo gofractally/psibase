@@ -224,6 +224,83 @@ pub struct Connected {
     pub endorsed_time: Option<i64>,
 }
 
+/// THE NETWORK AT AN ADDRESS ([`Api::network_at`]): which chain answers
+/// there, by its own word, and the connections this chain has to it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Reached {
+    /// The address as it is kept: a root host (`example.org`,
+    /// `example.org:8443`).
+    pub address: String,
+    /// The chain that answers there: its id, 32 bytes.
+    pub chain: Vec<u8>,
+    /// This chain's connections to that chain, the endorsed one first;
+    /// empty: there is none, and one can be made ([`Api::need`]).
+    pub networks: Vec<Network>,
+}
+
+/// A REQUEST TO CONNECT A NETWORK that another app made for the user
+/// ([`Api::need`]), as relay's own page shows it ([`Api::wanted`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Wanted {
+    pub id: String,
+    /// The app that asked, as the broker stamped it.
+    pub asker: String,
+    /// The address it asked for.
+    pub address: String,
+    /// When: seconds since 1970, by this device's clock.
+    pub made: i64,
+}
+
+/// WHAT ANOTHER NETWORK'S EXPORTED BYTES SAY ([`Api::offered`]), read
+/// before anything is signed. That network's own word: this chain checks
+/// the proofs only when they are submitted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Offered {
+    /// The chain the claim is of: its id, 32 bytes.
+    pub chain: Vec<u8>,
+    /// It is THIS network's own claim: there is nothing to connect.
+    pub this_network: bool,
+    /// The channel here that holds those producers already; none: a
+    /// connection would register one.
+    pub channel: Option<Vec<u8>>,
+    /// What the name bytes say the network calls itself and says of
+    /// itself; empty where no name was given.
+    pub name: String,
+    pub description: String,
+    /// The changes of producers since that chain's first block.
+    pub changes: u32,
+    /// Its producers are crash-tolerant: a proof from it is the word of
+    /// any one of them.
+    pub any_one_producer: bool,
+}
+
+/// WHAT [`Api::connect`] DID.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Linked {
+    /// The channel to the network: 32 bytes.
+    pub channel: Vec<u8>,
+    /// The chain it follows: its id, 32 bytes.
+    pub chain: Vec<u8>,
+    /// THE CHANNEL WAS HERE ALREADY: no registration was submitted.
+    pub held: bool,
+    /// What the network calls itself and says of itself was submitted
+    /// with its proof. False: no name was given, or the channel holds
+    /// that one or a later one.
+    pub named: bool,
+    /// The name and description of the name given, as that network says
+    /// them; empty where none was given.
+    pub name: String,
+    pub description: String,
+}
+
+/// Where the person goes back to after a request ([`Api::finish`]):
+/// a path on the asking app's site, for a client that does not return by
+/// itself; empty: the client returns.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Back {
+    pub back: String,
+}
+
 /// WHAT [`Api::register_from`] DID, for the caller to show.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Registered {
@@ -340,6 +417,58 @@ interface! {
         /// relay's own queries, the same for every user and every
         /// device: nobody outside is asked and nothing is kept here.
         fn networks(first: u32, after: Option<Vec<u8>>) -> Networks;
+        /// ONE NETWORK THIS CHAIN KNOWS: the channel `channel` (32
+        /// bytes) as [`Api::networks`] gives a row, or none. This chain's
+        /// word.
+        fn network(channel: Vec<u8>) -> Option<Network>;
+        /// THE NETWORK AT AN ADDRESS, and this chain's connections to it.
+        /// `address`: the root host of a network (`example.org`), as a
+        /// person types it or as it stands after the `@` of an account's
+        /// address. Which chain is there is asked of that network's own
+        /// relay (`relay.<address>`, through the host's `outside` call:
+        /// `not-allowed` names the host where it is not on the user's
+        /// list), unless this device already has that address entered
+        /// for a chain. The connections are this chain's word.
+        fn network_at(address: String) -> Reached;
+        /// FOR ANOTHER APP: A CONNECTION TO THE NETWORK AT `address` IS
+        /// NEEDED. Where this chain has one, it is answered (the
+        /// endorsed one, else the first). WHERE IT HAS NONE, the request
+        /// is written down, relay's own page is asked for (`/add`, with
+        /// the request's id), and the call fails with `needs-user`: the
+        /// asking app tells the person that relay will ask them, and
+        /// asks again when they are back. Connecting is relay's own
+        /// transaction on relay's own page; the asking app adds nothing.
+        /// `back`: a path on the asking app's own site where the person
+        /// is returned to.
+        fn need(address: String, back: String) -> Network;
+        /// RELAY'S OWN PAGE ONLY: the request `request` as written down,
+        /// if it is this user's and still open.
+        fn wanted(request: String) -> Wanted;
+        /// RELAY'S OWN PAGE ONLY: WHAT THE BYTES ANOTHER NETWORK'S PAGE
+        /// EXPORTED SAY, for showing before anything is signed (`claim`
+        /// and `name` as for [`Api::connect`]). Read only: nothing is
+        /// attached, submitted or kept, and nobody outside is asked.
+        /// Refused: bytes that are not a claim of descent, or a name
+        /// that is of another chain than the claim.
+        fn offered(claim: Vec<u8>, name: Option<Vec<u8>>) -> Offered;
+        /// RELAY'S OWN PAGE ONLY: CONNECTS A NETWORK FROM WHAT ITS OWN
+        /// PAGE EXPORTED, in relay's own transaction. `claim`: what that
+        /// network's `own_claim` gave. `name`: what its `export_name`
+        /// gave; none where it could prove no name (`not-ready` there):
+        /// the network is then connected unnamed, which is not a
+        /// failure. Each at most 32 KiB. `provider`: the root host that
+        /// network is reached at, kept for its chain on this device as
+        /// `set_provider` keeps one (empty: none is kept). `register`
+        /// and `setName` go in ONE transaction with their evidence, and
+        /// this chain checks every proof; a channel here already is not
+        /// registered again, a name held already is not set again, and
+        /// with nothing to submit nothing is signed. NOBODY OUTSIDE IS
+        /// ASKED: the page hands over the bytes.
+        fn connect(claim: Vec<u8>, name: Option<Vec<u8>>, provider: String) -> Linked;
+        /// RELAY'S OWN PAGE ONLY: the request `request` is finished
+        /// (connected or not): it is closed, and the person is returned
+        /// to the app that asked, at the path it gave.
+        fn finish(request: String) -> Back;
         /// WHEN THE CHANNEL `channel` (32 bytes) WAS CONNECTED HERE AND BY
         /// WHOM: one read of this chain's history, for one network's own
         /// page. This chain's word; nobody outside is asked.
