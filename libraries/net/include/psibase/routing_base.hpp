@@ -65,6 +65,10 @@ namespace psibase::net
       // What this node says of itself, the same on all its connections.
       // It verifies proofs, so it has the sections.
       static constexpr bool has_proofs = true;
+      // The signed messages this node did not take, or did not carry on
+      // as a relay: the signature did not verify, or the message was not
+      // its producer's by the schedule (verify_signature)
+      std::uint64_t signedDropped = 0;
       // W1: it asks for every block in compressed parts
       bool ask_compressed = true;
       bool asks_compressed() const { return ask_compressed; }
@@ -219,7 +223,22 @@ namespace psibase::net
          }
          else
          {
-            chain().verify({raw.data(), raw.size()}, claim, msg.signature);
+            // A message that names no block (a confirmation, a vote
+            // request, a vote, a view change, a service's message for
+            // the producers) is verified at the head, in the auth state
+            // of the producer set in which the producer it names has the
+            // claim it names: the current set or the one that is coming
+            // (ForkDb::verifyAtHead), as a message with a block is at
+            // its block. What the consensus holds the message to before
+            // its signature is looked at comes first (check_claim).
+            const AccountNumber producer = T::namedProducer(msg.data);
+            if constexpr (requires {
+                             consensus().check_claim(std::type_identity<T>{}, producer, claim);
+                          })
+            {
+               consensus().check_claim(std::type_identity<T>{}, producer, claim);
+            }
+            chain().verifyAtHead({raw.data(), raw.size()}, producer, claim, msg.signature);
          }
       }
       template <typename T>
@@ -237,6 +256,7 @@ namespace psibase::net
             // drop the message. TODO: When verifying a signature with an
             // associated block, we can strictly enforce the signature as long
             // as we have the correct block header state.
+            ++signedDropped;
             PSIBASE_LOG(peers().logger(peer), debug) << "Message dropped: " << e.what();
             return;
          }
