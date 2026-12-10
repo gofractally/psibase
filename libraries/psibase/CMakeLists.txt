@@ -198,15 +198,21 @@ function(add suffix)
         # used more than it had (test_stack.cpp, 1000 frames deep and then a
         # pushed transaction) overwrote statics and the module trapped in a
         # destructor at exit, after "All tests passed". First in memory, an
-        # overflow traps where it happens. The size was whatever a linked
-        # service library asked for itself (32 KiB by way of the verify
-        # services); LINKER: comes after those, and the last one counts.
+        # overflow traps where it happens.
+        #
+        # The SIZE is not given here: everything that links psitestlib
+        # would get it, and a schema generator (`<service>-schema-gen`,
+        # sdk/pack_service.cmake) links it with its service's own link
+        # options, among them a fixed --initial-memory (VerifyR1: 6
+        # pages) that a large stack does not fit in ("initial memory too
+        # small"). A test executable gets its stack from the `catch2`
+        # target (external/CMakeLists.txt), which the tests link and the
+        # generators do not.
         target_link_options(psitestlib${suffix} PUBLIC
             -Wl,--entry,_start
             -nostdlib
             -Wl,--stack-first
         )
-        target_link_libraries(psitestlib${suffix} PUBLIC -Wl,-z,stack-size=1048576)
     endif()
 
     if(DEFINED IS_NATIVE)
