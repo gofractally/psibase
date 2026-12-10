@@ -8,8 +8,11 @@
 // are held to doc/consensus/vectors/state-deltas.json and
 // state-delta-merge.json.
 //
-// NOT here yet (the C++ node makes no deltas): the write log of a block,
-// the header member `previousDelta`, applying a delta to a database.
+// Also here: which of the node's databases a delta covers and under which
+// number (numberOf, databaseOf, isCovered), and applying a delta to a
+// database (apply). The write log of a block is Database's (logWrites,
+// appendWritten, takeWritten) and the delta is made of it by
+// BlockContext::makeStateDelta.
 //
 // A fault in the bytes or a refused merge throws state_delta::Fault.
 
@@ -28,7 +31,9 @@
 namespace psibase
 {
    class Database;
-}
+   // (psibase/db.hpp has the definition; this file needs the name only)
+   enum class DbId : std::uint32_t;
+}  // namespace psibase
 
 namespace psibase::state_delta
 {
@@ -49,8 +54,31 @@ namespace psibase::state_delta
    inline constexpr std::uint32_t dbNative   = 0;
    inline constexpr std::uint32_t dbService  = 1;
    inline constexpr std::uint32_t dbEvents0  = 2;
+   inline constexpr std::uint32_t dbEvents1  = 3;
+   inline constexpr std::uint32_t dbEvents2  = 4;
    inline constexpr std::uint32_t dbEvents3  = 5;
    inline constexpr std::uint32_t dbLast     = dbEvents3;
+
+   // The one place the node's databases and the canonical form meet
+   // (doc/consensus/state-deltas.md, section 14):
+   //
+   //   0        native            DbId::native
+   //   1        service           DbId::service
+   //   2        events0           DbId::writeOnly
+   //   3, 4, 5  events1..events3  DbId::events1..events3
+   //
+   // The canonical number of a database of the node. Nothing: it is in
+   // no delta.
+   std::optional<std::uint32_t> numberOf(DbId db);
+   // The node's database of a canonical number. Nothing: the form does
+   // not define the number (a reader refuses a delta that has it).
+   std::optional<DbId> databaseOf(std::uint32_t number);
+   // The databases whose writes a block's delta holds: `native`,
+   // `service` and the index threads' `events1` to `events3`, which are
+   // state like any other. `events0` is the history index, each node's
+   // own, and is in no block's delta: a delta that has it is read and
+   // merged, and refused when it is applied (section 14, rule 10).
+   bool isCovered(DbId db);
 
    enum class Kind : unsigned char
    {
