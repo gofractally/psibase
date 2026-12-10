@@ -489,17 +489,68 @@ code.** `getCpuTime` returns the 2-byte code; `Transact` bills
   (`VS/tables/rate_limit_pricing.rs:164-180`), the payer's balance for the
   transaction (`VS/tx_cache/balance_cache.rs:277`) and `cpu_ns` in `Billed`
   (`VS/events.rs:32`). None of those changes.
-- **A second reader of the raw figure, with the node side:** the resource
-  service's `bill_to_sub` also calls `getCpuTime` and writes the figure to
-  the console (`VS/lib.rs:538-539`). It bills nothing with it. If the return
-  becomes a code, that line prints a code (or decodes it), and a
-  transaction that calls `bill_to_sub` records a second entry: **NOT
-  ESTABLISHED** whether that call is recorded in the block as the first is;
-  the node side said the transaction path has one such call.
-- **NOT ESTABLISHED, with the node side:** on this head the C++ `CpuLimit`
-  service reads the process's CPU clock (`CpuLimit.cpp:15`), while the node
-  side says the Rust node's figure is watchdog time; which of the two a
-  producer records depends on the node, and I did not reconcile them.
+- **MEASURED by the node session** (packed with the SDK's types on head
+  `7392dbdef`, not a captured live block). An ordinary one-signature
+  transfer (one `tokens.credit` action with 28 bytes of arguments, one
+  `verify-k1` claim with an 88-byte uncompressed key, one 64-byte proof):
+  the transaction is 199 bytes (action 64, claim 108, tapos and list
+  framing 27). In the block: 283 with no recorded entry, 300 with one
+  8-byte entry, 294 with one 2-byte entry. So ONE entry costs 17 today (8
+  of value and 9 of framing) and 11 with the code: 6 saved, 2.0% of a
+  transfer; net of the claim gaining 2, 4 bytes, 1.3%. EVERY recorded entry
+  costs 4 bytes even when its value is empty. The proof (68) and the key
+  claim (108) are 59% of the transaction; a compressed key would save 32.
+- **The clock (node side's fact; no contradiction):** `CpuLimit`'s wasm runs
+  on the Rust node too; its clock call is answered by the node with the
+  transaction's billable time, which is watchdog elapsed time less pauses.
+- **WHICH CALLS RECORD AN ENTRY IN AN ORDINARY BILLED TRANSFER** (read from
+  the code on this head; every call to the `CpuLimit` service is listed).
+  `Transact` calls it in the recorded mode (`Transact.cpp:1255`), and the
+  resource service by `CpuLimit::rpc()`:
+
+  | Call | Where | When it runs | Value |
+  |---|---|---|---|
+  | `setCpuLimit` | `VS/lib.rs:1077`, in `setBillableAcc` | EVERY transaction, first (also with billing off: it is called with no limit) | empty |
+  | `getCpuTime` | `Transact.cpp:1346` | every transaction for which authorization is enforced | 8 bytes |
+  | `setCpuLimit` | `VS/lib.rs:460`, in `refresh_res` | only in a transaction that calls that action (a refill of fuel) | empty |
+  | `setCpuLimit` | `VS/lib.rs:535`, in `bill_to_sub` | only in a transaction that calls that action, and only if its sender is the payer | empty |
+  | `getCpuTime` | `VS/lib.rs:538`, in `bill_to_sub` | every call of that action; the figure goes only to the console (`:539`) | 8 bytes |
+  | `setCpuLimit` | `VS/lib.rs:994`, in `refresh_cpu_limit` | only from `del_res_sub` (`:488`), when a reserve is closed | empty |
+
+  `bill_to_sub` runs only when a transaction includes it: the sender asks
+  for one of its named reserves to be billed. It is not part of an ordinary
+  transfer. I found no other call to the service.
+- **So, by the node side's figures for an entry** (9 bytes of framing with
+  the first, 4 with each further one, plus the value):
+
+  | Recorded entries of one transaction | Today | With the code | With the unneeded entry gone |
+  |---|---|---|---|
+  | An ordinary billed transfer: `setCpuLimit` (empty), `getCpuTime` | 2 entries, 21 bytes | 15 | 15 |
+  | The same, billed to a reserve (`bill_to_sub`): two more entries | 4 entries, 37 bytes | 25 | 3 entries, 19 |
+  | Each `refresh_res` in a transaction | +4 | +4 | +4 |
+
+  **This differs from the node side's "17 today"**, which counted one entry:
+  if the `setCpuLimit` of `setBillableAcc` is recorded as the node side says
+  `bill_to_sub`'s is, an ordinary transfer has two. To be confirmed on a
+  captured block.
+- **PROPOSED, in the same service-only change: drop `bill_to_sub`'s
+  `getCpuTime`** (`VS/lib.rs:538-539`). It costs 12 bytes of block today (6
+  with the code) for a line on the console.
+- **Whether each `setCpuLimit` must be a recorded call.** Each one sets the
+  time the producer will let the transaction run, from what its payer can
+  pay: at the start (`:1077`), when the payer becomes a reserve (`:535`),
+  after a refill (`:460`), after a reserve is closed (`:994`). None can
+  simply be removed: without it a payer with no credit runs to the node's
+  own limit, or a refilled one is cut off at the old limit. They return
+  nothing, and a node that replays does not need the limit at all (it reads
+  the recorded time). What they cost is the 4 bytes every recorded entry
+  costs. Recording nothing for them is not something the service can do by
+  itself: either the node does not record a call that returns nothing (a
+  node format change), or the limit is set by a native call that is not
+  recorded (a node change too). One thing the service could do alone, **NOT
+  ESTABLISHED as safe:** skip the call in `setBillableAcc` when billing is
+  off, where it passes "no limit"; that is only sound if a transaction
+  starts with no limit, which I did not read.
 - **AN OPTION, NOT PROPOSED: removing the framing** (one fixed 2-byte slot
   for each transaction in place of a list of byte strings). It saves up to
   8 bytes more, but it is a node format change and removes the generality
