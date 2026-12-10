@@ -71,6 +71,15 @@ namespace psibase
 
       std::uint32_t readFile(std::span<const char> path);
 
+      // SHA-256 of `data`, written to the 32 bytes at `out`. For every
+      // service in every kind of run: it reads the caller's memory and
+      // nothing else. Both ranges are checked against the caller's memory
+      // before anything runs; they may overlap, since the digest is complete
+      // before it is written. The current result and key are not touched.
+      // The Rust node's twin is `sha256` in psinode-native's
+      // native_functions.rs (INDEX-THREADS.md, "The sha256 host call").
+      void sha256(std::span<const char> data, psizam::detail::argument_proxy<Checksum256*> out);
+
       // Plain files of the calling node-local service (FileStore.hpp)
       std::int32_t  fileAppend(std::span<const char> name, std::span<const char> data);
       std::int32_t  fileCommit(std::span<const char> pending, std::span<const char> name);
