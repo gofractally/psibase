@@ -190,7 +190,7 @@ TestBlock makeBlock(const BlockInfo&                   info,
                     TermNum                            view,
                     std::vector<SignedTransaction>     trxs,
                     BlockNum                           commitNum,
-                    const std::optional<BlockConfirm>& auxData = {})
+                    const std::optional<BlockConfirm>& auxData)
 {
    SignedBlock    newBlock;
    JointConsensus newState{state};
