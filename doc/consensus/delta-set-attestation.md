@@ -218,14 +218,35 @@ part: transactions   part: subjectiveData   part: proofs
 4. Neither part is compressed, and the row without proofs keeps both.
 
 **The rows of `native`** (written by the node when it applies a block,
-never by a service: `nativeConstrained` knows neither table and refuses
-a write to them; they travel in state deltas and snapshots like any row
-of `native`):
+never by a service, neither put nor removed; they travel in state deltas
+and snapshots like any row of `native`):
 
 | Table | Key | Value |
 |---|---|---|
 | 25, a commit | `00 19`, `00`, `through` 4 bytes big-endian, the producer's number 8 bytes big-endian: 15 bytes | `DeltaCommitRow {producer, through, commit}`: 44 bytes, fixed. The proof is in the block, not in the row |
 | 26, one row | `00 1a`, `00` | `DeltaAttestRow {revealed: optional<DeltaSetRef>, revealedAt: u32, attested: optional<DeltaSetRef>, attestedAt: u32, changes: vector<{first: u32, last: u32}>}` |
+
+**A service neither puts nor removes them.** A service that holds a
+write handle to `native` (a privileged service, in a transaction) and
+
+- puts a row of table 25 or 26, whatever the value, whether or not the
+  row is there, or
+- removes a row of table 25 or 26 that is there,
+
+is refused: the call fails, as a put to a table `native` does not have
+fails (`Unrecognized key in nativeConstrained`; the text is not
+consensus), so the transaction fails and no row changes. The removal of
+a key that has no row is nothing, as in every table. The rule is one for
+all of `native`: the tables a service writes are 1 (status), 2 (code),
+3 (code by hash), 5 and 6 (the wasm configurations), 7 (the
+configuration), 8 (notify), 12 (scheduled snapshots) and 24 (the index
+threads' settings); a put to any other table was always refused, and a
+removal of a row of any other table is refused with it. Before this the
+removal looked at the code tables only (`verifyRemoveConstrained`), so
+such a service could remove a commit row or the row of table 26, and
+the nodes would have followed it. Vectors: `serviceWrites` of
+`vectors/delta-attest-rules.json`; test:
+`psinode-native/tests/native_functions.rs`.
 
 ### The rules, as a block is applied
 
