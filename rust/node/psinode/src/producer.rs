@@ -135,10 +135,9 @@ pub struct ProductionState {
     pub key_update: Rc<Cell<bool>>,
     /// Socket 0 of the services.
     pub producer_outbox: ProducerOutbox,
-    /// When it was last said that a service's message did not go to
-    /// every producer, and how many such messages there were since.
-    pub unrouted_logged: Option<Instant>,
-    pub unrouted_since_log: u64,
+    /// The producers a service's message did not go to, and what was
+    /// said of it.
+    pub unrouted: Unrouted,
     /// Rust only: what a node that is not a producer does with what its
     /// services send to the producers (a transaction `r-transact`
     /// forwards). `None`, as in the C++ and in `psinode-rs`: it is dropped,
@@ -168,8 +167,7 @@ impl Default for ProductionState {
             prover: None,
             key_update: Rc::new(Cell::new(false)),
             producer_outbox: Rc::new(RefCell::new(VecDeque::new())),
-            unrouted_logged: None,
-            unrouted_since_log: 0,
+            unrouted: Unrouted::default(),
             #[cfg(feature = "embedding")]
             forward_when_not_producing: None,
             blocks_produced: 0,
@@ -209,6 +207,72 @@ fn empty_trace() -> TransactionTrace {
 /// How often at most a node says that a service's message for the
 /// producers did not go to all of them.
 const UNROUTED_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// For how long a producer must have had no route, with messages for it
+/// all the while, before that is a warning. A producer that is down, or
+/// not connected yet right after a start, is the ordinary course of a
+/// network: its messages are counted and said at debug level.
+const UNROUTED_WARN_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The producers a service's message could not be sent to for lack of a
+/// route: since when, for each, and when that was last said.
+#[derive(Default)]
+pub struct Unrouted {
+    /// The producer, with the first and the latest message that did not
+    /// go to it in the present run of such messages.
+    since: std::collections::BTreeMap<AccountNumber, (Instant, Instant)>,
+    logged: Option<Instant>,
+    since_log: u64,
+}
+
+impl Unrouted {
+    /// One message of a service was sent: `routed` got it, `unrouted`
+    /// did not. What to warn of, if anything: the producers that have
+    /// had no route for [`UNROUTED_WARN_AFTER`] or longer, and how many
+    /// messages did not go to every producer since the last warning.
+    ///
+    /// Nothing is a warning while this node has no peer at all (it is
+    /// starting, or alone: there is nobody to have a route through), nor
+    /// more often than [`UNROUTED_LOG_INTERVAL`]. A producer that got a
+    /// message, or that no message was tried for in the last
+    /// `UNROUTED_WARN_AFTER`, starts anew.
+    pub fn note(
+        &mut self,
+        routed: &[AccountNumber],
+        unrouted: &[AccountNumber],
+        peers: usize,
+        now: Instant,
+    ) -> Option<(Vec<AccountNumber>, u64)> {
+        for producer in routed {
+            self.since.remove(producer);
+        }
+        // (a producer that left the schedule is in neither list)
+        self.since.retain(|producer, _| unrouted.contains(producer));
+        if unrouted.is_empty() {
+            return None;
+        }
+        self.since_log += 1;
+        let mut overdue = Vec::new();
+        for producer in unrouted {
+            let entry = self.since.entry(*producer).or_insert((now, now));
+            if now.duration_since(entry.1) >= UNROUTED_WARN_AFTER {
+                entry.0 = now;
+            }
+            entry.1 = now;
+            if now.duration_since(entry.0) >= UNROUTED_WARN_AFTER {
+                overdue.push(*producer);
+            }
+        }
+        if peers == 0 || overdue.is_empty() {
+            return None;
+        }
+        if self.logged.is_some_and(|last| now.duration_since(last) < UNROUTED_LOG_INTERVAL) {
+            return None;
+        }
+        self.logged = Some(now);
+        Some((overdue, std::mem::take(&mut self.since_log)))
+    }
+}
 
 impl Node {
     /// C++ `node_type node(chainContext, system.get(), prover);
@@ -348,33 +412,34 @@ impl Node {
     /// A service's message for the producers: one envelope toward every
     /// producer of the head's schedule (and of the one that is coming)
     /// but this node. A producer there is no route to does not get it:
-    /// that is counted, and said at most once in
-    /// [`UNROUTED_LOG_INTERVAL`] with how many messages it was.
+    /// that is counted, said at debug level, and a warning only when the
+    /// producer has had no route for a while ([`Unrouted::note`]).
     pub(crate) fn multicast_producer_message(&mut self, msg: &Message) {
         let mut unrouted = Vec::new();
+        let mut routed = Vec::new();
         for producer in self.chain.producers_at_head() {
             if producer == self.self_ {
                 continue;
             }
             if self.sendto(producer, msg) {
                 self.stats.producer_messages_sent += 1;
+                routed.push(producer);
             } else {
                 self.stats.producer_messages_unrouted += 1;
                 unrouted.push(producer);
             }
         }
-        if unrouted.is_empty() {
-            return;
-        }
-        self.production.unrouted_since_log += 1;
         let now = crate::clock::now();
-        if self.production.unrouted_logged.is_none_or(|last| now.duration_since(last) >= UNROUTED_LOG_INTERVAL) {
-            let names: Vec<String> = unrouted.iter().map(|p| p.to_string()).collect();
-            log::warn!(target: "consensus",
-                "A service's message for the producers did not go to {} of them: this node has no route to {} ({} such messages since this was last said)",
-                unrouted.len(), names.join(", "), self.production.unrouted_since_log);
-            self.production.unrouted_logged = Some(now);
-            self.production.unrouted_since_log = 0;
+        let peers = self.peers.len();
+        let names = |producers: &[AccountNumber]| producers.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ");
+        match self.production.unrouted.note(&routed, &unrouted, peers, now) {
+            Some((overdue, messages)) => log::warn!(target: "consensus",
+                "A service's message for the producers did not go to {} of them: this node has had no route to {} for {} s or longer ({} such messages since this was last said)",
+                overdue.len(), names(&overdue), UNROUTED_WARN_AFTER.as_secs(), messages),
+            None if !unrouted.is_empty() => log::debug!(target: "consensus",
+                "A service's message for the producers did not go to {} of them: this node has no route to {}",
+                unrouted.len(), names(&unrouted)),
+            None => {}
         }
     }
 
@@ -1144,4 +1209,68 @@ pub fn install_native_endpoints(http: &mut psinode_http::handle_request::HttpCon
         }
         Ok(psio::to_ijson(&claim).into_bytes())
     }));
+}
+
+#[cfg(test)]
+mod unrouted_tests {
+    use super::*;
+
+    fn name(text: &str) -> AccountNumber {
+        text.parse().unwrap()
+    }
+
+    /// A producer with no route is a warning only when it has had none
+    /// for the period, with messages for it all the while, and this node
+    /// has a peer.
+    #[test]
+    fn a_producer_without_a_route_is_a_warning_only_after_a_while() {
+        let (b, c) = (name("b"), name("c"));
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut unrouted = Unrouted::default();
+        // Right after a start: b is not connected yet. Not a warning.
+        assert_eq!(unrouted.note(&[c], &[b], 1, at(0)), None);
+        assert_eq!(unrouted.note(&[c], &[b], 1, at(5_000)), None);
+        assert_eq!(unrouted.note(&[c], &[b], 1, at(9_999)), None);
+        // Still none after the period: a warning, with the messages so far.
+        assert_eq!(unrouted.note(&[c], &[b], 1, at(10_000)), Some((vec![b], 4)));
+        // Not said again at once.
+        assert_eq!(unrouted.note(&[c], &[b], 1, at(12_000)), None);
+        assert_eq!(unrouted.note(&[c], &[b], 1, at(20_000)), Some((vec![b], 2)));
+        // The route is there: the producer starts anew when it is lost again.
+        assert_eq!(unrouted.note(&[b, c], &[], 1, at(21_000)), None);
+        assert_eq!(unrouted.note(&[c], &[b], 1, at(31_000)), None);
+        assert_eq!(unrouted.note(&[c], &[b], 1, at(40_999)), None);
+        assert_eq!(unrouted.note(&[c], &[b], 1, at(41_000)), Some((vec![b], 3)));
+    }
+
+    #[test]
+    fn a_node_without_a_peer_does_not_warn() {
+        let (b, c) = (name("b"), name("c"));
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut unrouted = Unrouted::default();
+        assert_eq!(unrouted.note(&[], &[b, c], 0, at(0)), None);
+        assert_eq!(unrouted.note(&[], &[b, c], 0, at(8_000)), None);
+        assert_eq!(unrouted.note(&[], &[b, c], 0, at(16_000)), None);
+        // With a peer, and both without a route for that long: a warning.
+        assert_eq!(unrouted.note(&[], &[b, c], 1, at(17_000)), Some((vec![b, c], 4)));
+    }
+
+    /// Only the producers that have had no route for the period are named,
+    /// and a producer nothing was tried for in the period starts anew.
+    #[test]
+    fn each_producer_has_its_own_time() {
+        let (b, c) = (name("b"), name("c"));
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut unrouted = Unrouted::default();
+        assert_eq!(unrouted.note(&[c], &[b], 2, at(0)), None);
+        assert_eq!(unrouted.note(&[], &[b, c], 2, at(6_000)), None);
+        assert_eq!(unrouted.note(&[], &[b, c], 2, at(11_000)), Some((vec![b], 3)));
+        // No message for a long time: what is known of b and c is old.
+        assert_eq!(unrouted.note(&[], &[b, c], 2, at(60_000)), None);
+        assert_eq!(unrouted.note(&[], &[b, c], 2, at(69_000)), None);
+        assert_eq!(unrouted.note(&[], &[b, c], 2, at(70_000)), Some((vec![b, c], 3)));
+    }
 }

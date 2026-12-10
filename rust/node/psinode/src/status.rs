@@ -37,6 +37,10 @@ pub struct Status {
     pub checksums_computed: u64,
     pub checksums_verified: u64,
     pub envelopes_forwarded: u64,
+    /// A service's messages for the producers: received here, sent (one
+    /// for each producer it went to), not sent for lack of a route, and
+    /// envelopes with one that were not sent back where they came from.
+    pub producer_messages: [u64; 4],
     pub peers_disconnected_for_error: u64,
     pub last_rejected: Option<(Checksum256, String)>,
     pub last_peer_error: Option<String>,
@@ -99,6 +103,12 @@ impl Status {
             checksums_computed: node.chain.checksums_computed,
             checksums_verified: node.chain.checksums_verified,
             envelopes_forwarded: node.stats.envelopes_forwarded,
+            producer_messages: [
+                node.stats.producer_messages_received,
+                node.stats.producer_messages_sent,
+                node.stats.producer_messages_unrouted,
+                node.stats.producer_messages_not_returned,
+            ],
             peers_disconnected_for_error: node.stats.peers_disconnected_for_error,
             last_rejected: node.chain.last_rejected.clone(),
             last_peer_error: node.stats.last_peer_error.clone(),
@@ -151,7 +161,9 @@ impl Status {
                 "\"messagesReceived\":{},\"messagesSent\":{},",
                 "\"stateChecksumsReceived\":{},\"stateSignaturesVerified\":{},",
                 "\"checksumsComputed\":{},\"checksumsVerified\":{},",
-                "\"envelopesForwarded\":{},\"peersDisconnectedForError\":{},",
+                "\"envelopesForwarded\":{},",
+                "\"producerMessages\":{{\"received\":{},\"sent\":{},\"unrouted\":{},\"notReturned\":{}}},",
+                "\"peersDisconnectedForError\":{},",
                 "\"lastRejected\":{},\"lastPeerError\":{},",
                 "\"logStart\":{},\"snapshot\":{}}}"
             ),
@@ -173,6 +185,10 @@ impl Status {
             self.checksums_computed,
             self.checksums_verified,
             self.envelopes_forwarded,
+            self.producer_messages[0],
+            self.producer_messages[1],
+            self.producer_messages[2],
+            self.producer_messages[3],
             self.peers_disconnected_for_error,
             rejected,
             match &self.last_peer_error {
