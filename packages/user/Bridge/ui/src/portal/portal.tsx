@@ -286,6 +286,7 @@ export const NetworkPage = ({ plugin, name }: { plugin: BridgePlugin; name: stri
                         <ul className="text-muted-foreground space-y-1 text-sm" data-testid="network-facts">
                             {W.confirmedOn(network) && <li>{W.confirmedOn(network)}</li>}
                             <li>{W.followed(network.changes)}</li>
+                            {W.lastUpdate(network) && <li data-testid="last-update">{W.lastUpdate(network)}</li>}
                             {!network.provider && <li>{W.NO_ADDRESS_HERE}</li>}
                             <li>{W.transfersLine(network)}</li>
                         </ul>

@@ -124,6 +124,51 @@ pub async fn own_claim() -> Result<Vec<u8>> {
     data["ownClaim"].as_str().and_then(relay_core::unhex).ok_or_else(|| left_out("this chain's claim of descent"))
 }
 
+/// One page of the channels registered here, as this chain's relay
+/// gives them.
+pub async fn networks(first: u32, after: Option<&str>) -> Result<crate::api::Networks> {
+    let after = after.map(|after| format!(r#", after: "{after}""#)).unwrap_or_default();
+    let data = data(format!("query {{ networks(first: {first}{after}) {{ rows {{ channel chain name nameTime sameName endorsed anyOneProducer changes latestCheckpoint {{ number time }} }} more }} }}")).await?;
+    let page = &data["networks"];
+    // (The service's answer is GraphQL: an id is hex text in it.)
+    let id = |value: &Value| value.as_str().and_then(relay_core::unhex32).map(|id| id.to_vec());
+    let seconds = |value: &Value| value.as_str().and_then(|n| n.parse::<i64>().ok()).unwrap_or(0);
+    let mut rows = Vec::new();
+    for row in page["rows"].as_array().ok_or_else(|| left_out("the channels"))? {
+        rows.push(crate::api::Network {
+            channel: id(&row["channel"]).ok_or_else(|| left_out("a channel's id"))?,
+            chain: id(&row["chain"]).ok_or_else(|| left_out("a channel's chain"))?,
+            name: row["name"].as_str().unwrap_or("").to_string(),
+            name_time: seconds(&row["nameTime"]),
+            same_name: row["sameName"].as_array().map(|all| all.iter().filter_map(id).collect()).unwrap_or_default(),
+            endorsed: row["endorsed"].as_bool().unwrap_or(false),
+            any_one_producer: row["anyOneProducer"].as_bool().unwrap_or(false),
+            changes: row["changes"].as_u64().unwrap_or(0) as u32,
+            checkpoint: row["latestCheckpoint"]["number"].as_u64().unwrap_or(0) as u32,
+            checkpoint_time: seconds(&row["latestCheckpoint"]["time"]),
+        });
+    }
+    Ok(crate::api::Networks { rows, more: page["more"].as_bool().unwrap_or(false) })
+}
+
+/// What this chain calls itself with its whole proof (the pssz of
+/// `relay_core::NameProof`), as this chain's relay gives it.
+pub async fn export_name(changes: Option<u32>) -> Result<Vec<u8>> {
+    let given = changes.map(|changes| format!("(changesKnown: {changes})")).unwrap_or_default();
+    let data = data(format!("query {{ exportName{given} {{ proof }} }}")).await.map_err(not_ready)?;
+    data["exportName"]["proof"].as_str().and_then(relay_core::unhex).ok_or_else(|| left_out("the name's proof"))
+}
+
+/// A channel as this chain holds it: (its chain, the consensus held, the
+/// serial of the name held), all hex but the serial. None: there is no
+/// such channel here.
+pub async fn channel(channel: &str) -> Result<Option<(String, String, u32)>> {
+    let data = data("query { chains { channel chain consensus nameSerial } }".to_string()).await?;
+    let rows = data["chains"].as_array().ok_or_else(|| left_out("the channels"))?;
+    let lower = |value: &Value| value.as_str().map(str::to_lowercase);
+    Ok(rows.iter().find(|row| lower(&row["channel"]).as_deref() == Some(channel)).and_then(|row| Some((lower(&row["chain"])?, lower(&row["consensus"])?, row["nameSerial"].as_u64().unwrap_or(0) as u32))))
+}
+
 /// The channel of `chain` whose consensus now held is `consensus` (hex).
 pub async fn channel_with(chain: &str, consensus: &str) -> Result<Option<String>> {
     let data = data("query { chains { channel chain consensus } }".to_string()).await?;

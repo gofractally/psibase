@@ -8,7 +8,8 @@ import { type Root, createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { type Network, type NetworkToken, fromPlugin, toPlugin } from "@/lib/plugin";
-import { routeOf } from "@/lib/routes";
+import { lastUpdate } from "@/lib/portal-words";
+import { leaving, leftFor, routeOf } from "@/lib/routes";
 import { readMessage } from "@/lib/talk";
 import { FakePlugin, HERE, THERE } from "@/test/fake-plugin";
 
@@ -51,10 +52,10 @@ const token = (more: Partial<NetworkToken>): NetworkToken => ({
     returned: "0", returned_amount: "0.0000", sent_today: "0", sent_amount_today: "0.0000", received_today: "0", received_amount_today: "0.0000", ...more,
 });
 const closed: Network = {
-    chain: THERE, name: "closed-net", name_time: 1_797_000_000, same_name: false, provider: DOMAIN, status: "connected", changes: 2, sent: "3", received: "3",
+    chain: THERE, name: "closed-net", name_time: 1_797_000_000, same_name: false, provider: DOMAIN, status: "connected", changes: 2, last_update: 1_797_000_600, sent: "3", received: "3",
     tokens: [token({}), token({ token: 3, token_name: "bridge.closed.GOLD", received_here: true, home_name: "GOLD", home_issuer: "goldsmith", standing: "2.50", sent: "0", sent_amount: "0.00", received: "2", received_amount: "2.50", received_today: "1", received_amount_today: "1.00" })],
 };
-const proposed: Network = { chain: THIRD, name: "", name_time: 0, same_name: false, provider: "", status: "proposed", changes: 0, tokens: [], sent: "0", received: "0" };
+const proposed: Network = { chain: THIRD, name: "", name_time: 0, same_name: false, provider: "", status: "proposed", changes: 0, last_update: 0, tokens: [], sent: "0", received: "0" };
 
 beforeEach(() => {
     document.body.innerHTML = "";
@@ -158,6 +159,10 @@ describe("a network's own page", () => {
         expect(words(one("network-name"))).toBe("closed-net");
         expect(all("network-facts")[0].textContent).toContain("It confirmed its name on 2026-12-11.");
         expect(words(one("network-facts"))).toContain("This network has followed 2 changes of its block producers.");
+        // WHEN THIS NETWORK LAST HEARD FROM IT (hidden where nothing is held).
+        expect(words(one("last-update"))).toMatch(/^Last update from closed-net: .*2026.*\.$/);
+        expect(lastUpdate({ name: "closed-net", provider: "", last_update: 1_797_000_600 }, (seconds) => `t${seconds}`)).toBe("Last update from closed-net: t1797000600.");
+        expect(lastUpdate({ name: "", provider: "", last_update: 0 })).toBe("");
         const rows = all("token-row").map((row) => Array.from(row.children, words));
         expect(rows).toEqual([
             ["PSI", "Sent there", "issued on this network", "60.0000 held here", "155.0000 sent · 40.0000 received", "3 sent · 1 received"],
@@ -321,6 +326,21 @@ describe("the bridge's addresses", () => {
         expect(at("/?back=take-12")).toEqual({ page: "history" });
         expect(at("/nosuch")).toEqual({ page: "home" });
         expect(HERE).toHaveLength(64);
+    });
+    it("BACK FROM ANOTHER APP that had only the bridge's site to return to: the front page goes on to the page the person left, once, and only to one of the bridge's own", () => {
+        const kept = new Map<string, string>();
+        const storage = { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key) };
+        expect(leftFor(storage)).toBeNull();
+        leaving("/send", storage);
+        expect(leftFor(storage)).toBe("/send");
+        expect(leftFor(storage)).toBeNull();
+        leaving("/history", storage);
+        expect(leftFor(storage)).toBe("/history");
+        // What is not one of its own two pages is never gone to.
+        leaving("https://elsewhere.example/", storage);
+        expect(leftFor(storage)).toBeNull();
+        leaving("/add", storage);
+        expect(leftFor(storage)).toBeNull();
     });
     it("the two messages of “which network are you”, and bytes as a message carries them", () => {
         const id = "0123456789abcdef01234567";

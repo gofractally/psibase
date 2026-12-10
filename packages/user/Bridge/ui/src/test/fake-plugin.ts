@@ -303,7 +303,7 @@ export class FakePlugin implements BridgePlugin {
                 const chain = String(a.claim);
                 // (Played: a name's bytes are its letters.)
                 const name = (String(a.name_proof).match(/../g) ?? []).map((pair) => String.fromCharCode(parseInt(pair, 16))).join("");
-                this.networkRows = [...this.networkRows, { chain, name, name_time: 1_797_000_000, same_name: false, provider: String(a.provider), status: "proposed", changes: 2, tokens: [], sent: "0", received: "0" }];
+                this.networkRows = [...this.networkRows, { chain, name, name_time: 1_797_000_000, same_name: false, provider: String(a.provider), status: "proposed", changes: 2, last_update: 0, tokens: [], sent: "0", received: "0" }];
                 this.changed();
                 const called = name || String(a.provider);
                 return done({ chain, name, held: false, text: `${called} is now known to this network. It waits for this network's block producers to accept it; until then nothing can be sent to it or received from it.` });

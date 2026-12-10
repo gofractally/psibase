@@ -359,6 +359,21 @@ pub struct MessageProof {
     pub events: ClaimProof,
 }
 
+/// WHAT A CHAIN CALLS ITSELF WITH ITS WHOLE PROOF, as bytes that may be
+/// handed from that chain's page to another chain's (the pssz of this):
+/// the name event of its Branding service, the claim of its leaf with
+/// its proof, and the claim of the root that leaf is under with its
+/// proof. As a [`MessageProof`]: nothing in it is trusted by whoever
+/// takes it, and it is at most [`MAX_MESSAGE_PROOF`] bytes.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct NameProof {
+    pub event: NameEvent,
+    /// `RelayClaim::Checkpoint` or `RelayClaim::Block`, with its proof.
+    pub root: ClaimProof,
+    /// `RelayClaim::Events` or `RelayClaim::BlockEvents`, with its proof.
+    pub events: ClaimProof,
+}
+
 /// The most bytes a [`MessageProof`] may be when it is handed over.
 pub const MAX_MESSAGE_PROOF: usize = 32 * 1024;
 
