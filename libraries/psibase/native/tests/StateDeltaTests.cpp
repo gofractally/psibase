@@ -738,13 +738,16 @@ TEST_CASE("the schedule as text", "[state-delta][schedule]")
    // A text that ends without a line feed, and one with carriage returns
    CHECK(Schedule::fromText("state-delta-merge 1\nparams 4 1 30\ncheckpoint 47") ==
          Schedule::fromText("state-delta-merge 1\r\nparams 4 1 30\r\ncheckpoint 47\r\n"));
-   // Hexadecimal digits of either case; a reserved word that is not 1 is 0
-   const auto upper = Schedule::fromText("state-delta-merge 1\nentry 2 3 1 " +
-                                         std::string(64, 'A') + " 100 100 yes\n");
-   REQUIRE(upper.entries.size() == 1);
-   CHECK(hex(View{reinterpret_cast<const unsigned char*>(upper.entries[0].file.ref.id.data()), 32}) ==
+   // A reserved word that is not 1 is 0
+   const auto lower = Schedule::fromText("state-delta-merge 1\nentry 2 3 1 " +
+                                         std::string(64, 'a') + " 100 100 yes\n");
+   REQUIRE(lower.entries.size() == 1);
+   CHECK(hex(View{reinterpret_cast<const unsigned char*>(lower.entries[0].file.ref.id.data()), 32}) ==
          std::string(64, 'a'));
-   CHECK(!upper.entries[0].reserved);
+   CHECK(!lower.entries[0].reserved);
+   // An id is exactly the hex this node writes: in the other letter case
+   // the text is not one it wrote (idOfHex). (This read both cases once.)
+   refused("state-delta-merge 1\nentry 2 3 1 " + std::string(64, 'A') + " 100 100 yes\n");
 }
 
 // The schedule with its files (Merger), on a made-up chain whose blocks
@@ -992,6 +995,54 @@ TEST_CASE("the merger: a node that starts again goes on from its state", "[state
       CHECK_THROWS_WITH((Merger{params, merged, sets, state}),
                         "not the state of a state delta merge");
    }
+}
+
+// An id in the text of the merge state, or of a kept schedule, is exactly
+// the hex this node writes: the same id in the other letter case names
+// nothing, and a text that has it is refused as one this node did not
+// write. (The twin of an_id_in_the_other_letter_case_names_nothing.)
+TEST_CASE("the merger: an id in the other letter case names nothing",
+          "[state-delta][merger][ids]")
+{
+   const std::string_view seed    = "a merged delta";
+   const auto             id      = sha256(seed.data(), seed.size());
+   const auto             written = hexOf(id);
+   auto                   other   = written;
+   for (auto& ch : other)
+      if (ch >= 'a' && ch <= 'f')
+         ch = static_cast<char>(ch - 'a' + 'A');
+   REQUIRE(other != written);
+   CHECK(idOfHex(written) == std::optional{id});
+   for (const std::string& word : {other, "+" + written.substr(1), written.substr(1),
+                                   written + "0", std::string{}})
+   {
+      INFO(word);
+      CHECK(!idOfHex(word));
+   }
+   Schedule schedule{Parameters{}};
+   schedule.entries.push_back(
+       Standing{firstBlock, firstBlock + 3, Rank::of(0), fileIdOf(Ref{id, 1000}, 1000), false});
+   const auto text = schedule.toText();
+   REQUIRE(text.find(written) != std::string::npos);
+   CHECK(Schedule::fromText(text) == schedule);
+   auto replaced = text;
+   replaced.replace(replaced.find(written), written.size(), other);
+   CHECK_THROWS_WITH(Schedule::fromText(replaced), "not the state of a state delta merge");
+   // A "ready" line of the merge state, as a merger that starts takes it
+   // up
+   TempDir    dir;
+   const auto state   = dir.path / "merge-state.txt";
+   const auto started = [&](const std::string& word)
+   {
+      {
+         std::ofstream out{state, std::ios::trunc};
+         out << text << "ready 4 7 " << word << " 1000 1000\n";
+      }
+      Merger merger{Parameters{}, dir.path / "merged", dir.path / "sets", state};
+      return merger.schedule;
+   };
+   CHECK(started(written) == schedule);
+   CHECK_THROWS_WITH(started(other), "not the state of a state delta merge");
 }
 
 // Not a test: writes the block deltas of the made-up chain, one file a
