@@ -1,5 +1,6 @@
 #include <psibase/stateDeltaMerger.hpp>
 
+#include <psibase/deltaAttest.hpp>
 #include <psibase/log.hpp>
 #include <psibase/nativeTables.hpp>
 
@@ -7,6 +8,7 @@
 #include <psio/to_hex.hpp>
 
 #include <chrono>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 
@@ -130,12 +132,33 @@ namespace psibase::state_delta
       return params;
    }
 
-   MergeThread::MergeThread(SharedDatabase database, std::filesystem::path deltas, Parameters params)
+   MergeThread::MergeThread(SharedDatabase        database,
+                            std::filesystem::path deltas,
+                            Parameters            params,
+                            std::uint64_t         slowestRate)
        : _database(std::move(database)),
          _deltas(std::move(deltas)),
-         _merger(params, mergedDirectory(_deltas), setsDirectory(_deltas), stateFile(_deltas))
+         _merger(params, mergedDirectory(_deltas), setsDirectory(_deltas), stateFile(_deltas)),
+         _pruner(_deltas, slowestRate)
    {
       publish();
+      auto late = [](const char* name) -> std::optional<std::chrono::milliseconds>
+      {
+         const char* text = std::getenv(name);
+         if (!text)
+            return std::nullopt;
+         char*      end = nullptr;
+         const auto ms  = std::strtoull(text, &end, 10);
+         if (end == text || *end != 0)
+            return std::nullopt;
+         return std::chrono::milliseconds(ms);
+      };
+      // For the tests of a stop in the middle of a merge: every merge
+      // waits this long with its file written and not yet named
+      _merger.pause = late("PSINODE_TEST_STATE_DELTA_MERGE_LATE_MS");
+      // For the tests of a stop in the middle of a removal: every file's
+      // removal waits this long
+      _pruner.pause = late("PSINODE_TEST_STATE_DELTA_PRUNE_LATE_MS");
       _thread = std::thread{[this]
                             {
                                loggers::common_logger logger;
@@ -184,6 +207,21 @@ namespace psibase::state_delta
             Database   reading{_database, _database.getHead()};
             auto       session = reading.startRead();
             const auto status  = reading.kvGet<StatusRow>(StatusRow::db, statusKey());
+            // The attested set: the state at the head has it, and the
+            // block that reveals it is irreversible on this node's chain
+            // by the node's own word (not by a header's).
+            const auto irreversible = _pruner.irreversible();
+            std::optional<std::pair<std::uint32_t, Checksum256>> attested;
+            try
+            {
+               deltaAttest::DatabaseRows rows{reading};
+               const auto                row = deltaAttest::state(rows);
+               if (row.attested && row.attestedAt <= irreversible)
+                  attested.emplace(row.attested->through, row.attested->id);
+            }
+            catch (std::exception&)
+            {
+            }
             if (status && status->head && next <= status->head->header.commitNum)
             {
                const auto& head       = *status->head;
@@ -230,6 +268,21 @@ namespace psibase::state_delta
                   PSIBASE_LOG(logger, debug) << "checkpoint " << checkpoint << " waits: " << e.what();
                }
             }
+            // What an attested set has replaced is removed. (The id of
+            // block N is what the header of N + 1 builds on.)
+            _pruner.pass(attested, _merger.names(), _merger.writing(), irreversible,
+                         [&](std::uint32_t number) -> std::optional<Checksum256>
+                         {
+                            try
+                            {
+                               if (auto header = reading.getBlockHeader(number + 1))
+                                  return header->previous;
+                            }
+                            catch (std::exception&)
+                            {
+                            }
+                            return std::nullopt;
+                         });
          }
          if (!done)
          {

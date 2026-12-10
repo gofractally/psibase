@@ -2180,9 +2180,30 @@ void run(const std::string&              db_path,
    psibase::state_delta::Parameters mergeParameters;
    if (const char* text = std::getenv("PSINODE_STATE_DELTA_MERGE"))
       mergeParameters = psibase::state_delta::parametersOf(text);
+   // PROVISIONAL: the slowest supported rate, bits a second, is the
+   // node's until the chain has the parameter. A file an attested set has
+   // replaced is kept for the size of that set at this rate, so that a
+   // joiner that began to fetch it can finish
+   // (doc/consensus/delta-set-attestation.md, section 11). 0: no wait.
+   std::uint64_t slowestRate = psibase::state_delta::prune::defaultRate;
+   if (const char* text = std::getenv("PSINODE_STATE_DELTA_SLOWEST_RATE"))
+   {
+      std::string_view word{text};
+      while (!word.empty() && (word.front() == ' ' || word.front() == '\t'))
+         word.remove_prefix(1);
+      while (!word.empty() && (word.back() == ' ' || word.back() == '\t' || word.back() == '\n'))
+         word.remove_suffix(1);
+      if (word.size() > 1 && word.front() == '+')
+         word.remove_prefix(1);
+      auto [end, ec] = std::from_chars(word.data(), word.data() + word.size(), slowestRate);
+      if (word.empty() || ec != std::errc{} || end != word.data() + word.size())
+         throw std::runtime_error("PSINODE_STATE_DELTA_SLOWEST_RATE=" + std::string(text) +
+                                  ": not bits a second");
+   }
    psibase::state_delta::MergeThread mergeThread{
        system->sharedDatabase,
-       psibase::state_delta::deltasDirectory(system->sharedDatabase.directory()), mergeParameters};
+       psibase::state_delta::deltasDirectory(system->sharedDatabase.directory()), mergeParameters,
+       slowestRate};
    node.delta_set_slot = mergeThread.slot;
    node.chain().setProofWatchdogLimit(std::chrono::milliseconds(proof_timeout_ms));
    // What this node's producers have voted for and signed. It is not chain

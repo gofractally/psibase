@@ -608,9 +608,10 @@ TEST_CASE("state deltas: the merge thread makes each checkpoint's set and the pr
    }
 
    // A thread that starts again goes on from its state; the node has its
-   // slot now
+   // slot now. (No grace time: what an attested set has replaced goes at
+   // the thread's next pass.)
    {
-      sd::MergeThread thread{shared, deltas, params};
+      sd::MergeThread thread{shared, deltas, params, 0};
       REQUIRE(thread.slot->last().has_value());
       CHECK(thread.slot->last()->first >= expected);
       node.delta_set_slot = thread.slot;
@@ -642,6 +643,54 @@ TEST_CASE("state deltas: the merge thread makes each checkpoint's set and the pr
       CHECK(node.delta_attest_state().commitsMade >= 3);
       CHECK(!thread.stopped());
       node.delta_set_slot.reset();
+
+      // What the attested set has replaced is removed
+      // (doc/consensus/delta-set-attestation.md, section 11): the older
+      // sets, the merged deltas they alone named, and the deltas of the
+      // blocks below the attested checkpoint. The chain stands still
+      // here, so the attested set does.
+      const auto through = row.attested->through;
+      CHECK(row.attestedAt <= chain.commit_index());
+      CHECK(sd::prune::irreversibleOf(deltas) == chain.commit_index());
+      auto olderThere = [&]
+      {
+         for (std::uint32_t checkpoint = 3; checkpoint < through; checkpoint += 4)
+            if (std::filesystem::exists(sd::scheduleFile(sd::setsDirectory(deltas), checkpoint)) ||
+                std::filesystem::exists(setFile(checkpoint)))
+               return true;
+         for (std::uint32_t number = 2; number < through; ++number)
+            if (std::filesystem::exists(sd::blockDeltaFile(deltas, chain.get_block_id(number))))
+               return true;
+         return false;
+      };
+      REQUIRE(waitFor([&] { return !olderThere(); }));
+      CHECK(!thread.stopped());
+      const auto held = sd::prune::heldOf(deltas);
+      CHECK(held.removedFiles >= (through - 3) / 4 * 2 + (through - 2));
+      CHECK(held.freedBytes > 0);
+      CHECK(held.waitingBytes == 0);
+   }
+   // With the thread stopped: every set that is kept has every file it
+   // names, each of its id and size, and no merged delta is left that
+   // nothing names
+   {
+      const auto row     = chain.deltaAttestRowAtHead();
+      const auto through = row.attested->through;
+      const auto [checked, unnamed] = sd::prune::check(deltas);
+      REQUIRE(!checked.empty());
+      CHECK(checked.front().checkpoint == through);
+      CHECK(checked.front().id == row.attested->id);
+      for (const auto& path : unnamed)
+      {
+         // (a merge that was under way when the thread stopped)
+         INFO(path.string());
+         CHECK(path.extension() == ".partial");
+      }
+      for (std::uint32_t number = through; number <= chain.get_head()->blockNum; ++number)
+      {
+         INFO("block " << number);
+         CHECK(std::filesystem::exists(sd::blockDeltaFile(deltas, chain.get_block_id(number))));
+      }
    }
 
    // Other parameters than the node's merged deltas were made with: the
