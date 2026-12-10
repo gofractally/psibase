@@ -68,11 +68,10 @@
 // MS milliseconds each time it is at STAGE (`base`: a chunk of the set's
 // first delta is written; `merged`: a chunk of a later one; `set`: the
 // set is whole and not applied; `applied`: the set is applied; `tail`: a
-// group of block deltas is applied; `unmark`: the join is at its block
-// and the mark is still there), after it has logged `Delta join: at
-// STAGE`. PSINODE_TEST_DELTA_JOIN_BATCH=N makes a group of block deltas N
-// deltas (64 otherwise). The Rust node's PSINODE_RS_TEST_... of the same
-// names.
+// group of block deltas is applied; `unmark`: the join has ended at its
+// block), after it has logged `Delta join: at STAGE`.
+// PSINODE_TEST_DELTA_JOIN_BATCH=N makes a group of block deltas N deltas
+// (64 otherwise). The Rust node's PSINODE_RS_TEST_... of the same names.
 
 #include <psibase/db.hpp>
 #include <psibase/http.hpp>
