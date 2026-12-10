@@ -133,8 +133,8 @@ namespace psibase::net
       {
          try
          {
-            using message_type = std::conditional_t<NeedsSignature<T>, SignedMessage<T>, T>;
-            return derived().recv(peer, psio::from_pssz<message_type>(s));
+            // (exactly the packing of the message, or it is not one)
+            return derived().recv(peer, unpackMessage<T>(s));
          }
          catch (std::exception& e)
          {
@@ -169,8 +169,7 @@ namespace psibase::net
       template <typename T, typename F>
       void handle_message_impl(std::span<const char> s, F&& f)
       {
-         using message_type = std::conditional_t<NeedsSignature<T>, SignedMessage<T>, T>;
-         f(psio::from_pssz<message_type>(s));
+         f(unpackMessage<T>(s));
       }
       template <typename F, template <typename...> class L, typename... T>
       void handle_message_impl(int key, const std::vector<char>& msg, F&& f, L<T...>*)
