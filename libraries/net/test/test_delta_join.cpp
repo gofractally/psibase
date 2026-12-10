@@ -1,0 +1,1209 @@
+// Joining by state deltas (doc/consensus/state-deltas.md, sections 5 and
+// 12): the store's part (applyBlockDeltas), the stream as a node gives it
+// (state_delta::serve) and the joiner (state_delta::Join), on chains of
+// the test nodes. The twins of
+// rust/node/psinode-native/tests/state_deltas.rs,
+// a_node_joins_by_applying_the_deltas_and_then_runs_blocks, and of the
+// five cases of rust/node/psinode/tests/delta_join.rs.
+//
+// The chains here are thin (the mock transact service writes no row of
+// `service`): every block changes the status row and the rows of
+// attesting, and the first block's delta holds the services. The one
+// large row a test can have written is the code of a verify service
+// (Chain::large): its block's delta is of several chunks, its header has
+// the code as authCode, and the consensus changes with it.
+
+#include <psibase/cft.hpp>
+
+#include <psibase/log.hpp>
+#include <psibase/mock_routing.hpp>
+#include <psibase/mock_timer.hpp>
+#include <psibase/node.hpp>
+#include <psibase/stateDelta.hpp>
+#include <psibase/stateDeltaJoin.hpp>
+#include <psibase/stateDeltaMerger.hpp>
+#include <psibase/stateDeltaStream.hpp>
+#include <psibase/stateDeltaSync.hpp>
+
+#include <boost/asio/io_context.hpp>
+
+#include <chrono>
+#include <fstream>
+#include <map>
+#include <random>
+#include <set>
+
+#include <catch2/catch_all.hpp>
+
+#include "test_util.hpp"
+
+using namespace psibase::net;
+using namespace psibase;
+using namespace psibase::test;
+using namespace std::literals::chrono_literals;
+namespace sd = psibase::state_delta;
+
+namespace
+{
+   using cft_node = node<null_link, mock_routing, cft_consensus, ForkDb>;
+
+   // A checkpoint every four blocks: 3, 7, 11, ...
+   const sd::Parameters params{.fanOut = 4, .lowestLevel = 1, .rate = 100000000};
+
+   sd::Bytes readBytes(const std::filesystem::path& path)
+   {
+      std::ifstream in{path, std::ios::binary};
+      REQUIRE(in.good());
+      return sd::Bytes{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+   }
+
+   SharedDatabase sharedOf(TempDatabase& db)
+   {
+      auto           system = db.getSystemContext();
+      SharedDatabase shared = system->sharedDatabase;
+      db.sharedState->addSystemContext(std::move(system));
+      return shared;
+   }
+
+   // Every row of `native` and `service` at `revision`: how many, and
+   // their hash. (The events databases a delta covers too are the index
+   // threads' and are not in this store's revisions.)
+   struct State
+   {
+      std::size_t rows = 0;
+      Checksum256 hash{};
+      friend bool operator==(const State&, const State&) = default;
+   };
+   State stateOf(SharedDatabase shared, ConstRevisionPtr revision)
+   {
+      Database          database{shared, std::move(revision)};
+      auto              reading = database.startRead();
+      State             state;
+      std::vector<char> all;
+      auto              number = [&](std::uint64_t n)
+      {
+         for (int i = 0; i < 8; ++i)
+            all.push_back(static_cast<char>(n >> (8 * i)));
+      };
+      for (auto db : {DbId::native, DbId::service})
+      {
+         std::vector<char> key;
+         while (auto row = database.kvGreaterEqualRaw(db, key, 0))
+         {
+            number(static_cast<std::uint64_t>(db));
+            number(row->key.size());
+            all.insert(all.end(), row->key.begin(), row->key.end());
+            number(row->value.size());
+            all.insert(all.end(), row->value.begin(), row->value.end());
+            key.assign(row->key.begin(), row->key.end());
+            key.push_back(0);
+            ++state.rows;
+         }
+      }
+      state.hash = sha256(all.data(), all.size());
+      return state;
+   }
+
+   // The head and the state of a store that no node has open
+   std::pair<std::optional<std::pair<BlockNum, Checksum256>>, State> stored(TempDatabase& db)
+   {
+      auto                                            shared = sharedOf(db);
+      std::optional<std::pair<BlockNum, Checksum256>> head;
+      {
+         Database database{shared, shared.getHead()};
+         auto     reading = database.startRead();
+         if (auto status = database.kvGet<StatusRow>(StatusRow::db, statusKey()))
+            if (status->head)
+               head.emplace(status->head->header.blockNum, status->head->blockId);
+      }
+      return {head, stateOf(shared, shared.getHead())};
+   }
+
+   // The merges a merge thread would make, made when the test says so:
+   // every checkpoint at or below `head`, and every decided merge
+   void mergeTo(sd::Merger& merger, BlockNum head, const sd::Merger::BlockDelta& blockDelta)
+   {
+      while (merger.schedule.nextCheckpoint() <= head)
+      {
+         merger.checkpoint(static_cast<std::uint32_t>(merger.schedule.nextCheckpoint()), blockDelta);
+         while (merger.work(~std::size_t{0}))
+         {
+         }
+      }
+   }
+
+   // The set's block at each checkpoint a node has done
+   std::map<std::uint32_t, sd::Bytes> setsOf(const std::filesystem::path& deltas)
+   {
+      std::map<std::uint32_t, sd::Bytes> out;
+      for (const auto& file : std::filesystem::directory_iterator{sd::setsDirectory(deltas)})
+      {
+         const auto name = file.path().filename().string();
+         if (name.ends_with(".set"))
+            out.emplace(static_cast<std::uint32_t>(std::stoul(name.substr(0, 8), nullptr, 16)),
+                        readBytes(file.path()));
+      }
+      return out;
+   }
+
+   // The code of a real verify service with `more` bytes after it that no
+   // engine reads (a custom section named "pad"): a module of over
+   // `more` bytes, another one for every `seed`
+   std::vector<char> largeModule(std::size_t more, std::uint32_t seed)
+   {
+      std::ifstream     in{"VerifyK1.wasm", std::ios::binary};
+      std::vector<char> module{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+      REQUIRE(module.size() > 8);
+      // section 0, its size (LEB128), the name, the bytes
+      const std::string_view name = "\x03pad";
+      module.push_back(0);
+      for (auto size = name.size() + more;;)
+      {
+         const auto low = static_cast<char>(size & 0x7f);
+         size >>= 7;
+         if (size == 0)
+         {
+            module.push_back(low);
+            break;
+         }
+         module.push_back(static_cast<char>(low | 0x80));
+      }
+      module.insert(module.end(), name.begin(), name.end());
+      std::mt19937 rng{seed};
+      for (std::size_t i = 0; i < more; ++i)
+         module.push_back(static_cast<char>(rng()));
+      return module;
+   }
+
+   // A producer with a chain, the state after each of its blocks, and
+   // its merges
+   struct Chain
+   {
+      boost::asio::io_context    ctx;
+      NodeSet<cft_node>          nodes{ctx};
+      std::optional<sd::Merger>  merger;
+      std::map<BlockNum, State>  states;
+      std::vector<AccountNumber> producers = makeAccounts({"a"});
+      // The blocks that install a verify service whose code is over
+      // `largeSize` bytes
+      std::set<BlockNum>           large;
+      static constexpr std::size_t largeSize = (2 << 20) + (300 << 10);
+
+      explicit Chain(BlockNum last, std::set<BlockNum> large = {}) : large(std::move(large))
+      {
+         nodes.add(producers);
+         nodes[0].chain().stateDeltas = true;
+         boot<CftConsensus>(nodes[0], producers);
+         extend(last);
+      }
+      ForkDb&               chain() { return nodes[0].chain(); }
+      SharedDatabase        shared() { return nodes.nodes[0]->system->sharedDatabase; }
+      std::filesystem::path deltas() { return sd::deltasDirectory(shared().directory()); }
+      BlockNum              headNum() { return chain().get_head_state()->blockNum(); }
+      Checksum256           id(BlockNum n) { return chain().get_block_id(n); }
+      const State&          state(BlockNum n)
+      {
+         INFO("the state after block " << n << " was not seen");
+         REQUIRE(states.contains(n));
+         return states.at(n);
+      }
+      // The chain goes on to block `to` at least, a block a step
+      void extend(BlockNum to)
+      {
+         while (headNum() < to)
+         {
+            if (large.contains(headNum() + 1))
+               install(headNum() + 1);
+            runFor(ctx, 1s);
+            const auto head = chain().get_head_state();
+            states.try_emplace(head->blockNum(), stateOf(shared(), head->revision));
+         }
+         merge();
+      }
+      // The block the producer is building, which is block `n`, makes a
+      // large module a verify service
+      void install(BlockNum n)
+      {
+         auto* block = nodes.getBlockContext();
+         REQUIRE(block != nullptr);
+         REQUIRE(block->current.header.blockNum == n);
+         TempDir files{"psibase-large-module"};
+         std::filesystem::create_directories(files.path);
+         const auto file = files.path / "module.wasm";
+         {
+            const auto    module = largeModule(largeSize, n);
+            std::ofstream out{file, std::ios::binary};
+            out.write(module.data(), static_cast<std::streamsize>(module.size()));
+            REQUIRE(out.good());
+         }
+         setVerify(block, "large-" + std::string(1, static_cast<char>('a' + n % 26)),
+                   file.string());
+      }
+      void merge()
+      {
+         const auto directory = deltas();
+         if (!merger)
+            merger.emplace(params, sd::mergedDirectory(directory), sd::setsDirectory(directory),
+                           sd::stateFile(directory));
+         mergeTo(*merger, headNum(), [&](std::uint32_t number)
+                 { return readBytes(sd::blockDeltaFile(directory, id(number))); });
+      }
+      std::map<std::uint32_t, sd::Bytes> sets() { return setsOf(deltas()); }
+      // The node that was added last is stopped, as a process that ends:
+      // nothing of it waits in the io_context when it is gone. Its store.
+      TempDatabase stopLast()
+      {
+         REQUIRE(nodes.nodes.size() > 1);
+         auto& node = nodes.nodes.back()->node;
+         node.async_shutdown(false);
+         node.consensus().cancel();
+         node._record_timer.cancel();
+         NodeSet<cft_node>::adjust_connection(node, nodes[0], false, {});
+         NodeSet<cft_node>::adjust_connection(nodes[0], node, false, {});
+         ctx.restart();
+         ctx.poll();
+         ctx.restart();
+         TempDatabase db = nodes.nodes.back()->db;
+         nodes.nodes.pop_back();
+         return db;
+      }
+      // Every message the stream gives a joiner that sends `request`
+      std::vector<sd::Bytes> serve(const sd::Request& request)
+      {
+         std::vector<sd::Bytes> frames;
+         auto                   database = shared();
+         sd::serve(database, deltas(), request,
+                   [&](sd::Bytes frame)
+                   {
+                      frames.push_back(std::move(frame));
+                      return true;
+                   },
+                   0ms);
+         return frames;
+      }
+   };
+
+   sd::JoinOptions options(const Checksum256& trusted, std::size_t batch)
+   {
+      return {.fromSet = true, .trustedHead = trusted, .batch = {batch, 8 << 20}};
+   }
+
+   // Feeds `frames` to `join` until it needs no more or `stopAfter` of
+   // them were given. True: the join needs no more.
+   bool feed(sd::Join&                     join,
+             const std::vector<sd::Bytes>& frames,
+             std::size_t                   stopAfter = ~std::size_t{0},
+             std::vector<sd::Progress>*    events    = nullptr)
+   {
+      for (std::size_t i = 0; i < frames.size() && i < stopAfter; ++i)
+         if (join.frame(frames[i], [&](const sd::Progress& event)
+                        {
+                           if (events)
+                              events->push_back(event);
+                        }))
+            return true;
+      return false;
+   }
+
+   // A whole join of `db` from `chain`, up to the block before `trusted`
+   sd::Synced joinWhole(Chain&                     chain,
+                        TempDatabase&              db,
+                        BlockNum                   trusted,
+                        std::size_t                batch,
+                        std::vector<sd::Progress>* events = nullptr)
+   {
+      sd::Join   join{sharedOf(db), options(chain.id(trusted), batch)};
+      const auto frames = chain.serve(join.request());
+      // the join ends at the trusted block
+      REQUIRE(feed(join, frames, ~std::size_t{0}, events));
+      std::vector<std::string> notes;
+      return join.finish(notes);
+   }
+
+   // The error of a join that must refuse, which says `what`
+   template <typename F>
+   std::string refused(F&& f, std::string_view what)
+   {
+      try
+      {
+         f();
+      }
+      catch (sd::Fault& e)
+      {
+         INFO(e.what());
+         CHECK(std::string_view{e.what()}.find(what) != std::string_view::npos);
+         return e.what();
+      }
+      FAIL("not refused: " << what);
+      return {};
+   }
+
+   // The joined store as a node: it runs the chain's blocks from `from`
+   // on and has the chain's state, and merging on from the schedule it
+   // has it makes the chain's set at every later checkpoint.
+   void runsOn(Chain& chain, TempDatabase db, BlockNum from, BlockNum to)
+   {
+      chain.nodes.nodes.push_back(std::make_unique<TestNode<cft_node>>(
+          chain.ctx, AccountNumber{"joiner"}, std::make_shared<CompoundProver>(), std::move(db),
+          std::filesystem::path{}, [](cft_node& node) { node.chain().stateDeltas = true; }));
+      auto& tested = *chain.nodes.nodes.back();
+      auto& node   = tested.node;
+      REQUIRE(node.chain().get_head_state()->blockId() == chain.id(from - 1));
+      chain.nodes.connect_all();
+      chain.extend(to);
+      const auto head = chain.chain().get_head_state();
+      REQUIRE(node.chain().get_head_state()->blockId() == head->blockId());
+      CHECK(node.chain().get_head_state()->blockNum() >= from + 3);
+      // (it ran the blocks: it has them)
+      CHECK(node.chain().get_block_id(from) == chain.id(from));
+      CHECK(stateOf(tested.system->sharedDatabase, node.chain().get_head_state()->revision) ==
+            stateOf(chain.shared(), head->revision));
+      // Its merges go on, over the blocks it ran and those it never ran
+      // (their deltas are files it was given)
+      const auto directory = sd::deltasDirectory(tested.system->sharedDatabase.directory());
+      {
+         sd::Merger merger{params, sd::mergedDirectory(directory), sd::setsDirectory(directory),
+                           sd::stateFile(directory)};
+         mergeTo(merger, head->blockNum(), [&](std::uint32_t number)
+                 {
+                    if (number >= from)
+                       return readBytes(sd::blockDeltaFile(directory, chain.id(number)));
+                    auto path = sd::blockDeltaByNumber(directory, number);
+                    REQUIRE(path.has_value());
+                    return readBytes(*path);
+                 });
+      }
+      const auto  ours   = setsOf(directory);
+      const auto  theirs = chain.sets();
+      std::size_t later  = 0;
+      for (const auto& [checkpoint, block] : ours)
+      {
+         INFO("the set at block " << checkpoint);
+         REQUIRE(theirs.contains(checkpoint));
+         CHECK(block == theirs.at(checkpoint));
+         if (checkpoint >= from)
+            ++later;
+      }
+      // the node made a set after it joined
+      CHECK(later >= 1);
+      // the merge state after the same checkpoints
+      CHECK(readBytes(sd::stateFile(directory)) == readBytes(sd::stateFile(chain.deltas())));
+      // (the node is stopped before its store goes, and the chain can go
+      // on without it)
+      chain.stopLast();
+   }
+
+   std::size_t count(const std::vector<sd::Bytes>& frames, unsigned char kind)
+   {
+      return static_cast<std::size_t>(
+          std::ranges::count_if(frames, [&](const sd::Bytes& frame) { return frame[0] == kind; }));
+   }
+   std::size_t position(const std::vector<sd::Bytes>& frames, unsigned char kind, std::size_t nth)
+   {
+      for (std::size_t i = 0; i < frames.size(); ++i)
+         if (frames[i][0] == kind && nth-- == 0)
+            return i;
+      FAIL("no such message");
+      return 0;
+   }
+}  // namespace
+
+// Section 5: a store with no state is given, for each block but the last,
+// the block's delta and the header of the block after it; then it is
+// opened as a node and runs blocks.
+TEST_CASE("delta join: a node joins by applying the deltas and then runs blocks",
+          "[deltas][delta-join]")
+{
+   TEST_START(logger);
+   Chain      chain{12};
+   const auto last   = chain.headNum();
+   const auto header = [&](BlockNum n)
+   {
+      auto block = chain.chain().get_block_by_num(n);
+      REQUIRE(block);
+      return (*block)->block().header().unpack();
+   };
+   const auto delta = [&](BlockNum n)
+   { return readBytes(sd::blockDeltaFile(chain.deltas(), chain.id(n))); };
+
+   TempDatabase db;
+   {
+      auto                     shared = sharedOf(db);
+      auto                     writer = shared.createWriter();
+      const auto               store  = sd::deltasDirectory(shared.directory());
+      std::optional<BlockInfo> head;
+      for (BlockNum n = 2; n < last; ++n)
+      {
+         INFO("block " << n);
+         const auto bytes = delta(n);
+         const auto next  = header(n + 1);
+         // bytes that are not the ones the header names are refused, and
+         // nothing is kept
+         auto wrong = bytes;
+         wrong[wrong.size() / 2] ^= 1;
+         CHECK_THROWS_WITH(sd::applyBlockDelta(shared, writer, wrong, next, &store),
+                           "state delta: these are not the bytes the header of the next block "
+                           "names");
+         // a delta that is not the next one is refused
+         if (n + 2 <= last)
+            CHECK_THROWS_AS(
+                sd::applyBlockDelta(shared, writer, delta(n + 1), header(n + 2), &store),
+                sd::Fault);
+         const auto joined = sd::applyBlockDelta(shared, writer, bytes, next, &store);
+         CHECK(joined.head.blockId == chain.id(n));
+         CHECK(joined.applied.first == n);
+         CHECK(joined.applied.last == n);
+         // the state is the producer's at that block, row for row
+         CHECK(stateOf(shared, shared.getHead()) == chain.state(n));
+         // what names the delta of the head is in its entry, and the
+         // delta is kept
+         CHECK(shared.getDeltaRef(*writer, chain.id(n)) == next.previousDelta);
+         CHECK(readBytes(sd::blockDeltaFile(store, chain.id(n))) == bytes);
+         // applied once: the same delta again is refused
+         CHECK_THROWS_AS(sd::applyBlockDelta(shared, writer, bytes, next, &store), sd::Fault);
+         head = joined.head;
+      }
+      REQUIRE(head.has_value());
+      sd::finishJoin(shared, writer, *head);
+      CHECK(stored(db).first == std::optional{std::pair{last - 1, chain.id(last - 1)}});
+   }
+   // It is opened as a node, and from here it runs blocks: the last one
+   // the producer made, and those it makes from now on.
+   runsOn(chain, std::move(db), last, last + 6);
+}
+
+// Several deltas in one call are one transaction of the store, but a
+// delta that changes the consensus has one of its own; an error keeps
+// what was published before it.
+TEST_CASE("delta join: a group of deltas is applied whole", "[deltas][delta-join]")
+{
+   TEST_START(logger);
+   Chain      chain{14};
+   const auto last = chain.headNum();
+   std::vector<sd::Bytes>   bytes;
+   std::vector<BlockHeader> next;
+   for (BlockNum n = 2; n < last; ++n)
+   {
+      bytes.push_back(readBytes(sd::blockDeltaFile(chain.deltas(), chain.id(n))));
+      auto block = chain.chain().get_block_by_num(n + 1);
+      REQUIRE(block);
+      next.push_back((*block)->block().header().unpack());
+   }
+   auto group = [&](std::size_t from, std::size_t to)
+   {
+      std::vector<sd::DeltaWithNext> out;
+      for (std::size_t i = from; i < to; ++i)
+         out.push_back({bytes[i], &next[i]});
+      return out;
+   };
+   TempDatabase db;
+   auto         shared = sharedOf(db);
+   auto         writer = shared.createWriter();
+   CHECK_THROWS_WITH(sd::applyBlockDeltas(shared, writer, {}, nullptr),
+                     "state delta: no delta to apply");
+   // A delta whose status row is not a row a block writes is refused
+   // before the row is read as one (the delta and the header that names
+   // it may both be a peer's making): the row cut short, bytes that are
+   // no row, and a row with a byte after it.
+   {
+      const auto key = psio::encode(psio::key{}, statusKey());
+      sd::Bytes  row;
+      {
+         Database   database{chain.shared(), chain.shared().getHead()};
+         auto       reading = database.startRead();
+         const auto raw     = database.kvGetRaw(StatusRow::db, key);
+         REQUIRE(raw.has_value());
+         row.assign(raw->begin(), raw->end());
+      }
+      auto cut = row;
+      cut.resize(row.size() / 2);
+      auto longer = row;
+      longer.push_back(0);
+      for (const auto& value : {cut, sd::Bytes(row.size(), 0xFF), longer})
+      {
+         const sd::Change put{.database = sd::dbNative,
+                              .key      = sd::Bytes(key.begin(), key.end()),
+                              .after    = value};
+         const auto  made = sd::blockDelta(2, std::span{&put, 1});
+         const auto  file = sd::fileId(made).ref;
+         BlockHeader header;
+         header.blockNum      = 3;
+         header.previousDelta = StateDeltaRef{file.id, file.size};
+         CHECK_THROWS_WITH(sd::applyBlockDelta(shared, writer, made, header, nullptr),
+                           "state delta: the state's status row is not a status row");
+         CHECK(!stored(db).first.has_value());
+         CHECK(stored(db).second.rows == 0);
+      }
+      // (the row itself, in such a delta, is read: it is refused for
+      // what it says)
+      const sd::Change put{.database = sd::dbNative,
+                           .key      = sd::Bytes(key.begin(), key.end()),
+                           .after    = row};
+      const auto  made = sd::blockDelta(2, std::span{&put, 1});
+      const auto  file = sd::fileId(made).ref;
+      BlockHeader header;
+      header.blockNum      = 3;
+      header.previousDelta = StateDeltaRef{file.id, file.size};
+      CHECK_THROWS_WITH(sd::applyBlockDelta(shared, writer, made, header, nullptr),
+                        "state delta: the state is not the state of the delta's block");
+      CHECK(stored(db).second.rows == 0);
+   }
+   // The first blocks of a chain change the consensus (the boot sets the
+   // producers), so they are transactions of their own: a group that
+   // fails at its sixth delta has published what came before it.
+   auto spoiled = bytes;
+   spoiled[5][spoiled[5].size() / 2] ^= 1;
+   {
+      std::vector<sd::DeltaWithNext> out;
+      for (std::size_t i = 0; i < 8; ++i)
+         out.push_back({spoiled[i], &next[i]});
+      CHECK_THROWS_AS(sd::applyBlockDeltas(shared, writer, out, nullptr), sd::Fault);
+   }
+   const auto after = stored(db).first;
+   // (nothing of the group that held the spoiled delta is kept: the head
+   // is a block before it, and its state is that block's)
+   if (after)
+   {
+      CHECK(after->first < 7);
+      CHECK(after->second == chain.id(after->first));
+      CHECK(stored(db).second == chain.state(after->first));
+   }
+   const std::size_t done   = after ? after->first - 1 : 0;
+   const auto        joined = sd::applyBlockDeltas(shared, writer, group(done, bytes.size()), nullptr);
+   CHECK(joined.head.blockId == chain.id(last - 1));
+   CHECK(joined.applied.first == done + 2);
+   CHECK(joined.applied.last == last - 1);
+   CHECK(stored(db).second == chain.state(last - 1));
+   // (no store was named: no delta was kept, and the head's delta is
+   // named all the same)
+   CHECK(!std::filesystem::exists(sd::deltasDirectory(shared.directory())));
+   CHECK(shared.getDeltaRef(*writer, chain.id(last - 1)) == next.back().previousDelta);
+}
+
+TEST_CASE("delta join: a node joins from a set and the tail up to the trusted block and goes on",
+          "[deltas][delta-join]")
+{
+   TEST_START(logger);
+   Chain      chain{30};
+   const auto sets = chain.sets();
+   // the producer's sets came to have a base and deltas after it
+   REQUIRE(sets.size() >= 6);
+   const BlockNum trusted = 26;
+   TempDatabase   db;
+   {
+      sd::Join join{sharedOf(db), options(chain.id(trusted), 3)};
+      // an empty database asks for a set from before the trusted block
+      CHECK(join.request() == sd::Request{1, std::nullopt, true, trusted});
+      CHECK(join.request().toText() == "{\"after\":1,\"set\":true,\"before\":26}");
+      CHECK(sd::Request::fromText(join.request().toText()) == join.request());
+      CHECK(!join.head().has_value());
+   }
+   std::vector<sd::Progress> events;
+   const auto                synced = joinWhole(chain, db, trusted, 3, &events);
+   // the newest set below block 26 is the one at block 23 (the producer
+   // is at block 30 and has newer ones)
+   REQUIRE(synced.set.has_value());
+   CHECK(synced.set->checkpoint == 23);
+   CHECK(synced.set->id == sha256(sets.at(23).data(), sets.at(23).size()));
+   CHECK(synced.set->deltas >= 2);
+   INFO("the set: " << synced.set->deltas << " deltas, " << synced.set->bytes << " bytes");
+   CHECK(synced.set->bytes > 1000);
+   CHECK(synced.head == std::optional{std::pair{trusted - 1, chain.id(trusted - 1)}});
+   // blocks 24 and 25 by their own deltas; block 23's was kept, not applied
+   CHECK(synced.deltas == 2);
+   REQUIRE(!events.empty());
+   CHECK(events.front().kind == sd::Progress::set);
+   CHECK(events.front().checkpoint == 23);
+   CHECK(std::ranges::any_of(events, [](const sd::Progress& event)
+                             { return event.kind == sd::Progress::setApplied && event.checkpoint == 23; }));
+   CHECK(events.back().kind == sd::Progress::group);
+   CHECK(events.back().checkpoint == 25);
+   CHECK(events.back().deltas == 2);
+
+   const auto [head, state] = stored(db);
+   CHECK(head == std::optional{std::pair{trusted - 1, chain.id(trusted - 1)}});
+   CHECK(state == chain.state(trusted - 1));
+   // the schedule it was given is the producer's at that checkpoint, and
+   // the set's block is kept
+   const auto deltas = sd::deltasDirectory(sharedOf(db).directory());
+   CHECK(readBytes(sd::scheduleFile(sd::setsDirectory(deltas), 23)) ==
+         readBytes(sd::scheduleFile(sd::setsDirectory(chain.deltas()), 23)));
+   CHECK(readBytes(sd::setsDirectory(deltas) / "00000017.set") == sets.at(23));
+   // the delta of the set's own block was kept, and those of the tail
+   for (BlockNum n = 23; n < trusted; ++n)
+      CHECK(std::filesystem::exists(sd::blockDeltaFile(deltas, chain.id(n))));
+   // a join that is run again has nothing to ask for but what follows its head
+   {
+      sd::Join join{sharedOf(db), options(chain.id(trusted), 3)};
+      CHECK(join.request() == sd::Request{25, chain.id(25), false, std::nullopt});
+      CHECK(sd::Request::fromText(join.request().toText()) == join.request());
+   }
+   // The node: it names the delta of its head (block 26 is held to it),
+   // runs the blocks from the trusted one, and merges on.
+   runsOn(chain, std::move(db), trusted, 40);
+}
+
+TEST_CASE("delta join: a join stopped after any message is taken up and ends the same",
+          "[deltas][delta-join]")
+{
+   TEST_START(logger);
+   Chain          chain{30};
+   const BlockNum head = chain.headNum();
+   // (the join ends one block below the trusted one; the stream gives the
+   // header of a block only when the block after it is there)
+   const BlockNum trusted = 30;
+   REQUIRE(head >= trusted);
+   const auto whole = chain.serve(sd::Request{1, std::nullopt, true, trusted});
+   // the set at block 27: its block, chunks of two deltas or more, then
+   // block deltas
+   REQUIRE(whole.size() >= 6);
+   CHECK(whole[0][0] == sd::frameSet);
+   const auto chunks = count(whole, sd::frameChunk);
+   INFO(chunks << " chunks");
+   CHECK(chunks >= 2);
+   CHECK(count(whole, sd::frameDelta) >= 3);
+   std::map<std::string, int> stoppedIn;
+   for (std::size_t stop = 0; stop < whole.size(); ++stop)
+   {
+      INFO("stopped after " << stop << " messages");
+      TempDatabase db;
+      {
+         sd::Join   join{sharedOf(db), options(chain.id(trusted), 1)};
+         const bool done = feed(join, whole, stop);
+         CHECK((!done || stop + 1 >= whole.size() || stop >= position(whole, sd::frameDelta, 2) + 1));
+         // (destroyed here: the join is not finished, as a process that ends)
+      }
+      const auto [before, state] = stored(db);
+      if (!before)
+      {
+         // nothing of a set is applied before all of it and the delta of
+         // its last block
+         CHECK(state.rows == 0);
+         ++stoppedIn["the set"];
+      }
+      else
+      {
+         CHECK(before->second == chain.id(before->first));
+         CHECK(state == chain.state(before->first));
+         ++stoppedIn[before->first == 27 ? "after the set" : "the tail"];
+      }
+      // taken up: what follows the head, and nothing twice (a delta that
+      // is not of the block after the head is refused by the store)
+      const auto synced = joinWhole(chain, db, trusted, 1);
+      CHECK(synced.head == std::optional{std::pair{trusted - 1, chain.id(trusted - 1)}});
+      CHECK(synced.set.has_value() == !before.has_value());
+      const auto [after, joined] = stored(db);
+      CHECK(after == std::optional{std::pair{trusted - 1, chain.id(trusted - 1)}});
+      CHECK(joined == chain.state(trusted - 1));
+   }
+   CHECK(stoppedIn["the set"] >= 3);
+   CHECK(stoppedIn.contains("after the set"));
+   CHECK(stoppedIn.contains("the tail"));
+   // One of them goes on as a node: stopped inside the tail.
+   TempDatabase db;
+   {
+      sd::Join join{sharedOf(db), options(chain.id(trusted), 1)};
+      feed(join, whole, position(whole, sd::frameDelta, 1) + 1);
+   }
+   CHECK(stored(db).first == std::optional{std::pair{BlockNum{28}, chain.id(28)}});
+   joinWhole(chain, db, trusted, 1);
+   runsOn(chain, std::move(db), trusted, 38);
+}
+
+TEST_CASE("delta join: a wrong trusted block is refused", "[deltas][delta-join]")
+{
+   TEST_START(logger);
+   Chain chain{30};
+   // A block of the trusted block's number that is another block: the
+   // stream's header of that number is refused, and the delta it came
+   // with (of the block before) is not applied.
+   {
+      auto other = chain.id(26);
+      other[20] ^= 1;
+      TempDatabase db;
+      {
+         sd::Join   join{sharedOf(db), options(other, 1)};
+         const auto frames = chain.serve(join.request());
+         const auto error  = refused([&] { feed(join, frames); }, "not the trusted block");
+         CHECK(error.find("is the peer's word") != std::string::npos);
+      }
+      const auto [head, state] = stored(db);
+      // (the set at block 23 and the delta of block 24 came before the
+      // header of block 26)
+      CHECK(head == std::optional{std::pair{BlockNum{24}, chain.id(24)}});
+      CHECK(state == chain.state(24));
+   }
+   // The set's own last block is followed by the wrong block: nothing is
+   // applied.
+   {
+      auto other = chain.id(24);
+      other[20] ^= 1;
+      TempDatabase db;
+      {
+         sd::Join   join{sharedOf(db), options(other, 1)};
+         const auto frames = chain.serve(join.request());
+         refused([&] { feed(join, frames); }, "not the trusted block");
+      }
+      CHECK(!stored(db).first.has_value());
+   }
+   // A trusted block the peer's chain does not reach: the stream ends
+   // first.
+   {
+      auto           beyond = chain.id(30);
+      const BlockNum number = chain.headNum() + 10;
+      for (int i = 0; i < 4; ++i)
+         beyond[i] = static_cast<std::uint8_t>(number >> (24 - 8 * i));
+      TempDatabase db;
+      sd::Join     join{sharedOf(db), options(beyond, 64)};
+      const auto   frames = chain.serve(join.request());
+      CHECK(feed(join, frames));
+      std::vector<std::string> notes;
+      refused([&] { join.finish(notes); }, "did not reach the trusted block");
+   }
+   // A set that is not from before the trusted block (a peer that does
+   // not heed `before`) is refused before a chunk of it is taken.
+   {
+      TempDatabase db;
+      {
+         sd::Join   join{sharedOf(db), options(chain.id(22), 64)};
+         const auto frames = chain.serve(sd::Request{1, std::nullopt, true, std::nullopt});
+         refused([&] { feed(join, frames); }, "not below the trusted block");
+      }
+      CHECK(!stored(db).first.has_value());
+   }
+}
+
+TEST_CASE("delta join: a corrupted message is refused and nothing after the last good delta "
+          "is applied",
+          "[deltas][delta-join]")
+{
+   TEST_START(logger);
+   Chain          chain{30};
+   const BlockNum trusted = 30;
+   const auto     whole   = chain.serve(sd::Request{1, std::nullopt, true, trusted});
+   auto           spoiled = [&](std::size_t at, std::size_t offsetFromEnd)
+   {
+      auto frames = whole;
+      REQUIRE(frames[at].size() > offsetFromEnd + 9);
+      frames[at][frames[at].size() - offsetFromEnd] ^= 0x40;
+      return frames;
+   };
+   auto run = [&](TempDatabase& db, const std::vector<sd::Bytes>& frames, std::string_view what)
+   {
+      sd::Join join{sharedOf(db), options(chain.id(trusted), 1)};
+      refused([&] { feed(join, frames); }, what);
+   };
+   // a byte of the set's block
+   {
+      auto frames = whole;
+      frames[0][45] ^= 1;
+      TempDatabase db;
+      run(db, frames, "not the one its id names");
+      CHECK(!stored(db).first.has_value());
+   }
+   // a byte of the first chunk of the set (of its base), and of the last
+   TempDatabase base;
+   run(base, spoiled(position(whole, sd::frameChunk, 0), 100), "is not the one the set names");
+   CHECK(!stored(base).first.has_value());
+   {
+      const auto   lastChunk = position(whole, sd::frameDelta, 0) - 1;
+      TempDatabase db;
+      run(db, spoiled(lastChunk, 3), "is not the one the set names");
+      CHECK(!stored(db).first.has_value());
+      // (the file that failed is not left under the name of a delta)
+      const auto merged = sd::mergedDirectory(sd::deltasDirectory(sharedOf(db).directory()));
+      for (const auto& file : std::filesystem::directory_iterator{merged})
+         CHECK(file.path().extension() == ".delta");
+   }
+   // a chunk that is not the next one
+   {
+      auto frames = whole;
+      std::swap(frames[1], frames[2]);
+      TempDatabase db;
+      run(db, frames, "not the next piece of the delta");
+      CHECK(!stored(db).first.has_value());
+   }
+   // a byte of the delta of the set's last block: the set is not applied
+   {
+      TempDatabase db;
+      run(db, spoiled(position(whole, sd::frameDelta, 0), 5),
+          "not the one the header of the next block names");
+      CHECK(!stored(db).first.has_value());
+   }
+   // a header that is not exactly its packing (a byte after its end is
+   // counted to it): refused, as bytes that are hashed must be
+   {
+      auto        frames = whole;
+      auto&       frame  = frames[position(whole, sd::frameDelta, 1)];
+      const auto  length = static_cast<std::size_t>(frame[45]) | (std::size_t{frame[46]} << 8);
+      const auto  at     = 49 + length;
+      const auto  more   = static_cast<std::uint32_t>(length + 1);
+      frame.insert(frame.begin() + static_cast<std::ptrdiff_t>(at), 0);
+      for (int i = 0; i < 4; ++i)
+         frame[45 + i] = static_cast<unsigned char>(more >> (8 * i));
+      TempDatabase db;
+      run(db, frames, "the header of block 29");
+      // (the set and the delta of its last block came before it)
+      CHECK(stored(db).first == std::optional{std::pair{BlockNum{27}, chain.id(27)}});
+   }
+   // a byte of a block delta of the tail: the database stays at the block
+   // before it
+   const auto   bad = position(whole, sd::frameDelta, 2);
+   TempDatabase tail;
+   run(tail, spoiled(bad, 5), "not the bytes the header of the next block names");
+   {
+      const auto [head, state] = stored(tail);
+      CHECK(head == std::optional{std::pair{BlockNum{28}, chain.id(28)}});
+      CHECK(state == chain.state(28));
+   }
+   // the peer ends the stream with an error: what came before it stays
+   TempDatabase peerError;
+   {
+      std::vector<sd::Bytes> frames(whole.begin(), whole.begin() + static_cast<std::ptrdiff_t>(bad));
+      const std::string_view reason = "this node does not have the state delta of block 29";
+      sd::Bytes              error{sd::frameError};
+      error.insert(error.end(), reason.begin(), reason.end());
+      frames.push_back(error);
+      sd::Join join{sharedOf(peerError), options(chain.id(trusted), 1)};
+      CHECK(feed(join, frames));
+      std::vector<std::string> notes;
+      CHECK_THROWS_WITH(join.finish(notes), std::string{reason});
+   }
+   CHECK(stored(peerError).first == std::optional{std::pair{BlockNum{28}, chain.id(28)}});
+   // ... and from the good stream each of them ends where it should
+   for (auto* db : {&base, &tail, &peerError})
+   {
+      joinWhole(chain, *db, trusted, 1);
+      CHECK(stored(*db).second == chain.state(trusted - 1));
+   }
+   // (the stream goes on to the peer's head; the joiner stops at the
+   // trusted block)
+   CHECK(whole.back()[0] == sd::frameEnd);
+   runsOn(chain, std::move(tail), trusted, 36);
+}
+
+TEST_CASE("delta join: a node that is far behind takes the block deltas after its head",
+          "[deltas][delta-join]")
+{
+   TEST_START(logger);
+   Chain chain{4};
+   // A node that ran every block up to 12 or so, and was stopped.
+   chain.nodes.add(AccountNumber{"b"});
+   chain.nodes[1].chain().stateDeltas = true;
+   chain.nodes.connect_all();
+   chain.extend(12);
+   REQUIRE(chain.nodes[1].chain().get_head_state()->blockId() ==
+           chain.chain().get_head_state()->blockId());
+   const BlockNum behind = chain.headNum();
+   TempDatabase db = chain.stopLast();
+
+   chain.extend(40);
+   const BlockNum trusted = 37;
+   {
+      sd::Join join{sharedOf(db), options(chain.id(trusted), 5)};
+      // it has a state: no set, the block deltas after its head
+      CHECK(join.request() == sd::Request{behind, chain.id(behind), false, std::nullopt});
+      CHECK(join.blockIdOf(behind) == std::optional{chain.id(behind)});
+      CHECK(!join.blockIdOf(behind + 1).has_value());
+      const auto frames = chain.serve(join.request());
+      // (the stream goes on to the peer's head and ends)
+      const auto head = chain.headNum();
+      REQUIRE(frames.size() == head - 1 - behind + 1);
+      CHECK(count(frames, sd::frameDelta) == frames.size() - 1);
+      CHECK(frames.back()[0] == sd::frameEnd);
+      // stopped part way, then taken up
+      CHECK(!feed(join, frames, 11));
+   }
+   CHECK(stored(db).first == std::optional{std::pair{behind + 10, chain.id(behind + 10)}});
+   {
+      const auto synced = joinWhole(chain, db, trusted, 5);
+      CHECK(!synced.set.has_value());
+      CHECK(synced.from == std::optional{behind + 10});
+      CHECK(synced.head == std::optional{std::pair{trusted - 1, chain.id(trusted - 1)}});
+      CHECK(synced.deltas == trusted - 1 - (behind + 10));
+      CHECK(stored(db).second == chain.state(trusted - 1));
+   }
+   // A node whose head is not a block of the peer's chain is told so.
+   {
+      Chain          another{12};
+      const BlockNum theirs = 9;
+      const auto     ours   = another.id(theirs);
+      REQUIRE(ours != chain.id(theirs));
+      TempDatabase other;
+      {
+         sd::Join   join{sharedOf(other), {.trustedHead = another.id(theirs + 1)}};
+         const auto frames = another.serve(join.request());
+         CHECK(feed(join, frames));
+      }
+      REQUIRE(stored(other).first == std::optional{std::pair{theirs, ours}});
+      {
+         sd::Join   join{sharedOf(other), options(chain.id(trusted), 5)};
+         const auto frames = chain.serve(join.request());
+         REQUIRE(frames.size() == 1);
+         CHECK(feed(join, frames));
+         std::vector<std::string> notes;
+         CHECK_THROWS_WITH(join.finish(notes),
+                           "block 9 of this node's chain is not the block the joiner is at");
+      }
+      // A peer that sends the deltas all the same: the first is of a
+      // block that does not build on this node's head, and is refused.
+      {
+         sd::Join   join{sharedOf(other), options(chain.id(trusted), 1)};
+         const auto frames =
+             chain.serve(sd::Request{theirs, chain.id(theirs), false, std::nullopt});
+         refused([&] { feed(join, frames); }, "does not build on this node's head");
+      }
+      CHECK(stored(other).first == std::optional{std::pair{theirs, ours}});
+   }
+   // It runs blocks again, and its merges go on over the blocks it never
+   // ran (their deltas are files it was given).
+   runsOn(chain, std::move(db), trusted, 48);
+}
+
+// A delta of over a megabyte is a file of several chunks: a set's base and
+// a merged delta after it come in pieces, and each file is judged when it
+// is whole. The rows that large here are the code of verify services: the
+// blocks that write them change the consensus, and their headers have the
+// code as authCode, which a delta's message does not carry.
+TEST_CASE("delta join: deltas of several chunks and headers with authCode are joined across",
+          "[deltas][delta-join]")
+{
+   TEST_START(logger);
+   Chain          chain{38, {6, 24, 28, 34}};
+   const BlockNum trusted = 30;
+   const auto     get32   = [](const sd::Bytes& frame, std::size_t at)
+   {
+      std::uint32_t value = 0;
+      for (int i = 0; i < 4; ++i)
+         value |= static_cast<std::uint32_t>(frame[at + i]) << (8 * i);
+      return value;
+   };
+   // The blocks that installed a module: their deltas are large, and
+   // their headers have the code.
+   for (BlockNum n : chain.large)
+   {
+      INFO("block " << n);
+      CHECK(std::filesystem::file_size(sd::blockDeltaFile(chain.deltas(), chain.id(n))) >
+            Chain::largeSize);
+      auto block = chain.chain().get_block_by_num(n);
+      REQUIRE(block);
+      const auto header = (*block)->block().header().unpack();
+      REQUIRE(header.authCode.has_value());
+      REQUIRE(header.authCode->size() == 1);
+      CHECK(header.authCode->front().code.size() > Chain::largeSize);
+   }
+
+   const auto whole = chain.serve(sd::Request{1, std::nullopt, true, trusted});
+   REQUIRE(whole.size() >= 8);
+   REQUIRE(whole[0][0] == sd::frameSet);
+   CHECK(get32(whole[0], 1) == 27);
+   // The set at block 27: its base is of three chunks or more (the code
+   // of block 6), and so is a delta after the base (that of block 21).
+   std::map<std::uint32_t, std::size_t> chunksOf;
+   for (const auto& frame : whole)
+      if (frame[0] == sd::frameChunk)
+      {
+         CHECK(frame.size() <= 9 + (1 << 20));
+         ++chunksOf[get32(frame, 1)];
+      }
+   REQUIRE(chunksOf.size() >= 2);
+   {
+      std::string shape;
+      for (const auto& [entry, chunks] : chunksOf)
+         shape += " " + std::to_string(chunks);
+      INFO("the set at block 27, chunks of each delta:" << shape);
+      CHECK(count(whole, sd::frameChunk) >= 8);
+   }
+   CHECK(chunksOf.at(0) >= 3);
+   CHECK(std::ranges::count_if(chunksOf, [](const auto& entry)
+                               { return entry.first != 0 && entry.second >= 3; }) >= 1);
+   // The message of the block before one whose header has code is small:
+   // it holds that header without the code, and the id of those bytes is
+   // the block's id.
+   const auto firstDelta = position(whole, sd::frameDelta, 0);
+   {
+      // (block 27's message has the header of block 28)
+      const auto& frame = whole[firstDelta];
+      CHECK(frame.size() < (64 << 10));
+      const auto delta = sd::readDeltaFrame(frame);
+      CHECK(delta.blockNum == 27);
+      CHECK(!delta.nextHeader.authCode.has_value());
+      CHECK(delta.nextId == chain.id(28));
+      // and block 28's own is its delta, which is large
+      CHECK(whole[firstDelta + 1].size() > Chain::largeSize);
+   }
+
+   // The whole join.
+   TempDatabase              db;
+   std::vector<sd::Progress> events;
+   {
+      const auto synced = joinWhole(chain, db, trusted, 2, &events);
+      REQUIRE(synced.set.has_value());
+      CHECK(synced.set->checkpoint == 27);
+      CHECK(synced.set->deltas == chunksOf.size());
+      CHECK(synced.set->bytes > 2 * Chain::largeSize);
+      CHECK(synced.deltas == 2);
+      CHECK(synced.deltaBytes > Chain::largeSize);
+      CHECK(static_cast<std::size_t>(std::ranges::count_if(
+                events, [](const sd::Progress& event)
+                { return event.kind == sd::Progress::chunk; })) == count(whole, sd::frameChunk));
+      const auto [head, state] = stored(db);
+      CHECK(head == std::optional{std::pair{trusted - 1, chain.id(trusted - 1)}});
+      CHECK(state == chain.state(trusted - 1));
+   }
+
+   // Stopped after any message of the set, and after the delta of its
+   // last block: no state before that delta, the set's state after it.
+   for (std::size_t stop = 0; stop <= firstDelta + 1; ++stop)
+   {
+      INFO("stopped after " << stop << " messages");
+      TempDatabase part;
+      {
+         sd::Join join{sharedOf(part), options(chain.id(trusted), 1)};
+         CHECK(!feed(join, whole, stop));
+      }
+      const auto [before, state] = stored(part);
+      if (stop <= firstDelta)
+      {
+         CHECK(!before.has_value());
+         CHECK(state.rows == 0);
+      }
+      else
+      {
+         CHECK(before == std::optional{std::pair{BlockNum{27}, chain.id(27)}});
+         CHECK(state == chain.state(27));
+      }
+      const auto synced = joinWhole(chain, part, trusted, 1);
+      CHECK(synced.set.has_value() == !before.has_value());
+      const auto [after, joined] = stored(part);
+      CHECK(after == std::optional{std::pair{trusted - 1, chain.id(trusted - 1)}});
+      CHECK(joined == chain.state(trusted - 1));
+   }
+
+   // A byte of a chunk in the middle of a file: the file is refused when
+   // its last chunk has come, not before, and nothing of the set is
+   // applied.
+   const auto spoiledAt = [&](std::uint32_t entry)
+   {
+      INFO("a middle chunk of delta " << entry << " of the set");
+      std::size_t middle = 0, last = 0;
+      for (std::size_t i = 0; i < whole.size(); ++i)
+         if (whole[i][0] == sd::frameChunk && get32(whole[i], 1) == entry)
+         {
+            if (get32(whole[i], 5) == 1)
+               middle = i;
+            last = i;
+         }
+      REQUIRE(middle != 0);
+      REQUIRE(last > middle);
+      auto frames = whole;
+      frames[middle][frames[middle].size() / 2] ^= 0x10;
+      TempDatabase part;
+      {
+         sd::Join join{sharedOf(part), options(chain.id(trusted), 1)};
+         // every message before the file's last is taken
+         CHECK(!feed(join, frames, last));
+         refused([&] { join.frame(frames[last]); }, "is not the one the set names");
+      }
+      CHECK(!stored(part).first.has_value());
+      const auto merged = sd::mergedDirectory(sd::deltasDirectory(sharedOf(part).directory()));
+      for (const auto& file : std::filesystem::directory_iterator{merged})
+         CHECK(file.path().extension() == ".delta");
+      // and from the good stream it joins
+      joinWhole(chain, part, trusted, 1);
+      CHECK(stored(part).second == chain.state(trusted - 1));
+   };
+   spoiledAt(0);
+   spoiledAt(std::ranges::find_if(chunksOf, [](const auto& entry)
+                                  { return entry.first != 0 && entry.second >= 3; })
+                 ->first);
+
+   // A set whose checkpoint is within a change of the consensus is not
+   // joined from (its state does not hold the auth services of the
+   // producers that are leaving): the set at block 35, after block 34
+   // began a change. Nothing is applied.
+   {
+      const BlockNum later = 38;
+      REQUIRE(chain.headNum() >= later);
+      TempDatabase part;
+      {
+         sd::Join   join{sharedOf(part), options(chain.id(later), 1)};
+         const auto frames = chain.serve(join.request());
+         REQUIRE(frames[0][0] == sd::frameSet);
+         CHECK(get32(frames[0], 1) == 35);
+         const auto headDelta = position(frames, sd::frameDelta, 0);
+         CHECK(!feed(join, frames, headDelta));
+         refused([&] { join.frame(frames[headDelta]); },
+                 "the delta set at block 35: delta set: the checkpoint is within a change of "
+                 "consensus");
+      }
+      CHECK(!stored(part).first.has_value());
+      CHECK(stored(part).second.rows == 0);
+      // (a set from before the change is taken)
+      joinWhole(chain, part, trusted, 1);
+      CHECK(stored(part).second == chain.state(trusted - 1));
+   }
+
+   // With no set: every block's delta from the chain's first, in groups
+   // of four, across the changes of the consensus at blocks 6, 21 and 28.
+   TempDatabase byBlocks;
+   {
+      sd::Join join{sharedOf(byBlocks),
+                    {.trustedHead = chain.id(trusted), .batch = {4, 8 << 20}}};
+      CHECK(join.request() == sd::Request{});
+      const auto frames = chain.serve(join.request());
+      REQUIRE(frames.size() >= trusted - 2);
+      for (BlockNum n : chain.large)
+      {
+         INFO("block " << n);
+         if (n >= trusted)
+            continue;
+         // (the first message is of block 2)
+         CHECK(frames[n - 1 - 2].size() < (128 << 10));
+         CHECK(sd::readDeltaFrame(frames[n - 1 - 2]).nextId == chain.id(n));
+         CHECK(frames[n - 2].size() > Chain::largeSize);
+      }
+      CHECK(feed(join, frames));
+      std::vector<std::string> notes;
+      const auto               synced = join.finish(notes);
+      CHECK(!synced.set.has_value());
+      CHECK(synced.deltas == trusted - 2);
+      CHECK(synced.head == std::optional{std::pair{trusted - 1, chain.id(trusted - 1)}});
+   }
+   CHECK(stored(byBlocks).second == chain.state(trusted - 1));
+
+   // Both go on as nodes.
+   runsOn(chain, std::move(db), trusted, 43);
+   runsOn(chain, std::move(byBlocks), trusted, 48);
+}
+
+// What a joiner asks, as text
+TEST_CASE("delta join: the request", "[deltas][delta-join]")
+{
+   using sd::Request;
+   Checksum256 id{};
+   id[0]  = 0xAB;
+   id[31] = 0x01;
+   const std::string hex = "AB" + std::string(60, '0') + "01";
+   CHECK(Request{7, id, false, std::nullopt}.toText() == "{\"after\":7,\"id\":\"" + hex + "\"}");
+   CHECK(Request::fromText("{\"after\":7,\"id\":\"" + hex + "\"}") ==
+         Request{7, id, false, std::nullopt});
+   // (hex of either case is read)
+   CHECK(Request::fromText("{\"id\":\"ab" + std::string(60, '0') + "01\",\"after\":7}") ==
+         Request{7, id, false, std::nullopt});
+   CHECK(Request::fromText("{\"after\": 1}") == Request{});
+   CHECK(Request::fromText("{\"after\":1,\"set\":true}") == Request{1, std::nullopt, true, std::nullopt});
+   CHECK(Request::fromText("{\"after\":1,\"set\":true,\"before\":40,\"more\":[1]}") ==
+         Request{1, std::nullopt, true, 40});
+   CHECK_THROWS_WITH(Request::fromText("after 1"), "not JSON");
+   CHECK_THROWS_WITH(Request::fromText("{}"), "after: not a block number");
+   CHECK_THROWS_WITH(Request::fromText("{\"after\":-1}"), "after: not a block number");
+   CHECK_THROWS_WITH(Request::fromText("{\"after\":4294967296}"), "after: not a block number");
+   CHECK_THROWS_WITH(Request::fromText("{\"after\":7,\"id\":\"AB\"}"), "id: not a block id");
+   CHECK_THROWS_WITH(Request::fromText("{\"after\":7,\"id\":5}"), "id: not a block id");
+   CHECK_THROWS_WITH(Request::fromText("{\"after\":7,\"set\":true}"),
+                     "set: only a joiner with no state is given a set");
+   CHECK_THROWS_WITH(Request::fromText("{\"after\":1,\"before\":9}"), "before: only with set");
+   CHECK_THROWS_WITH(Request::fromText("{\"after\":1,\"set\":true,\"before\":\"9\"}"),
+                     "before: not a block number");
+}
