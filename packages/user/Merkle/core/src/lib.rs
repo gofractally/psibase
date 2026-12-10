@@ -301,6 +301,7 @@ pub fn verify(receipt: &Receipt) -> Result<Proven, Invalid> {
     Ok(Proven { leaf, block: number, block_id: stated_id, header })
 }
 
+pub mod handler;
 pub mod index;
 pub mod range;
 

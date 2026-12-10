@@ -321,3 +321,160 @@ TEST_CASE("the header of every block of a chain")
    // many of
    CHECK(largest > 1024 * 1024);
 }
+
+
+// THE RULE OF `open` FOR A SERVICE'S OWN ROWS, line by line as the node
+// applies it on an index thread: the 25 vectors of
+// rust/node/psinode-native/tests/data/standard-open-vectors.txt, copied
+// here (caller, prefix in hex, mode, allowed). A change there is a change
+// here.
+//
+// And the same lines for the events databases 17 to 19
+// (gofractally/psibase#2405), which `db` gives READ ONLY under the same
+// prefix rule: a line that reads is as the vector says, every line that
+// writes is refused.
+namespace
+{
+   struct OpenVector
+   {
+      std::uint64_t caller;
+      const char*   prefix;
+      std::uint8_t  mode;
+      bool          allowed;
+   };
+   constexpr std::uint64_t aliceNum = 351191174077921280ull;
+   constexpr std::uint64_t nearNum  = 351191174077921281ull;
+   const OpenVector        openVectors[] = {
+       {aliceNum, "04DFAE831B2AB800", 3, true},      {aliceNum, "04DFAE831B2AB800", 2, true},
+       {aliceNum, "04DFAE831B2AB800", 1, true},      {aliceNum, "04DFAE831B2AB8000001", 3, true},
+       {aliceNum, "04DFAE831B2AB8000001", 1, true},  {aliceNum, "", 3, false},
+       {aliceNum, "", 2, false},                     {aliceNum, "", 1, false},
+       {aliceNum, "04DFAE831B2AB8", 1, true},        {aliceNum, "04DFAE831B2AB8", 2, false},
+       {aliceNum, "04DFAE831B2AB8", 3, false},       {aliceNum, "04DFAE831B2A", 1, false},
+       {aliceNum, "04DFAE831B2AB801", 1, true},      {aliceNum, "04DFAE831B2AB80100", 1, true},
+       {aliceNum, "04DFAE831B2AB801", 2, false},     {aliceNum, "04DFAE831B2AB80100", 3, false},
+       {aliceNum, "055E340B1BA42900", 1, false},     {aliceNum, "055E340B1BA42900", 2, false},
+       {aliceNum, "055E340B1BA42900", 3, false},     {nearNum, "04DFAE831B2AB800", 1, true},
+       {nearNum, "04DFAE831B2AB800", 2, false},      {nearNum, "04DFAE831B2AB800", 3, false},
+       {nearNum, "04DFAE831B2AB801", 3, true},       {aliceNum, "04DFAE831B2AB800", 0, false},
+       {aliceNum, "04DFAE831B2AB800", 4, false},
+   };
+
+   // The two callers: alice, and the account whose number differs from
+   // hers in the last byte, `alice+1`, which only alice makes.
+   void addCallers(DefaultTestChain& t)
+   {
+      t.addAccount(AccountNumber{aliceNum});
+      REQUIRE(AccountNumber{nearNum}.str() == "alice+1");
+      Action act{.sender  = AccountNumber{aliceNum},
+                 .service = AccountNumber{"accounts"},
+                 .method  = MethodNumber{"newAccount"},
+                 .rawData = psio::to_pssz(std::tuple{AccountNumber{nearNum}, AccountNumber{"auth-any"},
+                                                     std::uint8_t{2}})};
+      REQUIRE(!t.pushTransaction(t.makeTransaction({std::move(act)})).error);
+   }
+
+   // What `db` itself says when it refuses; anything else is the node's.
+   bool refusedByDb(const TransactionTrace& trace)
+   {
+      if (!trace.error)
+         return false;
+      return trace.error->find("another service's prefix") != std::string::npos ||
+             trace.error->find(" cannot write db ") != std::string::npos ||
+             trace.error->find(" cannot open db ") != std::string::npos;
+   }
+
+   TransactionTrace openAs(TestChain& t, std::uint64_t caller, std::uint32_t db, const OpenVector& v)
+   {
+      Action act{.sender  = AccountNumber{caller},
+                 .service = Db::service,
+                 .method  = MethodNumber{"open"},
+                 .rawData = psio::to_pssz(std::tuple{db, unhex(v.prefix), v.mode})};
+      return t.pushTransaction(t.makeTransaction({std::move(act)}));
+   }
+}  // namespace
+
+TEST_CASE("open follows the node's vectors for a service's own rows")
+{
+   DefaultTestChain t;
+   REQUIRE(AccountNumber{"alice"}.value == aliceNum);
+   addCallers(t);
+   REQUIRE(std::size(openVectors) == 25);
+   int line = 0;
+   for (const auto& v : openVectors)
+   {
+      ++line;
+      auto trace = openAs(t, v.caller, static_cast<std::uint32_t>(DbId::service), v);
+      INFO("vector " << line << ": prefix " << v.prefix << " mode " << int(v.mode) << ": "
+                     << trace.error.value_or("allowed"));
+      CHECK(!trace.error == v.allowed);
+      // Modes 0 and 4 pass the prefix rule and are refused by the node.
+      if (v.mode == 0 || v.mode == 4)
+         CHECK(!refusedByDb(trace));
+      else if (!v.allowed)
+         CHECK(refusedByDb(trace));
+   }
+}
+
+TEST_CASE("the events databases are opened read only, under the same prefix rule")
+{
+   DefaultTestChain t;
+   addCallers(t);
+   for (std::uint32_t db : {17u, 18u, 19u})
+   {
+      int line = 0;
+      for (const auto& v : openVectors)
+      {
+         ++line;
+         auto trace = openAs(t, v.caller, db, v);
+         INFO("database " << db << ", vector " << line << ": prefix " << v.prefix << " mode "
+                          << int(v.mode) << ": " << trace.error.value_or("allowed"));
+         bool writes   = v.mode == 2 || v.mode == 3;
+         bool readable = std::string_view{v.prefix}.starts_with("04DFAE831B2AB8");
+         if (writes)
+         {
+            // Nobody writes an events database through `db`.
+            REQUIRE(!!trace.error);
+            CHECK(trace.error->find(" cannot write db ") != std::string::npos);
+         }
+         else if (!readable)
+         {
+            REQUIRE(!!trace.error);
+            CHECK(trace.error->find("another service's prefix") != std::string::npos);
+         }
+         else
+         {
+            // `db` lets it through. What the node then does with the
+            // number is the node's: a node without index threads does
+            // not know the database.
+            CHECK(!refusedByDb(trace));
+         }
+      }
+   }
+   // A privileged service does not write one through `db` either.
+   OpenVector own{Db::service.value, "", 3, false};
+   auto       trace = openAs(t, AccountNumber{"transact"}.value, 17, own);
+   REQUIRE(!!trace.error);
+   CHECK(trace.error->find(" cannot write db ") != std::string::npos);
+}
+
+// THE INDEX CONFIGURATION ROW (native table 24, key 00 18 00;
+// gofractally/psibase#2405) is read by any service through the rule
+// `open` has for the native database: anybody reads it, and only a
+// privileged service writes it.
+TEST_CASE("any service opens the native database to read, the index configuration row too")
+{
+   DefaultTestChain t;
+   auto             alice = t.addAccount("alice");
+   OpenVector       read{alice.value, "001800", 1, true};
+   OpenVector       write{alice.value, "001800", 2, false};
+   OpenVector       both{alice.value, "001800", 3, false};
+   auto             native = static_cast<std::uint32_t>(DbId::native);
+   CHECK(!openAs(t, alice.value, native, read).error);
+   for (const auto& v : {write, both})
+   {
+      auto trace = openAs(t, alice.value, native, v);
+      REQUIRE(!!trace.error);
+      CHECK(trace.error->find("alice cannot write db native") != std::string::npos);
+   }
+}

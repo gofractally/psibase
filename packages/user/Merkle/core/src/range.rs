@@ -114,12 +114,39 @@ impl Growing {
     /// Takes the root of a full subtree of `2^level` leaves as the next
     /// `2^level` leaves. `count` must be a multiple of `2^level`.
     fn push_subtree(&mut self, root: Checksum256, level: u32) {
+        self.push_subtree_with(root, level, &Merkle::combine)
+    }
+
+    /// As [`Growing::push`], with the hash of two joined hashes given
+    /// (an index service has the node's own SHA-256).
+    pub fn push_with(&mut self, leaf: Checksum256, combine: &dyn Fn(&Checksum256, &Checksum256) -> Checksum256) {
+        self.push_subtree_with(leaf, 0, combine);
+    }
+
+    /// As [`Growing::pad_to`], with the hash of two joined hashes given.
+    pub fn pad_to_with(&mut self, target: u32, combine: &dyn Fn(&Checksum256, &Checksum256) -> Checksum256) {
+        if self.count >= target {
+            return;
+        }
+        let mut zero = vec![[0u8; 32]];
+        while self.count < target {
+            let room = (target - self.count).ilog2();
+            let level = if self.count == 0 { room } else { room.min(self.count.trailing_zeros()) };
+            while zero.len() <= level as usize {
+                let last = zero[zero.len() - 1];
+                zero.push(combine(&last, &last));
+            }
+            self.push_subtree_with(zero[level as usize], level, combine);
+        }
+    }
+
+    fn push_subtree_with(&mut self, root: Checksum256, level: u32, combine: &dyn Fn(&Checksum256, &Checksum256) -> Checksum256) {
         let mut hash = root;
         let mut count = self.count >> level;
         while count & 1 == 1 {
             // A full subtree of the same size is waiting on the left.
             match self.stack.pop() {
-                Some(left) => hash = Merkle::combine(&left, &hash),
+                Some(left) => hash = combine(&left, &hash),
                 None => break,
             }
             count >>= 1;

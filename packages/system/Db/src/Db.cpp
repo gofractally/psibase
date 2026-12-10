@@ -64,6 +64,16 @@ namespace
    // What proves this chain's blocks to another chain: a block's signature
    // (blockProof) and the node's records (blockConfirm, producerChange,
    // firstBlock).
+   // THE EVENTS DATABASES of index threads 1 to 3: database 16 + thread
+   // (gofractally/psibase#2405). Each is written by the index services of
+   // its thread and by nothing else; an index service opens its own as its
+   // ordinary `service` database, which the node maps for it.
+   bool isEvents(DbId db)
+   {
+      auto number = static_cast<std::uint32_t>(db);
+      return number >= 17 && number <= 19;
+   }
+
    bool provesBlocks(DbId db)
    {
       return db == DbId::blockProof || psibase::isNodeRecord(db);
@@ -94,6 +104,24 @@ UniqueKvHandle Db::open(DbId db, psio::pssz_view<std::vector<char>> prefixView, 
          {
             prefixError(sender, prefix, "read from");
          }
+      }
+   }
+   else if (isEvents(db))
+   {
+      // READ ONLY, for anybody, under the rule of the `service` database:
+      // a service reads the rows of the accounts that share the first
+      // seven bytes of its own, so a query service (`merkle+1`) reads
+      // what its index service (`merkle`) wrote, and nobody else's.
+      // Nothing is written here through `db`: privileged or not.
+      if (isWrite(mode))
+      {
+         dbError(sender, db, "write");
+      }
+      auto expected = psio::encode(psio::key{}, sender);
+      expected.pop_back();
+      if (!std::ranges::starts_with(prefix, expected))
+      {
+         prefixError(sender, prefix, "read from");
       }
    }
    else if (db == DbId::native)

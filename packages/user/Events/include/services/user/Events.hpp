@@ -59,7 +59,7 @@ namespace UserService
       static constexpr psibase::AccountNumber service{"events"};
 
       using Tables =
-          psibase::ServiceTables<SecondaryIndexTable, EventNumberTable, EventMerkleTable, BlockStartTable>;
+          psibase::ServiceTables<SecondaryIndexTable, EventNumberTable>;
       using WriteOnly = psibase::WriteOnlyTables<EventTable, EventTable>;
 
       void init();
@@ -179,23 +179,10 @@ namespace UserService
                          std::uint8_t                            second);
 
       /// Writes a history event to the event log. A merkle event is
-      /// not taken here: it is emitted with `merkle.emit`.
+      /// not taken here: it is an index request to the merkle service
+      /// (gofractally/psibase#2405), which keeps the block's tree and
+      /// reports its root to the node.
       psibase::EventNumber event(EventDb db, psibase::MethodNumber type, std::vector<char> rawData);
-
-      /// Appends a leaf to the block's merkle tree and returns its place
-      /// in it (0 for the block's first). From the merkle service and
-      /// nobody else (gofractally/psibase#2447): that service forms the
-      /// leaf of a merkle event, numbers it and keeps it; the tree of the
-      /// block, which transact reads into the header, is kept here.
-      std::uint32_t merkleLeaf(psibase::Checksum256 leaf);
-
-      /// Returns the current event merkle root
-      ///
-      /// This must be called by transact in every transaction that
-      /// sends merkle events. After it is called, no more merkle events
-      /// can be sent. transact is responsible for storing the merkle
-      /// root in the block header.
-      psibase::Checksum256 saveMerkle();
 
       EventTable openEvents(EventDb db, psibase::KvMode mode)
       {
@@ -210,16 +197,6 @@ namespace UserService
                psibase::abortMessage("Invalid event db");
          }
       }
-
-      /// Resets merkle state for a new block
-      void startBlock();
-
-      /// Asks to be called (`blockStart`) at the start of each block, or
-      /// to be called no more. From the merkle service and nobody else:
-      /// it asks when it is installed with that action. A block cannot
-      /// start if that call fails, so a service that has asked must keep
-      /// the action for as long as it is registered.
-      void callAtBlockStart(bool enable);
 
       /// Forwards to event-index::sync
       void sync();
@@ -241,10 +218,6 @@ namespace UserService
                 method(addCompositeIndex, db, service, event, column, second),
                 method(addGroupIndex, db, service, event, attr(name, utf8), members, second),
                 method(event, db, type, rawData),
-                method(merkleLeaf, leaf),
-                method(saveMerkle),
-                method(startBlock),
-                method(callAtBlockStart, enable),
                 method(sync),
                 method(deliver, blockNum, first, events, maxDynamicData(0xffffffff)))
    PSIBASE_REFLECT_TABLES(EventConfig, EventConfig::Tables, EventConfig::WriteOnly)

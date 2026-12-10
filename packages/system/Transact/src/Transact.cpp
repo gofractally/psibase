@@ -243,11 +243,6 @@ namespace SystemService
       // resource service accounts it on the capacity curve and charges
       // nobody (gofractally/psibase#2437).
 
-      if (auto eventIndexer = open<EventIndexerTable>().get({}))
-      {
-         to<EventIndexerInterface>(eventIndexer->service).startBlock();
-      }
-
       Tables tables(Transact::service);
 
       // Add head block to BlockSummaryTable; processTransaction uses it to
@@ -430,6 +425,38 @@ namespace SystemService
       if (added)
          add(added->service);
       return names.size();
+   }
+
+   namespace
+   {
+      // The row as it is, or its defaults; and the handle to write it back.
+      std::pair<psibase::UniqueKvHandle, IndexConfigRow> indexConfig()
+      {
+         psibase::UniqueKvHandle native{kvOpen(DbId::native, {}, KvMode::readWrite)};
+         auto row = kvGet<IndexConfigRow>(native, IndexConfigRow::key()).value_or(IndexConfigRow{});
+         return {std::move(native), row};
+      }
+   }  // namespace
+
+   void Transact::setEventRootService(std::optional<AccountNumber> service)
+   {
+      check(getSender() == getReceiver(), "Wrong sender");
+      auto _             = recurse();
+      auto [native, row] = indexConfig();
+      row.eventRootService = service.value_or(AccountNumber{});
+      // The node checks the row when it is written.
+      kvPut(native, IndexConfigRow::key(), row);
+   }
+
+   void Transact::setCannotFailEventLimits(uint32_t perTransaction, uint32_t perBlock)
+   {
+      check(getSender() == getReceiver(), "Wrong sender");
+      auto _             = recurse();
+      auto [native, row] = indexConfig();
+      row.maxCannotFailEventsPerTransaction = perTransaction;
+      row.maxCannotFailEventsPerBlock       = perBlock;
+      // The node checks the row when it is written.
+      kvPut(native, IndexConfigRow::key(), row);
    }
 
    void Transact::setMaxServicesPerTransaction(uint32_t count)
@@ -1197,22 +1224,6 @@ namespace SystemService
    // in processTransactionImpl's frame they would be on the stack under
    // everything that function calls, the check of authority among it.
    //
-   // THE SYSTEM'S OWN WRITE. The indexer stores the block's merkle tree,
-   // which has grown by the transaction's merkle events, and this runs
-   // after the transaction was settled (`finishTx`), so nobody is charged
-   // for it (gofractally/psibase#2437: the user's storage is what was
-   // counted up to the return of its last action). The tree is the
-   // block's and is emptied at the next block's start; what a merkle
-   // event should cost its sender is gofractally/psibase#2405's to say.
-   [[gnu::noinline]] static void saveEventMerkleRoot(AccountNumber indexer)
-   {
-      auto mroot       = to<EventIndexerInterface>(indexer).saveMerkle();
-      auto statusTable = Native::tables().open<StatusTable>();
-      auto status      = statusTable.get({}).value();
-      status.current.eventMerkleRoot = mroot;
-      statusTable.put(status);
-   }
-
    static ActionResults processTransactionImpl(
        psio::pssz_view<psio::shared_pssz<psibase::Transaction>> arg,
        bool                                                          speculative)
@@ -1355,16 +1366,6 @@ namespace SystemService
          to<VirtualServer>().finishTx(storedByAction, stored.system);
       }
 
-      if (auto eventIndexer = tables.open<EventIndexerTable>().get({}))
-      {
-         // Events were already indexed before useCpuSys, which is intentional because we want to bill CPU time for event
-         // indexing. However, if indexing is done before useCpuSys, then the event(s) emitted by useCpuSys and finishTx
-         // don't get indexed (or billed).
-         //
-         // Therefore, we do one more event indexer sync, which will only index the new events (and uses
-         // cached service schemas so isn't as expensive).
-         saveEventMerkleRoot(eventIndexer->service);
-      }
 
       // What was stored after the reading settlement was given: a credit
       // row settlement made, the block's event merkle tree. Nobody's

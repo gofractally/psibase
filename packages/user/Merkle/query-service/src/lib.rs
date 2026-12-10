@@ -5,9 +5,52 @@
 //! (privacy page). Its proof is given to anyone, with no session: its
 //! readers are other chains and relayers, which cannot sign in.
 
-use merkle::tables::{BlockTable, ByKeyTable, EventRow, EventTable, HashTable};
-use merkle_core::{leaf_hash, Leaf, Receipt};
-use psibase::{AccountNumber, Checksum256, DbId, KvHandle, KvMode, StatusRow, Table};
+use merkle_core::index::Store;
+use merkle_core::{handler, index, leaf_hash, Leaf, Receipt};
+use psibase::{AccountNumber, Checksum256, DbId, KvHandle, KvMode, StatusRow};
+
+/// THE MERKLE INDEX'S ROWS, READ ONLY: the database of the index thread
+/// the merkle service runs on (gofractally/psibase#2405), under that
+/// service's account. A query reads it as of the head block, the same
+/// block as the chain state it reads: the head's own events, its root in
+/// its header and the paths under it are there together.
+struct Rows(KvHandle);
+
+fn kept_rows() -> Rows {
+    Rows(KvHandle::new(DbId::Events1, &psio::to_key(&merkle::SERVICE), KvMode::Read))
+}
+
+impl Store for Rows {
+    fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
+        psibase::kv_get_bytes(&self.0, key)
+    }
+    fn put(&mut self, _key: &[u8], _value: &[u8]) {}
+    fn remove(&mut self, _key: &[u8]) {}
+    fn first_from(&self, key: &[u8], prefix: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+        let value = psibase::kv_greater_equal_bytes(&self.0, key, prefix.len() as u32)?;
+        Some((psibase::get_key_bytes(), value))
+    }
+    fn last_under(&self, prefix: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+        let value = psibase::kv_max_bytes(&self.0, prefix)?;
+        Some((psibase::get_key_bytes(), value))
+    }
+}
+
+/// One event as the index keeps it.
+#[derive(Debug, Clone)]
+pub struct EventRow {
+    pub block: u32,
+    pub event: u32,
+    pub emitter: AccountNumber,
+    pub key: Vec<u8>,
+    pub value: Vec<u8>,
+    pub expires: i64,
+}
+
+fn event_row(block: u32, event: u32) -> Option<EventRow> {
+    let (leaf, expires) = index::kept(&kept_rows(), block, event)?;
+    Some(EventRow { block, event, emitter: leaf.emitter, key: leaf.key, value: leaf.value, expires })
+}
 
 /// THE HEADER OF A BLOCK, as its packed bytes lie in the block log: read
 /// with the `db` service's `blockHeader`, which gives any service a
@@ -51,19 +94,14 @@ pub struct LeafSeen {
     pub hash: String,
 }
 
-fn events() -> EventTable {
-    EventTable::with_service(merkle::SERVICE)
-}
-
 fn count_in(block: u32) -> u32 {
-    BlockTable::with_service(merkle::SERVICE).get_index_pk().get(&block).map_or(0, |row| row.count)
+    handler::count(&kept_rows(), block)
 }
 
 /// The emitters and leaf hashes of a block's merkle events, in order.
 fn block_leaves(block: u32, count: u32) -> Option<Vec<(AccountNumber, Checksum256)>> {
-    let table = HashTable::with_service(merkle::SERVICE);
-    let index = table.get_index_pk();
-    (0..count).map(|event| index.get(&(block, event)).map(|row| (row.emitter, row.hash))).collect()
+    let rows = kept_rows();
+    (0..count).map(|event| handler::hashed(&rows, block, event).map(|row| (row.emitter, row.hash))).collect()
 }
 
 fn block_hashes(block: u32, count: u32) -> Option<Vec<Checksum256>> {
@@ -103,10 +141,8 @@ pub struct EventSeen {
 }
 
 pub fn block_events_full(block: u32) -> Vec<EventSeen> {
-    let table = events();
-    let index = table.get_index_pk();
     (0..count_in(block))
-        .filter_map(|event| index.get(&(block, event)))
+        .filter_map(|event| event_row(block, event))
         .map(|row| EventSeen {
             event: row.event,
             emitter: row.emitter,
@@ -120,15 +156,7 @@ pub fn block_events_full(block: u32) -> Vec<EventSeen> {
 
 /// The events kept under (emitter, key), oldest first; the last 100.
 pub fn events_under(emitter: AccountNumber, key: &[u8]) -> Vec<EventName> {
-    let mut names: Vec<EventName> = ByKeyTable::with_service(merkle::SERVICE)
-        .get_index_pk()
-        .range((emitter, key.to_vec(), 0, 0)..=(emitter, key.to_vec(), u32::MAX, u32::MAX))
-        .rev()
-        .take(MAX_LIST)
-        .map(|row| EventName { block: row.block, event: row.event })
-        .collect();
-    names.reverse();
-    names
+    index::all_under(&kept_rows(), emitter, key, MAX_LIST).into_iter().map(|(block, event)| EventName { block, event }).collect()
 }
 
 /// THE PROOF OF ONE EVENT, as a receipt's text: the event at
@@ -137,13 +165,13 @@ pub fn events_under(emitter: AccountNumber, key: &[u8]) -> Vec<EventName> {
 /// published.
 pub fn proof_at(emitter: AccountNumber, key: &[u8], block: u32, event: u32) -> Result<String, String> {
     const KEPT: &str = "the block's events are not kept on this node";
-    let Some(row) = events().get_index_pk().get(&(block, event)) else {
+    let Some(row) = event_row(block, event) else {
         return Err("there is no such event under this emitter and key".into());
     };
     if row.emitter != emitter || row.key != key {
         return Err("there is no such event under this emitter and key".into());
     }
-    if leaf_hash(&as_leaf(&row)) != HashTable::with_service(merkle::SERVICE).get_index_pk().get(&(block, event)).map_or([0u8; 32], |hash| hash.hash) {
+    if leaf_hash(&as_leaf(&row)) != handler::hashed(&kept_rows(), block, event).map_or([0u8; 32], |hash| hash.hash) {
         return Err(KEPT.into());
     }
     let count = count_in(block);
@@ -470,11 +498,14 @@ pub fn checkpoint_proven(number: u32, changes_known: u32) -> Result<CheckpointPr
     let status = status()?;
     // The range-root leaf: emitter merkle, key the checkpoint's number.
     let key = merkle_core::range::range_root_key(number);
-    let row = events().get_index_pk().get(&(number, 0)).filter(|row| row.emitter == merkle::SERVICE && row.key == key).ok_or("that block is not a checkpoint with a range root")?;
+    // It is the LAST leaf of the checkpoint block: appended when the
+    // block ended, after the block's own events.
+    let place = index::latest(&kept_rows(), merkle::SERVICE, &key).filter(|(block, _)| *block == number).map(|(_, event)| event).ok_or("that block is not a checkpoint with a range root")?;
+    let row = event_row(number, place).filter(|row| row.emitter == merkle::SERVICE && row.key == key).ok_or("that block is not a checkpoint with a range root")?;
     let range_root: Checksum256 = row.value.clone().try_into().map_err(|_| "the range root kept is not a hash")?;
     let count = count_in(number);
     let hashes = block_hashes(number, count).ok_or("the checkpoint block's events are not kept on this node")?;
-    let siblings = merkle_core::path(&hashes, 0).ok_or("the checkpoint block's events are not kept on this node")?;
+    let siblings = merkle_core::path(&hashes, place as usize).ok_or("the checkpoint block's events are not kept on this node")?;
 
     // The first block at or after the checkpoint with a confirm.
     let confirm_bytes = record_from(DbId::BlockConfirm, number).ok_or("this node holds no proof yet that the checkpoint block is irreversible")?;
@@ -517,7 +548,7 @@ pub fn checkpoint_proven(number: u32, changes_known: u32) -> Result<CheckpointPr
         partitionRoots: vec![merkle_core::partition_root(count as u64, merkle_core::root(&hashes))],
         headers,
         confirm,
-        path: EventPath { event: 0, partition: 0, count, siblings },
+        path: EventPath { event: place as u16, partition: 0, count, siblings },
     };
     Ok(CheckpointProven { number, claim: merkle_core::hex(&psio::to_pssz(&RelayClaim::Checkpoint(claim))), proof: merkle_core::hex(&psio::to_pssz(&RelayProof::Checkpoint(proof))) })
 }
@@ -594,7 +625,7 @@ pub fn block_events_proven(emitter: AccountNumber, keys: &[Vec<u8>]) -> EventsAn
             answer.waiting.push(waiting("there is no event under this emitter and key yet"));
             continue;
         };
-        let Some(row) = events().get_index_pk().get(&(name.block, name.event)) else {
+        let Some(row) = event_row(name.block, name.event) else {
             answer.waiting.push(waiting("the event is not kept on this node"));
             continue;
         };
@@ -665,11 +696,7 @@ pub fn proofs(emitter: AccountNumber, keys: &[Vec<u8>], changes_known: u32, chec
 }
 
 fn range_length_now() -> u32 {
-    use merkle::tables::RangeLengthTable;
-    match RangeLengthTable::with_service(merkle::SERVICE).get_index_pk().get(&()) {
-        Some(row) if merkle_core::range::is_range_length(row.length) => row.length,
-        _ => merkle_core::range::DEFAULT_RANGE,
-    }
+    handler::range_length(&kept_rows())
 }
 
 /// THE EVENTS UNDER THESE KEYS OF ONE EMITTER, PROVEN TO THEIR RANGE
@@ -679,7 +706,6 @@ fn range_length_now() -> u32 {
 /// the range root of the checkpoint after the block. Chain state only:
 /// whether that checkpoint is final is not said here.
 pub fn events_proven(emitter: AccountNumber, keys: &[Vec<u8>]) -> EventsAnswer {
-    use merkle::tables::{RangeLeafTable, RangeRootTable};
     use merkle_core::range::{checkpoint_after, range_path, range_root};
     use relay_core::{EventPath, EventsClaim, EventsProof, RelayClaim, RelayProof};
 
@@ -699,7 +725,7 @@ pub fn events_proven(emitter: AccountNumber, keys: &[Vec<u8>]) -> EventsAnswer {
             answer.waiting.push(waiting("there is no event under this emitter and key yet", 0));
             continue;
         };
-        let Some(row) = events().get_index_pk().get(&(name.block, name.event)) else {
+        let Some(row) = event_row(name.block, name.event) else {
             answer.waiting.push(waiting("the event is not kept on this node", 0));
             continue;
         };
@@ -721,7 +747,7 @@ pub fn events_proven(emitter: AccountNumber, keys: &[Vec<u8>]) -> EventsAnswer {
             wait(&mut answer, "the checkpoint after the event's block has not been produced yet", checkpoint);
             continue;
         }
-        let Some(root) = RangeRootTable::with_service(merkle::SERVICE).get_index_pk().get(&checkpoint) else {
+        let Some(root) = handler::range_root(&kept_rows(), checkpoint) else {
             wait(&mut answer, "this node keeps no range root for the event's checkpoint", checkpoint);
             continue;
         };
@@ -731,8 +757,8 @@ pub fn events_proven(emitter: AccountNumber, keys: &[Vec<u8>]) -> EventsAnswer {
         }
         // The range's leaves: each block's event root; zero where none is kept.
         let first = checkpoint - length;
-        let leaf_table = RangeLeafTable::with_service(merkle::SERVICE);
-        let leaves: Vec<Checksum256> = (first..checkpoint).map(|number| leaf_table.get_index_pk().get(&number).map_or([0u8; 32], |row| row.root)).collect();
+        let index_rows = kept_rows();
+        let leaves: Vec<Checksum256> = (first..checkpoint).map(|number| handler::range_leaf(&index_rows, number).unwrap_or([0u8; 32])).collect();
         let count = count_in(block);
         let hashes = block_hashes(block, count);
         let place = (block - first) as usize;

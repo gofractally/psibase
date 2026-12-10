@@ -740,18 +740,8 @@ fn a_freeze_a_proof_and_stated_terms_on_a_chain(chain: psibase::Chain) -> Result
     let data = psio::pjson::to_pjson(&7u32);
     let proven = b.transfer(token, Address::own(bob), Address::own(carol), 3.into(), "for the bridge".into(), data.clone(), FLAG_PROVE, 0);
     assert!(proven.trace.error_text().is_none());
-    fn events(action: &ActionTrace, found: &mut Vec<Vec<u8>>) {
-        if action.action.service == account!("merkle") && action.action.method == MethodNumber::from("emit") {
-            found.push(action.action.rawData.to_vec());
-        }
-        for inner in &action.inner_traces {
-            if let InnerTraceEnum::ActionTrace(inner) = &inner.inner {
-                events(inner, found);
-            }
-        }
-    }
-    let mut found = Vec::new();
-    proven.trace.action_traces.iter().for_each(|action| events(action, &mut found));
+    // (key, then value: what the event's name and its bytes are.)
+    let found: Vec<Vec<u8>> = super::tests::merkle_events(&chain).into_iter().map(|(key, value)| [key, value].concat()).collect();
     assert_eq!(found.len(), 1, "one merkle event");
     let has = |needle: &[u8]| found[0].windows(needle.len()).any(|w| w == needle);
     assert!(has(b"for the bridge") && has(&data), "the memo and the data");

@@ -1723,15 +1723,12 @@ TEST_CASE("events: a first event makes no row: init made them")
    CHECK(merkle->nextEventNumber == 1);
    REQUIRE(!!next(EventDb::historyEvent));
 
-   // A MERKLE EVENT IS NOT EMITTED HERE ANY MORE: a service emits one with
-   // `merkle.emit`, which hands this service the leaf (`merkleLeaf`). An
-   // ordinary account that asks this service for one is refused, and the
-   // row is as `init` made it.
+   // A MERKLE EVENT IS NOT EMITTED HERE: it is an index request to the
+   // merkle service. An account that asks this service for one is refused,
+   // and the row is as `init` made it.
    auto alice = chain.from(chain.addAccount("alice"));
    CHECK(alice.to<Events>()
              .event(EventDb::merkleEvent, MethodNumber{"first"}, std::vector<char>{})
              .failed("a merkle event is emitted with merkle.emit"));
    CHECK(next(EventDb::merkleEvent)->nextEventNumber == 1);
-   // Nor can it put a leaf under the block's root itself.
-   CHECK(alice.to<Events>().merkleLeaf(Checksum256{}).failed("wrong sender"));
 }
