@@ -79,7 +79,7 @@ const Help = ({ about, children }: { about: string; children: string }) => {
     );
 };
 
-/** A network's mark: its picture where this device holds the proven one, else its first letter on a colour made from its id. */
+/** A network's mark: its picture where the plugin answered one, else its first letter on a colour made from its id. */
 export const Mark = ({ name, chain, picture = "", large = false }: { name: string; chain: string; picture?: string; large?: boolean }) =>
     picture ? (
         <img src={picture} alt="" className={`shrink-0 rounded-2xl object-cover ${large ? "size-14" : "size-11"}`} data-testid="network-picture" />
@@ -162,19 +162,19 @@ const Facts = ({ network, since, now }: { network: Network; since: Since | null;
     </dl>
 );
 
-/** The network with its picture, where this device has none yet and the person (signed in) has allowed its host: see `fetchPicture`. */
+/** The network with its picture, asked for the person signed in: see `fetchPicture`. */
 const usePictured = (relay: Relay, network: Network | undefined, user: string | undefined): Network | undefined => {
     const [picture, setPicture] = useState("");
-    const [channel, logo, has] = [network?.channel ?? "", network?.logo ?? "", !!network?.picture];
+    const [channel, hasLogo] = [network?.channel ?? "", !!network?.hasLogo];
     useEffect(() => {
         setPicture("");
-        if (!user || !channel || !logo || has) return;
+        if (!user || !channel || !hasLogo) return;
         let on = true;
-        void relay.fetchPicture({ channel, logo }).then((got) => on && setPicture(got));
+        void relay.fetchPicture({ channel, hasLogo }).then((got) => on && setPicture(got));
         return () => {
             on = false;
         };
-    }, [relay, user, channel, logo, has]);
+    }, [relay, user, channel, hasLogo]);
     return network && picture ? { ...network, picture } : network;
 };
 
@@ -483,7 +483,7 @@ export const AddNetwork = ({
                             <Help about="Before you connect">{W.FOUND_HELP}</Help>
                         </h2>
                         <div className="flex items-start gap-3">
-                            <Mark name={W.foundName(found)} chain={found.chain} picture={found.picture} large />
+                            <Mark name={W.foundName(found)} chain={found.chain} large />
                             <div className="min-w-0 space-y-0.5">
                                 <p className="text-xl font-semibold" data-testid="found-name">
                                     {W.foundName(found)}

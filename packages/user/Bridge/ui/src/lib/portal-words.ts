@@ -41,6 +41,14 @@ export const CREATE = "Create";
 export const RELAY_NOT_READY = `The relay to this ${NETWORK} is not in use.`;
 /** The relay app's own page for a network to be added, on this network, the address filled in (a visit with no request behind it). */
 export const relayAdd = (address: string) => `/add?${new URLSearchParams({ address })}`;
+/** A picture as the plugin answers it (`logo`), as an address a page can draw; "" for no bytes or a kind that is no picture. */
+export const pictureOf = (logo: { image?: string; content_type?: string } | null | undefined): string => {
+    const pairs = logo?.image?.match(/[0-9a-fA-F]{2}/g) ?? [];
+    if (!pairs.length || !["image/png", "image/jpeg", "image/webp"].includes(logo?.content_type ?? "")) return "";
+    let text = "";
+    for (const pair of pairs) text += String.fromCharCode(parseInt(pair, 16));
+    return `data:${logo!.content_type};base64,${btoa(text)}`;
+};
 /** THE MARK'S COLOUR, made from an id (a network's, or a token's name): the same everywhere, as on the relay app's page. */
 export const HUES = ["bg-sky-600", "bg-emerald-600", "bg-violet-600", "bg-amber-600", "bg-rose-600", "bg-teal-600", "bg-indigo-600", "bg-fuchsia-600"] as const;
 export const hueOf = (chain: string) => HUES[(parseInt(chain.slice(0, 6) || "0", 16) || 0) % HUES.length];

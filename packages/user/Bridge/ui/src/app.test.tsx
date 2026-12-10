@@ -458,8 +458,8 @@ describe("the Token Bridge's front page", () => {
         const plugin = new FakePlugin("alice");
         const token = { token: 7, token_name: "CFE", received_here: false, home_name: "", home_issuer: "", standing: "60.00", sent: "3", sent_amount: "155.00", received: "1", received_amount: "40.00", returned: "0", returned_amount: "0.00", sent_today: "0", sent_amount_today: "0.00", received_today: "0", received_amount_today: "0.00" };
         plugin.networkRows = [
-            { chain: THERE, name: "closed-net", name_time: 1, same_name: false, provider: PROVIDER, status: "connected", changes: 0, last_update: 0, tokens: [token, { ...token, token: 12, token_name: "bridge.closed.TEA", received_here: true, standing: "2.50", sent: "0", received: "2", received_amount: "2.50" }], sent: "3", received: "3" },
-            { chain: THIRD, name: "", name_time: 0, same_name: false, provider: "", status: "proposed", changes: 0, last_update: 0, tokens: [], sent: "0", received: "0" },
+            { chain: THERE, name: "closed-net", name_time: 1, same_name: false, provider: PROVIDER, status: "connected", logo: "ab".repeat(20), changes: 0, last_update: 0, tokens: [token, { ...token, token: 12, token_name: "bridge.closed.TEA", received_here: true, standing: "2.50", sent: "0", received: "2", received_amount: "2.50" }], sent: "3", received: "3" },
+            { chain: THIRD, name: "", name_time: 0, same_name: false, provider: "", status: "proposed", logo: "", changes: 0, last_update: 0, tokens: [], sent: "0", received: "0" },
         ];
         return plugin;
     };
@@ -491,6 +491,25 @@ describe("the Token Bridge's front page", () => {
         document.body.innerHTML = "";
         await show(new FakePlugin("alice"));
         expect(words(section("tokens"))).toBe("Tokens No token has crossed yet. Yours can be the first.");
+    });
+    it("A NETWORK'S PICTURE in the line is what the plugin answers for it (the relay app fetched and checked it); a refusal or no bytes: its letter, without a word; nobody signed in: nothing is asked", async () => {
+        const plugin = withNetworks();
+        await show(plugin);
+        expect(plugin.made("logo")).toEqual([{ chain: THERE }]);
+        expect(one("send-to-picture")).toBeNull();
+        expect(all("send-to-network").map(words)).toEqual(["C closed-net"]);
+        await act(async () => root?.unmount());
+        document.body.innerHTML = "";
+        const allowed = withNetworks();
+        allowed.logos[THERE] = { image: "89504E470102", content_type: "image/png" };
+        await show(allowed);
+        expect(one("send-to-picture")!.getAttribute("src")).toBe(`data:image/png;base64,${btoa("\x89PNG\x01\x02")}`);
+        await act(async () => root?.unmount());
+        document.body.innerHTML = "";
+        const out = withNetworks();
+        out.user = "";
+        await show(out);
+        expect(out.made("logo")).toEqual([]);
     });
     it("NO RELAY to the network typed: asked whether to create one; Create goes to the relay app's own page with the address and the way back to this form; nothing is sent", async () => {
         const plugin = new FakePlugin("alice");

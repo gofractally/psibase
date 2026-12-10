@@ -210,6 +210,8 @@ struct Host {
     /// What the relay app answers when asked for a connection to the network at an address (none: it has none), and what it was asked.
     relay_needs: BTreeMap<String, Option<relay_client_api::Network>>,
     relay_asked: Vec<(String, String)>,
+    /// The channels whose picture relay's plugin was asked for.
+    relay_logo_asked: Vec<Vec<u8>>,
     opened: Vec<u32>,
     endorsed: Vec<String>,
     deposits: BTreeMap<u32, u64>,
@@ -310,6 +312,7 @@ impl Host {
             relay_networks: Vec::new(),
             relay_needs: BTreeMap::new(),
             relay_asked: Vec::new(),
+            relay_logo_asked: Vec::new(),
             opened: Vec::new(),
             endorsed: vec![there(), third()],
             deposits: BTreeMap::new(),
@@ -857,6 +860,11 @@ impl Host {
                 let a: c::networks = psio::from_pssz(&envelope.body).unwrap();
                 assert!(a.first <= 100, "at most a hundred are asked for at a time");
                 (OK, psio::to_pssz(&relay_client_api::Networks { rows: self.relay_networks.clone(), more: false }))
+            }
+            "logo" => {
+                let a: c::logo = psio::from_pssz(&envelope.body).unwrap();
+                self.relay_logo_asked.push(a.channel.clone());
+                (OK, psio::to_pssz(&relay_client_api::Logo { image: vec![0x89, 0x50, 0x4e, 0x47], content_type: "image/png".to_string() }))
             }
             "need" => {
                 let a: c::need = psio::from_pssz(&envelope.body).unwrap();
@@ -2996,6 +3004,14 @@ fn a_relay_to_a_network_is_the_relay_apps_to_answer_and_to_make_and_the_bridge_s
     host.view("relay_to", psio::to_pssz(&("closed.example:8843".to_string(), there(), "/".to_string()))).unwrap();
     assert_eq!(host.providers.get(&there()).map(String::as_str), Some("closed.example:8843"));
     host.relay_asked.pop();
+    // A NETWORK'S PICTURE is the relay app's to fetch and check: asked by the channel relay lists for that network; a
+    // network relay does not list is asked of nobody.
+    host.relay_networks = vec![relay_client_api::Network { channel: vec![0xc7; 32], chain: logic::chain_id(&there()).unwrap().to_vec(), endorsed: true, logo: vec![1; 32], ..Default::default() }];
+    let logo: bridge_client_plugin::api::Logo = psio::from_pssz(&host.view("logo", psio::to_pssz(&(there(),))).unwrap()).unwrap();
+    assert_eq!((logo.image.as_slice(), logo.content_type.as_str()), (&[0x89u8, 0x50, 0x4e, 0x47][..], "image/png"));
+    assert_eq!(host.relay_logo_asked, vec![vec![0xc7; 32]]);
+    let none: bridge_client_plugin::api::Logo = psio::from_pssz(&host.view("logo", psio::to_pssz(&("dd".repeat(32),))).unwrap()).unwrap();
+    assert!(none.image.is_empty() && host.relay_logo_asked.len() == 1);
     // What is no address never reaches the relay app; nothing was signed and no transaction opened.
     assert_eq!(ask(&mut host, "not an address"), Err("a network's address is a host's name, as in closed.localhost or example.org:8443".to_string()));
     assert_eq!(host.applied.len(), signed);

@@ -36,8 +36,8 @@ class Fake implements Plugin {
     afterConnect: Row | null = row({ channel: "44".repeat(32) });
     finishBack = "";
     ownName = "open-net";
-    /** What the plugin's `logo` answers (bytes as carried), where the person has allowed the network's branding host; "": refused. */
-    logoBytes = "";
+    /** What the plugin's `logo` answers (the image as carried, and its kind); null: refused (the host is not on the person's list). */
+    logo: { image: string; content_type: string } | null = null;
     connectFails = "";
     calls: { method: string; args: Record<string, unknown> }[] = [];
     constructor(private user: string) {}
@@ -64,8 +64,8 @@ class Fake implements Plugin {
             case "network":
                 return this.afterConnect;
             case "logo":
-                if (!this.logoBytes) throw new Error("not-allowed: branding.closed.example:8843 is not on your list of outside hosts");
-                return this.logoBytes;
+                if (!this.logo) throw new Error("not-allowed: branding.closed.example:8843 is not on your list of outside hosts");
+                return this.logo;
             case "own_claim":
                 return hex("claim-of-open-net");
             case "export_name":
@@ -89,7 +89,6 @@ const letters = (said: string) => Uint8Array.from(said, (c) => c.charCodeAt(0));
 const NAMES: Record<string, string> = { "closed.example:8843": "closed-net", "unnamed.example": "" };
 let windowsAsked: string[] = [];
 let windowSays: NoAnswer | null = null;
-let windowLogo = new Uint8Array();
 /** What was handed to the other network's window to connect this network there, and what that window answers. */
 let handedThere: { address: string; claim: string; name: string }[] = [];
 let thereSays: NoAnswer | null = null;
@@ -102,7 +101,7 @@ const exchange: Exchange = async (address, said) => {
     windowsAsked.push(address);
     if (windowSays) throw windowSays;
     if (!(address in NAMES)) throw new NoAnswer("failed", "nothing there");
-    return { relay: 1, type: "offered", id: "x", claim: letters(address), name: letters(NAMES[address]), logo: windowLogo };
+    return { relay: 1, type: "offered", id: "x", claim: letters(address), name: letters(NAMES[address]) };
 };
 const relayOf = (plugin: Plugin) => relayWith(plugin, exchange);
 
@@ -140,7 +139,6 @@ beforeEach(() => {
     document.body.innerHTML = "";
     windowsAsked = [];
     windowSays = null;
-    windowLogo = new Uint8Array();
     handedThere = [];
     thereSays = null;
     window.localStorage.clear();
@@ -301,60 +299,40 @@ describe("add a network", () => {
         expect(words(one("done-text"))).toBe("closed-net is connected, both ways.");
     });
 
-    it("ITS PICTURE is shown only if the bytes its window handed over hash to what its name's proof says; it is then kept for its card; anything else is the neutral mark", async () => {
-        const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
-        const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", png)), (b) => b.toString(16).padStart(2, "0")).join("");
+    it("ITS PICTURE is what the relay app's plugin answers (`logo`: the image and its kind), asked for the person signed in; no bytes, a refusal or another kind: the neutral mark, without a word; the page checks and keeps nothing", async () => {
+        const png = [0x89, 0x50, 0x4e, 0x47, 1, 2, 3];
         const plugin = new Fake("alicedemo");
-        plugin.says["closed.example:8843"] = { ...there, logo: hash.toUpperCase() };
-        windowLogo = png;
-        await draw(<AddNetwork relay={relayOf(plugin)} signIn={() => {}} host={HOST} address="closed.example:8843" />);
-        await submit(one("add-form"));
-        expect(one("network-picture")!.getAttribute("src")).toBe(`data:image/png;base64,${btoa(String.fromCharCode(...png))}`);
-        expect(one("network-mark")).toBeNull();
-        // Its card afterwards, on this device: the row names the same hash.
-        await act(async () => root?.unmount());
-        document.body.innerHTML = "";
-        plugin.rows = [row({ logo: hash } as Partial<Row>)];
-        await draw(<Networks relay={relayOf(plugin)} now={NOW} />);
-        expect(one("network-picture")).not.toBeNull();
-        // ANOTHER DEVICE, which did not look the network up: the neutral mark, and the plugin is asked (it fetches through
-        // the host's `outside` call, only where the person allowed that host). Refused: the mark stays, without a word.
-        window.localStorage.clear();
-        await act(async () => root?.unmount());
-        document.body.innerHTML = "";
+        plugin.rows = [row({ logo: "AB".repeat(20) } as Partial<Row>)];
+        // Refused (the person has not allowed that network's host): the mark.
         await draw(<Networks relay={relayOf(plugin)} now={NOW} />);
         expect(plugin.asked("logo")).toEqual([{ channel: "11".repeat(32) }]);
         expect(one("network-picture")).toBeNull();
-        expect(document.body.textContent).not.toMatch(/outside|allowed|list/i);
-        // ALLOWED: the bytes hash to what the name's proof says, and the picture is shown; signed out, nothing is asked.
-        await act(async () => root?.unmount());
-        document.body.innerHTML = "";
-        plugin.logoBytes = Array.from(png, (b) => b.toString(16).padStart(2, "0")).join("").toUpperCase();
-        await draw(<Networks relay={relayOf(plugin)} now={NOW} />);
-        expect(one("network-picture")).not.toBeNull();
-        window.localStorage.clear();
-        await act(async () => root?.unmount());
-        document.body.innerHTML = "";
-        const visitor = new Fake("");
-        visitor.rows = plugin.rows;
-        visitor.logoBytes = plugin.logoBytes;
-        await draw(<Networks relay={relayOf(visitor)} now={NOW} />);
-        expect(visitor.asked("logo")).toEqual([]);
-        expect(one("network-picture")).toBeNull();
-        plugin.logoBytes = "";
-        // OTHER BYTES than the proof names (or a row that names another picture): the neutral mark.
-        await act(async () => root?.unmount());
-        document.body.innerHTML = "";
-        plugin.rows = [row({ logo: "ab".repeat(32) } as Partial<Row>)];
-        await draw(<Networks relay={relayOf(plugin)} now={NOW} />);
-        expect(one("network-picture")).toBeNull();
-        await act(async () => root?.unmount());
-        document.body.innerHTML = "";
-        windowLogo = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 9, 9, 9]);
-        await draw(<AddNetwork relay={relayOf(plugin)} signIn={() => {}} host={HOST} address="closed.example:8843" />);
-        await submit(one("add-form"));
-        expect(one("network-picture")).toBeNull();
         expect(words(one("network-mark"))).toBe("C");
+        expect(document.body.textContent).not.toMatch(/outside|allowed|list/i);
+        // Answered: drawn as it is.
+        await act(async () => root?.unmount());
+        document.body.innerHTML = "";
+        plugin.logo = { image: png.map((b) => b.toString(16).padStart(2, "0")).join("").toUpperCase(), content_type: "image/png" };
+        await draw(<Networks relay={relayOf(plugin)} now={NOW} />);
+        expect(one("network-picture")!.getAttribute("src")).toBe(`data:image/png;base64,${btoa(String.fromCharCode(...png))}`);
+        expect(window.localStorage.length).toBe(0);
+        // A kind that is no picture, or no bytes: the mark.
+        for (const logo of [{ image: plugin.logo.image, content_type: "text/html" }, { image: "", content_type: "" }]) {
+            await act(async () => root?.unmount());
+            document.body.innerHTML = "";
+            plugin.logo = logo;
+            await draw(<Networks relay={relayOf(plugin)} now={NOW} />);
+            expect(one("network-picture")).toBeNull();
+        }
+        // A row whose name proof names no picture, and a visitor: nothing is asked.
+        for (const [who, rows] of [["alicedemo", [row({})]], ["", plugin.rows]] as const) {
+            await act(async () => root?.unmount());
+            document.body.innerHTML = "";
+            const other = new Fake(who);
+            other.rows = [...rows];
+            await draw(<Networks relay={relayOf(other)} now={NOW} />);
+            expect(other.asked("logo")).toEqual([]);
+        }
     });
 
     it("a network with no name it can prove yet is connected without one; relay's row says it cannot be used yet: one plain line", async () => {
@@ -444,7 +422,6 @@ describe("add a network", () => {
         await act(async () => root?.unmount());
         document.body.innerHTML = "";
         windowSays = null;
-    windowLogo = new Uint8Array();
     window.localStorage.clear();
         const plugin = known(new Fake("alicedemo"));
         plugin.connectFails = "refused: Your account has no resources left.";
@@ -468,7 +445,7 @@ describe("the other network's window", () => {
         expect(opened).toEqual(["https://relay.closed.example:8843/offer.html"]);
         const [which, origin] = posted[0] as [{ id: string; type: string }, string];
         expect([which.type, origin]).toEqual(["which", "https://relay.closed.example:8843"]);
-        const offer = { relay: 1, type: "offered", id: which.id, claim: Uint8Array.from([1, 2]), name: new Uint8Array(), logo: new Uint8Array() };
+        const offer = { relay: 1, type: "offered", id: which.id, claim: Uint8Array.from([1, 2]), name: new Uint8Array() };
         // Another window, another origin, text for bytes: not read.
         heard({}, origin, offer);
         heard(peer, "https://relay.elsewhere.example", offer);
@@ -500,8 +477,8 @@ describe("the other network's window", () => {
         const id = "ab".repeat(12);
         expect(readMessage({ relay: 1, type: "which", id })).toEqual({ relay: 1, type: "which", id });
         expect(readMessage({ relay: 1, type: "which", id, more: 1 })).toBeNull();
-        expect(readMessage({ relay: 1, type: "offered", id, claim: new Uint8Array(), name: new Uint8Array(), logo: new Uint8Array() })).toBeNull();
-        expect(readMessage({ relay: 1, type: "offered", id, claim: Uint8Array.from([1]), name: new Uint8Array(), logo: new Uint8Array() })).not.toBeNull();
+        expect(readMessage({ relay: 1, type: "offered", id, claim: new Uint8Array(), name: new Uint8Array() })).toBeNull();
+        expect(readMessage({ relay: 1, type: "offered", id, claim: Uint8Array.from([1]), name: new Uint8Array() })).not.toBeNull();
         expect(readMessage({ bridge: 1, type: "which", id })).toBeNull();
         expect(readMessage({ relay: 1, type: "connect", id, claim: Uint8Array.from([1]), name: new Uint8Array() })).not.toBeNull();
         expect(readMessage({ relay: 1, type: "connect", id, claim: "01", name: "" })).toBeNull();

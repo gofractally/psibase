@@ -192,6 +192,8 @@ export type Methods = {
     arrived: { args: { to_chain: string; seq: number; by: string }; result: null };
     /** Is there a relay to the network at an address (`chain`: which network its own window said it is)? The relay app answers; where there is none it ends `needs-user` (relay's own page makes one). */
     relay_to: { args: { address: string; chain: string; back: string }; result: { chain: string; name: string; usable: boolean } };
+    /** A network's picture, fetched and checked by the relay app's plugin (through the person's allowed outside hosts where it must go there); no bytes: the neutral mark. */
+    logo: { args: { chain: string }; result: { image: Carried; content_type: string } };
     /** The other networks relay knows, each with the tokens that crossed: for anybody. */
     networks: { args: Record<string, never>; result: Network[] };
     /** What the bridge says of a token, named by its number or its symbol. Anyone may ask. */
@@ -276,6 +278,8 @@ export type Network = {
     same_name: boolean;
     provider: string;
     status: string;
+    /** Its name's proof names a picture (non-empty); what names it is relay's matter. */
+    logo: string;
     changes: number;
     /** When this network last took in something new from it (seconds since 1970, this network's clock); 0: nothing held. */
     last_update: number;

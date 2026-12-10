@@ -26,6 +26,7 @@ import {
     FORGOTTEN,
     FROM,
     HOW_IT_COMES_BACK,
+    HOW_IT_GOES,
     KEEP_THE_LINK,
     LET_IT_SEE,
     type LinkParts,
@@ -268,6 +269,27 @@ export const App = ({
         if (user !== undefined) readNetworks();
     }, [user, readNetworks]);
     useEffect(() => plugin.on("transfers_changed", readNetworks), [plugin, readNetworks]);
+    /**
+     * THE NETWORKS' PICTURES, for the person signed in: each asked of the plugin once (the relay app's plugin fetches
+     * and checks it, reaching the other network only through the person's allowed outside hosts). No bytes or a
+     * refusal: the neutral mark, without a word.
+     */
+    const [pictures, setPictures] = useState<Record<string, string>>({});
+    const picturesAsked = useRef(new Set<string>());
+    useEffect(() => {
+        if (!user) return;
+        for (const network of networks) {
+            if (!network.logo || !P.canSend(network) || picturesAsked.current.has(`${user}/${network.chain}`)) continue;
+            picturesAsked.current.add(`${user}/${network.chain}`);
+            plugin
+                .call("logo", { chain: network.chain })
+                .then((logo) => {
+                    const picture = P.pictureOf(logo);
+                    if (picture) setPictures((was) => ({ ...was, [network.chain]: picture }));
+                })
+                .catch(() => undefined);
+        }
+    }, [plugin, user, networks]);
     const [copied, setCopied] = useState(false);
     const myAddress = user ? P.addressOf(user, window.location.host.split(".").slice(1).join(".")) : "";
     /** The relay app's page on this network (in the dock the dock shows it; on a host of its own, a link). */
@@ -749,9 +771,13 @@ export const App = ({
                                 <span className="text-muted-foreground">{P.SEND_TO}</span>
                                 {networks.filter(P.canSend).map((network) => (
                                     <span key={network.chain} className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5" data-testid="send-to-network">
-                                        <span className={`${P.hueOf(network.chain)} flex size-5 items-center justify-center rounded-full text-xs font-semibold text-white`} aria-hidden="true">
-                                            {P.markOf(network)}
-                                        </span>
+                                        {pictures[network.chain] ? (
+                                            <img src={pictures[network.chain]} alt="" className="size-5 rounded-full object-cover" data-testid="send-to-picture" />
+                                        ) : (
+                                            <span className={`${P.hueOf(network.chain)} flex size-5 items-center justify-center rounded-full text-xs font-semibold text-white`} aria-hidden="true">
+                                                {P.markOf(network)}
+                                            </span>
+                                        )}
                                         {P.cardName(network)}
                                     </span>
                                 ))}
@@ -922,10 +948,16 @@ export const App = ({
                                 )}
                                 {going.stage === "confirm" && (
                                     <>
-                                        <p className="text-sm" data-testid="need-account">{needAccount(going.provider)}</p>
-                                        <Quiet>{whatOpens(going.provider, going.receiver)}</Quiet>
                                         <Button type="button" data-testid="check-button" onClick={() => void check(going)}>{VALIDATE}</Button>
-                                        <p className="text-muted-foreground text-sm" data-testid="no-account">{noAccount(going.provider)}</p>
+                                        {/* WHAT THE PRESS DOES, for who wants to read it: not in the way of the press. */}
+                                        <details className="text-sm" data-testid="where-more">
+                                            <summary className="text-muted-foreground cursor-pointer">{HOW_IT_GOES}</summary>
+                                            <div className="space-y-1 pt-2">
+                                                <p data-testid="need-account">{needAccount(going.provider)}</p>
+                                                <Quiet>{whatOpens(going.provider, going.receiver)}</Quiet>
+                                                <p className="text-muted-foreground" data-testid="no-account">{noAccount(going.provider)}</p>
+                                            </div>
+                                        </details>
                                     </>
                                 )}
                                 {going.stage === "named" && (

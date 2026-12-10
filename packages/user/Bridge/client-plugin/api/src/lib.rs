@@ -381,6 +381,9 @@ pub struct Network {
     pub provider: String,
     /// One of [`link`].
     pub status: String,
+    /// What its name's proof names as its picture (the relay app's own
+    /// id for it, hex; its form is relay's matter); empty: it shows none.
+    pub logo: String,
     /// How many changes of its block producers this network has followed.
     pub changes: u32,
     /// When this network last took in something new from it (seconds
@@ -392,6 +395,15 @@ pub struct Network {
     /// it, since the first (decimal text).
     pub sent: String,
     pub received: String,
+}
+
+/// A network's picture as the relay app's plugin fetched and checked it
+/// (`logo`): the image and its kind (`image/png`, `image/jpeg`,
+/// `image/webp`); no bytes: nothing to show.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Logo {
+    pub image: Vec<u8>,
+    pub content_type: String,
 }
 
 /// A RELAY TO THE NETWORK AT AN ADDRESS (`relay_to`): the network, and
@@ -678,6 +690,14 @@ interface! {
         /// where that network is reached, so that the relay app need ask
         /// nobody outside which network the address is; empty: not known.
         fn relay_to(address: String, chain: String, back: String) -> RelayTo;
+        /// THE PICTURE OF THE NETWORK `chain` (hex), for the line of
+        /// networks that can be sent to: asked of the relay app's plugin
+        /// (its `logo`), which fetches it from that network's branding
+        /// host through the host's `outside` call (only where the person
+        /// has that host on their list of outside hosts) and answers it
+        /// only if it hashes to what the network's name proof says. No
+        /// bytes: the page shows the neutral mark.
+        fn logo(chain: String) -> Logo;
 
         // ---- everywhere ----
         fn holdings() -> Holdings;
