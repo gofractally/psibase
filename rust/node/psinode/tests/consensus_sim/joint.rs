@@ -427,3 +427,97 @@ fn a_pending_change_replaced_by_a_change_of_the_verify_services() {
         assert_eq!(names, vec![account("verify-x"), account("verify-y")], "replaced={replaced}");
     }
 }
+
+// ---- a change that brings the verify service its own claims need ----
+
+/// A prover with a key for every claim of `verify-x`.
+struct KeysOfVerifyX;
+
+impl psinode_prover::Prover for KeysOfVerifyX {
+    fn prove(&self, _data: &[u8], claim: &psibase::Claim) -> Result<Vec<u8>, psinode_prover::Error> {
+        Ok(if claim.service == account("verify-x") { b"signed".to_vec() } else { Vec::new() })
+    }
+    fn remove(&self, _claim: &psibase::Claim) -> bool {
+        false
+    }
+    fn get_claims(&self, _out: &mut Vec<psibase::Claim>) {}
+    fn get_claim_keys(&self, _out: &mut Vec<psibase::ClaimKey>) {}
+}
+
+fn keyed(names: &[&str], bft: bool) -> ConsensusData {
+    let producers = names
+        .iter()
+        .map(|name| psibase::Producer {
+            name: account(name),
+            auth: psibase::Claim { service: account("verify-x"), rawData: format!("the key of {name}").into_bytes().into() },
+            finality: None,
+        })
+        .collect();
+    if bft {
+        ConsensusData::BftConsensus(psibase::BftConsensus { producers })
+    } else {
+        ConsensusData::CftConsensus(psibase::CftConsensus { producers })
+    }
+}
+
+/// One block both installs a verify service and moves the producers to
+/// claims under it. While that change is pending, what the producers sign
+/// under their next claims (view changes, confirmations, votes: messages
+/// that name no block) can be verified only with the auth state of the
+/// next set: the current set's does not have the service. Verified with
+/// the current set's alone they were all dropped ("unknown service
+/// account"), and the chain stopped at the block of the change.
+fn a_change_that_installs_the_verify_service_of_its_own_claims(before: ConsensusData, after: ConsensusData, names: &[&str], seed: u64) {
+    let mut sim = Sim::new(seed_or(seed));
+    // (every node of `names`, whether `before` has it as a producer or not)
+    sim.add_all(names);
+    sim.connect_all();
+    sim.boot(0, &before);
+    for index in 0..names.len() {
+        sim.with_node(index, |node| {
+            let prover = psinode_prover::CompoundProver::new();
+            prover.add(std::sync::Arc::new(KeysOfVerifyX));
+            node.set_prover(std::sync::Arc::new(prover));
+        });
+    }
+    sim.run_for(secs(5));
+    sim.assert_progress(secs(10), 2);
+    sim.run_until(secs(10), millis(50), |sim| sim.producing().is_some());
+    let leader = sim.producing().expect("a block is being built");
+    // (the two in the same block)
+    sim.set_verify(leader, "verify-x", verify_code(1));
+    sim.set_producers(leader, &after);
+    let changed_at = sim.nodes[leader].head().header.blockNum + 1;
+    let ended = sim.run_until(secs(120), millis(500), |sim| {
+        (0..names.len()).all(|index| {
+            let state = sim.node(index).chain.get_head_state();
+            state.block_num() > changed_at + 3
+                && state.next_producers.is_none()
+                && state.producers.get_claim(account(names[0])).is_some_and(|claim| claim.service == account("verify-x"))
+        })
+    });
+    assert!(ended, "the change begun at block {changed_at} did not end:\n{}", sim.describe());
+    sim.assert_progress(secs(20), 3);
+    sim.assert_one_head();
+}
+
+#[test]
+fn bft_producers_take_keys_in_the_block_that_installs_their_verify_service() {
+    let names = ["a", "b", "c", "d"];
+    a_change_that_installs_the_verify_service_of_its_own_claims(bft(&names), keyed(&names, true), &names, 501);
+}
+
+#[test]
+fn cft_producers_take_keys_in_the_block_that_installs_their_verify_service() {
+    let names = ["a", "b", "c"];
+    a_change_that_installs_the_verify_service_of_its_own_claims(cft(&names), keyed(&names, false), &names, 502);
+}
+
+/// The same with producers that are in the next set alone: one producer,
+/// then three with keys. The two new ones have no claim but their next
+/// one, so every confirmation and vote of theirs is under it.
+#[test]
+fn cft_producers_of_the_next_set_alone_take_part_in_the_change_that_installs_their_verify_service() {
+    let names = ["a", "b", "c"];
+    a_change_that_installs_the_verify_service_of_its_own_claims(cft(&["a"]), keyed(&names, false), &names, 503);
+}

@@ -428,21 +428,21 @@ impl Node {
             Message::SnapshotVerify(msg) => self.recv_snapshot_verify(peer, &msg),
             // cft
             Message::Confirm(msg) => {
-                if self.verify_signature(peer, &msg, None) {
+                if self.verify_signature_at_head(peer, &msg) {
                     let data = msg.unpack().map_err(|e| other(e.to_string()))?;
                     self.recv_confirm(peer, &data)?;
                 }
                 Ok(())
             }
             Message::RequestVoteRequest(msg) => {
-                if self.verify_signature(peer, &msg, None) {
+                if self.verify_signature_at_head(peer, &msg) {
                     let data = msg.unpack().map_err(|e| other(e.to_string()))?;
                     self.recv_request_vote_request(peer, &data)?;
                 }
                 Ok(())
             }
             Message::RequestVoteResponse(msg) => {
-                if self.verify_signature(peer, &msg, None) {
+                if self.verify_signature_at_head(peer, &msg) {
                     let data = msg.unpack().map_err(|e| other(e.to_string()))?;
                     self.recv_request_vote_response(peer, &data)?;
                 }
@@ -451,20 +451,20 @@ impl Node {
             // bft
             Message::Prepare(msg) => {
                 let data = msg.unpack().map_err(|e| other(e.to_string()))?;
-                if self.verify_signature(peer, &msg, Some((data.block_id, data.producer))) {
+                if self.verify_signature(peer, &msg, (data.block_id, data.producer)) {
                     self.recv_prepare(peer, &msg, &data)?;
                 }
                 Ok(())
             }
             Message::Commit(msg) => {
                 let data = msg.unpack().map_err(|e| other(e.to_string()))?;
-                if self.verify_signature(peer, &msg, Some((data.block_id, data.producer))) {
+                if self.verify_signature(peer, &msg, (data.block_id, data.producer)) {
                     self.recv_commit(peer, &msg, &data)?;
                 }
                 Ok(())
             }
             Message::ViewChange(msg) => {
-                if self.verify_signature(peer, &msg, None) {
+                if self.verify_signature_at_head(peer, &msg) {
                     let data = msg.unpack().map_err(|e| other(e.to_string()))?;
                     self.recv_view_change(peer, &msg, &data)?;
                 }
@@ -489,7 +489,7 @@ impl Node {
             // leaving
             Message::Leave(msg) => {
                 let data = msg.unpack().map_err(|e| other(e.to_string()))?;
-                if self.verify_signature(peer, &msg, Some((data.head, data.producer))) {
+                if self.verify_signature(peer, &msg, (data.head, data.producer)) {
                     self.recv_leave(peer, &data)?;
                 }
                 Ok(())
@@ -530,9 +530,20 @@ impl Node {
         &mut self,
         peer: PeerId,
         msg: &SignedMessage<T>,
-        block: Option<(Checksum256, AccountNumber)>,
+        block: (Checksum256, AccountNumber),
     ) -> bool {
-        match self.check_signature(msg, block) {
+        let checked = self.check_signature(msg, block);
+        self.count_signature(peer, checked)
+    }
+
+    /// The same for a message that names no block ([`Self::check_signature_at_head`]).
+    pub(crate) fn verify_signature_at_head<T: NeedsSignature + NamesProducer>(&mut self, peer: PeerId, msg: &SignedMessage<T>) -> bool {
+        let checked = self.check_signature_at_head(msg);
+        self.count_signature(peer, checked)
+    }
+
+    fn count_signature(&mut self, peer: PeerId, checked: Result<(), Error>) -> bool {
+        match checked {
             Ok(()) => {
                 self.stats.signed_verified += 1;
                 true
@@ -548,17 +559,25 @@ impl Node {
     pub(crate) fn check_signature<T: NeedsSignature>(
         &self,
         msg: &SignedMessage<T>,
-        block: Option<(Checksum256, AccountNumber)>,
+        (block_id, producer): (Checksum256, AccountNumber),
     ) -> Result<(), Error> {
         let raw = msg.signed_bytes();
         let claim: Claim = signer_of(msg)?;
-        match block {
-            Some((block_id, producer)) => {
-                self.chain
-                    .verify_block(&block_id, &raw, producer, &claim, &msg.signature)
-            }
-            None => self.chain.verify_head(&raw, &claim, &msg.signature),
-        }
+        self.chain.verify_block(&block_id, &raw, producer, &claim, &msg.signature)
+    }
+
+    /// The signature of a message that names no block: verified at the
+    /// head, in the auth state of the producer set in which the message's
+    /// producer has the message's claim, the current one or the one that
+    /// is coming (as a message with a block is at its block). While a
+    /// change is pending, a claim of the next set can need a verify
+    /// service that only the next set's auth state has: verified in the
+    /// current set's alone, every such message was dropped, and a chain
+    /// whose change installed the service of its own new claims stopped.
+    pub(crate) fn check_signature_at_head<T: NeedsSignature + NamesProducer>(&self, msg: &SignedMessage<T>) -> Result<(), Error> {
+        let raw = msg.signed_bytes();
+        let data = msg.unpack().map_err(|e| Error::msg(e.to_string()))?;
+        self.chain.verify_at_head(&raw, data.named_producer(), data.signer(), &msg.signature)
     }
 }
 
@@ -577,7 +596,7 @@ impl Node {
             &data.signer,
         )
         .map_err(Error::msg)?;
-        self.check_signature(msg, None)
+        self.check_signature_at_head(msg)
     }
 }
 
@@ -643,6 +662,41 @@ mod producer_claim_tests {
         assert_eq!(check(Some(&next), "a", &Claim::default()), wrong("a"));
         // Nothing is known of the schedule yet: nothing is taken.
         assert!(producer_claim_check(None, None, name("a"), &key(1)).is_err());
+    }
+}
+
+/// The producer a signed message that names no block says it is from.
+pub(crate) trait NamesProducer {
+    fn named_producer(&self) -> AccountNumber;
+}
+
+impl NamesProducer for psinode_net::ConfirmMessage {
+    fn named_producer(&self) -> AccountNumber {
+        self.follower_id
+    }
+}
+
+impl NamesProducer for psinode_net::RequestVoteRequest {
+    fn named_producer(&self) -> AccountNumber {
+        self.candidate_id
+    }
+}
+
+impl NamesProducer for psinode_net::RequestVoteResponse {
+    fn named_producer(&self) -> AccountNumber {
+        self.voter_id
+    }
+}
+
+impl NamesProducer for psinode_net::ViewChangeMessage {
+    fn named_producer(&self) -> AccountNumber {
+        self.producer
+    }
+}
+
+impl NamesProducer for psinode_net::WasmProducerMessage {
+    fn named_producer(&self) -> AccountNumber {
+        self.producer
     }
 }
 

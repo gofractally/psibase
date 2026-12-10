@@ -606,17 +606,17 @@ impl Node {
         }
         let verdict = match &inner {
             Message::Confirm(m) => {
-                if self.check_signature(m, None).is_ok() { Verdict::Now } else { Verdict::Drop }
+                if self.check_signature_at_head(m).is_ok() { Verdict::Now } else { Verdict::Drop }
             }
             Message::RequestVoteRequest(m) => {
-                if self.check_signature(m, None).is_ok() { Verdict::Now } else { Verdict::Drop }
+                if self.check_signature_at_head(m).is_ok() { Verdict::Now } else { Verdict::Drop }
             }
             Message::RequestVoteResponse(m) => {
-                if self.check_signature(m, None).is_ok() { Verdict::Now } else { Verdict::Drop }
+                if self.check_signature_at_head(m).is_ok() { Verdict::Now } else { Verdict::Drop }
             }
             Message::Prepare(m) => {
                 let data = m.unpack().map_err(|e| other(e.to_string()))?;
-                if self.check_signature(m, Some((data.block_id, data.producer))).is_ok() {
+                if self.check_signature(m, (data.block_id, data.producer)).is_ok() {
                     Verdict::After(data.block_id)
                 } else {
                     Verdict::Drop
@@ -624,7 +624,7 @@ impl Node {
             }
             Message::Commit(m) => {
                 let data = m.unpack().map_err(|e| other(e.to_string()))?;
-                if self.check_signature(m, Some((data.block_id, data.producer))).is_ok() {
+                if self.check_signature(m, (data.block_id, data.producer)).is_ok() {
                     Verdict::After(data.block_id)
                 } else {
                     Verdict::Drop
@@ -635,7 +635,7 @@ impl Node {
             Message::DeltaCommit(_) | Message::DeltaReveal(_) => Verdict::Now,
             Message::Leave(m) => {
                 let data = m.unpack().map_err(|e| other(e.to_string()))?;
-                if self.check_signature(m, Some((data.head, data.producer))).is_ok() {
+                if self.check_signature(m, (data.head, data.producer)).is_ok() {
                     Verdict::After(data.head)
                 } else {
                     Verdict::Drop

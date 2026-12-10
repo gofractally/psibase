@@ -3,8 +3,9 @@
 //!
 //! The C++ test has a mock consensus with a message type of its own. Here
 //! the nodes are whole nodes on empty chains; the message routed is a
-//! `ConfirmMessage` with a null signer (which needs no signature), and "it
-//! arrived" is the destination's count of verified signed messages.
+//! `DeltaRevealMessage` (not signed: a signed message is carried on only
+//! from a producer of the chain's schedule, and these chains have none),
+//! and "it arrived" is the destination's count of them.
 
 mod common;
 
@@ -12,7 +13,7 @@ use common::open;
 use psibase::AccountNumber;
 use psinode::node::{Action, Node};
 use psinode_native::fork_db::{ConsensusAlgorithm, ForkDb, ProducerSet};
-use psinode_net::{ConfirmMessage, Message, PeerId, SignedMessage};
+use psinode_net::{DeltaRevealMessage, Message, PeerId};
 use psinode_storage::OpenMode;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -124,26 +125,17 @@ impl Net {
     }
 
     fn sendto(&mut self, from: usize, to: &str, value: u32) -> bool {
-        let msg = Message::Confirm(SignedMessage::new(
-            &ConfirmMessage {
-                // Not the term of any block: the receiver verifies the
-                // signature and then has nothing to do with it. (With the
-                // term of the block at `head_num` it would go on to check
-                // that the sender is a producer of that block, and
-                // disconnect the neighbour it came from, as the C++ does.)
-                term: 7,
-                follower_id: account("x"),
-                head_num: value,
-                signer: Default::default(),
-            },
-            Vec::new(),
-        ));
+        // (a message a relay carries on without a question about who
+        // sent it, and that asks nothing of the chain where it arrives)
+        let mut id = [0u8; 32];
+        id[..4].copy_from_slice(&value.to_le_bytes());
+        let msg = Message::DeltaReveal(DeltaRevealMessage { through: value, id: id.into() });
         self.nodes[from].sendto(account(to), &msg)
     }
 
     /// How many routed messages reached a node since the last call.
     fn consume(&mut self, node: usize) -> u64 {
-        std::mem::take(&mut self.nodes[node].stats.signed_verified)
+        std::mem::take(&mut self.nodes[node].delta_attest.reveals_received)
     }
 }
 

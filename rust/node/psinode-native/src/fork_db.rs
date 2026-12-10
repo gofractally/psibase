@@ -3376,14 +3376,13 @@ impl ForkDb {
         self.verify_revision(state.get_auth_revision(producer, claim)?, data, claim, signature)
     }
 
-    /// Verifies a signature against the producers' auth state at the head.
-    pub fn verify_head(&self, data: &[u8], claim: &Claim, signature: &[u8]) -> Result<()> {
-        self.verify_revision(
-            self.head_state().get_prods_auth_revision()?,
-            data,
-            claim,
-            signature,
-        )
+    /// Verifies a signature of a message that names no block: at the
+    /// head, in the auth state of the producer set in which `producer`
+    /// has `claim` (the current set, or the next while a change is
+    /// pending), as [`Self::verify_block`] does at a block. A producer or
+    /// a claim that is in neither set is an error.
+    pub fn verify_at_head(&self, data: &[u8], producer: AccountNumber, claim: &Claim, signature: &[u8]) -> Result<()> {
+        self.verify_revision(self.head_state().get_auth_revision(producer, claim)?, data, claim, signature)
     }
 
     pub fn verify_revision(
