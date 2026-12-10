@@ -1,6 +1,26 @@
 # The endorsement step: what it is for, and what removing it takes
 
-A write-up for a decision (gofractally/psibase#2448). Nothing here is built.
+A write-up for a decision (gofractally/psibase#2448).
+
+**THE ANSWER (2026-12-10): the step has no place in the design.** A channel
+is not "the" channel of a network. It is the set of producers proven in
+office on the day it was registered, followed forward; a line signed with
+an old key is simply another channel, which can take only what was sent
+through it; and the address a sender types picks the channel. That is way
+C below, in the form of `CHANNEL-DESIGN.md` revision 9 (branch
+`claude/relay-channel-design`), and it is a rebuild of relay's channels
+and of the bridge's books that is not started.
+
+**UNTIL THEN, INTERIM (way B below, built on this branch):** the first
+channel of a chain id whose producers are not crash-tolerant is the one
+used, from the block of its registration, with no producers' action.
+`endorse` stays only for a chain whose first channel did not qualify. The
+words for a page: "The first connection to a network is the one used."
+This is a rule for test networks, taken knowing what it gives up (the
+section "What a hostile person can do"), and it goes when the channels are
+rebuilt.
+
+The rest of this file is the write-up as it was given for the decision.
 
 ## What happens today
 
