@@ -178,3 +178,7 @@ img.mark.icon { background: none; object-fit: cover; padding: 0; }
 /* ---- the page in the middle ---- */
 #lead { margin: -8px 0 22px; color: var(--soft); max-width: 60ch; }
 #lead:empty { display: none; }
+
+/* The approval page that was just put on top takes no press for a moment (main.ts ASK_HOLD_MS). */
+#ask.hold iframe { pointer-events: none; }
+#ask.hold #ask-body { cursor: progress; }

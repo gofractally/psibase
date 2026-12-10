@@ -72,6 +72,14 @@ let apps: App[] = [];
 let appsRead = false;
 /** The app in front; undefined: the desktop. */
 let active: string | undefined;
+/** Whether `app` is one of this network's apps the dock lists. The dock frames no other account's site, whatever its address names. */
+const isListed = (app: string) => apps.some((a) => a.app === app);
+/** An address that names an account that is not one of the dock's apps: said in a line, with no frame. */
+let stray: { app: string; path: string } | undefined;
+/** What the address asked for before the network's apps were known. */
+let pending: { app: string; path: string | undefined; push: boolean } | undefined;
+/** How long the approval page that was just put on top takes no press: a press already on its way is not its answer. */
+const ASK_HOLD_MS = 1200;
 /** app → its frame, for the account signed in. */
 const frames = new Map<string, HTMLIFrameElement>();
 /**
@@ -213,22 +221,39 @@ const unloadAll = () => {
 /** Shows `app` at `path` (its last route if none is given). `push`: a new entry in the tab's history. */
 const show = (app: string, path: string | undefined, push: boolean) => {
     if (!who || !isApp(app)) return;
+    // Which apps this network has is not known yet: shown when it is.
+    if (!appsRead) return void (pending = { app, path, push });
     const route = path ?? desk.routes[app] ?? "/";
-    opened(desk, app, route);
-    const loaded = frames.has(app);
-    frameFor(app, route);
-    // Loaded already and asked for another place: the app is told, and goes there itself.
-    if (loaded && path !== undefined) tell(app, { type: "route", path });
+    // ONLY AN APP IN THE DOCK'S LIST IS SHOWN. Any other account's site named by an address gets a line saying so
+    // and a link to a tab of its own: no frame, nothing told, nothing kept.
+    if (!isListed(app)) {
+        stray = { app, path: route };
+        active = undefined;
+        document.body.classList.remove("drawer");
+        drawDesktop();
+        return draw();
+    }
+    stray = undefined;
     active = app;
     const url = address(app, route);
     if (push && url !== `${location.pathname}${location.search}${location.hash}`) history.pushState(null, "", url);
     document.body.classList.remove("drawer");
+    opened(desk, app, route);
+    const loaded = frames.has(app);
+    // (Not while the app's own host said it is entered as somebody else: the note is there, and no page.)
+    if (typeof others.get(app) !== "string") frameFor(app, route);
+    // Loaded already and asked for another place: the app is told, and goes there itself.
+    if (loaded && path !== undefined) tell(app, { type: "route", path });
     save();
     draw();
 };
 
 const showDesktop = (push: boolean) => {
     active = undefined;
+    if (stray) {
+        stray = undefined;
+        drawDesktop();
+    }
     if (push && location.pathname !== "/") history.pushState(null, "", "/");
     document.body.classList.remove("drawer");
     draw();
@@ -283,7 +308,8 @@ const draw = () => {
 
     // The dock: Home, then every app this network has. An app that is not installed is not listed.
     const home = el("button", { class: `item desktop${active ? "" : " on"}`, "data-do": "desktop", title: "All your apps" }, el("span", { class: "mark plain", "aria-hidden": "true" }, "⌂"), el("span", { class: "label" }, "Home"));
-    const listed = [...new Set([...apps.map((a) => a.app), ...desk.open])];
+    // (Only the network's apps: an app that is not in the list has no entry, whatever was kept from before.)
+    const listed = apps.map((a) => a.app);
     $("dock").replaceChildren(home, el("div", { class: "sep" }), ...listed.map(dockItem));
 
     // Narrow: a bar along the bottom with the first apps, and the rest in the drawer (the dock itself).
@@ -292,6 +318,7 @@ const draw = () => {
 
     for (const [app, frame] of frames) frame.classList.toggle("on", app === active);
     $("desktop").hidden = !!active || !who;
+    $("tiles").hidden = !!stray;
     $("welcome").hidden = !!who;
 
     const known = active ? appOf(active) : undefined;
@@ -327,6 +354,14 @@ const draw = () => {
 const drawDesktop = () => {
     $("hello").textContent = who ? "Your apps" : "";
     $("lead").textContent = !who ? "" : apps.length ? "Choose an app to open it. Apps you open stay in the list on the left, so you can go back and forth." : appsRead ? "This network has no apps yet." : "";
+    if (who && trouble) $("lead").textContent = "This browser is signed in to the network as somebody else than this page shows. Load the page again.";
+    // AN ADDRESS THAT NAMES AN ACCOUNT THAT IS NOT ONE OF THE APPS HERE: said, with a link to a tab of its own. Its
+    // site is not shown in this page and is told nothing.
+    if (who && stray)
+        $("lead").replaceChildren(
+            el("span", { id: "stray" }, `"${stray.app}" is not one of the apps here. `),
+            el("a", { id: "stray-open", href: `${originOf(stray.app, here)}${stray.path}`, target: "_blank", rel: "noopener noreferrer" }, `Open ${stray.app}.${NETWORK} in its own tab`),
+        );
     $("tiles").replaceChildren(
         ...apps.map((app) =>
             el(
@@ -517,7 +552,19 @@ window.addEventListener("message", (event: MessageEvent) => {
         case "session":
             // Who the app's own host says is signed in there, when it is not this account.
             if (m.account === who) others.delete(app);
-            else others.set(app, typeof m.account === "string" ? m.account.slice(0, 18) : null);
+            else {
+                others.set(app, typeof m.account === "string" ? m.account.slice(0, 18) : null);
+                // THE APP'S OWN HOST IS ENTERED AS SOMEBODY ELSE (or nobody) than the dock's account: its page is taken
+                // away at once. It would otherwise go on showing that account's figures behind the dock's note, in a
+                // dock that says another name, and go on calling. The note stays, with the one round; the page is
+                // loaded anew after it.
+                const frame = frames.get(app);
+                if (frame) {
+                    forget(frame);
+                    frame.remove();
+                    frames.delete(app);
+                }
+            }
             if (app === active) draw();
             return;
     }
@@ -527,12 +574,14 @@ window.addEventListener("popstate", () => {
     const at = parse(location.pathname, location.search, location.hash);
     if (at && who) {
         // The frame is where the browser put it (its own entries are the tab's); one that is not loaded starts there.
-        const loaded = frames.has(at.app);
-        opened(desk, at.app, loaded ? undefined : at.path);
-        if (!loaded) frameFor(at.app, at.path);
-        active = at.app;
-        save();
-        draw();
+        // (Through `show` for one that is not loaded: only an app in the list.)
+        if (frames.has(at.app) && isListed(at.app)) {
+            opened(desk, at.app, undefined);
+            stray = undefined;
+            active = at.app;
+            save();
+            draw();
+        } else show(at.app, at.path, false);
     } else {
         drawDesktop();
         showDesktop(false);
@@ -578,16 +627,17 @@ const drawAsking = () => {
 
 const ask = (asked: Asked) => {
     if (!who) return;
-    // One at a time, and only for the app whose page asked while it is on the stage.
-    if (asking || !frames.has(asked.askerApp)) return void carry?.undecided(asked);
+    // One at a time, and ONLY FOR THE APP IN FRONT: a page the person is not looking at raises nothing over the one
+    // they are looking at, and is not brought forward for it. Only an app of the dock's list is put on top.
+    if (asking || asked.askerApp !== active || !frames.has(asked.askerApp) || !isListed(asked.app)) return void carry?.undecided(asked);
     const frame = document.createElement("iframe");
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
     frame.title = `${appOf(asked.app)?.name ?? asked.app}: your answer`;
+    const mine: Asking = { ...asked, frame, greeted: false, timer: 0 };
+    asking = mine;
     frame.src = `${originOf(asked.app, here)}/approve.html?${new URLSearchParams({ request: asked.request, user: who })}`;
     const id = nextPage++;
     pages.set(id, { app: asked.app, frame, asked });
-    const mine: Asking = { ...asked, frame, greeted: false, timer: 0 };
-    asking = mine;
     // A host that has no session for this account answers the page load by sending it to sign in, which no frame
     // shows: the page then never says hello, and the dock says what to do instead of showing an empty box.
     mine.timer = window.setTimeout(() => {
@@ -606,13 +656,20 @@ const ask = (asked: Asked) => {
     $("ask-body").replaceChildren(frame);
     // The page is where the person's next press goes: it is given the keyboard and the window's focus as it comes
     // up, so that its own "wait a moment before Approve can be pressed" starts now and not at the first press.
+    //
+    // AND IT TAKES NO PRESS FOR A MOMENT AFTER IT APPEARS (`ASK_HOLD_MS`): the asking page chose when this came up,
+    // and a press the person was already making for that page must not land on this one's button. Until then the
+    // page is not given the pointer or the keyboard.
+    $("ask").classList.add("hold");
     frame.addEventListener("load", () => {
         if (asking !== mine) return;
-        frame.focus();
-        frame.contentWindow?.focus();
+        window.setTimeout(() => {
+            if (asking !== mine) return;
+            $("ask").classList.remove("hold");
+            frame.focus();
+            frame.contentWindow?.focus();
+        }, ASK_HOLD_MS);
     });
-    // The app that asked comes to the front: what is on top of it is for the person to see now.
-    if (active !== asked.askerApp) show(asked.askerApp, undefined, true);
     drawAsking();
     draw();
 };
@@ -623,6 +680,7 @@ const endAsking = (undecided: boolean) => {
     if (!was) return;
     asking = undefined;
     clearTimeout(was.timer);
+    $("ask").classList.remove("hold");
     if (undecided) carry?.undecided(was);
     forget(was.frame);
     was.frame.remove();
@@ -757,6 +815,8 @@ const start = (account_: string | null) => {
     // Another account (or nobody): nothing of the last one stays loaded.
     unloadAll();
     active = undefined;
+    stray = undefined;
+    pending = undefined;
     who = account_;
     desk = who ? deskOf(stored, who) : { open: [], routes: {}, side: "left" };
     draw();
@@ -772,6 +832,9 @@ const start = (account_: string | null) => {
         dismiss: (app, request) => {
             if (asking && asking.app === app && asking.request === request) endAsking(false);
         },
+        // (Not while the app's own host says it is entered as somebody else: nothing is answered or carried for it.)
+        serves: (app) => isListed(app) && !(others.has(app) && others.get(app) !== null),
+        changed: accountChanged,
     });
     void carry.networkName().then((name) => {
         if (!name) return;
@@ -783,14 +846,54 @@ const start = (account_: string | null) => {
     void account.accounts;
     const at = parse(location.pathname, location.search, location.hash);
     if (at) show(at.app, at.path, false);
-    void readApps()
-        .then((found) => {
-            apps = found;
-            appsRead = true;
-            drawDesktop();
-            draw();
-        })
-        .catch((e: unknown) => console.warn("home: the network's apps could not be read:", e instanceof Error ? e.message : e));
+    const as = who;
+    const known = (found: App[]) => {
+        if (who !== as) return;
+        apps = found;
+        appsRead = true;
+        // WHAT WAS KEPT FROM BEFORE is held to the list too: an app that is not one of the network's is not kept open.
+        desk.open = desk.open.filter(isListed);
+        for (const app of Object.keys(desk.routes)) if (!isListed(app)) delete desk.routes[app];
+        save();
+        drawDesktop();
+        draw();
+        const wanted = pending;
+        pending = undefined;
+        if (wanted) show(wanted.app, wanted.path, wanted.push);
+    };
+    if (appsRead) return known(apps);
+    void readApps().then(known, (e: unknown) => {
+        console.warn("home: the network's apps could not be read:", e instanceof Error ? e.message : e);
+        known([]);
+    });
+};
+
+/**
+ * THE SUPERVISOR'S FRAME SAYS SOMEBODY ELSE IS SIGNED IN than this page shows (the account was switched in another
+ * tab; carry.ts did not tell the app's page). EVERY APP'S FRAME IS DISCARDED AT ONCE: none goes on showing or acting
+ * as the account that was left. Then the node is asked who this page's host is entered as, and the dock starts as
+ * that account: the app in front is loaded anew, if it is entered as the new account. Once in a while only: if the
+ * two still disagree after that, the dock says so and loads nothing.
+ */
+let trouble = false;
+let lastChange = 0;
+const accountChanged = () => {
+    const again = Date.now() - lastChange < 15_000;
+    lastChange = Date.now();
+    const at = active ? { app: active, path: desk.routes[active] } : undefined;
+    unloadAll();
+    active = undefined;
+    if (again) {
+        trouble = true;
+        drawDesktop();
+        return draw();
+    }
+    draw();
+    void account.refresh().then((now) => {
+        begun = false;
+        start(now ?? null);
+        if (at && who) show(at.app, at.path, false);
+    });
 };
 
 // For a test, and for anybody looking: what the dock has.
@@ -803,6 +906,9 @@ const start = (account_: string | null) => {
     },
     get open() {
         return [...desk.open];
+    },
+    get stray() {
+        return stray?.app;
     },
     get routes() {
         return { ...desk.routes };

@@ -95,7 +95,7 @@ export const carryOn = async (p, name, until, ms = 90000) => {
     const visible = (sel) => page.locator(sel).isVisible().catch(() => false);
     const end = Date.now() + ms;
     const did = [];
-    let started = false, approved = false, created = false, how = false, named = false, kept = false, continued = 0;
+    let started = false, approved = false, created = false, how = false, named = false, kept = false, continued = 0, switched = 0;
     while (!(await until().catch(() => false))) {
         if (Date.now() > end) throw new Error(`the round did not end (did: ${did.join(", ") || "nothing"})`);
         const signup = hostOf(page).startsWith("x-signup.");
@@ -105,6 +105,12 @@ export const carryOn = async (p, name, until, ms = 90000) => {
             await go.click().catch(() => {});
             continued++;
             did.push(`pressed "Continue as ${name}"`);
+            await page.waitForTimeout(600);
+        } else if (sup && switched < 3 && (await page.locator("button", { hasText: `Switch to ${name}` }).last().isVisible().catch(() => false))) {
+            // The supervisor's switching page (an app that is entered as another account of this browser's): its own question.
+            await page.locator("button", { hasText: `Switch to ${name}` }).last().click().catch(() => {});
+            switched++;
+            did.push(`pressed "Switch to ${name}"`);
             await page.waitForTimeout(600);
         } else if (!started && !signup && (await visible("#view-welcome:not([hidden]) #start-providers button"))) {
             await page.click("#start-providers button >> nth=0");
