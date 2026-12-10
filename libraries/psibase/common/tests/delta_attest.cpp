@@ -1,15 +1,19 @@
-// Attesting a delta set (doc/consensus/delta-set-attestation.md, section
-// 3): the packed forms of doc/consensus/vectors/delta-attest.json, which
-// the Rust node makes and reads
-// (rust/node/psinode-net/tests/delta_attest_vectors.rs).
+// Attesting a delta set (doc/consensus/delta-set-attestation.md, sections
+// 3 and 9, "The forms"): the packed forms of
+// doc/consensus/vectors/delta-attest.json, which the Rust node makes and
+// reads (rust/node/psinode-net/tests/delta_attest_vectors.rs). Its
+// `messages` are held in libraries/net/test/test_delta_attest.cpp.
 
 #include <psibase/block.hpp>
 #include <psibase/blockStore.hpp>
+#include <psibase/nativeTables.hpp>
 
 #include <rapidjson/document.h>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <algorithm>
 #include <fstream>
+#include <psio/key.hpp>
 #include <psio/pssz.hpp>
 #include <string>
 #include <vector>
@@ -55,6 +59,50 @@ namespace
          out.push_back(static_cast<char>(n >> (8 * i)));
    }
 
+   void putLe64(std::vector<char>& out, std::uint64_t n)
+   {
+      for (int i = 0; i < 8; ++i)
+         out.push_back(static_cast<char>(n >> (8 * i)));
+   }
+
+   // A key's bytes (a key of fixed size is an array)
+   template <typename T>
+   std::vector<char> keyOf(const T& value)
+   {
+      auto key = psio::to_key(value);
+      return {key.begin(), key.end()};
+   }
+
+   // Keys are compared as unsigned bytes
+   bool keyLess(const std::vector<char>& a, const std::vector<char>& b)
+   {
+      return std::lexicographical_compare(
+          a.begin(), a.end(), b.begin(), b.end(),
+          [](char x, char y) { return static_cast<unsigned char>(x) < static_cast<unsigned char>(y); });
+   }
+
+   // A packed header with one more place after its last, which holds
+   // nothing: every offset is four further, and the new one is the end
+   std::vector<char> withEmptyLastPlace(const std::vector<char>& packed)
+   {
+      const std::size_t fixedMembers = 156;
+      std::uint32_t     fixed;
+      std::memcpy(&fixed, packed.data(), 4);
+      const auto        places = (fixed - fixedMembers) / 4;
+      std::vector<char> out;
+      putLe32(out, fixed + 4);
+      out.insert(out.end(), packed.begin() + 4, packed.begin() + 4 + fixedMembers);
+      for (std::size_t i = 0; i < places; ++i)
+      {
+         std::uint32_t offset;
+         std::memcpy(&offset, packed.data() + 4 + fixedMembers + 4 * i, 4);
+         putLe32(out, offset + 4);
+      }
+      putLe32(out, packed.size() - 4 + 4);
+      out.insert(out.end(), packed.begin() + 4 + fixed, packed.end());
+      return out;
+   }
+
    // The row's last part of a block with commits: 01, the length, the
    // PSSZ of the list
    std::vector<char> commitsPart(const std::vector<char>& packedList)
@@ -86,6 +134,292 @@ TEST_CASE("delta attest: a commit, packed", "[delta-attest]")
                     .proof    = unhex(c["proof"])};
    CHECK(made == commit);
    CHECK(psio::to_pssz(made) == packed);
+}
+
+// `commit` of a DeltaCommit and the bytes its proof signs
+TEST_CASE("delta attest: the commit's hash and what its proof signs", "[delta-attest]")
+{
+   auto                doc = loadVectors();
+   const auto&         c   = doc["commit"];
+   const auto          set = checksum(c["set"]);
+   const AccountNumber producer{c["producer"].GetString()};
+   const BlockNum      through = c["through"].GetUint();
+   const auto          hash    = checksum(c["hash"]);
+   // the file's set id is the hash of the text its maker names
+   {
+      const std::string_view text = "a delta set";
+      CHECK(sha256(text.data(), text.size()) == set);
+   }
+
+   // 44 bytes: the set id, the producer's number and the checkpoint,
+   // both little-endian
+   std::vector<char> preimage(set.begin(), set.end());
+   putLe64(preimage, producer.value);
+   putLe32(preimage, through);
+   REQUIRE(preimage.size() == 44);
+   CHECK(sha256(preimage.data(), preimage.size()) == hash);
+   CHECK(deltaCommitHash(set, producer, through) == hash);
+   // Another set, producer or checkpoint is another commit
+   {
+      auto other = set;
+      other[31] ^= 1;
+      CHECK(deltaCommitHash(other, producer, through) != hash);
+      CHECK(deltaCommitHash(set, AccountNumber{"bob"}, through) != hash);
+      CHECK(deltaCommitHash(set, producer, through + 1) != hash);
+   }
+
+   // 60 bytes: psibase.dcommit and a zero byte, the producer's number,
+   // the checkpoint, the commit
+   const auto signedBytes = unhex(c["signed"]);
+   REQUIRE(signedBytes.size() == 60);
+   CHECK(deltaCommitSigned(producer, through, hash) == signedBytes);
+   std::vector<char> byHand;
+   for (char ch : std::string_view{"psibase.dcommit"})
+      byHand.push_back(ch);
+   byHand.push_back(0);
+   REQUIRE(byHand.size() == 16);
+   putLe64(byHand, producer.value);
+   putLe32(byHand, through);
+   byHand.insert(byHand.end(), hash.begin(), hash.end());
+   CHECK(byHand == signedBytes);
+   // What is signed for one commit is signed for no other
+   CHECK(deltaCommitSigned(AccountNumber{"bob"}, through, hash) != signedBytes);
+   CHECK(deltaCommitSigned(producer, through + 1, hash) != signedBytes);
+   CHECK(deltaCommitSigned(producer, through, set) != signedBytes);
+}
+
+// What names a delta set: 36 bytes, fixed
+TEST_CASE("delta attest: DeltaSetRef, packed", "[delta-attest]")
+{
+   auto       doc    = loadVectors();
+   const auto packed = unhex(doc["deltaSetRef"]);
+   REQUIRE(packed.size() == 36);
+   REQUIRE(psio::validate_pssz<DeltaSetRef>(std::span<const char>{packed}).ok());
+   auto ref = psio::from_pssz<DeltaSetRef>(std::span<const char>{packed});
+   CHECK(ref.through == doc["commit"]["through"].GetUint());
+   CHECK(ref.id == checksum(doc["commit"]["set"]));
+   CHECK(psio::to_pssz(ref) == packed);
+   // the checkpoint, little-endian, then the id
+   std::vector<char> byHand;
+   putLe32(byHand, ref.through);
+   byHand.insert(byHand.end(), ref.id.begin(), ref.id.end());
+   CHECK(byHand == packed);
+   // Neither a byte less nor a byte more is one
+   CHECK(!psio::validate_pssz<DeltaSetRef>(std::span<const char>{packed.data(), 35}).ok());
+}
+
+// A header with deltaSet: the last optional member, the fourth place
+// after the fixed members, and in the block id
+TEST_CASE("delta attest: headers with deltaSet", "[delta-attest][block][header-v2]")
+{
+   using Catch::Matchers::ContainsSubstring;
+   auto        doc     = loadVectors();
+   const auto& headers = doc["headers"];
+   REQUIRE(headers.Size() == 3);
+   const DeltaSetRef set{doc["commit"]["through"].GetUint(), checksum(doc["commit"]["set"])};
+   std::vector<BlockHeader> read;
+   std::size_t              withSet = 0, withDelta = 0;
+   for (const auto& c : headers.GetArray())
+   {
+      const auto packed = unhex(c["header"]);
+      const auto hashed = unhex(c["hashed"]);
+      const auto id     = checksum(c["id"]);
+      INFO("header of " << packed.size() << " bytes");
+
+      REQUIRE(psio::validate_pssz<BlockHeader>(std::span<const char>{packed}).ok());
+      auto header = psio::from_pssz<BlockHeader>(std::span<const char>{packed});
+      CHECK(header.previousDelta.has_value() == c["previousDelta"].GetBool());
+      CHECK(header.deltaSet.has_value() == c["deltaSet"].GetBool());
+      if (header.deltaSet)
+         CHECK(*header.deltaSet == set);
+      CHECK(!header.newConsensus);
+      CHECK(!header.authCode);
+      CHECK(psio::to_pssz(header) == packed);
+      withSet += header.deltaSet.has_value();
+      withDelta += header.previousDelta.has_value();
+
+      // The id, as every part of the node makes it, and from the packed
+      // bytes alone
+      CHECK(BlockInfo{header}.blockId == id);
+      CHECK(headerWithoutAuthCode(packed) == hashed);
+      CHECK(packedHeaderBlockNum(packed) == header.blockNum);
+      CHECK(packedHeaderBlockId(packed) == id);
+      CHECK(headerWithoutAuthCode(hashed) == hashed);
+
+      // With code of the auth services the header has other bytes, and
+      // the bytes hashed and the id are the same: the place of authCode
+      // stays and holds 00, and every member after it is kept
+      {
+         auto withCode = header;
+         withCode.authCode.emplace();
+         withCode.authCode->push_back(BlockHeaderCode{.vmType = 0, .vmVersion = 1, .code = {6, 7}});
+         const auto packedWithCode = psio::to_pssz(withCode);
+         CHECK(packedWithCode != packed);
+         CHECK(headerWithoutAuthCode(packedWithCode) == hashed);
+         CHECK(packedHeaderBlockId(packedWithCode) == id);
+         CHECK(BlockInfo{withCode}.blockId == id);
+      }
+      read.push_back(std::move(header));
+   }
+   // one with deltaSet alone, one with both, one with previousDelta alone
+   CHECK(withSet == 2);
+   CHECK(withDelta == 2);
+
+   // The three are one header with the two members there or not: made
+   // here from the third, they pack to the bytes of the other two
+   {
+      auto made     = read[2];
+      made.deltaSet = set;
+      CHECK(psio::to_pssz(made) == unhex(headers[1]["header"]));
+      CHECK(BlockInfo{made}.blockId == checksum(headers[1]["id"]));
+      made.previousDelta.reset();
+      CHECK(psio::to_pssz(made) == unhex(headers[0]["header"]));
+      CHECK(BlockInfo{made}.blockId == checksum(headers[0]["id"]));
+   }
+   // The member is in the id: without it, or naming another set or
+   // another checkpoint, the header is another block's
+   {
+      const auto id    = checksum(headers[1]["id"]);
+      auto       other = read[1];
+      other.deltaSet.reset();
+      CHECK(BlockInfo{other}.blockId != id);
+      CHECK(BlockInfo{other}.blockId == checksum(headers[2]["id"]));
+      other = read[1];
+      other.deltaSet->through += 1;
+      CHECK(BlockInfo{other}.blockId != id);
+      other = read[1];
+      other.deltaSet->id[0] ^= 1;
+      CHECK(BlockInfo{other}.blockId != id);
+   }
+   // deltaSet is a place this program knows: a header whose fourth place
+   // is its last and holds nothing is not a header (an absent last member
+   // has no place)
+   {
+      const auto three = unhex(headers[2]["header"]);  // previousDelta is its last place
+      const auto four  = withEmptyLastPlace(three);
+      CHECK_THROWS_WITH(headerWithoutAuthCode(four),
+                        ContainsSubstring("not a packed block header"));
+      CHECK_THROWS_WITH(packedHeaderBlockId(four), ContainsSubstring("not a packed block header"));
+      // With one more place, which this program does not know, the bytes
+      // are a header again and are hashed as they are: the set is absent
+      // and the member after it is kept. (The Rust function takes the
+      // same bytes the same way. They are not what packing that header
+      // gives, so their id is not the id of the header read from them.)
+      const auto five = withEmptyLastPlace(four);
+      CHECK(headerWithoutAuthCode(five) == five);
+      auto read5 = psio::from_pssz<BlockHeader>(std::span<const char>{five});
+      CHECK(!read5.deltaSet);
+      CHECK(read5.previousDelta == read[2].previousDelta);
+      CHECK(psio::to_pssz(read5) == three);
+      CHECK(packedHeaderBlockId(five) != packedHeaderBlockId(three));
+      // and a set that is cut short is not one
+      auto cut = unhex(headers[1]["header"]);
+      cut.pop_back();
+      CHECK_THROWS_WITH(headerWithoutAuthCode(cut), ContainsSubstring("not a packed block header"));
+   }
+}
+
+// The rows of native: a commit (table 25) and the one row of what is
+// revealed and attested (table 26)
+TEST_CASE("delta attest: the rows of native", "[delta-attest][native]")
+{
+   auto                doc = loadVectors();
+   const auto&         n   = doc["native"];
+   const auto&         c   = doc["commit"];
+   const AccountNumber producer{c["producer"].GetString()};
+   const BlockNum      through = c["through"].GetUint();
+   const auto          set     = checksum(c["set"]);
+
+   CHECK(deltaCommitTable == 25);
+   CHECK(deltaAttestTable == 26);
+
+   // The key of a commit: 00 19, 00, the checkpoint and the producer's
+   // number, each big-endian: 15 bytes
+   const auto commitKey = unhex(n["commitKey"]);
+   REQUIRE(commitKey.size() == 15);
+   CHECK(keyOf(deltaCommitKey(through, producer)) == commitKey);
+   {
+      std::vector<char> byHand{0, 25, 0};
+      for (int i = 3; i >= 0; --i)
+         byHand.push_back(static_cast<char>(through >> (8 * i)));
+      for (int i = 7; i >= 0; --i)
+         byHand.push_back(static_cast<char>(producer.value >> (8 * i)));
+      CHECK(byHand == commitKey);
+      CHECK(keyOf(deltaCommitPrefix()) == std::vector<char>{0, 25, 0});
+   }
+   // The rows of one checkpoint are together and the checkpoints are in
+   // order, whatever the producers' numbers
+   {
+      const AccountNumber low{std::uint64_t{1}}, high{~std::uint64_t{0}};
+      auto                key = [](BlockNum t, AccountNumber p)
+      { return keyOf(deltaCommitKey(t, p)); };
+      CHECK(keyLess(key(255, low), key(255, high)));
+      CHECK(keyLess(key(255, high), key(256, low)));
+      CHECK(keyLess(key(256, high), key(0x10000, low)));
+      CHECK(keyLess(keyOf(deltaCommitPrefix()), key(0, AccountNumber{})));
+   }
+
+   // The row: 44 bytes, the commit without its proof
+   const auto commitRow = unhex(n["commitRow"]);
+   REQUIRE(commitRow.size() == 44);
+   REQUIRE(psio::validate_pssz<DeltaCommitRow>(std::span<const char>{commitRow}).ok());
+   auto row = psio::from_pssz<DeltaCommitRow>(std::span<const char>{commitRow});
+   CHECK(row.producer == producer);
+   CHECK(row.through == through);
+   CHECK(row.commit == checksum(c["hash"]));
+   CHECK(psio::to_pssz(row) == commitRow);
+   CHECK(keyOf(row.key()) == commitKey);
+   CHECK(DeltaCommitRow::db == DbId::native);
+   {
+      const auto packed = unhex(c["packed"]);
+      auto       commit = psio::from_pssz<DeltaCommit>(std::span<const char>{packed});
+      CHECK(DeltaCommitRow{commit.producer, commit.through, commit.commit} == row);
+      // the row is the commit's bytes without the place of the proof
+      std::vector<char> byHand;
+      putLe64(byHand, commit.producer.value);
+      putLe32(byHand, commit.through);
+      byHand.insert(byHand.end(), commit.commit.begin(), commit.commit.end());
+      CHECK(byHand == commitRow);
+   }
+
+   // The one row of table 26
+   const auto attestKey = unhex(n["attestKey"]);
+   CHECK(attestKey == std::vector<char>{0, 26, 0});
+   CHECK(keyOf(deltaAttestKey()) == attestKey);
+   CHECK(keyOf(DeltaAttestRow::key()) == attestKey);
+   CHECK(DeltaAttestRow::db == DbId::native);
+   const auto attestRow = unhex(n["attestRow"]);
+   REQUIRE(psio::validate_pssz<DeltaAttestRow>(std::span<const char>{attestRow}).ok());
+   auto attest = psio::from_pssz<DeltaAttestRow>(std::span<const char>{attestRow});
+   CHECK(psio::to_pssz(attest) == attestRow);
+   // Its members, as the file's maker sets them
+   // (rust/node/psinode-net/tests/delta_attest_vectors.rs)
+   const std::string_view nextText = "the next delta set";
+   const DeltaSetRef      next{511, sha256(nextText.data(), nextText.size())};
+   REQUIRE(attest.revealed.has_value());
+   CHECK(*attest.revealed == next);
+   CHECK(attest.revealedAt == 520);
+   REQUIRE(attest.attested.has_value());
+   CHECK(*attest.attested == DeltaSetRef{through, set});
+   CHECK(attest.attestedAt == 300);
+   CHECK(attest.changes == std::vector<ProducerChangeBlocks>{{300, 302}});
+   // and made here from them
+   DeltaAttestRow made{.revealed   = next,
+                       .revealedAt = 520,
+                       .attested   = DeltaSetRef{through, set},
+                       .attestedAt = 300,
+                       .changes    = {{300, 302}}};
+   CHECK(made == attest);
+   CHECK(psio::to_pssz(made) == attestRow);
+   // A row that names no set yet (a block within a change of the
+   // producers, nothing revealed) is read back as it was written
+   {
+      DeltaAttestRow early{.changes = {{2, 2}}};
+      auto           packed = psio::to_pssz(early);
+      REQUIRE(psio::validate_pssz<DeltaAttestRow>(std::span<const char>{packed}).ok());
+      CHECK(psio::from_pssz<DeltaAttestRow>(std::span<const char>{packed}) == early);
+      CHECK(packed != attestRow);
+   }
 }
 
 // A block with commits to delta sets: the section is the last member, the
