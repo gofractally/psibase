@@ -17,11 +17,12 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
-#include <random>
-#include <functional>
 #include <format>
+#include <functional>
+#include <map>
 #include <memory>
 #include <optional>
+#include <random>
 #include <set>
 #include <string>
 #include <utility>
@@ -313,6 +314,72 @@ namespace psibase::net
       std::string to_string() const { return "wasm prod: producer=" + producer.str(); }
    };
    PSIO_REFLECT(WasmProducerMessage, data, producer, signer)
+
+   // The producers a service's message could not be sent to for lack of
+   // a route: since when, for each, and when that was last said. A
+   // producer that is down, or not connected yet right after a start, is
+   // the ordinary course of a network: it is a warning only when the same
+   // producer has had no route for `warnAfter` with messages for it all
+   // the while, and this node has a peer. (Unrouted in
+   // rust/node/psinode/src/producer.rs.)
+   struct UnroutedProducers
+   {
+      using time_point = std::chrono::steady_clock::time_point;
+      // For how long a producer must have had no route before that is a
+      // warning
+      static constexpr std::chrono::seconds warnAfter{10};
+      // How often at most the warning is given
+      static constexpr std::chrono::seconds logInterval{10};
+      // What to warn of: the producers, and how many messages did not go
+      // to every producer since the last warning
+      using Warning = std::pair<std::vector<AccountNumber>, std::uint64_t>;
+
+      // One message of a service was sent: `routed` got it, `unrouted`
+      // did not. What to warn of, if anything.
+      //
+      // Nothing is a warning while this node has no peer at all (it is
+      // starting, or alone: there is nobody to have a route through), nor
+      // more often than `logInterval`. A producer that got a message, or
+      // that no message was tried for in the last `warnAfter`, starts
+      // anew.
+      std::optional<Warning> note(const std::vector<AccountNumber>& routed,
+                                  const std::vector<AccountNumber>& unrouted,
+                                  std::size_t                       peers,
+                                  time_point                        now)
+      {
+         for (auto producer : routed)
+            since.erase(producer);
+         // (a producer that left the schedule is in neither list)
+         std::erase_if(since, [&](const auto& entry)
+                       { return std::ranges::find(unrouted, entry.first) == unrouted.end(); });
+         if (unrouted.empty())
+            return std::nullopt;
+         ++sinceLog;
+         std::vector<AccountNumber> overdue;
+         for (auto producer : unrouted)
+         {
+            auto& [first, latest] = since.try_emplace(producer, now, now).first->second;
+            if (now - latest >= warnAfter)
+               first = now;
+            latest = now;
+            if (now - first >= warnAfter)
+               overdue.push_back(producer);
+         }
+         if (peers == 0 || overdue.empty())
+            return std::nullopt;
+         if (logged && now - *logged < logInterval)
+            return std::nullopt;
+         logged = now;
+         return Warning{std::move(overdue), std::exchange(sinceLog, 0)};
+      }
+
+     private:
+      // The producer, with the first and the latest message that did not
+      // go to it in the present run of such messages
+      std::map<AccountNumber, std::pair<time_point, time_point>> since;
+      std::optional<time_point>                                  logged;
+      std::uint64_t                                              sinceLog = 0;
+   };
 
    // A leader that stops cleanly tells the other producers that it is going
    // (doc/consensus/leaving.md), so that they choose the next leader now
@@ -2931,13 +2998,9 @@ namespace psibase::net
          std::uint64_t unrouted = 0;
       };
       ProducerMessageStats producer_messages;
-      // How often at most a node says that a service's message for the
-      // producers did not go to all of them
-      static constexpr std::chrono::seconds unrouted_log_interval{10};
-      // When that was last said, and how many such messages there were
-      // since
-      std::optional<std::chrono::steady_clock::time_point> _unrouted_logged;
-      std::uint64_t                                        _unrouted_since_log = 0;
+      // The producers a service's message did not go to, and what was
+      // said of it
+      UnroutedProducers _unrouted;
 
       // The accounts that can commit in a block that follows the head:
       // the producers of the head's schedule and of the one that is
@@ -2984,43 +3047,55 @@ namespace psibase::net
       // A service's message for the producers: one envelope toward every
       // producer of the head's schedule (and of the one that is coming)
       // but this node. A producer there is no route to does not get it:
-      // that is counted, and said at most once in unrouted_log_interval
-      // with how many messages it was. (A relay passes such an envelope
-      // on: validate_message below.)
+      // that is counted, said at debug level, and a warning only when
+      // the producer has had no route for a while
+      // (UnroutedProducers::note). (A relay passes such an envelope on:
+      // validate_message below.)
       void multicast_producer_message(const WasmProducerMessage& msg)
       {
+         std::vector<AccountNumber> routed;
          std::vector<AccountNumber> unrouted;
          for (auto producer : producers_at_head())
          {
             if (producer == self)
                continue;
             if (network().sendto(producer, msg))
+            {
                ++producer_messages.sent;
+               routed.push_back(producer);
+            }
             else
             {
                ++producer_messages.unrouted;
                unrouted.push_back(producer);
             }
          }
-         if (unrouted.empty())
-            return;
-         ++_unrouted_since_log;
-         const auto now = std::chrono::steady_clock::now();
-         if (!_unrouted_logged || now - *_unrouted_logged >= unrouted_log_interval)
+         const auto names = [](const std::vector<AccountNumber>& producers)
          {
-            std::string names;
-            for (auto producer : unrouted)
+            std::string result;
+            for (auto producer : producers)
             {
-               if (!names.empty())
-                  names += ", ";
-               names += producer.str();
+               if (!result.empty())
+                  result += ", ";
+               result += producer.str();
             }
+            return result;
+         };
+         if (auto warning =
+                 _unrouted.note(routed, unrouted, _peers.size(), std::chrono::steady_clock::now()))
+         {
+            const auto& [overdue, messages] = *warning;
             PSIBASE_LOG(logger, warning)
-                << "A service's message for the producers did not go to " << unrouted.size()
-                << " of them: this node has no route to " << names << " (" << _unrouted_since_log
+                << "A service's message for the producers did not go to " << overdue.size()
+                << " of them: this node has had no route to " << names(overdue) << " for "
+                << UnroutedProducers::warnAfter.count() << " s or longer (" << messages
                 << " such messages since this was last said)";
-            _unrouted_logged    = now;
-            _unrouted_since_log = 0;
+         }
+         else if (!unrouted.empty())
+         {
+            PSIBASE_LOG(logger, debug)
+                << "A service's message for the producers did not go to " << unrouted.size()
+                << " of them: this node has no route to " << names(unrouted);
          }
       }
 
