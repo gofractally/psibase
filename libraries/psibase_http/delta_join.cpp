@@ -1,0 +1,458 @@
+#include <psibase/deltaJoin.hpp>
+
+#include <psibase/exactPssz.hpp>
+#include <psibase/http_types.hpp>
+#include <psibase/log.hpp>
+
+#include <boost/asio/connect.hpp>
+#include <boost/asio/io_context.hpp>
+#include <boost/asio/ip/tcp.hpp>
+#include <boost/beast/core/flat_buffer.hpp>
+#include <boost/beast/http.hpp>
+#include <boost/beast/http/vector_body.hpp>
+#include <boost/beast/websocket.hpp>
+#include <psio/to_hex.hpp>
+
+#include <cstdio>
+#include <cstdlib>
+#include <stdexcept>
+#include <thread>
+
+namespace psibase::http
+{
+   namespace
+   {
+      namespace net   = boost::asio;
+      namespace beast = boost::beast;
+      namespace bhttp = beast::http;
+      namespace ws    = beast::websocket;
+      using error_code = boost::system::error_code;
+      using Failed     = std::runtime_error;
+
+      bool isLocal(std::string_view address)
+      {
+         return address.find('/') != std::string_view::npos;
+      }
+
+      // One operation on a context that runs nothing else: started, and
+      // run to its end
+      template <typename Start>
+      error_code await(net::io_context& ioc, Start&& start)
+      {
+         std::optional<error_code> result;
+         start([&](error_code ec, auto&&...) { result = ec; });
+         ioc.restart();
+         ioc.run();
+         return result.value_or(error_code{net::error::operation_aborted});
+      }
+
+      template <typename Stream>
+      void expire(Stream& stream, std::optional<std::chrono::milliseconds> timeout)
+      {
+         if (timeout)
+            stream.expires_after(*timeout);
+         else
+            stream.expires_never();
+      }
+
+      void connect(net::io_context&                         ioc,
+                   tcp_stream&                              stream,
+                   const std::string&                       address,
+                   std::optional<std::chrono::milliseconds> timeout)
+      {
+         const auto colon = address.rfind(':');
+         if (colon == std::string::npos)
+            throw Failed(address + ": not host:port, and not the path of a unix socket");
+         auto host = address.substr(0, colon);
+         if (host.size() >= 2 && host.front() == '[' && host.back() == ']')
+            host = host.substr(1, host.size() - 2);
+         error_code                ec;
+         net::ip::tcp::resolver    resolver{ioc};
+         const auto                endpoints = resolver.resolve(host, address.substr(colon + 1), ec);
+         if (ec)
+            throw Failed(address + ": " + ec.message());
+         expire(stream, timeout);
+         ec = await(ioc, [&](auto&& done) { stream.async_connect(endpoints, std::move(done)); });
+         if (ec)
+            throw Failed(address + ": " + ec.message());
+         error_code ignored;
+         stream.socket().set_option(net::ip::tcp::no_delay(true), ignored);
+      }
+
+      void connect(net::io_context&                         ioc,
+                   local_stream&                            stream,
+                   const std::string&                       address,
+                   std::optional<std::chrono::milliseconds> timeout)
+      {
+         expire(stream, timeout);
+         const auto ec = await(ioc, [&](auto&& done)
+                               {
+                                  stream.async_connect(
+                                      net::local::stream_protocol::endpoint{address},
+                                      std::move(done));
+                               });
+         if (ec)
+            throw Failed(address + ": " + ec.message());
+      }
+
+      template <typename Stream>
+      std::optional<std::vector<char>> get(const std::string&        address,
+                                           const std::string&        host,
+                                           const std::string&        target,
+                                           std::chrono::milliseconds timeout)
+      {
+         net::io_context ioc;
+         Stream          stream{ioc};
+         connect(ioc, stream, address, timeout);
+         bhttp::request<bhttp::empty_body> request{bhttp::verb::get, target, 11};
+         request.set(bhttp::field::host, host);
+         request.set(bhttp::field::connection, "close");
+         stream.expires_after(timeout);
+         auto ec =
+             await(ioc, [&](auto&& done) { bhttp::async_write(stream, request, std::move(done)); });
+         if (ec)
+            throw Failed(address + ": " + ec.message());
+         beast::flat_buffer                               buffer;
+         bhttp::response_parser<bhttp::vector_body<char>> parser;
+         // (a delta is as large as the largest block's writes)
+         parser.body_limit(boost::none);
+         stream.expires_after(timeout);
+         ec = await(ioc, [&](auto&& done)
+                    { bhttp::async_read(stream, buffer, parser, std::move(done)); });
+         if (ec)
+            throw Failed(address + target + ": " + ec.message());
+         const auto status = parser.get().result_int();
+         if (status == 200)
+            return std::move(parser.get().body());
+         if (status == 404)
+            return std::nullopt;
+         throw Failed(address + target + ": HTTP status " + std::to_string(status));
+      }
+
+      template <typename Stream>
+      void runStream(state_delta::Join&                       join,
+                     const std::string&                       address,
+                     const std::string&                       host,
+                     std::optional<std::chrono::milliseconds> readTimeout,
+                     const state_delta::OnProgress&           progress)
+      {
+         net::io_context    ioc;
+         ws::stream<Stream> socket{ioc};
+         auto&              lowest = beast::get_lowest_layer(socket);
+         connect(ioc, lowest, address, readTimeout);
+         // (a delta is one message; the largest is as large as the
+         // largest block's writes)
+         socket.read_message_max(std::size_t{1} << 30);
+         expire(lowest, readTimeout);
+         auto ec = await(ioc, [&](auto&& done)
+                         {
+                            socket.async_handshake(host, std::string(stateDeltaStreamTarget),
+                                                   std::move(done));
+                         });
+         if (ec)
+            throw Failed(address + ": " + ec.message());
+         const auto text = join.request().toText();
+         socket.text(true);
+         expire(lowest, readTimeout);
+         ec = await(ioc, [&](auto&& done)
+                    { socket.async_write(net::buffer(text), std::move(done)); });
+         if (ec)
+            throw Failed(address + ": " + ec.message());
+         beast::flat_buffer buffer;
+         for (;;)
+         {
+            buffer.clear();
+            expire(lowest, readTimeout);
+            ec = await(ioc, [&](auto&& done) { socket.async_read(buffer, std::move(done)); });
+            if (ec == ws::error::closed)
+            {
+               const std::string reason{socket.reason().reason.c_str()};
+               throw Failed(address + ": the node closed the stream" +
+                            (reason.empty() ? std::string{} : ": " + reason));
+            }
+            if (ec)
+               throw Failed(address + ": the stream ended before its end: " + ec.message());
+            if (!socket.got_binary())
+               continue;
+            const auto bytes = buffer.cdata();
+            bool       done  = false;
+            try
+            {
+               done = join.frame({static_cast<const unsigned char*>(bytes.data()), bytes.size()},
+                                 progress);
+            }
+            catch (std::exception& e)
+            {
+               throw Failed(address + ": " + e.what());
+            }
+            if (done)
+               break;
+         }
+         // The joiner closes. (A node that does not answer the close is
+         // not waited for.)
+         lowest.expires_after(std::chrono::seconds(1));
+         await(ioc, [&](auto&& done)
+               { socket.async_close(ws::close_code::normal, std::move(done)); });
+      }
+
+      // The number of a block is the first four bytes of its id
+      BlockNum blockNumOf(const Checksum256& id)
+      {
+         return (static_cast<BlockNum>(id[0]) << 24) | (static_cast<BlockNum>(id[1]) << 16) |
+                (static_cast<BlockNum>(id[2]) << 8) | static_cast<BlockNum>(id[3]);
+      }
+
+      std::string upperHex(const Checksum256& id)
+      {
+         return psio::to_hex(id.begin(), id.end());
+      }
+
+      auto& logger()
+      {
+         return psibase::loggers::generic::get();
+      }
+
+      void pauseFor(std::string_view stage)
+      {
+         const char* text = std::getenv("PSINODE_TEST_DELTA_JOIN_PAUSE");
+         if (!text)
+            return;
+         const std::string_view all{text};
+         const auto             colon = all.find(':');
+         if (colon == std::string_view::npos || all.substr(0, colon) != stage)
+            return;
+         PSIBASE_LOG(logger(), info) << "Delta join: at " << stage;
+         const auto ms = std::strtoull(std::string(all.substr(colon + 1)).c_str(), nullptr, 10);
+         std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+      }
+   }  // namespace
+
+   std::shared_ptr<delta_stream_config> deltaStreamConfig(SharedDatabase               shared,
+                                                          const std::filesystem::path& deltas,
+                                                          std::chrono::milliseconds    headWait)
+   {
+      auto config    = std::make_shared<delta_stream_config>();
+      config->outbox = state_delta::streamQueue + state_delta::streamOutbox;
+      config->open   = [shared, deltas, headWait](std::string_view text)
+      {
+         // (what it throws is what the joiner is told)
+         auto request = state_delta::Request::fromText(text);
+         return delta_stream_config::run_type{
+             [shared, deltas, headWait, request](const delta_stream_config::put_type&   put,
+                                                 const delta_stream_config::alive_type& alive) mutable
+             { state_delta::serve(shared, deltas, request, put, headWait, alive); }};
+      };
+      config->get = [shared, deltas](std::string_view rest)
+      {
+         // (a handle of the calling thread)
+         auto handle = shared;
+         return state_delta::adminRead(handle, deltas, rest);
+      };
+      config->read = [] { return state_delta::streamMessagesRead(); };
+      return config;
+   }
+
+   std::string deltaAdminHost(std::string_view address, const std::optional<std::string>& given)
+   {
+      if (given)
+         return *given;
+      if (isLocal(address))
+         return "x-admin.psibase.localhost";
+      return "x-admin." + std::string(address);
+   }
+
+   std::optional<std::vector<char>> deltaHttpGet(const std::string&        address,
+                                                 const std::string&        host,
+                                                 const std::string&        target,
+                                                 std::chrono::milliseconds timeout)
+   {
+      if (isLocal(address))
+         return get<local_stream>(address, host, target, timeout);
+      return get<tcp_stream>(address, host, target, timeout);
+   }
+
+   void deltaRunStream(state_delta::Join&                       join,
+                       const std::string&                       address,
+                       const std::string&                       host,
+                       std::optional<std::chrono::milliseconds> readTimeout,
+                       const state_delta::OnProgress&           progress)
+   {
+      if (isLocal(address))
+         runStream<local_stream>(join, address, host, readTimeout, progress);
+      else
+         runStream<tcp_stream>(join, address, host, readTimeout, progress);
+   }
+
+   DeltaJoined deltaJoin(SharedDatabase shared, const DeltaSync& options)
+   {
+      using state_delta::Progress;
+      if (!options.from)
+      {
+         if (options.trustedHead)
+            throw Failed(
+                "trusted-head is given without delta-sync-from: there is nothing to hold to it");
+         return {};
+      }
+      const auto& address = *options.from;
+      const auto  host    = deltaAdminHost(address, options.host);
+      if (!options.trustedHead)
+         throw Failed(
+             "delta-sync-from needs trusted-head: the id of a block of the chain that the "
+             "operator vouches for. Without one the chain would be the word of the node the "
+             "deltas come from");
+      const auto& trusted = *options.trustedHead;
+      const auto  number  = blockNumOf(trusted);
+      if (number < 3)
+         throw Failed("trusted-head " + upperHex(trusted) + " is block " + std::to_string(number) +
+                      ": a block after the chain's first is needed");
+      const auto         target  = number - 1;
+      const auto         started = std::chrono::steady_clock::now();
+      state_delta::Batch batch;
+      if (const char* text = std::getenv("PSINODE_TEST_DELTA_JOIN_BATCH"))
+         if (const auto deltas = std::strtoull(text, nullptr, 10); deltas > 0)
+            batch.deltas = deltas;
+      state_delta::Join join{std::move(shared),
+                             {.fromSet = true, .trustedHead = trusted, .batch = batch}};
+      const auto        from = join.head();
+      if (from)
+      {
+         const auto head = from->first;
+         if (head >= number)
+         {
+            // The database is past the trusted block: it must have it.
+            if (const auto own = join.blockIdOf(number); own && *own != trusted)
+               throw Failed("block " + std::to_string(number) + " of this database is " +
+                            upperHex(*own) + ", not the trusted block " + upperHex(trusted) +
+                            ": this database is of another chain or another fork");
+         }
+         if (head >= target)
+         {
+            PSIBASE_LOG(logger(), info)
+                << "Delta join: the database is at block " << head
+                << ", at or past the block before the trusted block " << number
+                << ": nothing to take";
+            return {.kind = DeltaJoined::atTrusted, .head = head};
+         }
+         const auto behind = target - head;
+         if (behind <= options.threshold)
+         {
+            PSIBASE_LOG(logger(), info)
+                << "Delta join: the database is at block " << head << ", " << behind
+                << " blocks before block " << target << ": within delta-sync-threshold ("
+                << options.threshold << "), it catches up by blocks";
+            return {.kind = DeltaJoined::near, .behind = behind, .head = head};
+         }
+      }
+      // The peer's block of the trusted block's number, before anything
+      // is written here.
+      const auto header =
+          deltaHttpGet(address, host,
+                       std::string(stateDeltaTarget) + std::to_string(target) + "/next-header");
+      if (!header)
+         throw Failed(address + ": the node does not have block " + std::to_string(number) +
+                      ": its chain does not reach the trusted block " + upperHex(trusted) +
+                      " (or it joined by deltas after that block). Nothing was applied");
+      Checksum256 theirs;
+      try
+      {
+         // (the id of the bytes the peer gave, and bytes that are exactly
+         // a header)
+         theirs = packedHeaderBlockId(*header);
+         exactPssz<BlockHeader>(*header);
+      }
+      catch (std::exception& e)
+      {
+         throw Failed(address + ": the header of block " + std::to_string(number) + ": " +
+                      e.what());
+      }
+      if (theirs != trusted)
+         throw Failed(address + ": block " + std::to_string(number) + " of the node's chain is " +
+                      upperHex(theirs) + ", not the trusted block " + upperHex(trusted) +
+                      ": the node is on another chain or another fork. Nothing was applied");
+      if (from)
+         PSIBASE_LOG(logger(), info) << "Delta join: from block " << from->first << " to block "
+                                     << target << " by the block deltas of " << address;
+      else
+         PSIBASE_LOG(logger(), info)
+             << "Delta join: an empty database; to block " << target
+             << " by a delta set and block deltas of " << address
+             << ". UNATTESTED: the set is that node's word";
+      auto lastLogged = std::chrono::steady_clock::now();
+      auto due        = [&]
+      {
+         const auto now = std::chrono::steady_clock::now();
+         if (now - lastLogged < std::chrono::seconds(10))
+            return false;
+         lastLogged = now;
+         return true;
+      };
+      const state_delta::OnProgress progress = [&](const Progress& event)
+      {
+         switch (event.kind)
+         {
+            case Progress::set:
+               PSIBASE_LOG(logger(), info)
+                   << "Delta join: the delta set at block " << event.checkpoint << ", "
+                   << state_delta::hexOf(event.id) << " (" << event.deltas << " deltas)";
+               break;
+            case Progress::chunk:
+               if (due())
+                  PSIBASE_LOG(logger(), info)
+                      << "Delta join: delta " << event.entry + 1 << " of " << event.of
+                      << " of the set, " << event.bytes << " bytes so far";
+               pauseFor(event.entry == 0 ? "base" : "merged");
+               break;
+            case Progress::setWhole:
+               pauseFor("set");
+               break;
+            case Progress::setApplied:
+               PSIBASE_LOG(logger(), info)
+                   << "Delta join: the delta set is applied: at block " << event.checkpoint;
+               pauseFor("applied");
+               break;
+            case Progress::group:
+               if (due())
+                  PSIBASE_LOG(logger(), info)
+                      << "Delta join: at block " << event.checkpoint << ", " << event.deltas
+                      << " block deltas applied";
+               pauseFor("tail");
+               break;
+         }
+      };
+      deltaRunStream(join, address, host, deltaReadTimeout, progress);
+      std::vector<std::string> notes;
+      state_delta::Synced      synced;
+      try
+      {
+         synced = join.finish(notes);
+      }
+      catch (std::exception& e)
+      {
+         throw Failed(address + ": " + e.what());
+      }
+      const auto head = synced.head ? synced.head->first : 0;
+      if (head != target)
+         throw Failed(address + ": the stream ended at block " + std::to_string(head) +
+                      ", before block " + std::to_string(target) +
+                      ", the block before the trusted block");
+      {
+         char seconds[32];
+         std::snprintf(seconds, sizeof(seconds), "%.1f",
+                       std::chrono::duration<double>(std::chrono::steady_clock::now() - started)
+                           .count());
+         std::string set;
+         if (synced.set)
+            set = "; the delta set at block " + std::to_string(synced.set->checkpoint) + " (" +
+                  std::to_string(synced.set->deltas) + " deltas, " +
+                  std::to_string(synced.set->bytes) + " bytes)";
+         PSIBASE_LOG(logger(), info)
+             << "Delta join: at block " << head << " in " << seconds << " s" << set << "; "
+             << synced.deltas << " block deltas, " << synced.deltaBytes
+             << " bytes. The trusted block " << upperHex(trusted) << " is run next, from a peer";
+      }
+      DeltaJoined result{.kind = DeltaJoined::joined, .head = head, .deltas = synced.deltas};
+      if (synced.set)
+         result.fromSet = synced.set->checkpoint;
+      return result;
+   }
+}  // namespace psibase::http
