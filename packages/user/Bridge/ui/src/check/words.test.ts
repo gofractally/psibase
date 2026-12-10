@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { type Asked, answerWords, askView, readHeld, costWords, whoDelivers, askWhat, byItself, postView, fromNote, fromWords, hostsToAllow, isNotAllowed, plainWords, postFrom, postWhat, posted } from "./words";
+import { type Asked, answerWords, askView, readHeld, writeHeld, costWords, whoDelivers, askWhat, byItself, postView, fromNote, fromWords, hostsToAllow, isNotAllowed, plainWords, postFrom, postWhat, posted } from "./words";
 
 const from = { chain: "aa".repeat(32), name: "alphanet", name_time: 1796688000, same_name: false, provider: "chaina.example", problem: "" };
 const asked: Asked = { ok: true, why: "", token_name: "CFE", amount: "10.00", receiver: "bob", sender: "alice", from, here: "bb".repeat(32) };
@@ -124,6 +124,12 @@ describe("the check window's words", () => {
         // As the first document kept it (the dock's word heard, the question in hand), read by the one after the sign-in.
         const kept = JSON.stringify({ site: "https://home.open.localhost:8841", ask, post: null, answered: null, app: "bridge" });
         expect(readHeld(kept)).toEqual({ site: "https://home.open.localhost:8841", ask, post: null, answered: null, app: "bridge" });
+        // A PROOF IN HAND IS BYTES; the tab's storage holds text, so there (and only there) it is written as hex, and read back as the same bytes.
+        const post = { bridge: 1 as const, type: "post" as const, id: ask.id, fromChain: chain, seq: "7", body: "AD4", proof: Uint8Array.from([0, 1, 254, 255]) };
+        const stored = writeHeld({ site: "https://home.open.localhost:8841", ask: null, post, answered: null, app: "bridge" });
+        expect(JSON.parse(stored).post.proof).toBe("0001feff");
+        expect(readHeld(stored).post).toEqual(post);
+        expect(readHeld(writeHeld({ site: null, ask: null, post: { ...post, proof: null }, answered: null, app: "" })).post).toEqual({ ...post, proof: null });
         // Nothing kept, what this window never wrote, another site's origin, an app's name that is none: as if nothing were kept.
         const nothing = { site: null, ask: null, post: null, answered: null, app: "" };
         expect(readHeld(null)).toEqual(nothing);
