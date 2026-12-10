@@ -31,10 +31,11 @@
 //
 // Nothing here is given to a page: the rules of host/frame.ts hold (the app
 // is read from the origin of the window that posted, never from a message).
-import { CLIENT_HOST_ANSWERS, CLIENT_HOST_PROTOCOL, CLIENT_HOST_READY, isClientPluginRequest } from "@psibase/common-lib/messaging";
+import { CLIENT_HOST_ANSWERS, CLIENT_HOST_PROTOCOL, CLIENT_HOST_READY } from "@psibase/common-lib/messaging";
 
 import { answerEntered, enteredMessage, handToVault } from "./entered-message";
 import { createClientPluginHost } from "./host/frame";
+import { listenHeadless } from "./host/headless-listener";
 import { browserDoors, endSession, signOutOf } from "./host/sign-out";
 import { noteLeft } from "./left-list";
 import { ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
@@ -133,14 +134,8 @@ const accepted = (event: MessageEvent) => {
     return ofThisNetwork(event.origin);
 };
 
-window.addEventListener("message", (event) => {
-    if (!isClientPluginRequest(event.data)) return;
-    if (!accepted(event)) {
-        console.error("client host: a message from a window that is not this frame's page was refused");
-        return;
-    }
-    host.handle(event);
-});
+// (The headless entry's one way of hearing its page: host/headless-listener.ts, which says why the core has none.)
+listenHeadless(window, accepted, (event) => host.handle(event as MessageEvent<Parameters<typeof host.handle>[0]["data"]>));
 
 // THE ONE MESSAGE TAKEN FROM ANOTHER WINDOW THAN THIS FRAME'S PAGE: the
 // supervisor's switching page, open in a window of its own, says the app

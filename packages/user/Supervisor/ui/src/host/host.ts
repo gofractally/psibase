@@ -41,6 +41,7 @@ import { readVerifiers } from "./verifiers";
 import { type EventSocket, type EventSocketDeps, PREPARED_MS, type SocketState, createEventSocket, failure } from "./events";
 import { FLOOR_STATED_MS } from "./floor-record";
 import { DOCK_APP } from "./origin";
+import { type Presenter, headlessPresenter } from "./presenter";
 import { SHELL_APP } from "./shell";
 import { REREAD_EVERY_MS, askAgain, blockNumber, judge, wanted } from "./floor";
 import type { Page, TableStore, Write } from "./tables";
@@ -157,7 +158,7 @@ export type Channel = { app: string; shell?: string; terminal?: boolean; send(pa
 /** Whether `channel` is the terminal page's, at its own address or in the dock: what only the terminal page is served, it is served. */
 export const isTerminal = (channel: { shell?: string; terminal?: boolean }) => channel.shell === SHELL_APP || (channel.shell === DOCK_APP && channel.terminal === true);
 /** Whether `channel` is an APP'S PAGE in the dock (not the terminal page there): another app's view is shown for its requests. */
-const isDocked = (channel: { shell?: string; terminal?: boolean }) => channel.shell === DOCK_APP && channel.terminal !== true;
+// (Whether a channel is the dock's for an app's page: ./presenter.ts `isDocked`, which is where the dock is known.)
 
 /**
  * An answer's bytes with the block the node says they are as of (`block` 0: it did not say; `id` "" where only the number is known).
@@ -215,6 +216,11 @@ export type SubmitRequest = {
 };
 
 export type HostDeps = {
+    /**
+     * What a person sees and answers, which is all that differs between the supervisor's entry pages
+     * (./presenter.ts). None given: the headless one, which draws nothing.
+     */
+    presenter?: Presenter;
     /** "": nobody is signed in; plugins then answer what is public. */
     user: string;
     /** The chain's id, hex. */
@@ -392,9 +398,12 @@ export class ClientHost {
     /** The network's name and the block it is as of: asked once, and again after the socket is made again. */
     private network: Promise<{ name: string; block: number }> | undefined;
     private deps: HostDeps;
+    /** What a person sees and answers: the one part that differs between the entry pages (./presenter.ts). */
+    private presenter: Presenter;
 
     constructor(deps: HostDeps) {
         this.deps = deps;
+        this.presenter = deps.presenter ?? headlessPresenter;
     }
 
     // ----------------------------------------------------------- pages
@@ -518,7 +527,7 @@ export class ClientHost {
                 if (!there) return fail("unavailable", `${channel.app} has no client plugin`);
                 // THROUGH THE DOCK another app's view can be shown over the one that asked, with nobody
                 // navigating: a request made on a dock's channel is carried so (`Broker::show_others_for`).
-                const outcome = isDocked(channel) ? this.broker!.callShown(channel.app, method, args, this.deps.now()) : this.broker!.call(channel.app, method, args, this.deps.now());
+                const outcome = this.presenter.showsFor(channel) ? this.broker!.callShown(channel.app, method, args, this.deps.now()) : this.broker!.call(channel.app, method, args, this.deps.now());
                 if (outcome.error !== null) {
                     const none = /no method|has no method|unknown method/i.test(outcome.error);
                     fail(none ? "no-method" : "bad-arguments", outcome.error);
@@ -1021,12 +1030,14 @@ export class ClientHost {
                 // page to put on top; the caller stays held until that app's plugin says the decision is made
                 // (`dismiss`), or the dock says the person closed it (`undecided`).
                 const asked = call.origin !== call.app && !call.notification ? this.open.get(call.root)?.channel : undefined;
-                if (asked && isDocked(asked) && this.channels.has(asked)) {
+                // (WHO SHOWS IT is the presenter's: ./presenter.ts. The core holds the call and knows what is shown where.)
+                if (asked && this.channels.has(asked) && this.presenter.showsFor(asked)) {
                     const request = String(args.request);
                     if (!/^[A-Za-z0-9_-]{1,64}$/.test(request)) return this.fail(id, failure("host", "the request to show has no id a page can be asked for"));
-                    this.shown.set(`${call.app}\n${request}`, asked);
-                    asked.send({ kind: "dock-present", session: this.deps.session, app: call.app, request });
-                    return this.reply(id, "ok", null);
+                    if (this.presenter.showApproval(asked, call.app, request, this.deps.session)) {
+                        this.shown.set(`${call.app}\n${request}`, asked);
+                        return this.reply(id, "ok", null);
+                    }
                 }
                 if (call.origin !== call.app) {
                     // (Noted for the page that asked, when its call ends in this plugin's `needs-user`: `noteRefused`,
@@ -1093,7 +1104,7 @@ export class ClientHost {
                 const asked = this.shown.get(key);
                 if (asked) {
                     this.shown.delete(key);
-                    asked.send({ kind: "dock-dismiss", session: this.deps.session, app: call.app, request: String(args.request) });
+                    this.presenter.endApproval(asked, call.app, String(args.request), this.deps.session);
                 }
                 return call.notification || this.reply(id, "ok", null);
             }
