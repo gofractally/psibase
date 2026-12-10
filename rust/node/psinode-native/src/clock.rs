@@ -71,6 +71,29 @@ pub fn mock_random(lo: u64, hi: u64) -> Option<u64> {
     Some(if hi < lo || span == 0 { z } else { lo + z % span })
 }
 
+/// A deliberate fault in the consensus, for one thread (feature
+/// `consensus-mutations`, which no node is built with): the test of the
+/// simulation that shows that its fuzzer notices a rule that does not hold.
+#[cfg(feature = "consensus-mutations")]
+pub mod mutation {
+    use std::cell::Cell;
+
+    thread_local! {
+        static WEAK_QUORUM: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// A BFT quorum is f+1 producers (`ProducerSet::threshold`), not 2f+1:
+    /// one byzantine producer and one honest one prepare, commit and start
+    /// a view.
+    pub fn set_weak_quorum(on: bool) {
+        WEAK_QUORUM.set(on);
+    }
+
+    pub fn weak_quorum() -> bool {
+        WEAK_QUORUM.get()
+    }
+}
+
 /// The clock of a test. Only tests call anything here.
 pub mod mock {
     use super::*;

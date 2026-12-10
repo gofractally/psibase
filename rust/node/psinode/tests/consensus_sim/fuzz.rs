@@ -829,6 +829,39 @@ fn fuzz_sees_the_fork_that_too_many_byzantine_producers_make() {
     assert!(!seen.is_empty(), "no seed of 40 made the chain fork: the check, or the byzantine producer, has lost its teeth");
 }
 
+/// The fuzzer has teeth within f, too: with the node's BFT quorum weakened
+/// to f+1 (`psinode_native::clock::mutation`, feature `consensus-mutations`,
+/// which no node is built with), the ordinary runs with ONE byzantine
+/// producer, the seeds of `fuzz_bft_with_byzantine_producers`, end in two
+/// irreversible blocks at one height.
+///
+/// `cargo test -p psinode --features consensus-mutations --test consensus_sim weakened`
+#[cfg(feature = "consensus-mutations")]
+#[test]
+fn the_default_seeds_see_a_weakened_quorum() {
+    psinode_native::clock::mutation::set_weak_quorum(true);
+    let mut seen = Vec::new();
+    let mut other = Vec::new();
+    for seed in 1..=10u64 {
+        if let Err(panic) = std::panic::catch_unwind(|| run(seed, Kind::Bft)) {
+            let text = panic
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default();
+            let first = text.lines().next().unwrap_or("").to_string();
+            if first.starts_with("SAFETY") {
+                seen.push(seed);
+            } else {
+                other.push(format!("{seed}: {first}"));
+            }
+        }
+    }
+    psinode_native::clock::mutation::set_weak_quorum(false);
+    eprintln!("weak quorum: a fork seen with seeds {seen:?}; other failures: {other:?}");
+    assert!(!seen.is_empty(), "none of the default seeds saw the chain fork with a quorum of f+1");
+}
+
 /// A run is a function of its seed.
 #[test]
 fn fuzz_is_reproducible() {

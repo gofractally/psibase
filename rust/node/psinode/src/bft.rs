@@ -1480,6 +1480,7 @@ impl Node {
         self.set_view(committed.info.header.term)?;
         if !self.chain.in_best_chain(&committed.xid()) {
             self.verify_commit(&committed)?;
+            // gofractally/psibase#2468.
             // The commits of a quorum have the effect they have when they
             // arrive as messages (`on_commit`): fork choice is confined to
             // the descendants of the block they commit. Without this the

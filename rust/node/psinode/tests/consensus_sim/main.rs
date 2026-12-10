@@ -7,7 +7,8 @@
 //!
 //! * `harness`: the simulation itself and what must always hold.
 //! * `cft`, `bft`, `joint`: the C++ cases, one for one (the table below).
-//! * `regressions`: gofractally/psibase#2450 and #2462, and restarts.
+//! * `regressions`: gofractally/psibase#2450 and #2462, restarts, and the
+//!   two defects that the fuzzer found (#2468, #2469).
 //! * `fuzz`: random faults and byzantine producers, from a seed.
 //!
 //! Every run is reproducible: `SIM_SEED=<n>` reruns a test with the seed a

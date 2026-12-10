@@ -247,8 +247,8 @@ fn bft_one_forgetful_producer_is_tolerated() {
 }
 
 // ---------------------------------------------------------------------------
-// A node on a fork that the producers left (found by the fuzzer:
-// `SIM_FUZZ_SEED=1135 SIM_FUZZ_KIND=joint`).
+// A node on a fork that the producers left: gofractally/psibase#2468 (found
+// by the fuzzer: `SIM_FUZZ_SEED=1135 SIM_FUZZ_KIND=joint`).
 //
 // The producers are BFT `{b, c, d, e}`; the node under test, `a`, is in
 // the set `{a, .., g}` that a block proposes. No more than one producer is
@@ -467,8 +467,8 @@ fn blocks_outside_the_tree_are_dropped_when_the_chain_passes_them() {
 }
 
 // ---------------------------------------------------------------------------
-// A proof of irreversibility stays with its block (found by the fuzzer:
-// `SIM_FUZZ_SEED=1131 SIM_FUZZ_KIND=joint`).
+// A proof of irreversibility stays with its block: gofractally/psibase#2469
+// (found by the fuzzer: `SIM_FUZZ_SEED=1131 SIM_FUZZ_KIND=joint`).
 // ---------------------------------------------------------------------------
 
 /// The block that ends a change of the producers must carry the proof that

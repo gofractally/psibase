@@ -124,6 +124,8 @@ impl ProducerSet {
     pub fn threshold(&self) -> usize {
         match self.algorithm {
             ConsensusAlgorithm::Cft => self.active_producers.len() / 2 + 1,
+            #[cfg(feature = "consensus-mutations")]
+            ConsensusAlgorithm::Bft if crate::clock::mutation::weak_quorum() => self.active_producers.len() / 3 + 1,
             ConsensusAlgorithm::Bft => self.active_producers.len() * 2 / 3 + 1,
         }
     }
@@ -3118,6 +3120,8 @@ impl ForkDb {
     /// that had the block was restarted in that moment, nobody could take
     /// the chain past it. (The C++ `ForkDb` reads and writes in the same
     /// places.)
+    ///
+    /// gofractally/psibase#2469.
     ///
     /// A row that is there is left: it is this proof, or the proof that
     /// the block itself is irreversible, which serves as well.
