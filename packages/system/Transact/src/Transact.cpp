@@ -21,6 +21,9 @@ static constexpr bool enable_print = false;
 
 // TODO: remove this limit after billing accounts for the storage
 static constexpr auto maxTrxLifetime = psibase::Seconds{60 * 60};  // 1 hour
+// The most rows of included transactions (one row is one second of
+// expiration) a block's start removes: see Transact::startBlock.
+static constexpr int maxIncludedRemoved = 64;
 
 namespace SystemService
 {
@@ -257,12 +260,24 @@ namespace SystemService
       const auto& stat = getStatus();
       emit().history().blockStart(stat.current.blockNum, stat.current.time);
 
-      // Remove expired transaction IDs. The iteration limit on the loop helps to
-      // mitigate a potential attack.
+      // Remove the rows of the seconds that have passed: the transactions
+      // they list have expired and are refused as expired from here on
+      // (gofractally/psibase#2475).
+      //
+      // THE BOUND, and why it cannot fall behind. There is one row for a
+      // second of expiration, however many transactions the second has, so
+      // in normal running a block finds as many rows to remove as seconds
+      // have passed since the block before: one or two. Up to
+      // `maxIncludedRemoved` are removed at a block's start. A chain that
+      // was stopped finds every standing row expired when it starts again:
+      // at most one for each second of the longest lifetime a transaction
+      // may have (`maxTrxLifetime`, 3600), which is 57 blocks of this
+      // bound; it catches up by itself, and while it does a row that
+      // stays a little longer refuses nothing that would have been applied.
       auto includedTable = tables.open<IncludedTrxTable>();
       auto includedIndex = includedTable.getIndex<0>();
       auto includedEnd   = includedIndex.end();
-      for (int i = 0; i < 20; ++i)
+      for (int i = 0; i < maxIncludedRemoved; ++i)
       {
          auto it = includedIndex.begin();
          if (it == includedEnd)
@@ -1246,9 +1261,13 @@ namespace SystemService
 
       auto tables        = Transact::Tables(Transact::service, KvMode::readWrite);
       auto includedTable = tables.open<IncludedTrxTable>();
-      auto includedIdx   = includedTable.getIndex<0>();
-
-      check(!includedIdx.get(std::tuple{tapos.expiration, id}), "duplicate transaction");
+      {
+         // (Refused before anything of it runs. See IncludedTrx.)
+         auto second = includedTable.getIndex<0>().get(tapos.expiration);
+         check(!second || !second->contains(id), "duplicate transaction");
+         check(!second || second->ids.size() < IncludedTrx::maxIds,
+               "too many transactions expire in this second: send it with another expiration");
+      }
 
       bool enforceAuth = checkTapos(id, tapos, speculative, isStartBlock(trx));
 
@@ -1310,7 +1329,14 @@ namespace SystemService
       auto stored   = closeStorageWindow();
       auto closedAt = stored.windowEnd;
 
-      includedTable.put({tapos.expiration, id});
+      {
+         // The transaction's entry, in its place in its second's list. (The
+         // row as it is now: read again, after the actions.)
+         auto second = includedTable.getIndex<0>().get(tapos.expiration)
+                           .value_or(IncludedTrx{tapos.expiration, {}});
+         check(second.insert(id), "duplicate transaction");
+         includedTable.put(second);
+      }
 
       // Who is told it was applied (gofractally/psibase#2311): see
       // announceApplied

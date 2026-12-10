@@ -258,18 +258,23 @@ fn the_systems_own_writes_are_not_the_users(chain: Chain) -> Result<(), psibase:
     let first = run(&chain, vec![put(1, 20, 1000)]);
     assert!(super::helpers::account_row(&chain, ALICE).is_some());
     assert_eq!((first.billed.disk_added, first.billed.disk_removed), (1148, 0), "her row and nothing else");
-    // The system's: the credit row and the record of the transaction, a
-    // row each of the least cost.
+    // The system's: the credit row, a row of the least cost, and the
+    // record of the transaction: an entry in the row of the second it
+    // expires in, which is a row of the least cost if this transaction
+    // opened it and nothing more if it joined one
+    // (gofractally/psibase#2475).
     println!("SYSTEM first transaction: {:?}", first.settled.system);
-    assert!(first.settled.system.objectiveAdded >= 2 * 256, "{:?}", first.settled.system);
+    assert!(first.settled.system.objectiveAdded >= 256, "{:?}", first.settled.system);
 
     // A transaction that stores nothing of its own.
     let nothing = run(&chain, vec![remove(9, 20)]);
     assert_eq!((nothing.billed.disk_added, nothing.billed.disk_removed, nothing.billed.disk_cost), (0, 0, 0));
     // The record of the transaction (Transact's bookkeeping) is the
-    // system's: one row of the least cost.
+    // system's: a row of the least cost where it opened its second's row,
+    // nothing where it joined one.
     println!("SYSTEM a transaction that writes nothing: {:?}", nothing.settled.system);
-    assert_eq!(nothing.settled.system.objectiveAdded - nothing.settled.system.objectiveRemoved, 256);
+    let system = nothing.settled.system.objectiveAdded - nothing.settled.system.objectiveRemoved;
+    assert!(system == 256 || system == 0, "{:?}", nothing.settled.system);
 
     // Every byte there is is on the capacity curve, the system's included.
     chain.finish_block();
