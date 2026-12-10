@@ -685,9 +685,7 @@ record keeps a row per ACTION:
 **CANNOT AS STATED: "what it was in the app's own short words".** Nothing a
 plugin hands the supervisor says what a transaction is in words: an action
 arrives as a service, a method and packed bytes. The lines would read
-service · method. Words would need a new thing a plugin may add beside an
-action, shown as that app's claim, or the action's bytes read by the
-service's published schema; neither exists.
+service · method, until plugins describe their actions: (G).
 
 **CANNOT AS STATED: fuel on each line.** As in (E): the supervisor is told
 the block, not the cost; the chain's history is by block, opt-in, and is of
@@ -731,6 +729,118 @@ dropped.
     Only what this dock signed on this device. Not other devices, an app's
     own tab, or a terminal.
 
+### (G) Each item described by its plugin, and a notification for each transaction
+
+The owner's words of 12-09: "any time a transaction goes through the
+network, a notification should be sent to the browser that includes the app
+name/icon, also the client-plugin.wasm should provide the supervisor/dock a
+human readable description for each item in each transaction that it is
+responsible for." Not built.
+
+**Descriptions.**
+
+- **Where.** A plugin adds an action in three calls today, none of which
+  takes words (`rust/psibase_client_plugin/src/host.rs:566`,
+  `Transaction::add(method, data)`; and `SharedTransaction::add` and
+  `add_allowed`, `:664-700`). Proposed, the same three with one more
+  argument, required:
+
+      Transaction::add(method, data, says)
+      SharedTransaction::add(method, data, says)
+      SharedTransaction::add_allowed(method, data, how, says)
+
+- **The bound.** `says` is 1 to 120 characters of plain text: letters,
+  digits, spaces and ordinary punctuation. No line break, no control or
+  direction-changing character, no markup, no `://`. One that breaks the
+  bound fails the call (a plugin's fault, found by its own tests), so no
+  transaction is built with it.
+- **An action with none.** With the argument required there is none: the
+  call does not compile until each line is changed, which is the one pass
+  below. (The other choice, optional and shown as service · method when
+  missing, keeps old plugins working and lets an app say nothing.)
+- **Whose words.** A plugin describes only the actions it adds itself. The
+  broker already stamps which app's plugin added each action
+  (`host/consent.ts:38-41`), so the host knows whose words each line is
+  without being told.
+- **How the two are told apart on screen.** Every line has two parts, always
+  in this order and never merged: what the HOST knows, in the dock's own
+  type (the adding app's icon and name, and service · method); then what the
+  PLUGIN says, in quotation marks after "<App> says". A plugin that lies
+  about its own action has lied in its own name, beside the true service and
+  method. The dock never prints a description without the quotation marks
+  and the name.
+- **Fuel.** The fuel refill at the head of a transaction is the host's own
+  pinned shape (`host/consent.ts:87-110`): the host describes it itself.
+- **Used by:** the dock's first-write question, the signing record, the
+  Settings lists and the notification.
+
+**The call sites, for the one pass** (lines that add an action, counted by a
+search for `.add(` and `add_allowed(` in each client plugin's sources; a few
+may be other `add`s):
+
+| Plugin | File | Lines |
+|---|---|---|
+| Wallet | `packages/user/Tokens/client-plugin/src/plugin.rs` | 12 |
+| Resources | `packages/system/VirtualServer/client-plugin/src/lib.rs` | 8 |
+| Symbols | `packages/user/Symbol/client-plugin/src/lib.rs` | 7 |
+| Exchange | `packages/user/Exchange/client-plugin/src/act.rs` | 5 |
+| Files | `packages/user/Ipfs/client-plugin/src/lib.rs` | 4 |
+| Bridge | `packages/user/Bridge/client-plugin/src/lib.rs` | 3 |
+| Relay | `packages/user/Relay/client-plugin/src/lib.rs` | 3 |
+| Nft | `packages/user/Nft/client-plugin/src/lib.rs` | 2 |
+| Sites | `packages/user/Sites/client-plugin/src/lib.rs` | 2 |
+| Profile | `packages/user/Profiles/client-plugin/src/lib.rs` | 1 |
+
+Also the test plugin (`rust/clpsi/tests/echo-plugin`) and the broker's pinned
+list (`rust/psibase_broker/tests/allowed_sites.rs`). Favor has no client
+plugin and adds nothing this way.
+
+**Notifications.**
+
+- **For every transaction the dock submits:** the proposing app's icon and
+  name, the lines as above, and the outcome: sent; applied (the block);
+  refused, with the reason. Shown as a small stack at a corner of the dock,
+  not over an app's controls; kept in a list reached from the header. It is
+  the signing record of (E), shown as it is written.
+- **The browser's own notification**, where the person allowed it for the
+  dock's page, when the dock's tab is not in front. Asking the browser for
+  that permission takes a press, in Settings.
+- **A notification only tells.** It has no control that approves, allows or
+  signs anything; pressing it opens the record.
+- **CANNOT AS STATED: "any time a transaction goes through the network"** for
+  transactions the dock did not submit (another device, an app's own tab, a
+  terminal). The node pushes to the browser on one socket
+  (`host/events.ts:1-21`): each subscription is ONE SERVICE's query,
+  followed by that service's own events. Nothing on it says "a transaction
+  of this account was applied", and nothing carries the proposing app. What
+  the wallet's live history shows is the wallet service's own events,
+  delivered because the wallet's plugin subscribed. So for a transaction
+  from elsewhere the dock could show only what a subscribed plugin's service
+  reports of it ("Wallet: 10 PSI left your balance"), for apps that are open
+  in the dock, with no proposing app and no item descriptions. An
+  account-wide feed would be a new thing on the node.
+
+**The question, with descriptions** (a first payment from a new app; the
+wallet's own page has already been answered, see (B)):
+
+    Symbols wants to publish a transaction as alice. It uses your fuel.
+
+      S  Symbols   symbol · buy        Symbols says: "Buy the symbol GOLD"
+      W  Wallet    tokens · transfer   Wallet says: "Send 5.0000 PSI to symbol"
+
+    [ ] Don't ask me again: I trust Symbols
+    [ Allow this one ]   [ Not now ]
+
+**A notification:**
+
+    S  Symbols                                   applied · block 8,112
+       symbol · buy        Symbols says: "Buy the symbol GOLD"
+       tokens · transfer   Wallet says: "Send 5.0000 PSI to symbol"
+
+    W  Wallet                                    refused
+       tokens · transfer   Wallet says: "Send 500 PSI to bob"
+       The network said: not enough balance
+
 ### What each party can do
 
 | | Before any press | After the press in the list (A) | After "Allow this one" | After "Don't ask again" |
@@ -749,8 +859,10 @@ dropped.
 3. Whether the question exists on an app's own host (see (C)).
 4. The order of the two questions for a first payment (see (B)).
 5. Whether "in front" at the moment of signing is enough for Write (see (F)).
-6. Whether lines may carry words an app's plugin supplies, shown as its own
-   claim (see (F)).
+6. Whether a description is required of every plugin at once, or optional
+   for a time (see (G)).
+7. Whether transactions from elsewhere should notify, with only what an
+   open app's service reports of them (see (G)).
 
 ### What is built toward it, and what is not
 
