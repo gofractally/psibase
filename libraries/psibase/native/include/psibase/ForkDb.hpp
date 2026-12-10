@@ -79,8 +79,12 @@ namespace psibase
       // Holds the services that can be used to verify producer
       // signatures.
       std::shared_ptr<BlockAuthState> authState;
+      // The consensus the set is of (of a set made of producers alone:
+      // those, with no verify service). What a header's change is held
+      // against (header-v2.md, L5).
+      Consensus consensus;
       ProducerSet() = default;
-      ProducerSet(const ConsensusData& c)
+      ProducerSet(const ConsensusData& c) : consensus{.data = c}
       {
          const auto& [alg, prods] = std::visit([](auto& c) { return split(c); }, c);
          algorithm                = alg;
@@ -94,7 +98,7 @@ namespace psibase
          }
          activeProducers.adopt_sequence(std::move(result));
       }
-      ProducerSet(const Consensus& c) : ProducerSet(c.data) {}
+      ProducerSet(const Consensus& c) : ProducerSet(c.data) { consensus = c; }
       bool isProducer(AccountNumber producer) const
       {
          return activeProducers.find(producer) != activeProducers.end();
@@ -136,7 +140,13 @@ namespace psibase
          }
       }
       std::size_t size() const { return activeProducers.size(); }
-      friend bool operator==(const ProducerSet&, const ProducerSet&) = default;
+      // (The producers and what verifies their signatures: what two
+      // sets were equal by before `consensus` was kept.)
+      friend bool operator==(const ProducerSet& lhs, const ProducerSet& rhs)
+      {
+         return lhs.algorithm == rhs.algorithm && lhs.activeProducers == rhs.activeProducers &&
+                lhs.authState == rhs.authState;
+      }
       std::size_t threshold() const
       {
          if (algorithm == ConsensusAlgorithm::cft)
@@ -380,15 +390,15 @@ namespace psibase
          }
          if (info.header.newConsensus)
          {
-            // The auth services the header's change is against: those of
-            // the change that is pending, if one is (this header then
-            // replaces it), else the current producers'. It is what the
-            // producer listed authCode against (updateAuthServices in
-            // BlockContext.cpp) and what initAuthState below uses for a
-            // block read from the database. Against the current set a
-            // replaced change whose first announcement brought in a verify
-            // service was refused: "Missing required code".
-            auto base     = (nextProducers ? nextProducers : producers)->authState;
+            // One change at a time (doc/consensus/header-v2.md, L6), and
+            // it changes one thing (L5).
+            check(!nextProducers, consensusChange::changePending);
+            checkConsensusChange(producers->consensus, *info.header.newConsensus);
+            // The auth services the header's change is against are the
+            // current producers': what the producer listed authCode
+            // against (updateAuthServices in BlockContext.cpp) and what
+            // initAuthState below uses for a block read from the database.
+            auto base     = producers->authState;
             nextProducers = std::make_shared<ProducerSet>(*info.header.newConsensus);
             if (base)
             {
@@ -698,7 +708,9 @@ namespace psibase
          maybeAdvance();
          if (info.header.newConsensus)
          {
-            check(!nextProducers, "Already in joint consensus");
+            // header-v2.md, L6 and L5, as where a header's state is made
+            check(!nextProducers, consensusChange::changePending);
+            checkConsensusChange(state.current, *info.header.newConsensus);
             nextProducers = std::make_shared<ProducerSet>(*info.header.newConsensus);
             nextProducers->authState =
                 BlockAuthState::next(systemContext, writer, producers->authState, info.header);

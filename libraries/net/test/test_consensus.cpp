@@ -1,6 +1,7 @@
 #include <psibase/bft.hpp>
 #include <psibase/cft.hpp>
 
+#include <psibase/headerValidation.hpp>
 #include <psibase/log.hpp>
 #include <psibase/mock_routing.hpp>
 #include <psibase/mock_timer.hpp>
@@ -8,6 +9,7 @@
 
 #include <boost/asio/io_context.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <random>
 
@@ -425,18 +427,35 @@ TEST_CASE("confirms are dropped after the retention, except those a change rests
    CHECK(pruned.lightRecordErrors() == 0);
 }
 
-// A change that is pending is replaced when a later block changes the auth
-// services again. The producer lists in authCode the code that is new
-// against the pending change; a node that follows the chain must judge the
-// header against the same.
-TEST_CASE("a pending change replaced by a change of the verify services", "[combined]")
+namespace
+{
+   BlockHeader headerOf(node_type& from, BlockNum num)
+   {
+      auto block = from.chain().get_block_by_num(num);
+      REQUIRE(block.has_value());
+      return (*block)->block().header().unpack();
+   }
+   std::vector<AccountNumber> announcedServices(const BlockHeader& header)
+   {
+      std::vector<AccountNumber> result;
+      if (header.newConsensus)
+         for (const auto& service : header.newConsensus->services)
+            result.push_back(service.codeNum);
+      return result;
+   }
+}  // namespace
+
+// The verify services change again while a change of them is pending: the
+// second change is announced when the first has ended
+// (doc/consensus/header-v2.md, L5), by the first block after it.
+TEST_CASE("a change of the verify services while one is pending waits", "[combined]")
 {
    TEST_START(logger);
    // true: the second verify service is installed in the block after the
    // first, while that change is pending. false (the control): after the
    // first change has ended.
-   bool replaced = GENERATE(true, false);
-   INFO("replaced: " << replaced);
+   bool waited = GENERATE(true, false);
+   INFO("waited: " << waited);
 
    boost::asio::io_context ctx;
    NodeSet<node_type>      nodes(ctx);
@@ -448,14 +467,36 @@ TEST_CASE("a pending change replaced by a change of the verify services", "[comb
 
    setVerify(nodes.getBlockContext(), "verify-x", "VerifyK1.wasm");
    auto first = nodes[0].chain().get_head_state()->blockNum() + 1;
-   runFor(ctx, replaced ? 1s : 4s);
+   runFor(ctx, waited ? 1s : 4s);
    setVerify(nodes.getBlockContext(), "verify-y", "VerifyR1.wasm");
    auto second = nodes[0].chain().get_head_state()->blockNum() + 1;
-   if (replaced)
+   if (waited)
       CHECK(second == first + 1);
    runFor(ctx, 6s);
 
    auto final_state = nodes[0].chain().get_head_state();
+   // each change has its own header; the second is not in the block that
+   // installed its service where the first was pending then
+   std::vector<std::pair<BlockNum, std::vector<AccountNumber>>> announced;
+   for (BlockNum num = first; num <= final_state->blockNum(); ++num)
+      if (auto header = headerOf(nodes[0], num); header.newConsensus)
+         announced.push_back({num, announcedServices(header)});
+   REQUIRE(announced.size() == 2);
+   CHECK(announced[0] == std::pair{first, std::vector{AccountNumber{"verify-x"}}});
+   CHECK(announced[1].second == std::vector{AccountNumber{"verify-x"}, AccountNumber{"verify-y"}});
+   if (waited)
+   {
+      CHECK(announced[1].first > second);
+      // the block before the one that announces it ended the first change
+      CHECK(headerOf(nodes[0], announced[1].first - 1).commitNum >= first);
+      CHECK(headerOf(nodes[0], announced[1].first - 2).commitNum < first);
+      // and the block that installed it announced nothing
+      CHECK(!headerOf(nodes[0], second).newConsensus);
+      CHECK(!headerOf(nodes[0], second).authCode);
+   }
+   else
+      CHECK(announced[1].first == second);
+
    // the producer went on from its own block
    CHECK(final_state->blockNum() >= second + 3);
    // and the node that follows it has the same chain
@@ -468,4 +509,98 @@ TEST_CASE("a pending change replaced by a change of the verify services", "[comb
    for (const auto& service : final_state->producers->authState->services)
       names.push_back(service.codeNum);
    CHECK(names == std::vector{AccountNumber{"verify-x"}, AccountNumber{"verify-y"}});
+}
+
+// One block is asked for new producers and then for a verify service: it
+// announces the producers alone. The service is announced by the first
+// block after that change has ended, and that block takes no change of
+// the producers (doc/consensus/header-v2.md, L5).
+TEST_CASE("a verify service installed in the block that changes the producers waits", "[combined]")
+{
+   using Catch::Matchers::ContainsSubstring;
+   TEST_START(logger);
+   boost::asio::io_context ctx;
+   NodeSet<node_type>      nodes(ctx);
+   setup<CftConsensus>(nodes, {"a", "b", "c"});
+   runFor(ctx, 5s);
+
+   // The producer that goes is one that is not building the blocks. Were
+   // the leader to go, the next leader's first block, the one that
+   // announces the service, could be as short as what is left of its
+   // second, and the test could not look at it while it is being built.
+   BlockNum      changedAt = 0;
+   ConsensusData kept;
+   {
+      // (with some seeds no node is building a block at this moment)
+      BlockContext* block  = nullptr;
+      std::size_t   leader = 0;
+      for (int i = 0; i < 500 && !block; ++i)
+      {
+         for (leader = 0; leader < nodes.nodes.size(); ++leader)
+            if ((block = nodes[leader].chain().getBlockContext()))
+               break;
+         if (!block)
+            runFor(ctx, 20ms);
+      }
+      REQUIRE(block != nullptr);
+      kept      = leader == 2 ? cft("a", "c") : cft("a", "b");
+      changedAt = block->current.header.blockNum;
+      setProducers(block, kept);
+      setVerify(block, "verify-x", "VerifyK1.wasm");
+   }
+   // The block that announces the service is being built: it takes no
+   // change of the producers
+   BlockNum announcedAt = 0;
+   for (int i = 0; i < 3000 && !announcedAt; ++i)
+   {
+      runFor(ctx, 20ms);
+      if (auto* block = nodes.getBlockContext(); block && block->servicesChangeDue)
+      {
+         announcedAt = block->current.header.blockNum;
+         CHECK_THROWS_WITH(setProducers(block, cft("a", "b", "c")),
+                           ContainsSubstring(consensusChange::changesBoth));
+      }
+   }
+   REQUIRE(announcedAt != 0);
+   const auto hasService = [](const BlockHeaderState* state)
+   {
+      return std::ranges::any_of(state->producers->consensus.services, [](const auto& service)
+                                 { return service.codeNum == AccountNumber{"verify-x"}; });
+   };
+   bool ended = false;
+   for (int i = 0; i < 60 && !ended; ++i)
+   {
+      runFor(ctx, 1s);
+      ended = std::ranges::all_of(nodes.nodes,
+                                  [&](auto& node)
+                                  {
+                                     const auto* state = node->chain().get_head_state();
+                                     return state->blockNum() > announcedAt &&
+                                            !state->nextProducers && hasService(state);
+                                  });
+   }
+   REQUIRE(ended);
+   const auto first = headerOf(nodes[0], changedAt).newConsensus;
+   REQUIRE(first.has_value());
+   CHECK(first->data == kept);
+   CHECK(first->services.empty());
+   CHECK(!headerOf(nodes[0], changedAt).authCode);
+   CHECK(announcedAt > changedAt);
+   const auto second = headerOf(nodes[0], announcedAt).newConsensus;
+   REQUIRE(second.has_value());
+   CHECK(second->data == kept);
+   CHECK(announcedServices(headerOf(nodes[0], announcedAt)) ==
+         std::vector{AccountNumber{"verify-x"}});
+   for (BlockNum num = changedAt + 1; num < announcedAt; ++num)
+   {
+      INFO("block " << num);
+      CHECK(!headerOf(nodes[0], num).newConsensus);
+   }
+   // The chain goes on, and the nodes have one chain
+   const auto before = nodes[0].chain().commit_index();
+   runFor(ctx, 10s);
+   const auto after = nodes[0].chain().commit_index();
+   CHECK(after >= before + 3);
+   for (const auto& node : nodes.nodes)
+      CHECK(node->chain().get_block_id(before) == nodes[0].chain().get_block_id(before));
 }

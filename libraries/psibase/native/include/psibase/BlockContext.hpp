@@ -130,6 +130,11 @@ namespace psibase
       // as they are not reverted when a transaction fails.
       std::set<AccountNumber>     modifiedAuthAccounts;
       std::set<CodeByHashKeyType> removedCode;
+      // The block follows the end of a change of consensus, and the verify
+      // services of the state are not the ones of the consensus: the block
+      // announces them, so it announces no change of the producers
+      // (doc/consensus/header-v2.md, L5).
+      bool servicesChangeDue = false;
 
       // Initialized on first use
       std::optional<Checksum256> verifyContextId;

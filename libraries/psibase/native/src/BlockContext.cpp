@@ -1,15 +1,16 @@
-#include <psibase/deltaAttest.hpp>
-#include <psibase/stateDelta.hpp>
-#include <psio/to_hex.hpp>
 #include <algorithm>
 #include <psibase/EventIndexer.hpp>
 #include <psibase/HealthCounters.hpp>
 #include <psibase/TransactionContext.hpp>
 #include <psibase/UiEvents.hpp>
 #include <psibase/UsageMeter.hpp>
+#include <psibase/deltaAttest.hpp>
+#include <psibase/finally.hpp>
+#include <psibase/headerValidation.hpp>
 #include <psibase/saturating.hpp>
 #include <psibase/serviceEntry.hpp>
-#include <psibase/finally.hpp>
+#include <psibase/stateDelta.hpp>
+#include <psio/to_hex.hpp>
 
 #include <utility>
 
@@ -71,6 +72,56 @@ namespace psibase
       if (!status || !status->head)
          return {};
       return BlockStamp{status->head->header.blockNum, status->head->blockId};
+   }
+
+   void updateAuthServices(Database&   db,
+                           StatusRow&  status,
+                           Block&      current,
+                           const auto& modifiedAuthAccounts,
+                           const auto& removedCode);
+
+   // The verify services of the state against those of `consensus`, with
+   // what `modifiedAuthAccounts` and `removedCode` say was touched: whether
+   // they differ (whether updateAuthServices would announce a change).
+   static bool authServicesDiffer(Database&        db,
+                                  const Consensus& consensus,
+                                  const auto&      modifiedAuthAccounts,
+                                  const auto&      removedCode)
+   {
+      StatusRow status;
+      status.consensus.current = consensus;
+      Block block;
+      updateAuthServices(db, status, block, modifiedAuthAccounts, removedCode);
+      return status.consensus.next.has_value();
+   }
+
+   // Marks every verify service, of the state and of the consensus, as one
+   // this block touched, so that updateAuthServices compares the whole
+   // state with the consensus. Gives whether they differ now.
+   static bool noteAllAuthServices(Database&                    db,
+                                   const StatusRow&             status,
+                                   std::set<AccountNumber>&     modifiedAuthAccounts,
+                                   std::set<CodeByHashKeyType>& removedCode)
+   {
+      const auto& current = status.consensus.current;
+      for (const auto& service : current.services)
+         modifiedAuthAccounts.insert(service.codeNum);
+      for (const auto& key : getCodeKeys(current.services))
+         removedCode.insert(key);
+      const auto        prefix = psio::to_key(codePrefix());
+      std::vector<char> key(prefix.begin(), prefix.end());
+      while (auto row = db.kvGreaterEqualRaw(CodeRow::db, key, prefix.size()))
+      {
+         if (psio::validate_strict<CodeRow>(psio::pssz{}, row->value).ok())
+         {
+            auto code = psio::pssz_view<CodeRow>(row->value);
+            if (code.flags() & CodeRow::isVerify)
+               modifiedAuthAccounts.insert(code.codeNum());
+         }
+         key.assign(row->key.begin(), row->key.end());
+         key.push_back(0);
+      }
+      return authServicesDiffer(db, current, modifiedAuthAccounts, removedCode);
    }
 
    static bool singleProducer(const StatusRow& status, AccountNumber producer)
@@ -202,7 +253,13 @@ namespace psibase
          status->consensus.current = std::move(status->consensus.next->consensus);
          status->consensus.next.reset();
          if (!isReadOnly)
+         {
             db.setPrevAuthServices(nullptr);
+            // What the state did to its verify services while the change
+            // was pending was not announced: this block is the first
+            // that can.
+            servicesChangeDue = noteAllAuthServices(db, *status, modifiedAuthAccounts, removedCode);
+         }
       }
       if (singleProducer(*status, producer))
       {
@@ -917,7 +974,8 @@ namespace psibase
       current.proofs->push_back(std::move(trx.proofs));
    }
 
-   // May start joint consensus if the set of services changed
+   // May start joint consensus if the set of services changed. (A consensus
+   // is pending here in the genesis block alone: writeRevision.)
    void updateAuthServices(Database&   db,
                            StatusRow&  status,
                            Block&      current,
@@ -1042,7 +1100,13 @@ namespace psibase
       auto status = db.kvGet<StatusRow>(StatusRow::db, statusKey());
       check(status.has_value(), "missing status record");
 
-      updateAuthServices(db, *status, current, modifiedAuthAccounts, removedCode);
+      // A change of consensus changes one thing (doc/consensus/header-v2.md,
+      // L5): with a change pending, or with a change of the producers asked
+      // for in this block, the verify services of the state are not
+      // announced. The first block after the change has ended announces
+      // them (noteAllAuthServices). The genesis block sets both.
+      if (isGenesisBlock || !status->consensus.next)
+         updateAuthServices(db, *status, current, modifiedAuthAccounts, removedCode);
 
       if (status->consensus.next && status->consensus.next->blockNum == status->current.blockNum)
       {
@@ -1053,6 +1117,8 @@ namespace psibase
          {
             prods.push_back({current.header.producer, Claim{}});
          }
+         if (!isGenesisBlock)
+            checkConsensusChange(status->consensus.current, nextConsensus);
 
          status->current.newConsensus = current.header.newConsensus = nextConsensus;
       }

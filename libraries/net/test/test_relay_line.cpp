@@ -150,10 +150,34 @@ TEST_CASE("a line through a relay goes on", "[routing][relay-line]")
       net.cutOff(2);
    if (row.change)
    {
+      // The verify service of the keys by a change of its own, and when
+      // that has ended the producers to claims under it (a change of
+      // consensus changes one thing: doc/consensus/header-v2.md, L5)
+      {
+         const auto service = verifierFor(KeyType::secp256k1);
+         {
+            auto* block = net.getBlockContext();
+            REQUIRE(block != nullptr);
+            setVerify(block, service.str(), "VerifyK1.wasm");
+         }
+         bool there = false;
+         for (int i = 0; i < 60 && !there; ++i)
+         {
+            runFor(net.ctx, 1s);
+            there = true;
+            for (std::size_t n = 0; n < 2; ++n)
+            {
+               const auto* head = net[n].chain().get_head_state();
+               there            = there && !head->nextProducers &&
+                       std::ranges::any_of(head->producers->consensus.services,
+                                           [&](const auto& s) { return s.codeNum == service; });
+            }
+         }
+         REQUIRE(there);
+      }
       {
          auto* block = net.getBlockContext();
          REQUIRE(block != nullptr);
-         setVerify(block, verifierFor(KeyType::secp256k1).str(), "VerifyK1.wasm");
          setProducers(block,
                       CftConsensus{{Producer{a, held[0]->get()}, Producer{b, held[1]->get()}}});
       }

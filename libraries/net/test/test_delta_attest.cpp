@@ -2081,10 +2081,11 @@ TEST_CASE("delta attest: a made-up id is not kept and does not shut out the righ
 // a_joiner_is_given_the_reveal_before_a_change_until_one_after_it_is_proven
 // and the second half of a_node_that_joined_gives_the_headers_it_was_given
 // in rust/node/psinode/tests/light_records.rs, which script their blocks;
-// here four producers make them. The change is kept pending by replacing
-// it in every block until the set is revealed (the test chain's Transact
-// refuses a change of the producers while one is pending, so by a verify
-// service more each time).
+// here four producers make them. A change is kept under way until the
+// set is revealed: a verify service more in each block, which waits for
+// the end of the change that is pending and is announced by the first
+// block after it (doc/consensus/header-v2.md, L5 and L6), so that every
+// block from the first change on is inside a change.
 TEST_CASE("delta attest: a reveal inside a change of the producers has no proof",
           "[delta-attest][node][delta-proof][reveal-in-change]")
 {
@@ -2171,10 +2172,10 @@ TEST_CASE("delta attest: a reveal inside a change of the producers has no proof"
    const auto changedBefore = node.chain().lightRecords(DbId::producerChange).size();
    // The same producers in another order: a change of the consensus
    // data and of nothing else. Then a verify service more in each block,
-   // of the code the chain has: each is a change of the auth services and
-   // replaces the change that is pending (the block it counts from moves
-   // on), so a change is under way for as long as the test goes on with
-   // it.
+   // of the code the chain has: each is a change of the auth services,
+   // which waits while a change is pending and is announced by the first
+   // block after its end, so a change is under way for as long as the
+   // test goes on with it.
    setProducers(blockContext(), bft("d", "c", "b", "a"));
    for (int i = 0; i < 50 && !pending(); ++i)
       runFor(ctx, 100ms);
@@ -2197,9 +2198,9 @@ TEST_CASE("delta attest: a reveal inside a change of the producers has no proof"
       runFor(ctx, 1s);
    }
    REQUIRE(attested2());
-   // The revealing block is irreversible, and the change that began
-   // before the commits were let in is still under way: the set was
-   // revealed inside it.
+   // The revealing block is irreversible, and a change is under way (the
+   // first began before the commits were let in, and one has followed
+   // another since): the set was revealed inside a change.
    REQUIRE(pending());
    const auto reveal2 = revealedAt(through2);
    INFO("the change is under way from block " << begun << "; block " << reveal2
