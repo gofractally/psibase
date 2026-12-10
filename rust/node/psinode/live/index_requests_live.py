@@ -517,21 +517,29 @@ def main():
         reborn_dir = os.path.join(bench.work, 'reborn')
         code, text = tool('psinode-rs-load-snapshot', artifacts + [reborn_dir, snapshot])
         report['reborn_load'] = {'exit': code, 'said': text[-300:]}
-        make = os.makedirs
+        make, extra = os.makedirs, os.environ.get('PSINODE_RS_EXTRA')
         try:
             tps_bench.os.makedirs = lambda path, *a, **k: make(path, exist_ok=True)
+            # (A producer that starts on a directory without its consensus
+            # record signs nothing for a time, in case another node with
+            # its key is running. The one that was is stopped.)
+            os.environ['PSINODE_RS_EXTRA'] = ((extra or '') + ' --skip-consensus-record-wait').strip()
             reborn = tps_bench.Node(bench, 'rust', 'reborn', block_key=block_key)
         finally:
             tps_bench.os.makedirs = make
-        first = reborn.head()
+            if extra is None:
+                del os.environ['PSINODE_RS_EXTRA']
+            else:
+                os.environ['PSINODE_RS_EXTRA'] = extra
+        snapshot_head = int(report['reborn_load']['said'].split('Head: ')[1][:8], 16) if 'Head: ' in text else None
         deadline = time.time() + 60
-        while time.time() < deadline and (reborn.head() or 0) < (first or 0) + 3:
+        while time.time() < deadline and len(reborn.produced()) < 3:
             time.sleep(1)
-        last = reborn.head()
-        made = reborn.produced()
-        report['reborn'] = {'head_at_start': first, 'head_after': last, 'produced': [n for _, n in made][:4]}
+        made = [n for _, n in reborn.produced()]
+        report['reborn'] = {'snapshot_head': snapshot_head, 'produced': made[:4]}
+        # (the first block it makes is the one after the snapshot's head)
         ok['a producer started from the snapshot produces blocks'] = (
-            code == 0 and first is not None and last is not None and last >= first + 3 and len(made) >= 3)
+            code == 0 and snapshot_head is not None and made[:3] == [snapshot_head + i for i in (1, 2, 3)])
         errors = [line[-200:] for line in reborn.log().splitlines() if '[error]' in line]
         report['reborn_errors'] = errors[-3:]
         ok['reborn logged no error'] = not errors
