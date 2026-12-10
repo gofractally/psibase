@@ -50,6 +50,10 @@ namespace psibase::state_delta
       // with this id, which a header of an irreversible block names.
       // Then `trustedHead` is that block.
       std::optional<std::pair<BlockNum, Checksum256>> attested;
+      // A set is asked for from before this block, where that is lower
+      // than what the trusted head asks, and only a set below it is
+      // taken: the set at this checkpoint was refused (setWithinChange).
+      std::optional<BlockNum> setBefore;
    };
 
    // A set a join took
@@ -170,6 +174,12 @@ namespace psibase::state_delta
       bool isMarked() const;
       // The join has ended at the block it was for: the mark is removed
       void unmark();
+      // The checkpoint of the set this join was given and refused because
+      // it is within a change of consensus (setWithinChange): nothing of
+      // it was applied, and a database that had no state has no mark.
+      // Whoever runs the join takes the newest set before it
+      // (JoinOptions::setBefore).
+      std::optional<BlockNum> withinChange() const { return _withinChange; }
 
      private:
       // A set being taken: its schedule, the entry and the chunks of it
@@ -199,6 +209,7 @@ namespace psibase::state_delta
       WriterPtr                _writer;
       // Whether this join has put its mark
       bool                     _marked = false;
+      std::optional<BlockNum>  _withinChange;
       std::filesystem::path    _store;
       std::filesystem::path    _merged;
       JoinOptions              _options;

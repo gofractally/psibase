@@ -113,7 +113,11 @@ namespace psibase::state_delta
          if (_options.attested)
             request.before = _options.attested->first + 1;
          else
+         {
             request.before = trustedNum();
+            if (_options.setBefore && (!request.before || *_options.setBefore < *request.before))
+               request.before = _options.setBefore;
+         }
       }
       return request;
    }
@@ -259,6 +263,13 @@ namespace psibase::state_delta
                throw Fault("the delta set is at block " + std::to_string(checkpoint) +
                            ", which is not below the trusted block " + std::to_string(*number) +
                            ": nothing of it is applied");
+            // A set from before one that was refused is below it: a peer
+            // that gives the refused set again, or a later one, is not
+            // asked a third time.
+            if (!_options.attested && _options.setBefore && checkpoint >= *_options.setBefore)
+               throw Fault("the delta set is at block " + std::to_string(checkpoint) +
+                           ", which is not below block " + std::to_string(*_options.setBefore) +
+                           ", where a set was asked for from before: nothing of it is applied");
             std::error_code ec;
             std::filesystem::create_directories(_merged, ec);
             if (ec)
@@ -406,8 +417,22 @@ namespace psibase::state_delta
                }
                catch (std::exception& e)
                {
-                  throw Fault("the delta set at block " + std::to_string(expected) + ": " +
-                              e.what());
+                  const std::string why = e.what();
+                  if (why.find(setWithinChange) != std::string::npos)
+                     _withinChange = expected;
+                  // Nothing of the set is applied: the database is as it
+                  // was, and has no join in it.
+                  if (!_localHead)
+                  {
+                     try
+                     {
+                        unmark();
+                     }
+                     catch (std::exception&)
+                     {
+                     }
+                  }
+                  throw Fault("the delta set at block " + std::to_string(expected) + ": " + why);
                }
                finishJoin(_shared, _writer, joined.head);
                auto& set = *_result.set;

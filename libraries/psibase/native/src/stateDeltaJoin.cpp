@@ -103,9 +103,7 @@ namespace psibase::state_delta
          // The light tree of a block within a change of consensus holds
          // the auth services of the outgoing producers as they were when
          // the change began: a set does not carry them.
-         must(!after->consensus.next,
-              "delta set: the checkpoint is within a change of consensus; joining from such a "
-              "set is not built");
+         must(!after->consensus.next, setWithinChange);
          database.setPrevAuthServices(nullptr);
          std::optional<StateDeltaRef> named;
          if (headDelta)
