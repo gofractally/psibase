@@ -282,6 +282,18 @@ set_tests_properties(rust-node-fixtures-clean PROPERTIES
 
 # ---- the tests -------------------------------------------------------------
 
+# The live scripts keep the short link the harness gives a scratch directory
+# whose path is long: no node is given a unix socket's path of more than 103
+# bytes (macOS). Starts no node.
+add_test(
+    NAME rust-node-socket-paths
+    COMMAND ${rust_node_ci} socket-paths --fixtures ${rust_node_fixtures}
+)
+set_tests_properties(rust-node-socket-paths PROPERTIES
+    LABELS rust-node
+    TIMEOUT 60
+)
+
 # Every crate of the node workspace.
 add_test(
     NAME rust-node-crates

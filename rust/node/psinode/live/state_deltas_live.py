@@ -29,6 +29,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import socket_paths  # noqa: E402
+
 HOST = 'x-admin.psibase.localhost'
 
 
@@ -60,7 +63,7 @@ class Node:
         self.name = name
         self.dir = os.path.join(args.work, name)
         os.makedirs(self.dir, exist_ok=True)
-        self.socket = os.path.join(self.dir, 'socket')
+        self.socket = socket_paths.socket_path(os.path.join(self.dir, 'socket'))
         self.producer = producer
         self.peers = list(peers)
         self.child = None

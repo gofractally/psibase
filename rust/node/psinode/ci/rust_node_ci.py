@@ -456,6 +456,75 @@ def step_delta_attest(args):
     step_delta_join(args, DELTA_ATTEST_LIVE)
 
 
+def step_socket_paths(args):
+    """With a scratch directory whose path is long, no node of a live script
+    is given a unix socket's path that is too long: the scripts keep the
+    short link (a script that resolved its --work to the real path gave
+    the scenarios with the longest names a path of more than 103 bytes,
+    and the node refused its --listen). Starts no node."""
+    global WORK_ROOT
+    live = os.path.join(NODE, 'psinode', 'live')
+    sys.path.insert(0, live)
+    import socket_paths
+    failures = []
+
+    def check(ok, text):
+        print(('ok    ' if ok else 'FAIL  ') + text, flush=True)
+        if not ok:
+            failures.append(text)
+    root = WORK_ROOT
+    WORK_ROOT = os.path.join(root, 'a-work-root-whose-path-is-long-' + 'x' * 40)
+    work = scratch('psinode-rs-ci-')
+    try:
+        real = ALIASES.get(work)
+        check(real is not None, 'a scratch directory under a long root is given as a short link: %s' % work)
+        used = socket_paths.work_path(work)
+        check(real is not None and socket_paths.aliased(work, real, os.path.join(real, 'n', 'socket')) == os.path.join(work, 'n', 'socket'),
+              'a script that keeps the real path gives a socket the path through the link')
+        check(used == work, 'a live script keeps the link as its --work (it used to resolve it): %s' % used)
+        # The longest names there are: <scenario>/<node>/socket.
+        longest = os.path.join(used, 'x' * (socket_paths.SOCKET_PATH_BELOW - len('/socket')), 'socket')
+        try:
+            socket_paths.socket_path(longest)
+            fits = True
+        except SystemExit:
+            fits = False
+        check(fits, 'a socket %d bytes below it fits (%d bytes of %d)' % (socket_paths.SOCKET_PATH_BELOW, len(longest), socket_paths.SOCKET_PATH_LIMIT))
+        try:
+            socket_paths.socket_path(os.path.join(real or work, 'run-pool-serial', 'a', 'socket'))
+            refused = None
+        except SystemExit as e:
+            refused = str(e)
+        check(refused is not None and 'unix socket' in refused, 'a socket at the real path is refused before a node is started, with the reason: %s' % (refused or '')[:120])
+        short = tempfile.mkdtemp(prefix='rsci-short-', dir='/tmp')
+        try:
+            check(socket_paths.work_path(short) == os.path.realpath(short), 'a --work whose real path has room is resolved as before')
+        finally:
+            os.rmdir(short)
+        # Every script that gives a node its socket goes through these.
+        for name in sorted(os.listdir(live)):
+            if not name.endswith('.py') or name == 'socket_paths.py':
+                continue
+            with open(os.path.join(live, name)) as f:
+                text = f.read()
+            check('realpath(args.work)' not in text or 'socket_paths.aliased(self.args.work' in text,
+                  '%s does not resolve --work by itself, or gives its sockets the path through --work as given' % name)
+            for line in text.splitlines():
+                if "'socket')" in line and ('self.socket' in line or 'sock =' in line) and 'tps_bench' not in name:
+                    check('socket_paths.socket_path(' in line, '%s: a node\'s socket path is checked: %s' % (name, line.strip()))
+    finally:
+        remove_scratch(work)
+        WORK_ROOT = root
+        for path in (os.path.join(root, os.path.basename(os.path.dirname(real))) if real else None, root):
+            try:
+                if path:
+                    os.rmdir(path)
+            except OSError:
+                pass
+    if failures:
+        raise SystemExit('%d check(s) failed' % len(failures))
+
+
 def step_clean(args):
     if not os.path.isdir(args.fixtures):
         print('nothing to remove: %s' % args.fixtures, flush=True)
@@ -474,7 +543,7 @@ def step_clean(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('step', choices=['corpus', 'kept', 'logs', 'modules', 'live', 'p2p', 'node-test', 'logging', 'mounts', 'delta-join', 'delta-attest', 'clean'])
+    parser.add_argument('step', choices=['corpus', 'kept', 'logs', 'modules', 'live', 'p2p', 'node-test', 'logging', 'mounts', 'delta-join', 'delta-attest', 'socket-paths', 'clean'])
     parser.add_argument('--build', default=os.environ.get('PSINODE_CPP_BUILD'),
                         help='the C++ build directory (default: $PSINODE_CPP_BUILD; there is no other default)')
     parser.add_argument('--fixtures', required=True, help='where the generated inputs go (CMake: <build>/rust-node-fixtures)')
@@ -499,6 +568,8 @@ def main():
     WORK_ROOT = os.path.abspath(args.work_root or os.path.join(os.path.dirname(args.fixtures), 'rust-node-work'))
     if args.step == 'clean':
         return step_clean(args)
+    if args.step == 'socket-paths':
+        return step_socket_paths(args)
 
     def required(*names):
         for name in names:

@@ -173,6 +173,9 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import socket_paths  # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 NODE = os.path.abspath(os.path.join(HERE, '..', '..'))
 sys.path.insert(0, os.path.join(NODE, 'psinode-difftest', 'capture'))
@@ -439,7 +442,7 @@ class RustNode:
         self.name = name
         self.dir = os.path.join(live.work, scenario, name)
         os.makedirs(self.dir, exist_ok=True)
-        self.socketpath = os.path.join(self.dir, 'socket')
+        self.socketpath = socket_paths.socket_path(os.path.join(self.dir, 'socket'))
         self.logpath = os.path.join(self.dir, 'psinode-rs.log')
         self.outpath = os.path.join(self.dir, 'psinode-rs.out')
         self.peers = list(peers)
@@ -7905,7 +7908,9 @@ def main():
     args = parser.parse_args()
     if args.work is None:
         args.work = tempfile.mkdtemp(prefix='psinode-rs-integ-', dir='/tmp')
-    args.work = os.path.realpath(args.work)
+    # (the real path, unless that is too long for a unix socket's path and
+    # --work is a short link to it: socket_paths.py)
+    args.work = socket_paths.work_path(args.work)
     if args.out is None:
         args.out = os.path.join(args.work, 'out')
     os.makedirs(args.aot_cache, exist_ok=True)

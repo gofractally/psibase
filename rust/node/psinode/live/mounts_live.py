@@ -41,6 +41,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import socket_paths  # noqa: E402
+
 HOST = 'x-admin.psibase.localhost'
 
 # programs/psinode/tests/psinode.py, `Node.__init__`: the config file a test
@@ -102,6 +105,8 @@ class Run:
     def __init__(self, args):
         self.args = args
         self.cpp = args.kind == 'cpp'
+        # (the real path: the checks of links are against it; the sockets
+        # alone go through --work as given, which may be a short link)
         self.work = os.path.realpath(args.work)
         self.out = os.path.abspath(args.out)
         self.build = os.path.realpath(args.build)
@@ -130,7 +135,7 @@ class Run:
         os.makedirs(directory)
         with open(os.path.join(directory, 'config'), 'x') as f:
             f.write(config)
-        sock = os.path.join(directory, 'socket')
+        sock = socket_paths.socket_path(socket_paths.aliased(self.args.work, self.work, os.path.join(directory, 'socket')))
         log = os.path.join(self.out, name + '.log')
         argv = [self.args.node, directory, '-l', sock, '--host', 'psibase.localhost'] + list(extra)
         environment = dict(os.environ)
