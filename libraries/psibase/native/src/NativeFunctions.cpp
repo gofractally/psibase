@@ -730,6 +730,77 @@ namespace psibase
       }
    }  // namespace
 
+   namespace
+   {
+      // The rows of `native` the node alone writes (the commits to delta
+      // sets and what is attested, doc/consensus/delta-set-attestation.md,
+      // section 9): no service puts them, so no write in a block checks
+      // them. They are checked where they come as a peer's bytes.
+      void verifyDeltaCommitRow(std::span<const char> key, std::span<const char> value)
+      {
+         check(psio::validate_strict<DeltaCommitRow>(psio::pssz{}, value).ok(),
+               "DeltaCommitRow has invalid format");
+         auto row          = psio::from_pssz<DeltaCommitRow>(psio::trusted{value});
+         auto expected_key = psio::to_key(row.key());
+         check(key.size() == expected_key.size() &&
+                   !std::memcmp(key.data(), expected_key.data(), key.size()),
+               "DeltaCommitRow has incorrect key");
+      }
+
+      void verifyDeltaAttestRow(std::span<const char> key, std::span<const char> value)
+      {
+         check(psio::validate_strict<DeltaAttestRow>(psio::pssz{}, value).ok(),
+               "DeltaAttestRow has invalid format");
+         auto expected_key = psio::to_key(deltaAttestKey());
+         check(key.size() == expected_key.size() &&
+                   !std::memcmp(key.data(), expected_key.data(), key.size()),
+               "DeltaAttestRow has incorrect key");
+      }
+   }  // namespace
+
+   // A row of `native` that reaches the store without a block that writes
+   // it (NativeFunctions.hpp). The tables are those of
+   // verifyWriteConstrained and the two the node alone writes; each is
+   // held to the write check of its table, whose text this throws as it
+   // is. Of the code table that is the form and the key (what
+   // verifyCodeRow adds needs the block: which auth services it changed).
+   void verifyNativeRowOfDelta(std::span<const char> key, std::span<const char> value)
+   {
+      NativeTableNum table;
+      check(key.size() >= sizeof(table), "Unrecognized key in nativeConstrained");
+      table = nativeTableOf(key);
+      if (table == statusTable)
+         verifyStatusRow(key, value, std::nullopt);
+      else if (table == codeTable)
+         verifySubjectiveCodeRow(key, value);
+      else if (table == codeByHashTable)
+         verifyCodeByHashRow(key, value);
+      else if (table == configTable)
+         verifyConfigRow(key, value);
+      else if (table == transactionWasmConfigTable || table == proofWasmConfigTable)
+         verifyWasmConfigRow(table, key, value);
+      else if (table == notifyTable)
+         verifyNotifyTableRow(key, value);
+      else if (table == scheduledSnapshotTable)
+         verifyScheduledSnapshotRow(key, value);
+      else if (table == deltaCommitTable)
+         verifyDeltaCommitRow(key, value);
+      else if (table == deltaAttestTable)
+         verifyDeltaAttestRow(key, value);
+      else
+         throw std::runtime_error("Unrecognized key in nativeConstrained");
+   }
+
+   void verifyNativeRemovalOfDelta(std::span<const char> key)
+   {
+      NativeTableNum table;
+      check(key.size() >= sizeof(table), "Unrecognized key in nativeConstrained");
+      table = nativeTableOf(key);
+      check(serviceWrittenNativeTable(table) || table == deltaCommitTable ||
+                table == deltaAttestTable,
+            "Unrecognized key in nativeConstrained");
+   }
+
    uint32_t NativeFunctions::getResult(std::span<char> dest, uint32_t offset)
    {
       if (offset < result_value.size() && dest.size())

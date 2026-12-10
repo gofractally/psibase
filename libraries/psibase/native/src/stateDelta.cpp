@@ -1,5 +1,6 @@
 #include <psibase/stateDelta.hpp>
 
+#include <psibase/NativeFunctions.hpp>
 #include <psibase/db.hpp>
 
 #include <algorithm>
@@ -1501,22 +1502,49 @@ namespace psibase::state_delta
       };
       auto chars = [](View v)
       { return std::span<const char>{reinterpret_cast<const char*>(v.data()), v.size()}; };
+      // A record of `native` is a peer's bytes that the node reads
+      // afterwards as a row it wrote: the row it leaves (of a part record,
+      // the row after the change) is held to the write check of its
+      // table before it is written, and a removal to its table
+      // (verifyNativeRowOfDelta, NativeFunctions.hpp). The refusal is the
+      // write check's own text after the table the key names ("none": a
+      // key too short to name one).
+      auto held = [](std::span<const char> key, auto&& check)
+      {
+         try
+         {
+            check();
+         }
+         catch (std::exception& e)
+         {
+            const std::string table =
+                key.size() < 2 ? "none"
+                               : std::to_string((static_cast<unsigned char>(key[0]) << 8) |
+                                                static_cast<unsigned char>(key[1]));
+            fault("native table " + table + ": " + e.what());
+         }
+      };
       while (auto record = reader.next())
       {
-         auto db = covered(record->database);
+         auto db  = covered(record->database);
+         auto key = chars(record->key);
          switch (record->kind)
          {
             case Kind::put:
-               database.kvPutRaw(db, chars(record->key), chars(record->body));
+               if (db == DbId::native)
+                  held(key, [&] { verifyNativeRowOfDelta(key, chars(record->body)); });
+               database.kvPutRaw(db, key, chars(record->body));
                ++applied.records[0];
                break;
             case Kind::remove:
-               database.kvRemoveRaw(db, chars(record->key));
+               if (db == DbId::native)
+                  held(key, [&] { verifyNativeRemovalOfDelta(key); });
+               database.kvRemoveRaw(db, key);
                ++applied.records[1];
                break;
             case Kind::part:
             {
-               auto row = database.kvGetRaw(db, chars(record->key));
+               auto row = database.kvGetRaw(db, key);
                if (!row)
                   throw Fault("state delta: a part record of a row that is not there");
                if (row->size() != record->valueLength)
@@ -1526,7 +1554,9 @@ namespace psibase::state_delta
                auto  x = decodeRuns(record->body, record->valueLength);
                for (std::size_t i = 0; i < value.size(); ++i)
                   value[i] ^= x[i];
-               database.kvPutRaw(db, chars(record->key), chars(value));
+               if (db == DbId::native)
+                  held(key, [&] { verifyNativeRowOfDelta(key, chars(value)); });
+               database.kvPutRaw(db, key, chars(value));
                ++applied.records[2];
                break;
             }

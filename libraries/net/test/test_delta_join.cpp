@@ -511,9 +511,11 @@ TEST_CASE("delta join: a group of deltas is applied whole", "[deltas][delta-join
    CHECK_THROWS_WITH(sd::applyBlockDeltas(shared, writer, {}, nullptr),
                      "state delta: no delta to apply");
    // A delta whose status row is not a row a block writes is refused
-   // before the row is read as one (the delta and the header that names
-   // it may both be a peer's making): the row cut short, bytes that are
-   // no row, and a row with a byte after it.
+   // before the row is written or read as one (the delta and the header
+   // that names it may both be a peer's making): the row cut short,
+   // bytes that are no row, and a row with a byte after it. The refusal
+   // is the write check's, as of every row of `native` in a delta
+   // (state_delta::apply).
    {
       const auto key = psio::encode(psio::key{}, statusKey());
       sd::Bytes  row;
@@ -539,7 +541,7 @@ TEST_CASE("delta join: a group of deltas is applied whole", "[deltas][delta-join
          header.blockNum      = 3;
          header.previousDelta = StateDeltaRef{file.id, file.size};
          CHECK_THROWS_WITH(sd::applyBlockDelta(shared, writer, made, header, nullptr),
-                           "state delta: the state's status row is not a status row");
+                           "state delta: native table 1: StatusRow has invalid format");
          CHECK(!stored(db).first.has_value());
          CHECK(stored(db).second.rows == 0);
       }

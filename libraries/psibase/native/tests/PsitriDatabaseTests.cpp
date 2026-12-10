@@ -1656,6 +1656,323 @@ TEST_CASE("a delta with events0 is refused when it is applied", "[storage][psitr
    }
 }
 
+// doc/consensus/state-deltas.md, section 12: a record of `native` in a
+// delta is a peer's bytes, and the node reads the row afterwards as one
+// it wrote. The row is held to the write check of the table its key names
+// (verifyNativeRowOfDelta), and the refusal is that check's own text after
+// the table. A record of another database is not looked at.
+// (Table 24, the configuration of the index threads, gets its line when
+// that table is here: it is not among the tables tried below.)
+TEST_CASE("a record of native in a delta is held to the write check of its table",
+          "[storage][psitri][state-delta][native-rows]")
+{
+   namespace sd = psibase::state_delta;
+   SharedDatabase shared(directory("delta-native-rows"), config,
+                         psibase::storage::open_mode::create_new);
+   auto           writer  = shared.createWriter();
+   auto           bytesOf = [](const auto& chars) { return sd::Bytes(chars.begin(), chars.end()); };
+   auto           keyOf   = [&](const auto& key) { return bytesOf(psio::to_key(key)); };
+   auto           packed  = [&](const auto& row) { return bytesOf(psio::to_pssz(row)); };
+   auto           chars   = [](const sd::Bytes& v)
+   { return std::span<const char>{reinterpret_cast<const char*>(v.data()), v.size()}; };
+   auto text = [](unsigned table, std::string_view why)
+   { return "state delta: native table " + std::to_string(table) + ": " + std::string(why); };
+
+   // The state the deltas are applied to: the chain's limits, and a row
+   // of a table no delta may write (put here as the node itself could)
+   const auto      configKey = keyOf(ConfigRow{}.key());
+   const sd::Bytes strayKey{0, 9, 0, 1};
+   const sd::Bytes stray{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+   ConstRevisionPtr base;
+   {
+      Database db(shared, shared.emptyRevision());
+      auto     session = db.startWrite(writer);
+      db.kvPutRaw(DbId::native, chars(configKey), chars(packed(ConfigRow{})));
+      db.kvPutRaw(DbId::native, chars(strayKey), chars(stray));
+      base = db.getModifiedRevision();
+   }
+   // What a delta leaves under `key`, and why it was refused if it was.
+   // (Nothing is published: the session is dropped, as a caller drops it.)
+   struct After
+   {
+      std::string              refusal;
+      std::optional<sd::Bytes> row;
+   };
+   auto after = [&](const sd::Bytes& file, const sd::Bytes& key, DbId in = DbId::native)
+   {
+      Database db(shared, base);
+      auto     session = db.startWrite(writer);
+      After    result;
+      try
+      {
+         sd::apply(db, file);
+      }
+      catch (sd::Fault& e)
+      {
+         result.refusal = e.what();
+      }
+      if (auto row = db.kvGetRaw(in, chars(key)))
+         result.row = sd::Bytes(row->begin(), row->end());
+      return result;
+   };
+   auto putOf = [](std::uint32_t database, const sd::Bytes& key, const sd::Bytes& value)
+   {
+      sd::Writer out{7, 7};
+      out.put(database, key, value);
+      return out.finish();
+   };
+   auto removeOf = [](std::uint32_t database, const sd::Bytes& key)
+   {
+      sd::Writer out{7, 7};
+      out.remove(database, key);
+      return out.finish();
+   };
+
+   // A row of every table a delta may write. The code is no module: it is
+   // neither admitted nor compiled when a delta brings it.
+   const std::vector<std::uint8_t> code{'n', 'o', ' ', 'm', 'o', 'd', 'u', 'l', 'e'};
+   const CodeByHashRow codeByHash{.codeHash = sha256(code.data(), code.size()), .code = code};
+   const CodeRow        codeRow{.codeNum = AccountNumber{"alice"}, .codeHash = codeByHash.codeHash};
+   const ScheduledSnapshotRow snapshot{.blockNum = 9};
+   const DeltaCommitRow       commit{.producer = AccountNumber{"prod"},
+                                     .through  = 7,
+                                     .commit   = sha256(code.data(), 2)};
+   DeltaAttestRow attest;
+   attest.changes = {ProducerChangeBlocks{3, 4}};
+   struct Row
+   {
+      unsigned    table;
+      std::string name;
+      sd::Bytes   key;
+      sd::Bytes   value;
+      // Why the row with a byte after it, and bytes of its length that
+      // are all ones, are refused, where that is not for their form
+      std::string longer = {};
+      std::string filled = {};
+   };
+   const std::vector<Row> rows = {
+       {1, "StatusRow", keyOf(statusKey()), packed(StatusRow{})},
+       {2, "CodeRow", keyOf(codeRow.key()), packed(codeRow)},
+       // (the code is the row's last member and ends where the row ends:
+       // a byte after the row is one more byte of code, of another hash)
+       {3, "CodeByHashRow", keyOf(codeByHash.key()), packed(codeByHash),
+        "CodeByHashRow has incorrect codeHash"},
+       {5, "WasmConfigRow", keyOf(WasmConfigRow{}.key(transactionWasmConfigTable)),
+        packed(WasmConfigRow{})},
+       {6, "WasmConfigRow", keyOf(WasmConfigRow{}.key(proofWasmConfigTable)),
+        packed(WasmConfigRow{})},
+       {7, "ConfigRow", configKey, packed(ConfigRow{})},
+       {12, "ScheduledSnapshotRow", keyOf(snapshot.key()), packed(snapshot)},
+       // (a row of one length, every member a number: any bytes of that
+       // length are a row, of another checkpoint and producer)
+       {25, "DeltaCommitRow", keyOf(commit.key()), packed(commit), {},
+        "DeltaCommitRow has incorrect key"},
+       {26, "DeltaAttestRow", keyOf(deltaAttestKey()), packed(attest)},
+   };
+   for (const auto& row : rows)
+   {
+      INFO("table " << row.table);
+      REQUIRE(row.key.size() > 2);
+      CHECK(static_cast<unsigned>((row.key[0] << 8) | row.key[1]) == row.table);
+      // The row is taken
+      {
+         const auto got = after(putOf(sd::dbNative, row.key, row.value), row.key);
+         CHECK(got.refusal == "");
+         CHECK(got.row == std::optional{row.value});
+      }
+      // Bytes that are not exactly its packing are not: the row cut
+      // short, no bytes, bytes that are no row, and the row with a byte
+      // after it
+      const std::string form = row.name + " has invalid format";
+      auto              cut  = row.value;
+      cut.resize(row.value.size() / 2);
+      auto longer = row.value;
+      longer.push_back(0);
+      const std::pair<sd::Bytes, std::string> wrong[] = {
+          {cut, form},
+          {sd::Bytes{}, form},
+          {sd::Bytes(row.value.size(), 0xFF), row.filled.empty() ? form : row.filled},
+          {longer, row.longer.empty() ? form : row.longer}};
+      for (const auto& [value, why] : wrong)
+      {
+         INFO("a value of " << value.size() << " bytes for one of " << row.value.size());
+         const auto got = after(putOf(sd::dbNative, row.key, value), row.key);
+         CHECK(got.refusal == text(row.table, why));
+         // (the row there, if any, is as it was)
+         CHECK(got.row == (row.table == 7 ? std::optional{row.value} : std::nullopt));
+      }
+      // The row under another key of its table is not
+      {
+         auto key = row.key;
+         key.push_back(0);
+         const auto got = after(putOf(sd::dbNative, key, row.value), key);
+         CHECK(got.refusal == text(row.table, row.name + " has incorrect key"));
+         CHECK(!got.row);
+      }
+      // Its removal is taken
+      {
+         const auto got = after(removeOf(sd::dbNative, row.key), row.key);
+         CHECK(got.refusal == "");
+         CHECK(!got.row);
+      }
+      // The same records in `service` are a service's rows, whatever
+      // their bytes
+      {
+         const auto got = after(putOf(sd::dbService, row.key, cut), row.key, DbId::service);
+         CHECK(got.refusal == "");
+         CHECK(got.row == std::optional{cut});
+      }
+   }
+
+   // What a table's write check says besides the form and the key
+   {
+      // (the code is not the code of its hash)
+      auto wrong = codeByHash;
+      wrong.code.push_back('!');
+      const auto key = keyOf(wrong.key());
+      const auto got = after(putOf(sd::dbNative, key, packed(wrong)), key);
+      CHECK(got.refusal == text(3, "CodeByHashRow has incorrect codeHash"));
+      CHECK(!got.row);
+   }
+   {
+      // (a code row under the key of another service)
+      const auto key = keyOf(codeKey(AccountNumber{"bob"}));
+      const auto got = after(putOf(sd::dbNative, key, packed(codeRow)), key);
+      CHECK(got.refusal == text(2, "CodeRow has incorrect key"));
+   }
+   {
+      ConfigRow limits;
+      limits.maxKeySize = 129;
+      const auto got    = after(putOf(sd::dbNative, configKey, packed(limits)), configKey);
+      CHECK(got.refusal == text(7, "maxKeySize too big for the storage engine"));
+      CHECK(got.row == std::optional{packed(ConfigRow{})});
+   }
+   for (auto table : {transactionWasmConfigTable, proofWasmConfigTable})
+   {
+      WasmConfigRow none;
+      none.numExecutionMemories = 0;
+      WasmConfigRow many;
+      many.numExecutionMemories = WasmConfigRow::maxExecutionMemories + 1;
+      const auto key            = keyOf(none.key(table));
+      CHECK(after(putOf(sd::dbNative, key, packed(none)), key).refusal ==
+            text(table, "numExecutionMemories too small for a service to run"));
+      CHECK(after(putOf(sd::dbNative, key, packed(many)), key).refusal ==
+            text(table, "numExecutionMemories too big"));
+   }
+
+   // The table of notifications: a put in a block gets no check, and a
+   // delta's record gets none
+   {
+      const auto key = keyOf(notifyKey(NotifyType::acceptTransaction));
+      CHECK(key[1] == 8);
+      for (const auto& value : {sd::Bytes{}, sd::Bytes{1, 2, 3}, sd::Bytes(100, 0xFF)})
+      {
+         const auto got = after(putOf(sd::dbNative, key, value), key);
+         CHECK(got.refusal == "");
+         CHECK(got.row == std::optional{value});
+      }
+      CHECK(after(removeOf(sd::dbNative, key), key).refusal == "");
+   }
+
+   // Every other table is refused, a put and a removal alike: the tables
+   // of the node's other databases, a number that was a table once (4),
+   // and numbers that are no table
+   for (unsigned table : {0u, 4u, 9u, 10u, 11u, 13u, 14u, 15u, 19u, 23u, 27u, 255u, 256u, 65535u})
+   {
+      INFO("table " << table);
+      const sd::Bytes key{static_cast<unsigned char>(table >> 8),
+                          static_cast<unsigned char>(table), 0};
+      const auto put = after(putOf(sd::dbNative, key, packed(StatusRow{})), key);
+      CHECK(put.refusal == text(table, "Unrecognized key in nativeConstrained"));
+      CHECK(!put.row);
+      CHECK(after(removeOf(sd::dbNative, key), key).refusal ==
+            text(table, "Unrecognized key in nativeConstrained"));
+      // (the two bytes alone are a key of the table)
+      const sd::Bytes prefix{key[0], key[1]};
+      CHECK(after(putOf(sd::dbNative, prefix, {}), prefix).refusal ==
+            text(table, "Unrecognized key in nativeConstrained"));
+   }
+   // (a removal does not need the row to be there to be refused, and a
+   // row that is there stays)
+   {
+      const auto got = after(removeOf(sd::dbNative, strayKey), strayKey);
+      CHECK(got.refusal == text(9, "Unrecognized key in nativeConstrained"));
+      CHECK(got.row == std::optional{stray});
+   }
+   // A key too short to name a table
+   for (const auto& key : {sd::Bytes{}, sd::Bytes{1}, sd::Bytes{0}})
+   {
+      INFO("a key of " << key.size() << " bytes");
+      const std::string refusal =
+          "state delta: native table none: Unrecognized key in nativeConstrained";
+      const auto        put     = after(putOf(sd::dbNative, key, packed(StatusRow{})), key);
+      CHECK(put.refusal == refusal);
+      CHECK(!put.row);
+      CHECK(after(removeOf(sd::dbNative, key), key).refusal == refusal);
+   }
+
+   // A part record is held to the row it leaves
+   {
+      auto part = [&](const sd::Bytes& key, const sd::Bytes& before, const sd::Bytes& value)
+      {
+         const sd::Change change{
+             .database = sd::dbNative, .key = key, .before = before, .after = value};
+         auto       file = sd::blockDelta(7, std::span{&change, 1});
+         sd::Reader reader{file};
+         auto       record = reader.next();
+         REQUIRE(record);
+         REQUIRE(record->kind == sd::Kind::part);
+         return file;
+      };
+      const auto was = packed(ConfigRow{});
+      ConfigRow  smaller;
+      smaller.maxKeySize = 64;
+      ConfigRow larger;
+      larger.maxKeySize = 129;
+      REQUIRE(packed(smaller).size() == was.size());
+      {
+         const auto got = after(part(configKey, was, packed(smaller)), configKey);
+         CHECK(got.refusal == "");
+         CHECK(got.row == std::optional{packed(smaller)});
+      }
+      {
+         const auto got = after(part(configKey, was, packed(larger)), configKey);
+         CHECK(got.refusal == text(7, "maxKeySize too big for the storage engine"));
+         CHECK(got.row == std::optional{was});
+      }
+      {
+         // (bytes that are no row at all: every byte of the last half set)
+         auto broken = was;
+         for (std::size_t i = was.size() / 2; i < was.size(); ++i)
+            broken[i] = 0xFF;
+         const auto got = after(part(configKey, was, broken), configKey);
+         CHECK(got.refusal != "");
+         CHECK(got.refusal.starts_with("state delta: native table 7: "));
+         CHECK(got.row == std::optional{was});
+      }
+      {
+         // (of a row of a table no delta may write)
+         auto changed = stray;
+         changed[3] ^= 1;
+         const auto got = after(part(strayKey, stray, changed), strayKey);
+         CHECK(got.refusal == text(9, "Unrecognized key in nativeConstrained"));
+         CHECK(got.row == std::optional{stray});
+      }
+   }
+
+   // Nothing of any of it is in the store
+   {
+      Database db(shared, base);
+      auto     reading = db.startRead();
+      for (const auto& row : rows)
+         if (row.table != 7)
+            CHECK(!db.kvGetRaw(DbId::native, chars(row.key)));
+      auto kept = db.kvGetRaw(DbId::native, chars(configKey));
+      REQUIRE(kept);
+      CHECK(sd::Bytes(kept->begin(), kept->end()) == packed(ConfigRow{}));
+   }
+}
+
 TEST_CASE("psitri persistent subjective survives while session databases reset",
           "[storage][psitri]")
 {
