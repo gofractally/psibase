@@ -1437,6 +1437,13 @@ struct storage_full_stop
 {
 };
 
+// Leaves the run loop when the merge thread has ended by itself
+// (doc/consensus/state-deltas.md, section 12): a node does not run
+// without it. Not a std::exception, as storage_full_stop is not.
+struct merge_thread_stop
+{
+};
+
 struct TLSConfig
 {
    std::string              certificate;
@@ -2208,10 +2215,28 @@ void run(const std::string&              db_path,
          throw std::runtime_error("PSINODE_STATE_DELTA_SLOWEST_RATE=" + std::string(text) +
                                   ": not bits a second");
    }
+   // (Other parameters than the files were made with are refused by the
+   // constructor, before there is a thread: the node does not start.) A
+   // merge thread that ends by itself later, on an error of a file or of
+   // the database, stops the node: without it the node would make no set,
+   // commit to none and remove no file. The thread tells this loop, which
+   // is left from a handler of its own, as when the store is full. The
+   // thread is declared after chainContext and is joined before it goes.
    psibase::state_delta::MergeThread mergeThread{
        system->sharedDatabase,
        psibase::state_delta::deltasDirectory(system->sharedDatabase.directory()), mergeParameters,
-       slowestRate};
+       slowestRate, [&chainContext](const std::string& why)
+       {
+          boost::asio::post(chainContext,
+                            [why]
+                            {
+                               PSIBASE_LOG(psibase::loggers::generic::get(), error)
+                                   << "Stopping: the merge thread has stopped, and a node does "
+                                      "not run without it: "
+                                   << why;
+                               throw merge_thread_stop{};
+                            });
+       }};
    node.delta_set_slot = mergeThread.slot;
    node.chain().setProofWatchdogLimit(std::chrono::milliseconds(proof_timeout_ms));
    // What this node's producers have voted for and signed. It is not chain
@@ -3428,6 +3453,10 @@ int main(int argc, char* argv[])
          }
       }
       return 0;
+   }
+   catch (merge_thread_stop&)
+   {
+      // (said when the loop was left)
    }
    catch (storage_full_stop&)
    {

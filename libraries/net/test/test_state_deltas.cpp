@@ -16,6 +16,7 @@
 
 #include <chrono>
 #include <fstream>
+#include <mutex>
 #include <thread>
 
 #include <catch2/catch_all.hpp>
@@ -699,6 +700,42 @@ TEST_CASE("state deltas: the merge thread makes each checkpoint's set and the pr
                      "state delta merge: this node's merged deltas were made with fan-out 4, "
                      "lowest level 1 and rate 100000000, and it is started with 4, 1 and 401");
    CHECK_THROWS_AS((sd::MergeThread{shared, deltas, {.fanOut = 1}}), sd::Fault);
+   // A thread that ends by itself later, on an error of a file or of the
+   // database, says why, once, to whoever started it: a node stops on it
+   // (psinode: "Stopping: the merge thread has stopped, and a node does
+   // not run without it: ...", exit status 1). A thread that runs has
+   // nothing to say.
+   {
+      std::mutex               mutex;
+      std::vector<std::string> told;
+      auto                     tell = [&](const std::string& why)
+      {
+         std::lock_guard lock{mutex};
+         told.push_back(why);
+      };
+      const std::string why = "PSINODE_TEST_STATE_DELTA_MERGE_FAILS is set";
+      ::setenv("PSINODE_TEST_STATE_DELTA_MERGE_FAILS", "1", 1);
+      {
+         sd::MergeThread thread{shared, deltas, params, 0, tell};
+         const bool      stopped = waitFor([&] { return thread.stopped(); });
+         ::unsetenv("PSINODE_TEST_STATE_DELTA_MERGE_FAILS");
+         REQUIRE(stopped);
+         CHECK(thread.failure() == std::optional{why});
+      }
+      {
+         std::lock_guard lock{mutex};
+         CHECK(told == std::vector{why});
+         told.clear();
+      }
+      {
+         sd::MergeThread thread{shared, deltas, params, 0, tell};
+         std::this_thread::sleep_for(std::chrono::milliseconds(300));
+         CHECK(!thread.stopped());
+         CHECK(!thread.failure());
+      }
+      std::lock_guard lock{mutex};
+      CHECK(told.empty());
+   }
    CHECK(sd::parametersOf("4,1,100000000") == params);
    CHECK(sd::parametersOf(" 16 , 2 ,100000000") == sd::Parameters{});
    CHECK_THROWS_AS(sd::parametersOf("4,1"), sd::Fault);
