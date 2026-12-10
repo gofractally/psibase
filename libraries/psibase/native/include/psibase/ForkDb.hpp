@@ -290,6 +290,11 @@ namespace psibase
       }
    };
 
+   // The events databases a state checksum and a snapshot cover: those of
+   // index threads 1 to 3, in this order. Not events0 (writeOnly), which
+   // is not the same on every node.
+   inline constexpr DbId snapshotEventsDbs[] = {DbId::events1, DbId::events2, DbId::events3};
+
    struct BuildStateChecksum
    {
       snapshot::StateChecksum operator()()
@@ -895,6 +900,9 @@ namespace psibase
       ConstRevisionPtr revision;
       KeyRanges        serviceKeys;
       KeyRanges        nativeKeys;
+      // The databases of index threads 1 to 3 (snapshotEventsDbs). One
+      // that is empty has no part.
+      KeyRanges eventsKeys[3];
 
       std::unique_ptr<LightHeaderState> validator;
 
@@ -911,6 +919,12 @@ namespace psibase
                return &serviceKeys;
             case DbId::native:
                return &nativeKeys;
+            case DbId::events1:
+               return &eventsKeys[0];
+            case DbId::events2:
+               return &eventsKeys[1];
+            case DbId::events3:
+               return &eventsKeys[2];
             default:
                abortMessage("Wrong database in snapshot");
          }
@@ -934,7 +948,14 @@ namespace psibase
          }
          revision = database.getModifiedRevision();
       }
-      bool complete() const { return serviceKeys.complete() && nativeKeys.complete(); }
+      bool complete() const
+      {
+         // (an events database that is empty is not sent: no part of it,
+         // or all of it. What is missing shows in the checksum.)
+         return serviceKeys.complete() && nativeKeys.complete() &&
+                std::ranges::all_of(eventsKeys, [](const KeyRanges& keys)
+                                    { return keys.ranges.empty() || keys.complete(); });
+      }
    };
 
    struct SnapshotSender
@@ -946,12 +967,38 @@ namespace psibase
       std::vector<char> currentKey;
       DbId              currentDb = DbId::service;
       Database          database;
+      static constexpr DbId nullDb = static_cast<DbId>(0xffffffffu);
+      // The database after `db`: `service`, `native`, then each database
+      // of index threads 1 to 3 that has a row. (In a read session.)
+      DbId after(DbId db)
+      {
+         std::size_t rest = std::size(snapshotEventsDbs);
+         switch (db)
+         {
+            case DbId::service:
+               return DbId::native;
+            case DbId::native:
+               rest = 0;
+               break;
+            case DbId::events1:
+               rest = 1;
+               break;
+            case DbId::events2:
+               rest = 2;
+               break;
+            default:
+               break;
+         }
+         for (; rest < std::size(snapshotEventsDbs); ++rest)
+            if (database.kvGreaterEqualRaw(snapshotEventsDbs[rest], {}, 0))
+               return snapshotEventsDbs[rest];
+         return nullDb;
+      }
       bool              next(DbId&                      db,
                              std::vector<char>&         low,
                              std::vector<char>&         high,
                              std::vector<SnapshotItem>& rows)
       {
-         static constexpr DbId nullDb = static_cast<DbId>(0xffffffffu);
          if (currentDb == nullDb)
             return false;
          db                              = currentDb;
@@ -973,14 +1020,7 @@ namespace psibase
                else
                {
                   currentKey.clear();
-                  if (currentDb == DbId::service)
-                  {
-                     currentDb = DbId::native;
-                  }
-                  else
-                  {
-                     currentDb = nullDb;
-                  }
+                  currentDb = after(currentDb);
                   break;
                }
                currentKey.push_back(0);
