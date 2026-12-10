@@ -337,6 +337,14 @@ pub mod service {
         if table.get_index_pk().get(&channel).is_some() {
             abort_message("that chain is already registered with these producers");
         }
+        // INTERIM, UNTIL THE CHANNELS ARE REBUILT (`ENDORSE.md`): THE FIRST
+        // CONNECTION TO A NETWORK IS THE ONE USED. The first channel of a
+        // chain id, when its producers are not crash-tolerant, is marked
+        // as the one this chain uses for that chain (`endorsed`), in the
+        // block of its registration and with no producers' action. A
+        // later channel of the same chain id is not; `endorse` remains
+        // for a chain whose first channel did not qualify.
+        let used = !proven.anyOneProducer && channels_of(&proven.chain).is_empty();
         table
             .put(&Channel {
                 channel,
@@ -348,13 +356,16 @@ pub mod service {
                 nameTime: 0,
                 consensus: proven.consensus,
                 changes: proven.changes,
-                endorsed: false,
+                endorsed: used,
                 anyOneProducer: proven.anyOneProducer,
                 descentProven: true,
                 verifiers: proven.verifiers,
             })
             .unwrap();
         Wrapper::emit().history().chainRegistered(proven.chain, channel, get_sender());
+        if used {
+            Wrapper::emit().history().channelEndorsed(proven.chain, channel);
+        }
         channel
     }
 
@@ -364,13 +375,16 @@ pub mod service {
     #[event(history)]
     pub fn chainRegistered(chain: ChainId, channel: ChannelId, by: AccountNumber) {}
 
-    /// THIS CHAIN'S PRODUCERS ENDORSED A CHANNEL for its chain. When: the
-    /// event's block.
+    /// A CHANNEL BECAME THE ONE THIS CHAIN USES for its chain: as the
+    /// first connection to it (interim, at its registration), or by this
+    /// chain's producers' `endorse`. When: the event's block.
     #[event(history)]
     pub fn channelEndorsed(chain: ChainId, channel: ChannelId) {}
 
     /// MARKS THE CHANNEL SERVICES USE BY DEFAULT for its chain id. Only
-    /// this chain's producers may. Once for a chain id: a second is
+    /// this chain's producers may. (INTERIM: `register` marks the first
+    /// connection to a chain itself, so this is needed only where that
+    /// one did not qualify.) Once for a chain id: a second is
     /// refused, and an endorsement is not withdrawn (a move would let
     /// every message delivered on the first channel be delivered again on
     /// the second to every service that follows the endorsement). A
@@ -386,6 +400,11 @@ pub mod service {
         };
         if row.anyOneProducer {
             abort_message("a channel that trusts any one producer of the other chain is never endorsed");
+        }
+        // The one already used (by an earlier endorsement, or as the first
+        // connection): nothing to do, and not a failure.
+        if row.endorsed {
+            return;
         }
         if channels_of(&row.chain).iter().any(|other| other.endorsed) {
             abort_message("a channel of that chain is already endorsed");
