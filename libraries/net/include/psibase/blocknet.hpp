@@ -178,6 +178,40 @@ namespace psibase::net
    };
    PSIO_REFLECT(StateChecksumMessage, blockId, state, signature)
 
+   // A producer's commit to the delta set it has at a checkpoint, for
+   // the leaders to put in a block
+   // (doc/consensus/delta-set-attestation.md, section 3). It is not
+   // signed as a message: the commit carries the producer's signature,
+   // which the block it is put in is held to.
+   struct DeltaCommitMessage
+   {
+      static constexpr unsigned type = 48;
+      DeltaCommit               commit;
+      std::string               to_string() const
+      {
+         return "delta commit: producer=" + commit.producer.str() +
+                " through=" + std::to_string(commit.through) +
+                " commit=" + loggers::to_string(commit.commit);
+      }
+   };
+   PSIO_REFLECT(DeltaCommitMessage, commit)
+
+   // DeltaReveal: the id of the set at a checkpoint, from a producer that
+   // holds it, when two thirds have committed (C7). Unsigned: whoever
+   // uses it checks it against the commits in the chain by hashing.
+   struct DeltaRevealMessage
+   {
+      static constexpr unsigned type    = 49;
+      BlockNum                  through = 0;
+      Checksum256               id      = {};
+      std::string               to_string() const
+      {
+         return "delta reveal: through=" + std::to_string(through) +
+                " id=" + loggers::to_string(id);
+      }
+   };
+   PSIO_REFLECT(DeltaRevealMessage, through, id)
+
    struct BlockHeaderMessage
    {
       static constexpr unsigned type = 44;
