@@ -59,3 +59,12 @@ account = "btcrelay"
 tier = "optional"
 state = "live"
 owner = "unassigned"
+
+[btc-bridge]
+path = "apps/btc-bridge"
+account = "btcbridge"
+tier = "optional"
+state = "needs work"
+reason = "stage A: the chain side only. No page, client plugin or terminal view (the legacy ones were not brought); the money flow is walked from the command line"
+owner = "unassigned"
+needs = ["signing", "btc-relay"]
