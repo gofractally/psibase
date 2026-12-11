@@ -559,6 +559,69 @@ TEST_CASE("no snapshot file is made of a block whose delta the directory does no
    CHECK(!std::filesystem::exists(file));
 }
 
+// The state before a chain's first block has the number 1, and there is no
+// delta of it for a file to name. No node signs a checksum of that state;
+// a directory can still say that its snapshot is of block 1 (a tool that
+// writes states can leave one), and no file is made of that one either:
+// no node takes a file that names no delta (section 6a, rules 7 and 9).
+TEST_CASE("no snapshot file is made of block 1", "[snapshot-tools]")
+{
+   using Catch::Matchers::ContainsSubstring;
+   TEST_START(logger);
+   TempDir dir{"snapshot-tools"};
+   std::filesystem::create_directories(dir.path);
+   const auto key  = std::make_shared<OpenSSLProver>(verifierFor(KeyType::secp256k1));
+   const auto made = makeChain(dir.path / "a", key, true);
+   const auto file = dir.path / "a.snapshot";
+   // (the control: the directory as the node left it gives a file)
+   {
+      auto [status, said] =
+          tool(dir.path, "create-snapshot", {(dir.path / "a").string(), file.string()});
+      INFO(said);
+      REQUIRE(status == 0);
+      REQUIRE(std::filesystem::exists(file));
+      std::filesystem::remove(file);
+   }
+   // The directory's snapshot is made one of block 1: the state and the
+   // producer's signature as they are, under an id whose number is 1, in
+   // the snapshot's row and in the fork database. That entry has no
+   // reference of a delta.
+   Checksum256 one = made.id;
+   one[0] = one[1] = one[2] = 0;
+   one[3]                   = 1;
+   {
+      SharedDatabase database{dir.path / "a", sizes};
+      auto           writer = database.createWriter();
+      auto           state  = database.getRevision(*writer, made.id);
+      REQUIRE(state != nullptr);
+      {
+         Database db{database, state};
+         auto     session = db.startWrite(writer);
+         db.writeRevision(session, one);
+      }
+      const auto was = psio::to_key(snapshotKey(made.id));
+      auto       row = database.kvGetSubjective(*writer, SnapshotRow::db, was);
+      REQUIRE(row.has_value());
+      auto snapshot = psio::from_pssz<SnapshotRow>(*row);
+      REQUIRE(snapshot.state.has_value());
+      REQUIRE(snapshot.state->signatures.size() == 1);
+      snapshot.id = one;
+      database.kvRemoveSubjective(*writer, SnapshotRow::db, was);
+      database.kvPutSubjective(*writer, SnapshotRow::db, psio::to_key(snapshot.key()),
+                               psio::to_pssz(snapshot));
+   }
+   CHECK(!storedReference(dir.path / "a", one).has_value());
+   auto [status, said] =
+       tool(dir.path, "create-snapshot", {(dir.path / "a").string(), file.string()});
+   INFO(said);
+   CHECK(status == 1);
+   CHECK_THAT(said,
+              ContainsSubstring("No snapshot is made of block 1: it is before the chain's first "
+                                "block, so there is no state delta for the file to name, and a "
+                                "node takes no snapshot that names none"));
+   CHECK(!std::filesystem::exists(file));
+}
+
 // doc/consensus/header-v2.md, L4, in a snapshot file: the state signature
 // of a producer without a key is the empty one, and no other bytes. The
 // file of such a chain loads; the same file with bytes where the signature
