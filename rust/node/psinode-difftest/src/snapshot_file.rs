@@ -139,6 +139,23 @@ impl SnapshotFile {
         self.rows.iter().filter(move |r| r.db == db)
     }
 
+    /// For a dump of a node's databases, whose block log rows are as the
+    /// node stored them (doc/consensus/block-sections.md, section 11:
+    /// two rows of one block need not be the same bytes, and rows are
+    /// not compared as bytes): every row of the block log becomes the
+    /// PSSZ of its block, the form a snapshot file has and the Rust
+    /// node's own dump writes. Returns the number of rows.
+    pub fn blocks_as_pssz(&mut self) -> Result<usize> {
+        let mut rows = 0;
+        for row in self.rows.iter_mut().filter(|r| r.db == DbId::BlockLog as u32) {
+            let block = psibase::from_stored(&row.value)
+                .map_err(|e| anyhow!("block log key {}: {}", psio::to_hex(&row.key), e))?;
+            row.value = psio::to_pssz(&block);
+            rows += 1;
+        }
+        Ok(rows)
+    }
+
     /// The footer: the state checksum and its signatures.
     pub fn footer(&self) -> Result<SnapshotFooter> {
         let mut footer = SnapshotFooter::default();
@@ -164,6 +181,49 @@ impl SnapshotFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rows_of_a_block_log_become_the_blocks() {
+        let mut block = psibase::Block::default();
+        block.header.blockNum = 7;
+        // (Long enough for the row's writer to deflate it.)
+        block.transactions = vec![psio::pssz::Nested::new(&psibase::Transaction::default()).unwrap()];
+        block.subjectiveData = vec![vec![vec![5u8; 4096]]];
+        block.proofs = Some(vec![vec![]]);
+        let pssz = psio::to_pssz(&block);
+        let other = Row {
+            db: DbId::Native as u32,
+            key: vec![0, 1, 0],
+            value: vec![1; 9],
+        };
+        let mut rows = Vec::new();
+        // The row in two forms: every part as it is, and deflated.
+        for level in [None, Some(3)] {
+            let stored = psibase::to_stored_with(&block, level);
+            assert_eq!(stored[0], 1);
+            assert_ne!(stored, pssz);
+            rows.push(stored);
+        }
+        assert_ne!(rows[0], rows[1], "the two rows are the same form");
+        for stored in rows {
+            let mut file = SnapshotFile {
+                header: SnapshotHeader::default(),
+                rows: vec![
+                    other.clone(),
+                    Row {
+                        db: DbId::BlockLog as u32,
+                        key: psio::to_key(&7u32),
+                        value: stored,
+                    },
+                ],
+            };
+            assert_eq!(file.blocks_as_pssz().unwrap(), 1);
+            assert_eq!(file.rows[0].value, other.value);
+            assert_eq!(file.rows[1].value, pssz);
+            // A row that is a block's PSSZ is not a stored block.
+            assert!(file.blocks_as_pssz().is_err());
+        }
+    }
 
     #[test]
     fn rows_round_trip_and_bad_files_are_errors() {

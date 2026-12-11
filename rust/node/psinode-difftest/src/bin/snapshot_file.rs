@@ -8,6 +8,10 @@
 //!   repository: no `service` rows, and no row whose value is larger than
 //!   `--max-row` (default 65536). What is left is still a snapshot file, but
 //!   its state checksum no longer describes it; name it `*.reduced.snapshot.gz`.
+//! * `blocks-as-pssz IN OUT`: for a dump of a node's databases (the
+//!   `state-dump` program writes a row as the node stored it): every row of
+//!   the block log becomes the PSSZ of its block, as the Rust node's
+//!   `--dump-state` writes it, so that two dumps can be compared.
 
 use anyhow::{bail, Result};
 use psibase::snapshot::SNAPSHOT_FOOTER_ID;
@@ -18,7 +22,7 @@ use std::path::Path;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: snapshot-file check FILE\n       snapshot-file info FILE\n       snapshot-file reduce IN OUT [--max-row BYTES]"
+        "usage: snapshot-file check FILE\n       snapshot-file info FILE\n       snapshot-file reduce IN OUT [--max-row BYTES]\n       snapshot-file blocks-as-pssz IN OUT"
     );
     std::process::exit(2)
 }
@@ -102,6 +106,12 @@ fn main() -> Result<()> {
                 before,
                 std::fs::metadata(&args[2])?.len()
             );
+        }
+        Some("blocks-as-pssz") if args.len() == 3 => {
+            let mut file = SnapshotFile::read(Path::new(&args[1]))?;
+            let rows = file.blocks_as_pssz()?;
+            file.write(Path::new(&args[2]), false)?;
+            println!("{}: {} rows of the block log written as their blocks", args[2], rows);
         }
         _ => usage(),
     }

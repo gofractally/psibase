@@ -736,6 +736,16 @@ class Live(cc.Capture):
                            capture_output=True, text=True, timeout=180)
         if r.returncode != 0 or not os.path.exists(path):
             raise Exception('state-dump of %s failed: %s' % (directory, (r.stdout + r.stderr)[-600:]))
+        if '3' in dbs:
+            # The program writes a row of the block log as the node stored
+            # it, and two rows of one block need not be the same bytes
+            # (doc/consensus/block-sections.md, section 11): the blocks
+            # are compared, in the form --dump-state writes them.
+            r = subprocess.run([self.rs_tool('snapshot-file'), 'blocks-as-pssz', path, path],
+                               capture_output=True, text=True, timeout=180)
+            if r.returncode != 0:
+                raise Exception('the block log rows of the dump of %s are not stored blocks: %s' % (
+                    directory, (r.stdout + r.stderr)[-600:]))
 
     def compare_dumps(self, what, cpp_path, other_path):
         """Row for row. Returns (equal, rows, text)."""
