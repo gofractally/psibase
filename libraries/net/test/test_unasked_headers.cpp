@@ -327,6 +327,226 @@ TEST_CASE("an unasked header of a block the node holds does not become that bloc
    }
 }
 
+// The live path (not a snapshot): a block's data names a block, and the
+// node checks the signatures against that block's state. When the node no
+// longer holds the named block's state (the block is below its irreversible
+// block and out of memory), validate_aux_consensus_data returns without
+// checking. What these two cases hold: data the node could not check is not
+// held and not passed on.
+//
+// The first: an ORDINARY block. Blocks 3 and 5 are made irreversible by
+// three commits each; block 6 is the head, so the node has dropped block
+// 4's state. A second node connects and is sent the chain; it has block 3
+// irreversible and still holds block 4's state. Then block 7 comes, by the
+// right leader, with commitNum 4 and as its data a BlockConfirm of block 4
+// by ONE producer of four.
+TEST_CASE("the data of a block that names a block the node has dropped is not taken unchecked",
+          "[unchecked-data]")
+{
+   TEST_START(logger);
+   auto record = [](const std::string& line) { std::cout << "RECORD " << line << std::endl; };
+   SingleNode<node_type> node({"a", "b", "c", "d"});
+   auto&                 a     = node.nodes[0];
+   auto&                 chain = a.chain();
+   auto                  block3 = makeBlock(node.headState(), "b", 5);
+   node.send(makeViewChange("b", 5));
+   node.send(makeViewChange("c", 5));
+   node.send(block3);
+   for (auto p : {"b", "c", "d"})
+      node.send(makeCommit(block3, p));
+   REQUIRE(chain.commit_index() == 3);
+   auto block4 = makeBlock(block3, "b", 5);
+   auto block5 = makeBlock(block4, "b", 5);
+   auto block6 = makeBlock(block5, "b", 5);
+   node.send(block4);
+   node.send(block5);
+   for (auto p : {"b", "c", "d"})
+      node.send(makeCommit(block5, p));
+   REQUIRE(chain.commit_index() == 5);
+   node.send(block6);
+   REQUIRE(chain.get_head_state()->blockId() == block6.id());
+   // The node has dropped block 4's state
+   REQUIRE(chain.get_state(block4.id()) == nullptr);
+
+   // The second node: it has the chain, block 3 irreversible, block 4's
+   // state held
+   node.addClient();
+   node.poll();
+   auto& client = node.nodes[2].chain();
+   REQUIRE(client.get_head_state()->blockId() == block6.id());
+   REQUIRE(client.commit_index() == 3);
+   REQUIRE(client.get_state(block4.id()) != nullptr);
+
+   const BlockConfirm madeUp{4, {ProducerConfirm{AccountNumber{"b"}, {}}}, std::nullopt};
+   const auto         madeUpBytes = psio::to_pssz(madeUp);
+   auto               block7      = makeBlock(block6, "b", 5, madeUp);
+   REQUIRE(block7.info().header.commitNum == 4);
+   std::string threw;
+   try
+   {
+      node.send(block7);
+   }
+   catch (std::exception& e)
+   {
+      threw = e.what();
+   }
+   const bool taken = chain.get_head_state()->blockId() == block7.id();
+   record("ordinary block 7 with a made-up confirm of block 4 (1 of 4): the node took it: " +
+          std::to_string(taken) + "; thrown in the network: " +
+          (threw.empty() ? std::string{"(nothing)"} : threw));
+   record("the node's row under block 7: " +
+          std::string{chain.getBlockData(block7.id()) ? "there" : "none"} +
+          "; under block 4: " +
+          (chain.getBlockData(block4.id())
+               ? (*chain.getBlockData(block4.id()) == madeUpBytes ? "the made-up bytes"
+                                                                  : "other bytes")
+               : "none"));
+   record("the second node's head is block " +
+          std::to_string(client.get_head_state()->blockNum()) + ", the node's is block " +
+          std::to_string(chain.get_head_state()->blockNum()));
+   REQUIRE(taken);
+   {
+      auto held = chain.get(block7.id());
+      REQUIRE(held.has_value());
+      auto       data = (*held)->auxConsensusData();
+      const bool same = data && data->unpack() == madeUpBytes;
+      INFO("block 7 as the node holds it in memory has the made-up data: " << same);
+      CHECK(!same);
+   }
+   INFO("thrown in the network: " << (threw.empty() ? "(nothing)" : threw));
+   INFO("the second node's head is block " << client.get_head_state()->blockNum()
+                                           << ", the node's is block "
+                                           << chain.get_head_state()->blockNum());
+   CHECK(client.get_head_state()->blockId() == chain.get_head_state()->blockId());
+
+   // From the log: block 7 irreversible (through block 8's commits) and
+   // out of memory (block 9 is the head)
+   NodeSet<node_type>::adjust_connection(node.nodes[0], node.nodes[2], false, {});
+   auto block8 = makeBlock(block7, "b", 5);
+   auto block9 = makeBlock(block8, "b", 5);
+   node.send(block8);
+   for (auto p : {"b", "c", "d"})
+      node.send(makeCommit(block8, p));
+   REQUIRE(chain.commit_index() == 8);
+   node.send(block9);
+   REQUIRE(chain.get_state(block7.id()) == nullptr);
+   {
+      auto fromLog = chain.get(block7.id());
+      REQUIRE(fromLog.has_value());
+      auto       data = (*fromLog)->auxConsensusData();
+      const bool same = data && data->unpack() == madeUpBytes;
+      record("block 7 read from the log has data: " + std::to_string(data.has_value()) +
+             ", the made-up bytes: " + std::to_string(same));
+      CHECK(!same);
+   }
+}
+
+// The second: the END block of a change of producers, the one block whose
+// data a node keeps under the block's own id (keepProof) and the one block
+// that needs data. Block 3 announces {a, b, c, e} for {a, b, c, d}; blocks
+// 3 and 4 are made irreversible by commits of both sets; block 5 is the
+// head, so the node has dropped block 3's state. A second node connects: it
+// has block 3 irreversible and holds its state. Then block 6 comes with
+// commitNum 3, which ends the change, and as its data a BlockConfirm of
+// block 3 by ONE producer of each set.
+TEST_CASE("the data of the end block of a change is not kept unchecked", "[unchecked-data]")
+{
+   TEST_START(logger);
+   auto record = [](const std::string& line) { std::cout << "RECORD " << line << std::endl; };
+   SingleNode<node_type> node({"a", "b", "c", "d"});
+   auto&                 a     = node.nodes[0];
+   auto&                 chain = a.chain();
+   auto block3 = makeBlock(node.headState(), "b", 5, setProducers(bft("a", "b", "c", "e")));
+   node.send(makeViewChange("b", 5));
+   node.send(makeViewChange("c", 5));
+   node.send(block3);
+   REQUIRE(chain.get_head_state()->blockId() == block3.id());
+   REQUIRE(chain.get_head_state()->nextProducers != nullptr);
+   for (auto p : {"b", "c", "d", "e"})
+      node.send(makeCommit(block3, p));
+   REQUIRE(chain.commit_index() == 3);
+   auto block4 = makeBlock(block3, "b", 5);
+   auto block5 = makeBlock(block4, "b", 5);
+   node.send(block4);
+   for (auto p : {"b", "c", "d", "e"})
+      node.send(makeCommit(block4, p));
+   REQUIRE(chain.commit_index() == 4);
+   node.send(block5);
+   REQUIRE(chain.get_head_state()->blockId() == block5.id());
+   // (blocks 4 and 5 say commitNum 2: they do not end the change)
+   REQUIRE(chain.get_head_state()->nextProducers != nullptr);
+   REQUIRE(!chain.get_head_state()->needsIrreversibleSignature());
+   // The node has dropped block 3's state
+   REQUIRE(chain.get_state(block3.id()) == nullptr);
+
+   node.addClient();
+   node.poll();
+   auto& client = node.nodes[2].chain();
+   REQUIRE(client.get_head_state()->blockId() == block5.id());
+   REQUIRE(client.commit_index() == 3);
+   REQUIRE(client.get_state(block3.id()) != nullptr);
+
+   const BlockConfirm madeUp{3,
+                             {ProducerConfirm{AccountNumber{"b"}, {}}},
+                             std::vector{ProducerConfirm{AccountNumber{"b"}, {}}}};
+   const auto         madeUpBytes = psio::to_pssz(madeUp);
+   auto               block6      = makeBlock(block5, "b", 5, madeUp);
+   std::string        threw;
+   try
+   {
+      node.send(block6);
+   }
+   catch (std::exception& e)
+   {
+      threw = e.what();
+   }
+   const bool taken = chain.get_head_state()->blockId() == block6.id();
+   record("END block 6 with a made-up confirm of block 3 (1 of 4 in each set): the node took "
+          "it: " +
+          std::to_string(taken) + "; thrown in the network: " +
+          (threw.empty() ? std::string{"(nothing)"} : threw));
+   record("the second node's head is block " +
+          std::to_string(client.get_head_state()->blockNum()) + ", the node's is block " +
+          std::to_string(chain.get_head_state()->blockNum()));
+   REQUIRE(taken);
+   REQUIRE(chain.get_head_state()->needsIrreversibleSignature());
+   {
+      const auto row  = chain.getBlockData(block6.id());
+      const bool same = row && *row == madeUpBytes;
+      INFO("the node's row under block 6 is the made-up data: " << same);
+      record("the node's row under END block 6: " +
+             std::string{!row ? "none" : same ? "the made-up bytes" : "other bytes"});
+      CHECK(!same);
+   }
+   INFO("thrown in the network: " << (threw.empty() ? "(nothing)" : threw));
+   INFO("the second node's head is block " << client.get_head_state()->blockNum()
+                                           << ", the node's is block "
+                                           << chain.get_head_state()->blockNum());
+   CHECK(client.get_head_state()->blockId() == chain.get_head_state()->blockId());
+
+   // From the log: block 6 irreversible through block 7's commits (the new
+   // set alone from block 7 on) and out of memory
+   NodeSet<node_type>::adjust_connection(node.nodes[0], node.nodes[2], false, {});
+   auto block7 = makeBlock(block6, "b", 5);
+   auto block8 = makeBlock(block7, "b", 5);
+   node.send(block7);
+   for (auto p : {"b", "c", "e"})
+      node.send(makeCommit(block7, p));
+   REQUIRE(chain.commit_index() == 7);
+   node.send(block8);
+   REQUIRE(chain.get_state(block6.id()) == nullptr);
+   {
+      auto fromLog = chain.get(block6.id());
+      REQUIRE(fromLog.has_value());
+      auto       data = (*fromLog)->auxConsensusData();
+      const bool same = data && data->unpack() == madeUpBytes;
+      record("END block 6 read from the log has data: " + std::to_string(data.has_value()) +
+             ", the made-up bytes: " + std::to_string(same));
+      INFO("END block 6 read from the log has the made-up data: " << same);
+      CHECK(!same);
+   }
+}
+
 // Not a check of the node: what an honest sender's header message holds,
 // and how large the things are that the headers of a snapshot carry. The
 // numbers are printed (lines that begin with MEASURE).
