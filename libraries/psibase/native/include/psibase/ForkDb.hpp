@@ -682,6 +682,11 @@ namespace psibase
       // PendingLightRecords::own_rows in
       // rust/node/psinode-native/src/fork_db_light_records.rs.
       std::vector<std::pair<std::vector<char>, std::vector<char>>> ownRows;
+      void holdRow(std::span<const char> key, std::span<const char> value)
+      {
+         ownRows.emplace_back(std::vector<char>(key.begin(), key.end()),
+                              std::vector<char>(value.begin(), value.end()));
+      }
    };
 
    // What a node says of a part of a snapshot that is of its own database
@@ -801,7 +806,7 @@ namespace psibase
             // (kept with the validator; written when what the headers
             // lead to is verified)
             ConsensusChangeRow changeRow{start, commit, info.header.blockNum};
-            records.ownRows.emplace_back(psio::to_key(changeRow.key()), psio::to_pssz(changeRow));
+            records.holdRow(psio::to_key(changeRow.key()), psio::to_pssz(changeRow));
          }
          prevBlockNum         = info.header.blockNum;
          auto     blockNumKey = psio::encode(psio::key{}, info.header.blockNum);
@@ -820,7 +825,7 @@ namespace psibase
             // other row of the node's own database. Kept with the
             // validator until what the headers lead to is verified.
             BlockDataRow row{info.blockId, *block->auxConsensusData().unpack()};
-            records.ownRows.emplace_back(psio::to_key(row.key()), psio::to_pssz(row));
+            records.holdRow(psio::to_key(row.key()), psio::to_pssz(row));
          }
          revision = database.getModifiedRevision();
       }

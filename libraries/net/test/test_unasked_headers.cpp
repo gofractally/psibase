@@ -70,6 +70,13 @@ namespace
       return result;
    }
 
+   // The key of a row as the store has it
+   std::vector<char> keyOf(const auto& row)
+   {
+      const auto key = psio::to_key(row.key());
+      return {key.begin(), key.end()};
+   }
+
    // Every row of the node's own database
    Rows everyOwnRow(SystemContext* context)
    {
@@ -431,9 +438,8 @@ TEST_CASE("a part of a snapshot that is of the node's own database is refused",
    // would be a block's data
    ConsensusChangeRow change{header.blockNum, header.blockNum, header.blockNum};
    BlockDataRow       data{id, chars("bytes of the peer's choosing")};
-   for (const auto& [key, value] :
-        {std::pair{psio::to_key(change.key()), psio::to_pssz(change)},
-         std::pair{psio::to_key(data.key()), psio::to_pssz(data)}})
+   for (const auto& [key, value] : {std::pair{keyOf(change), psio::to_pssz(change)},
+                                    std::pair{keyOf(data), psio::to_pssz(data)}})
    {
       SnapshotPartMessage part{.blockId = id,
                                .db      = DbId::nativeSubjective,
@@ -553,8 +559,7 @@ TEST_CASE("the rows the headers of a snapshot give are written when it is applie
          const auto         before = everyOwnRow(system.get());
          ConsensusChangeRow made{1000, 1000, 1000};
          auto               loader = loaderOf(true);
-         loader.validator->records.ownRows.emplace_back(psio::to_key(made.key()),
-                                                        psio::to_pssz(made));
+         loader.validator->records.holdRow(keyOf(made), psio::to_pssz(made));
          BlockHeaderState* loaded = nullptr;
          CHECK(refusal([&]
                        { loaded = joiner.apply_snapshot(std::move(loader), checksum, signatures); }) ==
