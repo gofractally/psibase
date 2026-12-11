@@ -442,8 +442,13 @@ fn a_proof_of_one_producer_repeated_does_not_advance_irreversibility() {
         "irreversibility advanced on one producer's commit repeated: {advanced_on_a_rewritten_proof:?}"
     );
     assert!(!refusals.is_empty(), "no rewritten proof was refused");
+    // A block whose proof does not hold is taken without it
+    // (gofractally/psibase#2504), so no single one is refused; the peer
+    // is dropped when it has sent such data more than 16 times. (Until
+    // that rule each such block was refused: "Confirmations must be
+    // ordered by producer".)
     for refusal in &refusals {
-        assert_eq!(refusal.as_deref(), Some("Confirmations must be ordered by producer"));
+        assert_eq!(refusal.as_deref(), Some("this peer sent consensus data that does not verify too many times"));
     }
 }
 

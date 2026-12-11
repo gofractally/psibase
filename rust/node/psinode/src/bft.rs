@@ -174,7 +174,31 @@ pub struct ViewInfo {
     pub best_message: Option<(SignedMessage<ViewChangeMessage>, ViewChangeMessage)>,
 }
 
+/// What became of the consensus data a block came with
+/// (`validate_aux_consensus_data`; gofractally/psibase#2504).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BlockData {
+    /// Verified, and used: stored, and what it proves irreversible is.
+    Used,
+    /// The node does not hold the state of the block it names: not
+    /// looked at further, not used, not stored.
+    NotChecked,
+    /// It is not data that holds, and why.
+    Failed(String),
+}
+
+/// How many times a connection may send consensus data that does not
+/// verify (with a block that is taken without it) before it is dropped.
+pub const MAX_DATA_FAILURES: u32 = 16;
+/// The largest consensus data an ordinary block (one that does not end a
+/// change of the producers) is taken with.
+pub const MAX_RELAYED_DATA_BYTES: usize = 1 << 20;
+pub const TOO_MANY_DATA_FAILURES: &str = "this peer sent consensus data that does not verify too many times";
+
 pub struct BftState {
+    /// Checks of a block's consensus data that failed and have not been
+    /// counted against a connection yet (`Node::count_data_failures`).
+    pub data_failures: u32,
     pub confirmations: BTreeMap<Checksum256, BlockConfirmations>,
     pub producer_views: [Vec<ViewInfo>; 2],
     /// Blocks that are referenced by view change messages. When such a
@@ -237,6 +261,7 @@ pub const RECALL_PENDING_LIMIT: usize = 16;
 impl Default for BftState {
     fn default() -> BftState {
         BftState {
+            data_failures: 0,
             confirmations: BTreeMap::new(),
             producer_views: [Vec::new(), Vec::new()],
             pending_blocks: Vec::new(),
@@ -1483,26 +1508,75 @@ impl Node {
     /// C++ `validate_aux_consensus_data`: the irreversibility proof a block
     /// carries for the block named by its `commitNum`.
     ///
-    /// True if the commits were verified; false if they could not be (the
-    /// block they commit is irreversible here and its state is gone).
-    pub(crate) fn validate_aux_consensus_data(&mut self, state: &BlockHeaderState, aux: &[u8]) -> ForkResult<bool> {
-        let data: BlockConfirm = psibase::exact_pssz(aux).map_err(|e| other(e.to_string()))?;
+    /// What became of the data: used, not checked (the block it names is
+    /// irreversible here and its state is gone), or failed. An error is
+    /// the node's own (the store), not the data's.
+    pub(crate) fn validate_aux_consensus_data(&mut self, state: &BlockHeaderState, aux: &[u8]) -> ForkResult<BlockData> {
+        use crate::snapshot::{confirm_counts, too_many_signatures, verify_block_data_of};
         let header = &state.info.header;
-        if !(data.blockNum >= header.commitNum && data.blockNum <= header.blockNum) {
-            return Err(other("blockNum out of range"));
-        }
-        let mut committed = state.clone();
-        while committed.block_num() > data.blockNum {
-            match self.chain.get_state(&committed.info.header.previous) {
-                Some(prev) => committed = prev.clone(),
-                // TODO (C++): We can't verify the signatures, but that's
-                // okay because they're proving something that we already
-                // know. We just need to remove or replace them for outgoing
-                // blocks.
-                None => return Ok(false),
+        let failed = |e: psinode_native::Error| Ok(BlockData::Failed(e.to_string()));
+        // L1: the block that ends a change (and is not a one-producer
+        // block) is the one block that needs its data, and the data is
+        // held to the whole check as the block arrives, against the
+        // block's OWN two sets (it holds the set before as current and
+        // the set after as next, and the block its data names is under
+        // the same two): whether or not the node still holds the state
+        // of the block named.
+        let end = state.needs_irreversible_signature() && !state.single_producer();
+        if end {
+            if let Err(e) = verify_block_data_of(&self.chain, state, aux) {
+                return failed(e);
             }
         }
-        self.verify_irreversible_signature(&data, &committed)?;
+        // L2, the part that needs no state. First of all, before anything
+        // is unpacked: the data of a block that does not need it is no
+        // larger than a node sends on (data that cannot be checked here
+        // goes on with its block as it came). Not for the end of a
+        // change: its data is bounded by the sets it was checked against.
+        if !end && aux.len() > MAX_RELAYED_DATA_BYTES {
+            return Ok(BlockData::Failed(format!(
+                "the consensus data of block {} is larger than a node sends on",
+                header.blockNum
+            )));
+        }
+        // Then: exactly a `BlockConfirm`, of a block from the carrier's
+        // `commitNum` to the carrier.
+        let (named, commits, next_commits) = match confirm_counts(aux) {
+            Ok(counts) => counts,
+            Err(e) => return failed(e),
+        };
+        if !(named >= header.commitNum && named <= header.blockNum) {
+            return Ok(BlockData::Failed("blockNum out of range".to_string()));
+        }
+        let mut committed = state.clone();
+        while committed.block_num() > named {
+            match self.chain.get_state(&committed.info.header.previous) {
+                Some(prev) => committed = prev.clone(),
+                // The node does not hold the state of the block named (it
+                // is irreversible here and let go). The data of an end
+                // block has been checked above and is kept under the end
+                // block; any other data is not checked, not used and not
+                // kept, and the block goes on with it as it came (no
+                // larger than `MAX_RELAYED_DATA_BYTES`, above).
+                None if end => return Ok(BlockData::Used),
+                None => return Ok(BlockData::NotChecked),
+            }
+        }
+        // The sets are known: more signatures than they have producers
+        // cannot hold, and nothing is unpacked for them.
+        let sets_next = committed.next_producers.as_ref().map_or(0, |next| next.size());
+        if commits > committed.producers.size() || next_commits.unwrap_or(0) > sets_next {
+            return Ok(BlockData::Failed(too_many_signatures(header.blockNum)));
+        }
+        let data: BlockConfirm = match psibase::exact_pssz(aux) {
+            Ok(data) => data,
+            Err(e) => return Ok(BlockData::Failed(e.to_string())),
+        };
+        if !end {
+            if let Err(e) = self.verify_irreversible_signature(&data, &committed) {
+                return failed(e);
+            }
+        }
         self.add_block_confirm(&data, &committed)?;
         if committed.producers.algorithm == ConsensusAlgorithm::Bft {
             self.chain.set_verified_block_data(committed.block_id(), aux.to_vec())?;
@@ -1545,7 +1619,7 @@ impl Node {
         if committed.order() > self.bft.best_prepared {
             self.bft.best_prepared = committed.order();
         }
-        Ok(true)
+        Ok(BlockData::Used)
     }
 
     /// C++ `consensus().on_accept_block_header`: `bft`, then `cft`.
@@ -1561,12 +1635,28 @@ impl Node {
                 .chain
                 .get(id)?
                 .ok_or_else(|| other("the block of a state is missing"))?;
+            let end = state.needs_irreversible_signature() && !state.single_producer();
             if let Some(aux) = &block.block.auxConsensusData {
-                if self.validate_aux_consensus_data(&state, aux)? {
+                match self.validate_aux_consensus_data(&state, aux)? {
                     // A proof that this node has verified stays with the
                     // block from here on, across a restart too: what it
                     // has sent with a proof it never sends without.
-                    self.chain.keep_block_proof(id)?;
+                    BlockData::Used => self.chain.keep_block_proof(id)?,
+                    // (L3: nothing is stored from data that was not
+                    // checked)
+                    BlockData::NotChecked => {}
+                    // The end of a change whose data does not hold is not
+                    // taken from this peer: the block is not kept and not
+                    // marked invalid, so the same block with true data,
+                    // from another peer, is taken.
+                    BlockData::Failed(e) if end => return Err(other(e)),
+                    // Any other block is taken without the data: the copy
+                    // the node holds and sends on has none.
+                    BlockData::Failed(e) => {
+                        log::debug!(target: "consensus", "the consensus data of block {} does not verify and is not used: {e}", state.block_num());
+                        self.chain.drop_block_data(id)?;
+                        self.bft.data_failures += 1;
+                    }
                 }
             } else if !(state.single_producer() || !state.needs_irreversible_signature()) {
                 // Allow most signatures to be pruned, but don't advance

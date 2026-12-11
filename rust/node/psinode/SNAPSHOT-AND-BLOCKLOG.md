@@ -260,8 +260,85 @@ are not looked at again (they were checked at that door). Tests:
 `a_row_that_does_not_verify_is_removed_when_its_block_becomes_irreversible`,
 `the_row_of_a_block_that_ends_a_change_is_kept`,
 `verified_data_replaces_the_row_and_reports_only_a_row_that_does_not_verify`.
-Not changed here: what the live check does with data it cannot verify
-as a block arrives ([issue 2504](https://github.com/gofractally/psibase/issues/2504)).
+The id of the block a confirm names is taken from the checked block's
+OWN ancestry (`snapshot.rs`, `ancestor_id`): the states the node holds
+are walked back from the block; where the walk falls off at or below the
+irreversible block, where every chain the node holds is the same, the id
+is the chain's at that number. If a state above the irreversible block
+were missing on the way the check fails (`the ancestry of block <N> is
+not held`), which is treated as data that does not hold; no block the
+node holds is like that (a block is taken only onto a state it holds).
+
+**The consensus data a block ARRIVES with**
+([issue 2504](https://github.com/gofractally/psibase/issues/2504);
+`bft.rs`, `validate_aux_consensus_data`, `on_accept_block_header`;
+`blocknet.rs`, `take_late_proof`). P is the set before a change, Q the
+set after; S the block that announces it; E the first block whose
+`commitNum` is at or past S (the END: the one block that needs data,
+unless its producer is the chain's only one). "Made-up": reads as a
+`BlockConfirm` in the range, the signatures do not hold. "Named held":
+the node holds the state of the block the data names.
+
+- **L1, the end block:** the data is held to the check above on
+  arrival, against E's OWN two sets, whether or not the named block is
+  held. Absent: `Missing irreversibility proof`. Failing: the block is
+  not taken from this peer (not kept, not marked invalid: the same block
+  with true data from another peer is taken) and the peer is dropped.
+- **L2, any other block:** first, before anything is unpacked, data over
+  1,048,576 bytes fails (`the consensus data of block <N> is larger than
+  a node sends on`); then it must be exactly a `BlockConfirm` of a block
+  from the carrier's `commitNum` to the carrier (both inclusive). If the
+  named block is held: no more signatures than its sets have producers
+  (`the consensus data of block <N> has more signatures than the
+  producers it is checked against`, before unpacking), and the
+  signatures hold against the NAMED block's sets. Data that fails any of
+  it is DROPPED: the block is taken, the copy the node holds and sends
+  on has no data (the block's and the signature's bytes as they came,
+  `psibase::packed_signed_block_without_data`), the peer is not dropped,
+  and a debug line says `the consensus data of block <N> does not verify
+  and is not used`. If the named block is not held: nothing is used,
+  nothing kept, and the block goes on with the data as it came.
+- **L3:** nothing is stored from data the node did not check.
+- Each failed check is counted against the connection; past 16 the peer
+  is dropped: `this peer sent consensus data that does not verify too
+  many times`. (Data that could not be checked is not counted.)
+
+| # | the block | its data | taken | peer dropped | stored | sent on |
+|---|---|---|---|---|---|---|
+| E1 | END | true, named held | yes | no | under E; under the named block, and irreversibility moves | with the data |
+| E2 | END | made-up, named held | no | yes | nothing | - |
+| E3 | END | made-up, named NOT held | no | yes | nothing | - |
+| E4 | END | true, named NOT held | yes | no | under E | with the data |
+| E5 | END | a true confirm outside E's `commitNum`..E | no (`blockNum out of range`) | yes | nothing | - |
+| E6 | END | absent | no (`Missing irreversibility proof`) | yes | nothing | - |
+| O1 | ordinary | true, named held | yes | no | under the NAMED block; irreversibility moves | with the data |
+| O2 | ordinary | made-up, named held | yes | no (counted) | nothing | WITHOUT the data |
+| O3 | ordinary | any, named NOT held, at most 1 MiB | yes | no | nothing | with the data as it came |
+| O4 | ordinary | not a `BlockConfirm`, out of the range, or over 1 MiB | yes | no (counted) | nothing | WITHOUT the data |
+| O5 | ordinary | absent | yes | no | nothing | without |
+| X1 | inside a change, `commitNum` before S | true confirm of a block before S (by P alone), named held | as O1 (checked against the NAMED block's sets) | | | |
+| X2 | after E, `commitNum` at or before E | true confirm of a block from S to E (by P and Q), named held | as O1 | | | |
+| X3, X4 | as X1, X2 | named NOT held | as O3 | | | |
+| B1, B2 | block 2 (its own set is no one's) | any or none | yes | no | nothing (the data is not looked at) | as it came |
+| S1 | one-producer BFT | true | yes | no | under the named block; irreversible by the header's `commitNum` either way | with the data |
+| S2 | the same | made-up | yes | no (counted) | nothing; irreversibility still moves by the header | without the data |
+| S3 | the same | absent | yes | no | nothing | |
+| F1 | through a node that let go of the named block, to one that holds it | true | first node: O3; second: O1, its irreversible block moves | | | |
+| F2 | the same | made-up | first node: O3; second: O2, does not drop the first | | | |
+| H1 | a block held without data comes again | true | as O1 for the held block | no | under the named block | the held copy now has the data |
+| H2 | the same | made-up | the held copy stays as it is | no (counted) | nothing | without |
+| H3 | a block held WITH data comes again | any | not looked at | no | nothing | the held copy as it is |
+
+Tests (`tests/light_records.rs`): E3 and E4,
+`the_data_of_an_end_block_is_checked_when_the_block_it_names_is_let_go`;
+an end block on a fork,
+`the_data_of_an_end_block_on_a_fork_names_a_block_of_its_fork`; O2, O4,
+the two sizes, H2 and the count,
+`an_ordinary_block_is_taken_without_data_that_does_not_hold`; S2,
+`a_one_producer_block_is_taken_without_data_that_does_not_hold`; F1 and
+F2, `data_a_relay_cannot_check_is_checked_by_the_node_that_can`. The
+rows are not a vector file: each is a state of a node and a block, not
+bytes in and a verdict out.
 
 **State deltas from a peer** (`psinode-native/src/state_delta.rs`,
 `state_deltas.rs`): a delta names a database by one of six numbers,

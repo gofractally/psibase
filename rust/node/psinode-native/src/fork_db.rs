@@ -3354,8 +3354,8 @@ impl ForkDb {
     /// held to (`psinode::snapshot::verify_block_data_of`): exactly a
     /// `BlockConfirm`; of a block from the row's block's `commitNum` to
     /// the row's block; signed by the producers, and the next producers,
-    /// of the row's block's own state, over the id the node's chain has
-    /// at the number the confirm names. Under CFT no data passes.
+    /// of the row's block's own state, over the id of the block of that
+    /// number in the row's block's own ancestry. Under CFT no data passes.
     pub fn set_block_data_verify(&mut self, verify: BlockDataVerifyFn) {
         self.block_data_verify = Some(verify);
     }
@@ -3383,7 +3383,7 @@ impl ForkDb {
     /// (each holds the commits its maker counted), so a row that differs
     /// is nothing to report; one that does not pass the check is.
     pub fn set_verified_block_data(&mut self, id: &Checksum256, data: Vec<u8>) -> Result<()> {
-        if !self.verified_block_data.contains(id) && self.in_best_chain_id(id) {
+        if !self.verified_block_data.contains(id) {
             if let (Some(old), Some(state)) = (self.get_block_data(id)?, self.states.get(id).cloned()) {
                 if old != data && self.block_data_holds(&state, &old) == Some(false) {
                     log::warn!(target: "chain", "the stored consensus data of block {} was not what this node verified; replaced", state.block_num());
@@ -4497,6 +4497,24 @@ impl ForkDb {
             self.blocks.insert(*id, StoredBlock::from_block(block));
         }
         self.keep_block_proof(id)
+    }
+
+    /// The block the node holds is held, and sent on, without the
+    /// consensus data it came with: the block's and the signature's bytes
+    /// as they came (`psibase::packed_signed_block_without_data`).
+    pub fn drop_block_data(&mut self, id: &Checksum256) -> Result<()> {
+        let Some(stored) = self.blocks.get(id) else {
+            return Ok(());
+        };
+        if stored.block.auxConsensusData.is_none() {
+            return Ok(());
+        }
+        let packed = psibase::packed_signed_block_without_data(&stored.packed).map_err(|e| Error::msg(format!("block: {e}")))?;
+        let mut block = (*stored.block).clone();
+        block.auxConsensusData = None;
+        let body_checked = stored.body_checked;
+        self.blocks.insert(*id, StoredBlock { packed: Rc::new(packed), block: Rc::new(block), body_checked });
+        Ok(())
     }
 
     /// Whether the node holds the block in memory, and if so whether with

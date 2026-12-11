@@ -412,7 +412,10 @@ fn not_moved_without_a_proof_of_a_quorum(proof_has_the_larger_id: bool) {
         let fake = later(&make_block_confirming(&other1, "c", 5, make_block_confirm(&other1, signers, None)), n);
         node.send_block(&fake);
         stays(&mut node, what);
-        assert!(node.node().chain.get_state(&fake.id()).is_none(), "{what}: the block with the proof is kept");
+        // (The block is taken without the proof, gofractally/psibase#2504;
+        // until that rule it was refused.)
+        let held = node.node().chain.get(&fake.id()).unwrap().map(|stored| stored.block.auxConsensusData.clone());
+        assert_eq!(held, Some(None), "{what}: the block is not held, or held with the proof");
     }
 
     // A proof of a quorum for a block that a does not have.

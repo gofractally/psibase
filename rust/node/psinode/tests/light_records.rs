@@ -2261,10 +2261,15 @@ fn a_row_that_does_not_verify_is_removed_when_its_block_becomes_irreversible() {
     for block in &served[..2] {
         give(&mut other, block).unwrap();
     }
+    // (Had the row stayed, block 4 would have gone out with it. A node
+    // takes such a block without the data, gofractally/psibase#2504;
+    // until that rule it refused the block and dropped the peer: "Not
+    // enough confirmations".)
     let mut with_the_row = served[2].clone();
     with_the_row.auxConsensusData = Some(planted);
-    let refused = give(&mut other, &with_the_row).expect_err("block 4 with the row as its data");
-    assert!(refused.contains("Not enough confirmations"), "{refused}");
+    give(&mut other, &with_the_row).unwrap();
+    assert_eq!(held(&mut other, &with_the_row).unwrap().1, None);
+    assert_eq!(other.harness.node.peers[0].data_failures, 1);
 }
 
 /// The row of a block that ends a change of the producers is the data
@@ -2318,4 +2323,236 @@ fn verified_data_replaces_the_row_and_reports_only_a_row_that_does_not_verify() 
     assert_eq!((s.chain().block_data_removed, s.chain().block_data_replaced), (0, 1));
     let line = "the stored consensus data of block 4 was not what this node verified; replaced";
     assert_eq!(common::logged().iter().filter(|(_, _, text)| text.contains(line)).count(), 1);
+}
+
+// ---- the consensus data a block arrives with (gofractally/psibase#2504) ----
+
+fn give_from(node: &mut Script, peer: psinode_net::PeerId, block: &SignedBlock) -> Result<(), String> {
+    node.harness
+        .recv(peer, Message::Block(BlockMessage { block: psio::pssz::Nested::unchecked(psio::to_pssz(block)) }))
+        .unwrap();
+    if node.harness.disconnected.contains(&peer) {
+        return Err(format!("{:?}", node.harness.node.stats.last_peer_error));
+    }
+    Ok(())
+}
+
+fn held(node: &mut Script, block: &SignedBlock) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
+    let id = psibase::block_id(&block.block.header);
+    node.chain().get(&id).unwrap().map(|stored| ((*stored.packed).clone(), stored.block.auxConsensusData.clone()))
+}
+
+/// The held copy of `block` is the block without data: the record of the
+/// block's and the signature's bytes as they came.
+fn held_without_data(node: &mut Script, block: &SignedBlock, what: &str) {
+    let came = psio::to_pssz(block);
+    let (packed, aux) = held(node, block).unwrap_or_else(|| panic!("{what}: the block is not held"));
+    assert_eq!(aux, None, "{what}");
+    assert_eq!(packed, psibase::packed_signed_block_without_data(&came).unwrap(), "{what}");
+    assert_eq!(
+        psibase::packed_signed_block_block_bytes(&packed).unwrap(),
+        psibase::packed_signed_block_block_bytes(&came).unwrap(),
+        "{what}: the block's bytes"
+    );
+    let again: SignedBlock = psibase::exact_pssz(&packed).unwrap();
+    assert_eq!(again.signature, block.signature, "{what}: the signature");
+    assert_eq!(packed, psio::to_pssz(&SignedBlock { auxConsensusData: None, ..block.clone() }), "{what}");
+}
+
+/// E3, E4 of the scenario list (SNAPSHOT-AND-BLOCKLOG.md): the block that
+/// ends a change, when the node no longer holds the state of the block
+/// its data names. The data is checked all the same, against the end
+/// block's own two sets. Made up: the block is not taken from that peer
+/// (not kept, not marked invalid) and the peer is dropped. True, from
+/// another peer: taken, and the data kept under the end block.
+#[test]
+fn the_data_of_an_end_block_is_checked_when_the_block_it_names_is_let_go() {
+    let old = ["a", "b", "c"];
+    let new = ["a", "b", "e"];
+    let of_5 = confirm(5, &old, Some(&new));
+    // The end block: block 7, which commits block 5 and carries its confirm.
+    let mut maker = bft_chain_with_a_change_pending();
+    let end = maker.block(Next { aux: Some(of_5.clone()), signature: &[1, 2, 3], ..commit(5) });
+    let id7 = psibase::block_id(&end.block.header);
+
+    let mut s = bft_chain_with_a_change_pending();
+    s.harness.connect(1).unwrap();
+    s.chain().commit(6).unwrap();
+    s.chain().gc().unwrap();
+    let id5 = psibase::block_id(s.header(5));
+    assert!(s.chain().get_state(&id5).is_none(), "the state of block 5 is still held");
+
+    let made_up = SignedBlock { auxConsensusData: Some(confirm(5, &["b"], Some(&new))), ..end.clone() };
+    let refused = give_from(&mut s, PEER, &made_up).expect_err("an end block with made-up data");
+    assert!(refused.contains("Not enough confirmations"), "{refused}");
+    assert_eq!(held(&mut s, &end), None, "the block was kept");
+    assert_eq!(s.chain().get_block_data(&id7).unwrap(), None);
+
+    give_from(&mut s, 1, &end).unwrap();
+    assert_eq!(held(&mut s, &end), Some((psio::to_pssz(&end), Some(of_5.clone()))), "held as it came");
+    assert_eq!(*s.chain().get_head_state().block_id(), id7);
+    assert_eq!(s.chain().get_block_data(&id7).unwrap(), Some(of_5));
+    s.no_errors();
+}
+
+/// An end block on a fork that is not the best chain, whose data is a
+/// true confirm of its own ancestor at a number where the best chain has
+/// another block: the id the confirm is checked over is taken from the
+/// end block's own ancestry, and the block is taken.
+#[test]
+fn the_data_of_an_end_block_on_a_fork_names_a_block_of_its_fork() {
+    let old = ["a", "b", "c"];
+    let new = ["a", "b", "e"];
+    let fork = |s: &mut Script| {
+        s.block(Next { new_consensus: Some(consensus(true, &["a", "b", "c", "d"])), ..commit(2) });
+        s.block(commit(2));
+        s.block(Next { aux: Some(confirm(3, &old, None)), ..commit(3) });
+        s.block(Next { aux: Some(confirm(4, &old, None)), new_consensus: Some(consensus(true, &["a", "b", "c", "e"])), ..commit(4) });
+    };
+    // The fork: block 6 with a signature the best chain's block 6 has
+    // not... the header must differ, so it commits block 3 where the
+    // best chain's commits block 4.
+    let mut maker = Script::new();
+    fork(&mut maker);
+    let six = maker.block(commit(3));
+    let of_6 = confirm(6, &old, Some(&new));
+    let end = maker.block(Next { aux: Some(of_6.clone()), ..commit(6) });
+    let (id6_fork, id7) = (psibase::block_id(&six.block.header), psibase::block_id(&end.block.header));
+
+    // The node's chain is one block longer when the fork comes.
+    let mut s = bft_chain_with_a_change_pending();
+    let id6 = psibase::block_id(s.header(6));
+    assert_ne!(id6, id6_fork);
+    let best = s.block(commit(4));
+    give(&mut s, &six).unwrap();
+    assert_eq!(*s.chain().get_head_state().block_id(), psibase::block_id(&best.block.header), "the fork became the best chain before its end came");
+    assert_eq!(s.chain().get_block_id(6).unwrap(), id6);
+    give(&mut s, &end).unwrap();
+    assert_eq!(held(&mut s, &end), Some((psio::to_pssz(&end), Some(of_6.clone()))));
+    assert_eq!(s.chain().get_block_data(&id7).unwrap(), Some(of_6));
+    let state = s.chain().get_state(&id7).cloned().unwrap();
+    assert_eq!(psinode::snapshot::ancestor_id(s.chain(), &state, 6).unwrap(), id6_fork);
+    assert_eq!(psinode::snapshot::ancestor_id(s.chain(), &state, 5).unwrap(), psibase::block_id(s.header(5)));
+    assert_eq!(psinode::snapshot::ancestor_id(s.chain(), &state, 2).unwrap(), psibase::block_id(s.header(2)));
+}
+
+#[test]
+fn the_counts_of_a_block_confirm_are_read_from_its_bytes() {
+    let counts = |bytes: Vec<u8>| psinode::snapshot::confirm_counts(&bytes).map_err(|e| e.to_string());
+    assert_eq!(counts(confirm(4, &["a", "b", "c"], None)), Ok((4, 3, None)));
+    assert_eq!(counts(confirm(9, &["a"], Some(&["a", "b", "c", "d", "e"]))), Ok((9, 1, Some(5))));
+    assert_eq!(counts(confirm(7, &[], Some(&[]))), Ok((7, 0, Some(0))));
+    assert!(counts(vec![1; 3]).is_err());
+}
+
+/// O2, O4, H2, the size refusals and the count: a block that does not
+/// end a change is taken whatever its data is. Data that does not hold
+/// is dropped: the copy the node holds and sends on has none, and the
+/// block's and the signature's bytes are as they came. The peer is not
+/// dropped, until it has sent such data more than 16 times.
+#[test]
+fn an_ordinary_block_is_taken_without_data_that_does_not_hold() {
+    let old = ["a", "b", "c"];
+    let mut s = bft_chain_with_block_4_at_the_head();
+    let id4 = psibase::block_id(s.header(4));
+    let failures = |s: &Script| s.harness.node.peers[0].data_failures;
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("O2: a confirm of block 4 by one producer", confirm(4, &["b"], None)),
+        ("O4: bytes that are no BlockConfirm", vec![1; 64]),
+        ("O4: a confirm of a block before the block's commitNum", confirm(2, &old, None)),
+        ("more signatures than the set has producers", confirm(4, &["a", "b", "c", "d", "e"], None)),
+        ("data larger than a node sends on", vec![0; (1 << 20) + 1]),
+    ];
+    let mut first = None;
+    for (count, (what, aux)) in cases.into_iter().enumerate() {
+        let block = s.try_block(Next { aux: Some(aux), signature: &[1, 2, 3], ..commit(3) }).unwrap_or_else(|e| panic!("{what}: {e}"));
+        held_without_data(&mut s, &block, what);
+        assert_eq!(s.chain().get_block_data(&id4).unwrap(), None, "{what}");
+        assert_eq!(s.chain().commit_index(), 3, "{what}");
+        assert_eq!(failures(&s), count as u32 + 1, "{what}");
+        first.get_or_insert(block);
+    }
+    let lines: Vec<String> = common::logged().into_iter().map(|(_, _, text)| text).collect();
+    for line in [
+        "the consensus data of block 5 does not verify and is not used: Not enough confirmations",
+        "the consensus data of block 7 does not verify and is not used: blockNum out of range",
+        "the consensus data of block 8 has more signatures than the producers it is checked against",
+        "the consensus data of block 9 is larger than a node sends on",
+    ] {
+        assert!(lines.iter().any(|text| text.contains(line)), "not logged: {line}");
+    }
+    // H2: a block the node holds without data comes again with data that
+    // does not hold: the held copy stays, and the peer.
+    let first = first.unwrap();
+    for again in 6..=16 {
+        give(&mut s, &first).unwrap_or_else(|e| panic!("time {again}: {e}"));
+        assert_eq!(failures(&s), again);
+        held_without_data(&mut s, &first, "H2");
+    }
+    // the seventeenth time
+    let dropped = give(&mut s, &first).expect_err("data that does not verify, once more");
+    assert!(dropped.contains("this peer sent consensus data that does not verify too many times"), "{dropped}");
+    assert_eq!(s.chain().get_head_state().block_num(), 9);
+    s.no_errors();
+}
+
+/// S2: on a chain of one BFT producer a block with made-up data is taken
+/// without it, and what is irreversible still moves by the header.
+#[test]
+fn a_one_producer_block_is_taken_without_data_that_does_not_hold() {
+    let mut s = Script::new();
+    s.block(Next { new_consensus: Some(consensus(true, &["a"])), ..commit(2) });
+    s.block(commit(2));
+    s.block(commit(3));
+    assert_eq!(s.chain().commit_index(), 3);
+    let block = s.block(Next { aux: Some(confirm(4, &["b"], None)), ..commit(4) });
+    held_without_data(&mut s, &block, "S2");
+    assert_eq!(s.chain().commit_index(), 4);
+    let id4 = psibase::block_id(s.header(4));
+    assert_eq!(s.chain().get_block_data(&id4).unwrap(), None);
+    assert_eq!(s.harness.node.peers[0].data_failures, 1);
+}
+
+/// F1, F2: a block passes through a node that has let go of the block its
+/// data names (it cannot check the data: it uses none of it, keeps none,
+/// and sends the block on as it came) to a node that holds that block.
+/// True data moves that node's irreversible block; made-up data is
+/// dropped there, and the node that passed it on is not.
+#[test]
+fn data_a_relay_cannot_check_is_checked_by_the_node_that_can() {
+    let old = ["a", "b", "c"];
+    for (what, aux, moves) in [("F1", confirm(4, &old, None), true), ("F2", confirm(4, &["b"], None), false)] {
+        let mut relay = bft_chain_with_block_4_at_the_head();
+        relay.block(commit(3));
+        let id4 = psibase::block_id(relay.header(4));
+        let mut follower = Script::new();
+        for block in relay.blocks.clone() {
+            give(&mut follower, &block).unwrap();
+        }
+        assert_eq!(follower.chain().commit_index(), 3);
+        relay.chain().commit(5).unwrap();
+        relay.chain().gc().unwrap();
+        assert!(relay.chain().get_state(&id4).is_none(), "{what}: the relay holds the state of block 4");
+        let before = relay.chain().get_block_data(&id4).unwrap();
+
+        let block = relay.block(Next { aux: Some(aux.clone()), signature: &[1, 2, 3], ..commit(4) });
+        let (sent_on, relay_aux) = held(&mut relay, &block).unwrap();
+        assert_eq!((&sent_on, &relay_aux), (&psio::to_pssz(&block), &Some(aux.clone())), "{what}: the relay's copy is not as it came");
+        assert_eq!(relay.chain().get_block_data(&id4).unwrap(), before, "{what}: the relay stored something");
+        assert_eq!(relay.harness.node.peers[0].data_failures, 0, "{what}");
+
+        let relayed: SignedBlock = psibase::exact_pssz(&sent_on).unwrap();
+        give(&mut follower, &relayed).unwrap_or_else(|e| panic!("{what}: the follower dropped the relay: {e}"));
+        assert_eq!(follower.chain().get_head_state().block_num(), 6, "{what}");
+        if moves {
+            assert_eq!(follower.chain().commit_index(), 4, "{what}");
+            assert_eq!(follower.chain().get_block_data(&id4).unwrap(), Some(aux), "{what}");
+            assert_eq!(held(&mut follower, &block).unwrap().1, relay_aux, "{what}");
+        } else {
+            assert_eq!(follower.chain().commit_index(), 3, "{what}");
+            assert_eq!(follower.chain().get_block_data(&id4).unwrap(), None, "{what}");
+            held_without_data(&mut follower, &block, what);
+            assert_eq!(follower.harness.node.peers[0].data_failures, 1, "{what}");
+        }
+    }
 }

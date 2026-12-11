@@ -150,31 +150,79 @@ pub fn verify_block_confirm(chain: &ForkDb, state: &BlockHeaderState, aux: &[u8]
     }
 }
 
+/// What a `BlockConfirm` names and how many signatures it lists, read
+/// from its bytes without unpacking them: the block's number, the number
+/// of `commits`, and of `nextCommits` if they are there.
+pub fn confirm_counts(aux: &[u8]) -> Result<(BlockNum, usize, Option<usize>), Error> {
+    let text = |e: psio::pssz::PsszError| Error::msg(format!("BlockConfirm: {e}"));
+    let view = psio::PsszView::<BlockConfirm>::trusted(aux);
+    let num = view.try_field::<0>().map_err(text)?;
+    let num = <[u8; 4]>::try_from(num.bytes()).map_err(|_| Error::msg("BlockConfirm: no block number"))?;
+    let commits = view.try_field::<1>().map_err(text)?.try_len().map_err(text)?;
+    let next = view.try_field::<2>().map_err(text)?;
+    let next_commits = if next.try_has_value().map_err(text)? { Some(next.unwrap().try_len().map_err(text)?) } else { None };
+    Ok((BlockNum::from_le_bytes(num), commits, next_commits))
+}
+
+pub fn too_many_signatures(block_num: BlockNum) -> String {
+    format!("the consensus data of block {block_num} has more signatures than the producers it is checked against")
+}
+
+/// The id of block `num` on the chain that the block of `state` is on:
+/// taken from that block's own ancestry, not from the best chain by
+/// number (a block on a fork names blocks of its fork). The states the
+/// node holds are walked back; below the irreversible block, where it
+/// holds none, the chain is one and the id is the chain's at that number.
+/// An error if the ancestry cannot be had (a state above the irreversible
+/// block is missing on the way; no block the node holds is like that: a
+/// block is taken only onto a state it holds).
+pub fn ancestor_id(chain: &ForkDb, state: &BlockHeaderState, num: BlockNum) -> Result<Checksum256, Error> {
+    if num > state.block_num() {
+        return Err(Error::msg("blockNum out of range"));
+    }
+    let mut at = state.clone();
+    while at.block_num() > num {
+        match chain.get_state(&at.info.header.previous) {
+            Some(prev) => at = prev.clone(),
+            None if at.block_num() - 1 <= chain.commit_index() => return chain.get_block_id(num),
+            None => return Err(Error::msg(format!("the ancestry of block {} is not held", state.block_num()))),
+        }
+    }
+    Ok(*at.block_id())
+}
+
 /// THE check of consensus data that is stored under a block's id or that
 /// a block carries: exactly a `BlockConfirm`; of a block from `commit_num`
-/// to `block_num` (the carrying block's `commitNum` and its own number);
-/// signed by `producers`, and by `next` if a change is pending, over the
-/// id the node's chain has at the number the confirm names. Returns that
-/// number. Under CFT no data passes.
+/// to `block_num` (the carrying block's `commitNum` and its own number,
+/// both inclusive); with no more signatures than `producers`, and `next`,
+/// have producers (looked at before anything is unpacked); signed by
+/// `producers`, and by `next` if a change is pending, over `id_of(the
+/// number the confirm names)`. Returns that number. Under CFT no data
+/// passes.
 pub fn verify_block_data(
     chain: &ForkDb,
     commit_num: BlockNum,
     block_num: BlockNum,
     producers: &ProducerSet,
     next: Option<&ProducerSet>,
+    id_of: &dyn Fn(BlockNum) -> Result<Checksum256, Error>,
     aux: &[u8],
 ) -> Result<BlockNum, Error> {
-    let commits: BlockConfirm = psibase::exact_pssz(aux).map_err(|e| Error::msg(format!("BlockConfirm: {e}")))?;
-    if !(commits.blockNum >= commit_num && commits.blockNum <= block_num) {
+    let (named, commits, next_commits) = confirm_counts(aux)?;
+    if !(named >= commit_num && named <= block_num) {
         return Err(Error::msg("blockNum out of range"));
     }
     if producers.algorithm != ConsensusAlgorithm::Bft {
         return Err(Error::msg("a BlockConfirm of a block that is not under BFT"));
     }
+    if commits > producers.size() || next_commits.unwrap_or(0) > next.map_or(0, |next| next.size()) {
+        return Err(Error::msg(too_many_signatures(block_num)));
+    }
+    let commits: BlockConfirm = psibase::exact_pssz(aux).map_err(|e| Error::msg(format!("BlockConfirm: {e}")))?;
     let revision = |set: &ProducerSet| {
         set.auth_state.borrow().as_ref().map(|auth| auth.revision.clone()).ok_or_else(|| Error::msg("Auth services not loaded"))
     };
-    let id = chain.get_block_id(commits.blockNum)?;
+    let id = id_of(commits.blockNum)?;
     crate::bft::verify_msig(chain, false, revision(producers)?, &id, &commits.commits, producers)?;
     match (next, &commits.nextCommits) {
         (Some(next), Some(next_commits)) => crate::bft::verify_msig(chain, false, revision(next)?, &id, next_commits, next),
@@ -185,8 +233,10 @@ pub fn verify_block_data(
     Ok(commits.blockNum)
 }
 
-/// [`verify_block_data`] for the row of the block of `state`: the sets
-/// are those of that block's own state.
+/// [`verify_block_data`] for the data of the block of `state` (what it
+/// came with, or the row under its id): the sets are those of that
+/// block's own state, and the id of the block named is taken from that
+/// block's own ancestry ([`ancestor_id`]).
 pub fn verify_block_data_of(chain: &ForkDb, state: &BlockHeaderState, aux: &[u8]) -> Result<BlockNum, Error> {
     verify_block_data(
         chain,
@@ -194,6 +244,7 @@ pub fn verify_block_data_of(chain: &ForkDb, state: &BlockHeaderState, aux: &[u8]
         state.block_num(),
         &state.producers,
         state.next_producers.as_deref(),
+        &|num| ancestor_id(chain, state, num),
         aux,
     )
 }
