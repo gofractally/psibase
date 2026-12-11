@@ -172,7 +172,7 @@
 import { failure } from "./failure";
 import { DOCK_APP } from "./origin";
 import { isShell } from "./shell";
-import { NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, setAppPathOf, signedOf, transferOf } from "./transaction";
+import { type AutoFillKept, NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, setAppPathOf, signedOf, transferOf, autoFillRowOf } from "./transaction";
 
 /**
  * One piece of evidence as the broker hands it on (`Submit.evidence`,
@@ -298,7 +298,11 @@ export type Claims = {
     terminal?: boolean;
 };
 
-/** The user's own auto-fill setting on the chain (the resource service's `userResources` and `getBillingConfig`). */
+/**
+ * The user's own auto-fill setting: what THIS DEVICE keeps (the resource app's row in the host's own tables), with
+ * the billing token as the chain says it. `capacity` is the level the fuel is topped up to: the user's own on this
+ * device, or the first fuel the account was given, read from the token service's history.
+ */
 export type AutoFill = { /** The billing token. */ token: number; /** In its smallest unit: an integer, never a decimal's text. */ capacity: bigint; thresholdPercent: number };
 /** The setting as read now, or the sentence that says why there is none (the network was not reached; it does not bill; ...). */
 export type AutoFillRead = { ok: true; setting: AutoFill } | { ok: false; why: string };
@@ -308,7 +312,7 @@ export type ConsentStores = {
     enteredAs(app: string): Promise<string | undefined>;
     /** Whether the host's record vouch[chain][user][service][app] exists. */
     vouched(chain: string, user: string, service: string, app: string): Promise<boolean>;
-    /** The user's auto-fill setting, read from the node now (`readAutoFill`), or why there is none. Asked only when there is a fuel prefix. */
+    /** The user's auto-fill setting, read from this device and the node now (`readAutoFill`), or why there is none. Asked only when there is a fuel prefix. */
     autoFill(user: string): Promise<AutoFillRead>;
     /**
      * The verify services `app`'s plugin may name in evidence, as the chain
@@ -703,13 +707,15 @@ export const whyNotSigned = (signed: Uint8Array, checked: Checked, made: readonl
 /** Whether the packed `SignedTransaction` about to be sent is EXACTLY what was checked: see `whyNotSigned`. */
 export const sameSigned = (signed: Uint8Array, checked: Checked, made: readonly KeyStoreSignature[]): boolean => whyNotSigned(signed, checked, made) === undefined;
 
+/** Whether the network bills, and in which token: ONE query of the resource service. */
+export const BILLING_QUERY = "query { getBillingConfig { enabled token } }";
 /**
- * The setting, in ONE query of the resource service: the capacity as a whole
- * number of the billing token's smallest unit, in decimal digits
- * (`bufferCapacityUnits`, gofractally/psibase#2365).
+ * THE FIRST FUEL THE ACCOUNT WAS GIVEN: the oldest movement of the one address the resource service holds the
+ * user's fuel at, in the token service's stored history (`first: 1`). The amount is a whole number of the token's
+ * smallest unit, in decimal digits. It is what the top-up level is where the user chose none on this device.
  */
-export const AUTO_FILL_QUERY = (user: string) =>
-    `query { getBillingConfig { enabled token } userResources(account: "${user}") { bufferCapacityUnits autoFillThresholdPercent } }`;
+export const FIRST_FUEL_QUERY = (user: string, token: number) =>
+    `query { history(trustee: "${FUEL_APP}", beneficiary: "${user}", kind: ${KIND_FUEL}, tag: "", user: "${user}", first: 1, tokenId: ${token}) { edges { node { tokenId c d toKind toTag amount } } } }`;
 
 const U64_MOST = 2n ** 64n - 1n;
 /** An amount in the smallest unit from a string that is ALL DIGITS; anything else is undefined. */
@@ -720,48 +726,66 @@ export const wholeUnits = (written: unknown): bigint | undefined => {
 };
 
 const COULD_NOT_ASK = "the network could not be asked for the user's auto-fill setting";
+/** With nothing kept on the device: on, below 20 percent, up to the account's first fuel (the plugin's `AutoFill::default_setting`). */
+const NOTHING_KEPT: AutoFillKept = { on: true, thresholdPercent: 20, topUp: 0n };
 /**
- * The user's auto-fill setting, read from the node now. `ask` posts one
- * GraphQL query to a service with the user's token and answers the body's
- * text (rejecting, or answering undefined, when the node did not answer).
+ * The user's auto-fill setting, read now. THE SETTING IS THE DEVICE'S: `kept` answers the resource app's row in
+ * the host's own tables for this user (lowercase hex; null: no row, and the defaults stand), which is where the
+ * plugin itself reads it when it adds a refill. It is not asked of the plugin: the host reads the row. THE CHAIN
+ * IS ASKED TWO THINGS, each of the service whose own it is, with the user's token (`ask` posts one GraphQL query
+ * and answers the body's text; rejecting, or answering undefined, when the node did not answer): the billing token
+ * (`vserver`), and, only where the device keeps no level of the user's own, the account's first fuel (`tokens`).
  *
- * ONE query, ONE integer, nothing else. The capacity bounds an amount of
- * money, so it is an INTEGER of the token's smallest unit, read from a
- * field that IS one: `userResources.bufferCapacityUnits`, a string that
- * must be all digits. No decimal text is read, anywhere, and nothing is
- * scaled. A node whose resource service does not know the field refuses
- * the query naming it: it is older than this host, and a transaction that
- * carries a refill is refused there with those words (one with no refill
- * is not affected: the setting is only read when there is a fuel prefix).
+ * WHAT THE BOUND IS WORTH: a refill is a transfer from the user's own balance into the user's own fuel, and of no
+ * more than the top-up level. The level is the user's word on this device. It was the user's word on the chain,
+ * written by a transaction the host checked; it is now a row the resource app's own plugin writes when its own view
+ * asks, so the resource app's plugin is trusted with it. What stays pinned whoever wrote it: whose balance, whose
+ * fuel, which token, the memo, and nothing else in the prefix.
  *
- * A failure says what failed: a network that could not be asked is not a
- * user who turned auto-fill off.
+ * Every amount is an INTEGER of the token's smallest unit: the row's, or a string that must be all digits. A
+ * failure says what failed: a network that could not be asked is not a user who turned auto-fill off.
  */
-export const readAutoFill = async (user: string, ask: (service: string, query: string) => Promise<string | undefined>): Promise<AutoFillRead> => {
+export const readAutoFill = async (
+    user: string,
+    ask: (service: string, query: string) => Promise<string | undefined>,
+    kept: () => Promise<string | null>,
+): Promise<AutoFillRead> => {
     const no = (why: string): AutoFillRead => ({ ok: false, why });
     if (accountNumber(user) === undefined) return no(COULD_NOT_ASK);
-    let read: Record<string, any> | undefined;
+    let setting: AutoFillKept | undefined;
     try {
-        const text = await ask(FUEL_APP, AUTO_FILL_QUERY(user));
-        const parsed = text === undefined ? undefined : JSON.parse(text);
-        read = parsed && typeof parsed === "object" ? parsed : undefined;
+        const row = await kept();
+        setting = row === null ? NOTHING_KEPT : autoFillRowOf(row);
     } catch {
-        read = undefined;
+        return no("the auto-fill setting this device keeps could not be read");
     }
-    if (!read) return no(COULD_NOT_ASK);
-    if (Array.isArray(read.errors) && read.errors.some((e: any) => typeof e?.message === "string" && e.message.includes("bufferCapacityUnits")))
-        return no("this node does not say the fuel buffer in whole units: it is older than the host");
-    const resources = !read.errors && read.data && typeof read.data === "object" ? (read.data as Record<string, any>) : undefined;
-    if (!resources) return no(COULD_NOT_ASK);
-    const config = resources.getBillingConfig;
+    if (!setting) return no("the auto-fill setting this device keeps is not one: it is not guessed");
+    if (!setting.on) return no("the user has not turned auto-fill on");
+    const asked = async (service: string, query: string): Promise<Record<string, any> | undefined> => {
+        try {
+            const text = await ask(service, query);
+            const parsed = text === undefined ? undefined : JSON.parse(text);
+            return parsed && typeof parsed === "object" && !parsed.errors && parsed.data && typeof parsed.data === "object" ? parsed.data : undefined;
+        } catch {
+            return undefined;
+        }
+    };
+    const billing = await asked(FUEL_APP, BILLING_QUERY);
+    if (!billing) return no(COULD_NOT_ASK);
+    const config = billing.getBillingConfig;
     if (!config || config.enabled !== true) return no("the network does not bill: there is no fuel to refill");
-    const row = resources.userResources;
-    if (!Number.isInteger(config.token) || config.token <= 0 || !row) return no(COULD_NOT_ASK);
-    const threshold = row.autoFillThresholdPercent;
-    if (!Number.isInteger(threshold) || threshold < 0 || threshold > 100) return no(COULD_NOT_ASK);
-    const capacity = wholeUnits(row.bufferCapacityUnits);
-    if (capacity === undefined) return no("the user's fuel capacity is not a whole number of the billing token's smallest unit: it is not guessed");
-    return { ok: true, setting: { token: config.token, capacity, thresholdPercent: threshold } };
+    if (!Number.isInteger(config.token) || config.token <= 0) return no(COULD_NOT_ASK);
+    if (setting.topUp > 0n) return { ok: true, setting: { token: config.token, capacity: setting.topUp, thresholdPercent: setting.thresholdPercent } };
+    // No level of the user's own on this device: the account's first fuel, as the token service's history has it.
+    const history = await asked(WALLET_APP, FIRST_FUEL_QUERY(user, config.token));
+    const edges = history?.history?.edges;
+    if (!Array.isArray(edges)) return no(COULD_NOT_ASK);
+    const first = edges[0]?.node;
+    const into = first && first.tokenId === config.token && first.c === FUEL_APP && first.d === user && first.toKind === KIND_FUEL && /^0*$/.test(String(first.toTag ?? ""));
+    if (!into) return no("the network keeps no first fuel for this account, and no top-up level is chosen on this device: there is nothing to fill to");
+    const capacity = wholeUnits(first.amount);
+    if (capacity === undefined) return no("the account's first fuel is not a whole number of the billing token's smallest unit: it is not guessed");
+    return { ok: true, setting: { token: config.token, capacity, thresholdPercent: setting.thresholdPercent } };
 };
 
 /**

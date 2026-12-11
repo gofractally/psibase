@@ -226,7 +226,13 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
 
     /** The check's stores as a document of this origin has them. */
     const stores = async (origin: string, user: string): Promise<ConsentStores> => {
-        const [{ idbVouches }, { readAutoFill }, { readVerifiers }] = await Promise.all([import("./vouches"), import("./consent"), import("./verifiers")]);
+        const [{ idbVouches }, { readAutoFill, FUEL_APP }, { readVerifiers }, { indexedDbBackend }, { AUTO_FILL_TABLE, AUTO_FILL_KEY }] = await Promise.all([
+            import("./vouches"),
+            import("./consent"),
+            import("./verifiers"),
+            import("./tables"),
+            import("./transaction"),
+        ]);
         const page = serviceFromOrigin(origin);
         /** One GraphQL query of a service, with the user's token; undefined: the node did not answer it. */
         const ask = async (service: string, query: string) => {
@@ -252,7 +258,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 return app === page ? (await legacy.identity(origin, user)).user : undefined;
             },
             vouched: (chain, u, service, app) => idbVouches(window.indexedDB).has(chain, u, service, app),
-            autoFill: (u) => readAutoFill(u, ask),
+            // (The device's row: the host's tables for this user and network, where the resource app's plugin keeps it.)
+            autoFill: async (u) => readAutoFill(u, ask, async () => indexedDbBackend(await chainIdPromise, u)(FUEL_APP, AUTO_FILL_TABLE).get(AUTO_FILL_KEY)),
         };
     };
 

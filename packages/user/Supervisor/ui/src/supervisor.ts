@@ -1284,12 +1284,14 @@ export class Supervisor implements AppInterface {
     // `shell`: set for the network's terminal page only (host/shell.ts): then `app` is the app its channel is the
     // view of, and the session that is checked, and asked of the key store, is the terminal page's own.
     private async checkHostSubmit(app: string, user: string, transaction: HostTransaction, shell?: string): Promise<Checked> {
-        const [{ checkSubmit, readAutoFill }, { idbVouches }, { readSession }, { browserEnv }, { readVerifiers }] = await Promise.all([
+        const [{ checkSubmit, readAutoFill, FUEL_APP }, { idbVouches }, { readSession }, { browserEnv }, { readVerifiers }, { indexedDbBackend }, { AUTO_FILL_TABLE, AUTO_FILL_KEY }] = await Promise.all([
             import("./host/consent"),
             import("./host/vouches"),
             import("./host/session-reader"),
             import("./host/token-reader"),
             import("./host/verifiers"),
+            import("./host/tables"),
+            import("./host/transaction"),
         ]);
         const chain = await chainIdPromise;
         /** One GraphQL query of a service, with the user's token; undefined: the node did not answer it. */
@@ -1315,7 +1317,8 @@ export class Supervisor implements AppInterface {
                 return read.ok ? (read.session.user ?? undefined) : undefined;
             },
             vouched: (c, u, service, other) => idbVouches(window.indexedDB).has(c, u, service, other),
-            autoFill: (u) => readAutoFill(u, ask),
+            // (The device's row: the host's tables for this user and network, where the resource app's plugin keeps it.)
+            autoFill: (u) => readAutoFill(u, ask, () => indexedDbBackend(chain, u)(FUEL_APP, AUTO_FILL_TABLE).get(AUTO_FILL_KEY)),
         }, shell);
     }
 

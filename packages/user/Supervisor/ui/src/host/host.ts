@@ -46,6 +46,7 @@ import { DOCK_APP } from "./origin";
 import { SHELL_APP } from "./shell";
 import { REREAD_EVERY_MS, askAgain, blockNumber, judge, wanted } from "./floor";
 import type { Page, TableStore, Write } from "./tables";
+import { AUTO_FILL_KEY, AUTO_FILL_TABLE } from "./transaction";
 import type { VouchStore } from "./vouches";
 import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
 import type { OutsideStore } from "./outside-store";
@@ -1505,8 +1506,11 @@ export class ClientHost {
             enteredAs: (app) => (deps.enteredAs ? deps.enteredAs(app) : Promise.resolve(deps.user)),
             vouched: (chain, user, service, app) => deps.vouches.has(chain, user, service, app),
             autoFill: (user) =>
-                readAutoFill(user, async (service, query) =>
-                    new TextDecoder().decode(await deps.query(service, GRAPHQL, new TextEncoder().encode(query), this.anyFloor())),
+                readAutoFill(
+                    user,
+                    async (service, query) => new TextDecoder().decode(await deps.query(service, GRAPHQL, new TextEncoder().encode(query), this.anyFloor())),
+                    // The resource app's own row in this host's tables: where its plugin reads it.
+                    () => deps.tables.get(FUEL_APP, AUTO_FILL_TABLE, AUTO_FILL_KEY),
                 ),
         };
     }
