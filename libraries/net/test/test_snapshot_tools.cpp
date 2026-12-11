@@ -1222,6 +1222,70 @@ TEST_CASE("the snapshot tools carry the events databases of index threads 1 to 3
    }
 }
 
+// Each of the three alone. The roots are in what is signed and the rows
+// are in the file when one of the three databases has a row, whichever it
+// is: 18 alone, or 19 alone, as much as 17.
+TEST_CASE("the snapshot tools carry an events database that alone has rows",
+          "[snapshot-tools][events]")
+{
+   TEST_START(logger);
+   TempDir dir{"snapshot-tools-events-one"};
+   std::filesystem::create_directories(dir.path);
+   const auto key     = std::make_shared<OpenSSLProver>(verifierFor(KeyType::secp256k1));
+   const Rows only    = {{chars("a"), chars("row")}, {chars("b"), chars("another")}};
+   const DbId dbs[]   = {DbId::events1, DbId::events2, DbId::events3};
+   const auto first17 = static_cast<std::uint32_t>(DbId::events1);
+   for (std::size_t i = 0; i < 3; ++i)
+   {
+      INFO("rows in database " << static_cast<std::uint32_t>(dbs[i]) << " alone");
+      const auto name  = std::to_string(i);
+      auto       write = [&](BlockContext& block)
+      {
+         for (const auto& [k, v] : only)
+            block.db.kvPutRaw(dbs[i], k, v);
+      };
+      const auto made = makeChain(dir.path / ("a" + name), key, true, write);
+      REQUIRE(made.checksum.eventsRoots.has_value());
+      const Checksum256 roots[] = {made.checksum.eventsRoots->events1,
+                                   made.checksum.eventsRoots->events2,
+                                   made.checksum.eventsRoots->events3};
+      for (std::size_t j = 0; j < 3; ++j)
+         CHECK(roots[j] == (j == i ? rootOf(only) : Checksum256{}));
+
+      // The file: the signed checksum, and the rows under that database's
+      // number and under no other of the three
+      const auto file = (dir.path / ("a" + name + ".snapshot")).string();
+      {
+         auto [status, said] =
+             tool(dir.path, "create-snapshot", {(dir.path / ("a" + name)).string(), file});
+         INFO(said);
+         REQUIRE(status == 0);
+      }
+      const auto bytes  = bytesOf(file);
+      const auto footer = footerOf(bytes);
+      REQUIRE(footer.checksum.has_value());
+      CHECK(*footer.checksum == made.checksum);
+      Rows in[3];
+      for (const auto& row : rowsOf(bytes))
+         if (row.db >= first17 && row.db < first17 + 3)
+            in[row.db - first17][row.key] = row.value;
+      for (std::size_t j = 0; j < 3; ++j)
+         CHECK(in[j] == (j == i ? only : Rows{}));
+
+      // Loaded: the head state has the rows there and the signed checksum
+      const auto loadedDir = dir.path / ("b" + name);
+      {
+         auto [status, said] = load(dir.path, loadedDir, file);
+         INFO(said);
+         REQUIRE(status == 0);
+      }
+      CHECK(headOf(loadedDir) == made.id);
+      for (std::size_t j = 0; j < 3; ++j)
+         CHECK(headRows(loadedDir, dbs[j]) == (j == i ? only : Rows{}));
+      CHECK(headChecksum(loadedDir) == made.checksum);
+   }
+}
+
 // A load that fails leaves nothing of its own in the place it was given:
 // a directory it made is removed, and from a directory that was there,
 // what it added. The twin of
