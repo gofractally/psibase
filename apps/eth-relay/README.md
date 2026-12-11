@@ -57,6 +57,19 @@ window gates the apps that read it. Contradictory finality for one slot
 freezes the relay. The security is Ethereum's light-client model, not full
 validation.
 
+## Public interface: actions
+
+| Action | Who | What |
+|---|---|---|
+| `init(network_json, checkpoint, fact_json, history_limit, trust_slots, live_slots)` | the relay's own account, once | sets the network and the checkpoint, with its proof |
+| `update(fact_json)` | anyone, with the proof | moves the committee and finality forward |
+| `backfill(child, fact_json)` | anyone, with the proof | authenticates an older execution header by its child |
+| `check(block) -> Header` | another service | the retained header; fails if the relay is not live or the block is not retained |
+| `assertLive() -> Relay` | another service | the state; fails if the relay is paused or stale |
+| `getState() -> Relay` | anyone | the state; fails before `init` |
+| `findState() -> Option<Relay>` | anyone | the state, or none before `init`. For another app's query service, which cannot open this service's tables |
+| `findHeader(block) -> Option<Header>` | anyone | a retained header by its block hash, or none; says nothing of liveness |
+
 ## The validator needs the producers
 
 A claim can name a service only if its code row has the flag `isVerify`,
