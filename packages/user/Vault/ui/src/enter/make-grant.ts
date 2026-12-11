@@ -9,9 +9,9 @@
 // the making.
 import { bytesToHex } from "@noble/hashes/utils";
 
-import { serviceSecret, settingsKey, stateKey } from "../derive";
+import { serviceSecret, stateKey } from "../derive";
 import { signingKeyForGrant } from "../keystore";
-import { chainId, idOf } from "../session";
+import { chainId, idOf, settingsKeyOf } from "../session";
 import * as store from "../store";
 import { put } from "../transit";
 import { presentEpoch } from "./epoch";
@@ -67,7 +67,10 @@ export const sealedGrantFor = async (v: Uint8Array, request: Request, account: s
         partitionSecret: partition.secret,
         signingKey,
         serviceSecret: vs,
-        settingsKey: settingsKey(vs, scope, app),
+        // From P, the vault secret from the passkey (session.ts `settingsKeyOf`). Where P is not in this vault yet
+        // (its V is from before 2026-12-10 and the passkey has not been used here since): none, written as 32
+        // zero bytes, which the frame there answers as "use the passkey once" (keystore.ts).
+        settingsKey: (await settingsKeyOf(account, app, v)) ?? new Uint8Array(32),
         imported: Object.fromEntries(own(contents.imported)),
         erasable: Object.fromEntries(own(contents.erasable).map(([k, e]) => [k, hex(e)])),
     });

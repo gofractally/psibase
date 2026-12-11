@@ -28,6 +28,15 @@
 //        sealed keys and the sign-in are left for the app, and the visitor
 //        goes there. Nothing goes back to the page that sent them but, if
 //        the account was not made, the visitor and a code.
+//   ?do=invite&account=<name>&app=<app>&path=<page in the app>&return=<the invite's address>
+//        A sign-up with a GIFT INVITE (invite.ts): the same as `signup` in
+//        everything made here, in a window the invite service's own page
+//        opened. That window stands where the finalise address stands: it
+//        is told the name and the two public keys and creates the account
+//        with the invite's credential. The new account's first transaction
+//        (it takes the gift that waits for it) is signed here and handed to
+//        that window to send. Nothing of the invite comes here, and a
+//        window opened by anybody else is told nothing.
 //   ?do=get[&credential=<id>][&account=<name>][&ask=1]&return=<sign-in page>
 //        Uses a passkey where the browser would not let the frame, or the
 //        passkey works with a password, which is typed here and nowhere
@@ -65,7 +74,8 @@ import { NOTED, takeIntent } from "./intent";
 import { forgetAccountKey, keepsAccountKey } from "../keystore";
 import { peekOtk, put, putFor, putOwnLogin, takeFor } from "../transit";
 import { sealedGrantFor } from "../enter/make-grant";
-import { LOGIN_SECONDS, type FinaliseCode, finalise, finaliseAddress, isTicket, signedLogin } from "./signup";
+import { LOGIN_SECONDS, type FinaliseCode, type Outcome, finalise, finaliseAddress, isTicket, signedLogin } from "./signup";
+import { type Channel, inviteAddress, inviteOrigin, openChannel, readClaim, readOutcome, signedClaim } from "./invite";
 import { carried } from "./held";
 import { activeKeyOf, holdAndDescribe, keepActiveKey, openVaultWith, publicKeys } from "./ops";
 import {
@@ -101,6 +111,8 @@ const back = ((): URL | undefined => {
         if (what === "get" && url.origin === location.origin && url.pathname === "/grant.html") return url;
         // A sign-up is sent here by the node's sign-up service, from its own pages.
         if (what === "signup" && url.host === `x-signup.${root}`) return url;
+        // A sign-up with a gift invite is opened by that invite's own page, in a window of its own.
+        if (what === "invite") return inviteAddress(url.href, root, location.protocol);
         return url.host === `supervisor.${root}` && url.pathname === "/sign-in.html" ? url : undefined;
     } catch {
         return undefined;
@@ -243,7 +255,19 @@ onPasskeyWithoutSecret(async (evidence) => {
 
 // --------------------------------------------------------------- leaving
 
+/** The window that opened a sign-up with a gift invite: the invite service's page, or nothing. */
+const inviter: Channel | undefined = what === "invite" && back ? openChannel(inviteOrigin(rootHost(), location.protocol)) : undefined;
+
+/** A sign-up with a gift invite that ends without an account: the invite's page is told why, and this window goes. */
+const endInvite = (code: string) => {
+    inviter?.tell("failed", { code });
+    window.close();
+    // (A browser that does not close it: the visitor is told where to go on.)
+    screen("You can close this window", "Go back to the invitation to try again.");
+};
+
 const leave = (extra: Record<string, string>, fragment = "") => {
+    if (what === "invite") return endInvite(extra.pk_error ?? extra.su_error ?? "failed");
     if (!back) return;
     for (const [name, value] of Object.entries(extra)) back.searchParams.set(name, value);
     if (fragment) back.hash = fragment;
@@ -443,6 +467,7 @@ const WORDS: Record<FinaliseCode, (name: string) => string> = {
 
 /** Back to the page that sent the visitor, saying why: the same sign-up goes on there, under its ticket. */
 const backWith = (code: string) => {
+    if (what === "invite") return endInvite(code);
     if (!back) return;
     back.searchParams.set("su_error", code);
     location.replace(back.href);
@@ -468,14 +493,22 @@ const dropPasskey = async (credentialId: string): Promise<boolean> => {
     return true;
 };
 
-const signUp = async () => {
+/**
+ * `via`: a sign-up with a gift invite (invite.ts). The window that opened
+ * this one is asked and told where the sign-up service's finalise address
+ * is otherwise; everything made here is made the same.
+ */
+const signUp = async (via?: Channel) => {
     const app = query.get("app") ?? "";
     const path = query.get("path") ?? "/";
     const ticket = query.get("ticket");
     const tell = finaliseAddress(query.get("tell"), rootHost(), location.protocol);
-    if (!ACCOUNT_NAME.test(app) || app === "vault" || app === "supervisor" || !isTicket(ticket) || !tell || !path.startsWith("/") || path.startsWith("//"))
+    if (!ACCOUNT_NAME.test(app) || app === "vault" || app === "supervisor" || (!via && (!isTicket(ticket) || !tell)) || !path.startsWith("/") || path.startsWith("//"))
         return screen("Nothing to do here", "This page is reached from signing up.");
-    const tellHost = new URL(tell).hostname;
+    const tellHost = via ? (back?.hostname ?? "") : new URL(tell!).hostname;
+    /** Who creates the account: asked where the sign-up stands (`body` without keys), or told the keys. */
+    const finaliseWith = async (body: { name?: string; owner?: unknown; active?: unknown }, onStatus: (text: string) => void): Promise<Outcome> =>
+        via ? readOutcome(await via.ask(body.name ? "create" : "standing", { ...body, name: account })) : finalise(tell!, { ticket, ...body }, account, onStatus);
     const appEntry = (arrived: boolean) =>
         `${location.protocol}//${app}.${rootHost()}/common/enter?${new URLSearchParams({ path, ...(arrived ? { arrived: "1" } : {}) })}`;
     $("who").textContent = `For ${account} on ${rootName}`;
@@ -483,8 +516,13 @@ const signUp = async () => {
     // NO PASSKEY ON AN ADDRESS ALONE. A passkey made for a name takes the place of the one a passkey manager keeps
     // for that name, so before any is made: this browser must not already hold the account (its vault or its
     // signing key is here), and the sign-up service must know the ticket as a sign-up that is under way.
-    if (await heldHere()) return screen("You already have this account", `${account} is in this browser. Log in with its passkey; a new one is not made for it here.`);
-    const standing = await finalise(tell, { ticket }, account, () => undefined);
+    if (await heldHere()) {
+        via?.tell("failed", { code: "held-here" });
+        return screen("You already have this account", `${account} is in this browser. Log in with its passkey; a new one is not made for it here.`);
+    }
+    const standing = await finaliseWith({}, () => undefined);
+    // (With a gift invite: the invite's page says whether the invite is open and the name free; anything else is its to show.)
+    if (via && (standing.created || standing.code !== "not-confirmed")) return endInvite(standing.created ? "refused" : standing.code);
     if (standing.created || (standing.code !== "not-confirmed" && standing.code !== "name-taken" && standing.code !== "name-invalid")) {
         // (A ticket counts only in the browser it was issued to: one brought here from another makes nothing, and the
         // visitor is offered the app, where a sign-up of their own begins.)
@@ -531,6 +569,8 @@ const signUp = async () => {
     const guestKey = unlocked.guest.publicKey;
     const guestSecret = unlocked.guest.secret.slice();
     let keys: ReturnType<typeof publicKeys>;
+    // (With a gift invite: the active key once more, for the account's first transaction; wiped when that is signed.)
+    let firstKey: Uint8Array | undefined;
     try {
         keys = publicKeys(unlocked, account, 0n, 0n);
         // The account's vault, made with its passkey before the account
@@ -551,6 +591,7 @@ const signUp = async () => {
         const active = activeKeyOf(unlocked, account, 0n, 0n);
         try {
             login = await signedLogin(account, app, keys.active.key, active);
+            if (via) firstKey = active.slice();
         } finally {
             active.fill(0);
         }
@@ -560,25 +601,26 @@ const signUp = async () => {
     const signedAt = Date.now();
 
     // The finalise address is told the public keys, and the page waits.
-    const ask = async (body: object) => {
+    const ask = async (body: { name?: string; owner?: unknown; active?: unknown }) => {
         // (What the service says comes with its answer, line by line; nothing of it is taken from the address.)
         waiting(account, tellHost, "");
-        return finalise(tell, body, account, (status) => {
+        return finaliseWith(body, (status) => {
             $("said").textContent = status;
             $("said-box").hidden = false;
         });
     };
-    let outcome = await ask({ ticket, name: account, owner: keys.owner, active: keys.active });
+    let outcome = await ask({ name: account, owner: keys.owner, active: keys.active });
     for (;;) {
         // (A lost connection: the ticket alone asks where the sign-up stands.)
         for (let i = 0; !outcome.created && outcome.code === "unreachable" && i < 3; ++i) {
             await new Promise((r) => setTimeout(r, 1500));
-            outcome = await ask({ ticket });
+            outcome = await ask({});
         }
         if (outcome.created) break;
         const code = outcome.code;
         const again = code === "not-confirmed" || code === "unreachable";
         if (!again) {
+            firstKey?.fill(0);
             // The passkey and the vault made for this name open nothing and never will: the password manager is
             // told to drop the passkey where the browser can tell it, and the visitor is told to where it cannot.
             await forgetAccountKey(account).catch(() => undefined);
@@ -595,16 +637,31 @@ const signUp = async () => {
         });
         $("cancel").textContent = "Cancel";
         if (chosen === "back") {
+            firstKey?.fill(0);
             await forgetAccountKey(account).catch(() => undefined);
             await dropPasskey(credentialId);
             return backWith(code);
         }
-        outcome = await ask({ ticket, name: account, owner: keys.owner, active: keys.active });
+        outcome = await ask({ name: account, owner: keys.owner, active: keys.active });
     }
 
     // The account exists, with this passkey's keys: the vault is its own.
     screen("One moment", `Taking you to ${app}.${rootName} as ${account}.`, true);
     await store.confirm(await idOf(account));
+    // WITH A GIFT INVITE: the account's first transaction, by which it takes the gift that waits for it. The
+    // invite's page says which two actions; they are signed here and handed back for it to send. If any of it
+    // fails the gift goes on waiting for the account, which takes it in its wallet: the sign-up goes on.
+    if (via && firstKey) {
+        try {
+            const claim = readClaim(await via.ask("claim", {}, 20_000));
+            if (claim) await via.ask("send", { transaction: await signedClaim(account, claim, keys.active.key, firstKey) }, 30_000);
+        } catch (e) {
+            console.warn("The gift was not taken:", e);
+        } finally {
+            firstKey.fill(0);
+        }
+        via.tell("done");
+    }
     // What waits for the app's pages: the sealed keys with their sealed
     // one-time key, and the sign-in, if it is still good when it gets
     // there. Without either, the app's entering page takes the visitor
@@ -807,6 +864,10 @@ const start = async () => {
     try {
         if (what === "create" && ACCOUNT_NAME.test(account)) await create();
         else if (what === "signup" && ACCOUNT_NAME.test(account)) await signUp();
+        else if (what === "invite" && ACCOUNT_NAME.test(account)) {
+            if (!inviter) return screen("Nothing to do here", "This page is reached from an invitation. Open your invitation's link and start there.");
+            await signUp(inviter);
+        }
         else if (what === "get") await withExisting();
         else if (what === "export" && ACCOUNT_NAME.test(account)) await exportActive();
         else nothing();

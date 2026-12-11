@@ -38,6 +38,7 @@ import {
     publicKeyHex,
     signDigest,
     signText,
+    vaultSecretOf,
     vaultWrapKey,
 } from "./account-keys";
 import { worksWithPassword } from "./hints";
@@ -140,10 +141,13 @@ export const holdAndDescribe = async (
  */
 export const openVaultWith = async (kept: Unlocked, account: string, fresh: boolean, forNewAccount = false, startAgain = forNewAccount) => {
     const key = vaultWrapKey(kept.chainId, kept.root, numberOf(account));
+    // (P: the vault's secret from this passkey. Made and wiped with the wrap key; session.ts says what it is for.)
+    const derived = vaultSecretOf(kept.chainId, kept.root, numberOf(account));
     try {
-        return await openWith(account, key, fromB64Url(kept.credentialId), fresh, forNewAccount, startAgain);
+        return await openWith(account, key, fromB64Url(kept.credentialId), fresh, forNewAccount, startAgain, derived);
     } finally {
         key.fill(0);
+        derived.fill(0);
     }
 };
 

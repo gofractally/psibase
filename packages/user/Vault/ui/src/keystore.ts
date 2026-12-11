@@ -28,13 +28,12 @@ import { isAppName, takeFor, takeOwnLogin } from "./transit";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 
 import { VaultError } from "./core";
-import { serviceSecret, settingsKey } from "./derive";
 import { type Epochs, grantOf, grantSigning, heldFor } from "./enter/kept";
 import { believed } from "./enter/believed";
 import { dropPending, pendingRequest, requestForNoKey } from "./enter/request";
 import { isStatement } from "./enter/statement";
 import { type PrivateKey, idOfPrivate, idOfPublic, parsePkcs8, pemBody, signDigest } from "./keystore-codec";
-import { chainId } from "./session";
+import { chainId, openBytes, sealBytes, settingsKeyOf } from "./session";
 import * as store from "./store";
 
 interface Kept {
@@ -320,12 +319,19 @@ export type KeyStoreOp =
      */
     | { op: "ks/entered"; app: string; statement: string }
     /**
-     * The settings key of `account` in `app` (derive.ts `settingsKey`), hex:
-     * for Supervisor's own code, to encrypt that app's settings and records
-     * before the node stores them. Never for a plugin (answer.ts lets only
-     * `host` ask anything here).
+     * AN APP'S DATA, SEALED AND OPENED HERE (session.ts, "an app's data,
+     * sealed"): `data` in, the sealed bytes out, and back (hex both ways).
+     * The key is `app`'s own for `account` and never leaves this origin;
+     * what is sealed is bound to the account, the app and `name`. WHICH APP
+     * is the caller's word, and the caller is Supervisor's `host` alone
+     * (answer.ts): it names the app FROM THE ORIGIN OF THE PAGE THAT ASKED,
+     * never from what the page says. Under an app's pages (a browser that
+     * keeps storage apart) this frame holds that one app's grant, and a
+     * request that names another app is refused. Neither asks the person
+     * anything: a vault that is locked answers `locked`.
      */
-    | { op: "ks/settings-key"; account: string; app: string }
+    | { op: "ks/seal"; account: string; app: string; name: string; data: string }
+    | { op: "ks/open"; account: string; app: string; name: string; sealed: string }
     /**
      * A NEW ACCOUNT ARRIVES AT `app` from the vault's own page (gofractally/
      * psibase#2390): the page signed the account's sign-in for the app with
@@ -340,6 +346,34 @@ export type KeyStoreOp =
     /** A key the caller holds, to be kept from now on. */
     | { op: "ks/import"; privateKey: string }
     | { op: "ks/delete"; publicKey: string };
+
+/** The settings key comes from the passkey, and this vault has not been opened with it since that was so. */
+const noPortable = (account: string) =>
+    new VaultError("locked", `the passkey of ${account} has to be used once in this browser before its settings key can be made`, { account, passkey: true });
+
+/**
+ * The key `app`'s data of `account` is sealed under: made here, used here and wiped by the caller; it is handed to
+ * nobody. From P, the vault secret from the passkey (session.ts `settingsKeyOf`).
+ */
+const appKey = async (account: string, app: string, direct: boolean, epochs: Epochs): Promise<Uint8Array> => {
+    if (!isAppName(app)) throw new VaultError("invalid-input", "the app is not named");
+    const chain = await chainId();
+    if (direct) {
+        const v = await store.recall(store.vaultId(bytesToHex(chain), account));
+        if (!v) throw new VaultError("locked", "the vault is locked", { account });
+        const key = await settingsKeyOf(account, app, v).finally(() => v.fill(0));
+        if (!key) throw noPortable(account);
+        return key;
+    }
+    const grant = await grantOf(bytesToHex(chain), account, epochs);
+    // (This frame holds ONE app's grant: another app's data is not this place's to seal or open.)
+    if (!grant || grant.app !== app) throw new VaultError("no-key", "no key of this account is kept under this app's pages in this browser", { partition: true });
+    grant.signingKey.secret.fill(0);
+    grant.serviceSecret.fill(0);
+    // (A grant made while P was not in the vault carries no settings key: 32 zero bytes. enter/make-grant.ts.)
+    if (grant.settingsKey.every((b) => b === 0)) throw noPortable(account);
+    return grant.settingsKey;
+};
 
 export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Promise<unknown> => {
     // Whether this is the vault's own storage, or a frame's own under an app's pages (place.ts).
@@ -379,26 +413,19 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             const guest = whose === account && /^[0-9a-f]{40,400}$/.test(key ?? "") && /^\d{9,12}$/.test(exp ?? "") && /^[0-9a-f]{128}$/.test(sig ?? "") ? { key, exp: Number(exp), sig } : undefined;
             return { account, login: waiting.slice(dot + 1), ...(guest ? { guest, credentialId: credentialId ?? "" } : {}) };
         }
-        case "ks/settings-key": {
-            const chain = await chainId();
-            const scope = { chainId: chain, account: String(request.account) };
-            if (direct) {
-                const v = await store.recall(store.vaultId(bytesToHex(chain), scope.account));
-                if (!v) throw new VaultError("locked", "the vault is locked", { account: scope.account });
-                const vs = serviceSecret(v, scope, String(request.app));
-                v.fill(0);
-                try {
-                    return { key: bytesToHex(settingsKey(vs, scope, String(request.app))) };
-                } finally {
-                    vs.fill(0);
-                }
+        case "ks/seal":
+        case "ks/open": {
+            const account = String(request.account);
+            const app = String(request.app);
+            const key = await appKey(account, app, direct, epochs);
+            try {
+                if (request.op === "ks/seal") return { sealed: bytesToHex(await sealBytes(key, account, app, request.name, hexToBytes(String(request.data)))) };
+                return { data: bytesToHex(await openBytes(key, account, app, request.name, hexToBytes(String(request.sealed)))) };
+            } catch (e) {
+                throw e instanceof VaultError ? e : new VaultError("invalid-input", e instanceof Error ? e.message : "not sealed data");
+            } finally {
+                key.fill(0);
             }
-            const grant = await grantOf(bytesToHex(chain), scope.account, epochs);
-            if (!grant || grant.app !== request.app)
-                throw new VaultError("no-key", "no key of this account is kept under this app's pages in this browser", { partition: true });
-            grant.signingKey.secret.fill(0);
-            grant.serviceSecret.fill(0);
-            return { key: bytesToHex(grant.settingsKey) };
         }
         case "ks/import":
             return { publicKey: await keepGivenKey(request.privateKey) };
