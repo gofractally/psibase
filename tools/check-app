@@ -9,6 +9,7 @@
 #   deploys   a FRESH chain is booted (tools/apps-demo/demo-chain.sh), the
 #             app's account is made and given fuel, the folder is uploaded
 #             and deployed in one transaction, and the app's host answers
+#             (200, or 401 where the node asks who is asking)
 #   walk      <path>/tests/walk.sh: one browser walk as a first-time user,
 #             on the app's own host
 #
@@ -127,12 +128,16 @@ deploy() {
     fi
     echo "== $NAME"
     deploy_folder "$APP_ACCOUNT" "$FOLDER" || return 1
-    # The app's host answers with the site's page.
+    # What the account's files say is its site now.
+    P files ls -S "$APP_ACCOUNT" || return 1
+    # The app's host answers. A node that asks who is asking (the fresh
+    # chain does) answers 401 to a fetch with no session: that the page is
+    # the app's is what the walk shows, signed in.
     local status
     status=$(curl -s -o "$LOGS/index.html" -w '%{http_code}' --cacert "$NODE_EXTRA_CA_CERTS" \
         --resolve "$APP_ACCOUNT.$PSIBASE_HOST:$PORT:127.0.0.1" "https://$APP_ACCOUNT.$PSIBASE_HOST:$PORT/")
     echo "GET https://$APP_ACCOUNT.$PSIBASE_HOST:$PORT/ -> $status"
-    [ "$status" = 200 ]
+    [ "$status" = 200 ] || [ "$status" = 401 ]
 }
 deploy_folder() { # <account> <folder>
     P create -i "$1" || return 1
@@ -160,7 +165,7 @@ PY
 if [ -z "$BUILT" ]; then
     say deploys "not run"
 elif deploy > "$LOGS/deploy.log" 2>&1; then
-    say deploys "ok: $(grep -E 'deployed from' "$LOGS/deploy.log" | tail -1 | sed 's/^ *//' | cut -c1-140)"; DEPLOYED=1
+    say deploys "ok: $(grep -E 'deployed from' "$LOGS/deploy.log" | tail -1 | sed 's/^ *//' | cut -c1-110); $(grep -E '^GET ' "$LOGS/deploy.log" | tail -1 | sed 's/.*-> /its host answers /')"; DEPLOYED=1
 else
     say deploys "FAIL: see $LOGS/deploy.log"; FAILED=1
 fi
