@@ -672,7 +672,32 @@ namespace psibase
       std::vector<ProducerChangeRecord>     changes;
       // The headers of the change that is pending, by block number
       std::map<BlockNum, std::vector<char>> headers;
+      // Rows of the node's own database (nativeSubjective) that the
+      // headers gave, in order, as key and value: the ConsensusChangeRow
+      // of each change that was verified, and the BlockDataRow of a
+      // header's block. Nothing of them is in the store until what the
+      // headers lead to is verified (ForkDb::writePendingOwnRows): a
+      // transfer that is refused or given up leaves no row
+      // (gofractally/psibase#2503). The twin of
+      // PendingLightRecords::own_rows in
+      // rust/node/psinode-native/src/fork_db_light_records.rs.
+      std::vector<std::pair<std::vector<char>, std::vector<char>>> ownRows;
+      void holdRow(std::span<const char> key, std::span<const char> value)
+      {
+         ownRows.emplace_back(std::vector<char>(key.begin(), key.end()),
+                              std::vector<char>(value.begin(), value.end()));
+      }
    };
+
+   // What a node says of a part of a snapshot that is of its own database
+   // (nativeSubjective, 65): the words of the loader of a snapshot file
+   // (programs/snapshot/load-snapshot.cpp), followed by the key of the
+   // part's first row in hex. Nothing signed covers that database, so no
+   // part of it is a part of a snapshot. The twin of NOT_BLOCK_DATA in
+   // rust/node/psinode-native/src/fork_db_snapshot.rs.
+   inline constexpr std::string_view snapshotNotBlockData =
+       "the snapshot holds a row of the node's own database that is not the data of one of its "
+       "blocks: key ";
 
    struct LightHeaderState
    {
@@ -778,10 +803,10 @@ namespace psibase
                   records.changes.push_back(std::move(record));
                }
             }
+            // (kept with the validator; written when what the headers
+            // lead to is verified)
             ConsensusChangeRow changeRow{start, commit, info.header.blockNum};
-            systemContext->sharedDatabase.kvPutSubjective(*writer, ConsensusChangeRow::db,
-                                                          psio::to_key(changeRow.key()),
-                                                          psio::to_pssz(changeRow));
+            records.holdRow(psio::to_key(changeRow.key()), psio::to_pssz(changeRow));
          }
          prevBlockNum         = info.header.blockNum;
          auto     blockNumKey = psio::encode(psio::key{}, info.header.blockNum);
@@ -796,9 +821,11 @@ namespace psibase
          }
          if (block->auxConsensusData())
          {
+            // The data of this header's block, under its key, and no
+            // other row of the node's own database. Kept with the
+            // validator until what the headers lead to is verified.
             BlockDataRow row{info.blockId, *block->auxConsensusData().unpack()};
-            systemContext->sharedDatabase.kvPutSubjective(
-                *writer, BlockDataRow::db, psio::to_key(row.key()), psio::to_pssz(row));
+            records.holdRow(psio::to_key(row.key()), psio::to_pssz(row));
          }
          revision = database.getModifiedRevision();
       }
@@ -936,6 +963,14 @@ namespace psibase
                std::vector<char>                high,
                const std::vector<SnapshotItem>& rows)
       {
+         // A part of the node's own database: no part of it is a part
+         // of a snapshot. Said with the words of the loader of a
+         // snapshot file, of the first row of the part.
+         if (db == DbId::nativeSubjective)
+         {
+            const auto& key = rows.empty() ? low : rows.front().key;
+            throw std::runtime_error(std::string(snapshotNotBlockData) + psio::to_hex(key));
+         }
          // TODO: consider allowing overlapping ranges, but verify that the contents
          // are identical.
          if (!getRanges(db)->add(std::move(low), std::move(high)))
@@ -1919,36 +1954,25 @@ namespace psibase
          // it the snapshot is refused
          if (stateDeltas && !hash.headDelta && getBlockNum(loader.blockId) >= 2)
             throw std::runtime_error("The snapshot does not name the state delta of its head");
-         // The node's light records, made from the headers the snapshot
-         // came with (each passed the light check). The first block that
-         // was sent must be this chain's, and a node must not end up
-         // without one.
+         // The node's light records and the rows of its own database
+         // that the headers the snapshot came with gave (each passed the
+         // light check). The first block that was sent must be this
+         // chain's, and a node must not end up without one. They are
+         // written below, when the snapshot is applied, and not before: a
+         // snapshot that is refused or not needed leaves nothing
+         // (gofractally/psibase#2503).
+         auto records = std::move(loader.validator->records);
+         loader.validator->records = {};
+         if (records.firstBlock)
          {
-            auto& records = loader.validator->records;
-            if (records.firstBlock)
-            {
-               check(readLightHeader(*records.firstBlock).blockId == getStatus(revision).chainId,
-                     "The first block that came with the snapshot is not the first block of "
-                     "the chain");
-            }
-            else
-            {
-               check(!!lightRecord(DbId::firstBlock, 2),
-                     "The snapshot came without the first block of the chain");
-            }
-            if (records.firstBlock)
-               putLightRecord(DbId::firstBlock, 2, *records.firstBlock);
-            for (const auto& record : records.changes)
-            {
-               putLightRecord(DbId::producerChange, record.start, psio::to_pssz(record));
-               if (record.proofKind == ProducerChangeRecord::blockConfirm)
-               {
-                  putLightRecord(DbId::blockConfirm, record.commit, record.proof);
-                  keptConfirms().insert(record.commit);
-               }
-            }
-            awaitingRevealSet.reset();
-            records = {};
+            check(readLightHeader(*records.firstBlock).blockId == getStatus(revision).chainId,
+                  "The first block that came with the snapshot is not the first block of "
+                  "the chain");
+         }
+         else
+         {
+            check(!!lightRecord(DbId::firstBlock, 2),
+                  "The snapshot came without the first block of the chain");
          }
          // Load state
          auto id              = loader.blockId;
@@ -2015,7 +2039,37 @@ namespace psibase
          systemContext->sharedDatabase.kvPutSubjective(*writer, LogTruncateRow::db,
                                                        psio::to_key(logTruncateRow.key()),
                                                        psio::to_pssz(logTruncateRow));
+         writePendingLightRecords(records);
          return head;
+      }
+      // Writes PendingLightRecords::ownRows: called when the snapshot the
+      // headers came with is verified and applied (apply_snapshot), or
+      // the proof they are a part of holds (net::verifyDeltaProof). The
+      // twin of write_pending_own_rows in
+      // rust/node/psinode-native/src/fork_db_light_records.rs.
+      void writePendingOwnRows(const PendingLightRecords& records)
+      {
+         for (const auto& [key, value] : records.ownRows)
+            systemContext->sharedDatabase.kvPutSubjective(*writer, DbId::nativeSubjective, key,
+                                                          value);
+      }
+      // The records a light validator derived, written when the snapshot
+      // its headers led to has been verified and applied.
+      void writePendingLightRecords(const PendingLightRecords& records)
+      {
+         writePendingOwnRows(records);
+         if (records.firstBlock)
+            putLightRecord(DbId::firstBlock, 2, *records.firstBlock);
+         for (const auto& record : records.changes)
+         {
+            putLightRecord(DbId::producerChange, record.start, psio::to_pssz(record));
+            if (record.proofKind == ProducerChangeRecord::blockConfirm)
+            {
+               putLightRecord(DbId::blockConfirm, record.commit, record.proof);
+               keptConfirms().insert(record.commit);
+            }
+         }
+         awaitingRevealSet.reset();
       }
       Checksum256 get_last_snapshot_id()
       {
