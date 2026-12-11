@@ -4,6 +4,7 @@
 #include <psibase/EventIndexer.hpp>
 #include <psibase/FileStore.hpp>
 #include <psibase/ForkDb.hpp>
+#include <psibase/IndexThreads.hpp>
 #include <psibase/LogSocket.hpp>
 #include <psibase/NativeAotCache.hpp>
 #include <psibase/NativeFunctions.hpp>
@@ -412,6 +413,10 @@ struct state
    std::vector<file>                        files;
    std::vector<std::shared_ptr<HttpSocket>> sockets;
    psibase::WasmCache                       shared_wasm_cache{128};
+   // The modules of the index services that run under gas (index threads
+   // 2 and 3): compiled to count it, so a cache of their own. Made when a
+   // chain of the program first has a request for such a service.
+   std::optional<psibase::WasmCache>        metered_wasm_cache;
    WasmMemoryCache                          shared_memory_cache;
    std::vector<std::unique_ptr<test_chain>> chains;
    std::shared_ptr<WatchdogManager>         watchdogManager = std::make_shared<WatchdogManager>();
@@ -523,6 +528,31 @@ struct test_chain
       // A test never waits for the indexer for ever: a mistake in the
       // hand-off stops the test with a message that says which wait it was
       sys->eventIndexer->waitLimit = std::chrono::seconds{120};
+      // Index requests (indexEvent) are indexed as on a node, by the
+      // node's own code (psibase/IndexThreads.hpp), on this thread, when
+      // a block is finished: the join in BlockContext::writeRevision. An
+      // index service gets its thread's events database for its standard
+      // database and runs under the gas its request stated; a failed
+      // event is in the block's record and in the table of failed
+      // events; the root service ends every block and gives the header
+      // its root (the Rust node's INDEX-THREADS.md, "The tester"). The
+      // contexts are made when the chain first has work for them. (The
+      // history index stays with the indexer above.)
+      sys->indexPartition = std::make_shared<psibase::IndexPartition>(
+          [this, sockets = sys->sockets](bool metered)
+          {
+             if (metered && !this->state.metered_wasm_cache)
+                this->state.metered_wasm_cache.emplace(psibase::WasmCache::metered(128, nullptr));
+             auto ctx = std::make_unique<psibase::SystemContext>(
+                 psibase::SystemContext{this->db,
+                                        metered ? *this->state.metered_wasm_cache
+                                                : this->state.shared_wasm_cache,
+                                        {},
+                                        this->state.watchdogManager,
+                                        sockets});
+             ctx->trace = false;
+             return ctx;
+          });
    }
 
    test_chain(::state&                         state,
@@ -640,6 +670,9 @@ struct test_chain
           std::make_unique<psibase::BlockContext>(*sys, revisionAtBlockStart, writer, true);
       blockContext->makeDelta     = true;
       blockContext->previousDelta = std::move(previousDelta);
+      // A block of the chain: its index requests are indexed when it is
+      // finished (set before start, as on a node)
+      blockContext->keepUiEvents = true;
 
       blockContext->start(time, producer, term, commitNum);
       // A test can read back what a block emitted (takeEvents). The
@@ -830,6 +863,9 @@ struct test_chain
       psibase::BlockContext ctx{*sys, head, writer, false};
       ctx.makeDelta     = true;
       ctx.previousDelta = std::move(previousDelta);
+      // (a block of the chain, as every block ForkDb::execute_block runs:
+      // it is held to its record of failed events and indexed)
+      ctx.keepUiEvents = true;
       ctx.start(std::move(block));
       // The row that is written is the one that was given
       ctx.storedRow = std::make_shared<const std::vector<char>>(row.begin(), row.end());
@@ -2167,6 +2203,12 @@ struct callbacks
          case uint32_t(psibase::DbId::blockLog):
          case uint32_t(psibase::DbId::blockProof):
          case uint32_t(psibase::DbId::prevAuthServices):
+         // The events databases of index threads 1 to 3, by their numbers
+         // (16 and the thread). A test reads them; only an index service
+         // writes them (getDbWrite has no case for them).
+         case uint32_t(psibase::DbId::events1):
+         case uint32_t(psibase::DbId::events2):
+         case uint32_t(psibase::DbId::events3):
             return (psibase::DbId)db;
          case uint32_t(psibase::DbId::subjective):
          case uint32_t(psibase::DbId::nativeSubjective):

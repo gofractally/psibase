@@ -75,6 +75,21 @@ add_test(NAME psitest-stored-block COMMAND psitest-stored-block)
 set_tests_properties(psitest-stored-block PROPERTIES
     ENVIRONMENT "PSITEST_EXECUTABLE=$<TARGET_FILE:psitest>" TIMEOUT 120)
 
+# A test chain indexes: the chain the Rust node recorded with index requests
+# is built by a module, pushed by a module as stored rows, and read back by
+# the numbers of the events databases (the twin of
+# rust/node/psitest/tests/index.rs)
+add_executable(psitest-index tests/index.cpp)
+target_include_directories(psitest-index PRIVATE
+    "${CMAKE_SOURCE_DIR}/libraries/psibase/native/tests")
+target_compile_definitions(psitest-index PRIVATE
+    PSIBASE_INDEX_BLOCK_VECTORS="${CMAKE_SOURCE_DIR}/rust/node/psinode-native/tests/data/index-block-vectors.txt")
+target_link_directories(psitest-index PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(psitest-index PRIVATE psibase Catch2::Catch2WithMain)
+add_test(NAME psitest-index COMMAND psitest-index)
+set_tests_properties(psitest-index PROPERTIES
+    ENVIRONMENT "PSITEST_EXECUTABLE=$<TARGET_FILE:psitest>" TIMEOUT 300)
+
 # No engine but wasmtime is tried.
 add_test(NAME psitest-module-unknown-import
     COMMAND psitest "${psitest_modules}/unknown-import.wat")
