@@ -57,19 +57,23 @@ void write_row(std::uint32_t         db,
    stream.write(value.data(), value_size);
 }
 
-void write_db(std::uint32_t chain, DbId db, auto& stream, KvMerkle& merkle)
+// Every row of a database, in key order, to the file and to `merkle`.
+// Whether the database has a row.
+bool write_db(std::uint32_t chain, DbId db, auto& stream, KvMerkle& merkle)
 {
+   bool           any = false;
    KvMerkle::Item item{std::span<const char>{}, {}};
    while (true)
    {
       auto          key        = item.key();
       std::uint32_t value_size = raw::kvGreaterEqual(chain, db, key.data(), key.size(), 0);
       if (value_size == 0xffffffffu)
-         return;
+         return any;
       item.fromResult(value_size);
       write_row(static_cast<std::uint32_t>(db), item.key(), item.value(), stream);
       merkle.push(item);
       item.nextKey();
+      any = true;
    }
 }
 
@@ -450,6 +454,27 @@ int main(int argc, const char* const* argv)
    if (blocks)
    {
       write_rows(handle, DbId::blockProof, {}, out);
+   }
+
+   // The events databases of index threads 1 to 3 (17, 18, 19), after the
+   // databases with lower numbers and before the node's own rows: every
+   // row the state holds, an erased row of the table of failed events
+   // like any other. The checksum has their roots when any of the three
+   // has a row, and only then: a database without a row writes nothing,
+   // so a chain that makes no index request has the file it had
+   // (rust/node/psinode-native/INDEX-THREADS.md, "Snapshots and the
+   // signed state checksum").
+   {
+      psibase::snapshot::EventsRoots events;
+      bool                           any = false;
+      any |= write_db(handle, DbId::events1, out, merkle);
+      events.events1 = std::move(merkle).root();
+      any |= write_db(handle, DbId::events2, out, merkle);
+      events.events2 = std::move(merkle).root();
+      any |= write_db(handle, DbId::events3, out, merkle);
+      events.events3 = std::move(merkle).root();
+      if (any)
+         footer.hash->eventsRoots = events;
    }
 
    write_block_data(handle, need_commit, out);

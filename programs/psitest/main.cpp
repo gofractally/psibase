@@ -2324,6 +2324,49 @@ struct callbacks
       chain.database().kvRemoveRaw(getDbWrite(chain, db).db, {key.data(), key.size()});
    }
 
+   // The events databases of index threads 1 to 3 for a state that is not
+   // made by running its blocks (the loader of a snapshot file; see
+   // testerApi.hpp). kvPut and kvRemove refuse these databases.
+   void clearEvents(std::uint32_t chain_index)
+   {
+      auto& chain = assert_chain(chain_index);
+      psibase::check(!chain.blockContext, "may not write this db while building a block");
+      state.result_key.clear();
+      state.result_value.clear();
+      auto&             database = chain.database();
+      std::vector<char> key;
+      for (auto db : {psibase::DbId::events1, psibase::DbId::events2, psibase::DbId::events3})
+      {
+         while (auto row = database.kvGreaterEqualRaw(db, {}, 0))
+         {
+            key.assign(row->key.begin(), row->key.end());
+            database.kvRemoveRaw(db, {key.data(), key.size()});
+         }
+      }
+   }
+
+   void putEventsRow(std::uint32_t         chain_index,
+                     uint32_t              db,
+                     std::span<const char> key,
+                     std::span<const char> value)
+   {
+      auto& chain = assert_chain(chain_index);
+      psibase::check(!chain.blockContext, "may not write this db while building a block");
+      switch (db)
+      {
+         case uint32_t(psibase::DbId::events1):
+         case uint32_t(psibase::DbId::events2):
+         case uint32_t(psibase::DbId::events3):
+            break;
+         default:
+            throw std::runtime_error("not the events database of an index thread");
+      }
+      state.result_key.clear();
+      state.result_value.clear();
+      chain.database().kvPutRaw(static_cast<psibase::DbId>(db), {key.data(), key.size()},
+                                {value.data(), value.size()});
+   }
+
    void checkoutSubjective(std::uint32_t chain_index)
    {
       assert_chain(chain_index).native().checkoutSubjective();
@@ -2412,6 +2455,8 @@ void register_callbacks(wt::runtime<callbacks>& rt)
    rt.add<&callbacks::testerFinishBlock>("psibase", "finishBlock");
    rt.add<&callbacks::testerPushStoredBlock>("psibase", "pushStoredBlock");
    rt.add<&callbacks::testerTakeEvents>("psibase", "takeEvents");
+   rt.add<&callbacks::clearEvents>("psibase", "clearEvents");
+   rt.add<&callbacks::putEventsRow>("psibase", "putEventsRow");
    rt.add<&callbacks::checkoutSubjective>("psibase", "checkoutSubjective");
    rt.add<&callbacks::commitSubjective>("psibase", "commitSubjective");
    rt.add<&callbacks::abortSubjective>("psibase", "abortSubjective");
