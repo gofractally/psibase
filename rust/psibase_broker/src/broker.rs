@@ -508,8 +508,10 @@ impl Broker {
     /// plugins it calls for it (the wallet's, for the transfer), may add
     /// actions of their own services to the handle `tx`; they go FIRST in
     /// the transaction. What they add is not what the user is asked about:
-    /// the user's own setting on the chain (auto-fill, kept by the resource
-    /// service) is their word for it, and the plugin acts only on that.
+    /// the user's own setting on the device (auto-fill: one row of that
+    /// plugin's own table, which the host keeps for the user; changing it
+    /// is no transaction) is their word for it, and the plugin acts only
+    /// on that.
     /// The plugin has [`FUEL_TIMEOUT_MS`]; if it fails, is late or cannot
     /// be loaded, the transaction goes on as it was. Not asked for the
     /// fuel app's own transactions, nor for one that already has an action
@@ -3631,10 +3633,10 @@ mod tests {
         let mut broker = Broker::new("alice", "c");
         broker.set_fuel_app("vserver");
         let vserver = Fake::default();
-        vserver.send_next(Envelope { to: "host".into(), method: "submit".into(), request: 4, body: psio::to_pssz(&(action("conf_buffer"),)), ..Envelope::default() });
+        vserver.send_next(Envelope { to: "host".into(), method: "submit".into(), request: 4, body: psio::to_pssz(&(action("buy_disk"),)), ..Envelope::default() });
         broker.add_plugin("vserver", Box::new(vserver.clone()));
         let calls = broker.pump();
-        assert_eq!(submitted(&calls[0]), ["vserver.conf_buffer"]);
+        assert_eq!(submitted(&calls[0]), ["vserver.buy_disk"]);
         assert!(vserver.seen().iter().all(|e| e.method != TOP_UP));
 
         // No plugin to load: said once, and nobody is asked again.
