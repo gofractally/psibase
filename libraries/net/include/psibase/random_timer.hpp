@@ -52,6 +52,9 @@ namespace psibase::net
       {
          _brought_forward = false;
          _rearm           = 0;
+         // The wait is over from here, not from when its handler has run:
+         // a bring_forward in between would otherwise start it again.
+         _waiting = false;
          _timer.cancel();
       }
       // If a wait is in progress, it ends at a time uniformly distributed

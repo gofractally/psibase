@@ -1222,6 +1222,44 @@ TEST_CASE("bft a leader that leaves is replaced at once", "[bft]")
    CHECK(after.blockNum > head.blockNum);
 }
 
+// A node that is told to stop waits for nothing: its consensus leaves no
+// timer waiting. psinode's context ends when it has nothing left to wait
+// for, so a timer that is left holds the process until it expires. (Noah's
+// gate, part 4: a node took 7.6 to 10 seconds to exit after it was told to
+// stop while blocks were moving, held by the timer of its view, which is
+// set again at every commit.) What the leader still sends arrives at the
+// nodes that stopped first, and starts no wait again.
+TEST_CASE("bft a node that is told to stop leaves no timer waiting", "[bft][leave]")
+{
+   TEST_START(logger);
+
+   boost::asio::io_context ctx;
+   NodeSet<node_type>      nodes(ctx);
+
+   setup<BftConsensus>(nodes, {"a", "b", "c", "d"});
+   runFor(ctx, 30s);
+
+   auto        head    = nodes[0].chain().get_head_state()->info.header;
+   auto        leader  = head.producer;
+   std::size_t leading = 0;
+   for (std::size_t i = 0; i < 4; ++i)
+      if (nodes[i].consensus().producer_name() == leader)
+         leading = i;
+   REQUIRE(nodes[leading].consensus().producer_name() == leader);
+   // (every node has something to wait for while it runs)
+   ctx.poll();
+   REQUIRE(!ctx.stopped());
+   ctx.restart();
+
+   for (std::size_t i = 0; i < 4; ++i)
+      if (i != leading)
+         nodes[i].async_shutdown();
+   runFor(ctx, 2s);
+   nodes[leading].async_shutdown();
+   ctx.poll();
+   CHECK(ctx.stopped());
+}
+
 // ---- a leave only while a quorum is connected ----
 // doc/consensus/leaving.md, section 3 (gofractally/psibase#2479). The
 // twins of the tests of the Rust node: bft_a_leave_moves_the_view in

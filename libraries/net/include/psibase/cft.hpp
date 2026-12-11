@@ -172,6 +172,17 @@ namespace psibase::net
          match_index[1].clear();
          Base::cancel();
       }
+      // The node is stopping (blocknet::async_shutdown). It starts no
+      // election from here on, so its election timer is not left waiting:
+      // while blocks still arrive the wait is put off again and again, and
+      // the node's context, which ends when it has nothing left to wait
+      // for, would not end before the timer does.
+      void async_shutdown(bool clean = true)
+      {
+         Base::async_shutdown(clean);
+         _election_timer.cancel();
+         _timeout.stop();
+      }
       bool is_cft() const { return active_producers[0]->algorithm == ConsensusAlgorithm::cft; }
       void set_producers(
           std::pair<std::shared_ptr<ProducerSet>, std::shared_ptr<ProducerSet>> prods)
@@ -499,6 +510,9 @@ namespace psibase::net
       // -------------- The timer loop --------------------
       void randomize_timer()
       {
+         // (a node that is stopping waits for nothing: async_shutdown)
+         if (_state == producer_state::shutdown)
+            return;
          // Don't bother waiting if we're the only producer
          // (one that may sign: otherwise the timer, which looks again)
          if (this->is_sole_producer() && _state == producer_state::follower &&

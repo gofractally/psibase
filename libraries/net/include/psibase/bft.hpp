@@ -700,6 +700,17 @@ namespace psibase::net
          producer_views[1].clear();
          Base::cancel();
       }
+      // The node is stopping (blocknet::async_shutdown). It moves no view
+      // from here on, so the timer of the view (10 seconds or more, set
+      // again at every commit) and the timer that announces its view again
+      // are not left waiting: the node's context ends when it has nothing
+      // left to wait for, and would not end before they do.
+      void async_shutdown(bool clean = true)
+      {
+         Base::async_shutdown(clean);
+         _new_term_timer.cancel();
+         _sync_term_timer.cancel();
+      }
       void set_producers(
           std::pair<std::shared_ptr<ProducerSet>, std::shared_ptr<ProducerSet>> prods)
       {
@@ -1306,7 +1317,7 @@ namespace psibase::net
             // (A producer that is waiting because it has no record
             // announces its view when the wait is over:
             // on_record_wait_over.)
-            if (is_view_outdated() && !this->_abstain_until)
+            if (is_view_outdated() && !this->_abstain_until && _state != producer_state::shutdown)
             {
                _sync_term_timer.expires_after(std::chrono::seconds(30));
                _sync_term_timer.async_wait(
@@ -1337,7 +1348,8 @@ namespace psibase::net
                    PSIBASE_LOG(logger, warning) << "Failed to send update view: " << e.what();
                 }
              });
-         if (is_view_outdated())
+         // (a node that is stopping waits for nothing: async_shutdown)
+         if (is_view_outdated() && _state != producer_state::shutdown)
          {
             _sync_term_timer.expires_after(std::chrono::seconds(30));
             _sync_term_timer.async_wait(
