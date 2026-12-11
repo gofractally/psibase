@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ETH Bridge · Psibase</title><link rel="stylesheet" href="/style.css">
+<main><header><span>PSIBASE / ETHEREUM</span><h1>ETH Bridge</h1><p>Finalized deposit proofs. Independent 2-of-3 custody.</p></header>
+<div class="account-bar"><button id="connect">Sign in</button><button id="sign-out" hidden>Sign out</button><span id="identity"></span><button id="refresh">Refresh</button></div>
+<p id="state" role="status" hidden></p><p id="message" role="status" aria-live="polite"></p><aside id="notice">Loading bridge configuration…</aside>
+<section class="balances"><div><small>Held for you by the bridge</small><strong id="psibase-balance">Sign in</strong></div><div><small>Ethereum wallet</small><strong id="ethereum-balance">Loading…</strong><code id="ethereum-account"></code></div></section>
+<section><h2>Deposit ETH</h2><p>Send ETH to the vault for your signed-in Psibase account with your Ethereum wallet. Once Ethereum finalized it and its proof is published here (by anybody: see Publish a proof below; the first publisher earns a share of the deposit fee), the credit is held for you by the bridge: your token wallet shows it there, to take into your balance or to withdraw from.</p>
+<form id="deposit-form"><label>ETH amount<input name="amount" inputmode="decimal" required placeholder="0.1" value="0.1"></label><button>Deposit ETH</button></form>
+<h3>Publish a proof</h3><p>A deposit's proof, Ethereum's latest finality, or the proof that a signed batch was executed: one file from a proof source (its answer for a transaction hash, as JSON). Each step is published with the bridge's own action and checked on the chain before it counts.</p>
+<form id="proof-form"><label>Proof file<input name="file" type="file" accept="application/json,.json" required></label><button>Publish proof</button></form>
+<p id="proof-note"><strong>From this page it is refused today.</strong> A browser's host cannot yet put a proof in a transaction; the button asks and shows the host's answer. The terminal client publishes the same file now (<code>clpsi</code>: ETH Bridge, Relay, <code>p</code>), and so does a relayer. This page does not fetch a proof by transaction hash any more: a page reaches no server.</p><p id="proof-progress" aria-live="polite"></p>
+</section>
+<section><h2>Withdraw ETH</h2><p>The amount and the service fee are taken from what the bridge holds for you. Two signers approve the deterministic batch. Once finalized, ETH is paid or remains available for collection at the recipient.</p>
+<form id="withdraw-form"><label>Ethereum recipient<input name="address" required placeholder="0x…" spellcheck="false"></label><label>ETH amount<input name="amount" inputmode="decimal" required placeholder="0.05" value="0.05"></label><button>Ask for the withdrawal</button></form><p id="wallet-step" hidden></p>
+<details><summary>Collection and relay tools</summary><form id="claim-form"><label>Allocated recipient<input name="address" required placeholder="0x…"></label><button>Collect allocated ETH</button></form><button id="batch">Create eligible batch</button><p>Publish latest finality proof: with the proof file form above (Publish a proof).</p></details><p id="wallet"></p>
+</section>
+<nav><button data-page="deposits">Your deposits</button><button data-page="withdrawals">Your withdrawals</button><button data-page="batches">Batches & signatures</button></nav>
+<section><h2 id="title">Your deposits</h2><div id="rows"></div><small id="read-at"></small> <button id="prev" hidden>Newer</button><button id="next" hidden>Older</button></section>
+<details><summary>Network and custody</summary><dl id="config"></dl></details>
+<footer>Eight decimal places · one unit = 10 gwei. What your Ethereum wallet reports is shown separately from Psibase-verified settlement. Proofs are published by a relayer or from the terminal client; from this page not yet.</footer></main><script type="module" src="/app.js"></script></html>

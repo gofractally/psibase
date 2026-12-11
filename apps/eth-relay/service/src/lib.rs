@@ -300,6 +300,18 @@ pub mod service {
     fn getState() -> Relay {
         config()
     }
+    /// The relay's state, or none before it is set up. For another app's
+    /// query service, which cannot open this service's tables: it asks.
+    #[action]
+    fn findState() -> Option<Relay> {
+        RelayTable::read().get_index_pk().get(&())
+    }
+    /// A retained execution header by its block hash (64 lower-case hex
+    /// digits), or none. It says nothing of whether the relay is live.
+    #[action]
+    fn findHeader(block: String) -> Option<Header> {
+        HeaderTable::read().get_index_pk().get(&block)
+    }
 }
 
 #[cfg(test)]

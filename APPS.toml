@@ -42,3 +42,11 @@ account = "ethrelay"
 tier = "optional"
 state = "live"
 owner = "unassigned"
+
+[eth-bridge]
+path = "apps/eth-bridge"
+account = "ethbridge"
+tier = "optional"
+state = "needs work"
+owner = "unassigned"
+needs = ["signing", "eth-relay"]
