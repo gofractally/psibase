@@ -309,6 +309,13 @@ int read(std::uint32_t          chain,
    KvMerkle::Item item;
    std::uint32_t  current_db = 0;
    KvMerkle       merkle;
+   // The events databases of index threads 1 to 3 (17, 18, 19): the roots
+   // of the rows the file has, and whether it has any
+   // (rust/node/psinode-native/INDEX-THREADS.md, "Snapshots and the signed
+   // state checksum")
+   constexpr std::uint32_t firstEvents = static_cast<std::uint32_t>(DbId::events1);
+   KvMerkle                events[3];
+   bool                    anyEvents = false;
    while (read_u32(db, stream))
    {
       switch (db)
@@ -317,6 +324,9 @@ int read(std::uint32_t          chain,
          case static_cast<std::uint32_t>(DbId::native):
          case static_cast<std::uint32_t>(DbId::blockLog):
          case static_cast<std::uint32_t>(DbId::blockProof):
+         case static_cast<std::uint32_t>(DbId::events1):
+         case static_cast<std::uint32_t>(DbId::events2):
+         case static_cast<std::uint32_t>(DbId::events3):
          case static_cast<std::uint32_t>(DbId::nativeSubjective):
          case SnapshotFooter::id:
             break;
@@ -394,6 +404,16 @@ int read(std::uint32_t          chain,
                        value.size());
          }
       }
+      else if (db >= firstEvents && db < firstEvents + 3)
+      {
+         // A row of an index thread's database. Only an index service
+         // writes there in a block, so the tester's kvPut refuses it: a
+         // state that comes from a file has its rows through putEventsRow.
+         events[db - firstEvents].push(item);
+         anyEvents = true;
+         raw::putEventsRow(chain, static_cast<DbId>(db), key.data(), key.size(), value.data(),
+                           value.size());
+      }
       else
       {
          merkle.push(item);
@@ -401,6 +421,15 @@ int read(std::uint32_t          chain,
                     value.size());
       }
    }
+   // The checksum has the three roots when the file has a row of any of
+   // the three, and only then; the root of a database without a row is 32
+   // zero bytes.
+   if (anyEvents)
+      hash.eventsRoots = EventsRoots{.events1 = std::move(events[0]).root(),
+                                     .events2 = std::move(events[1]).root(),
+                                     .events3 = std::move(events[2]).root()};
+   else
+      hash.eventsRoots.reset();
    return 0;
 }
 
@@ -570,6 +599,9 @@ int main(int argc, const char* const* argv)
    clearDb(handle, DbId::service);
    clearDb(handle, DbId::native);
    clearDb(handle, DbId::writeOnly);
+   // (the events databases of index threads 1 to 3: the state has the rows
+   // of the file and no other)
+   raw::clearEvents(handle);
    SnapshotFooter        footer;
    StateChecksum         hash;
    std::vector<BlockNum> blocks;

@@ -31,6 +31,7 @@
 // (share/psibase/wasm/psibase-*-snapshot.wasm under the build directory),
 // like the services this program's chains run.
 
+#include <psibase/KvMerkle.hpp>
 #include <psibase/OpenSSLProver.hpp>
 #include <psibase/SnapshotHeader.hpp>
 #include <psibase/bft.hpp>
@@ -57,6 +58,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -101,10 +103,11 @@ namespace
 
    // A chain of one producer, with `key` or without a key, in `dir`. One
    // block has a snapshot scheduled; the chain goes on after it, and the
-   // node is stopped.
-   Made makeChain(const std::filesystem::path&          dir,
-                  const std::shared_ptr<OpenSSLProver>& key,
-                  bool                                  deltas)
+   // node is stopped. `inBlock` is given that block while it is built.
+   Made makeChain(const std::filesystem::path&              dir,
+                  const std::shared_ptr<OpenSSLProver>&     key,
+                  bool                                      deltas,
+                  const std::function<void(BlockContext&)>& inBlock = {})
    {
       Made                    result;
       boost::asio::io_context ctx;
@@ -132,6 +135,8 @@ namespace
             result.num = block->current.header.blockNum;
             ScheduledSnapshotRow row{result.num};
             block->db.kvPut(ScheduledSnapshotRow::db, row.key(), row);
+            if (inBlock)
+               inBlock(*block);
          }
          // Until the node has signed the checksum of that block's state
          bool signed_ = false;
@@ -660,6 +665,100 @@ namespace
       snapshot.state->signatures = signatures;
       database.kvPutSubjective(*writer, SnapshotRow::db, key, psio::to_pssz(snapshot));
    }
+
+   // The rows of a database, in key order
+   using Rows = std::map<std::vector<char>, std::vector<char>>;
+
+   std::vector<char> chars(std::string_view text)
+   {
+      return {text.begin(), text.end()};
+   }
+
+   // The root a state checksum has for a database with these rows; 32
+   // zero bytes for a database without a row
+   Checksum256 rootOf(const Rows& rows)
+   {
+      KvMerkle merkle;
+      for (const auto& [key, value] : rows)
+         merkle.push(KvMerkle::Item{key, value});
+      return std::move(merkle).root();
+   }
+
+   // The rows a database has in the head state of a stopped directory
+   Rows headRows(const std::filesystem::path& dir, DbId id)
+   {
+      Rows              result;
+      SharedDatabase    database{dir, sizes, storage::open_mode::read_only};
+      Database          db{database, database.getHead()};
+      auto              session = db.startRead();
+      std::vector<char> from;
+      while (auto found = db.kvGreaterEqualRaw(id, from, 0))
+      {
+         from.assign(found->key.begin(), found->key.end());
+         result[from].assign(found->value.begin(), found->value.end());
+         from.push_back(0);
+      }
+      return result;
+   }
+
+   // The block the head state of a stopped directory is the state of
+   Checksum256 headOf(const std::filesystem::path& dir)
+   {
+      SharedDatabase database{dir, sizes, storage::open_mode::read_only};
+      Database       db{database, database.getHead()};
+      auto           session = db.startRead();
+      auto           status  = db.kvGet<StatusRow>(StatusRow::db, statusKey());
+      REQUIRE(status.has_value());
+      REQUIRE(status->head.has_value());
+      return status->head->blockId;
+   }
+
+   // The checksum of the head state of a stopped directory, with what
+   // the directory has as the reference of the head's delta
+   snapshot::StateChecksum headChecksum(const std::filesystem::path& dir)
+   {
+      const auto     id        = headOf(dir);
+      const auto     reference = storedReference(dir, id);
+      SharedDatabase database{dir, sizes, storage::open_mode::read_only};
+      auto           result = BuildStateChecksum{database.getHead(), database}();
+      result.headDelta      = reference;
+      return result;
+   }
+
+   // One more row in a database of the head state of a stopped directory,
+   // as the state of the same block (the reference of its delta stays)
+   void putInHead(const std::filesystem::path& dir,
+                  DbId                         id,
+                  const std::vector<char>&     key,
+                  const std::vector<char>&     value)
+   {
+      SharedDatabase database{dir, sizes};
+      auto           writer = database.createWriter();
+      Database       db{database, database.getHead()};
+      auto           session = db.startWrite(writer);
+      auto           status  = db.kvGet<StatusRow>(StatusRow::db, statusKey());
+      REQUIRE(status.has_value());
+      REQUIRE(status->head.has_value());
+      db.kvPutRaw(id, key, value);
+      auto revision = session.writeRevision(status->head->blockId);
+      database.setHead(*writer, revision);
+   }
+
+   // A snapshot file of these rows, after the 8 bytes of the header of
+   // `file`
+   std::vector<char> fileOf(const std::vector<char>& file, const std::vector<FileRow>& rows)
+   {
+      std::vector<char> result{file.begin(), file.begin() + 8};
+      for (const auto& row : rows)
+      {
+         putLe32(result, row.db);
+         putLe32(result, row.key.size());
+         result.insert(result.end(), row.key.begin(), row.key.end());
+         putLe32(result, row.value.size());
+         result.insert(result.end(), row.value.begin(), row.value.end());
+      }
+      return result;
+   }
 }  // namespace
 
 TEST_CASE("the snapshot tools carry the reference of the head's delta", "[snapshot-tools]")
@@ -833,6 +932,417 @@ TEST_CASE("the snapshot tools carry the reference of the head's delta", "[snapsh
       auto other = made.checksum;
       other.serviceRoot[0] ^= 1;
       refuse("another root", other, sign(other), "Snapshot checksum failed");
+   }
+}
+
+// The events databases of index threads 1 to 3 (17, 18 and 19) in a
+// snapshot file (rust/node/psinode-native/INDEX-THREADS.md, "Snapshots and
+// the signed state checksum"; the Rust tools are
+// rust/node/psinode/src/create_snapshot.rs and load_snapshot.rs).
+//
+// The checksum producers sign covers the three, so a file carries their
+// rows: after the rows of every database with a lower number and before
+// the node's own rows, a database without a row writing nothing. The
+// loader empties the three, takes the file's rows, and holds the roots of
+// what it read to the signed checksum.
+//
+// The chain here has no index service. The rows are written to a block as
+// the producer builds it, so they are in the state its checksum is signed
+// of: the tools read and write rows, whatever wrote them. That a block's
+// index requests make such rows is the test of the join
+// (libraries/psibase/native/tests/IndexBlockVectorsTests.cpp).
+TEST_CASE("the snapshot tools carry the events databases of index threads 1 to 3",
+          "[snapshot-tools][events]")
+{
+   using Catch::Matchers::ContainsSubstring;
+   TEST_START(logger);
+   TempDir dir{"snapshot-tools-events"};
+   std::filesystem::create_directories(dir.path);
+   const auto key = std::make_shared<OpenSSLProver>(verifierFor(KeyType::secp256k1));
+   // Two rows for thread 1. For thread 3 a row under the key of a row of
+   // the table of failed events (account 0), a long row and a row without
+   // a value. None for thread 2.
+   const std::vector<char> failedEventKey = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                                             0, 0, 0, 0, 5, 0, 0, 0, 2};
+   const Rows              first = {{chars("first"), chars("one")}, {chars("second"), chars("two")}};
+   const Rows              third = {{failedEventKey, chars("a failed event")},
+                                    {chars("long"), std::vector<char>(300, 'x')},
+                                    {chars("empty"), {}}};
+   auto                    write = [&](BlockContext& block)
+   {
+      for (const auto& [k, v] : first)
+         block.db.kvPutRaw(DbId::events1, k, v);
+      for (const auto& [k, v] : third)
+         block.db.kvPutRaw(DbId::events3, k, v);
+   };
+   const auto made = makeChain(dir.path / "a", key, true, write);
+   INFO("the snapshot is of block " << made.num << ", the head is block " << made.head);
+   REQUIRE(made.head > made.num);
+   // What the producer signed has the three roots
+   REQUIRE(made.checksum.eventsRoots.has_value());
+   CHECK(made.checksum.isCanonical());
+   CHECK(made.checksum.eventsRoots->events1 == rootOf(first));
+   CHECK(made.checksum.eventsRoots->events2 == Checksum256{});
+   CHECK(made.checksum.eventsRoots->events3 == rootOf(third));
+   REQUIRE(made.checksum.headDelta.has_value());
+
+   // The file of the node's directory
+   const auto file = (dir.path / "a.snapshot").string();
+   {
+      auto [status, said] = tool(dir.path, "create-snapshot", {(dir.path / "a").string(), file});
+      INFO(said);
+      REQUIRE(status == 0);
+   }
+   const auto bytes  = bytesOf(file);
+   const auto rows   = rowsOf(bytes);
+   const auto footer = footerOf(bytes);
+   // Its footer has the checksum the producer signed, byte for byte: 203
+   // bytes with the three roots and what names the head's delta
+   REQUIRE(footer.checksum.has_value());
+   CHECK(*footer.checksum == made.checksum);
+   CHECK(*footer.checksumBytes == psio::to_pssz(made.checksum));
+   CHECK(footer.checksumBytes->size() == 203);
+   REQUIRE(footer.signatures.size() == 1);
+   CHECK(footer.signatures[0].rawData == made.signatures[0].rawData);
+   // Its rows of 17 and 19 are the state's, in key order; it has none of
+   // 18, and none of 1 (the history index, each node's own). The
+   // databases come in rising numbers, so the three are after the block
+   // proofs (4) and before the node's own rows (65) and the footer.
+   const auto first17 = static_cast<std::uint32_t>(DbId::events1);
+   {
+      std::vector<std::uint32_t>                                     order;
+      std::vector<std::pair<std::vector<char>, std::vector<char>>> in[3];
+      for (const auto& row : rows)
+      {
+         if (order.empty() || order.back() != row.db)
+            order.push_back(row.db);
+         if (row.db >= first17 && row.db < first17 + 3)
+            in[row.db - first17].push_back({row.key, row.value});
+      }
+      CHECK(std::ranges::is_sorted(order));
+      CHECK(std::ranges::adjacent_find(order) == order.end());
+      CHECK(std::ranges::count(order, static_cast<std::uint32_t>(DbId::writeOnly)) == 0);
+      CHECK(std::ranges::count(order, static_cast<std::uint32_t>(DbId::native)) == 1);
+      CHECK(order.back() == snapshot::SnapshotFooter::id);
+      auto same = [](const auto& a, const auto& b)
+      { return a.first == b.first && a.second == b.second; };
+      CHECK(std::ranges::equal(in[0], first, same));
+      CHECK(in[1].empty());
+      CHECK(std::ranges::equal(in[2], third, same));
+   }
+
+   // The file is loaded into a new directory: its head state has the
+   // rows, and the checksum of that state is the signed one.
+   const auto loadedDir = dir.path / "b";
+   {
+      auto [status, said] = load(dir.path, loadedDir, file);
+      INFO(said);
+      REQUIRE(status == 0);
+      CHECK_THAT(said, ContainsSubstring("Snapshot successfully loaded"));
+      CHECK_THAT(said, ContainsSubstring("Head: " + hexOf(made.id)));
+   }
+   CHECK(headOf(loadedDir) == made.id);
+   CHECK(headRows(loadedDir, DbId::events1) == first);
+   CHECK(headRows(loadedDir, DbId::events2).empty());
+   CHECK(headRows(loadedDir, DbId::events3) == third);
+   CHECK(headChecksum(loadedDir) == made.checksum);
+
+   // The file of the loaded directory is the file it was loaded from.
+   {
+      const auto again    = (dir.path / "b.snapshot").string();
+      auto [status, said] = tool(dir.path, "create-snapshot", {loadedDir.string(), again});
+      INFO(said);
+      REQUIRE(status == 0);
+      CHECK(bytesOf(again) == bytes);
+   }
+
+   // The loader empties the three databases before it takes the file's
+   // rows. A directory whose head state has a row the file does not have
+   // (in the database of thread 2, and one more in that of thread 1) is
+   // given the file: the rows are the file's and no other.
+   {
+      const auto target = dir.path / "c";
+      {
+         auto [status, said] = load(dir.path, target, file);
+         INFO(said);
+         REQUIRE(status == 0);
+      }
+      putInHead(target, DbId::events2, chars("stale"), chars("row"));
+      putInHead(target, DbId::events1, chars("more"), chars("than the file has"));
+      REQUIRE(headRows(target, DbId::events2).size() == 1);
+      REQUIRE(headRows(target, DbId::events1).size() == first.size() + 1);
+      REQUIRE(headChecksum(target) != made.checksum);
+      auto [status, said] = tool(dir.path, "load-snapshot", {target.string(), file});
+      INFO(said);
+      REQUIRE(status == 0);
+      CHECK_THAT(said, ContainsSubstring("Snapshot successfully loaded"));
+      CHECK(headRows(target, DbId::events1) == first);
+      CHECK(headRows(target, DbId::events2).empty());
+      CHECK(headRows(target, DbId::events3) == third);
+      CHECK(headChecksum(target) == made.checksum);
+   }
+
+   // A producer started from the loaded directory goes on from the
+   // snapshot's block, and its state keeps the rows.
+   {
+      boost::asio::io_context ctx;
+      auto                    prover = std::make_shared<CompoundProver>();
+      prover->add(key);
+      {
+         TestNode<cft_node> b{ctx,
+                              AccountNumber{"a"},
+                              prover,
+                              databaseIn(loadedDir),
+                              std::filesystem::path{},
+                              [](cft_node& node) { node.chain().stateDeltas = true; }};
+         auto&              chain = b.node.chain();
+         REQUIRE(chain.get_head_state()->blockId() == made.id);
+         runFor(ctx, 5s);
+         CHECK(chain.commit_index() >= made.num + 3);
+         b.node._record_timer.cancel();
+         ctx.restart();
+         ctx.poll();
+         ctx.restart();
+      }
+      CHECK(headOf(loadedDir) != made.id);
+      CHECK(headRows(loadedDir, DbId::events1) == first);
+      CHECK(headRows(loadedDir, DbId::events2).empty());
+      CHECK(headRows(loadedDir, DbId::events3) == third);
+   }
+
+   // What the loader refuses, each into a directory of its own, with
+   // nothing left as a head there.
+   auto sign = [&](const snapshot::StateChecksum& checksum)
+   {
+      snapshot::StateSignatureInfo info{checksum};
+      return std::vector<snapshot::StateSignature>{
+          {AccountNumber{"a"}, key->get(), key->prove(info, key->get())}};
+   };
+   auto isEvents = [&](const FileRow& row) { return row.db >= first17 && row.db < first17 + 3; };
+   auto at       = [&](std::uint32_t db)
+   {
+      auto pos = std::ranges::find_if(rows, [&](const FileRow& row) { return row.db == db; });
+      REQUIRE(pos != rows.end());
+      return static_cast<std::size_t>(pos - rows.begin());
+   };
+   // (the control: the same rows written by this test are the file)
+   REQUIRE(fileOf(bytes, rows) == bytes);
+   // One bit of a value of a row of 17
+   {
+      auto other = rows;
+      other[at(first17)].value[0] ^= 1;
+      refused(dir.path, "events-bit", fileOf(bytes, other), "Snapshot checksum failed");
+   }
+   // One bit of a key of a row of 19
+   {
+      auto other = rows;
+      other[at(first17 + 2) + 1].key.back() ^= 1;
+      refused(dir.path, "events-key", fileOf(bytes, other), "Snapshot checksum failed");
+   }
+   // A row less
+   {
+      auto other = rows;
+      other.erase(other.begin() + at(first17 + 2));
+      refused(dir.path, "events-row-less", fileOf(bytes, other), "Snapshot checksum failed");
+   }
+   // A row more: in the database that has none, and in one that has rows
+   {
+      auto other = rows;
+      other.insert(other.begin() + at(first17 + 2),
+                   FileRow{.db = first17 + 1, .key = chars("extra"), .value = chars("row")});
+      refused(dir.path, "events-row-in-18", fileOf(bytes, other), "Snapshot checksum failed");
+      other = rows;
+      other.insert(other.begin() + at(first17 + 2),
+                   FileRow{.db = first17, .key = chars("zz"), .value = chars("row")});
+      refused(dir.path, "events-row-more", fileOf(bytes, other), "Snapshot checksum failed");
+   }
+   // No row of the three, under the signed checksum
+   std::vector<FileRow> without;
+   for (const auto& row : rows)
+      if (!isEvents(row))
+         without.push_back(row);
+   REQUIRE(without.size() + first.size() + third.size() == rows.size());
+   refused(dir.path, "events-none", fileOf(bytes, without), "Snapshot checksum failed");
+   // No row of the three and a checksum without the three roots: under
+   // the producer's signature of the true checksum it is not signed. (The
+   // member is under the signature.)
+   {
+      auto other = made.checksum;
+      other.eventsRoots.reset();
+      refused(dir.path, "events-member-cut",
+              withFooter(fileOf(bytes, without), other, footer.signatures),
+              "Snapshot is not signed by the block producers");
+      // (the control: the producer's signature of that checksum, and the
+      // state without the rows is loaded: what is signed is what loads)
+      auto [status, said] = loaded(dir.path, "events-other-state",
+                                   withFooter(fileOf(bytes, without), other, sign(other)));
+      INFO(said);
+      CHECK(status == 0);
+      CHECK(headRows(dir.path / "events-other-state", DbId::events1).empty());
+      CHECK(headRows(dir.path / "events-other-state", DbId::events3).empty());
+   }
+   // The rows there and a checksum without the three roots, signed
+   {
+      auto other = made.checksum;
+      other.eventsRoots.reset();
+      refused(dir.path, "events-not-signed-for", withFooter(bytes, other, sign(other)),
+              "Snapshot checksum failed");
+   }
+   // The rows of a database not in key order
+   {
+      auto other = rows;
+      std::swap(other[at(first17)], other[at(first17) + 1]);
+      refused(dir.path, "events-key-order", fileOf(bytes, other),
+              "Keys must be inserted in increasing order");
+   }
+   // The databases not in rising numbers: 19 before 17
+   {
+      std::vector<FileRow> other;
+      for (const auto& row : rows)
+      {
+         if (row.db == first17)
+            continue;
+         if (row.db > first17 + 2 && (other.empty() || other.back().db <= first17 + 2))
+            for (const auto& moved : rows)
+               if (moved.db == first17)
+                  other.push_back(moved);
+         other.push_back(row);
+      }
+      REQUIRE(other.size() == rows.size());
+      refused(dir.path, "events-db-order", fileOf(bytes, other), "Databases are in the wrong order");
+   }
+   // A database beside the three: 16 and 20 are no index thread's
+   for (std::uint32_t db : {first17 - 1, first17 + 3})
+   {
+      auto other = rows;
+      other.insert(other.begin() + (db < first17 ? at(first17) : at(first17 + 2) + third.size()),
+                   FileRow{.db = db, .key = chars("row"), .value = chars("value")});
+      refused(dir.path, "events-db-" + std::to_string(db), fileOf(bytes, other),
+              "Unexpected database id: " + std::to_string(db));
+   }
+
+   // The node's own rows (65) come after the three. A file has such rows
+   // where the node keeps what was committed of a block of a change of
+   // consensus (a BFT chain's); this chain keeps none, so a row is put
+   // there for each block the file has of the block log, and the file is
+   // made again. (Last in this case: it writes to the node's directory.)
+   {
+      const auto own      = static_cast<std::uint32_t>(DbId::nativeSubjective);
+      const auto blockLog = static_cast<std::uint32_t>(DbId::blockLog);
+      REQUIRE(std::ranges::count_if(rows, [&](const FileRow& row) { return row.db == own; }) == 0);
+      {
+         SharedDatabase database{dir.path / "a", sizes};
+         auto           writer = database.createWriter();
+         std::size_t    put    = 0;
+         for (const auto& row : rows)
+         {
+            if (row.db != blockLog)
+               continue;
+            const auto id = BlockInfo{psio::from_pssz<Block>(row.value).header}.blockId;
+            // (the row a node keeps of a block, without signatures of a
+            // commit: the loader reads it as that)
+            database.kvPutSubjective(*writer, DbId::nativeSubjective,
+                                     psio::to_key(blockDataKey(id)),
+                                     psio::to_pssz(BlockDataRow{.blockId = id}));
+            ++put;
+         }
+         REQUIRE(put > 0);
+      }
+      const auto withOwn = (dir.path / "a-own.snapshot").string();
+      {
+         auto [status, said] =
+             tool(dir.path, "create-snapshot", {(dir.path / "a").string(), withOwn});
+         INFO(said);
+         REQUIRE(status == 0);
+      }
+      const auto                 ownBytes = bytesOf(withOwn);
+      std::vector<std::uint32_t> order;
+      for (const auto& row : rowsOf(ownBytes))
+         if (order.empty() || order.back() != row.db)
+            order.push_back(row.db);
+      CHECK(std::ranges::count(order, own) == 1);
+      CHECK(std::ranges::is_sorted(order));
+      const auto place = [&](std::uint32_t db)
+      { return std::ranges::find(order, db) - order.begin(); };
+      REQUIRE(place(own) < static_cast<std::ptrdiff_t>(order.size()));
+      CHECK(place(first17) < place(own));
+      CHECK(place(first17 + 2) < place(own));
+      CHECK(place(own) + 1 == place(snapshot::SnapshotFooter::id));
+      // and the file is taken: the rows of the three, the signed checksum
+      const auto ownDir = dir.path / "own";
+      {
+         auto [status, said] = load(dir.path, ownDir, withOwn);
+         INFO(said);
+         REQUIRE(status == 0);
+      }
+      CHECK(headRows(ownDir, DbId::events1) == first);
+      CHECK(headRows(ownDir, DbId::events2).empty());
+      CHECK(headRows(ownDir, DbId::events3) == third);
+      CHECK(headChecksum(ownDir) == made.checksum);
+   }
+}
+
+// Each of the three alone. The roots are in what is signed and the rows
+// are in the file when one of the three databases has a row, whichever it
+// is: 18 alone, or 19 alone, as much as 17.
+TEST_CASE("the snapshot tools carry an events database that alone has rows",
+          "[snapshot-tools][events]")
+{
+   TEST_START(logger);
+   TempDir dir{"snapshot-tools-events-one"};
+   std::filesystem::create_directories(dir.path);
+   const auto key     = std::make_shared<OpenSSLProver>(verifierFor(KeyType::secp256k1));
+   const Rows only    = {{chars("a"), chars("row")}, {chars("b"), chars("another")}};
+   const DbId dbs[]   = {DbId::events1, DbId::events2, DbId::events3};
+   const auto first17 = static_cast<std::uint32_t>(DbId::events1);
+   for (std::size_t i = 0; i < 3; ++i)
+   {
+      INFO("rows in database " << static_cast<std::uint32_t>(dbs[i]) << " alone");
+      const auto name  = std::to_string(i);
+      auto       write = [&](BlockContext& block)
+      {
+         for (const auto& [k, v] : only)
+            block.db.kvPutRaw(dbs[i], k, v);
+      };
+      const auto made = makeChain(dir.path / ("a" + name), key, true, write);
+      REQUIRE(made.checksum.eventsRoots.has_value());
+      const Checksum256 roots[] = {made.checksum.eventsRoots->events1,
+                                   made.checksum.eventsRoots->events2,
+                                   made.checksum.eventsRoots->events3};
+      for (std::size_t j = 0; j < 3; ++j)
+         CHECK(roots[j] == (j == i ? rootOf(only) : Checksum256{}));
+
+      // The file: the signed checksum, and the rows under that database's
+      // number and under no other of the three
+      const auto file = (dir.path / ("a" + name + ".snapshot")).string();
+      {
+         auto [status, said] =
+             tool(dir.path, "create-snapshot", {(dir.path / ("a" + name)).string(), file});
+         INFO(said);
+         REQUIRE(status == 0);
+      }
+      const auto bytes  = bytesOf(file);
+      const auto footer = footerOf(bytes);
+      REQUIRE(footer.checksum.has_value());
+      CHECK(*footer.checksum == made.checksum);
+      Rows in[3];
+      for (const auto& row : rowsOf(bytes))
+         if (row.db >= first17 && row.db < first17 + 3)
+            in[row.db - first17][row.key] = row.value;
+      for (std::size_t j = 0; j < 3; ++j)
+         CHECK(in[j] == (j == i ? only : Rows{}));
+
+      // Loaded: the head state has the rows there and the signed checksum
+      const auto loadedDir = dir.path / ("b" + name);
+      {
+         auto [status, said] = load(dir.path, loadedDir, file);
+         INFO(said);
+         REQUIRE(status == 0);
+      }
+      CHECK(headOf(loadedDir) == made.id);
+      for (std::size_t j = 0; j < 3; ++j)
+         CHECK(headRows(loadedDir, dbs[j]) == (j == i ? only : Rows{}));
+      CHECK(headChecksum(loadedDir) == made.checksum);
    }
 }
 

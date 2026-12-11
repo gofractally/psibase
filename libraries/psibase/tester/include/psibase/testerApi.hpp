@@ -130,6 +130,25 @@ namespace psibase::tester::raw
    TESTER_NATIVE(commitStateWithDelta)
    void commitStateWithDelta(std::uint32_t chain, const char* ref, std::uint32_t refLen);
 
+   /// The events databases of index threads 1 to 3 (DbId::events1 to
+   /// events3: 17, 18 and 19) are state that only index services write,
+   /// so kvPut and kvRemove refuse them. These two are for a state that
+   /// is not made by running its blocks: the loader of a snapshot file,
+   /// which carries the rows of the three
+   /// (rust/node/psinode-native/INDEX-THREADS.md, "Snapshots and the
+   /// signed state checksum"). clearEvents leaves the three databases
+   /// without a row. putEventsRow writes one row of one of them. Neither
+   /// may be called while a block is being built.
+   TESTER_NATIVE(clearEvents)
+   void clearEvents(std::uint32_t chain);
+   TESTER_NATIVE(putEventsRow)
+   void putEventsRow(std::uint32_t chain,
+                     psibase::DbId db,
+                     const char*   key,
+                     std::uint32_t keyLen,
+                     const char*   value,
+                     std::uint32_t valueLen);
+
    /// Asks that this program, if it does not end with success, leave
    /// nothing of its own at `path`, the place of a database. When the
    /// program has ended and its chains are closed, the directory is

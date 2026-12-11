@@ -168,6 +168,13 @@ namespace
          body += "    (call $remove (local.get $c) " + number(db) + " " + span(key) + ")\n";
       }
       void commit() { body += "    (call $commit (local.get $c))\n"; }
+      // The two calls of the loader of a snapshot file (testerApi.hpp)
+      void putEvents(DbId db, std::span<const char> key, std::span<const char> value)
+      {
+         body += "    (call $putEvents (local.get $c) " + number(db) + " " + span(key) + " " +
+                 span(value) + ")\n";
+      }
+      void clearEvents() { body += "    (call $clearEvents (local.get $c))\n"; }
 
       std::string text() const
       {
@@ -187,6 +194,8 @@ namespace
   (import "psibase" "kvPut" (func $put (param i32 i32 i32 i32 i32 i32)))
   (import "psibase" "kvRemove" (func $remove (param i32 i32 i32 i32)))
   (import "psibase" "commitState" (func $commit (param i32)))
+  (import "psibase" "putEventsRow" (func $putEvents (param i32 i32 i32 i32 i32 i32)))
+  (import "psibase" "clearEvents" (func $clearEvents (param i32)))
   (import "psibase" "getResult" (func $result (param i32 i32 i32) (result i32)))
   (import "psibase" "getKey" (func $key (param i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
@@ -754,4 +763,124 @@ TEST_CASE("a test reads and writes after commitState")
    CHECK(output.done());
    Stopped stopped{dir.path / "chain"};
    CHECK(stopped.rows(DbId::service)[key] == second);
+}
+
+// A state that is not made by running its blocks is given the rows of the
+// three events databases through two calls of their own: the loader of a
+// snapshot file (programs/snapshot/load-snapshot.cpp), which empties the
+// three and writes the rows the file has. Not while a block is built, and
+// no other database through them.
+TEST_CASE("a state that comes from a snapshot is given its events rows by two calls of their own")
+{
+   using Catch::Matchers::ContainsSubstring;
+   REQUIRE(registered);
+   const auto recorded = readVectors();
+   const auto blocks   = blocksOf(recorded);
+   REQUIRE(blocks.size() == 5);
+   // (the chain's first block is the recorded one: it makes no index
+   // request, and no later block here has a transaction)
+   const auto&             genesis = blocks[0];
+   const auto              time    = blocks[1].header.time;
+   TempDirectory           dir;
+   const std::vector<char> key{'k'}, other{'k', 0, 'l'}, value{'v'}, none;
+   const std::vector<char> large(3000, 'x');
+   const DbId              three[] = {DbId::events1, DbId::events2, DbId::events3};
+   // The rows written are the state's: read between blocks, kept by
+   // commitState, there after the next block, and read from the directory
+   // when the chain is closed. clearEvents leaves the three without a row
+   // and every other database as it is.
+   {
+      const auto chain = dir.path / "written";
+      const auto more  = dir.path / "cleared";
+      for (bool clears : {false, true})
+      {
+         INFO("clears: " << clears);
+         Module module;
+         module.open(clears ? more : chain);
+         module.start(genesis.header.time);
+         for (const auto& t : genesis.transactions)
+            module.push(t);
+         module.finish();
+         module.events();
+         module.putEvents(DbId::events1, key, value);
+         module.putEvents(DbId::events1, other, none);
+         module.putEvents(DbId::events3, key, large);
+         // (a row is written again: the last value is the row's)
+         module.putEvents(DbId::events3, key, value);
+         module.put(DbId::writeOnly, key, value);
+         module.commit();
+         module.events();
+         if (clears)
+         {
+            module.clearEvents();
+            module.events();
+            module.get(DbId::writeOnly, key);
+            module.commit();
+         }
+         module.start(time);
+         module.finish();
+         module.events();
+         auto [status, said, output] =
+             psitest(dir.path / (clears ? "cleared.wat" : "written.wat"), module);
+         INFO(said);
+         REQUIRE(status == 0);
+         const std::array<Node::Rows, 3> written{
+             Node::Rows{{key, value}, {other, none}}, Node::Rows{}, Node::Rows{{key, value}}};
+         const std::array<Node::Rows, 3> empty;
+         for (std::size_t i = 0; i < genesis.transactions.size(); ++i)
+            CHECK(output.error() == std::nullopt);
+         CHECK(output.events() == empty);
+         CHECK(output.events() == written);
+         if (clears)
+         {
+            CHECK(output.events() == empty);
+            CHECK(output.next() == value);
+         }
+         CHECK(output.events() == (clears ? empty : written));
+         CHECK(output.done());
+         Stopped stopped{clears ? more : chain};
+         CHECK(stopped.events() == (clears ? empty : written));
+      }
+   }
+   int  n   = 0;
+   auto run = [&](auto&& calls)
+   {
+      Module module;
+      module.create();
+      calls(module);
+      return psitest(dir.path / ("loader-" + std::to_string(n++) + ".wat"), module);
+   };
+   // No other database: not one a test writes with kvPut, not the history
+   // index's, not a number beside the three
+   for (std::uint32_t db : {0u, 1u, 2u, 3u, 16u, 20u, 65u})
+   {
+      INFO("database " << db);
+      auto [status, said, output] =
+          run([&](Module& m) { m.putEvents(static_cast<DbId>(db), key, value); });
+      CHECK(status == 1);
+      CHECK_THAT(said, ContainsSubstring("not the events database of an index thread"));
+   }
+   // Not while a block is built
+   for (DbId db : three)
+   {
+      INFO("database " << static_cast<std::uint32_t>(db));
+      auto [status, said, output] = run(
+          [&](Module& m)
+          {
+             m.start(time);
+             m.putEvents(db, key, value);
+          });
+      CHECK(status == 1);
+      CHECK_THAT(said, ContainsSubstring("may not write this db while building a block"));
+   }
+   {
+      auto [status, said, output] = run(
+          [&](Module& m)
+          {
+             m.start(time);
+             m.clearEvents();
+          });
+      CHECK(status == 1);
+      CHECK_THAT(said, ContainsSubstring("may not write this db while building a block"));
+   }
 }
