@@ -1,0 +1,8 @@
+{
+    "name": "Favor",
+    "summary": "Favors given and returned.",
+    "category": "social",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/packages/user/Favor"
+    }
+}

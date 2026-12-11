@@ -105,8 +105,14 @@ let apart: string | undefined;
 let desk: Desk = { open: [], routes: {} };
 /**
  * THE DOCK'S APPS: the account's own, as the app store has them on chain (the apps the network pre-adds for
- * everybody, less those the account removed, then those it added: README, decision 36). On a network without the
- * store: the candidates the network has installed, as before.
+ * everybody, less those the account removed, then those it added: README, decision 36). ON A NETWORK THAT HAS THE
+ * STORE THE STORE ALONE SAYS: nothing else puts an app in the dock or lets one be opened.
+ *
+ * TEMPORARY, TO BE DELETED (REVISIT.md, "App store in the dock"): on a network WITHOUT the store the list is the
+ * candidates (apps.txt) the network has installed, as before the store. That is one configuration only, a chain the
+ * AppStore package has not been installed on yet; when every chain this Home is installed on has the store, the
+ * `storeOn !== true` branches, `readApps`' candidates and the import of apps.txt as a list go. What then remains of
+ * apps.txt here is the NAME of a pre-added app that has no listing (`dockOf`), which goes when those apps are listed.
  */
 let apps: App[] = [];
 /** Whether the network has answered which apps it has (an empty list is then "none", not "not known yet"). */
@@ -115,14 +121,14 @@ let appsRead = false;
 let installed: App[] = [];
 /** Whether this network has the app store: undefined until the network has said. */
 let storeOn: boolean | undefined;
-/** Whether the store has answered the account's apps since the dock started as it (until then `apps` is the device's copy, or the installed candidates). */
+/** Whether the store has answered the account's apps since the dock started as it (until then `apps` is the device's copy of its last answer, or not known). */
 let dockRead = false;
 /** Every app the store has named to the dock since it started as the account (cards of its list, featured, the account's own): they may be opened, in the dock or not. */
 const storeKnown = new Map<string, App>();
 /** The app in front; undefined: the desktop. */
 let active: string | undefined;
 /** Whether `app` is one of this network's apps the dock lists. The dock frames no other account's site, whatever its address names. */
-const isListed = (app: string) => apps.some((a) => a.app === app) || installed.some((a) => a.app === app) || storeKnown.has(app) || (storeOn === true && app === STORE_APP);
+const isListed = (app: string) => apps.some((a) => a.app === app) || (storeOn === true && (storeKnown.has(app) || app === STORE_APP));
 /** Whether `app` is in the account's dock (its own list: what the network's panel and the favourites are of). */
 const inDock = (app: string) => apps.some((a) => a.app === app);
 /** What the dock's frame may show: the network's apps, and "Account & keys" (desk.ts `KEYS_APP`), which is not one of them. */
@@ -503,13 +509,21 @@ const readDock = async (): Promise<boolean> => {
         return false;
     }
 };
-/** The same, again a little later where the store did not answer (it is loaded with the first question): a few times, no more. */
+/**
+ * The same, asked until the store answers: it is loaded with the first question, and nothing else says which apps
+ * are the account's, so the dock keeps asking (less and less often) and meanwhile says that it is waiting.
+ */
 let dockTries = 0;
-const readDockSoon = () => {
+const readDockSoon = (then: () => void) => {
     const as = who;
     void readDock().then((read) => {
-        if (read || who !== as || dockTries >= 4) return void (dockTries = 0);
-        setTimeout(() => who === as && readDockSoon(), 1500 * 2 ** dockTries++);
+        if (who !== as) return;
+        if (read) {
+            dockTries = 0;
+            return then();
+        }
+        drawDesktop();
+        setTimeout(() => who === as && readDockSoon(then), Math.min(30_000, 1500 * 2 ** dockTries++));
     });
 };
 
@@ -627,7 +641,7 @@ const drawApps = () => {
 
 const drawDesktop = () => {
     $("hello").textContent = who ? `Welcome to ${networkLabel()}` : "";
-    $("lead").textContent = !who ? "" : apps.length ? "Pick somewhere to start." : appsRead && (storeOn !== true || dockRead) ? (storeOn === true ? "You have no apps yet. Add one from the App Store below." : "This network has no apps yet.") : "";
+    $("lead").textContent = !who ? "" : apps.length ? "Pick somewhere to start." : storeOn === true ? (dockRead ? "You have no apps yet. Add one from the App Store below." : dockTries ? "Waiting for the App Store to say which apps are yours…" : "") : appsRead ? "This network has no apps yet." : "";
     $("find-row").hidden = !who || (!apps.length && storeOn !== true) || !!stray;
     // AN ADDRESS THAT NAMES AN ACCOUNT THAT IS NOT ONE OF THE APPS HERE: said, with a link to a tab of its own. Its
     // site is not shown in this page and is told nothing.
@@ -937,7 +951,7 @@ const netPanel = (): (Node | string)[] => {
             }),
             ...(apps.length ? [] : [el("p", { class: "said" }, appsRead ? (storeOn === true ? "You have no apps yet." : "This network has no apps yet.") : "…")]),
             // (These are the account's own apps. More are in the store: its own page, like any app's.)
-            ...(storeOn === true ? [el("div", { class: "rule" }), el("button", { class: `item${active === STORE_APP ? " on" : ""}`, type: "button", id: "net-store", "data-open": STORE_APP, "data-path": "/", title: "Find apps and add them" }, el("span", { class: "mark plain", "aria-hidden": "true" }, "＋"), el("span", { class: "name" }, "Get more apps"))] : []),
+            ...(storeOn === true ? [el("div", { class: "rule" }), el("button", { class: `item${active === STORE_APP ? " on" : ""}`, type: "button", id: "net-store", "data-do": "net-store", title: "Find apps and add them" }, el("span", { class: "mark plain", "aria-hidden": "true" }, "＋"), el("span", { class: "name" }, "Get more apps"))] : []),
         ];
     if (view === "about")
         return [
@@ -1233,6 +1247,12 @@ document.addEventListener("click", (event) => {
         endWelcome();
         if (active) dropWelcomePage(active);
         return show(t.dataset.open, t.dataset.path, true);
+    }
+    // ("Get more apps", under the account's apps in the network's panel: the store's own page.)
+    if (t.dataset.do === "net-store") {
+        closePanel();
+        endWelcome();
+        return show(STORE_APP, "/", true);
     }
     // THE STORE, on the landing page: Add (the store's own action, as the account), and one of its categories.
     if (t.dataset.add) return addApp(t.dataset.add);
@@ -1698,6 +1718,10 @@ const start = (account_: string | null) => {
     stray = undefined;
     pending = undefined;
     // (The dock's list is the account's own: nothing of the last account's stays.)
+    if (storeOn === true) {
+        apps = [];
+        appsRead = false;
+    }
     dockRead = false;
     storeKnown.clear();
     featured = [];
@@ -1754,20 +1778,33 @@ const start = (account_: string | null) => {
     const at = parse(location.pathname, location.search, location.hash);
     if (at) show(at.app, at.path, false);
     const as = who;
+    /** Whether the store was asked for this account's apps, and whether the rest of the start (below) was done. */
+    let storeAsked = false;
+    let settled = false;
     const known = (found: { installed: App[]; store: boolean } | undefined) => {
         if (who !== as) return;
         if (found) {
             installed = found.installed;
             storeOn = found.store;
         }
-        // THE DOCK'S LIST. With the store: the account's own apps as the store has them, asked now; UNTIL IT ANSWERS,
-        // the device's copy of its last answer for this account, or (a first visit) the apps the network has
-        // installed, so that the page is never held up by the store. Without the store: the installed apps.
-        if (storeOn === true && !dockRead) {
-            apps = (who ? keptDock(localStorage.getItem(DOCK_KEY), who) : undefined)?.filter((app) => installed.some((a) => a.app === app.app) || app.icon !== undefined || app.app === STORE_APP) ?? installed;
-            readDockSoon();
-            readStore();
-        } else if (storeOn !== true) apps = installed;
+        if (storeOn === true) {
+            // THE STORE ALONE SAYS WHICH APPS ARE THE ACCOUNT'S. It is asked now. Until it answers, the dock goes by
+            // the device's copy of its last answer for this account, so that a visit after the first is not held up;
+            // on a first visit nothing is known yet, and what the address asked for waits for the answer (`readDock`
+            // comes back here). Nothing else stands in for the store.
+            if (!dockRead) {
+                const kept = who ? keptDock(localStorage.getItem(DOCK_KEY), who) : undefined;
+                if (!storeAsked) {
+                    storeAsked = true;
+                    readDockSoon(() => known(undefined));
+                    readStore();
+                }
+                if (!kept) return void drawDesktop();
+                apps = kept;
+            }
+        } else apps = installed; // (TEMPORARY: a network without the store. See `apps`.)
+        if (settled) return void (drawDesktop(), draw());
+        settled = true;
         appsRead = true;
         // WHAT WAS KEPT FROM BEFORE is held to the list too: an app that is not one of the network's is not kept open.
         desk.open = desk.open.filter(mayShow);
@@ -1804,7 +1841,7 @@ const start = (account_: string | null) => {
         void readFigures();
     };
     // (Which apps the network has is the network's, not the account's: asked once. Whose dock it is, each time.)
-    if (appsRead) return known(undefined);
+    if (storeOn !== undefined) return known(undefined);
     void readApps().then(known, (e: unknown) => {
         console.warn("home: the network's apps could not be read:", e instanceof Error ? e.message : e);
         known({ installed: [], store: false });
@@ -1897,6 +1934,10 @@ const onDevice = (user: string) => {
     },
     get oneSupervisor() {
         return !!carry;
+    },
+    /** Whether the network has the app store (undefined: not said yet), whether it has answered this account's apps, and the dock's apps. */
+    get store() {
+        return { on: storeOn, read: dockRead, apps: apps.map((a) => a.app), listed: (listed ?? []).map((c) => c.account), featured: featured.map((c) => c.account), categories: [...categories] };
     },
     /** Who this device's supervisor says the dock is ("": nobody; undefined: not said), and whether the dock holds its apps back for it. */
     get device() {
