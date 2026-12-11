@@ -2315,6 +2315,12 @@ namespace psibase::net
          stop_leader();
          drop_deferred_transactions();
          _state = producer_state::shutdown;
+         // No timer of a node that is stopping is left waiting: nothing
+         // it would do is wanted any more (its handler looks at the state
+         // and returns), and a wait that is pending keeps the node's
+         // context running, and so the process, until it expires. The
+         // consensus on top cancels its own in its async_shutdown.
+         _record_timer.cancel();
       }
 
       // Whether every peer that blocks are sent to has been sent this
