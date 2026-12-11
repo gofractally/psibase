@@ -104,6 +104,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import socket_paths  # noqa: E402
 from tps_bench import ADMIN_ENROLL_PASSWORD, ADMIN_ENROLL_VARIABLE, CONFIG, LOG_FILTER, LOG_FORMAT, PRODUCED, cpu_seconds, free_port, parse_time, raise_files  # noqa: E402
 
 ADMIN = 'x-admin.psibase.localhost'
@@ -112,6 +113,13 @@ VALIDATED = re.compile(r'^\[(\S+?)Z?\] \[info\] \[block\]: Validated block: (\d+
 SIGNED = re.compile(r'^\[(\S+?)Z?\] \[debug\] \[consensus\]: Signed (prepare|commit): term=\d+ id=([0-9A-Fa-f]{64})', re.M)
 DELTA_SET = re.compile(r'^\[(\S+?)Z?\] \[info\][^\n]*?: Delta set at block (\d+): ([0-9a-f]{64}) \((\d+) deltas\)', re.M)
 
+
+
+def node_socket(directory):
+    """The unix socket of the node in `directory`: refused here, with the
+    reason, if its path is longer than a unix socket's may be
+    (socket_paths.py), not by the node when it is started."""
+    return socket_paths.socket_path(os.path.join(directory, 'socket'))
 
 def unix_request(path, method, target, host=ADMIN, body=None, content_type=None, timeout=30):
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -220,7 +228,7 @@ class Chain:
         self.path = os.path.join(self.work, 'chain.json')
         self.state = json.load(open(self.path)) if os.path.exists(self.path) else {}
         self.dir = os.path.join(self.work, 'prod')
-        self.socket = os.path.join(self.dir, 'socket')
+        self.socket = node_socket(self.dir)
         self.log = os.path.join(self.dir, 'log')
 
     def save(self):
@@ -251,7 +259,7 @@ class Chain:
         log = open(os.path.join(directory, 'log'), 'a')
         child = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=log, env=env, start_new_session=True,
                                  preexec_fn=raise_files)
-        sock = os.path.join(directory, 'socket')
+        sock = node_socket(directory)
         deadline = time.time() + limit
         while time.time() < deadline:
             if child.poll() is not None:
@@ -264,7 +272,7 @@ class Chain:
         raise Exception('the node did not answer')
 
     def node_argv(self, directory, port, extra):
-        return [os.path.join(self.bin, 'psinode-rs'), directory, '-l', os.path.join(directory, 'socket'),
+        return [os.path.join(self.bin, 'psinode-rs'), directory, '-l', node_socket(directory),
                 '-l', '127.0.0.1:%d' % port, '--host', 'psibase.localhost', '--p2p',
                 '--usage-metering', 'off', '--ui-events', 'off',
                 '--artifacts', os.path.join(self.args.cache, 'rs-artifacts')] + extra
@@ -391,7 +399,7 @@ class Chain:
             self.write_config(node['dir'])
             with open(node['key']) as f:
                 secret = f.read().strip()
-            peers = [self.socket] + [os.path.join(o['dir'], 'socket') for o in others[:i]]
+            peers = [self.socket] + [node_socket(o['dir']) for o in others[:i]]
             extra = ['-p', node['name'], '--key', secret] + self.state.get('extra', [])
             # a producer on a directory with no database has signed nothing
             if not os.path.exists(os.path.join(node['dir'], 'state')):
@@ -412,7 +420,7 @@ class Chain:
         for node in followers or []:
             self.write_config(node['dir'])
             extra = list(self.state.get('extra', []))
-            for peer in [self.socket] + [os.path.join(o['dir'], 'socket') for o in others or []]:
+            for peer in [self.socket] + [node_socket(o['dir']) for o in others or []]:
                 extra += ['--peer', peer]
             node['pid'] = self.spawn_node(node['dir'], self.node_argv(node['dir'], node['port'], extra), self.node_env())
             self.save()
@@ -436,7 +444,7 @@ class Chain:
         producers = [claim('prod', self.state['block_key'])] + [claim(o['name'], o['key']) for o in others]
         # every node at the producer's head before the set changes
         for o in others:
-            self.wait_head(os.path.join(o['dir'], 'socket'), o['pid'], self.head() - 1, 300)
+            self.wait_head(node_socket(o['dir']), o['pid'], self.head() - 1, 300)
         mode = 'BftConsensus' if a.consensus == 'bft' else 'CftConsensus'
         # (the sender of a transaction pays for it: `producers` needs fuel)
         def address(trustee, beneficiary, kind):
@@ -615,7 +623,7 @@ class Chain:
                 others = []
                 for o in self.state.get('others', []):
                     try:
-                        sock = os.path.join(o['dir'], 'socket')
+                        sock = node_socket(o['dir'])
                         other_set = admin_get(sock, '/native/admin/rs/state-delta-set', timeout=10) or {}
                         others.append([admin_get(sock, '/native/admin/rs/status', timeout=10)['head']['blockNum'], other_set.get('checkpoint')])
                     except Exception:
@@ -693,7 +701,7 @@ class Chain:
             if not [n for n in watched if n[0] not in pushed]:
                 raise SystemExit('--latency: the clients push to every node. Start a node nothing is pushed to (start --followers 1) or name fewer with --target')
             for n in watched:
-                sock = os.path.join(n[1], 'socket')
+                sock = node_socket(n[1])
                 behind = head0 - admin_get(sock, '/native/admin/rs/status', timeout=10)['head']['blockNum']
                 if behind > 2:
                     raise SystemExit('--latency: %s is %d blocks behind' % (n[0], behind))
@@ -736,7 +744,7 @@ class Chain:
             found = {}
             for n in nodes:
                 try:
-                    st = admin_get(os.path.join(n[1], 'socket'), '/native/admin/rs/status', timeout=10)
+                    st = admin_get(node_socket(n[1]), '/native/admin/rs/status', timeout=10)
                     found[n[0]] = (st['messagesReceived'], st['messagesSent'])
                 except Exception:
                     pass
@@ -1123,7 +1131,7 @@ class Chain:
         source, source_pid = self.socket, None
         if a.from_dir:
             source_pid, _ = self.follower(a.from_dir, [])
-            source = os.path.join(a.from_dir, 'socket')
+            source = node_socket(a.from_dir)
             self.wait_head(source, source_pid, self.head() - 1, 900)
         for way in a.ways.split(','):
             directory = os.path.join(self.work, 'sync-' + way)
@@ -1166,14 +1174,14 @@ class Chain:
                     t = time.time()
                     pid, argv = self.follower(directory, [])
                     out['then_node_start_seconds'] = time.time() - t
-                    took, _ = self.wait_head(os.path.join(directory, 'socket'), pid, self.head() - 1, 600)
+                    took, _ = self.wait_head(node_socket(directory), pid, self.head() - 1, 600)
                     out['then_to_the_head_seconds'] = took
                     if a.follow:
                         # ... and follows: its head against the producer's, every second
                         behind = []
                         for _ in range(a.follow):
                             time.sleep(1)
-                            behind.append(self.head() - admin_get(os.path.join(directory, 'socket'), '/native/admin/rs/status', timeout=10)['head']['blockNum'])
+                            behind.append(self.head() - admin_get(node_socket(directory), '/native/admin/rs/status', timeout=10)['head']['blockNum'])
                         out['following'] = {'seconds': a.follow, 'blocks_behind': {'max': max(behind), 'median': statistics.median(behind), 'last': behind[-1]}}
                 elif way == 'join':
                     # The node's own option: an empty database, the id of
@@ -1181,7 +1189,7 @@ class Chain:
                     # the set the producers attested and the block deltas
                     # after it from one node, then runs blocks.
                     nodes = self.nodes()
-                    source = os.path.join(nodes[a.source % len(nodes)][1], 'socket')
+                    source = node_socket(nodes[a.source % len(nodes)][1])
                     extra = ['--delta-sync-from', source, '--trusted-genesis', self.genesis()]
                     t = time.time()
                     pid, argv = self.follower(directory, extra, limit=a.limit)
@@ -1201,13 +1209,13 @@ class Chain:
                         out['bytes_fetched'] = int(m.group(5) or 0) + int(m.group(7))
                     out['attested'] = 'ATTESTED' in text and 'UNATTESTED' not in text
                     out['cpu_seconds'] = sum(cpu_seconds(pid) or (0, 0))
-                    took, _ = self.wait_head(os.path.join(directory, 'socket'), pid, self.head() - 1, 900)
+                    took, _ = self.wait_head(node_socket(directory), pid, self.head() - 1, 900)
                     out['then_to_the_head_seconds'] = took
                     if a.follow:
                         behind = []
                         for _ in range(a.follow):
                             time.sleep(1)
-                            behind.append(self.head() - admin_get(os.path.join(directory, 'socket'), '/native/admin/rs/status', timeout=10)['head']['blockNum'])
+                            behind.append(self.head() - admin_get(node_socket(directory), '/native/admin/rs/status', timeout=10)['head']['blockNum'])
                         out['following'] = {'seconds': a.follow, 'blocks_behind': {'max': max(behind), 'median': statistics.median(behind), 'last': behind[-1]}}
                 else:
                     extra = ['--block-proofs', 'none'] if way == 'replay-noproofs' else []
@@ -1215,7 +1223,7 @@ class Chain:
                     pid, argv = self.follower(directory, extra)
                     out['node_start_seconds'] = time.time() - t
                     marks = [m for m in (a.from_block - 1, a.to_block) if m and m > 0]
-                    took, seen = self.wait_head(os.path.join(directory, 'socket'), pid, target, a.limit, marks)
+                    took, seen = self.wait_head(node_socket(directory), pid, target, a.limit, marks)
                     out['seconds'] = time.time() - t
                     out['cpu_seconds'] = sum(cpu_seconds(pid) or (0, 0))
                     out['seconds_note'] = 'from starting the node to its head being the producer\'s head as it was at the start'
@@ -1227,7 +1235,7 @@ class Chain:
                         chain['through'], 'without their proofs: the sum of the proofs is subtracted' if extra else 'with proofs')
                     out['argv'] = argv[1:]
                 out['transactions_per_second'] = chain['transactions'] / out['seconds']
-                same, block = self.same_state(os.path.join(directory, 'socket'))
+                same, block = self.same_state(node_socket(directory))
                 out['same_state_as_producer'] = same
                 out['compared_at_block'] = block and int(block[:8], 16)
             except Exception as e:
