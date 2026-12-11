@@ -1301,8 +1301,7 @@ namespace psibase
       auto flags = static_cast<CallFlags>(flagsRaw);
       if (flags == CallFlags::runModeRpc || flags == CallFlags::runModeCallback)
       {
-         check(dbMode.isSync && !dbMode.isSubjective && !dbMode.indexThread,
-               "Can only change run mode in a transaction");
+         check(dbMode.isSync && !dbMode.isSubjective, "Can only change run mode in a transaction");
       }
       else if (flags != CallFlags::none)
       {

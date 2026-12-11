@@ -11,6 +11,7 @@
 #include <catch2/catch_all.hpp>
 
 #include <psibase/BlockContext.hpp>
+#include <psibase/CpuAccounting.hpp>
 #include <psibase/IndexThreads.hpp>
 #include <psibase/Socket.hpp>
 #include <psibase/TransactionContext.hpp>
@@ -20,12 +21,15 @@
 #include <psio/pssz.hpp>
 #include <psio/key.hpp>
 #include <psizam/utils.hpp>
+#include <psizam/wasmtime_backend.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <new>
@@ -577,13 +581,53 @@ TEST_CASE("A failure of the node is not the event's", "[index-events][node-failu
       auto     of = [&](auto&& e) { return isNodeFailure(std::make_exception_ptr(e), db); };
       CHECK(of(EngineFailure{"x"}));
       CHECK(of(TimeoutException{}));
+      CHECK(of(accounting::Cancelled{}));
       CHECK(of(TransactionDeferred{"x"}));
       CHECK(of(std::bad_alloc{}));
       CHECK(!of(std::runtime_error{"x"}));
       CHECK(!of(std::logic_error{"x"}));
    }
+   // What a call into a service ends with, as the engine's wrapper throws
+   // it and as the thread then sees it: the engine's own failure is told
+   // from what the code is or did
+   {
+      namespace wt = psizam::wasmtime;
+      auto engines = [](auto&& thrown)
+      {
+         try
+         {
+            try
+            {
+               throw thrown;
+            }
+            catch (...)
+            {
+               rethrowForIndexThread();
+            }
+         }
+         catch (const EngineFailure&)
+         {
+            return true;
+         }
+         catch (...)
+         {
+            return false;
+         }
+      };
+      CHECK(engines(wt::instantiation_error{"x"}));
+      CHECK(engines(wt::compile_cancelled{"x"}));
+      CHECK(engines(wt::error{"x"}));
+      CHECK(!engines(wt::trap{wt::trap_kind::other, "x"}));
+      CHECK(!engines(wt::host_memory_error{"x"}));
+      CHECK(!engines(wt::error{"no callable export named called"}));
+      CHECK(!engines(wt::error{"export called does not take the given arguments"}));
+      CHECK(!engines(wt::error{"export called does not have the requested signature"}));
+      // (a host function's)
+      CHECK(!engines(std::runtime_error{"x"}));
+   }
    const auto state = bench.state(moduleOf(lines, "kvPut-2-5"));
-   // The engine fails under the second event: the thread stops there
+   // The engine fails under the second event (its own error, in the call
+   // into the service): the thread stops there
    for (bool producing : {true, false})
    {
       auto block          = blockOn(state, producing);
@@ -598,19 +642,73 @@ TEST_CASE("A failure of the node is not the event's", "[index-events][node-failu
       // (the event that ended before it is the only one measured)
       CHECK(result.samples.size() == 1);
    }
-   // The store fails under the event's put
+   // The store's failure under a read or a write of a row is marked on
+   // the Database it was asked through, whichever call it was; nothing
+   // else an event ends with is told from its own failure by a type
+   {
+      const std::vector<char> key{'k'};
+      using Call = std::pair<const char*, std::function<void(Database&)>>;
+      const std::vector<Call> calls{
+          {"kvPutRaw", [&](Database& db) { db.kvPutRaw(DbId::events3, key, key); }},
+          {"kvRemoveRaw", [&](Database& db) { db.kvRemoveRaw(DbId::events3, key); }},
+          {"kvGetRaw", [&](Database& db) { db.kvGetRaw(DbId::events3, key); }},
+          {"kvContains", [&](Database& db) { db.kvContains(DbId::events3, key); }},
+          {"kvGreaterEqualRaw", [&](Database& db) { db.kvGreaterEqualRaw(DbId::events3, key, 0); }},
+          {"kvLessThanRaw", [&](Database& db) { db.kvLessThanRaw(DbId::events3, key, 0); }},
+          {"kvMaxRaw", [&](Database& db) { db.kvMaxRaw(DbId::events3, key); }},
+      };
+      for (const auto& [name, call] : calls)
+      {
+         INFO(name);
+         Database db{bench.database, bench.empty};
+         auto     session = db.startWrite(bench.writer);
+         call(db);
+         CHECK(!db.storeFailed());
+         db.failNextStoreCall();
+         CHECK_THROWS_AS(call(db), std::system_error);
+         CHECK(db.storeFailed());
+         // (once)
+         CHECK_NOTHROW(call(db));
+         // And an event that fails after it is the node's, whatever it
+         // failed with
+         CHECK(isNodeFailure(std::make_exception_ptr(std::runtime_error{"x"}), db));
+      }
+   }
+   // The store fails under the second event's put: its first call of the
+   // store (the instance is the first event's, so nothing is read for it)
    for (bool producing : {true, false})
    {
       auto block           = blockOn(state, producing);
+      block.storageFailsAt = 1;
+      auto result = bench.partition.runRequests(3, block, std::vector{request(0), request(1)});
+      INFO(result.invalid.value_or("(valid)"));
+      CHECK(startsWith(result.invalid,
+                       "index thread 3 could not run: the store failed (as a test asked)"));
+      CHECK(result.events == 2);
+      CHECK(result.failed == 0);
+      CHECK(!block.failed.test(1));
+      CHECK(!result.revision);
+      CHECK(result.samples.size() == 1);
+   }
+   // Under the first event it fails where the service's code is read
+   {
+      auto block           = blockOn(state);
       block.storageFailsAt = 0;
       auto result          = bench.partition.runRequests(3, block, std::vector{request(0)});
       INFO(result.invalid.value_or("(valid)"));
-      CHECK(startsWith(result.invalid, "index thread 3 could not run: "));
-      CHECK(result.invalid.value_or("").find("the store failed") != std::string::npos);
+      CHECK(startsWith(result.invalid, "index thread 3 could not run: the store failed"));
       CHECK(result.failed == 0);
       CHECK(!block.failed.test(0));
-      CHECK(!result.revision);
       CHECK(result.samples.empty());
+   }
+   // An event that asks nothing of the store has nothing to fail with
+   {
+      auto block           = blockOn(bench.state(moduleOf(lines, "empty")));
+      block.storageFailsAt = 1;
+      auto result = bench.partition.runRequests(3, block, std::vector{request(0), request(1)});
+      INFO(result.invalid.value_or("(valid)"));
+      CHECK(!result.invalid);
+      CHECK(result.samples.size() == 2);
    }
    // And the same block when the cause is gone
    {
@@ -621,10 +719,43 @@ TEST_CASE("A failure of the node is not the event's", "[index-events][node-failu
       CHECK(result.failed == 0);
       CHECK(result.revision);
    }
-   // A trial run says so by throwing
+   // A thread that cannot have its context: no event is tried, and a
+   // trial run says so by throwing
    {
-      std::vector<std::pair<std::uint32_t, IndexRequest>> none;
+      const std::vector<std::pair<std::uint32_t, IndexRequest>> none, one{{3, request(0)}};
       CHECK(bench.partition.trial(state, blockNum, blockTime, none).empty());
+      IndexPartition without{[](bool) -> std::unique_ptr<SystemContext>
+                             { throw std::runtime_error("no context to be had"); }};
+      auto           block  = blockOn(state);
+      auto           result = without.runRequests(3, block, std::vector{request(0)});
+      CHECK(result.invalid == "index thread 3 could not run: no context to be had");
+      CHECK(result.samples.empty());
+      CHECK(!block.failed.test(0));
+      CHECK_THROWS_WITH(without.trial(state, blockNum, blockTime, one),
+                        "index thread 3 could not run: no context to be had");
+      CHECK(without.trial(state, blockNum, blockTime, none).empty());
+      IndexPartition null{[](bool) { return std::unique_ptr<SystemContext>{}; }};
+      result = null.runRequests(3, block, std::vector{request(0)});
+      CHECK(result.invalid ==
+            "index thread 3 could not run: an index thread has no system context");
+      // Gas is counted on threads 2 and 3 and not on thread 1: a context
+      // whose module cache is the other kind is refused
+      IndexPartition swapped{[&](bool metered)
+                             {
+                                return std::make_unique<SystemContext>(SystemContext{
+                                    bench.database,
+                                    metered ? WasmCache(16) : WasmCache::metered(16, nullptr),
+                                    {},
+                                    std::make_shared<WatchdogManager>(),
+                                    std::make_shared<Sockets>(bench.database)});
+                             }};
+      result = swapped.runRequests(3, block, std::vector{request(0)});
+      CHECK(result.invalid == "index thread 3 could not run: an index thread that counts gas "
+                              "needs a metered module cache");
+      result = swapped.runRequests(1, block, std::vector{request(0, 0)});
+      CHECK(result.invalid == "index thread 1 could not run: the index thread of the services "
+                              "that cannot fail counts no gas: its module cache is not a "
+                              "metered one");
    }
    // A thread that is none
    {

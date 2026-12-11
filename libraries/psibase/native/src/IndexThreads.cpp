@@ -196,8 +196,13 @@ namespace psibase
          Context made;
          made.system = make(metered);
          check(made.system != nullptr, "an index thread has no system context");
-         check(made.system->wasmCache.isMetered() == metered,
-               "an index thread for index requests needs a metered module cache, and only it");
+         if (metered)
+            check(made.system->wasmCache.isMetered(),
+                  "an index thread that counts gas needs a metered module cache");
+         else
+            check(!made.system->wasmCache.isMetered(),
+                  "the index thread of the services that cannot fail counts no gas: its module "
+                  "cache is not a metered one");
          made.writer = made.system->sharedDatabase.createWriter();
          made.owned  = made.system->sharedDatabase.createOwnedWriter();
          slot        = std::move(made);
@@ -267,7 +272,6 @@ namespace psibase
             const std::uint64_t gas =
                 cannotFail ? std::numeric_limits<std::uint64_t>::max() : request.gas;
             std::exception_ptr error;
-            block.db.clearStoreFailure();
             try
             {
                // The event's own database transaction: kept if the event
@@ -282,9 +286,9 @@ namespace psibase
                                                                      .blockNum  = shared.blockNum,
                                                                      .blockTime = shared.time});
                if (shared.storageFailsAt == request.eventNum)
-                  block.db.failNextPut();
+                  block.db.failNextStoreCall();
                if (shared.engineFailsAt == request.eventNum)
-                  throw EngineFailure("the engine failed (as a test asked)");
+                  run.context.engineFailsNext = true;
                run.context.execAgain(gas, action);
                session.commit();
             }
@@ -292,6 +296,9 @@ namespace psibase
             {
                error = std::current_exception();
             }
+            // (a test's failure is this event's or nobody's)
+            if (shared.storageFailsAt == request.eventNum)
+               block.db.failNextStoreCall(false);
             const std::uint64_t used = gas - std::min(run.context.fuel.value_or(gas), gas);
             out.gasUsed += used;
             const bool nodeFailed = error && isNodeFailure(error, block.db);
@@ -369,7 +376,6 @@ namespace psibase
             const auto rootBefore = block.indexRoot;
             Running&   run        = instanceOf(service);
             std::exception_ptr error;
-            block.db.clearStoreFailure();
             try
             {
                auto session = block.db.startWrite(ctx.writer);

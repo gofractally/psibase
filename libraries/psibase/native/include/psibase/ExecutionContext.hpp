@@ -329,6 +329,14 @@ namespace psibase
    {
       using std::runtime_error::runtime_error;
    };
+   // The exception in flight (call it in a handler), as an index thread
+   // must see what a call into a service ended with: the engine's own
+   // failure as EngineFailure, everything else as it is. A trap, a pointer
+   // outside the service's memory and an export that is missing or is not
+   // the function the node calls are what the code is or did; an exception
+   // of a host function is neither the engine's nor changed here. (Of the
+   // wasmtime engine: no other runs an index service.)
+   [[noreturn]] void rethrowForIndexThread();
 
    struct DbMode
    {

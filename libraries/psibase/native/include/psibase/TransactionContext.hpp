@@ -43,6 +43,9 @@ namespace psibase
       // is given and nothing is read. A service that runs under a gas
       // limit calls no other service.
       std::optional<std::uint64_t> fuel;
+      // For a test: the engine fails under the next call into a service,
+      // once (the engine's own error, where the node would meet one).
+      bool engineFailsNext = false;
       // How many calls are open below the action the node started
       // (ConfigRow::maxCallDepth, gofractally/psibase#2409)
       std::uint32_t                       callDepth = 0;

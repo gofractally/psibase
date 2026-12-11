@@ -1138,8 +1138,9 @@ namespace psibase
       // A call of the store under a read or a write of a row ended in an
       // exception (Database::storeFailed)
       bool storeFailed = false;
-      // For a test: the next kvPutRaw fails as the store would
-      bool failNextPut = false;
+      // For a test: the next call through `stored` fails as the store
+      // would
+      bool failNextStoreCall = false;
       // What a read or a write of a row asks of the store. An exception
       // from here is the store's (an I/O error, a damaged file, no room, a
       // budget that ran out) and not a refusal of what the caller asked:
@@ -1149,6 +1150,12 @@ namespace psibase
       {
          try
          {
+            if (failNextStoreCall) [[unlikely]]
+            {
+               failNextStoreCall = false;
+               throw std::system_error(std::make_error_code(std::errc::io_error),
+                                       "the store failed (as a test asked)");
+            }
             return f();
          }
          catch (...)
@@ -1680,13 +1687,9 @@ namespace psibase
    {
       return impl->storeFailed;
    }
-   void Database::clearStoreFailure()
+   void Database::failNextStoreCall(bool on)
    {
-      impl->storeFailed = false;
-   }
-   void Database::failNextPut()
-   {
-      impl->failNextPut = true;
+      impl->failNextStoreCall = on;
    }
 
    void Database::logWrites(bool on)
@@ -1795,9 +1798,6 @@ namespace psibase
              impl->stored(
                  [&]
                  {
-                    if (std::exchange(impl->failNextPut, false))
-                       throw std::system_error(std::make_error_code(std::errc::io_error),
-                                               "the store failed (as a test asked)");
                     if (impl->keptAside(db))
                        impl->put(session, db, k, value);
                     else
