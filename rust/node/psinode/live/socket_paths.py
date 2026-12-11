@@ -28,6 +28,35 @@ SOCKET_PATH_LIMIT = 103
 SOCKET_PATH_BELOW = 45
 
 
+def finish(work, passed, keep=False, spare=()):
+    """What every live script does with its --work as it ends. After a
+    run that passed, everything under it is removed (the nodes'
+    databases are most of it), unless --keep was given; the directory
+    itself stays, empty. After a run that failed, nothing is removed and
+    the path is printed. `spare` are paths that are never removed (a
+    script's --out, when it is under --work)."""
+    if not os.path.isdir(work):
+        return
+    if not passed or keep:
+        print('the node directories are kept: %s' % work, flush=True)
+        return
+    import shutil
+    kept = [os.path.realpath(path) for path in spare if path]
+    for name in os.listdir(work):
+        path = os.path.join(work, name)
+        real = os.path.realpath(path)
+        if any(k == real or k.startswith(real + os.sep) for k in kept):
+            continue
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+    print('the node directories under %s are removed (--keep keeps them)' % work, flush=True)
+
+
 def work_path(given):
     real = os.path.realpath(given)
     short = os.path.abspath(given)

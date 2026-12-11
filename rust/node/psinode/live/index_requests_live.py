@@ -105,6 +105,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import socket_paths  # noqa: E402
 import tps_bench  # noqa: E402
 
 INDEX_SERVICES = ['idxa', 'idxb', 'idxfail', 'idxtree', 'idxslow']
@@ -136,12 +137,14 @@ def main():
     parser.add_argument('--wasm', required=True, help='the directory write_live_services wrote')
     parser.add_argument('--work', required=True, help='scratch directory (must not exist or be empty)')
     parser.add_argument('--cache')
+    parser.add_argument('--keep', action='store_true', help='keep the node directories after a run that passed')
     parser.add_argument('--count', type=int, default=40)
     parser.add_argument('--slow', type=int, default=6)
     parser.add_argument('--more', type=int, default=10, help='transactions after the snapshot')
     parser.add_argument('--service-threads', type=int, default=4)
     args = parser.parse_args()
     args.load, args.replay = '/usr/bin/false', None
+    cache_given = bool(args.cache)
     args.cache = args.cache or os.path.join(args.work, 'cache')
     os.environ['PSINODE_INDEX_THREADS'] = 'threads'
     bench = tps_bench.Bench(args)
@@ -551,6 +554,7 @@ def main():
     report['checks'] = ok
     report['load_average_end'] = os.getloadavg()
     print(json.dumps(report, indent=1))
+    socket_paths.finish(args.work, bool(ok) and all(ok.values()), args.keep, [args.cache] if cache_given else [])
     sys.exit(0 if ok and all(ok.values()) else 1)
 
 

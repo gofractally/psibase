@@ -36,6 +36,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import socket_paths  # noqa: E402
 from state_deltas_live import Node, same_state, wait  # noqa: E402
 
 AGAIN = 'made the state delta of the head again'
@@ -72,6 +73,7 @@ def main():
     parser.add_argument('--build', required=True)
     parser.add_argument('--psinode-rs', required=True)
     parser.add_argument('--work', required=True)
+    parser.add_argument('--keep', action='store_true', help='keep the node directories after a run that passed')
     parser.add_argument('--late-ms', type=int, default=700)
     parser.add_argument('--packages', nargs='*', default=['Minimal', 'Explorer', 'AuthSig'])
     args = parser.parse_args()
@@ -180,6 +182,7 @@ def main():
     finally:
         for node in nodes:
             node.stop()
+    socket_paths.finish(args.work, not failures, args.keep)
     print('FAILED: %d' % len(failures) if failures else 'PASSED')
     sys.exit(1 if failures else 0)
 

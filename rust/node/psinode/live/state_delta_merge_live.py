@@ -41,6 +41,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import socket_paths  # noqa: E402
 from state_deltas_live import Node, same_state, unix_get, wait  # noqa: E402
 
 FAN_OUT, LOWEST_LEVEL = 4, 1
@@ -81,6 +82,7 @@ def main():
     parser.add_argument('--build', required=True)
     parser.add_argument('--psinode-rs', required=True)
     parser.add_argument('--work', required=True)
+    parser.add_argument('--keep', action='store_true', help='keep the node directories after a run that passed')
     parser.add_argument('--packages', nargs='*', default=['Minimal', 'Explorer', 'AuthSig'])
     # bytes a block: small, so that the merges of the boot's deltas take
     # their place several checkpoints after they are decided
@@ -242,6 +244,7 @@ def main():
         stop_load.set()
         for n in nodes:
             n.stop()
+    socket_paths.finish(args.work, not failures, args.keep)
     print('FAILED: %d' % len(failures) if failures else 'PASSED')
     sys.exit(1 if failures else 0)
 

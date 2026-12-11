@@ -365,6 +365,7 @@ def main():
     parser.add_argument('--kind', choices=['rust', 'cpp'], default='rust')
     parser.add_argument('--work', required=True, help='a new or empty scratch directory with a short path')
     parser.add_argument('--out', required=True, help='where the report and the nodes\' logs go')
+    parser.add_argument('--keep', action='store_true', help='keep the node directories after a run that passed')
     parser.add_argument('--artifacts', help='psinode-rs: where compiled services are kept between its starts')
     args = parser.parse_args()
     os.makedirs(args.work, exist_ok=True)
@@ -372,7 +373,9 @@ def main():
         raise SystemExit('%s is not empty' % args.work)
     run = Run(args)
     signal.signal(signal.SIGTERM, lambda *_: (run.stop_all(), sys.exit(1)))
-    sys.exit(run.run())
+    status = run.run()
+    socket_paths.finish(args.work, status == 0, args.keep, [args.out, args.artifacts])
+    sys.exit(status)
 
 
 if __name__ == '__main__':

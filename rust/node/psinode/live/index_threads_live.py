@@ -36,6 +36,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import socket_paths  # noqa: E402
 import tps_bench  # noqa: E402
 
 QUERY = b'SELECT COUNT(*) AS n FROM "history.tokens.transferred"'
@@ -135,6 +136,7 @@ def main():
     parser.add_argument('--psinode-rs', required=True)
     parser.add_argument('--load', required=True, help='psibase-load')
     parser.add_argument('--work', required=True, help='scratch directory (must not exist or be empty)')
+    parser.add_argument('--keep', action='store_true', help='keep the node directories after a run that passed')
     parser.add_argument('--cache', help='compiled services, kept between runs (default: <work>/cache)')
     parser.add_argument('--modes', default='off,inline,threads')
     parser.add_argument('--seconds', type=int, default=20)
@@ -151,6 +153,7 @@ def main():
     parser.add_argument('--tables', default='history.nft.ownerChange,history.tokens.transferred')
     args = parser.parse_args()
     args.replay = None
+    cache_given = bool(args.cache)
     args.cache = args.cache or os.path.join(args.work, 'cache')
     reports = []
     for mode in args.modes.split(','):
@@ -160,11 +163,13 @@ def main():
         numbers = [r for r in reports if any(isinstance(n, int) and n > 0 for n in r['rows'].values())]
         same = all(r['rows'] == reports[0]['rows'] and r['index_failures_logged'] == 0 for r in reports)
         print('the history index after the boot is %s in %s' % ('the same' if same else 'NOT the same', args.modes))
+        socket_paths.finish(args.work, same and len(numbers) == len(reports), args.keep, [args.cache] if cache_given else [])
         sys.exit(0 if same and len(numbers) == len(reports) else 1)
     for r in reports:
         print('%-8s %s: %6d accepted, %6d indexed; %7.0f transfers/s in the window; node %.2f cores; load %.1f'
               % (r['mode'], 'ok  ' if r['ok'] else 'FAIL', r['client_accepted'], r['indexed'],
                  r['accepted_per_second_in_window'], r['node_cores_used'], r['load_average'][0]))
+    socket_paths.finish(args.work, all(r['ok'] for r in reports), args.keep, [args.cache] if cache_given else [])
     sys.exit(0 if all(r['ok'] for r in reports) else 1)
 
 

@@ -66,6 +66,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import socket_paths  # noqa: E402
+
 HOST = 'x-admin.psibase.localhost'
 
 CONFIG = '''# psinode-rs: the config file of the admin-config live test
@@ -414,6 +417,7 @@ def main():
     parser.add_argument('--psinode-rs', required=True)
     parser.add_argument('--work', required=True, help='scratch directory (short: it holds unix sockets)')
     parser.add_argument('--out', required=True, help='where the node log and the report go')
+    parser.add_argument('--keep', action='store_true', help='keep the node directories after a run that passed')
     parser.add_argument('--artifacts', help='where the node keeps compiled services (default: in its directory)')
     parser.add_argument('--old-x-admin', action='store_true',
                         help='the x-admin of --build stops a node on a key it does not know: leave that key out')
@@ -437,8 +441,10 @@ def main():
             print(test.log()[-20000:], flush=True)
         except OSError:
             pass
+        socket_paths.finish(args.work, False, args.keep, [args.out])
         print('FAILED: %d of %d checks' % (len(failed), len(test.checks)), flush=True)
         return 1
+    socket_paths.finish(args.work, True, args.keep, [args.out])
     print('PASSED: %d checks' % len(test.checks), flush=True)
     return 0
 

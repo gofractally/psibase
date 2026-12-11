@@ -66,6 +66,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
 sys.path.insert(0, HERE)
+import socket_paths  # noqa: E402
 from state_deltas_live import same_state, unix_get, wait  # noqa: E402
 from state_delta_merge_live import deltas_dir, sets_of, the_set  # noqa: E402
 import delta_join_live  # noqa: E402
@@ -1074,6 +1075,7 @@ def main():
     parser.add_argument('--build', required=True)
     parser.add_argument('--psinode-rs', required=True)
     parser.add_argument('--work', required=True)
+    parser.add_argument('--keep', action='store_true', help='keep the node directories after a run that passed')
     parser.add_argument('--phases', default='one,seven,keys')
     parser.add_argument('--pythonpath', default=os.path.join(ROOT, 'external', 'psio', 'python', 'src'),
                         help="where PSIO's Python package is")
@@ -1118,6 +1120,7 @@ def main():
         print('join times (what; the join itself; from the start of the process to its first answer; bytes of deltas taken):')
         for what, join, up, size in live.times:
             print('      %-60s %6.2f s %6.1f s %12d' % (what, join, up, size))
+    socket_paths.finish(args.work, not live.failures, args.keep)
     print('FAILED: %d' % len(live.failures) if live.failures else 'PASSED')
     sys.exit(1 if live.failures else 0)
 
