@@ -24,6 +24,12 @@ A node that is the leader when it is told to stop:
    first.
 4. It closes its links with the close code `shutdown`.
 
+A second SIGTERM or SIGINT while the node is stopping does nothing: it
+does not cut the stop short and does not kill the node. The stop is
+bounded without it: step 3 by 2 seconds (`LAST_BLOCK_LIMIT`), and closing
+the links and stopping the node's subsystems by 2 seconds more
+(`SHUTDOWN_LIMIT`; both in `psinode/src/run.rs`).
+
 Without the leave message this changes nothing on the wire.
 
 ## 2. The leave message

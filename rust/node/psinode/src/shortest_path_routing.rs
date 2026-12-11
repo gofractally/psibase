@@ -672,9 +672,9 @@ impl Node {
             // It is held here to what it is held to where it arrives
             // (`check_producer_message`): a relay does not carry what
             // names no producer of the schedule, or a claim that is not
-            // that producer's. (The C++ node has no `validate_message`
-            // for it and forwards it to nobody: there it reaches
-            // neighbours only.)
+            // that producer's. (The C++ node's twin does the same:
+            // `check_claim` and `validate_message` for it in
+            // `blocknet.hpp`.)
             Message::WasmProducer(m) => match self.check_producer_message(m) {
                 Ok(()) => Verdict::Now,
                 Err(e) => {

@@ -1,5 +1,5 @@
-//! The node's records for a light client of the chain (Rust only; see
-//! `LIGHT-RECORDS.md`): three node-local tables that a privileged service
+//! The node's records for a light client of the chain (see
+//! `LIGHT-RECORDS.md`; the C++ node's twin has the same tables): three node-local tables that a privileged service
 //! reads outside blocks (`db_mode::check_db_access`) and only this module
 //! writes.
 //!

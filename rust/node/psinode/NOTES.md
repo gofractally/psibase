@@ -2373,7 +2373,7 @@ producer) sent in the recording of the same traffic
 | `RouteUpdateMessage` | to a new peer for every selected route; to every peer when a route is selected, changes or is lost (a retraction has an infinite metric). Never for itself |
 | `RouteSeqnoRequest` | to every peer when the last feasible route to a producer is lost; forwarded toward the producer otherwise |
 | `StateChecksumMessage` | every one received whose signature is new: to **every** peer, the sender included, after the block |
-| `RoutingEnvelope` | forwarded along the selected route if its content is a confirm, a vote request or response, a prepare, a commit (signature verified first; prepare and commit after the block), or a state checksum; and, on the Rust node, a `WasmProducerMessage` (a service's message for the producers: signature verified first, forwarded at once, never back to the peer it came from; the C++ node does not forward it). Anything else in an envelope is not forwarded ("Wrong message type") |
+| `RoutingEnvelope` | forwarded along the selected route if its content is a confirm, a vote request or response, a prepare, a commit (signature verified first; prepare and commit after the block), or a state checksum; and a `WasmProducerMessage` (a service's message for the producers: signature verified first, forwarded at once, never back to the peer it came from; the C++ node's twin forwards it the same way). Anything else in an envelope is not forwarded ("Wrong message type") |
 | `BlockMessage` | to a ready peer that is behind |
 | `BlockHeaderMessage`, `SnapshotPartMessage`, `SnapshotVerifyMessage` (T26) | to a peer whose committed hello is below this node's block log start (only a node that itself started from a snapshot has one), and to every ready peer when this node loads a snapshot: the consensus-change headers up to the last signed snapshot, its rows, its signatures |
 | `PrepareMessage`, `CommitMessage` | those held for a block, to a peer when it gets or sends that block (`post_send_block`) |
@@ -3008,8 +3008,8 @@ Most serious first.
    feasibility condition), and such an envelope is besides never sent
    back to the peer it came from. The sender counts the producers of the
    schedule it has no route to (`Stats::producer_messages_unrouted`) and
-   says so at most once in ten seconds. A C++ relay in the path still
-   drops it.
+   says so at most once in ten seconds. A C++ relay in the path
+   forwards it too (its twin: `validate_message` in `blocknet.hpp`).
    The plan's 4.8 lists types 35 to 40 and 42 as forwarded; 40 is not.
 4. **`ForkDb::insert` leaves a block in `blocks` when making its header
    state throws** (`:840-858`: only the signature check is in the `try`):

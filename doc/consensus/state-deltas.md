@@ -9,8 +9,8 @@ first version: what the bytes are, what names them, and what a node does
 with the header member. The design and its reasons are in
 `doc/src/psibase/snapshots.md`, "Proposed: state deltas".
 
-**State:** a prototype in the Rust node. The C++ node has no state deltas:
-a block of one node is not a block of the other while this stands. The
+**State:** both nodes implement it: the Rust node, and the C++ node in
+its twin of header v2 (the bytes, the header member, the join). The
 vectors are `vectors/state-deltas.json`. The header with this member and
 `trxHash` (block sections), its id and its vectors are in `header-v2.md`,
 with the one list of what the C++ node builds.
@@ -76,8 +76,12 @@ StateDeltaRef {
    blocks. The error is not hidden and not repeated every second:
 
    - the log has `Failed to start a block: <error>` at the first
-     failure, then no sooner than 1 s after that line, then 2 s, 4 s and
-     so on, doubling up to 60 s, each with
+     failure, and then again at lengthening intervals: no sooner than
+     1 s after that line, then 2 s, 4 s and so on, doubling up to 60 s.
+     What is promised is that: intervals that lengthen and are capped at
+     a minute, and the count of attempts in each line. The exact
+     instants are not (a line is written at an attempt, and attempts are
+     at block times). Each later line has
      `(<K> attempts failed in <S> s; the node tries again at each block time)`;
      and when a block starts again, one line
      `A block starts again (block <N>), after <K> attempts failed in <S> s. The last error was: <error>`;
@@ -91,7 +95,7 @@ StateDeltaRef {
      then on, with no line in the log; if it leads again and fails
      again, that is a new failure with its own `since` and count.
 
-   Both nodes retry; the log schedule and the status member
+   Both nodes retry; the log schedule (as promised above) and the status member
    `blockStartFailure` (`error`, `since`, `attempts`) are what the C++
    node takes from here. Tests: `consensus_sim`,
    `cft::a_leader_that_cannot_start_a_block_tries_again_and_says_so_less_and_less`

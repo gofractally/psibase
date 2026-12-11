@@ -2319,15 +2319,13 @@ the tests, not a leak in the node.
     state delta too ([With header v2](#with-header-v2)).
 30. **No package can name a root service.** The live run uses a test-only
     privileged service to write `eventRootService`.
-32. **`rust/psibase/tests/psio_twins.rs` fails on this branch, at `DbId`
-    and at `StateChecksum`.** Rust declares `events1` to `events3` (17,
-    18, 19) in `DbId` and the member `eventsRoots` in `StateChecksum`; the
-    C++ declarations have neither, so the schemas differ. The test has no
-    list of expected differences, and I did not weaken it. It stops at the
-    first difference (`StateChecksum`; `DbId` is the next). It passes when
-    the C++ twin has both and `rust-twins.json` is written again.
-    `IndexConfigRow` and `EventsRoots` are not in the C++ fixture, so the
-    test does not see them until C++ declares them.
+32. **`rust/psibase/tests/psio_twins.rs`: closed by the C++ twin.** The
+    test failed at `DbId` and at `StateChecksum` while the C++
+    declarations had neither `events1` to `events3` (17, 18, 19) nor the
+    member `eventsRoots`. The C++ node's twin of header v2 declares both
+    (`db.hpp`, `SnapshotHeader.hpp`: `serviceRoot`, `nativeRoot`,
+    `eventsRoots`, `headDelta`) and brings `rust-twins.json` written
+    again.
 31. **The tester (`psitest-rs`) indexes** (built 2026-12-09; see
     [The tester](#the-tester-psitest-rs-built)). It works at the join, on
     one thread, as a node with `PSINODE_INDEX_THREADS=inline`. A test

@@ -1360,7 +1360,7 @@ pub fn install_native_endpoints(http: &mut psinode_http::handle_request::HttpCon
         prover.get_claims(&mut claims);
         psio::to_ijson(&claims).into_bytes()
     }));
-    // Rust only.
+    // `POST /native/admin/keys/prove` (the C++ node's twin has it too).
     let prover = hooks.prover.clone();
     http.prove_key = Some(Box::new(move |_, json| prove_key_answer(&*prover, &json)));
     // main.cpp:2157-2254

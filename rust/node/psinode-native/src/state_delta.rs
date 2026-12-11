@@ -14,7 +14,7 @@
 //! `state_deltas.rs` makes a block's delta from the writes of a block and
 //! applies one to a database.
 //!
-//! There is no C++ twin yet. The vectors both nodes are to read are
+//! The C++ node has its twin. The vectors both nodes read are
 //! `doc/consensus/vectors/state-deltas.json`.
 
 use psibase::{Checksum256, DbId, StateDeltaRef};

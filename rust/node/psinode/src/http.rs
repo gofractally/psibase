@@ -46,11 +46,12 @@
 //! from `<prefix>/share/psibase/packages`, as the C++ node installs them
 //! (`initialize_database`).
 //!
-//! The Rust node's own status report is three targets the C++ does not have,
-//! `/native/admin/rs/status`, `/native/admin/rs/state-checksum` and
-//! `/native/admin/rs/sockets`
-//! (`HttpConfig::extra_get`: looked at after every C++ target, and under
-//! `/native/`, which no service route can take).
+//! The Rust node's own status report is three targets,
+//! `/native/admin/rs/status` (the C++ node's twin serves it too),
+//! `/native/admin/rs/state-checksum` and `/native/admin/rs/sockets` (it
+//! serves neither). They are `HttpConfig::extra_get`: looked at after
+//! every C++ target, and under `/native/`, which no service route can
+//! take.
 
 use crate::settings::Settings;
 use psinode_http::handle_request::HttpConfig;

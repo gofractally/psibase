@@ -18,9 +18,8 @@ The header also has `previousDelta` (state deltas), after `authCode`:
 the one list of what the C++ node builds. What this file says of the
 header holds with that member added at the end.
 
-Status: the Rust node implements all of it but section 7. The C++ node has
-the Merkle root (`TransactionInfo`, `BlockContext.cpp`), and no chain made by
-one node is accepted by the other until it implements this too.
+Status: the Rust node implements all of it but section 7. The C++ node
+implements it too, in its twin of header v2 (`trxHash`).
 
 ## 1. The block
 
