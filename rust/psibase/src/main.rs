@@ -383,6 +383,16 @@ enum FilesCommand {
     /// that changes only pages sets no code. Deploying an earlier folder
     /// again is the roll-back.
     Deploy(FilesArgs),
+
+    /// List a deployed app folder in the app store, or bring its listing up to date
+    ///
+    /// Reads profile.json of the directory (the app's name, one line and
+    /// category) and sends the store's `list` action as the app's account.
+    /// The folder must be the one that is deployed: the store lists an app
+    /// only with the site it has now. Send it after every deploy. A
+    /// directory with no app.json is a listing only, for an account whose
+    /// site was not deployed from a folder.
+    List(FilesArgs),
 }
 
 #[derive(Args, Debug)]
@@ -1798,6 +1808,33 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
     Ok(())
 }
 
+async fn files_list(args: &FilesArgs) -> Result<(), anyhow::Error> {
+    use psibase::app_folder::APP_MANIFEST;
+    use psibase::app_profile::{AppProfile, APP_PROFILE};
+    use psibase::services::appstore;
+    let client = build_client(&args.node_args.proxy).await?;
+    let folder = local_folder(args)?;
+    let account = args.sender;
+    // An app folder: the site it deploys. A folder with no manifest holds
+    // a listing only (an app installed as a package): the store ties it
+    // to the site the account has.
+    let site = match &folder.manifest {
+        Some(manifest) => match manifest.site_folder() {
+            Some(site) => site.to_string(),
+            None => return Err(anyhow!("{APP_MANIFEST} of {} names no site: the store lists only apps with a site deployed", args.dir.display())),
+        },
+        None => String::new(),
+    };
+    let Some((_, bytes)) = folder.files.iter().find(|(name, _)| name.strip_prefix('/') == Some(APP_PROFILE)) else {
+        return Err(anyhow!("{} has no {APP_PROFILE}: the app's name, one line and category, as the store lists it", args.dir.display()));
+    };
+    let profile = AppProfile::parse(std::str::from_utf8(bytes).map_err(|_| anyhow!("{APP_PROFILE} is not text"))?)?;
+    let action = appstore::Wrapper::pack_from(account).list(folder.path.clone(), site, profile.name.clone(), profile.line.clone(), profile.category.clone());
+    send_actions(args, &client, vec![action]).await?;
+    println!("{}: {account} is listed in the app store from {account}{} ({})", profile.name, folder.path, profile.category);
+    Ok(())
+}
+
 async fn publish(args: &PublishArgs) -> Result<(), anyhow::Error> {
     let mut client = build_client(&args.node_args.proxy).await?;
 
@@ -3140,6 +3177,7 @@ async fn main() -> Result<(), anyhow::Error> {
         Command::Publish(args) => publish(&args).await?,
         Command::Files(FilesCommand::Upload(args)) => files_upload(&args).await?,
         Command::Files(FilesCommand::Deploy(args)) => files_deploy(&args).await?,
+        Command::Files(FilesCommand::List(args)) => files_list(&args).await?,
         Command::Install(args) => install(&args).await?,
         Command::Upgrade(args) => upgrade(&args).await?,
         Command::List(args) => list(args).await?,

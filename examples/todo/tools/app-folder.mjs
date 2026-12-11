@@ -8,6 +8,9 @@
 //     client-plugin.wasm     the client plugin, fetched as /client-plugin.wasm
 //     cli.view.wasm          the terminal view, fetched as /cli.view.wasm
 //     _csp                   the site's content policy, on one line
+//   profile.json             the app's profile, as the app store lists it
+//   terms-of-service.md      its terms of service, shown by the store
+//   appstore/                its listing: listing.md, img/icon.svg, img/screenshot-<n>.png
 //
 // The two services are taken OUT OF THE PACKAGE, so that the folder holds
 // byte for byte the code `cargo psibase` built and the tests ran.
@@ -37,3 +40,10 @@ cpSync("site/dist", join(folder, "site"), { recursive: true });
 writeFileSync(join(folder, "site", "_csp"), app.site["content-policy"]);
 
 copyFileSync("app.json", join(folder, "app.json"));
+
+// The app's listing in the app store: its profile, and the folder
+// `appstore` (the description, the icon, the screenshots). Deploy does
+// nothing with them; `psibase files list` reads profile.json.
+copyFileSync("profile.json", join(folder, "profile.json"));
+copyFileSync("terms-of-service.md", join(folder, "terms-of-service.md"));
+cpSync("appstore", join(folder, "appstore"), { recursive: true });

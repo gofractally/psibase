@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="NAME OF THE APP">
+<!-- THE TEMPLATE. Full-bleed square: the store cuts the corners, do not draw them.
+     Background: one flat colour or a two-stop gradient from top to bottom.
+     The shape: ONE, inside the safe area (x and y from 24 to 96), strokes 6 or thicker.
+     Remove the guides (the group below) before shipping. At most 3,072 bytes. -->
+<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4aa8ff"/><stop offset="1" stop-color="#1565e6"/></linearGradient></defs>
+<rect width="120" height="120" fill="url(#g)"/>
+<g fill="none" stroke="#fff" stroke-width=".5" opacity=".6"><rect x="24" y="24" width="72" height="72"/><circle cx="60" cy="60" r="36"/><path d="M60 0v120M0 60h120"/></g>
+</svg>

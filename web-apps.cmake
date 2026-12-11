@@ -52,6 +52,7 @@ set(UI_PROJECTS
     user/Tokens/ui:Tokens_js
     user/Escrow/ui:Escrow_js
     user/Ipfs/ui:Ipfs_js
+    user/AppStore/ui:AppStore_js
     user/Bridge/ui:Bridge_js
     user/Contacts/ui:Contacts_js
     system/VirtualServer/ui:VServer_js

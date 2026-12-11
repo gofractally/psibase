@@ -43,6 +43,8 @@ The folder:
 ```
 todo/
   app.json            the app's account name, and what the folder to deploy holds
+  profile.json        the app's name, one line and category, as the app store lists it
+  appstore/           its listing in the store: listing.md, img/icon.svg, img/screenshot-<n>.png
   build.sh            builds everything; ./build.sh test runs every test
   Cargo.toml          the Rust workspace, and the package description
   service/            the service              -> service.wasm
@@ -66,6 +68,8 @@ todo/
 ```
 todo.app/
   app.json              what the folder is
+  profile.json          the app's profile, as the app store lists it
+  appstore/             its listing in the store
   service.wasm          the service: the code of the account
   query.wasm            the query service: the code of the account +1
   site/                 what is served at the app's host
@@ -257,6 +261,23 @@ NODE="-a http://mynet.localhost/ --proxy unix:/tmp/mynet/socket"
 
    The first deploy also makes the account `todo+1` and names it as the
    one that answers requests to the app's host.
+
+6. **List it in the app store** (on a chain that has the store, the
+   package `AppStore`). The store shows an app only with the site it has
+   now, so send this after every deploy:
+
+   ```sh
+   psibase files list ./todo-1 -S todo $NODE
+   ```
+
+   ```
+   To do: todo is listed in the app store from todo/todo-1 (productivity)
+   ```
+
+   The listing is part of the folder: [`profile.json`](profile.json) (the
+   name, one line, the category, links) and [`appstore/`](appstore) (the
+   description in markdown, the icon, the screenshots). The format is in
+   the psibase checkout, `packages/user/AppStore/STORE.md`.
 
 The app is live at `https://todo.mynet.localhost:8911/`.
 

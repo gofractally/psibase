@@ -1,0 +1,32 @@
+[package]
+name = "appstore-pkg"
+description = "App Store: every app's page and card; adding an app puts it in your dock"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+package-name = "AppStore"
+services = ["appstore"]
+
+[package.metadata.psibase.dependencies]
+Accounts = "0.29.0"
+AuthDelegate = "0.29.0"
+AuthSig = "0.29.0"
+Events = "0.29.0"
+HttpServer = "0.29.0"
+Ipfs = "0.29.0"
+Profiles = "0.29.0"
+Sites = "0.29.0"
+Transact = "0.29.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+appstore = { path = "service", version = "0.29.0" }
+r-appstore = { path = "query-service", version = "0.29.0" }
+psibase-user-workspace-hack.workspace = true
