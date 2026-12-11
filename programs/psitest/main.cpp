@@ -542,7 +542,7 @@ struct test_chain
           [this, sockets = sys->sockets](bool metered)
           {
              if (metered && !this->state.metered_wasm_cache)
-                this->state.metered_wasm_cache = psibase::WasmCache::metered(128, nullptr);
+                this->state.metered_wasm_cache.emplace(psibase::WasmCache::metered(128, nullptr));
              auto ctx = std::make_unique<psibase::SystemContext>(
                  psibase::SystemContext{this->db,
                                         metered ? *this->state.metered_wasm_cache
