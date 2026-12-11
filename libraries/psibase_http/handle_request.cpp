@@ -1320,6 +1320,34 @@ namespace psibase::http
             }
             return;
          }
+         else if (req_target == "/native/admin/keys/prove")
+         {
+            if (req.method() != bhttp::verb::post)
+            {
+               return send(builder.methodNotAllowed(req.target(), req.method_string(), "POST"));
+            }
+            if (req[bhttp::field::content_type] != "application/json")
+            {
+               return send(builder.error(bhttp::status::unsupported_media_type,
+                                         "Content-Type must be application/json\n"));
+            }
+            if (!server.http_config->prove_key)
+            {
+               return send(builder.notFound(req.target()));
+            }
+            // The handler chooses the status: a node that does not hold
+            // the key answers 404 with the reason
+            runNativeHandler(
+                server.http_config->prove_key,
+                [builder =
+                     HttpReplyBuilder{session->server, req, session->is_secure()}](auto&& result)
+                {
+                   if (result.status == 200)
+                      return builder.ok(std::move(result.body), "application/json");
+                   return builder.error(static_cast<bhttp::status>(result.status),
+                                        std::string_view{result.body.data(), result.body.size()});
+                });
+         }
          else if (req_target == "/native/admin/keys/devices")
          {
             if (req.method() != bhttp::verb::get)
