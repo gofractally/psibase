@@ -2641,10 +2641,49 @@ TEST_CASE("the loader of a snapshot file holds the headers of a change of consen
       // block
       refused(dir.path, "link-at-head", withHeader(more, made.num, other, false, true),
               text(made.num));
-      // (The file made with the whole block log is itself not loaded:
-      // the writer gives it no row of the data of a block, so the block
-      // that ends the second change comes without what proves it. That
-      // was so before this rule and is not held here.)
+      // gofractally/psibase#2505: the file made with the whole block log
+      // has the rows of the data of blocks that the file without has (the
+      // writer walks the changes of producers for both): the same rows in
+      // the same order, the row of the block that ends the second change
+      // among them. It has every block once. And it is loaded: the block
+      // that ends the change comes with what proves it.
+      {
+         using OwnRows = std::vector<std::pair<std::vector<char>, std::vector<char>>>;
+         auto ownOf    = [](const std::vector<char>& from)
+         {
+            OwnRows rows;
+            for (const auto& row : rowsOf(from))
+               if (row.db == static_cast<std::uint32_t>(DbId::nativeSubjective))
+                  rows.emplace_back(row.key, row.value);
+            return rows;
+         };
+         const auto own = ownOf(all);
+         INFO("the file with the block log has " << own.size()
+                                                 << " rows of the node's own database");
+         CHECK(!own.empty());
+         CHECK(own == ownOf(bytes));
+         const auto        endKeyBytes = psio::to_key(blockDataKey(BlockInfo{end}.blockId));
+         std::vector<char> endKey{endKeyBytes.begin(), endKeyBytes.end()};
+         const auto        endRow =
+             std::ranges::find(own, endKey, [](const auto& row) { return row.first; });
+         REQUIRE(endRow != own.end());
+         REQUIRE(logs.front().blockNum == 2);
+         for (std::size_t i = 1; i < logs.size(); ++i)
+            CHECK(logs[i].blockNum == logs[i - 1].blockNum + 1);
+         auto [loadStatus, loadSaid] = load(dir.path, dir.path / "whole", whole);
+         INFO(loadSaid);
+         CHECK(loadStatus == 0);
+         CHECK_THAT(loadSaid, ContainsSubstring("Verified signature"));
+         CHECK_THAT(loadSaid, ContainsSubstring("Snapshot successfully loaded"));
+         CHECK_THAT(loadSaid, ContainsSubstring("Head: " + hexOf(made.id)));
+         if (loadStatus == 0)
+         {
+            SharedDatabase database{dir.path / "whole", sizes, storage::open_mode::read_only};
+            auto           writer = database.createWriter();
+            const auto has = database.kvGetSubjective(*writer, DbId::nativeSubjective, endKey);
+            CHECK(has == endRow->second);
+         }
+      }
    }
    // (The block these two change is one whose data the file has, when the
    // change ends with the block after the one that announces it. The
