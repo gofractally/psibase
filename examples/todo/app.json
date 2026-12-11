@@ -3,20 +3,21 @@
     "name": "To do",
     "description": "A list of things to do, private to each account.",
     "code": {
-        "service.wasm.br": "",
-        "query.wasm.br": "+1"
+        "service.wasm": "",
+        "query.wasm": "+1"
     },
-    "client-plugin": "client-plugin.wasm",
-    "cli": "cli.wasm",
+    "client-plugin": "site/client-plugin.wasm",
+    "cli": "site/cli.view.wasm",
     "site": {
         "folder": "site",
         "single-page": false,
         "content-policy": "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data:;font-src 'self';connect-src 'self';frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';"
     },
     "dependencies": {
-        "http-server": "passes HTTP requests to the query service, and says who is asking",
-        "sites": "serves the site's files and holds its content policy",
-        "transact": "runs the actions",
-        "accounts": "the accounts that own lists"
+        "http": { "reason": "passes HTTP requests to the query service, and says who is asking" },
+        "ipfs": { "reason": "keeps the app's folder, and serves the site from it" },
+        "setcode": { "reason": "sets the account's code when the folder is deployed" },
+        "transact": { "reason": "runs the actions" },
+        "accounts": { "reason": "the accounts that own lists" }
     }
 }

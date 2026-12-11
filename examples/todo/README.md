@@ -49,11 +49,11 @@ todo/
     src/lib.rs          the table, the three actions, the events
     src/tests.rs        tests on a simulated chain
   query/              the query service        -> query.wasm
-  client-plugin/      the client plugin        -> client-plugin.wasm
+  client-plugin/      the client plugin        -> site/client-plugin.wasm
     api/src/lib.rs      its interface: what a view can ask of it
     src/lib.rs          the plugin
     tests/host.rs       tests with a played host
-  cli/                the terminal view        -> cli.wasm
+  cli/                the terminal view        -> site/cli.view.wasm
     src/lib.rs
     tests/screen.rs     tests of the screen
   site/               the page
@@ -65,12 +65,14 @@ todo/
 
 ```
 todo.app/
-  app.json
-  service.wasm.br       the service, compressed
-  query.wasm.br         the query service
-  client-plugin.wasm
-  cli.wasm
-  site/index.html  site/style.css  site/todo.js
+  app.json              what the folder is
+  service.wasm          the service: the code of the account
+  query.wasm            the query service: the code of the account +1
+  site/                 what is served at the app's host
+    index.html  style.css  todo.js
+    client-plugin.wasm
+    cli.view.wasm       the terminal view
+    _csp                the site's content policy
 ```
 
 How a press of **Add** travels:
@@ -163,7 +165,7 @@ Open [`app.json`](app.json) and change one line:
 "account": "todo",
 ```
 
-That is the only place. `./build.sh` carries the name to the three lines
+That is the only place. `./build.sh` carries the name to the two lines
 that are compiled with it (each is marked `ACCOUNT`). Everything else learns
 the name when it runs: the client plugin and the views are told by their
 host, and the page takes it from its own address.
@@ -188,49 +190,97 @@ Run the tests (no node is needed):
 
 ## 4. Deploy
 
-There are two ways. The first works today. The second is the one this folder
-is made for, and its commands are not final.
+An app is deployed as a folder: you upload `todo.app/` to the files of the
+app's account, and one transaction sets the account's code from it and
+points the account's site at it. The folder keeps its name in the account's
+files, so an earlier one can be deployed again.
 
-### Today: install the package
-
-`./build.sh` also made a package, `Todo.psi`: one file with the two services,
-the site and the site's settings. Install it over the node's own socket:
-
-```sh
-$PSIBASE_BUILD/rust/release/psibase install \
-    -a http://mynet.localhost/ --proxy unix:/tmp/mynet/socket \
-    --package-source $PSIBASE_BUILD/share/psibase/packages \
-    -y target/wasm32-wasip1/release/packages/Todo.psi
-```
-
-It answers `Install Todo-0.1.0`. This one step:
-
-1. creates the app's account (`todo`) and its query service's (`todo+1`);
-2. sets the code of both;
-3. stores the site's files under the account;
-4. sets the site's content policy.
-
-You do not make the app's account yourself here: the install makes it, owned
-by whoever installs (on a development chain: `root`, which needs no key
-there). A development chain is not a public chain. Never expose it.
-
-### With the Files app: deploy the folder (to be completed)
-
-**Placeholder.** The design
-([gofractally/psibase#2482](https://github.com/gofractally/psibase/issues/2482))
-is that you make the app's account yourself, upload `todo.app/` to that
-account's files, and press **Deploy as site**: one transaction that sets the
-code of the account and of `+1` from the folder's files, and points the
-account's site at the folder. That flow is being built. When it exists, its
-exact commands go here:
+Two short names for the commands below (step 1's host and directory):
 
 ```sh
-# 1. make the app's account and sign in as it      (to be filled in)
-# 2. upload todo.app/ to the account's files       (to be filled in)
-# 3. deploy                                        (to be filled in)
+alias psibase="$PSIBASE_BUILD/rust/release/psibase"
+NODE="-a http://mynet.localhost/ --proxy unix:/tmp/mynet/socket"
 ```
 
-Nothing in this section was run.
+1. **Make the app's account.** `-i` makes an account that needs no key:
+   for a chain on your own computer only.
+
+   ```sh
+   psibase create -i todo $NODE
+   ```
+
+2. **Give it fuel.** Storing files and setting code is paid for by the
+   account, and a new account has nothing. On the chain of step 1 the
+   treasury gives it some:
+
+   ```sh
+   PSIBASE_HOST=mynet.localhost $PSIBASE_SRC/tools/apps-demo/fuel.sh $PSIBASE_BUILD /tmp/mynet todo
+   ```
+
+   Without this step the upload stops with
+   `todo has insufficient resource balance`.
+
+3. **Keep the build as a release.** Each release gets a directory of its
+   own, so that you can go back to it:
+
+   ```sh
+   cp -R todo.app todo-1
+   ```
+
+4. **Upload it.** It becomes the folder `/todo-1` of the account's files.
+   Only what the chain does not have yet is sent.
+
+   ```sh
+   psibase files upload ./todo-1 -S todo $NODE
+   ```
+
+   ```
+   ./todo-1: 9 files, 1885707 bytes, folder id bafybeidyew…
+   app.json: To do (todo); code files, stored where a transaction can read them: service.wasm, query.wasm
+   to upload: 10 of 10 chunks (1885707 of 1885707 bytes), 1 file trees, 2 folders
+   todo/todo-1 is now folder bafybeidyew…
+   ```
+
+5. **Deploy it.** One transaction:
+
+   ```sh
+   psibase files deploy ./todo-1 -S todo $NODE
+   ```
+
+   ```
+   To do: todo deployed from todo/todo-1 (folder bafybeidyew…), in one transaction
+     code   todo: set from service.wasm (075c542a…)
+     code   todo+1: set from query.wasm (c57bdb3c…)
+     site   todo/site is now site of this folder (bafybeidagk…)
+     note   5 dependencies are listed in app.json; nothing checks them yet
+   ```
+
+   The first deploy also makes the account `todo+1` and names it as the
+   one that answers requests to the app's host.
+
+The app is live at `https://todo.mynet.localhost:8911/`.
+
+What to know:
+
+- **Code and pages change together or not at all.** If anything in the
+  transaction is refused, nothing changed.
+- **`deploy` deploys what is on your disk.** It refuses unless the folder in
+  the account's files is exactly the directory you name.
+- **Only the app's own account can deploy it.** The account is in
+  `app.json`, and the code only runs as that account.
+- **Code files are plain `.wasm` for now.** Compressed code is coming
+  ([gofractally/psibase#2480](https://github.com/gofractally/psibase/issues/2480)).
+- **Anyone can check what they are served.** Every change of an account's
+  code and of its site is recorded as an event with a proof: the hash of the
+  code, the id of the site's folder. Code and pages are named by their
+  content, so a client that holds that proof can check each wasm and each
+  page it is given, from any node, against the chain. A second event is there
+  so that an open page can be told that a new version is live.
+- **`psibase push` with JSON arguments does not know this app's actions.**
+  It answers `404 … packages…/schema?service=todo`: a deploy registers no
+  schema yet. The page, the client plugin and the terminal do not need one;
+  they pack an action's arguments themselves. (Interim: until the deploy
+  carries a schema, use the app's own clients to send its actions.)
 
 ## 5. Use it in a browser
 
@@ -252,18 +302,14 @@ first account's list to the second, whatever page asks
 (`this list is private: only its owner may read it`).
 
 **In the network's home page (the dock).** `https://home.mynet.localhost:8911/`
-shows the network's apps in frames beside a list. The page needs nothing more
-to run there: its content policy allows the frame, it reaches its plugin
-through the page library, and it hides its own account line (`data-dock-hide`).
-But the home page shows only the apps of its own list
-(`rust/psibase_client_plugin/apps.txt` in the psibase checkout). An app on an
-account that is not on that list is named with a link to its own tab. To see
-this app in the dock, add a line for your account to that file and build
-psibase again:
-
-```
-todo | To do | A list of things to do, private to you.
-```
+shows the network's apps in frames beside a list. The page is written to run
+there: its content policy allows the frame, it reaches its plugin through
+the page library, and it hides its own account line (`data-dock-hide`).
+But today the home page shows only the apps of the network's own list
+(`rust/psibase_client_plugin/apps.txt` in the psibase checkout), and an app
+you deploy is not on it. For any other account it says, for example,
+`"todo" is not one of the apps here. Open todo.mynet.localhost in its own
+tab`, with a link. So today your app runs on its own host.
 
 ## 6. Use it in a terminal
 
@@ -278,7 +324,7 @@ cp $PSIBASE_BUILD/rust/wasm32-unknown-unknown/release/psibase_vault.wasm $PSIBAS
 ```
 
 A terminal signs with a key it holds. This makes an account `walt` with such
-a key, gives it fuel, and signs in. (An account made in the browser can also
+a key, gives it fuel, and signs in (`psibase` and `$NODE` are step 4's). (An account made in the browser can also
 be handed to the terminal, by `clpsi` and "Sign in" there; that way was
 **not run** for this README.)
 
@@ -286,13 +332,11 @@ be handed to the terminal, by `clpsi` and "Sign in" there; that way was
 export CLPSI_HOME=/tmp/mynet-walt CLPSI_PASSPHRASE=demo CLPSI_PASSPHRASE_STORE=file
 mkdir -p $CLPSI_HOME
 alias clpsi="$PSIBASE_BUILD/rust/release/clpsi -a https://mynet.localhost:8911 --cacert $HOME/.psibase-dev-ca/ca.pem"
-alias psibase="$PSIBASE_BUILD/rust/release/psibase"
-API="-a http://mynet.localhost/ --proxy unix:/tmp/mynet/socket"
 
 clpsi key generate walt > $CLPSI_HOME/walt.pub
-psibase create -k $CLPSI_HOME/walt.pub walt $API
-echo '[{"sender":"prod","service":"genesis","method":"set_sponsor","data":{"account":"prod","enabled":true}}]' | psibase push - $API
-echo '[{"sender":"prod","service":"genesis","method":"welcome","data":{"account":"walt"}}]' | psibase push - $API
+psibase create -k $CLPSI_HOME/walt.pub walt $NODE
+echo '[{"sender":"prod","service":"genesis","method":"set_sponsor","data":{"account":"prod","enabled":true}}]' | psibase push - $NODE
+echo '[{"sender":"prod","service":"genesis","method":"welcome","data":{"account":"walt"}}]' | psibase push - $NODE
 clpsi login walt
 ```
 
@@ -341,59 +385,87 @@ Two more commands worth knowing:
 
 ```sh
 clpsi describe todo                      # the plugin's methods and events, from its schema
-clpsi --dev todo=site/dist todo list     # run the plugin and view from your build, before installing
+clpsi --dev todo=site/dist todo list     # run the plugin and view from your build, before deploying
 ```
 
 ## 7. Change something and deploy again
 
-1. Change something. For example, in [`site/index.html`](site/index.html),
-   change the placeholder `What needs doing?`; or in
-   [`client-plugin/src/lib.rs`](client-plugin/src/lib.rs), change a sentence.
-2. Build again:
+A new release is a new directory, uploaded under a new name.
 
-   ```sh
-   ./build.sh
-   ```
+**A change of a page only.** For example, in
+[`site/index.html`](site/index.html), change the placeholder
+`What needs doing?`.
 
-3. Install again. The version did not change, so say `--reinstall`:
+```sh
+./build.sh
+cp -R todo.app todo-2
+psibase files upload ./todo-2 -S todo $NODE
+psibase files deploy ./todo-2 -S todo $NODE
+```
 
-   ```sh
-   $PSIBASE_BUILD/rust/release/psibase install \
-       -a http://mynet.localhost/ --proxy unix:/tmp/mynet/socket \
-       --package-source $PSIBASE_BUILD/share/psibase/packages \
-       -y --reinstall target/wasm32-wasip1/release/packages/Todo.psi
-   ```
+```
+to upload: 2 of 10 chunks (261123 of 1885699 bytes), 0 file trees, 2 folders
+…
+To do: todo deployed from todo/todo-2 (folder bafybeicrz3…), in one transaction
+  code   todo: unchanged, skipped (service.wasm)
+  code   todo+1: unchanged, skipped (query.wasm)
+  site   todo/site is now site of this folder (bafybeiftui…)
+```
 
-   It answers `Reinstall Todo 0.1.0`.
-4. Load the page again.
+No code was set: the account already runs exactly those two files, so they
+were not read, copied or paid for. Load the page again.
 
-The tables are not touched: everybody's list is as it was. That is also why
-a table's number and key must never change once the app is in use.
+**A change of the service.** For example, in
+[`service/src/lib.rs`](service/src/lib.rs), let an item be longer:
+`pub const MAX_TEXT: usize = 200;`.
 
-For a real release, raise `version` in [`Cargo.toml`](Cargo.toml)
-(`[workspace.package]`) instead of using `--reinstall` (not run here).
+```sh
+./build.sh
+cp -R todo.app todo-3
+psibase files upload ./todo-3 -S todo $NODE
+psibase files deploy ./todo-3 -S todo $NODE
+```
+
+```
+  code   todo: set from service.wasm (8ab9e8a1…)
+  code   todo+1: unchanged, skipped (query.wasm)
+  site   todo/site is now site of this folder (bafybeieqwl…)
+```
+
+The service was set, and the site with it (the client plugin has the same
+limit, so it changed too). An item of 133 bytes, refused before, is now
+added.
+
+The tables are not touched by a deploy: everybody's list is as it was. That
+is also why a table's number and key must never change once the app is in
+use.
 
 ## 8. Roll back
 
-**With a package** there is no "undo". You roll back by installing the
-earlier build again:
+Deploy the earlier folder again:
 
 ```sh
-git checkout <the earlier commit>
-./build.sh
-# the same install command as in step 7, with --reinstall
+psibase files deploy ./todo-2 -S todo $NODE
 ```
 
-(These were not run as a roll-back; they are step 7's commands.)
+```
+To do: todo deployed from todo/todo-2 (folder bafybeicrz3…), in one transaction
+  code   todo: set from service.wasm (075c542a…)
+  code   todo+1: unchanged, skipped (query.wasm)
+  site   todo/site is now site of this folder (bafybeiftui…)
+```
 
-**With the folder deploy** (to be completed with step 4): the account's site
-is a name that points at a folder. Rolling back is pointing it at the
-earlier folder again, which also sets the earlier code. Keep the folders of
-your releases.
+Nothing is uploaded: the folder is still in the account's files. The code
+and the pages are again those of release 2, and the 133-byte item is refused
+again.
 
-Either way a roll-back changes code, not data. Rows written by the newer
-code stay. If a release changed what a row means, the older code must still
-be able to read it: plan that before you release.
+A roll-back changes code, not data. The long item that release 3 stored is
+still in the list. If a release changes what a row means, the older code
+must still be able to read it: think about that before you release.
+
+You need the directory `todo-2` on disk (or any directory with the same
+files, such as a build of that commit): `deploy` checks it against what the
+account holds.
 
 ## How it works
 
@@ -425,6 +497,10 @@ be able to read it: plan that before you release.
   answers only when `user` is `owner`. A page cannot set `user`; the node
   does, after checking the session.
 - A list is always returned in pages, at most 100 items at a time.
+- **It also serves the pages.** A request it has no answer for is passed to
+  `serve_site(&request, "site")`, which answers from the folder `site` of the
+  account's files. Without that line an app with a query service has no
+  pages at all.
 
 Try it. Signed in as nobody, this is refused:
 
@@ -452,15 +528,16 @@ else, the query itself answers:
 **Placeholder.** The deploy design
 ([gofractally/psibase#2482](https://github.com/gofractally/psibase/issues/2482))
 gives an app a third kind of chain code: index services on the accounts
-`<app>+2`, `<app>+3`, and so on, deployed from `index-2.wasm.br` and so on.
+`<app>+2`, `<app>+3`, and so on, deployed from `index-2.wasm` and so on.
 An index service would follow the service's events and keep tables of its
 own for questions the service has no need to answer: for this app, the
 items you finished and removed.
 
 The chain this example was written against has no index service that an
-ordinary app can deploy, so there is no code for it here and `app.json`
-names none. When it exists, this section becomes its how-to, with an
-`index/` crate and `index-2.wasm.br` in `todo.app/`.
+ordinary app can write, so there is no code for it here and `app.json`
+names none. (The deploy already takes the file: `"index-2.wasm": "+2"` in
+`code`.) When index services exist, this section becomes their how-to, with
+an `index/` crate and `index-2.wasm` in `todo.app/`.
 
 ### The client plugin
 
@@ -506,13 +583,14 @@ names none. When it exists, this section becomes its how-to, with an
 | `account` | The account the app runs as. **The one place to change it.** |
 | `name`, `description` | What people are shown. |
 | `code` | Which file is the code of which account: `""` is the account itself, `"+1"` its query service. |
-| `client-plugin`, `cli` | The client plugin and the terminal view. |
-| `site` | The folder of pages, and the site's settings. `content-policy` lets the network's home page show the app in a frame. |
-| `dependencies` | The accounts this app needs on the chain, and why. |
+| `client-plugin`, `cli` | Where the client plugin and the terminal view are in the folder. Clients fetch them from the site by fixed names, so they are `site/client-plugin.wasm` and `site/cli.view.wasm`. |
+| `site.folder` | The sub-folder that becomes the account's site. |
+| `site.content-policy`, `site.single-page` | The site's settings. The settings that count are files of the site: `site/_csp` holds the policy (one line), and a file `site/_spa` would turn single-page mode on. `./build.sh` writes `_csp` from this field; a deploy is refused when the two disagree. The policy here lets the network's home page show the app in a frame. |
+| `dependencies` | The accounts this app needs on the chain, and why. Nothing checks them yet. |
 
-The format follows the deploy design
-([gofractally/psibase#2482](https://github.com/gofractally/psibase/issues/2482))
-and will change with it.
+A field that is not in this table is refused, so a mistyped one is not
+passed over. The format is described in the psibase checkout,
+`packages/user/Ipfs/APP.md`.
 
 ### Asking another app
 
@@ -532,13 +610,24 @@ something".
 
 ## Common mistakes
 
-- **Installing a second copy on one chain.** The package is called `Todo`
-  whatever the account. A chain that already has a `Todo` answers
-  `Nothing to install.` Give your copy its own `package-name` in
-  [`Cargo.toml`](Cargo.toml) (and in the tests' `packages("Todo")`), or use
-  another chain.
+- **Deploying code built for one account to another.** A service opens its
+  tables under the name compiled into it. `psibase files deploy` refuses
+  when the sender is not `app.json`'s account (`app.json says this app was
+  built for the account todo, not walt`). The chain itself cannot check it:
+  set such code some other way and its first read of a table fails
+  ("cannot read from another service's prefix"). To move the app to another
+  account, change `app.json` and build again.
+- **Leaving `serve_site` out of the query service.** Every page answers
+  "not found".
+- **Deploying before uploading, or after changing the directory.** `deploy`
+  answers `there is no folder /todo-1 in the files of todo: upload it first`.
+- **An account with no fuel.** The upload stops with `insufficient resource
+  balance` (step 4.2).
+- **Writing a service's name where an account is meant.** In `app.json`'s
+  `dependencies` the HTTP service is the account `http`; a name that is not
+  an account is refused.
 - **Changing the account name in the source.** Change `app.json` only; the
-  lines marked `ACCOUNT` are rewritten by `./build.sh`.
+  two lines marked `ACCOUNT` are rewritten by `./build.sh`.
 - **Trusting an argument for "who".** `get_sender()` in the service and
   `user` in the query service are the only things that say who is acting.
   An `owner` argument that an action believes is a hole.
@@ -581,38 +670,44 @@ delete that step from [`tools/configure.mjs`](tools/configure.mjs) and nothing
 else changes.
 
 The account name has one more limit worth knowing. `#[psibase::service(name = "...")]`
-accepts only a text written in place, and a package's `postinstall` is plain
-TOML. So three lines carry the name at compile time, and `./build.sh` rewrites
-them from `app.json`. Nothing else in the source names the account.
+accepts only a text written in place. So two lines carry the name at compile
+time (the service's and the query service's), and `./build.sh` rewrites them
+from `app.json`. Nothing else in the source names the account.
+
+`cargo psibase package` is still used, for two things: it compiles the two
+services, and the tests install its package on their simulated chain. The
+app is not installed as a package.
 
 ## What was run
 
-Everything in this README was run on macOS (Apple silicon) against the psibase
-branch `bytemaster/head` at commit `3f0d6e7e65`, with the node `psinode-rs`,
-except what is marked "not run". In detail:
+Everything in this README was run on macOS (Apple silicon), with the node
+`psinode-rs`, against the psibase branch `bytemaster/head` at `3f0d6e7e65`
+with the deploy branch `claude/deploy-flow` (`6463a38935`) merged, except what
+is marked "not run". In detail:
 
 - `./build.sh` and `./build.sh test`, in the repository and in a copy of this
   directory outside it with `"account": "mytasks"`.
-- Step 1, with the names `tda.localhost` and `tdb.localhost` on port 8911.
-- Step 4, "Today": the install, for the account `todo` on one chain and for
-  `mytasks` on another.
+- Step 1, with the names `tdc.localhost` and `tdd.localhost` on port 8911.
+- Step 4, every command, for the account `todo` on one chain and, from the
+  copy outside the repository, for `mytasks` on another. The outputs shown
+  are those of the `todo` run, with ids shortened.
 - Step 5, by a script that drives a real browser as a new person would
   ([`test/browser.mjs`](test/browser.mjs)): sign-up at the landing page, the
-  app on its own host, a second account, and the dock. The dock step was run
-  with the line for `todo` added to the dock's list in the checkout (see
-  step 5); without it the dock answers `"todo" is not one of the apps here`.
+  app on its own host, a second account, and the home page's answer for an
+  app that is not on its list.
 - Step 6, as written, for two accounts.
-- Step 7's reinstall. Both accounts' lists were unchanged after it.
+- Steps 7 and 8, as written. The change of the page was checked through the
+  terminal view (a file of the same site), not by looking at the page again.
 
-Not run: the commands that make a certificate authority (step 1); the folder
-deploy (step 4, second part) and the roll-back by it (step 8); a roll-back by
-installing an earlier build (the same command as step 7); raising the
-package's version; the hand-over of a browser account to the terminal;
-anything on Linux, or in Safari or Firefox.
+Not run: the commands that make a certificate authority (step 1); the
+hand-over of a browser account to the terminal; the app inside the home
+page's frame on this tree (it is not on the list); anything on Linux, or in
+Safari or Firefox.
 
 `test/browser.mjs` is the page's test. It needs a running chain with the app
-installed, Chromium, and the psibase checkout's `packages/user/Home/ui/e2e/lib.mjs`
-beside it:
+deployed, Chromium, and the psibase checkout's `packages/user/Home/ui/e2e/lib.mjs`
+beside it. Its step for the home page's frame fails for an app that is not
+on the home page's list, and says so:
 
 ```sh
 mkdir /tmp/todo-e2e && cd /tmp/todo-e2e && npm init -y && npm install playwright-core

@@ -26,7 +26,7 @@ need cargo "Install Rust: https://rustup.rs"
 need cargo-psibase "Set PSIBASE_BUILD to a psibase build tree (README.md, 'Before you start')."
 
 # 1. THE ACCOUNT. app.json says which account the app runs as; this brings
-#    the three lines that are compiled with it in step, and says where the
+#    the two lines that are compiled with it in step, and says where the
 #    psibase crates are (.cargo/config.toml).
 node tools/configure.mjs
 account=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("app.json","utf8")).account)')
@@ -36,8 +36,6 @@ if [ "${1:-}" = test ]; then
     # The client plugin and the terminal view: plain Rust tests, run on
     # this computer.
     cargo test -p todo-client-plugin -p todo-cli
-    # The site must be there before the package is put together.
-    [ -d site/dist ] || "$0"
     # The service and the query service: on a simulated chain. (The tests
     # are in the service's crate: service/src/tests.rs.)
     cargo psibase test -p todo-service
@@ -55,19 +53,16 @@ fi
 cargo build --release --target wasm32-wasip1 -p todo-client-plugin
 cargo build --release --target wasm32-unknown-unknown -p todo-cli
 cp target/wasm32-wasip1/release/todo_client_plugin.wasm site/dist/client-plugin.wasm
-# The terminal client asks for this name today. In the folder to deploy the
-# same file is cli.wasm (step 5).
 cp target/wasm32-unknown-unknown/release/todo_cli.wasm site/dist/cli.view.wasm
 
-# 4. THE SERVICE AND THE QUERY SERVICE, and with them the package: one file
-#    that holds both services, the site and what to do after installing.
-#    It is how an app is installed until the deploy of step 5 exists.
+# 4. THE SERVICE AND THE QUERY SERVICE. `cargo psibase package` compiles
+#    both and puts them in one file, the package the tests install.
 cargo psibase package
 package=target/wasm32-wasip1/release/packages/Todo.psi
 [ -f "$package" ] || { echo "build.sh: $package was not made" >&2; exit 1; }
 
-# 5. THE FOLDER TO DEPLOY (gofractally/psibase#2482): everything the
-#    account will hold, under the names the deploy looks for.
+# 5. THE FOLDER TO DEPLOY: everything the account will hold, under the
+#    names app.json gives them.
 rm -rf todo.app.new
 mkdir -p todo.app.new/site
 node tools/app-folder.mjs "$package" "$account" todo.app.new
@@ -77,4 +72,3 @@ mv todo.app.new todo.app
 echo
 echo "Built for the account '$account':"
 (cd todo.app && find . -type f | sort | sed 's|^\./|  todo.app/|')
-echo "  $package"
