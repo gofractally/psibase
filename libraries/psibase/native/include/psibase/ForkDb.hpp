@@ -714,6 +714,20 @@ namespace psibase
    inline constexpr std::string_view snapshotHeaderDoesNotLink =
        "a header of the snapshot does not link to the block after it: block ";
 
+   // The block of a header given with a snapshot transfer is its header
+   // and nothing else: `transactions` and `subjectiveData` the empty list,
+   // `proofHash` 32 zero bytes, `proofs`, `failedEvents` and
+   // `deltaCommits` absent (not present and empty either). Packed, such a
+   // block is its header and headerOnlyBlockBytes more. Both senders send
+   // exactly that (gofractally/psibase#2503). The twin of
+   // HEADER_CARRIES_BODY in rust/node/psinode-native/src/fork_db_snapshot.rs.
+   inline constexpr std::string_view snapshotHeaderCarriesBody =
+       "a header of a snapshot transfer carries a block's body";
+   // The size of a packed block with nothing but its header, without the
+   // header: the size of its fixed part (4), three offsets (12) and the
+   // hash of the proofs (32).
+   inline constexpr std::size_t headerOnlyBlockBytes = 48;
+
    struct LightHeaderState
    {
       PendingLightRecords records;
@@ -775,6 +789,22 @@ namespace psibase
          BlockInfo  info;
          info.blockId = packedHeaderBlockId(receivedHeader);
          info.header  = block->block().header().unpack();
+         // The block is its header and nothing else
+         // (snapshotHeaderCarriesBody): held to that before anything of
+         // it is used, whatever its number. Its size is looked at first,
+         // so no body is unpacked for this.
+         {
+            bool headerOnly = packedSignedBlockBlockBytes(psio::bytes(block)).size() ==
+                              receivedHeader.size() + headerOnlyBlockBytes;
+            if (headerOnly)
+            {
+               const Block body = block->block().unpack();
+               headerOnly       = body.transactions.empty() && body.subjectiveData.empty() &&
+                                  body.proofHash == Checksum256{} && !body.proofs &&
+                                  !body.failedEvents && !body.deltaCommits;
+            }
+            check(headerOnly, snapshotHeaderCarriesBody);
+         }
          // The initial state used to contruct the light validator
          // might be ahead of the point that the peer starts sending.
          if (info.header.blockNum <= prevBlockNum)
