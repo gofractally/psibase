@@ -79,6 +79,27 @@ it as it treats a row it wrote itself.
 per change, of a header it copied), and now fails rather than write a
 row of its node that is not exactly the data of that block.
 
+**The same rule for a snapshot that comes from a peer**
+(`psinode-native/src/fork_db_snapshot.rs`). What that door writes, and
+what covers each:
+
+| Database | From | Covered by |
+|---|---|---|
+| 0 `service`, 2 `native`, 17 to 19 `events1` to `events3` | the parts of the snapshot | the state checksum, which the producers signed; verified before the state becomes the head |
+| any other number in a part | | refused: `Wrong database in snapshot`. A part of 65 is refused with the text above and the key of its first row. Nothing of the transfer is kept and the peer is disconnected |
+| 3 `blockLog`, 4 `blockProof` | the headers that come before the parts: one row each | not the checksum. A header must carry the `consensusState` the headers before it lead to; the header that ends a change is verified by the producers' signatures (CFT: its signature; BFT: its `BlockConfirm`). The other headers, their signatures and whether they link to one another are not checked (as in the C++: `which_header_signatures_the_light_validator_checks`). The rows are written on the snapshot's state and are kept only if the snapshot is |
+| 65 `nativeSubjective` | the same headers | by construction, never a row the peer chose the key of: the `BlockDataRow` of a header that came with consensus data, under the key of that header's id (the rule above, with the headers as the block log), and the `ConsensusChangeRow` of a change the signatures verified. Its `auxConsensusData` is verified only for the header that ends a change. These rows are kept with the validator and **written only when the snapshot is verified**; a transfer that is refused leaves none (until gofractally/psibase#2284 they were written as each header came). After that: the `SnapshotRow` and the `LogTruncateRow` the node makes itself |
+| 96 to 99, the light records | derived from the same headers | written only when the snapshot is verified, as before |
+
+**State deltas from a peer** (`psinode-native/src/state_delta.rs`,
+`state_deltas.rs`): a delta names a database by one of six numbers,
+`native`, `service` and `events0` to `events3`; a reader refuses any
+other, so no delta can name 65, the block log or the block proofs, and
+the node does not apply `events0`. The five it applies are under the
+state checksum the join ends with. The headers of the proof a join comes
+with go through the same light validator as a snapshot's: the rows of 65
+they give are written only when the proof holds.
+
 Vectors: `doc/consensus/vectors/snapshot-own-rows.json` (each case: the
 ids of the log, a key, a value, and whether the row is taken);
 `tests/snapshot_own_rows_vector.rs`. Whole files:

@@ -924,6 +924,43 @@ fn a_node_that_received_a_snapshot_serves_it() {
     );
 }
 
+fn own_code_row() -> (Vec<u8>, Vec<u8>) {
+    let service = psibase::AccountNumber::new(0x1234_5678);
+    let row = psibase::CodeRow { codeNum: service, flags: psibase::CodeRow::IS_PRIVILEGED, codeHash: psibase::sha256(b"code"), vmType: 0, vmVersion: 0 };
+    (psio::to_key(&psibase::code_key(service)), psio::to_pssz(&row))
+}
+
+fn own_code_by_hash_row() -> (Vec<u8>, Vec<u8>) {
+    let hash = psibase::sha256(b"code");
+    let row = psibase::CodeByHashRow { codeHash: hash, vmType: 0, vmVersion: 0, code: b"code".to_vec() };
+    (psio::to_key(&psibase::code_by_hash_key(&hash, 0, 0)), psio::to_pssz(&row))
+}
+
+fn own_run_row() -> (Vec<u8>, Vec<u8>) {
+    (psio::to_key(&psibase::run_key(1)), vec![1, 2, 3, 4])
+}
+
+fn own_block_data_row() -> (Vec<u8>, Vec<u8>) {
+    let id = [7u8; 32];
+    let row = psibase::BlockDataRow { blockId: id, auxConsensusData: Some(vec![1, 2, 3]) };
+    (psio::to_key(&psibase::block_data_key(&id)), psio::to_pssz(&row))
+}
+
+/// A part of the node's own database with one row, after the first part
+/// of the transfer.
+fn own_part(messages: &mut Vec<Message>, (key, value): (Vec<u8>, Vec<u8>)) {
+    let at = messages.iter().position(|m| matches!(m, Message::SnapshotPart(_))).unwrap();
+    let Message::SnapshotPart(first) = &messages[at] else { unreachable!() };
+    let part = psinode_net::SnapshotPartMessage {
+        blockId: first.blockId,
+        db: OWN,
+        lowKey: Vec::new(),
+        highKey: Vec::new(),
+        rows: vec![psinode_net::SnapshotItem { key, value }],
+    };
+    messages.insert(at + 1, Message::SnapshotPart(part));
+}
+
 /// What a relay could do to the transfer, and what the node says. In
 /// every case the peer is disconnected and the node's chain is untouched.
 #[test]
@@ -1098,7 +1135,25 @@ fn a_changed_transfer_is_refused() {
             "service 'verify-k1' aborted with message: signature invalid",
         ),
     ];
+    let mut cases: Vec<(&str, Change, String)> = cases.into_iter().map(|(name, change, reason)| (name, change, reason.to_string())).collect();
+    // A part of the node's own database (65): nothing signed covers it,
+    // and no part of it is a part of a snapshot. Said with the words of
+    // the loader of a snapshot file (gofractally/psibase#2284).
+    let own_rows: [(&str, Change, fn() -> (Vec<u8>, Vec<u8>)); 4] = [
+        ("a part of the node's own database with a CodeRow", |m| own_part(m, own_code_row()), own_code_row),
+        ("a part of the node's own database with a CodeByHashRow", |m| own_part(m, own_code_by_hash_row()), own_code_by_hash_row),
+        ("a part of the node's own database with a RunRow", |m| own_part(m, own_run_row()), own_run_row),
+        (
+            "a part of the node's own database with the data of a block that is not one of the snapshot's",
+            |m| own_part(m, own_block_data_row()),
+            own_block_data_row,
+        ),
+    ];
+    for (name, change, row) in own_rows {
+        cases.push((name, change, not_block_data(&row().0)));
+    }
     for (name, change, reason) in cases {
+        let reason = reason.as_str();
         let mut messages: Vec<Message> = recording
             .from_sender
             .iter()
@@ -1135,6 +1190,10 @@ fn a_changed_transfer_is_refused() {
         let chain = ForkDb::new(system_context).unwrap();
         assert_eq!(chain.get_head().blockNum, 1, "{name}: after a restart");
         assert_eq!(chain.get_last_snapshot_id().unwrap(), Checksum256::default(), "{name}");
+        // Nothing of the transfer is in the node's own database: no data
+        // of a block that came with it, no change of the producers.
+        let own = subjective_rows(&chain, &[]);
+        assert!(own.is_empty(), "{name}: {} rows were left in the node's own database: {:?}", own.len(), own.iter().map(|(k, _)| hex(k)).collect::<Vec<_>>());
         eprintln!("{name}: refused: {error}");
     }
 }

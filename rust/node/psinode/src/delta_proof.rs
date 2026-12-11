@@ -359,6 +359,10 @@ pub fn verify(chain: &ForkDb, genesis: &Checksum256, proof: &DeltaSetProof) -> R
         }
         _ => return Err("the proof is not of the kind the producers' consensus gives".to_string()),
     }
+    // The proof holds: the node's own rows that its headers gave (the
+    // changes of the producers, the consensus data of their blocks) are
+    // written now, and not before.
+    chain.write_pending_own_rows(&state.records).map_err(text)?;
     Ok(Attested {
         reveal: record.reveal,
         reveal_id: first.blockId,

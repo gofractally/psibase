@@ -27,6 +27,34 @@
 use super::*;
 use psibase::StateSignature;
 
+/// What a node says of a row of its own database (`nativeSubjective`,
+/// 65) that a snapshot holds and it does not take, whether the snapshot
+/// is a file or comes from a peer: the text is followed by the row's key
+/// in upper-case hex.
+pub const NOT_BLOCK_DATA: &str = "the snapshot holds a row of the node's own database that is not the data of one of its blocks: key ";
+
+/// The one kind of row of the node's own database a snapshot file may
+/// hold: the data of a block of the file's own block log. (A snapshot
+/// from a peer holds none: [`SnapshotLoader::add`]; the data of its
+/// blocks come in their headers, [`ForkDb::push_light_header`].) `key` is the
+/// key of the `BlockDataRow` of a block whose id is in `log_ids`, and
+/// `value` is exactly a `BlockDataRow` of that id (no byte more or less,
+/// in its one encoding).
+///
+/// Nothing signed covers that database (the state checksum is of
+/// `service`, `native` and the events databases), and it holds what a
+/// node runs by its own word: the code of its local services, its run
+/// queue, its configuration. So no other row is taken from a file,
+/// whoever signed the file's state.
+pub fn is_block_data_of(log_ids: &BTreeSet<Checksum256>, key: &[u8], value: &[u8]) -> bool {
+    let Ok(row) = psibase::exact_pssz::<psibase::BlockDataRow>(value) else {
+        return false;
+    };
+    log_ids.contains(&row.blockId)
+        && key == psio::to_key(&psibase::block_data_key(&row.blockId)).as_slice()
+        && psio::to_pssz(&row).as_slice() == value
+}
+
 /// C++ `LightHeaderState`: what a node that has only headers knows about
 /// the producers: enough to follow consensus changes up to a snapshot.
 pub struct LightHeaderState {
@@ -224,6 +252,18 @@ impl SnapshotLoader {
         }
     }
 
+    /// A part of the node's own database: no part of it is a part of a
+    /// snapshot (nothing signed covers it). Said with the words of the
+    /// loader of a snapshot file, of the first row of the part.
+    fn refuse_own_rows<'a>(db: u32, low: &[u8], mut rows: impl Iterator<Item = (&'a [u8], &'a [u8])>) -> Result<()> {
+        if db == DbId::NativeSubjective as u32 {
+            let key = rows.next().map_or(low, |(key, _)| key);
+            let hex: String = key.iter().map(|b| format!("{b:02X}")).collect();
+            return Err(Error::msg(format!("{NOT_BLOCK_DATA}{hex}")));
+        }
+        Ok(())
+    }
+
     /// `db` is the number as it is in the message: anything but `service`
     /// and `native` is refused here, as in the C++.
     pub fn add<'a>(
@@ -235,6 +275,8 @@ impl SnapshotLoader {
         high: Vec<u8>,
         rows: impl Iterator<Item = (&'a [u8], &'a [u8])>,
     ) -> Result<()> {
+        let mut rows = rows.peekable();
+        Self::refuse_own_rows(db, &low, rows.peek().copied().into_iter())?;
         // TODO (C++): consider allowing overlapping ranges, but verify that
         // the contents are identical.
         let (db, ranges) = self.get_ranges(db)?;
@@ -466,12 +508,9 @@ impl ForkDb {
                     commit,
                     end: info.header.blockNum,
                 };
-                self.system_context.shared_database.kv_put_subjective(
-                    &self.writer,
-                    nt::ConsensusChangeRow::DB,
-                    &psio::to_key(&change_row.key()),
-                    &psio::to_pssz(&change_row),
-                )?;
+                // (kept with the validator; written when what the
+                // headers lead to is verified)
+                state.records.own_rows.push((psio::to_key(&change_row.key()), psio::to_pssz(&change_row)));
             }
         }
         state.prev_block_num = info.header.blockNum;
@@ -490,12 +529,12 @@ impl ForkDb {
                 blockId: info.blockId,
                 auxConsensusData: Some(aux.clone()),
             };
-            self.system_context.shared_database.kv_put_subjective(
-                &self.writer,
-                nt::BlockDataRow::DB,
-                &psio::to_key(&row.key()),
-                &psio::to_pssz(&row),
-            )?;
+            // The data of this header's block, under its key, and no
+            // other row of the node's own database: the rule of a
+            // snapshot file ([`is_block_data_of`]) holds by how the row
+            // is made. Kept with the validator until what the headers
+            // lead to is verified.
+            state.records.own_rows.push((psio::to_key(&row.key()), psio::to_pssz(&row)));
         }
         state.revision = database.get_modified_revision()?;
         Ok(())

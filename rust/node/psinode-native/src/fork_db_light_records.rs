@@ -229,6 +229,14 @@ pub struct PendingLightRecords {
     pub confirms: Vec<(BlockNum, Vec<u8>)>,
     /// The headers pushed since the pending change started, by number.
     pub(super) headers: BTreeMap<BlockNum, Vec<u8>>,
+    /// Rows of the node's own database (`nativeSubjective`) that the
+    /// headers gave, in order: the `ConsensusChangeRow` of each change
+    /// that was verified, and the `BlockDataRow` of each header that came
+    /// with consensus data (its key is the key of that header's block).
+    /// Nothing of them is in the store until what the headers lead to is
+    /// verified ([`ForkDb::write_pending_own_rows`]): a transfer that is
+    /// refused leaves no row.
+    pub own_rows: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 impl ForkDb {
@@ -739,7 +747,18 @@ impl ForkDb {
 
     /// The records a light validator derived, written when the snapshot its
     /// headers led to has been verified ([`ForkDb::apply_snapshot`]).
+    /// Writes [`PendingLightRecords::own_rows`]: called when the snapshot
+    /// the headers came with is verified (`apply_snapshot`), or the proof
+    /// they are a part of (psinode `delta_proof::verify`).
+    pub fn write_pending_own_rows(&self, records: &PendingLightRecords) -> Result<()> {
+        for (key, value) in &records.own_rows {
+            self.system_context.shared_database.kv_put_subjective(&self.writer, DbId::NativeSubjective, key, value)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn write_pending_light_records(&mut self, records: &PendingLightRecords) -> Result<()> {
+        self.write_pending_own_rows(records)?;
         if let Some(first) = &records.first_block {
             self.put_light_record(DbId::FirstBlock, 2, first)?;
         }

@@ -493,30 +493,7 @@ fn read_footer_row(footer: &mut SnapshotFooter, key: &[u8], value: &[u8]) -> Res
     Ok(())
 }
 
-/// What the loader says of a row of the node's own database
-/// (`nativeSubjective`, 65) that it does not take: the text is followed
-/// by the row's key in hex.
-pub const NOT_BLOCK_DATA: &str = "the snapshot holds a row of the node's own database that is not the data of one of its blocks: key ";
-
-/// The one kind of row of the node's own database a snapshot file may
-/// hold: the data of a block of the file's own block log. `key` is the
-/// key of the `BlockDataRow` of a block whose id is in `log_ids`, and
-/// `value` is exactly a `BlockDataRow` of that id (no byte more or less,
-/// in its one encoding).
-///
-/// Nothing signed covers that database (the state checksum is of
-/// `service`, `native` and the events databases), and it holds what a
-/// node runs by its own word: the code of its local services, its run
-/// queue, its configuration. So no other row is taken from a file,
-/// whoever signed the file's state.
-pub fn is_block_data_of(log_ids: &std::collections::BTreeSet<Checksum256>, key: &[u8], value: &[u8]) -> bool {
-    let Ok(row) = psibase::exact_pssz::<psibase::BlockDataRow>(value) else {
-        return false;
-    };
-    log_ids.contains(&row.blockId)
-        && key == psio::to_key(&psibase::block_data_key(&row.blockId)).as_slice()
-        && psio::to_pssz(&row).as_slice() == value
-}
+pub use psinode_native::fork_db::{is_block_data_of, NOT_BLOCK_DATA};
 
 /// C++ `read`: every row of the file, into the database.
 fn read_rows(

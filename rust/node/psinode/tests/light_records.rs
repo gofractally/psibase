@@ -1778,6 +1778,26 @@ fn the_proof_of_an_attested_set_from_the_chains_first_block() {
     assert!(psinode::delta_proof::verify(&s.harness.node.chain, &genesis, &proof)
         .unwrap_err()
         .contains("the database has a state"));
+    // A proof that is refused after its headers were taken leaves no row
+    // in the node's own database; one that holds leaves what its headers
+    // gave (the changes of the producers, the consensus data of their
+    // blocks).
+    let own = |chain: &ForkDb| {
+        let mut rows = 0;
+        chain
+            .system_context()
+            .shared_database
+            .kv_scan_subjective(chain.writer(), psibase::DbId::NativeSubjective, &[], |_, _| rows += 1)
+            .unwrap();
+        rows
+    };
+    let (_dir, chain) = empty_node();
+    let mut bad = proof.clone();
+    bad.reveal.through = 12;
+    assert!(psinode::delta_proof::verify(&chain, &genesis, &bad).is_err());
+    assert_eq!(own(&chain), 0, "a refused proof left rows in the node's own database");
+    psinode::delta_proof::verify(&chain, &genesis, &proof).unwrap();
+    assert!(own(&chain) > 0);
 }
 
 /// Under CFT the proof is the signature of a block whose header commits

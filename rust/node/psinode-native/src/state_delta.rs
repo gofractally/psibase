@@ -718,6 +718,17 @@ mod tests {
             assert!(!is_covered(db));
             assert!(!is_defined(db as u32) && database_of(db as u32).is_none());
         }
+        // Nor are the node's own databases, the block log and the block
+        // proofs: a delta from a peer cannot name them (no number of the
+        // form is theirs, and a reader refuses a number that is not
+        // defined, 65 with the rest).
+        for db in [DbId::NativeSubjective, DbId::Subjective, DbId::BlockLog, DbId::BlockProof, DbId::PrevAuthServices] {
+            assert_eq!(number_of(db), None);
+            assert!(!is_covered(db));
+            assert!((0..=LAST_DATABASE).all(|n| database_of(n) != Some(db)));
+        }
+        assert!(!is_defined(DbId::NativeSubjective as u32));
+        assert!(read_all(&with(&[1, 65, 0, 0, 0, 2, 1, b'a', 0, 0])).is_err(), "the node's own database");
         for n in 0..8 {
             assert_eq!(is_defined(n), n <= 5);
             assert_eq!(database_of(n).and_then(number_of), (n <= 5).then_some(n));
