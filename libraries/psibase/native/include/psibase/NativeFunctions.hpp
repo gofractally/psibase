@@ -2,6 +2,7 @@
 
 #include <psibase/BucketSet.hpp>
 #include <psibase/ExecutionContext.hpp>
+#include <psibase/indexGas.hpp>
 
 #include <psibase/nativeTables.hpp>
 #include <psizam/detail/argument_proxy.hpp>
@@ -28,6 +29,20 @@ namespace psibase
       std::span<const char> (*callerSpan)(NativeFunctions&,
                                           std::uint32_t ptr,
                                           std::uint32_t len) = nullptr;
+
+      // Takes gas from the running instance, for the host calls of an index
+      // service (psibase/indexGas.hpp). False, with nothing left, if less
+      // is left than is asked; true, with nothing taken, where no gas is
+      // counted (the thread of the services that cannot fail). Set by the
+      // engine that counts gas.
+      bool (*takeGas)(NativeFunctions&, std::uint64_t gas) = nullptr;
+      // An index service enters a host function: refused, or paid for.
+      void indexEnter(std::string_view name, index_gas::Rule rule);
+      // An index service pays `gas`, or its event is out of gas.
+      void chargeGas(std::uint64_t gas);
+      // An index service pays for the bytes a call reads or writes; nothing
+      // for any other execution.
+      void chargeBytes(std::uint64_t bytes);
 
       BucketSet buckets;
 
