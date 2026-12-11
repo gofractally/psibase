@@ -8,7 +8,9 @@
 //
 // And the three host functions of index requests (indexEvent, indexSetRoot,
 // indexGasStated) as a service calls them: psizam-index-service.wat is the
-// transaction service of the chain here.
+// transaction service of the chain here. And how such a service reads an
+// events database: as the block before left it, and no erased row of the
+// table of failed events.
 
 #include <catch2/catch_all.hpp>
 
@@ -21,9 +23,11 @@
 #include <psibase/indexRequests.hpp>
 #include <psibase/package.hpp>
 #include <psibase/serviceEntry.hpp>
+#include <psio/key.hpp>
 #include <psio/pssz.hpp>
 #include <psizam/utils.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -102,6 +106,53 @@ namespace
    std::vector<char> aborts()
    {
       return command('a');
+   }
+   // The key the commands after it use
+   std::vector<char> key(std::span<const char> bytes)
+   {
+      auto result = command('k');
+      put(result, static_cast<std::uint32_t>(bytes.size()));
+      result.insert(result.end(), bytes.begin(), bytes.end());
+      return result;
+   }
+   // kvOpen with the key as the prefix; the reads after it are through it
+   std::vector<char> open(DbId db, KvMode mode)
+   {
+      auto result = command('o');
+      put(result, static_cast<std::uint32_t>(db));
+      put(result, static_cast<std::uint32_t>(mode));
+      return result;
+   }
+   // The reads of the key: what each keeps is the size of the value found
+   std::vector<char> greaterEqual(std::uint32_t matchSize)
+   {
+      auto result = command('G');
+      put(result, matchSize);
+      return result;
+   }
+   std::vector<char> lessThan(std::uint32_t matchSize)
+   {
+      auto result = command('L');
+      put(result, matchSize);
+      return result;
+   }
+   std::vector<char> maxOf()
+   {
+      return command('M');
+   }
+   std::vector<char> get()
+   {
+      return command('K');
+   }
+   // (what a read keeps when it finds nothing)
+   constexpr std::uint64_t nothing = 0xffff'ffff;
+
+   // A key as the bytes of a row's key
+   template <typename T>
+   std::vector<char> keyOf(const T& value)
+   {
+      const auto bytes = psio::to_key(value);
+      return std::vector<char>(bytes.begin(), bytes.end());
    }
 
    SignedTransaction transaction(std::initializer_list<std::vector<char>> commands)
@@ -623,12 +674,15 @@ TEST_CASE("Index requests are a transaction's", "[index-requests]")
       CHECK(contains(ran.error, "the gas of index requests is a transaction's"));
       CHECK(verifying.block->indexEventCount == 0);
    }
-   // Code on an index thread makes none either
+   // Code on an index thread makes none either: an index service may
+   // call neither function (psibase/indexGas.hpp)
    {
       auto ran = chain.runAs(DbMode::index(2), {event(1000, 2, service)});
-      CHECK(contains(ran.error, "index requests can only be made by a transaction"));
+      INFO(ran.error.value_or("(no error)"));
+      CHECK(contains(ran.error, "an index service cannot call indexEvent"));
       ran = chain.runAs(DbMode::index(2), {gasStated()});
-      CHECK(contains(ran.error, "the gas of index requests is a transaction's"));
+      INFO(ran.error.value_or("(no error)"));
+      CHECK(contains(ran.error, "an index service cannot call indexGasStated"));
    }
    // A transaction as a node tries it does
    {
@@ -766,4 +820,127 @@ TEST_CASE("What a service is to the index is what it was when the block began", 
    CHECK(!ran.error);
    ran = chain.push({event(0, cannotFailIndexThread, trusted)});
    CHECK(ran.error.has_value());
+}
+
+TEST_CASE("A service reads an events database as the block before left it, and no erased row",
+          "[index-requests][events-db]")
+{
+   REQUIRE(registered);
+   Chain           chain;
+   const BlockTime t0{MicroSeconds{1'700'000'000'000'000}};
+   constexpr auto  minute = std::chrono::minutes{1};
+   // Three rows of the table of failed events of thread 3, of two blocks
+   // half an hour apart; each with a value of its own size, so that the
+   // size a read keeps says which row it found
+   auto failed = [](BlockNum block, std::uint32_t event, BlockTime time, std::size_t keySize)
+   {
+      return FailedIndexEventRow{.blockNum  = block,
+                                 .blockTime = time,
+                                 .eventNum  = event,
+                                 .service   = AccountNumber{"idx"},
+                                 .emitter   = AccountNumber{"emitter"},
+                                 .key       = std::vector<char>(keySize, 'k'),
+                                 .value     = std::nullopt,
+                                 .gas       = 1000};
+   };
+   const auto a      = failed(5, 0, t0, 1);
+   const auto b      = failed(5, 1, t0, 2);
+   const auto c      = failed(9, 0, t0 + 30 * minute, 3);
+   auto       sizeOf = [](const FailedIndexEventRow& row)
+   { return std::uint64_t{psio::to_pssz(row).size()}; };
+   const auto sizeA = sizeOf(a), sizeB = sizeOf(b), sizeC = sizeOf(c);
+   REQUIRE(sizeB == sizeA + 1);
+   REQUIRE(sizeC == sizeA + 2);
+   // A row below the table (no service has one there; a read must not
+   // depend on that) and a service's row above it
+   const std::vector<char> below(4, '\0');
+   auto                    above = keyOf(AccountNumber{"alice"});
+   above.push_back('x');
+   constexpr std::uint64_t sizeBelow = 1, sizeAbove = 6;
+   const auto              table  = keyOf(failedIndexEventPrefix());
+   const auto              keyA   = keyOf(a.rowKey());
+   const auto              keyB   = keyOf(b.rowKey());
+   const auto              keyC   = keyOf(c.rowKey());
+   // (the keys of block 5 begin with this)
+   const std::vector<char> block5(keyA.begin(), keyA.begin() + table.size() + 4);
+   REQUIRE(table.size() == 11);
+   REQUIRE(keyA.size() == 19);
+   for (const auto& row : {a, b, c})
+      chain.block->db.kvPut(DbId::events3, row.rowKey(), row);
+   chain.block->db.kvPutRaw(DbId::events3, below, chars("b"));
+   chain.block->db.kvPutRaw(DbId::events3, above, chars("above!"));
+   chain.nextBlock();
+
+   // The same reads in a block of each time: by key, from below (the table
+   // and the whole database), the last of a range, and from above (within
+   // the table, within a block of it, and from the row above the table)
+   auto reads = [&](BlockTime now, DbMode mode)
+   {
+      chain.block->current.header.time = now;
+      auto ran = chain.runAs(mode, {key({}),      open(DbId::events3, KvMode::read),
+                                    key(keyA),    get(),
+                                    key(keyC),    get(),
+                                    key(table),   greaterEqual(11), greaterEqual(0), maxOf(),
+                                    lessThan(0),
+                                    key(keyC),    lessThan(11),     lessThan(0),
+                                    key(keyB),    lessThan(15),
+                                    key(block5),  maxOf(),
+                                    key(above),   lessThan(0)});
+      INFO(ran.error.value_or("(no error)"));
+      CHECK(!ran.error);
+      return ran.results;
+   };
+   using Sizes = std::vector<std::uint64_t>;
+   for (auto mode : {DbMode::transaction(), DbMode::speculative(), DbMode::rpc(), DbMode::callback()})
+   {
+      // An hour after the rows of block 5, to the microsecond: every row is
+      // read
+      CHECK(reads(t0 + 60 * minute, mode) == Sizes{sizeA, sizeC, sizeA, sizeA, sizeC, sizeBelow,
+                                                   sizeB, sizeB, sizeA, sizeB, sizeC});
+      // One microsecond more: the two rows of block 5 are erased. No read
+      // returns one, whether or not the store still holds it: a read from
+      // below goes past them, a read from above that comes to one finds
+      // what is below the table, or nothing if it asked within the table
+      CHECK(reads(t0 + 60 * minute + MicroSeconds{1}, mode) ==
+            Sizes{nothing, sizeC, sizeC, sizeC, sizeC, sizeBelow, nothing, sizeBelow, nothing,
+                  nothing, sizeC});
+      // And when all three are
+      CHECK(reads(t0 + 91 * minute, mode) == Sizes{nothing, nothing, nothing, sizeAbove, nothing,
+                                                   sizeBelow, nothing, sizeBelow, nothing, nothing,
+                                                   sizeBelow});
+   }
+   // The store holds all of them still: what is erased is not yet removed
+   // (the blocks of the index thread remove; IndexEventVectorsTests)
+   CHECK(chain.block->db.kvGetRaw(DbId::events3, keyA).has_value());
+
+   // Each of the three is read, and no service writes one: not the
+   // transaction service with every flag
+   chain.block->current.header.time = t0;
+   for (auto db : {DbId::events1, DbId::events2, DbId::events3})
+   {
+      INFO("db " << static_cast<std::uint32_t>(db));
+      auto ran = chain.push({key({}), open(db, KvMode::read), key(table), greaterEqual(11)});
+      INFO(ran.error.value_or("(no error)"));
+      CHECK(!ran.error);
+      CHECK(ran.results == Sizes{db == DbId::events3 ? sizeA : nothing});
+      for (auto mode : {KvMode::write, KvMode::readWrite})
+      {
+         ran = chain.push({key({}), open(db, mode)});
+         CHECK(contains(ran.error, "an events database is written by its index thread only"));
+         ran = chain.runAs(DbMode::callback(), {key({}), open(db, mode)});
+         CHECK(contains(ran.error, "an events database is written by its index thread only"));
+      }
+   }
+   // The verification of a proof reads none: a service that verifies has
+   // no flag but that one there, and opens no database by its number (the
+   // mode's own refusal of an events database is behind this one)
+   {
+      Chain verifying{CodeRow::isPrivileged | CodeRow::isVerify};
+      for (auto db : {DbId::events1, DbId::events2, DbId::events3})
+      {
+         auto ran = verifying.runAs(DbMode::verify(), {key({}), open(db, KvMode::read)});
+         INFO(ran.error.value_or("(no error)"));
+         CHECK(contains(ran.error, "service may not open databases"));
+      }
+   }
 }
