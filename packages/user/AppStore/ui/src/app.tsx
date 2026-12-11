@@ -130,7 +130,8 @@ export const App = ({ plugin }: { plugin: StorePlugin }) => {
 
     return (
         <div className="bg-background text-foreground flex min-h-svh flex-col">
-            <header className="flex h-14 shrink-0 items-center gap-3 border-b px-4">
+            {/* The dock draws the one bar: inside it this page has no strip of its own (Supervisor/DOCK-APPS.md). */}
+            <header className="flex h-14 shrink-0 items-center gap-3 border-b px-4" data-dock-hide="">
                 <h1 className="text-base font-semibold">
                     <button type="button" onClick={() => go({ app: null })} data-testid="home">
                         App Store
@@ -138,14 +139,14 @@ export const App = ({ plugin }: { plugin: StorePlugin }) => {
                 </h1>
                 <span className="ml-auto" />
                 {user ? (
-                    <span className="flex items-center gap-3" data-dock-hide>
+                    <span className="flex items-center gap-3">
                         <span className="text-muted-foreground text-sm" data-testid="whoami">
                             {user}
                         </span>
                         <AccountMenu />
                     </span>
                 ) : user === "" ? (
-                    <Button size="sm" variant="outline" onClick={() => signIn()} data-testid="header-sign-in" data-dock-hide>
+                    <Button size="sm" variant="outline" onClick={() => signIn()} data-testid="header-sign-in">
                         Sign in
                     </Button>
                 ) : null}
