@@ -1,0 +1,34 @@
+{
+    "account": "ethbridge",
+    "code": {
+        "server/service.wasm": "",
+        "server/query.wasm": "+1"
+    },
+    "site": {
+        "single-page": false,
+        "content-policy": "default-src 'self';script-src 'self';style-src 'self';img-src 'self' data:;connect-src 'self';frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';"
+    },
+    "dependencies": {
+        "ethrelay": {
+            "reason": "says which Ethereum blocks are final; a deposit's and a payment's proof is checked against it"
+        },
+        "signhash": {
+            "reason": "the three providers' keys that control the vault on Ethereum, and their signatures of each batch"
+        },
+        "tokens": {
+            "reason": "the bridge's token: issued for a proven deposit, held for each account, retired when ETH is paid out"
+        },
+        "transact": {
+            "reason": "the claims of the transaction an action runs in, and the chain's clock"
+        },
+        "http": {
+            "reason": "passes HTTP requests to the query service, and says who is asking"
+        },
+        "ipfs": {
+            "reason": "keeps the app's folder, and serves the site from it"
+        },
+        "setcode": {
+            "reason": "sets the account's code when the folder is deployed"
+        }
+    }
+}
