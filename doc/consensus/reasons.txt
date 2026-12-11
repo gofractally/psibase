@@ -16,7 +16,7 @@ fe382257bf182da80b568dc8716b0026124dd0ab none, it adds candidate_key_preimage an
 #   798f03f36123b58bab1a92aa80bd032a91eaecee  a leader that cannot start a block                             C++ twin: 37dc435ef07b0ef68e00cceef37cca5e54ab0294
 #   2a535d45011e34227fe936b83894c33fe2f0dbd0  a producer signs its commit again when its key changes         C++ twin: 8884f1138b007d2fbc69ca73c5fb4bce34cb3263
 #     (the Rust message says "Consensus-twin: none": no rule of a block changes; the C++ node does the same since its twin)
-#   cbc91ff4c6fbbe4ca3078bb39ddabe9cc39dfe01  a block with a record of failed events, refused by a node that makes no index request
+#   cbc91ff4c6410445f4e458833fdbc6b1c492bb33  a block with a record of failed events, refused by a node that makes no index request
 #                                                                                                            C++ twin: a85819002de9d5c66aa7731b8007ebc151fbb521
 # C++ only, "Consensus-twin: none" in its message, nothing to record:
 #   247d95a9cd0be9da1beebb306159eb92c359e0bd  the set a delta join is taking has a constructor of its own (a compile fix for libstdc++)
