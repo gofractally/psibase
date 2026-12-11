@@ -1133,6 +1133,59 @@ struct ProveKeyRequest {
     claim: Claim,
 }
 
+/// The member `name` of `object`, which `is` says is of its type.
+fn member_of<'a>(
+    object: &'a serde_json::Map<String, serde_json::Value>,
+    name: &str,
+    kind: &str,
+    is: impl Fn(&serde_json::Value) -> bool,
+) -> Result<&'a serde_json::Value, (u16, String)> {
+    match object.get(name) {
+        None => Err((400, format!("missing required member \"{name}\""))),
+        Some(value) if !is(value) => Err((400, format!("member \"{name}\" is not {kind}"))),
+        Some(value) => Ok(value),
+    }
+}
+
+/// The answer to `POST /native/admin/keys/prove`: the reply, or the
+/// status and the text. 400 for a body that is not the request (the text
+/// names the member that is missing or is not of its type; a member the
+/// request does not have is passed over); 404 for a request whose key
+/// this node does not hold.
+pub fn prove_key_answer(prover: &dyn psinode_prover::Prover, body: &[u8]) -> Result<Vec<u8>, (u16, String)> {
+    let bad = |e: String| (400u16, e);
+    let text = std::str::from_utf8(body).map_err(|e| bad(format!("the body is not JSON: {e}")))?;
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| bad(format!("the body is not JSON: {e}")))?;
+    let Some(request) = value.as_object() else {
+        return Err(bad("the body is not a JSON object".to_string()));
+    };
+    let account = member_of(request, "account", "a string", |v| v.is_string())?;
+    let name = account.as_str().expect("checked");
+    if name.is_empty() || AccountNumber::from_exact(name).is_err() {
+        return Err(bad("member \"account\" is not an account name".to_string()));
+    }
+    let claim = member_of(request, "claim", "an object", |v| v.is_object())?;
+    let claim = claim.as_object().expect("checked");
+    member_of(claim, "service", "a string", |v| v.is_string())?;
+    member_of(claim, "rawData", "a string", |v| v.is_string())?;
+    // (Of the members the request has: one it does not have is passed
+    // over whatever it holds.)
+    let asked = serde_json::json!({ "account": account, "claim": claim }).to_string();
+    let asked: ProveKeyRequest = psio::from_ijson(&asked).map_err(|e| bad(e.to_string()))?;
+    match prove_candidate_key(prover, asked.account, &asked.claim) {
+        Ok(Some((digest, proof))) => Ok(psio::to_ijson(&ProveKeyReply {
+            account: asked.account,
+            claim: asked.claim,
+            digest,
+            proof,
+        })
+        .into_bytes()),
+        Ok(None) => Err((404, NO_KEY_FOR_CLAIM.to_string())),
+        Err(e) => Err((500, e)),
+    }
+}
+
 /// Its reply.
 #[derive(Debug, Clone, Default, psio::JsonText)]
 struct ProveKeyReply {
@@ -1218,22 +1271,7 @@ pub fn install_native_endpoints(http: &mut psinode_http::handle_request::HttpCon
     }));
     // Rust only.
     let prover = hooks.prover.clone();
-    http.prove_key = Some(Box::new(move |_, json| {
-        let bad = |e: String| (400u16, e);
-        let text = std::str::from_utf8(&json).map_err(|e| bad(e.to_string()))?;
-        let asked: ProveKeyRequest = psio::from_ijson(text).map_err(|e| bad(e.to_string()))?;
-        match prove_candidate_key(&*prover, asked.account, &asked.claim) {
-            Ok(Some((digest, proof))) => Ok(psio::to_ijson(&ProveKeyReply {
-                account: asked.account,
-                claim: asked.claim,
-                digest,
-                proof,
-            })
-            .into_bytes()),
-            Ok(None) => Err((404, NO_KEY_FOR_CLAIM.to_string())),
-            Err(e) => Err((500, e)),
-        }
-    }));
+    http.prove_key = Some(Box::new(move |_, json| prove_key_answer(&*prover, &json)));
     // main.cpp:2157-2254
     let hooks2 = HubHooks {
         prover: hooks.prover.clone(),

@@ -45,6 +45,85 @@ fn verify_k1() -> Option<Vec<u8>> {
     }
 }
 
+/// `POST /native/admin/keys/prove`: what the node answers to a body, by
+/// the body.
+#[test]
+fn the_answer_to_a_request_for_a_proof_by_its_body() {
+    let (_secret, prover) = test_key();
+    let claim = serde_json::to_value(serde_json::from_str::<serde_json::Value>(&psio::to_ijson(&prover.claim())).unwrap()).unwrap();
+    let answer = |body: &str| psinode::producer::prove_key_answer(&prover, body.as_bytes());
+    let refused = |body: serde_json::Value| answer(&body.to_string()).unwrap_err();
+    let json = |v: serde_json::Value| v;
+
+    // The request.
+    let good = json(serde_json::json!({"account": "alice", "claim": claim}));
+    let reply: serde_json::Value = serde_json::from_slice(&answer(&good.to_string()).unwrap()).unwrap();
+    assert_eq!(reply["account"], "alice");
+    assert_eq!(reply["claim"], claim);
+    assert!(reply["proof"].is_string() && reply["digest"].is_string());
+    // A member the request does not have is passed over.
+    let extra = json(serde_json::json!({"account": "alice", "claim": claim, "more": [1, {"x": null}]}));
+    let with_extra: serde_json::Value = serde_json::from_slice(&answer(&extra.to_string()).unwrap()).unwrap();
+    assert_eq!(with_extra["digest"], reply["digest"]);
+
+    // A member that is not there.
+    assert_eq!(refused(serde_json::json!({"account": "alice"})), (400, "missing required member \"claim\"".to_string()));
+    assert_eq!(refused(serde_json::json!({"claim": claim})), (400, "missing required member \"account\"".to_string()));
+    assert_eq!(refused(serde_json::json!({})), (400, "missing required member \"account\"".to_string()));
+    assert_eq!(
+        refused(serde_json::json!({"account": "alice", "claim": {"rawData": claim["rawData"]}})),
+        (400, "missing required member \"service\"".to_string())
+    );
+    assert_eq!(
+        refused(serde_json::json!({"account": "alice", "claim": {"service": claim["service"]}})),
+        (400, "missing required member \"rawData\"".to_string())
+    );
+    // A member that is not of its type.
+    assert_eq!(refused(serde_json::json!({"account": 7, "claim": claim})), (400, "member \"account\" is not a string".to_string()));
+    assert_eq!(refused(serde_json::json!({"account": null, "claim": claim})), (400, "member \"account\" is not a string".to_string()));
+    assert_eq!(
+        refused(serde_json::json!({"account": "Not A Name", "claim": claim})),
+        (400, "member \"account\" is not an account name".to_string())
+    );
+    assert_eq!(refused(serde_json::json!({"account": "", "claim": claim})), (400, "member \"account\" is not an account name".to_string()));
+    assert_eq!(refused(serde_json::json!({"account": "alice", "claim": "x"})), (400, "member \"claim\" is not an object".to_string()));
+    assert_eq!(refused(serde_json::json!({"account": "alice", "claim": null})), (400, "member \"claim\" is not an object".to_string()));
+    assert_eq!(
+        refused(serde_json::json!({"account": "alice", "claim": {"service": 1, "rawData": claim["rawData"]}})),
+        (400, "member \"service\" is not a string".to_string())
+    );
+    assert_eq!(
+        refused(serde_json::json!({"account": "alice", "claim": {"service": claim["service"], "rawData": [1, 2]}})),
+        (400, "member \"rawData\" is not a string".to_string())
+    );
+    let (status, _) = refused(serde_json::json!({"account": "alice", "claim": {"service": claim["service"], "rawData": "xyz"}}));
+    assert_eq!(status, 400, "rawData that is not hex");
+    // Not JSON, and JSON that is not an object.
+    for body in ["", "not json", "{\"account\": \"alice\"", "\u{0}"] {
+        let (status, text) = answer(body).unwrap_err();
+        assert_eq!(status, 400, "{body:?}");
+        assert!(text.starts_with("the body is not JSON"), "{body:?}: {text}");
+    }
+    assert_eq!(
+        psinode::producer::prove_key_answer(&prover, &[0xff, 0xfe]).unwrap_err().0,
+        400
+    );
+    assert_eq!(answer("[]").unwrap_err(), (400, "the body is not a JSON object".to_string()));
+    assert_eq!(answer("7").unwrap_err(), (400, "the body is not a JSON object".to_string()));
+
+    // The request, for a key the node does not hold: this alone is 404.
+    let other = SoftwareProver::generate(psibase::VERIFY_K1).unwrap().claim();
+    let other: serde_json::Value = serde_json::from_str(&psio::to_ijson(&other)).unwrap();
+    assert_eq!(
+        refused(serde_json::json!({"account": "alice", "claim": other})),
+        (404, psinode::producer::NO_KEY_FOR_CLAIM.to_string())
+    );
+    assert_eq!(
+        refused(serde_json::json!({"account": "alice", "claim": {"service": "", "rawData": ""}})),
+        (404, psinode::producer::NO_KEY_FOR_CLAIM.to_string())
+    );
+}
+
 #[test]
 fn the_proof_of_a_candidate_key_is_as_the_vector_says_and_verify_k1_takes_it() {
     let (secret, prover) = test_key();
