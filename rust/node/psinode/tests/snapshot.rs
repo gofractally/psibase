@@ -598,6 +598,66 @@ fn a_file_takes_into_the_nodes_own_database_only_the_data_of_its_blocks() {
     assert!(accepted.is_empty(), "files that were accepted: {accepted:#?}");
 }
 
+/// "The block that counts": the ids a row of the node's own database is
+/// held to are those of the blocks the block log has once the file's rows
+/// of the log are handled, and the log keeps a block it had. So in a
+/// directory that has ANOTHER block at a number the file names, the
+/// directory's block counts, and the file's row for the data of its own
+/// block of that number is refused; the directory is left as it was.
+#[test]
+fn a_files_block_data_is_refused_where_the_directory_has_another_block_of_that_number() {
+    use psibase as nt;
+    let Some(corpus) = corpus() else { return };
+    record_log();
+    let original = SnapshotFile::read(&corpus.join("cluster/c.light.snapshot")).unwrap();
+    let own = rows_of(&original, OWN);
+    assert_eq!(own.len(), 1, "the capture's file has one row of the node's own database");
+    let (true_key, true_value) = own[0].clone();
+    let true_row: nt::BlockDataRow = psibase::exact_pssz(&true_value).unwrap();
+    let (log_key, files_block) = rows_of(&original, BLOCK_LOG)
+        .into_iter()
+        .map(|(key, value)| (key, psibase::exact_pssz::<psibase::Block>(&value).unwrap()))
+        .find(|(_, block)| BlockInfo::new(block.header.clone()).blockId == true_row.blockId)
+        .expect("the block of the row is in the file's log");
+    let num = files_block.header.blockNum;
+    // Another block of that number: the same block before it, another
+    // time (a fork of the file's chain at that block).
+    let mut forked = files_block.clone();
+    forked.header.time = psibase::TimePointUSec::from_ticks(forked.header.time.ticks() + 1);
+    let forked_id = BlockInfo::new(forked.header.clone()).blockId;
+    assert_ne!(forked_id, true_row.blockId);
+
+    for directory_has_the_fork in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
+        if directory_has_the_fork {
+            let writer = shared.create_writer();
+            let database = psinode_native::db::Database::new(shared.clone(), shared.get_head());
+            let session = database.start_write(writer.clone()).unwrap();
+            database.put_block(&forked).unwrap();
+            let revision = session.write_revision(&forked_id).unwrap();
+            shared.set_head(&writer, revision).unwrap();
+        }
+        let result = load_bytes(&system_context, &original.to_bytes());
+        let database = psinode_native::db::Database::new(shared.clone(), shared.get_head());
+        let stored = {
+            let _session = database.start_read().unwrap();
+            database.get_block(num).unwrap().map(|block| BlockInfo::new(block.header).blockId)
+        };
+        let chain = ForkDb::new(system_context).unwrap();
+        let data = subjective_rows(&chain, &[]);
+        if directory_has_the_fork {
+            assert_eq!(result.err().map(|refused| refused.0), Some(not_block_data(&true_key)));
+            assert_eq!(stored, Some(forked_id), "the directory's block of number {num} (key {})", hex(&log_key));
+            assert!(data.is_empty(), "rows of the node's own database were written: {}", data.len());
+        } else {
+            result.unwrap();
+            assert_eq!(stored, Some(true_row.blockId));
+            assert!(data.contains(&(true_key.clone(), true_value.clone())));
+        }
+    }
+}
+
 fn does_not_link(num: u32) -> String {
     format!("a header of the snapshot does not link to the block after it: block {num}")
 }

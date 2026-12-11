@@ -35,15 +35,25 @@ fn cases() -> Vec<serde_json::Value> {
     let code = b"\0asm\x01\0\0\0".to_vec();
     let code_hash = psibase::sha256(&code);
     let service = psibase::AccountNumber::new(0x1234_5678);
+    // (a row with a proof ends with the proof, so a byte after it is a
+    // byte of the proof; a row without one ends where its fixed part
+    // says, so a byte after it makes it no row)
+    assert_eq!([data(&log[1], Some(vec![1, 2, 3, 4, 5])), vec![0]].concat(), data(&log[1], Some(vec![1, 2, 3, 4, 5, 0])));
     let rows: Vec<(&str, Vec<u8>, Vec<u8>, bool)> = vec![
         ("the data of a block of the log, with a proof", key(&log[1]), data(&log[1], Some(vec![1, 2, 3, 4, 5])), true),
+        (
+            "the data of a block of the log, with a proof and a byte after it: the row whose proof is one byte longer",
+            key(&log[1]),
+            [data(&log[1], Some(vec![1, 2, 3, 4, 5])), vec![0]].concat(),
+            true,
+        ),
         ("the data of a block of the log, without a proof", key(&log[0]), data(&log[0], None), true),
         ("the data of a block of the log, with an empty proof", key(&log[2]), data(&log[2], Some(Vec::new())), true),
         ("the data of a block that is not in the log", key(&absent), data(&absent, Some(vec![1])), false),
         ("the key of a block of the log, the data of another block of the log", key(&log[0]), data(&log[1], None), false),
         ("the key of a block of the log, the data of a block that is not in it", key(&log[0]), data(&absent, None), false),
         ("the key of a block that is not in the log, the data of one that is", key(&absent), data(&log[0], None), false),
-        ("a byte after the data", key(&log[0]), [data(&log[0], None), vec![0]].concat(), false),
+        ("a byte after the data of a block of the log without a proof: not a row", key(&log[0]), [data(&log[0], None), vec![0]].concat(), false),
         ("the data cut short", key(&log[0]), data(&log[0], Some(vec![1, 2, 3]))[..35].to_vec(), false),
         ("no value", key(&log[0]), Vec::new(), false),
         ("a byte after the key", [key(&log[0]), vec![0]].concat(), data(&log[0], None), false),
@@ -109,5 +119,5 @@ fn the_loader_takes_the_rows_the_vector_says() {
             refused += 1
         }
     }
-    assert_eq!((taken, refused), (3, 17));
+    assert_eq!((taken, refused), (4, 17));
 }

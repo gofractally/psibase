@@ -13,6 +13,17 @@
       "taken": true
     },
     {
+      "name": "the data of a block of the log, with a proof and a byte after it: the row whose proof is one byte longer",
+      "logIds": [
+        "00000005A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1",
+        "00000006B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2",
+        "00000009C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3"
+      ],
+      "key": "00090000000006B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2",
+      "value": "2400000000000006B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B22400000001010203040500",
+      "taken": true
+    },
+    {
       "name": "the data of a block of the log, without a proof",
       "logIds": [
         "00000005A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1",
@@ -79,7 +90,7 @@
       "taken": false
     },
     {
-      "name": "a byte after the data",
+      "name": "a byte after the data of a block of the log without a proof: not a row",
       "logIds": [
         "00000005A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1",
         "00000006B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2",

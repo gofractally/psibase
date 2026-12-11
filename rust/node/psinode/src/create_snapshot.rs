@@ -315,8 +315,8 @@ fn write_block_data(shared: &SharedDatabase, commit_required: &[Checksum256], ou
             // header copied.)
             if !crate::load_snapshot::is_block_data_of(&std::collections::BTreeSet::from([*id]), &key, &value) {
                 return fail(format!(
-                    "The node's row at the key of the data of block {} is not the data of that block",
-                    id.iter().map(|b| format!("{b:02X}")).collect::<String>()
+                    "the node's own database has, under the key of a block's data, a row that is not the data of that block: key {}",
+                    key.iter().map(|b| format!("{b:02X}")).collect::<String>()
                 ));
             }
             out.row(DbId::NativeSubjective as u32, &key, &value)?;

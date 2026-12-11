@@ -176,9 +176,38 @@ they give are written only when the proof holds.
 
 Vectors: `doc/consensus/vectors/snapshot-own-rows.json` (each case: the
 ids of the log, a key, a value, and whether the row is taken);
-`tests/snapshot_own_rows_vector.rs`. Whole files:
-`tests/snapshot.rs`,
+`tests/snapshot_own_rows_vector.rs`. Two cases stand side by side: a
+byte after a row WITH a proof is one more byte of the proof (the proof
+is the row's last member and runs to its end), so the row is taken; a
+byte after a row WITHOUT a proof makes it no row, and it is refused.
+Whole files: `tests/snapshot.rs`,
 `a_file_takes_into_the_nodes_own_database_only_the_data_of_its_blocks`.
+
+**The block that counts.** "One of its blocks" is read from the block
+log as it is once the file's rows of the log are handled, not from the
+file's bytes: a row of the log is written only where the directory has
+no block of that number, and the block the directory had stays. So when
+a file is loaded into a directory that has ANOTHER block at a number the
+file names, the directory's block is the one that counts, and the file's
+row for the data of its own block of that number is refused with the
+text above (the key being that of the file's block), the directory left
+as it was. The case, for both nodes to build the same
+(`tests/snapshot.rs`,
+`a_files_block_data_is_refused_where_the_directory_has_another_block_of_that_number`):
+take a light file with one row of 65, the data of its block N; make a
+directory whose block log has, at N, the file's block N with its time
+one microsecond later (another id; a fork of the file's chain at N) and
+nothing else; load the file: refused, key = the key of the data of the
+FILE's block N; the directory still has its own block at N and no row of
+65. The same file into an empty directory is taken, with its row.
+
+The program that makes a file holds the node to the same rule
+(`create_snapshot.rs`, `write_block_data`): if the row under the key of
+the data of a block it gives is not that block's data it makes no file:
+`the node's own database has, under the key of a block's data, a row
+that is not the data of that block: key <KEY, upper-case hex>`
+(`tests/create_snapshot.rs`,
+`a_row_under_the_key_of_a_blocks_data_that_is_not_its_data_makes_no_file`).
 
 ### Hashes and signatures
 
