@@ -7,10 +7,10 @@
 # terminal view) and the wallet's client plugin; and the exchange's page as
 # built in this tree (ui/dist), over the one the installed package has.
 # An app's account needs fuel to store files.
-#   upload.sh <psibase tool> <chain dir> <port> <supervisor dist dir> <common-lib.js> <dir with the exchange's client-plugin.wasm and cli.view.wasm> <tokens client-plugin.wasm> <supervisor postinstall.json>
+#   upload.sh <psibase tool> <chain dir> <port> <supervisor dist dir> <common-lib.js> <dir with the exchange's client/client-plugin.wasm and cli/cli.wasm> <tokens client/client-plugin.wasm> <supervisor postinstall.json>
 # Every argument is required: this writes to the chain it is pointed at.
 set -euo pipefail
-[ $# -eq 8 ] || { echo "usage: upload.sh <psibase> <chain dir> <port> <supervisor dist> <common-lib.js> <exchange modules dir> <tokens client-plugin.wasm> <supervisor postinstall.json>" >&2; exit 2; }
+[ $# -eq 8 ] || { echo "usage: upload.sh <psibase> <chain dir> <port> <supervisor dist> <common-lib.js> <exchange modules dir> <tokens client/client-plugin.wasm> <supervisor postinstall.json>" >&2; exit 2; }
 PSIBASE=$1; CHAIN=$2; PORT=$3; DIST=$4; LIB=$5; MODULES=$6; WALLET=$7; POST=$8
 HERE=$(cd "$(dirname "$0")" && pwd)
 [ -f "$HERE/../ui/dist/index.html" ] || { echo "build the page first: cd ../ui && node build.mjs" >&2; exit 2; }
@@ -20,9 +20,9 @@ for app in supervisor common-api exchange tokens; do
 done
 P upload -r -S supervisor "$DIST" / > /dev/null
 P upload -S common-api -t text/javascript "$LIB" /common/common-lib.js > /dev/null
-P upload -S exchange -t application/wasm "$MODULES/client-plugin.wasm" /client-plugin.wasm > /dev/null
-P upload -S exchange -t application/wasm "$MODULES/cli.view.wasm" /cli.view.wasm > /dev/null
-P upload -S tokens -t application/wasm "$WALLET" /client-plugin.wasm > /dev/null
+P upload -S exchange -t application/wasm "$MODULES/client/client-plugin.wasm" /client/client-plugin.wasm > /dev/null
+P upload -S exchange -t application/wasm "$MODULES/cli/cli.wasm" /cli/cli.wasm > /dev/null
+P upload -S tokens -t application/wasm "$WALLET" /client/client-plugin.wasm > /dev/null
 P upload -r -S exchange "$HERE/../ui/dist" / > /dev/null
 # The content policy of the host-only frame, from the tree.
 python3 -c "

@@ -1,5 +1,5 @@
 //! The interface of the contacts app's client plugin (`contacts`'s
-//! `/client-plugin.wasm`).
+//! `/client/client-plugin.wasm`).
 //!
 //! A contact is an account the user gave a name of their own (a nickname)
 //! and perhaps a note. THE LIST IS THE USER'S AND STAYS ON THEIR DEVICE: it

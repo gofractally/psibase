@@ -31,9 +31,9 @@ stop() {
     if [ -f "$CHAIN/psinode.pid" ]; then kill "$(cat "$CHAIN/psinode.pid")" 2>/dev/null || true; sleep 1; fi
 }
 if [ "${1:-}" = stop ]; then stop; exit 0; fi
-for f in "$CLPSI" "$PSIBASE" "$MODULES/tokens/client-plugin.wasm" "$MODULES/tokens/cli.view.wasm" \
-         "$MODULES/symbol/client-plugin.wasm" "$MODULES/nft/client-plugin.wasm" "$MODULES/sites/client-plugin.wasm" \
-         "$MODULES/profiles/client-plugin.wasm" "$(dirname "$CLPSI")/vault.wasm"; do
+for f in "$CLPSI" "$PSIBASE" "$MODULES/tokens/client/client-plugin.wasm" "$MODULES/tokens/cli/cli.wasm" \
+         "$MODULES/symbol/client/client-plugin.wasm" "$MODULES/nft/client/client-plugin.wasm" "$MODULES/sites/client/client-plugin.wasm" \
+         "$MODULES/profiles/client/client-plugin.wasm" "$(dirname "$CLPSI")/vault.wasm"; do
     [ -e "$f" ] || { echo "missing: $f (rust/clpsi/dev-build.sh makes the modules and clpsi)" >&2; exit 1; }
 done
 
@@ -57,7 +57,7 @@ echo '[{"sender":"prod","service":"genesis","method":"set_sponsor","data":{"acco
 # holds for it under its own kind 31).
 for app in tokens profiles symbol nft sites; do
     echo "[{\"sender\":\"prod\",\"service\":\"tokens\",\"method\":\"transfer\",\"data\":{\"token_id\":1,\"from\":{\"trustee\":\"prod\",\"beneficiary\":\"prod\",\"kind\":0,\"tag\":\"\"},\"to\":{\"trustee\":\"vserver\",\"beneficiary\":\"$app\",\"kind\":31,\"tag\":\"\"},\"amount\":{\"value\":100000000},\"memo\":\"fuel\",\"data\":\"\",\"flags\":0,\"terms\":0}}]" | push
-    for file in client-plugin.wasm cli.view.wasm; do
+    for file in client/client-plugin.wasm cli/cli.wasm; do
         [ -e "$MODULES/$app/$file" ] || continue
         "$PSIBASE" upload -S "$app" -t application/wasm "$MODULES/$app/$file" "/$file" "${API[@]}" > /dev/null
         echo "  $app/$file  $(shasum -a 256 "$MODULES/$app/$file" | cut -c1-16)…  on $app's site"

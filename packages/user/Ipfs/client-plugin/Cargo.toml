@@ -1,6 +1,6 @@
 [package]
 name = "ipfs-client-plugin"
-description = "The file store's client plugin (/client-plugin.wasm): an account's folders, uploads in chunks that resume, downloads checked against their handle"
+description = "The file store's client plugin (/client/client-plugin.wasm): an account's folders, uploads in chunks that resume, downloads checked against their handle"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

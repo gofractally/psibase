@@ -1,5 +1,5 @@
 //! Where an app's modules come from: its site on the node
-//! (`https://<service>.<root>/client-plugin.wasm`, `/cli.view.wasm`), or a
+//! (`https://<service>.<root>/client/client-plugin.wasm`, `/cli/cli.wasm`), or a
 //! directory on disk named with `--dev <service>=<dir>`.
 //!
 //! A module is fetched at every start (so a start always runs what the
@@ -28,20 +28,8 @@ pub struct Running {
     pub etag: Option<String>,
 }
 
-pub const PLUGIN_FILE: &str = "client-plugin.wasm";
-pub const VIEW_FILE: &str = "cli.view.wasm";
-
-/// THE SECOND ADDRESS of a module (gofractally/psibase#2482): its place in
-/// an app folder, laid out by where each wasm runs. It is asked only when
-/// the first (where a package's site has the file) gives no module: every
-/// app of the network's own packages is at the first today.
-pub fn app_folder_file(file: &str) -> Option<&'static str> {
-    match file {
-        PLUGIN_FILE => Some("client/client-plugin.wasm"),
-        VIEW_FILE => Some("cli/cli.wasm"),
-        _ => None,
-    }
-}
+pub const PLUGIN_FILE: &str = "client/client-plugin.wasm";
+pub const VIEW_FILE: &str = "cli/cli.wasm";
 
 /// What a node is reached with, to make another connection to it from
 /// another thread.
@@ -79,20 +67,8 @@ impl Apps {
         Ok(self.fetch(service, file, None)?.expect("no tag was given: the file is answered").0)
     }
 
-    /// The file, or `None` if its site says it is still what `etag` names:
-    /// at its address in a package's site, or else at its place in an app
-    /// folder ([`app_folder_file`]). A `--dev` directory may be either.
+    /// The file, or `None` if its site says it is still what `etag` names.
     fn fetch(&self, service: &str, file: &str, etag: Option<String>) -> Result<Option<(Vec<u8>, Option<String>)>> {
-        match self.fetch_at(service, file, etag.clone()) {
-            Ok(found) => Ok(found),
-            Err(first) => match app_folder_file(file) {
-                Some(second) => self.fetch_at(service, second, etag).map_err(|_| first),
-                None => Err(first),
-            },
-        }
-    }
-
-    fn fetch_at(&self, service: &str, file: &str, etag: Option<String>) -> Result<Option<(Vec<u8>, Option<String>)>> {
         if let Some(dir) = self.dev.get(service) {
             let path = dir.join(file);
             let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;

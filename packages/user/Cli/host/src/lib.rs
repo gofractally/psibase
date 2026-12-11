@@ -1,7 +1,7 @@
 //! The web terminal's shell: what `clpsi` is around its views, for a page.
 //!
 //! The page at `cli.<network>` runs each app's terminal view, THE SAME
-//! `/cli.view.wasm` file `clpsi` loads, as a wasm module of its own. This
+//! `/cli/cli.wasm` file `clpsi` loads, as a wasm module of its own. This
 //! module is what stands between them and the page:
 //!
 //! - [`screen`] is `rust/clpsi/src/screen.rs` ITSELF (included by path, not

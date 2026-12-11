@@ -1,4 +1,4 @@
-//! Profiles on a terminal: `profiles`'s `/cli.view.wasm`.
+//! Profiles on a terminal: `profiles`'s `/cli/cli.wasm`.
 //!
 //! Two things: what the user says of themselves (and changing it), and
 //! which apps were let read profiles (and taking that back). It asks its

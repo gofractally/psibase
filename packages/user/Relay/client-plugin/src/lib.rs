@@ -1,4 +1,4 @@
-//! The relay app's client plugin: `relay`'s `/client-plugin.wasm`
+//! The relay app's client plugin: `relay`'s `/client/client-plugin.wasm`
 //! (gofractally/psibase#2448). See `api` for its interface.
 //!
 //! WHAT IT ASKS, AND OF WHOM.

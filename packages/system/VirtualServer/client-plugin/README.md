@@ -1,6 +1,6 @@
 # The resource service's client plugin
 
-`vserver`'s `/client-plugin.wasm`: the client side of the network's resource
+`vserver`'s `/client/client-plugin.wasm`: the client side of the network's resource
 service for a client that runs client plugins (`clpsi` today). See
 `doc/src/specifications/app-architecture/client-plugins.md`, "Fuel".
 
@@ -32,7 +32,7 @@ what CMake builds the system packages from.
 ```sh
 cargo build --release --target wasm32-unknown-unknown     # here; or rust/clpsi/dev-build.sh
 cargo test --target "$(rustc -vV | sed -n 's/host: //p')"   # native (packages/ builds for wasm by default): the refill rule, reading an amount
-clpsi --dev vserver=<dir with client-plugin.wasm> call vserver fuel
+clpsi --dev vserver=<dir with client/client-plugin.wasm> call vserver fuel
 ```
 
 Not built: buying fuel or changing the buffer from here (the web

@@ -1,4 +1,4 @@
-//! The resource service's client plugin: `vserver`'s `/client-plugin.wasm`.
+//! The resource service's client plugin: `vserver`'s `/client/client-plugin.wasm`.
 //!
 //! The network bills every transaction to the account that sends it, from
 //! that account's FUEL: tokens the resource service holds for it

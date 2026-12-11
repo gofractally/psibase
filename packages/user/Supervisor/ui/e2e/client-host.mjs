@@ -1,13 +1,13 @@
 // The host of client plugins (src/host/), end to end in Chromium with a
 // virtual passkey against a running node: a page calls its own app's
-// `/client-plugin.wasm` through `supervisor.wasm` in the supervisor's frame.
+// `/client/client-plugin.wasm` through `supervisor.wasm` in the supervisor's frame.
 //
 // The pages are HARNESS PAGES: blank documents this script serves, by
 // answering the browser's request, at a path of an app's origin. They load
 // the node's `/common/common-lib.js` and use `clientPlugin()`, as any page
 // does. So the chain needs: the Supervisor package built with host/ and
 // `supervisor.wasm` in it, common-lib with client-plugin.ts, and
-// `/client-plugin.wasm` on the sites of tokens and symbol.
+// `/client/client-plugin.wasm` on the sites of tokens and symbol.
 //
 //   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> \
 //   node client-host.mjs <port> [name]
@@ -1079,7 +1079,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
     // No app on a chain takes such payments through a client plugin yet,
     // so the shop is clpsi's test plugin (rust/clpsi/tests/echo-plugin: its
     // `shop_*` methods call the wallet's `pay`), served as the
-    // `/client-plugin.wasm` of a throwaway app account this script makes as
+    // `/client/client-plugin.wasm` of a throwaway app account this script makes as
     // tools/tokens-demo/store.sh makes one. It needs the node's own client
     // and that plugin built:
     //   cargo build --release --target wasm32-unknown-unknown \
@@ -1177,7 +1177,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             return t.from.trustee === ME && t.from.beneficiary === ME && t.from.kind === 0 && t.to.trustee === SHOP_N && t.to.beneficiary === SHOP_N && t.to.kind === 0 ? t : undefined;
         };
         /**
-         * Puts an app on the chain: the account, funded as a sign-up is, with clpsi's test plugin as its /client-plugin.wasm.
+         * Puts an app on the chain: the account, funded as a sign-up is, with clpsi's test plugin as its /client/client-plugin.wasm.
          * ONCE for a chain and a plugin: a run on a chain where an earlier run of this script put the same app with the
          * same plugin's bytes changes nothing there (no second welcome, no more fuel, no second upload). What says so
          * is a file of this script's own in the system's temporary directory, named by the chain's id, the app and the
@@ -1203,15 +1203,15 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             const own = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "" };
             const fuel = { trustee: "vserver", beneficiary: app, kind: 31, tag: "" };
             P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens", method: "transfer", data: { token_id: token, from: own, to: fuel, amount: { value: 50000000 }, memo: "fuel from the treasury", data: "", flags: 0, terms: 0 } }]));
-            P(["upload", "-S", app, "-t", "application/wasm", shopPlugin, "/client-plugin.wasm"]);
-            const served = await context.request.get(`https://${app}.${root}/client-plugin.wasm`);
+            P(["upload", "-S", app, "-t", "application/wasm", shopPlugin, "/client/client-plugin.wasm"]);
+            const served = await context.request.get(`https://${app}.${root}/client/client-plugin.wasm`);
             // (A network that lets nobody in unidentified answers 401 to a request with no token: the file is there.)
-            expect(served.status() === 200 || served.status() === 401, `/client-plugin.wasm of ${app} answers ${served.status()}`);
+            expect(served.status() === 200 || served.status() === 401, `/client/client-plugin.wasm of ${app} answers ${served.status()}`);
             fs.writeFileSync(marker, new Date().toISOString());
             return undefined;
         };
         try {
-            await step(`STANDING: a shop is put on the chain: the app account ${SHOP}, funded as a sign-up is, with clpsi's test plugin as its /client-plugin.wasm`, async () => {
+            await step(`STANDING: a shop is put on the chain: the app account ${SHOP}, funded as a sign-up is, with clpsi's test plugin as its /client/client-plugin.wasm`, async () => {
                 return putOnChain(SHOP);
             });
 
