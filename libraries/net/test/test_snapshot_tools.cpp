@@ -2395,7 +2395,7 @@ TEST_CASE("the loader of a snapshot file holds the headers of a change of consen
    // The rows of the data of blocks the file has, and what a directory
    // has of them when the file is loaded: the data of a block is kept
    // only if it passes the check the data of the end of a change gets
-   // (gofractally/psibase#2503). That is the data of the block that ends
+   // (gofractally/psibase#2502). That is the data of the block that ends
    // the second change, and of the block that announces it if the file
    // has it (a confirm of that block by the producers before and after).
    // The first block's is not (no producers before it), nor is any that
@@ -2436,14 +2436,21 @@ TEST_CASE("the loader of a snapshot file holds the headers of a change of consen
       REQUIRE(!data.contains(start.blockNum));
       const auto startId = BlockInfo{start}.blockId;
       const auto endId   = BlockInfo{end}.blockId;
-      // What the file has for the block that ends the change is a
-      // confirm of the block that announces it, by both sets
-      const auto trueAux = psio::from_pssz<BlockDataRow>(data[end.blockNum]).auxConsensusData.value();
+      // The node the file was made of has the data of the block that
+      // announces the change: a confirm of that block by both sets
+      const auto row17 = ownRow(dir.path / "a", keyOfData(startId));
+      REQUIRE(row17.has_value());
+      const auto trueAux = psio::from_pssz<BlockDataRow>(*row17).auxConsensusData.value();
       const auto true17  = psio::from_pssz<BlockConfirm>(trueAux);
       REQUIRE(true17.blockNum == start.blockNum);
       REQUIRE(true17.nextCommits.has_value());
       REQUIRE(!true17.commits.empty());
       REQUIRE(!true17.commits[0].signature.empty());
+      // (what the file has for the block that ends the change: a confirm
+      // by both sets too, of a block that is not one of the change's
+      // when the block that announces it is pushed)
+      const auto endAux = psio::from_pssz<BlockDataRow>(data[end.blockNum]).auxConsensusData.value();
+      REQUIRE(psio::from_pssz<BlockConfirm>(endAux).blockNum > start.blockNum);
       // That confirm as the data of the block that announces the change
       // (a header of a change that is pending when it is pushed): it
       // holds, and the directory has the row
@@ -2464,8 +2471,6 @@ TEST_CASE("the loader of a snapshot file holds the headers of a change of consen
       flipped.commits[0].signature.back() ^= 1;
       auto flippedNext = true17;
       flippedNext.nextCommits->back().signature.back() ^= 1;
-      auto other = true17;
-      other.blockNum = end.blockNum;
       const std::vector<std::pair<std::string, std::vector<char>>> madeUp = {
           {"bytes", {'b', 'y', 't', 'e', 's'}},
           {"nobody",
@@ -2473,9 +2478,9 @@ TEST_CASE("the loader of a snapshot file holds the headers of a change of consen
           {"no-next", psio::to_pssz(noNext)},
           {"flipped", psio::to_pssz(flipped)},
           {"flipped-next", psio::to_pssz(flippedNext)},
-          // (of a block that is not one of the change's when the header
-          // is pushed)
-          {"other-block", psio::to_pssz(other)},
+          // (a true confirm, of a block that is not one of the change's
+          // when the header is pushed)
+          {"the-ends", endAux},
       };
       for (const auto& [name, aux] : madeUp)
       {
