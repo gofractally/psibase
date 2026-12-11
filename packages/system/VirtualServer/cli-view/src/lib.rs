@@ -679,7 +679,13 @@ impl ViewHandler for View {
                     let Some((fields, _)) = with(|p| p.edit.take()) else { return Ok(()) };
                     let decimals = with(|p| p.fuel.as_ref().map_or(0, |f| f.balance_text.split_once('.').map_or(0, |(_, fraction)| fraction.len())));
                     let result = match typed_setting(&fields, decimals) {
-                        Ok((on, percent, top_up)) => ask::<()>("set_auto_fill", psio::to_pssz(&(on, percent, top_up, pcp::now_ms()))).await,
+                        // (It answers nothing: there is no body to read. Read as a value, the empty answer was
+                        // said as a failure, "record header truncated", though the row was kept.)
+                        Ok((on, percent, top_up)) => Remote::to(host::service())
+                            .timeout(0)
+                            .call_raw("set_auto_fill", psio::to_pssz(&(on, percent, top_up, pcp::now_ms())))
+                            .await
+                            .map(|_| ()),
                         Err(why) => Err(pcp::Error::new(why)),
                     };
                     say(result.map(|()| "Kept on this device. No transaction was sent.".to_string()));
