@@ -2013,9 +2013,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@psibase/bridge-ui@workspace:user/Bridge/ui":
+"@psibase/bridge-ui@workspace:packages/user/Bridge/ui":
   version: 0.0.0-use.local
-  resolution: "@psibase/bridge-ui@workspace:user/Bridge/ui"
+  resolution: "@psibase/bridge-ui@workspace:packages/user/Bridge/ui"
   dependencies:
     "@tanstack/react-query": "npm:^5.90.6"
     "@types/node": "npm:^22.15.0"
@@ -2033,9 +2033,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/btcwallet-ui@workspace:user/BtcWallet/ui":
+"@psibase/btcwallet-ui@workspace:packages/user/BtcWallet/ui":
   version: 0.0.0-use.local
-  resolution: "@psibase/btcwallet-ui@workspace:user/BtcWallet/ui"
+  resolution: "@psibase/btcwallet-ui@workspace:packages/user/BtcWallet/ui"
   dependencies:
     "@bitcoindevkit/bdk-wallet-web": "npm:0.4.0"
     "@noble/curves": "npm:^1.9.0"
@@ -2060,9 +2060,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/cli-ui@workspace:user/Cli/ui":
+"@psibase/cli-ui@workspace:packages/user/Cli/ui":
   version: 0.0.0-use.local
-  resolution: "@psibase/cli-ui@workspace:user/Cli/ui"
+  resolution: "@psibase/cli-ui@workspace:packages/user/Cli/ui"
   dependencies:
     "@types/node": "npm:^22.15.0"
     "@xterm/addon-webgl": "npm:^0.18.0"
@@ -2074,9 +2074,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/common-lib@workspace:*, @psibase/common-lib@workspace:user/CommonApi/common/packages/common-lib":
+"@psibase/common-lib@workspace:*, @psibase/common-lib@workspace:packages/user/CommonApi/common/packages/common-lib":
   version: 0.0.0-use.local
-  resolution: "@psibase/common-lib@workspace:user/CommonApi/common/packages/common-lib"
+  resolution: "@psibase/common-lib@workspace:packages/user/CommonApi/common/packages/common-lib"
   dependencies:
     "@types/elliptic": "npm:^6.4.14"
     "@types/node": "npm:^22.14.1"
@@ -2090,9 +2090,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/config-ui@workspace:user/Config/ui":
+"@psibase/config-ui@workspace:packages/user/Config/ui":
   version: 0.0.0-use.local
-  resolution: "@psibase/config-ui@workspace:user/Config/ui"
+  resolution: "@psibase/config-ui@workspace:packages/user/Config/ui"
   dependencies:
     "@dicebear/collection": "npm:^9.2.2"
     "@dicebear/core": "npm:^9.2.2"
@@ -2116,9 +2116,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/contacts-ui@workspace:user/Contacts/ui":
+"@psibase/contacts-ui@workspace:packages/user/Contacts/ui":
   version: 0.0.0-use.local
-  resolution: "@psibase/contacts-ui@workspace:user/Contacts/ui"
+  resolution: "@psibase/contacts-ui@workspace:packages/user/Contacts/ui"
   dependencies:
     "@tanstack/react-query": "npm:^5.90.6"
     "@types/node": "npm:^22.15.0"
@@ -2136,9 +2136,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/escrow-ui@workspace:user/Escrow/ui":
+"@psibase/escrow-ui@workspace:packages/user/Escrow/ui":
   version: 0.0.0-use.local
-  resolution: "@psibase/escrow-ui@workspace:user/Escrow/ui"
+  resolution: "@psibase/escrow-ui@workspace:packages/user/Escrow/ui"
   dependencies:
     "@tanstack/react-query": "npm:^5.90.6"
     "@types/node": "npm:^22.15.0"
@@ -2156,9 +2156,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/evaluations-ui@workspace:user/Evaluations/ui":
+"@psibase/evaluations-ui@workspace:packages/user/Evaluations/ui":
   version: 0.0.0-use.local
-  resolution: "@psibase/evaluations-ui@workspace:user/Evaluations/ui"
+  resolution: "@psibase/evaluations-ui@workspace:packages/user/Evaluations/ui"
   dependencies:
     "@psibase/common-lib": "workspace:*"
     "@tanstack/react-form": "npm:^1.19.3"
@@ -2181,9 +2181,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/explorer-ui@workspace:user/Explorer/ui":
+"@psibase/explorer-ui@workspace:packages/user/Explorer/ui":
   version: 0.0.0-use.local
-  resolution: "@psibase/explorer-ui@workspace:user/Explorer/ui"
+  resolution: "@psibase/explorer-ui@workspace:packages/user/Explorer/ui"
   dependencies:
     "@psibase/common-lib": "workspace:*"
     "@tanstack/react-query": "npm:^5.90.6"
@@ -2206,9 +2206,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/home-ui@workspace:user/Home/ui":
+"@psibase/home-ui@workspace:packages/user/Home/ui":
   version: 0.0.0-use.local
-  resolution: "@psibase/home-ui@workspace:user/Home/ui"
+  resolution: "@psibase/home-ui@workspace:packages/user/Home/ui"
   dependencies:
     "@types/node": "npm:^22.15.0"
     eslint: "npm:^9.15.0"
@@ -2218,9 +2218,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/host-login-prompt-ui@workspace:user/Host/LoginPrompt/ui":
+"@psibase/host-login-prompt-ui@workspace:packages/user/Host/LoginPrompt/ui":
   version: 0.0.0-use.local
-  resolution: "@psibase/host-login-prompt-ui@workspace:user/Host/LoginPrompt/ui"
+  resolution: "@psibase/host-login-prompt-ui@workspace:packages/user/Host/LoginPrompt/ui"
   dependencies:
     "@psibase/common-lib": "workspace:*"
     "@tailwindcss/vite": "npm:^4.1.8"
@@ -2239,9 +2239,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/identity-ui@workspace:user/Identity/ui":
+"@psibase/identity-ui@workspace:packages/user/Identity/ui":
   version: 0.0.0-use.local
-  resolution: "@psibase/identity-ui@workspace:user/Identity/ui"
+  resolution: "@psibase/identity-ui@workspace:packages/user/Identity/ui"
   dependencies:
     "@psibase/common-lib": "workspace:*"
     "@types/d3": "npm:^7.4.3"
@@ -2259,9 +2259,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/ipfs-ui@workspace:user/Ipfs/ui":
+"@psibase/ipfs-ui@workspace:packages/user/Ipfs/ui":
   version: 0.0.0-use.local
-  resolution: "@psibase/ipfs-ui@workspace:user/Ipfs/ui"
+  resolution: "@psibase/ipfs-ui@workspace:packages/user/Ipfs/ui"
   dependencies:
     "@tanstack/react-query": "npm:^5.90.6"
     "@types/node": "npm:^22.15.0"
@@ -2279,9 +2279,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/permissions-ui@workspace:user/Permissions/ui":
+"@psibase/permissions-ui@workspace:packages/user/Permissions/ui":
   version: 0.0.0-use.local
-  resolution: "@psibase/permissions-ui@workspace:user/Permissions/ui"
+  resolution: "@psibase/permissions-ui@workspace:packages/user/Permissions/ui"
   dependencies:
     "@psibase/common-lib": "workspace:*"
     "@tanstack/react-query": "npm:^5.90.6"
@@ -2300,9 +2300,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/plugin-tester-ui@workspace:user/CommonApi/common/packages/plugin-tester/ui":
+"@psibase/plugin-tester-ui@workspace:packages/user/CommonApi/common/packages/plugin-tester/ui":
   version: 0.0.0-use.local
-  resolution: "@psibase/plugin-tester-ui@workspace:user/CommonApi/common/packages/plugin-tester/ui"
+  resolution: "@psibase/plugin-tester-ui@workspace:packages/user/CommonApi/common/packages/plugin-tester/ui"
   dependencies:
     "@psibase/common-lib": "workspace:*"
     "@types/node": "npm:^22.15.0"
@@ -2321,9 +2321,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/profiles-ui@workspace:user/Profiles/ui":
+"@psibase/profiles-ui@workspace:packages/user/Profiles/ui":
   version: 0.0.0-use.local
-  resolution: "@psibase/profiles-ui@workspace:user/Profiles/ui"
+  resolution: "@psibase/profiles-ui@workspace:packages/user/Profiles/ui"
   dependencies:
     "@types/node": "npm:^22.15.0"
     eslint: "npm:^9.15.0"
@@ -2332,9 +2332,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/supervisor-ui@workspace:user/Supervisor/ui":
+"@psibase/supervisor-ui@workspace:packages/user/Supervisor/ui":
   version: 0.0.0-use.local
-  resolution: "@psibase/supervisor-ui@workspace:user/Supervisor/ui"
+  resolution: "@psibase/supervisor-ui@workspace:packages/user/Supervisor/ui"
   dependencies:
     "@bytecodealliance/jco": "npm:1.35.0"
     "@bytecodealliance/preview2-shim": "npm:0.26.0"
@@ -2357,9 +2357,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/tokens-ui@workspace:user/Tokens/ui":
+"@psibase/tokens-ui@workspace:packages/user/Tokens/ui":
   version: 0.0.0-use.local
-  resolution: "@psibase/tokens-ui@workspace:user/Tokens/ui"
+  resolution: "@psibase/tokens-ui@workspace:packages/user/Tokens/ui"
   dependencies:
     "@tanstack/react-query": "npm:^5.90.6"
     "@types/node": "npm:^22.15.0"
@@ -2378,9 +2378,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/vault-ui@workspace:user/Vault/ui":
+"@psibase/vault-ui@workspace:packages/user/Vault/ui":
   version: 0.0.0-use.local
-  resolution: "@psibase/vault-ui@workspace:user/Vault/ui"
+  resolution: "@psibase/vault-ui@workspace:packages/user/Vault/ui"
   dependencies:
     "@noble/curves": "npm:^1.9.0"
     "@noble/hashes": "npm:^1.8.0"
@@ -2395,9 +2395,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/vserver-ui@workspace:system/VirtualServer/ui":
+"@psibase/vserver-ui@workspace:packages/system/VirtualServer/ui":
   version: 0.0.0-use.local
-  resolution: "@psibase/vserver-ui@workspace:system/VirtualServer/ui"
+  resolution: "@psibase/vserver-ui@workspace:packages/system/VirtualServer/ui"
   dependencies:
     "@tanstack/react-query": "npm:^5.90.6"
     "@types/node": "npm:^22.15.0"
@@ -2413,9 +2413,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/workshop-ui@workspace:user/Workshop/ui":
+"@psibase/workshop-ui@workspace:packages/user/Workshop/ui":
   version: 0.0.0-use.local
-  resolution: "@psibase/workshop-ui@workspace:user/Workshop/ui"
+  resolution: "@psibase/workshop-ui@workspace:packages/user/Workshop/ui"
   dependencies:
     "@dicebear/collection": "npm:^9.2.2"
     "@dicebear/core": "npm:^9.2.2"
@@ -2443,9 +2443,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/www-ui@workspace:user/Www/ui":
+"@psibase/www-ui@workspace:packages/user/Www/ui":
   version: 0.0.0-use.local
-  resolution: "@psibase/www-ui@workspace:user/Www/ui"
+  resolution: "@psibase/www-ui@workspace:packages/user/Www/ui"
   dependencies:
     "@types/node": "npm:^22.15.0"
     eslint: "npm:^9.15.0"
@@ -2456,9 +2456,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/xadmin-ui@workspace:local/XAdmin/ui":
+"@psibase/xadmin-ui@workspace:packages/local/XAdmin/ui":
   version: 0.0.0-use.local
-  resolution: "@psibase/xadmin-ui@workspace:local/XAdmin/ui"
+  resolution: "@psibase/xadmin-ui@workspace:packages/local/XAdmin/ui"
   dependencies:
     "@bytecodealliance/jco": "npm:1.35.0"
     "@bytecodealliance/preview2-shim": "npm:0.26.0"
@@ -2494,9 +2494,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/xproxy-ui@workspace:local/XProxy/ui":
+"@psibase/xproxy-ui@workspace:packages/local/XProxy/ui":
   version: 0.0.0-use.local
-  resolution: "@psibase/xproxy-ui@workspace:local/XProxy/ui"
+  resolution: "@psibase/xproxy-ui@workspace:packages/local/XProxy/ui"
   dependencies:
     "@psibase/common-lib": "workspace:*"
     "@tanstack/react-query": "npm:^5.90.6"
@@ -13757,9 +13757,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"wasm-transpiled@workspace:local/XAdmin/ui/wasm":
+"wasm-transpiled@workspace:packages/local/XAdmin/ui/wasm":
   version: 0.0.0-use.local
-  resolution: "wasm-transpiled@workspace:local/XAdmin/ui/wasm"
+  resolution: "wasm-transpiled@workspace:packages/local/XAdmin/ui/wasm"
   languageName: unknown
   linkType: soft
 
