@@ -1,6 +1,6 @@
 [package]
 name = "todo-cli"
-description = "The to-do app on a terminal (cli.wasm): the same list, drawn as text"
+description = "The to-do app on a terminal (/cli.view.wasm): the same list, drawn as text"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

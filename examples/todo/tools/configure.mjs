@@ -5,12 +5,14 @@
 // WHY THIS EXISTS. The account the app runs as is written ONCE, in app.json.
 // Almost everything learns it when it runs: the client plugin and the views
 // are told by their host, and the page is told by its own address. Two kinds
-// of place need it when they are COMPILED, and neither can read a file:
-//   - `#[psibase::service(name = "...")]` takes only a text written there;
-//   - the package's `postinstall` (service/Cargo.toml) is plain TOML.
-// Each such line ends with the comment `ACCOUNT`. This script rewrites the
-// quoted name on exactly those lines and refuses to go on if it does not
-// find every one of them.
+// lines need it when they are COMPILED, and cannot read a file:
+// `#[psibase::service(name = "...")]`, of the service and of the query
+// service, takes only a text written there. Both lines end with the comment
+// `ACCOUNT`. This script rewrites the quoted name on exactly those lines and
+// refuses to go on if it does not find both.
+//
+// The name matters: a service opens its tables under the name compiled into
+// it, so its code runs only as that account.
 //
 // It also writes .cargo/config.toml, which says where the psibase crates
 // are (see README.md, "What a project outside the repository needs").
@@ -40,10 +42,9 @@ if (typeof account !== "string" || !/^[a-z][a-z0-9-]{0,17}$/.test(account)) {
 const places = [
     ["service/src/lib.rs", "", 1],
     ["query/src/lib.rs", "+1", 1],
-    ["service/Cargo.toml", "", 1],
 ];
-// `name = "todo"` or `sender = "todo"`, on a line that ends with the marker.
-const line = /^(.*\b(?:name|sender) = ")([a-z0-9+-]+)(".*(?:\/\/|#) ACCOUNT\b.*)$/;
+// `name = "todo"`, on a line that ends with the marker.
+const line = /^(.*\bname = ")([a-z0-9+-]+)(".*\/\/ ACCOUNT\b.*)$/;
 
 for (const [file, suffix, expected] of places) {
     const path = join(root, file);

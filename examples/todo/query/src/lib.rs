@@ -83,15 +83,15 @@ mod service {
         }
     }
 
-    /// The one action of a query service: the node calls it for each HTTP
-    /// request to the app's host that is not a file of the site.
+    /// The one action of a query service: the node calls it for every HTTP
+    /// request to the app's host.
     #[action]
     fn serveSys(request: HttpRequest, _socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
         // Only the node's HTTP service may call this. Otherwise any account
         // could send this action in a transaction and put whatever it
         // liked in `user`.
         if get_sender() != http_server::SERVICE {
-            abort_message("only http-server may call serveSys");
+            abort_message("only the HTTP service may call serveSys");
         }
 
         // `user` is the visitor of the HOST the request was sent to. That
@@ -101,6 +101,11 @@ mod service {
         let passed_on = request.headers.iter().any(|header| header.matches("X-Psibase-Via"));
         let user = if passed_on { None } else { user };
 
-        serve_graphql(&request, Query { user })
+        // A request this service has no answer for is a request for a page:
+        // `serve_site` answers it from the folder `site` of the account's
+        // files, which is where a deploy puts the pages. WITHOUT THIS LINE
+        // THE APP HAS NO PAGES: an account with a query service gets no site
+        // behind its back, so every address would answer "not found".
+        serve_graphql(&request, Query { user }).or_else(|| serve_site(&request, "site"))
     }
 }
