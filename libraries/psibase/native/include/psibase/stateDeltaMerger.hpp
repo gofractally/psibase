@@ -92,6 +92,13 @@ namespace psibase::state_delta
    // The file of the delta of the block `id` among the block deltas:
    // `<block id, upper-case hex>.delta`
    std::filesystem::path blockDeltaFile(const std::filesystem::path& deltas, const Checksum256& id);
+   // Keeps the delta of the block `id` as its file among the block deltas
+   // (`deltas` is made if it is not there). The bytes go to
+   // `<file>.partial`, which then takes the file's name: the file is there
+   // whole or not at all. Throws if it cannot be written. What makes a
+   // block's delta keeps it with this before the block can be head: a node
+   // (ForkDb) and the tester.
+   void keepBlockDelta(const std::filesystem::path& deltas, const Checksum256& id, View delta);
    // The file of the delta of block `number` among the block deltas in
    // `directory`, found by its name alone: a block's id begins with its
    // number. Nothing: there is none, or more than one (forks).
