@@ -3,33 +3,35 @@
 // have the client keep it filled (auto-fill), or not. It is where Home's
 // "Get resources" link lands: the page's address `/#get` (GET_ADDRESS).
 //
-// EVERY FIGURE HERE IS THE PLUGIN'S, or one subtraction of two of them:
-// `fuel()` says the fuel, its capacity and the auto-fill threshold;
-// `overview()` says what a transaction is charged for each resource now.
-// A fill moves, at most, what is missing to the capacity (capacity less
-// fuel): that is the plugin's own rule (`fill`), and the one figure worked
-// out here. THE PLUGIN REPORTS NO OTHER COST: not the account's balance of
-// the token (that is the wallet's to say), not what the transaction that
-// carries a fill or a setting will itself be charged. Neither is shown as
-// a figure; each is said in words.
-import { type ReactNode, useEffect, useRef, useState } from "react";
+// EVERY FIGURE HERE IS THE PLUGIN'S, or one step of arithmetic on them:
+// `fuel()` says the fuel, the account's initial amount (the first fuel it
+// was given, which the chain's history keeps) and the least a top-up level
+// may be; `overview()` says what a transaction is charged for each
+// resource now. A fill moves, at most, what is missing to the top-up level
+// (level less fuel): that is the plugin's own rule (`fill`). THE PLUGIN
+// REPORTS NO OTHER COST: not the account's balance of the token (that is
+// the wallet's to say), not what the transaction that carries a fill will
+// itself be charged. Neither is shown as a figure; each is said in words.
+//
+// AUTO-FILL IS KEPT ON THIS DEVICE (`@/lib/auto-fill`): on or off, the
+// percent below which the fuel is filled, the level it is topped up to.
+// Each is one press, shown at once, and sends no transaction: there is no
+// approval page and nothing to wait for. THE FUEL'S "100%" IS THE TOP-UP
+// LEVEL ON THIS DEVICE (the account's own, or its initial amount): the
+// meter here, Home's bar and the terminal view all read it from `fuel()`.
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 
+import { type AutoFill, DEFAULTS, fillBelow, levelOf, openAutoFill, stepped, typedUnits } from "@/lib/auto-fill";
 import type { Fuel, Overview, ResourcesPlugin } from "@/lib/plugin";
 import { decimalsOf, unitsOf, why, written } from "@/lib/words";
 import { Button } from "@shared/shadcn/ui/button";
+import { Input } from "@shared/shadcn/ui/input";
 
 import { Card, Unread } from "./card";
 
 /** The section's address within the page: `/#get` (in the dock: `/@vserver/#get`). */
 export const GET_HASH = "#get";
 export const GET_ID = "get";
-
-/**
- * The threshold auto-fill is turned on with, where the account's own is not known (it is off: the plugin says 0).
- * It is the resource service's default for a new account (`DEFAULT_AUTO_FILL_THRESHOLD_PERCENT`), and is said
- * beside the button before it is pressed.
- */
-export const DEFAULT_THRESHOLD = 20;
 
 /** " Transaction 1a2b…", where the client said the transaction's id (the browser's does not always). */
 const tx = (id: string) => (id ? ` Transaction ${id.slice(0, 12)}…` : "");
@@ -63,14 +65,36 @@ export const Get = ({
     /** A command was applied: the page reads again. */
     onChanged: () => void;
 }) => {
-    const [busy, setBusy] = useState<"fill" | "auto" | null>(null);
+    const [busy, setBusy] = useState<"fill" | null>(null);
     const [filled, setFilled] = useState<string | null>(null);
     const [fillProblem, setFillProblem] = useState<string | null>(null);
     const [set, setSet] = useState<string | null>(null);
     const [setProblem, setSetProblem] = useState<string | null>(null);
-    /** The threshold the account had while this page was open: what "on" goes back to. */
-    const lastThreshold = useRef(0);
-    if (fuel && fuel.threshold_percent > 0) lastThreshold.current = fuel.threshold_percent;
+    /** The level being typed; null: the field shows the level that is kept. */
+    const [typed, setTyped] = useState<string | null>(null);
+
+    // THE SETTING ON THIS DEVICE, for this account: read once from where the plugin keeps it, then held here.
+    // (`opened`: opened anew after a change the plugin refused, so that what is shown is what is kept.)
+    const [opened, setOpened] = useState(0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const settings = useMemo(() => (user && billing ? openAutoFill(plugin, user) : null), [plugin, user, billing, opened]);
+    const [setting, setSetting] = useState<AutoFill | null>(null);
+    useEffect(() => {
+        setSetting(null);
+        setTyped(null);
+        if (!settings) return;
+        let current = true;
+        const stop = settings.subscribe((values) => current && setSetting(values));
+        // (Read or not, what is held is shown: with nothing kept, and where the row could not be read, the defaults.)
+        void settings.load().then(
+            () => current && setSetting(settings.get()),
+            () => current && setSetting(settings.get()),
+        );
+        return () => {
+            current = false;
+            stop();
+        };
+    }, [settings]);
 
     // OPENED AT THIS SECTION'S ADDRESS (`/#get`, from Home's "Get resources"): it is brought into view and takes
     // the focus, when the section is first drawn and whenever the address becomes it again.
@@ -122,15 +146,20 @@ export const Get = ({
             "fuel pays for every transaction you send",
         );
     }
-    if (reading) return frame(<p className="text-muted-foreground py-2 text-sm">Reading your fuel…</p>);
-    if (!fuel) return frame(<Unread problem={problem ?? ""} />);
+    if (reading || (fuel && !setting)) return frame(<p className="text-muted-foreground py-2 text-sm">Reading your fuel…</p>);
+    if (!fuel || !setting) return frame(<Unread problem={problem ?? ""} />);
 
-    const decimals = decimalsOf(fuel.capacity_text);
-    const [balance, capacity] = [unitsOf(fuel.balance), unitsOf(fuel.capacity)];
+    const decimals = decimalsOf(fuel.balance_text);
+    const amount = (units: bigint) => of(written(units, decimals));
+    const [balance, initial, least] = [unitsOf(fuel.balance), unitsOf(fuel.initial), unitsOf(fuel.least)];
+    // What is shown follows the setting held here (a press shows at once); `fuel()` says the same on its next read.
+    const capacity = levelOf(setting, initial);
+    const capacityText = written(capacity, decimals);
     const missing = capacity > balance ? capacity - balance : 0n;
     const percent = percentOf(balance, capacity);
-    const on = fuel.threshold_percent > 0;
-    const threshold = on ? fuel.threshold_percent : lastThreshold.current || DEFAULT_THRESHOLD;
+    const { on, thresholdPercent: threshold } = setting;
+    const below = fillBelow(capacity, threshold);
+    const own = setting.topUp !== "";
     /** (The plugin keeps the breakdown only as of its last read: after a transaction it is not said again.) */
     const waits = fuel.waiting_text !== "" && unitsOf(fuel.waiting) > 0n;
 
@@ -166,22 +195,42 @@ export const Get = ({
         }
     };
 
-    const autoFill = async (turnOn: boolean) => {
-        setBusy("auto");
+    /** One change of the setting: shown at once, kept on this device by the plugin, and nothing is sent. */
+    const keep = async (patch: Partial<AutoFill>, done: string) => {
+        if (!settings) return;
         setSet(null);
         setSetProblem(null);
         setFilled(null);
         setFillProblem(null);
         try {
-            // The capacity stays as it is: said back to the plugin as the decimal the service writes it as.
-            const id = await plugin.call("set_auto_fill", { threshold_percent: turnOn ? threshold : 0, capacity: written(capacity, decimals) });
-            setSet(`Auto-fill is ${turnOn ? "on" : "off"}.${tx(id)}`);
+            settings.set(patch);
+            await settings.flush();
+            setSet(done);
+            // (The fuel's figures follow the setting: read again, for whoever shows them.)
             onChanged();
         } catch (error) {
+            // Not kept: what is shown goes back to what the device has.
             setSetProblem(why(error));
-        } finally {
-            setBusy(null);
+            setOpened((n) => n + 1);
         }
+    };
+
+    /** The level as typed, in the smallest unit; why it cannot be kept, in words. */
+    const typedLevel = typed === null ? null : typedUnits(typed, decimals);
+    const typedProblem =
+        typed === null || typed.trim() === ""
+            ? null
+            : typedLevel === null
+              ? `An amount of ${symbol || "the billing token"} with at most ${decimals} decimals.`
+              : typedLevel === 0n
+                ? "A top-up level is more than nothing."
+                : typedLevel < least
+                  ? `At least ${amount(least)}: what the network says an account needs to act.`
+                  : null;
+    const keepLevel = () => {
+        if (typedLevel === null || typedProblem || typed === null || typed.trim() === "") return;
+        setTyped(null);
+        void keep({ topUp: typedLevel.toString() }, `Your fuel is topped up to ${amount(typedLevel)}. Kept on this device.`);
     };
 
     return frame(
@@ -204,7 +253,7 @@ export const Get = ({
                     <div className="bg-primary h-full rounded-full" style={{ width: `${Math.min(100, percent)}%` }} />
                 </div>
                 <p className="text-muted-foreground text-xs tabular-nums" data-testid="fuel-of">
-                    {percent}% of {of(fuel.capacity_text)}, what a full fuel holds
+                    {capacity > 0n ? `${percent}% of ${of(capacityText)}, what your fuel is topped up to` : "No top-up level is set"}
                     {waits ? `. ${of(fuel.credit_text)} is credit with the network; ${of(fuel.waiting_text)} is bought and waits to be taken into it` : ""}.
                 </p>
                 <p className="rs-prose text-muted-foreground text-xs" data-testid="fuel-what">
@@ -219,10 +268,12 @@ export const Get = ({
                     {missing > 0n ? (
                         <>
                             Filling moves <b className="font-semibold tabular-nums">{of(written(missing, decimals))}</b> from your balance into your fuel: what is
-                            missing to {of(fuel.capacity_text)}. If your balance holds less, all of it is moved.
+                            missing to {of(capacityText)}. If your balance holds less, all of it is moved.
                         </>
-                    ) : (
+                    ) : capacity > 0n ? (
                         <>Your fuel is full: there is nothing to fill, and filling costs nothing.</>
+                    ) : (
+                        <>There is no level to fill to: choose what to top up to.</>
                     )}
                 </p>
                 <p className="rs-prose text-muted-foreground text-xs" data-testid="fill-unknown">
@@ -230,7 +281,7 @@ export const Get = ({
                     shows it), nor what the transaction that carries the fill will be charged: neither is reported before it is applied.
                 </p>
                 <Button type="button" variant={missing > 0n ? "default" : "outline"} disabled={busy !== null} onClick={() => void fill()} data-testid="fill">
-                    {busy === "fill" ? "Waiting for the network…" : missing > 0n ? `Fill to ${of(fuel.capacity_text)}` : "Fill now"}
+                    {busy === "fill" ? "Waiting for the network…" : missing > 0n ? `Fill to ${of(capacityText)}` : "Fill now"}
                 </Button>
                 {filled && (
                     <p className="rs-prose text-sm" role="status" data-testid="fill-done">
@@ -244,29 +295,126 @@ export const Get = ({
                 )}
             </div>
 
-            <div className="min-w-0 space-y-2" data-testid="get-auto">
+            <div className="min-w-0 space-y-3" data-testid="get-auto">
                 <h3 className="text-muted-foreground text-xs font-medium">Auto-fill</h3>
                 <p className="rs-prose text-sm" data-testid="auto-state" data-on={on}>
-                    {on ? (
+                    {!on ? (
                         <>
-                            <b className="font-semibold">On.</b> Before a transaction of yours is signed, if your fuel is below {fuel.threshold_percent}% of{" "}
-                            {of(fuel.capacity_text)}, it is filled to {of(fuel.capacity_text)} from your balance, in the same transaction.
+                            <b className="font-semibold">Off.</b> Nothing is filled for you: when your fuel runs out, your transactions are refused until you fill it.
+                        </>
+                    ) : capacity > 0n ? (
+                        <>
+                            <b className="font-semibold">On.</b> Before a transaction of yours is signed, if your fuel is below {amount(below)}, it is filled to{" "}
+                            {of(capacityText)} from your balance, in the same transaction.
                         </>
                     ) : (
                         <>
-                            <b className="font-semibold">Off.</b> Nothing is filled for you: when your fuel runs out, your transactions are refused until you fill it.
-                            Turning it on fills your fuel to {of(fuel.capacity_text)} whenever it is below {threshold}% of that.
+                            <b className="font-semibold">On,</b> with no level to fill to: the network keeps no initial amount for this account. Choose what to top up
+                            to.
                         </>
                     )}
                 </p>
-                <p className="rs-prose text-muted-foreground text-xs" data-testid="auto-unknown">
-                    Changing this is a transaction, paid from your fuel like any other. No price is reported for the setting itself.
-                </p>
-                <Button type="button" variant="outline" disabled={busy !== null} onClick={() => void autoFill(!on)} data-testid="auto-fill" aria-pressed={on}>
-                    {busy === "auto" ? "Waiting for the network…" : on ? "Turn auto-fill off" : "Turn auto-fill on"}
+                <Button type="button" variant="outline" onClick={() => void keep({ on: !on }, `Auto-fill is ${on ? "off" : "on"}. Kept on this device.`)} data-testid="auto-fill" aria-pressed={on}>
+                    {on ? "Turn auto-fill off" : "Turn auto-fill on"}
                 </Button>
+
+                <div className="space-y-1" data-testid="auto-below">
+                    <p className="text-sm font-medium" id="auto-below-label">
+                        Fill when below
+                    </p>
+                    <div className="flex items-center gap-2" role="group" aria-labelledby="auto-below-label">
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="icon"
+                            disabled={stepped(threshold, false) === threshold}
+                            onClick={() => void keep({ thresholdPercent: stepped(threshold, false) }, `Filled when below ${stepped(threshold, false)}%. Kept on this device.`)}
+                            aria-label={`Lower to ${stepped(threshold, false)} percent`}
+                            data-testid="below-less"
+                        >
+                            −
+                        </Button>
+                        <span className="min-w-[4ch] text-center text-sm font-semibold tabular-nums" data-testid="below-percent">
+                            {threshold}%
+                        </span>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="icon"
+                            disabled={stepped(threshold, true) === threshold}
+                            onClick={() => void keep({ thresholdPercent: stepped(threshold, true) }, `Filled when below ${stepped(threshold, true)}%. Kept on this device.`)}
+                            aria-label={`Raise to ${stepped(threshold, true)} percent`}
+                            data-testid="below-more"
+                        >
+                            +
+                        </Button>
+                    </div>
+                    <p className="text-muted-foreground text-xs tabular-nums" data-testid="below-amount">
+                        {capacity > 0n ? `${threshold}% of ${of(capacityText)} is ${amount(below)}.` : `${threshold}% of the level you top up to.`}
+                    </p>
+                </div>
+
+                <div className="space-y-1" data-testid="auto-level">
+                    <label className="block text-sm font-medium" htmlFor="auto-level-input">
+                        Top up to
+                    </label>
+                    <form
+                        className="flex flex-wrap items-center gap-2"
+                        onSubmit={(event) => {
+                            event.preventDefault();
+                            keepLevel();
+                        }}
+                    >
+                        <Input
+                            id="auto-level-input"
+                            value={typed ?? (capacity > 0n ? capacityText : "")}
+                            onChange={(event) => setTyped(event.target.value)}
+                            inputMode="decimal"
+                            autoComplete="off"
+                            className="w-36 text-right tabular-nums"
+                            aria-describedby="auto-level-says"
+                            aria-invalid={typedProblem ? true : undefined}
+                            data-testid="level"
+                        />
+                        {symbol && <span className="text-muted-foreground text-sm">{symbol}</span>}
+                        <Button type="submit" variant="outline" disabled={typed === null || typed.trim() === "" || typedProblem !== null} data-testid="level-keep">
+                            Set
+                        </Button>
+                    </form>
+                    <p className="rs-prose text-muted-foreground text-xs tabular-nums" id="auto-level-says" data-testid="level-says">
+                        {typedProblem ??
+                            (own
+                                ? `Your own choice.${initial > 0n ? ` Your initial amount, the fuel this account was created with, is ${amount(initial)}.` : ""}`
+                                : initial > 0n
+                                  ? "Your initial amount: the fuel this account was created with."
+                                  : "The network keeps no initial amount for this account.")}
+                        {!typedProblem &&
+                            capacity > 0n &&
+                            (missing > 0n
+                                ? ` A fill to that level now would move ${amount(missing)}: the level less your fuel. A fill only takes what your balance has.`
+                                : " Your fuel is at that level now: a fill would move nothing.")}
+                    </p>
+                    {own && initial > 0n && (
+                        <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => {
+                                setTyped(null);
+                                void keep({ topUp: DEFAULTS.topUp }, `Your fuel is topped up to your initial amount, ${amount(initial)}. Kept on this device.`);
+                            }}
+                            data-testid="level-initial"
+                        >
+                            Use your initial amount, {amount(initial)}
+                        </Button>
+                    )}
+                </div>
+
+                <p className="rs-prose text-muted-foreground text-xs" data-testid="auto-kept">
+                    Kept on this device. Changing it sends no transaction and costs nothing; another device starts from on, below {DEFAULTS.thresholdPercent}%,
+                    up to your initial amount.
+                </p>
                 {set && (
-                    <p className="rs-prose text-sm" role="status" data-testid="auto-done">
+                    <p role="status" className="rs-prose text-sm" data-testid="auto-done">
                         {set}
                     </p>
                 )}

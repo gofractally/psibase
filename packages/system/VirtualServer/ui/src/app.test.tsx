@@ -539,7 +539,7 @@ describe("get resources", () => {
         const plugin = new FakePlugin("alice").holds();
         await show(plugin);
         expect(said("fuel-balance")).toBe("4812.4000PSI");
-        expect(said("fuel-of")).toBe("96% of 5000.0000 PSI, what a full fuel holds.");
+        expect(said("fuel-of")).toBe("96% of 5000.0000 PSI, what your fuel is topped up to.");
         expect(find("fuel-meter")?.getAttribute("aria-valuenow")).toBe("96");
         expect(said("fuel-what")).toContain("8.10 PSI / ms of CPU time, 0.90 PSI / kB of network use, and 16.8200 PSI / MB for disk");
         // What a fill moves at most is what is missing to the capacity: the one subtraction.
@@ -547,14 +547,15 @@ describe("get resources", () => {
         // What the plugin does not report is said in words, with no figure.
         expect(said("fill-unknown")).toContain("This page is not told your balance");
         expect(said("fill-unknown")).not.toMatch(/\d/);
-        expect(said("auto-unknown")).toBe("Changing this is a transaction, paid from your fuel like any other. No price is reported for the setting itself.");
+        expect(find("auto-unknown")).toBeNull();
+        expect(said("auto-kept")).toBe("Kept on this device. Changing it sends no transaction and costs nothing; another device starts from on, below 20%, up to your initial amount.");
     });
 
     it("says what of the fuel is credit and what waits, where some waits", async () => {
         const plugin = new FakePlugin("alice");
-        Object.assign(plugin, { fuel: 13.75, fuelCapacity: 13.75, fuelWaiting: 13.75 });
+        Object.assign(plugin, { fuel: 13.75, initial: 13.75, fuelWaiting: 13.75 });
         await show(plugin);
-        expect(said("fuel-of")).toBe("100% of 13.7500 PSI, what a full fuel holds. 0.0000 PSI is credit with the network; 13.7500 PSI is bought and waits to be taken into it.");
+        expect(said("fuel-of")).toBe("100% of 13.7500 PSI, what your fuel is topped up to. 0.0000 PSI is credit with the network; 13.7500 PSI is bought and waits to be taken into it.");
         expect(said("fill-cost")).toBe("Your fuel is full: there is nothing to fill, and filling costs nothing.");
     });
 
@@ -577,8 +578,6 @@ describe("get resources", () => {
         await press(find("fill"));
         expect(said("fill-done")).toBe("Your fuel was filled from your balance.");
         expect(said("fuel-balance")).toBe("5000.0000PSI");
-        await press(find("auto-fill"));
-        expect(said("auto-done")).toBe("Auto-fill is off.");
     });
 
     it("marks the section on arrival", async () => {
@@ -603,7 +602,7 @@ describe("get resources", () => {
 
     it("says so when there was nothing to buy fuel with, and shows no balance", async () => {
         const plugin = new FakePlugin("alice");
-        Object.assign(plugin, { fuel: 10, fuelCapacity: 13.75, wallet: 0 });
+        Object.assign(plugin, { fuel: 10, initial: 13.75, wallet: 0 });
         await show(plugin);
         expect(said("fill")).toBe("Fill to 13.7500 PSI");
         await press(find("fill"));
@@ -622,37 +621,130 @@ describe("get resources", () => {
         expect(find("fill-done")).toBeNull();
     });
 
-    it("turns auto-fill off and on: the capacity is kept, the threshold is the one it had", async () => {
+    it("with nothing kept on the device: on, below 20%, up to the initial amount; an invited account's and a signed-up one's", async () => {
+        const invited = new FakePlugin("alice");
+        Object.assign(invited, { fuel: 100, initial: 100 });
+        await show(invited);
+        expect(find("auto-state")?.getAttribute("data-on")).toBe("true");
+        expect(said("auto-state")).toBe("On. Before a transaction of yours is signed, if your fuel is below 20.0000 PSI, it is filled to 100.0000 PSI from your balance, in the same transaction.");
+        expect(said("below-percent")).toBe("20%");
+        expect(said("below-amount")).toBe("20% of 100.0000 PSI is 20.0000 PSI.");
+        expect(find<HTMLInputElement>("level")?.value).toBe("100.0000");
+        expect(said("level-says")).toBe("Your initial amount: the fuel this account was created with. Your fuel is at that level now: a fill would move nothing.");
+        expect(find("level-initial")).toBeNull();
+        // Nothing was written to show it: the defaults are not kept as if they were chosen.
+        expect(invited.made("set_auto_fill")).toEqual([]);
+        expect(invited.kept).toBeNull();
+        document.body.innerHTML = "";
+        const signedUp = new FakePlugin("bob");
+        Object.assign(signedUp, { fuel: 10, initial: 13.75 });
+        await show(signedUp);
+        expect(find<HTMLInputElement>("level")?.value).toBe("13.7500");
+        expect(said("below-amount")).toBe("20% of 13.7500 PSI is 2.7500 PSI.");
+        expect(said("level-says")).toBe(
+            "Your initial amount: the fuel this account was created with. A fill to that level now would move 3.7500 PSI: the level less your fuel. A fill only takes what your balance has.",
+        );
+    });
+
+    it("turns auto-fill off and on with one press each: kept on the device, no transaction, and the percent is the one it had", async () => {
         const plugin = new FakePlugin("alice");
-        plugin.threshold = 35;
+        plugin.kept = { on: true, threshold_percent: 35, top_up: "", at: 5 };
         await show(plugin);
-        expect(said("auto-state")).toContain("On. Before a transaction of yours is signed, if your fuel is below 35% of 5000.0000 PSI");
+        expect(said("auto-state")).toContain("On. Before a transaction of yours is signed, if your fuel is below 1750.0000 PSI, it is filled to 5000.0000 PSI");
         await press(find("auto-fill"));
-        expect(plugin.made("set_auto_fill")).toEqual([{ threshold_percent: 0, capacity: "5000.0000" }]);
-        expect(said("auto-done")).toBe("Auto-fill is off. Transaction a070a070a070…");
+        expect(plugin.made("set_auto_fill").map(({ at: _at, ...rest }) => rest)).toEqual([{ on: false, threshold_percent: 35, top_up: "" }]);
+        expect(said("auto-done")).toBe("Auto-fill is off. Kept on this device.");
+        expect(said("auto-done")).not.toContain("Transaction");
         expect(said("auto-state")).toContain("Off. Nothing is filled for you");
-        expect(said("auto-state")).toContain("whenever it is below 35% of that");
         expect(said("auto-fill")).toBe("Turn auto-fill on");
+        expect(said("below-percent")).toBe("35%");
         await press(find("auto-fill"));
-        expect(plugin.made("set_auto_fill").at(-1)).toEqual({ threshold_percent: 35, capacity: "5000.0000" });
+        expect(plugin.made("set_auto_fill").map(({ at: _at, ...rest }) => rest).at(-1)).toEqual({ on: true, threshold_percent: 35, top_up: "" });
         expect(said("auto-state")).toContain("On.");
+        // Nothing of the wallet's moved, and no fill was asked for.
+        expect(plugin.made("fill")).toEqual([]);
+        expect(plugin.wallet).toBe(10_000);
     });
 
-    it("turns it on at the service's default where the account's threshold is not known, and says which before the press", async () => {
+    it("moves the percent a step a press, and says the amount it comes to", async () => {
         const plugin = new FakePlugin("alice");
-        plugin.threshold = 0;
         await show(plugin);
-        expect(said("auto-state")).toContain("whenever it is below 20% of that");
-        await press(find("auto-fill"));
-        expect(plugin.made("set_auto_fill")).toEqual([{ threshold_percent: 20, capacity: "5000.0000" }]);
+        await press(find("below-more"));
+        expect(said("below-percent")).toBe("25%");
+        expect(said("below-amount")).toBe("25% of 5000.0000 PSI is 1250.0000 PSI.");
+        expect(plugin.kept).toMatchObject({ on: true, threshold_percent: 25, top_up: "" });
+        await press(find("below-less"));
+        await press(find("below-less"));
+        expect(said("below-percent")).toBe("15%");
+        expect(said("auto-done")).toBe("Filled when below 15%. Kept on this device.");
+        expect(plugin.kept).toMatchObject({ threshold_percent: 15 });
     });
 
-    it("shows the plugin's sentence when the setting is refused", async () => {
+    it("sets the level the fuel is topped up to, says what a fill to it would move, and goes back to the initial amount", async () => {
         const plugin = new FakePlugin("alice");
-        plugin.failing.set_auto_fill = "a capacity is more than nothing";
+        Object.assign(plugin, { fuel: 30, initial: 100 });
         await show(plugin);
+        await type(find<HTMLInputElement>("level"), "40.5");
+        await press(find("level-keep"));
+        expect(plugin.kept).toMatchObject({ on: true, threshold_percent: 20, top_up: "405000" });
+        expect(said("auto-done")).toBe("Your fuel is topped up to 40.5000 PSI. Kept on this device.");
+        expect(find<HTMLInputElement>("level")?.value).toBe("40.5000");
+        expect(said("level-says")).toBe(
+            "Your own choice. Your initial amount, the fuel this account was created with, is 100.0000 PSI. A fill to that level now would move 10.5000 PSI: the level less your fuel. A fill only takes what your balance has.",
+        );
+        // The meter, the fill and the auto-fill sentence all go by the same level.
+        expect(said("fuel-of")).toBe("74% of 40.5000 PSI, what your fuel is topped up to.");
+        expect(said("fill")).toBe("Fill to 40.5000 PSI");
+        expect(said("auto-state")).toContain("below 8.1000 PSI, it is filled to 40.5000 PSI");
+        await press(find("level-initial"));
+        expect(plugin.kept).toMatchObject({ top_up: "" });
+        expect(find<HTMLInputElement>("level")?.value).toBe("100.0000");
+        expect(said("auto-done")).toBe("Your fuel is topped up to your initial amount, 100.0000 PSI. Kept on this device.");
+        expect(find("level-initial")).toBeNull();
+    });
+
+    it("refuses a level that is nothing, not an amount, or under what the network says an account needs, before anything is kept", async () => {
+        const plugin = new FakePlugin("alice");
+        await show(plugin);
+        for (const [typed, says] of [
+            ["0", "A top-up level is more than nothing."],
+            ["1.23456", "An amount of PSI with at most 4 decimals."],
+            ["abc", "An amount of PSI with at most 4 decimals."],
+            ["2.7499", "At least 2.7500 PSI: what the network says an account needs to act."],
+        ]) {
+            await type(find<HTMLInputElement>("level"), typed);
+            expect(said("level-says")).toBe(says);
+            expect(find<HTMLButtonElement>("level-keep")?.disabled).toBe(true);
+        }
+        expect(plugin.made("set_auto_fill")).toEqual([]);
+        await type(find<HTMLInputElement>("level"), "2.75");
+        expect(find<HTMLButtonElement>("level-keep")?.disabled).toBe(false);
+    });
+
+    it("says so where the network keeps no initial amount, and fills to nothing until a level is chosen", async () => {
+        const plugin = new FakePlugin("alice");
+        Object.assign(plugin, { fuel: 3, initial: 0 });
+        await show(plugin);
+        expect(said("auto-state")).toBe("On, with no level to fill to: the network keeps no initial amount for this account. Choose what to top up to.");
+        expect(said("fuel-of")).toBe("No top-up level is set.");
+        expect(find<HTMLInputElement>("level")?.value).toBe("");
+        expect(said("level-says")).toBe("The network keeps no initial amount for this account.");
+        expect(said("fill-cost")).toBe("There is no level to fill to: choose what to top up to.");
+    });
+
+    it("shows what is kept where another page of this device changed it, and the plugin's sentence where a change is refused", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.kept = { on: false, threshold_percent: 50, top_up: "200000", at: 9 };
+        await show(plugin);
+        expect(said("auto-state")).toContain("Off.");
+        expect(said("below-percent")).toBe("50%");
+        expect(find<HTMLInputElement>("level")?.value).toBe("20.0000");
+        plugin.failing.set_auto_fill = "the host could not keep it";
         await press(find("auto-fill"));
-        expect(said("auto-problem")).toBe("a capacity is more than nothing");
+        expect(said("auto-problem")).toBe("the host could not keep it");
+        // What is shown is what the device has: still off.
+        expect(said("auto-state")).toContain("Off.");
+        expect(plugin.kept).toMatchObject({ on: false });
     });
 
     it("invites a visitor to sign in, and asks nothing of an account", async () => {
@@ -661,7 +753,7 @@ describe("get resources", () => {
         expect(said("get-signed-out")).toContain("Sign in to see your fuel");
         expect(find("fill")).toBeNull();
         expect(find("auto-fill")).toBeNull();
-        for (const method of ["fuel", "fill", "set_auto_fill"] as const) expect(plugin.made(method)).toEqual([]);
+        for (const method of ["fuel", "fill", "auto_fill", "set_auto_fill"] as const) expect(plugin.made(method)).toEqual([]);
     });
 
     it("says there is nothing to get on a network that does not bill", async () => {

@@ -47,10 +47,20 @@ export class FakePlugin implements ResourcesPlugin {
     paid = 0;
     basis = 0;
     fuel = 4812.4;
-    /** What a full fuel holds, the auto-fill threshold (0: off), and of the fuel what still waits in the escrow. */
-    fuelCapacity = 5000;
-    threshold = 20;
+    /** The first fuel the account was given (the chain's), the least a top-up level may be, and of the fuel what still waits in the escrow. */
+    initial = 5000;
+    least = 2.75;
     fuelWaiting = 0;
+    /** The auto-fill setting THIS DEVICE keeps; null: nothing is kept, and the defaults stand. */
+    kept: { on: boolean; threshold_percent: number; top_up: string; at: number } | null = null;
+    /** What the top-up level is: the device's own, or the first fuel. */
+    get fuelCapacity() {
+        return this.kept?.top_up ? Number(this.kept.top_up) / 10_000 : this.initial;
+    }
+    get threshold() {
+        const setting = this.kept ?? { on: true, threshold_percent: 20 };
+        return setting.on ? setting.threshold_percent : 0;
+    }
     /** The client does not say the id of an applied fill or setting (the browser's host, as installed 2026-12-10). */
     silentIds = false;
     /** The account's balance of the billing token, which only the wallet says: what a fill is bought with. */
@@ -372,6 +382,10 @@ export class FakePlugin implements ResourcesPlugin {
             credit_text: fixed(this.fuel - this.fuelWaiting),
             waiting: units(this.fuelWaiting),
             waiting_text: fixed(this.fuelWaiting),
+            initial: units(this.initial),
+            initial_text: fixed(this.initial),
+            least: units(this.least),
+            least_text: fixed(this.least),
         };
     }
 
@@ -428,13 +442,17 @@ export class FakePlugin implements ResourcesPlugin {
                     this.fuelWaiting = 0;
                     return this.silentIds ? "" : "f111f111f111f111f111";
                 }
+                case "auto_fill":
+                    this.own();
+                    return this.kept ?? { on: true, threshold_percent: 20, top_up: "", at: 0 };
                 case "set_auto_fill": {
                     this.own();
+                    // (Kept on the device: no transaction, so no id, and nothing of the wallet's moves.)
                     const a = args as Methods["set_auto_fill"]["args"];
-                    if (!/^\d+(\.\d{0,4})?$/.test(a.capacity)) throw new Error("a capacity is an amount of the billing token with at most 4 decimals");
-                    this.threshold = a.threshold_percent;
-                    this.fuelCapacity = Number(a.capacity);
-                    return this.silentIds ? "" : "a070a070a070a070a070";
+                    if (!(a.threshold_percent >= 1 && a.threshold_percent <= 100)) throw new Error("fuel is filled when below 1 to 100 percent of the top-up level");
+                    if (a.top_up !== "" && Number(a.top_up) < Math.round(this.least * 10_000)) throw new Error(`a top-up level is at least ${fixed(this.least)}: what the network says an account needs to act`);
+                    this.kept = { ...a };
+                    return null;
                 }
                 case "reserve": {
                     this.own();
