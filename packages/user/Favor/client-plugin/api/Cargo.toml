@@ -1,0 +1,11 @@
+[package]
+name = "favor-client-api"
+description = "The interface of Favor's client plugin: what a view shows and what a person can do"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }

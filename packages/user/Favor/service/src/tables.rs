@@ -12,7 +12,9 @@ pub mod tables {
         pub high: AccountNumber,
         pub low_limit: u64,
         pub high_limit: u64,
-        /// Positive means high owes low. Each side independently grants credit.
+        /// Positive: in `low`'s favor (`low` has shown `high` that much);
+        /// negative: in `high`'s. Each side says for itself how much good
+        /// will it extends the other (`low_limit`, `high_limit`).
         pub balance: i64,
         pub low_fee: u32,
         pub high_fee: u32,

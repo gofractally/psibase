@@ -81,7 +81,7 @@ fn execution_reads_only_route_rows() {
     assert_eq!(t[0].amount - t[1].amount, 1);
 }
 #[test]
-fn changed_credit_settings_invalidate_quote() {
+fn changed_line_settings_invalidate_quote() {
     let (e, mut lines) = sample();
     lines[1].revision += 1;
     assert!(validate(&e, &lines).is_err());
@@ -119,7 +119,7 @@ fn missing_row_is_generic_failure() {
     assert_eq!(validate(&e, &lines[..1]).unwrap_err(), INVALID);
 }
 #[test]
-fn one_sided_credit_and_reverse_repayment() {
+fn one_sided_good_will_and_a_favor_returned() {
     let a = account!("alice");
     let b = account!("bob");
     let mut l = line(1, a, b);

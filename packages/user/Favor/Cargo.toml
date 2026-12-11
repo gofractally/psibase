@@ -1,6 +1,6 @@
 [package]
 name = "favor-pkg"
-description = "Private payments through personal credit relationships"
+description = "Favors given and returned."
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true
@@ -14,16 +14,14 @@ services = ["favor"]
 Accounts = "0.29.0"
 Host = "0.29.0"
 HttpServer = "0.29.0"
-Sites = "0.29.0"
+# Files: the site is the folder `site` of the `favor` account's files.
+Ipfs = "0.29.0"
 Profiles = "0.29.0"
 Transact = "0.29.0"
-Permissions = "0.29.0"
-WebCrypto = "0.29.0"
 
 [dependencies]
 favor = { path = "service" }
 r-favor = { path = "query-service" }
-favor-plugin = { path = "plugin" }
 
 [lib]
 crate-type = ["rlib"]

@@ -1,14 +1,31 @@
 <!doctype html>
+<!--
+    Favor: the page of the `favor` app, at favor.<network>.
+    A VIEW of the app's client plugin (/client-plugin.wasm, under the
+    host): it draws what the plugin answers and tells it what the person
+    did (packages/user/Favor/README.md has the contract). It makes no
+    request of its own and holds no credential. People's names and pictures
+    come through Profiles' plugin, by way of Favor's.
+-->
 <html lang="en">
     <head>
         <meta charset="UTF-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <meta name="theme-color" content="#143b32" />
-        <meta
-            name="description"
-            content="Pay through people you trust. Personal credit, shared possibilities."
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="color-scheme" content="light dark" />
+        <!-- This page uses only the host (its own app's client plugin). -->
+        <meta name="psibase-plugins" content="host-only" />
+        <meta name="description" content="Favors shown and good will, between people. A non-binding record that should balance out." />
+        <title>Favor</title>
+        <!-- The app's icon, carried in the page: the dock shows it beside the app's name (it asks no host for one). -->
+        <link
+            rel="icon"
+            href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f766e'/%3E%3Ccircle cx='12.5' cy='16' r='6.5' fill='none' stroke='%23fff' stroke-width='2.6'/%3E%3Ccircle cx='19.5' cy='16' r='6.5' fill='none' stroke='%23fff' stroke-width='2.6' opacity='.75'/%3E%3C/svg%3E"
         />
-        <title>Favor · People make it possible</title>
+        <!-- Asked for with the page's script, not after it has been read: the script's one import from outside the build. -->
+        <!-- The person's scheme before the first picture (common-lib `preferences.ts`). -->
+        <script src="/common/preferences.js"></script>
+        <link rel="modulepreload" href="/common/common-lib.js" />
     </head>
     <body>
         <div id="root"></div>

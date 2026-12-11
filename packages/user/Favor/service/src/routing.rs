@@ -196,7 +196,7 @@ fn search_with(
             pending.push(Reverse((total, hops + 1, next_path, next_transfers)));
         }
     }
-    Err("No credit path with enough capacity within 7 hops")
+    Err("No path of good will with enough room within 7 hops")
 }
 
 #[cfg(test)]
