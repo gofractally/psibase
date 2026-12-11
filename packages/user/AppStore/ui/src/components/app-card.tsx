@@ -1,8 +1,21 @@
 import type { Card } from "@/lib/plugin";
 
-import { addedSays, categoryName, dateOf, pathOf } from "@/lib/words";
+import { addedSays, categoryName, dateOf, pathOf, ratingSays } from "@/lib/words";
 
 import { AppIcon, ControlMark } from "./app-icon";
+import { Star } from "./stars";
+
+/** "★ 4.6 (212)"; nothing where nobody reviewed the app. */
+export const CardRating = ({ card }: { card: Card }) => {
+    const says = ratingSays(card.average, card.reviews);
+    if (!says) return null;
+    return (
+        <span className="text-foreground/80 inline-flex items-center gap-1" aria-label={`Rated ${card.average} out of 5, ${card.reviews} ${Number(card.reviews) === 1 ? "review" : "reviews"}`} data-testid="card-rating">
+            <Star on className="size-3.5" />
+            <span className="tabular-nums">{says}</span>
+        </span>
+    );
+};
 
 const opens = (account: string, onOpen: (account: string) => void) => ({
     href: pathOf({ app: account }),
@@ -32,7 +45,10 @@ export const AppCard = ({ card, onOpen }: { card: Card; onOpen: (account: string
                 <span className="block">
                     {categoryName(card.category)} <span aria-hidden>·</span> <span data-testid="card-added">{addedSays(card.added, card.pre_added)}</span>
                 </span>
-                <span className="block">Updated {dateOf(card.updated)}</span>
+                <span className="flex flex-wrap items-center gap-x-2">
+                    <CardRating card={card} />
+                    <span>Updated {dateOf(card.updated)}</span>
+                </span>
             </span>
         </span>
     </a>

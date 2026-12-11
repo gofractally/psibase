@@ -9,7 +9,7 @@ import type { ClientPluginState } from "@psibase/common-lib";
 import { AppView, TermsView } from "@/components/app-view";
 import { Front } from "@/components/front";
 
-import { type AppPage, type Card, type StorePlugin, firstPage } from "@/lib/plugin";
+import { type AppPage, type Card, type Review, type StorePlugin, firstPage, reviewsPage } from "@/lib/plugin";
 import { type Route, appAddress, pathOf, routeOf, why } from "@/lib/words";
 
 import { AccountMenu } from "@shared/components/account-menu";
@@ -40,6 +40,8 @@ export const App = ({ plugin }: { plugin: StorePlugin }) => {
     const [page, setPage] = useState<AppPage | null | undefined>(undefined);
     const [pageError, setPageError] = useState("");
     const [busy, setBusy] = useState(false);
+    const [reviews, setReviews] = useState<Review[] | undefined>(undefined);
+    const [moreReviews, setMoreReviews] = useState<string | null>(null);
     // Only the newest question's answer is shown.
     const asked = useRef(0);
 
@@ -106,15 +108,56 @@ export const App = ({ plugin }: { plugin: StorePlugin }) => {
             ),
         [plugin],
     );
+    // Its reviews, newest first: the first page, read again when the plugin says the app changed.
+    const readReviews = useCallback(
+        (account: string) =>
+            plugin.call("reviews", { account, page: reviewsPage() }).then(
+                (got) => {
+                    setReviews(got.edges.map((edge) => edge.node));
+                    setMoreReviews(got.pageInfo.hasNextPage ? (got.pageInfo.endCursor ?? null) : null);
+                },
+                () => setReviews([]),
+            ),
+        [plugin],
+    );
     useEffect(() => {
         setPage(undefined);
         setPageError("");
+        setReviews(undefined);
+        setMoreReviews(null);
         if (!ready || !app) return;
         void readApp(app);
+        void readReviews(app);
         return plugin.on("changed", (event) => {
-            if (event.account === app) void readApp(app);
+            if (event.account !== app) return;
+            void readApp(app);
+            void readReviews(app);
         });
-    }, [plugin, ready, app, user, readApp]);
+    }, [plugin, ready, app, user, readApp, readReviews]);
+
+    const showMoreReviews = () => {
+        if (!app || !moreReviews) return;
+        plugin.call("reviews", { account: app, page: reviewsPage(moreReviews) }).then(
+            (got) => {
+                setReviews((was) => [...(was ?? []), ...got.edges.map((edge) => edge.node)]);
+                setMoreReviews(got.pageInfo.hasNextPage ? (got.pageInfo.endCursor ?? null) : null);
+            },
+            // (A review the list ended on was changed meanwhile: the list is read from its start.)
+            () => void readReviews(app),
+        );
+    };
+    /** A command about the account's own review: says what happened, and whether it was done. */
+    const reviewing = (what: Promise<string>) =>
+        what.then(
+            (said) => {
+                toast.success(said);
+                return true;
+            },
+            (error) => {
+                toast.error(why(error));
+                return false;
+            },
+        );
 
     const change = (method: "add" | "remove") => {
         if (!app) return;
@@ -188,6 +231,13 @@ export const App = ({ plugin }: { plugin: StorePlugin }) => {
                                 onRemove={() => change("remove")}
                                 onSignIn={() => signIn()}
                                 onTerms={() => go({ app, terms: true })}
+                                reviews={{
+                                    list: reviews,
+                                    more: !!moreReviews,
+                                    onMore: showMoreReviews,
+                                    onPost: (stars, text) => reviewing(plugin.call("review", { account: app, stars, text })),
+                                    onRemove: () => reviewing(plugin.call("remove_review", { account: app })),
+                                }}
                             />
                         )}
                     </>

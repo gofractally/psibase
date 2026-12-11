@@ -1,6 +1,27 @@
 import { describe, expect, it } from "vitest";
 
-import { addedSays, appAddress, categoryName, controlLabel, dateOf, hostOf, pathOf, routeOf, why } from "./words";
+import { MAX_REVIEW_CHARS, addedSays, appAddress, categoryName, controlLabel, dateOf, hostOf, pathOf, ratingSays, reviewLength, reviewsSay, routeOf, why } from "./words";
+
+describe("a rating's words", () => {
+    it("says the average and the count, and nothing where there is no review", () => {
+        expect(ratingSays("4.6", 212)).toBe("4.6 (212)");
+        expect(ratingSays("5.0", "1200")).toBe("5.0 (1,200)");
+        expect(ratingSays("", 0)).toBe("");
+        expect(ratingSays("0.0", 0)).toBe("");
+        expect(ratingSays("", 3)).toBe("");
+        expect(reviewsSay(1)).toBe("1 review");
+        expect(reviewsSay("2400")).toBe("2,400 reviews");
+    });
+    it("counts a review as the store does: characters, of the text as it is sent", () => {
+        expect(MAX_REVIEW_CHARS).toBe(1000);
+        expect(reviewLength("")).toBe(0);
+        expect(reviewLength("  hi \n")).toBe(2);
+        expect(reviewLength("a\r\nb")).toBe(3);
+        // One character each, whatever they take to store.
+        expect(reviewLength("é👍")).toBe(2);
+        expect(reviewLength("👍".repeat(1000))).toBe(1000);
+    });
+});
 
 describe("the page's words", () => {
     it("says dates, counts and categories plainly", () => {

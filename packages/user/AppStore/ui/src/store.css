@@ -39,3 +39,12 @@
 .store-banner-plain {
     background: linear-gradient(135deg, #1565e6 0%, #4aa8ff 60%, #8fd0ff 100%);
 }
+
+/* A review is somebody else's plain text: its line breaks are kept, a
+   long word is broken, and its direction is its own (it cannot reorder
+   what is around it). */
+.store-review-text {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    unicode-bidi: isolate;
+}

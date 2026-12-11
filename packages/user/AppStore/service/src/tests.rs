@@ -353,3 +353,352 @@ fn the_queries_give_cards_a_page_and_pictures_and_say_how_each_account_is_contro
     }
     Ok(())
 }
+
+// ---- Ratings and reviews -------------------------------------------------
+
+/// What the store said when it refused, without the chain's words around it; "" if it did not refuse.
+fn said(error: String) -> String {
+    error.strip_prefix("service 'appstore' aborted with message: ").unwrap_or(&error).to_string()
+}
+
+fn review(chain: &Chain, who: AccountNumber, app: AccountNumber, stars: u8, text: &str) -> String {
+    said(error!(Wrapper::push_from(chain, who).review(app, stars, text.into())))
+}
+
+fn remove_review(chain: &Chain, who: AccountNumber, app: AccountNumber) -> String {
+    said(error!(Wrapper::push_from(chain, who).removeReview(app)))
+}
+
+fn rating(chain: &Chain, app: AccountNumber) -> Option<Rating> {
+    chain.open::<_, RatingTable>().get_index_pk().get(&app)
+}
+
+/// (how many reviews, all their stars together), as the store keeps them.
+fn rated(chain: &Chain, app: AccountNumber) -> (u64, u64) {
+    rating(chain, app).map_or((0, 0), |row| (row.reviews(), row.sum()))
+}
+
+fn review_row(chain: &Chain, app: AccountNumber, who: AccountNumber) -> Option<Review> {
+    chain.open::<_, ReviewTable>().get_index_pk().get(&(app, who))
+}
+
+/// A listed app, with a site.
+fn listed(chain: &Chain, app: AccountNumber, name: &str) {
+    deploy(chain, app, "/rel-1", &format!("<p>{name}</p>"), false);
+    assert_eq!(list(chain, app, "/site", name, "tools"), "");
+}
+
+#[psibase::test_case(packages("AppStore"))]
+fn only_an_account_that_has_the_app_reviews_it_once_and_replaces_or_removes_its_own(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let who = apps(&chain, &["todo", "alice", "bob", "carol"]);
+    let (todo, alice, bob, carol) = (who[0], who[1], who[2], who[3]);
+    listed(&chain, todo, "To do");
+
+    // Must have added.
+    assert_eq!(review(&chain, alice, todo, 5, "Good"), crate::ADD_TO_REVIEW);
+    assert!(review_row(&chain, todo, alice).is_none() && rating(&chain, todo).is_none());
+    Wrapper::push_from(&chain, alice).add(todo).get()?;
+    Wrapper::push_from(&chain, bob).add(todo).get()?;
+
+    // 1 to 5 stars; plain text within its bound.
+    assert_eq!(review(&chain, alice, todo, 0, ""), "A rating is 1 to 5 stars");
+    assert_eq!(review(&chain, alice, todo, 6, ""), "A rating is 1 to 5 stars");
+    assert_eq!(review(&chain, alice, todo, 5, &"x".repeat(1001)), "A review is at most 1,000 characters");
+    for bad in ["bell\u{7}", "tab\there", "nul\u{0}", "esc\u{1b}[31m", "over\u{202E}ride", "embed\u{202A}", "isolate\u{2066}x\u{2069}", "carriage\rreturn", " space first", "space last "] {
+        assert!(review(&chain, alice, todo, 5, bad).starts_with("A review "), "{bad:?}");
+    }
+    assert!(rating(&chain, todo).is_none());
+    // The bound is in characters, not bytes; lines may be broken; no words at all is a rating.
+    assert_eq!(review(&chain, alice, todo, 4, &"é".repeat(1000)), "");
+    assert_eq!(review(&chain, alice, todo, 4, "Two\nlines <b>and</b> @bob"), "");
+    assert_eq!(review(&chain, bob, todo, 2, ""), "");
+    assert_eq!(rated(&chain, todo), (2, 6));
+    assert_eq!(review_row(&chain, todo, alice).unwrap().text, "Two\nlines <b>and</b> @bob");
+
+    // One for each account: again REPLACES it, and the count and the sum follow.
+    chain.start_block_after(Seconds::from_ticks(50).into());
+    let first = review_row(&chain, todo, alice).unwrap();
+    assert_eq!(review(&chain, alice, todo, 1, "Changed my mind"), "");
+    let second = review_row(&chain, todo, alice).unwrap();
+    assert_eq!((second.stars, second.text.as_str()), (1, "Changed my mind"));
+    assert!(second.time >= first.time + 50);
+    assert_eq!(rated(&chain, todo), (2, 3));
+    assert_eq!(rating(&chain, todo).unwrap().bars(), [1, 1, 0, 0, 0]);
+    assert_eq!(chain.open::<_, ReviewTable>().get_index_pk().iter().count(), 2);
+
+    // Nobody but the author removes a review: not the developer, not the store, not another account.
+    for other in [todo, STORE, carol, bob] {
+        let _ = Wrapper::push_from(&chain, other).removeReview(todo);
+        assert!(review_row(&chain, todo, alice).is_some(), "{other} removed alice's review");
+    }
+    assert_eq!(remove_review(&chain, todo, todo), crate::NO_REVIEW);
+    // (bob's own went with his own call, above.)
+    assert!(review_row(&chain, todo, bob).is_none());
+    assert_eq!(rated(&chain, todo), (1, 1));
+
+    // Removed from the dock: the review stays and shows; it cannot be edited until the app is added again.
+    Wrapper::push_from(&chain, alice).remove(todo).get()?;
+    assert_eq!(review_row(&chain, todo, alice).unwrap(), second);
+    assert_eq!(review(&chain, alice, todo, 5, "Better now"), crate::ADD_TO_REVIEW);
+    assert_eq!(review_row(&chain, todo, alice).unwrap(), second);
+    assert_eq!(rated(&chain, todo), (1, 1));
+    chain.finish_block();
+    let shown = ask(&chain, None, r#"query { reviews(app: "todo") { reviews { account stars text } } rating(app: "todo") { reviews average } }"#);
+    assert_eq!(shown["data"]["reviews"]["reviews"], serde_json::json!([{ "account": "alice", "stars": 1, "text": "Changed my mind" }]));
+    assert_eq!(shown["data"]["rating"], serde_json::json!({ "reviews": 1, "average": "1.0" }));
+    Wrapper::push_from(&chain, alice).add(todo).get()?;
+    assert_eq!(review(&chain, alice, todo, 5, "Better now"), "");
+    assert_eq!(rated(&chain, todo), (1, 5));
+
+    // The author removes its own, having the app or not; the last one takes the rating's row with it.
+    Wrapper::push_from(&chain, alice).remove(todo).get()?;
+    assert_eq!(remove_review(&chain, alice, todo), "");
+    assert!(review_row(&chain, todo, alice).is_none() && rating(&chain, todo).is_none());
+    assert_eq!(remove_review(&chain, alice, todo), crate::NO_REVIEW);
+
+    // A pre-added app is everybody's: anybody reviews it, unless they removed it.
+    Wrapper::push_from(&chain, STORE).setPreAdded(vec![todo]).get()?;
+    assert_eq!(review(&chain, carol, todo, 3, "It came with the dock"), "");
+    Wrapper::push_from(&chain, carol).remove(todo).get()?;
+    assert_eq!(review(&chain, carol, todo, 4, "x"), crate::ADD_TO_REVIEW);
+    assert_eq!(rated(&chain, todo), (1, 3));
+    Ok(())
+}
+
+#[psibase::test_case(packages("AppStore"))]
+fn the_counters_are_what_the_reviews_are_after_any_sequence(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use std::collections::BTreeMap;
+    let who = apps(&chain, &["appa", "appb", "appc", "ua", "ub", "uc", "ud"]);
+    let (the_apps, users) = (&who[..3], &who[3..]);
+    for app in the_apps {
+        listed(&chain, *app, &format!("App {app}"));
+    }
+    // One of the three is pre-added.
+    Wrapper::push_from(&chain, STORE).setPreAdded(vec![the_apps[2]]).get()?;
+
+    // What the store should hold, kept here: who has what, and each review's stars.
+    let mut has: BTreeMap<(AccountNumber, AccountNumber), bool> = BTreeMap::new();
+    let mut model: BTreeMap<(AccountNumber, AccountNumber), u8> = BTreeMap::new();
+    for app in the_apps {
+        for user in users {
+            has.insert((*app, *user), *app == the_apps[2]);
+        }
+    }
+    let mut seed: u64 = 0x2485_2485;
+    let mut next = |below: u64| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) % below
+    };
+    let (mut posted, mut replaced, mut removed, mut refused) = (0, 0, 0, 0);
+    for step in 0..300 {
+        let app = the_apps[next(3) as usize];
+        let user = users[next(4) as usize];
+        let key = (app, user);
+        match next(12) {
+            0..=2 => {
+                let failed = !error!(Wrapper::push_from(&chain, user).add(app)).is_empty();
+                assert_eq!(failed, has[&key], "step {step}: add");
+                has.insert(key, true);
+            }
+            3 => {
+                let failed = !error!(Wrapper::push_from(&chain, user).remove(app)).is_empty();
+                assert_eq!(failed, !has[&key], "step {step}: remove");
+                has.insert(key, false);
+            }
+            4..=6 => {
+                let failed = !error!(Wrapper::push_from(&chain, user).removeReview(app)).is_empty();
+                assert_eq!(failed, !model.contains_key(&key), "step {step}: removeReview");
+                if model.remove(&key).is_some() {
+                    removed += 1;
+                }
+            }
+            _ => {
+                let stars = 1 + next(5) as u8;
+                let said = review(&chain, user, app, stars, if stars > 3 { "fine" } else { "" });
+                if has[&key] {
+                    assert_eq!(said, "", "step {step}: review");
+                    if model.insert(key, stars).is_some() {
+                        replaced += 1;
+                    } else {
+                        posted += 1;
+                    }
+                } else {
+                    assert_eq!(said, crate::ADD_TO_REVIEW, "step {step}");
+                    refused += 1;
+                }
+            }
+        }
+        // After every step: the rows are the model, and each app's counters are a recomputation from the rows.
+        let rows: Vec<Review> = chain.open::<_, ReviewTable>().get_index_pk().iter().collect();
+        assert_eq!(rows.iter().map(|row| ((row.app, row.account), row.stars)).collect::<BTreeMap<_, _>>(), model, "step {step}");
+        for app in the_apps {
+            let mut bars = [0u32; 5];
+            for row in rows.iter().filter(|row| row.app == *app) {
+                bars[row.stars as usize - 1] += 1;
+            }
+            match rating(&chain, *app) {
+                Some(row) => {
+                    assert_eq!(row.bars(), bars, "step {step}: {app}");
+                    assert!(row.reviews() > 0, "step {step}: an empty rating row was kept");
+                    assert_eq!(row.sum(), rows.iter().filter(|r| r.app == *app).map(|r| r.stars as u64).sum::<u64>());
+                }
+                None => assert_eq!(bars, [0; 5], "step {step}: {app} has reviews and no rating"),
+            }
+        }
+    }
+    // The sequence did all four things, many times.
+    assert!(posted > 15 && replaced > 15 && removed > 15 && refused > 15, "{posted} {replaced} {removed} {refused}");
+    Ok(())
+}
+
+#[test]
+fn an_average_is_exact_to_the_nearest_tenth_and_a_counter_never_goes_below_zero() {
+    let app = account!("todo");
+    let mut row = Rating::of(app);
+    assert_eq!((row.reviews(), row.sum(), row.tenths()), (0, 0, 0));
+    assert!(row.discount(3).is_err());
+    assert_eq!(row, Rating::of(app));
+    for stars in [5, 5, 4] {
+        row.count(stars);
+    }
+    // 14 / 3 = 4.67: 4.7.
+    assert_eq!((row.reviews(), row.sum(), row.tenths()), (3, 14, 47));
+    row.count(1);
+    // 15 / 4 = 3.75: 3.8.
+    assert_eq!(row.tenths(), 38);
+    row.discount(1).unwrap();
+    assert!(row.discount(1).is_err() && row.discount(2).is_err());
+    assert_eq!(row.bars(), [0, 0, 0, 1, 2]);
+    // Large counts: no rounding drift, no overflow.
+    let big = Rating { app, one: u32::MAX, two: 0, three: 0, four: 0, five: u32::MAX };
+    assert_eq!((big.reviews(), big.sum(), big.tenths()), (2 * u32::MAX as u64, 6 * u32::MAX as u64, 30));
+}
+
+#[test]
+fn a_review_is_plain_text() {
+    use crate::{review_text_ok, review_text_typed};
+    assert!(review_text_ok("").is_ok() && review_text_ok("Fine.\n\nReally: <b>fine</b> & @bob 👍").is_ok());
+    assert!(review_text_ok(&"👍".repeat(1000)).is_ok() && review_text_ok(&"👍".repeat(1001)).is_err());
+    for c in ['\u{0}', '\u{8}', '\t', '\r', '\u{1b}', '\u{7f}', '\u{85}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}'] {
+        assert!(review_text_ok(&format!("a{c}b")).is_err(), "{c:?}");
+    }
+    assert_eq!(review_text_typed("  one\r\ntwo\rthree \n"), "one\ntwo\nthree");
+    assert!(review_text_ok(&review_text_typed("  one\r\ntwo\rthree \n")).is_ok());
+}
+
+#[psibase::test_case(packages("AppStore"))]
+fn the_queries_give_a_rating_the_reviews_newest_first_and_the_askers_own(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let who = apps(&chain, &["todo", "quiet", "alice", "bob", "carol", "dave"]);
+    let (todo, quiet, alice, bob, carol, dave) = (who[0], who[1], who[2], who[3], who[4], who[5]);
+    listed(&chain, todo, "To do");
+    listed(&chain, quiet, "Quiet");
+    profiles::Wrapper::push_from(&chain, bob).setProfile("Bob B.".into(), "".into()).get()?;
+    let hostile = "<script>alert(1)</script> <img src=x onerror=alert(2)> [x](javascript:alert(3)) @alice";
+    for (i, (user, stars, text)) in [(alice, 5, "Lovely"), (bob, 4, hostile), (carol, 4, ""), (dave, 2, "Not for me")].into_iter().enumerate() {
+        Wrapper::push_from(&chain, user).add(todo).get()?;
+        chain.start_block_after(Seconds::from_ticks(10 * (i as i64 + 1)).into());
+        assert_eq!(review(&chain, user, todo, stars, text), "");
+    }
+    // carol leaves: her review still shows.
+    Wrapper::push_from(&chain, carol).remove(todo).get()?;
+    chain.finish_block();
+
+    // The summary: the count, the average to one decimal (15 / 4 = 3.75: 3.8), five bars from 5 stars down.
+    let summary = ask(&chain, None, r#"query { rating(app: "todo") { reviews tenths average bars } }"#);
+    assert_eq!(summary["data"]["rating"], serde_json::json!({ "reviews": 4, "tenths": 38, "average": "3.8", "bars": [1, 2, 0, 1, 0] }));
+    let none = ask(&chain, None, r#"query { rating(app: "quiet") { reviews tenths average bars } }"#);
+    assert_eq!(none["data"]["rating"], serde_json::json!({ "reviews": 0, "tenths": 0, "average": "", "bars": [0, 0, 0, 0, 0] }));
+
+    // On the cards, with no further request.
+    let cards = ask(&chain, None, "query { apps { edges { node { account reviews rating } } } }");
+    assert_eq!(cards["data"]["apps"]["edges"], serde_json::json!([{ "node": { "account": "quiet", "reviews": 0, "rating": 0 } }, { "node": { "account": "todo", "reviews": 4, "rating": 38 } }]));
+
+    // Newest first, in pages; a visitor reads them; the text is the text it is; the Profile name where there is one.
+    let page = |arguments: &str| ask(&chain, None, &format!(r#"query {{ reviews(app: "todo"{arguments}) {{ reviews {{ account name stars time text }} hasNextPage endCursor }} }}"#))["data"]["reviews"].clone();
+    let all = page("");
+    let order: Vec<&str> = all["reviews"].as_array().unwrap().iter().map(|r| r["account"].as_str().unwrap()).collect();
+    assert_eq!(order, ["dave", "carol", "bob", "alice"]);
+    assert_eq!(all["hasNextPage"], false);
+    assert_eq!((all["reviews"][2]["name"].as_str(), all["reviews"][2]["text"].as_str(), all["reviews"][2]["stars"].as_u64()), (Some("Bob B."), Some(hostile), Some(4)));
+    assert_eq!(all["reviews"][0]["name"], "");
+    let first = page(", first: 3");
+    assert_eq!((first["reviews"].as_array().unwrap().len(), first["hasNextPage"].as_bool(), first["endCursor"].as_str()), (3, Some(true), Some("bob")));
+    let rest = page(r#", first: 3, after: "bob""#);
+    assert_eq!((rest["reviews"].as_array().unwrap().len(), rest["reviews"][0]["account"].as_str(), rest["hasNextPage"].as_bool()), (1, Some("alice"), Some(false)));
+    // Never more than 20, whatever is asked.
+    assert_eq!(r_appstore::MAX_REVIEWS, 20);
+    assert_eq!(page(", first: 1000")["reviews"].as_array().unwrap().len(), 4);
+    assert!(ask(&chain, None, r#"query { reviews(app: "todo", after: "nobody") { hasNextPage } }"#)["errors"][0]["message"].as_str().unwrap().contains("start again"));
+
+    // The asker's own: on the app's page and by itself; nobody's for a visitor.
+    let mine = |user: Option<AccountNumber>| ask(&chain, user, r#"query { myReview(app: "todo") { account stars text } app(account: "todo") { mine myReview { stars text } rating { reviews average } card { reviews rating } } }"#)["data"].clone();
+    let dave_sees = mine(Some(dave));
+    assert_eq!(dave_sees["myReview"], serde_json::json!({ "account": "dave", "stars": 2, "text": "Not for me" }));
+    assert_eq!(dave_sees["app"], serde_json::json!({ "mine": true, "myReview": { "stars": 2, "text": "Not for me" }, "rating": { "reviews": 4, "average": "3.8" }, "card": { "reviews": 4, "rating": 38 } }));
+    // carol no longer has the app, and still has her review.
+    let carol_sees = mine(Some(carol));
+    assert_eq!((carol_sees["app"]["mine"].as_bool(), carol_sees["app"]["myReview"]["stars"].as_u64()), (Some(false), Some(4)));
+    let visitor = mine(None);
+    assert_eq!((visitor["myReview"].clone(), visitor["app"]["myReview"].clone()), (serde_json::Value::Null, serde_json::Value::Null));
+    assert_eq!(mine(Some(quiet))["myReview"], serde_json::Value::Null);
+    Ok(())
+}
+
+// ---- Installing the package again ----------------------------------------
+
+#[psibase::test_case(packages("AppStore"))]
+fn installing_the_store_again_keeps_the_networks_list_the_listings_what_was_added_and_the_reviews(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let who = apps(&chain, &["todo", "pkgapp", "alice"]);
+    let (todo, pkgapp, alice) = (who[0], who[1], who[2]);
+    let tokens = account!("tokens");
+    // An app deployed as a folder, and an app installed as a package: its listing is a folder of its own.
+    deploy(&chain, todo, "/todo-1", "<p>one</p>", true);
+    assert_eq!(list(&chain, todo, "/site", "To do", "productivity"), "");
+    deploy(&chain, pkgapp, "/pkg-1", "<p>package, version 1</p>", false);
+    upload(&chain, pkgapp, "/listing", &[("profile.json", PROFILE.as_bytes()), ("appstore/img/icon.svg", ICON)]);
+    assert_eq!(list(&chain, pkgapp, "/listing", "Packaged", "tools"), "");
+    // The network sets its own lists; a person adds and reviews.
+    Wrapper::push_from(&chain, STORE).setPreAdded(vec![tokens, pkgapp]).get()?;
+    Wrapper::push_from(&chain, STORE).setFeatured(vec![todo]).get()?;
+    Wrapper::push_from(&chain, alice).add(todo).get()?;
+    assert_eq!(review(&chain, alice, todo, 5, "Lovely"), "");
+    assert_eq!(review(&chain, alice, pkgapp, 3, ""), "");
+    chain.finish_block();
+    assert_eq!(names(&chain, ""), ["pkgapp", "todo"]);
+
+    // WHAT INSTALLING THE PACKAGE AGAIN SENDS: its postinstall, as the store's account.
+    let package_list: Vec<AccountNumber> = ["tokens", "ipfs", "appstore", "profiles", "vserver", "contacts"].iter().map(|name| AccountNumber::from_exact(name).unwrap()).collect();
+    Wrapper::push_from(&chain, STORE).initPreAdded(package_list.clone()).get()?;
+    assert_eq!(crate::pre_added(STORE), [tokens, pkgapp], "installing again replaced the network's pre-added list");
+    assert!(error!(Wrapper::push_from(&chain, alice).initPreAdded(package_list.clone())).contains("only the store's own account"));
+
+    // AND A LISTED APP'S PACKAGE IS INSTALLED AGAIN: its site is a new folder, its listing is the folder it was.
+    deploy(&chain, pkgapp, "/pkg-2", "<p>package, version 2</p>", false);
+    chain.finish_block();
+    assert_eq!(names(&chain, ""), ["pkgapp", "todo"], "a listing kept in its own folder went with the app's new site");
+    assert_eq!(chain.get_auth(STORE, "/listing/pkgapp/icon", "")?.status, 200);
+    assert!(!Wrapper::push_from(&chain, alice).refresh(pkgapp).get()?);
+
+    // Everything is still there.
+    assert!(row(&chain, todo).is_some() && row(&chain, pkgapp).is_some());
+    assert!(crate::has_app(STORE, alice, todo) && crate::has_app(STORE, alice, pkgapp));
+    assert_eq!((count(&chain, todo), rated(&chain, todo), rated(&chain, pkgapp)), (1, (1, 5), (1, 3)));
+    assert_eq!(review_row(&chain, todo, alice).unwrap().text, "Lovely");
+    let featured = ask(&chain, None, "query { featured { account reviews rating } }");
+    assert_eq!(featured["data"]["featured"], serde_json::json!([{ "account": "todo", "reviews": 1, "rating": 50 }]));
+
+    // A listing folder that is gone, or an account with no site, is still not shown.
+    ipfs::Wrapper::push_from(&chain, pkgapp).unpin("/listing".into()).get()?;
+    chain.finish_block();
+    assert_eq!(names(&chain, ""), ["todo"]);
+    assert!(Wrapper::push_from(&chain, alice).refresh(pkgapp).get()?);
+
+    Ok(())
+}
+
+#[psibase::test_case(packages("AppStore"))]
+fn the_first_install_sets_the_packages_own_pre_added_list(_chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let names: Vec<String> = crate::pre_added(STORE).iter().map(|app| app.to_string()).collect();
+    assert_eq!(names, ["tokens", "ipfs", "appstore", "profiles", "vserver", "contacts"]);
+    Ok(())
+}

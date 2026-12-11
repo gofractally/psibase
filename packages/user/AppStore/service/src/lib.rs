@@ -13,8 +13,14 @@
 //!   writes a row that hides it for that account; adding it again removes
 //!   that row.
 //!
-//! Using an app never touches this service: only adding, removing and
-//! deploying do.
+//! - REVIEWS: an account that has an app may rate it, 1 to 5 stars, with
+//!   some plain text: one row for each (app, account), and for each app
+//!   five small counters, one for each number of stars, from which the
+//!   count and the average are exact. The author replaces or removes its
+//!   own; nobody else can.
+//!
+//! Using an app never touches this service: only adding, removing,
+//! reviewing and deploying do.
 #![allow(non_snake_case)]
 
 /// The categories, in the order the store shows them. An app is in one.
@@ -31,6 +37,54 @@ pub const MAX_PATH: usize = 160;
 pub const MAX_PRE_ADDED: usize = 24;
 /// The most apps that are featured at the top of the front page.
 pub const MAX_FEATURED: usize = 4;
+
+/// The most stars of a rating; the fewest is 1.
+pub const MAX_STARS: u8 = 5;
+/// The most characters of a review's text.
+pub const MAX_REVIEW_CHARS: usize = 1000;
+
+/// Whether `c` may be in a review's text. A review is PLAIN text: no
+/// control character but the line break, and none of the characters that
+/// override or isolate the direction text is read in (so that no review
+/// can reorder the words around it).
+pub fn review_char_ok(c: char) -> bool {
+    c == '\n' || !(c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+}
+
+/// A review's text as it may be kept, or why not, in plain words. Empty
+/// is allowed: a rating needs no words.
+pub fn review_text_ok(text: &str) -> Result<(), &'static str> {
+    if text.chars().count() > MAX_REVIEW_CHARS {
+        return Err("A review is at most 1,000 characters");
+    }
+    if !text.chars().all(review_char_ok) {
+        return Err("A review is plain text: it has a character that cannot be shown");
+    }
+    if text != text.trim() {
+        return Err("A review does not begin or end with a space");
+    }
+    Ok(())
+}
+
+/// A review's text as a person typed it, made ready to send: one kind of
+/// line break, no space at either end.
+pub fn review_text_typed(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n").trim().to_string()
+}
+
+/// A rating as it may be kept, or why not.
+pub fn stars_ok(stars: u8) -> Result<(), &'static str> {
+    if (1..=MAX_STARS).contains(&stars) {
+        Ok(())
+    } else {
+        Err("A rating is 1 to 5 stars")
+    }
+}
+
+/// What is said to an account that reviews an app it does not have.
+pub const ADD_TO_REVIEW: &str = "Add this app to review it";
+/// What is said to an account that removes a review it did not write.
+pub const NO_REVIEW: &str = "You have not reviewed this app";
 
 /// The category's number, by its name.
 pub fn category_of(name: &str) -> Option<u8> {
@@ -137,6 +191,95 @@ pub mod tables {
         fn pk(&self) {}
     }
 
+    /// HOW AN APP IS RATED: how many reviews gave it each number of stars
+    /// (`stars[0]`: one star … `stars[4]`: five). Rewritten by `review`
+    /// and `removeReview`, gone when no review is left. The count and the
+    /// sum are computed from it (`reviews`, `sum`), never kept beside it.
+    #[table(name = "RatingTable", index = 6)]
+    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Rating {
+        #[primary_key]
+        pub app: AccountNumber,
+        pub one: u32,
+        pub two: u32,
+        pub three: u32,
+        pub four: u32,
+        pub five: u32,
+    }
+    impl Rating {
+        pub fn of(app: AccountNumber) -> Self {
+            Rating { app, ..Default::default() }
+        }
+        /// The five counters, one star first.
+        pub fn bars(&self) -> [u32; 5] {
+            [self.one, self.two, self.three, self.four, self.five]
+        }
+        fn bar(&mut self, stars: u8) -> &mut u32 {
+            match stars {
+                1 => &mut self.one,
+                2 => &mut self.two,
+                3 => &mut self.three,
+                4 => &mut self.four,
+                _ => &mut self.five,
+            }
+        }
+        /// One more review of `stars`.
+        pub fn count(&mut self, stars: u8) {
+            *self.bar(stars) += 1;
+        }
+        /// One review of `stars` fewer. A counter that is already zero
+        /// is a fault of the store, and is said: it is never passed over.
+        pub fn discount(&mut self, stars: u8) -> Result<(), &'static str> {
+            let bar = self.bar(stars);
+            *bar = bar.checked_sub(1).ok_or("FAULT in the app store: a rating's counter would go below zero. Report this.")?;
+            Ok(())
+        }
+        /// How many reviews there are.
+        pub fn reviews(&self) -> u64 {
+            self.bars().iter().map(|n| *n as u64).sum()
+        }
+        /// All their stars together.
+        pub fn sum(&self) -> u64 {
+            self.bars().iter().zip(1u64..).map(|(n, stars)| *n as u64 * stars).sum()
+        }
+        /// The average in tenths of a star, to the nearest (45 = 4.5); 0
+        /// where there is no review.
+        pub fn tenths(&self) -> u32 {
+            let reviews = self.reviews();
+            if reviews == 0 {
+                return 0;
+            }
+            ((self.sum() * 10 + reviews / 2) / reviews) as u32
+        }
+    }
+
+    /// `account`'s REVIEW of `app`: one for each pair. Written by
+    /// `review` (again: replaced), deleted by `removeReview`, and by
+    /// nothing else.
+    #[table(name = "ReviewTable", index = 7)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Review {
+        pub app: AccountNumber,
+        pub account: AccountNumber,
+        /// 1 to 5.
+        pub stars: u8,
+        /// Seconds: when it was written, or last replaced.
+        pub time: u32,
+        /// Plain text (`crate::review_text_ok`); may be empty.
+        pub text: String,
+    }
+    impl Review {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, AccountNumber) {
+            (self.app, self.account)
+        }
+        /// An app's reviews in the order they were written.
+        #[secondary_key(1)]
+        fn by_time(&self) -> (AccountNumber, u32, AccountNumber) {
+            (self.app, self.time, self.account)
+        }
+    }
+
     /// `account` removed the pre-added `app` from its own dock.
     #[table(name = "HiddenTable", index = 4)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
@@ -158,6 +301,19 @@ pub fn pre_added(service: psibase::AccountNumber) -> Vec<psibase::AccountNumber>
     tables::PreAddedTable::with_service(service).get_index_pk().get(&()).map(|row| row.apps).unwrap_or_default()
 }
 
+/// Whether the listing is TRUE: the account has a site, and the folder
+/// it listed is still where it was and what it was. `site`, `folder`:
+/// the ids the file store has now for the account's `/site` and for the
+/// row's folder (None: there is no such folder).
+///
+/// A deployed app folder is listed as `/site` itself, so a deploy that
+/// was not listed makes its row untrue. A listing kept in a folder of its
+/// own (an app installed as a package) stays true when the package is
+/// installed again and the site changes: nothing of the listing changed.
+pub fn listing_true(row: &tables::Listing, site: Option<&str>, folder: Option<&str>) -> bool {
+    site.is_some() && folder == Some(row.folder_id.as_str())
+}
+
 /// Whether `account` has `app`: a pre-added app unless the account hid
 /// it; any other app if the account added it.
 pub fn has_app(service: psibase::AccountNumber, account: psibase::AccountNumber, app: psibase::AccountNumber) -> bool {
@@ -172,7 +328,7 @@ pub fn has_app(service: psibase::AccountNumber, account: psibase::AccountNumber,
 #[psibase::service(name = "appstore", tables = "tables")]
 pub mod service {
     use crate::tables::*;
-    use crate::{category_of, name_key, pre_added, text_ok, MAX_LINE, MAX_NAME, MAX_PATH, MAX_PRE_ADDED};
+    use crate::{category_of, has_app, listing_true, name_key, pre_added, review_text_ok, stars_ok, text_ok, ADD_TO_REVIEW, MAX_LINE, MAX_NAME, MAX_PATH, MAX_PRE_ADDED, NO_REVIEW};
     use psibase::services::transact::Wrapper as Transact;
     use psibase::*;
 
@@ -290,7 +446,7 @@ pub mod service {
     #[action]
     fn refresh(app: AccountNumber) -> bool {
         let Some(row) = ListingTable::new().get_index_pk().get(&app) else { return false };
-        if folder_id_of_site(app).as_deref() == Some(row.site_id.as_str()) {
+        if listing_true(&row, folder_id_of_site(app).as_deref(), folder_id(app, &row.folder, "").as_deref()) {
             return false;
         }
         drop_listing(app);
@@ -337,11 +493,7 @@ pub mod service {
         Wrapper::emit().history().added(Audience::public(), account, app, false, added);
     }
 
-    /// Sets the apps everybody has without adding them: at most 24, each
-    /// an account, none twice. Only the store's own account, which the
-    /// network owns.
-    #[action]
-    fn setPreAdded(apps: Vec<AccountNumber>) {
+    fn set_pre_added(apps: Vec<AccountNumber>) {
         require(get_sender() == get_service(), "only the store's own account sets the pre-added apps");
         require(apps.len() <= MAX_PRE_ADDED, "at most 24 apps are pre-added");
         for (i, app) in apps.iter().enumerate() {
@@ -350,6 +502,93 @@ pub mod service {
         PreAddedTable::new().put(&PreAdded { apps: apps.clone() }).unwrap();
         Wrapper::emit().history().preAddedSet(Audience::public(), apps);
     }
+
+    /// Sets the apps everybody has without adding them: at most 24, each
+    /// an account, none twice. Only the store's own account, which the
+    /// network owns.
+    #[action]
+    fn setPreAdded(apps: Vec<AccountNumber>) {
+        set_pre_added(apps);
+    }
+
+    /// The apps everybody has, AS THE PACKAGE HAS THEM: kept only where
+    /// no list was ever set. This is what installing the package sends,
+    /// so that installing it again (an upgrade) leaves the list the
+    /// network chose as it is. Only the store's own account.
+    #[action]
+    fn initPreAdded(apps: Vec<AccountNumber>) {
+        require(get_sender() == get_service(), "only the store's own account sets the pre-added apps");
+        if PreAddedTable::new().get_index_pk().get(&()).is_none() {
+            set_pre_added(apps);
+        }
+    }
+
+    /// Writes the rating of `app` after one review went (`was`) and one
+    /// came (`now`); 0 for none. The row is deleted with the last review.
+    fn rate(app: AccountNumber, was: u8, now: u8) -> Rating {
+        let table = RatingTable::new();
+        let mut row = table.get_index_pk().get(&app).unwrap_or_else(|| Rating::of(app));
+        if was != 0 {
+            if let Err(fault) = row.discount(was) {
+                abort_message(fault);
+            }
+        }
+        if now != 0 {
+            row.count(now);
+        }
+        if row.reviews() == 0 {
+            table.erase(&app);
+        } else {
+            table.put(&row).unwrap();
+        }
+        row
+    }
+
+    /// The sender rates `app`, `stars` from 1 to 5, with `text`: plain
+    /// text of at most 1,000 characters, which may be empty.
+    ///
+    /// REFUSED unless the sender has the app now (it added it, or the app
+    /// is pre-added and the sender did not remove it). An account has one
+    /// review of an app: sent again, this REPLACES it, stars, text and
+    /// time.
+    #[action]
+    fn review(app: AccountNumber, stars: u8, text: String) {
+        let account = get_sender();
+        if let Err(why) = stars_ok(stars).and_then(|_| review_text_ok(&text)) {
+            abort_message(why);
+        }
+        require(has_app(get_service(), account, app), ADD_TO_REVIEW);
+        let table = ReviewTable::new();
+        let was = table.get_index_pk().get(&(app, account)).map_or(0, |row| row.stars);
+        let time = now();
+        table.put(&Review { app, account, stars, time, text }).unwrap();
+        let rating = rate(app, was, stars);
+        Wrapper::emit().history().reviewed(Audience::public(), account, app, stars, was, time, rating.reviews(), rating.sum());
+    }
+
+    /// The sender removes its own review of `app`. There is no other way
+    /// a review goes: not the app's account, not the store's. An account
+    /// that no longer has the app may still remove what it wrote.
+    #[action]
+    fn removeReview(app: AccountNumber) {
+        let account = get_sender();
+        let table = ReviewTable::new();
+        let Some(row) = table.get_index_pk().get(&(app, account)) else { abort_message(NO_REVIEW) };
+        table.erase(&(app, account));
+        let rating = rate(app, row.stars, 0);
+        Wrapper::emit().history().reviewRemoved(Audience::public(), account, app, row.stars, rating.reviews(), rating.sum());
+    }
+
+    /// `account` reviewed `app` with `stars`; `was`: the stars of the
+    /// review this replaced, 0 if it is new. `reviews`, `sum`: how many
+    /// reviews the app has now and all their stars together. (The text is
+    /// in the review's row, not here.)
+    #[event(history)]
+    pub fn reviewed(audience: Audience, account: AccountNumber, app: AccountNumber, stars: u8, was: u8, time: u32, reviews: u64, sum: u64) {}
+
+    /// `account` removed its review of `app`, which had `stars`.
+    #[event(history)]
+    pub fn reviewRemoved(audience: Audience, account: AccountNumber, app: AccountNumber, stars: u8, reviews: u64, sum: u64) {}
 
     /// Sets the apps featured at the top of the front page: at most 4.
     /// Only the store's own account.
