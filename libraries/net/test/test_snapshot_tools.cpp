@@ -2335,7 +2335,11 @@ TEST_CASE("the loader of a snapshot file holds the headers of a change of consen
       REQUIRE(logs.size() >= 3);
       INFO("the file with the block log has blocks " << logs.front().blockNum << " to "
                                                      << logs.back().blockNum);
-      CHECK(loaded(dir.path, "whole", all).status == 0);
+      {
+         const auto ran = loaded(dir.path, "whole", all);
+         INFO(ran.said);
+         CHECK(ran.status == 0);
+      }
       // A made-up block in the place of one the next block of the file
       // builds on is refused, whatever it announces
       REQUIRE(std::ranges::any_of(logs, [&](const auto& h)
@@ -2354,12 +2358,14 @@ TEST_CASE("the loader of a snapshot file holds the headers of a change of consen
                          false, true),
               "a header of the snapshot does not link to the block after it: block " +
                   std::to_string(start.blockNum) + "\n");
-      // (made to build on it, the same header is refused for what it
-      // announces, as in the file without the log)
-      refused(dir.path, "linked-l5",
+      // (Made to build on it, block after block, the last of them is no
+      // longer the block the snapshot's block builds on: nothing of a
+      // whole log can be changed.)
+      refused(dir.path, "linked-to-head",
               withHeader(all, start.blockNum,
                          [](BlockHeader& header) { header.newConsensus->services.clear(); }),
-              consensusChange::changesBoth);
+              "a header of the snapshot does not link to the block after it: block " +
+                  std::to_string(made.num - 1) + "\n");
       // The block before the snapshot's is the one the snapshot's block
       // builds on, and a block at the number of the snapshot's block is
       // that block.
