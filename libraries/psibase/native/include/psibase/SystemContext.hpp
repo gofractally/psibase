@@ -6,6 +6,7 @@
 namespace psibase
 {
    class EventIndexer;
+   class IndexPartition;
    struct WatchdogManager;
    struct Sockets;
    struct Mount;
@@ -55,6 +56,13 @@ namespace psibase
       // Set in the indexer thread's own context: the indexer whose block
       // the node-local service running in it is indexing
       EventIndexer* indexerPort = nullptr;
+      // The chain's index work (psibase/IndexThreads.hpp): what runs a
+      // block's index requests, at the join (BlockContext::writeRevision).
+      // Null where nothing indexes: a block's index requests are numbered
+      // and kept, none is run or marked, and a received block is held to
+      // the count of its record and no more. Used by the chain's thread
+      // only.
+      std::shared_ptr<IndexPartition> indexPartition;
 
    };  // SystemContext
 
@@ -90,5 +98,12 @@ namespace psibase
 
       std::unique_ptr<SystemContext> getSystemContext();
       void                           addSystemContext(std::unique_ptr<SystemContext> context);
+      /// A system context for the node's index work (IndexPartition): over
+      /// the node's database with `cache` as its module cache, a metered
+      /// one for the services that run under gas. It keeps no traces,
+      /// whatever setTrace is told. Not one of the contexts
+      /// getSystemContext hands out, never given back, and its owner's
+      /// to destroy: the shared state keeps no pointer to it.
+      std::unique_ptr<SystemContext> makeIndexContext(WasmCache cache);
    };
 }  // namespace psibase

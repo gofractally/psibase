@@ -225,7 +225,8 @@ if(vm_default_engine STREQUAL "WASMTIME")
     add_executable(IndexRefusalTests IndexRefusalTests.cpp)
     target_compile_definitions(IndexRefusalTests PRIVATE
         PSIBASE_INDEX_REFUSAL_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/index-refusal-vectors.txt"
-        PSIBASE_PSIZAM_INDEX_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-index-service.wasm")
+        PSIBASE_PSIZAM_INDEX_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-index-service.wasm"
+        PSIBASE_PSIZAM_INDEX_ROOT_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-index-root-service.wasm")
     target_link_directories(IndexRefusalTests PRIVATE ${ICU_LIBRARY_DIR})
     target_link_libraries(IndexRefusalTests psibase Catch2::Catch2WithMain Threads::Threads)
     add_test(NAME IndexRefusalTests COMMAND IndexRefusalTests)
@@ -245,6 +246,18 @@ if(vm_default_engine STREQUAL "WASMTIME")
     target_link_libraries(IndexEventVectorsTests psibase Catch2::Catch2WithMain Threads::Threads)
     add_test(NAME IndexEventVectorsTests COMMAND IndexEventVectorsTests)
     set_tests_properties(IndexEventVectorsTests PROPERTIES TIMEOUT 300 PROCESSORS 2)
+
+    # Whole blocks with index requests (the join): the chain of five blocks
+    # the Rust node recorded, produced again here and applied to a node
+    # that never saw the producer; and what a node that follows refuses of
+    # a block's record of failed events.
+    add_executable(IndexBlockVectorsTests IndexBlockVectorsTests.cpp)
+    target_compile_definitions(IndexBlockVectorsTests PRIVATE
+        PSIBASE_INDEX_BLOCK_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/index-block-vectors.txt")
+    target_link_directories(IndexBlockVectorsTests PRIVATE ${ICU_LIBRARY_DIR})
+    target_link_libraries(IndexBlockVectorsTests psibase Catch2::Catch2WithMain Threads::Threads)
+    add_test(NAME IndexBlockVectorsTests COMMAND IndexBlockVectorsTests)
+    set_tests_properties(IndexBlockVectorsTests PROPERTIES TIMEOUT 300 PROCESSORS 2)
 endif()
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)

@@ -2,6 +2,7 @@
 #include <limits>
 #include <psibase/EventIndexer.hpp>
 #include <psibase/HealthCounters.hpp>
+#include <psibase/IndexThreads.hpp>
 #include <psibase/TransactionContext.hpp>
 #include <psibase/UiEvents.hpp>
 #include <psibase/UsageMeter.hpp>
@@ -326,6 +327,8 @@ namespace psibase
                                    : std::optional{indexConfig.eventRootService};
             indexRoot.reset();
             indexCannotFail = false;
+            indexRecordCount.reset();
+            indexRecordFailed.clear();
          }
          hashes          = {};
          receivedBody    = false;
@@ -415,18 +418,18 @@ namespace psibase
       // it came, and trxHash is over them. They are no transaction's
       // bytes and are not counted as such.
       //
-      // The record is held to the block's index requests: its count is
-      // their number (header-v2.md, section 10, the checks; the Rust
-      // node's write_revision in block_context.rs). This node makes no
-      // index request, since it has no indexEvent for a service to
-      // call, so the number is 0 for every block it executes, and a
-      // record is of one request at least. A block that has the section
-      // is therefore refused, whatever the section holds, and before
-      // anything of it runs. (The member itself stays: it is read,
-      // hashed, stored and sent on as it came.)
-      check(!src.failedEvents,
-            "the block's record of failed events does not match its index requests");
+      // The record is read here, before the block's first transaction,
+      // and the block is held to it at the join (writeRevision): its
+      // count is the number of the block's index requests, and its bits
+      // are the events that fail here.
       current.failedEvents = std::move(src.failedEvents);
+      if (current.failedEvents)
+      {
+         auto record = unpackIndexRecord(*current.failedEvents);
+         check(record.has_value(), "the block's record of failed events is not valid");
+         indexRecordCount  = record->count;
+         indexRecordFailed = std::move(record->failed);
+      }
       current.deltaCommits = std::move(src.deltaCommits);
       for (const auto& trx : current.transactions)
          transactionBytes += trx.size();
@@ -1135,6 +1138,82 @@ namespace psibase
       check(!needGenesisAction, "missing genesis action in block");
       active = false;
 
+      // The join (the Rust node's INDEX-THREADS.md, "The join"): before
+      // anything of the header is decided the block's index requests are
+      // run, those of each index thread in the order of their numbers,
+      // on the state the block is built on. Here that is done now, on
+      // this thread (the document's `inline`, which it holds to the same
+      // blocks as index threads of their own). From each thread: the tree
+      // of its events database, its write log, and thread 1's root.
+      //
+      // A thread works in a block that has a request for it; thread 1
+      // also in every block of a chain that names a root service (the end
+      // of the block); and any thread whose table of failed events has
+      // rows to remove (read here, from the state of the block before:
+      // nothing of this block has written an events database).
+      std::array<ConstRevisionPtr, numIndexThreads> indexRevisions;
+      // The header's event root on a chain that names a root service: the
+      // last root the service reported in the block, zeros if none
+      std::optional<Checksum256> joinedRoot;
+      // (the index work is done for a block of the chain, one that may
+      // become the head: keepUiEvents, as the Rust node's keep_ui_events)
+      auto* partition =
+          keepUiEvents && !isReadOnly ? systemContext.indexPartition.get() : nullptr;
+      if (partition)
+      {
+         IndexBlock shared{.blockNum    = current.header.blockNum,
+                           .time        = current.header.time,
+                           .producing   = isProducing,
+                           .base        = db.getBaseRevision(),
+                           .rootService = indexRootService};
+         if (!isProducing)
+            shared.failed.load(indexRecordFailed);
+         std::optional<Checksum256> root;
+         for (std::uint32_t thread = 1; thread < numIndexThreads; ++thread)
+         {
+            const bool works = !indexRequests[thread].empty() ||
+                               (thread == cannotFailIndexThread && indexRootService) ||
+                               hasErasedIndexEvents(db, thread, current.header.time);
+            if (!works)
+               continue;
+            auto result = partition->runRequests(thread, shared, indexRequests[thread]);
+            // The block is not valid on this node: its record and what
+            // happened here differ, or the thread could not run
+            if (result.invalid)
+               throw std::runtime_error(*result.invalid);
+            if (thread == cannotFailIndexThread)
+               root = result.root;
+            indexRevisions[thread] = std::move(result.revision);
+            // The threads' writes to events1 to events3 enter the block's
+            // write log here: after the join, before the delta is closed
+            // (doc/consensus/state-deltas.md, section 14).
+            db.appendWritten(std::move(result.log));
+         }
+         if (indexRootService)
+            joinedRoot = root.value_or(Checksum256{});
+         // The record of failed events is a section of the block
+         // (Block::failedEvents; doc/consensus/header-v2.md, section 10),
+         // written here by the node that produces the block and covered
+         // by the execution hash. Present exactly when an index request
+         // of the block failed.
+         if (isProducing)
+         {
+            current.failedEvents.reset();
+            if (indexEventCount != 0)
+               current.failedEvents = packIndexRecord(
+                   IndexRecord{indexEventCount, shared.failed.words(indexEventCount)});
+         }
+      }
+      else if (isProducing)
+         current.failedEvents.reset();
+      // A node that follows holds the block's record to the block's index
+      // requests: its count is their number. (The threads refuse a failure
+      // the record does not mark; without a record, that the block has
+      // none.)
+      if (!isProducing)
+         check(indexRecordCount ? *indexRecordCount == indexEventCount : !current.failedEvents,
+               "the block's record of failed events does not match its index requests");
+
       auto status = db.kvGet<StatusRow>(StatusRow::db, statusKey());
       check(status.has_value(), "missing status record");
 
@@ -1229,6 +1308,12 @@ namespace psibase
          status->current.trxHash = current.header.trxHash = withSections.trxHash();
       }
       current.header.eventMerkleRoot = status->current.eventMerkleRoot;
+      // On a chain that names a root service the header's event root is
+      // the last root that service reported in this block, read after the
+      // join; zeros when it reported none. On a chain without one the
+      // root is the status row's, as before.
+      if (joinedRoot)
+         status->current.eventMerkleRoot = current.header.eventMerkleRoot = *joinedRoot;
 
       status->head = current;  // Also calculates blockId
       // authCode can be loaded from the database. We don't need an
@@ -1255,6 +1340,13 @@ namespace psibase
                prover.prove(BlockSignatureInfo(*status->head), claim));
 
       callOnBlock();
+
+      // The trees the index work built become the block's. Only now:
+      // everything the block ran, its onBlock callbacks included, read
+      // the events databases as the block before left them.
+      for (std::uint32_t thread = 1; thread < numIndexThreads; ++thread)
+         if (indexRevisions[thread])
+            db.adoptEvents(thread, indexRevisions[thread]);
 
       // The block waits for its history index (the back-pressure) and
       // stores the tree the indexer built beside the state. What this

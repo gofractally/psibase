@@ -176,6 +176,13 @@ namespace psibase
       std::optional<AccountNumber> indexRootService;
       std::optional<Checksum256>   indexRoot;
       bool                         indexCannotFail = false;
+      // The record of failed events a received block came with
+      // (Block::failedEvents), read before the block's first transaction
+      // and held to at the join: how many index requests it is of, and
+      // one bit a request, set for a failed one. No count: the block came
+      // without the section, which says that none of its events failed.
+      std::optional<std::uint32_t> indexRecordCount;
+      std::vector<std::uint64_t>   indexRecordFailed;
       // For a test of the rule: the counts a call finds, as if the block
       // and the transaction had made that many
       void indexCountsForTest(std::uint32_t events,
