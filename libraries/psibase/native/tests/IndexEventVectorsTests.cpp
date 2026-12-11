@@ -752,9 +752,9 @@ TEST_CASE("A failure of the node is not the event's", "[index-events][node-failu
    {
       auto block  = blockOn(state);
       auto result = bench.partition.runRequests(0, block, std::vector{request(0)});
-      CHECK(startsWith(result.invalid, "index thread 0 could not run: "));
+      CHECK(result.invalid == "index thread 0 could not run: not a thread of index requests");
       result = bench.partition.runRequests(4, block, std::vector{request(0)});
-      CHECK(startsWith(result.invalid, "index thread 4 could not run: "));
+      CHECK(result.invalid == "index thread 4 could not run: not a thread of index requests");
    }
 }
 

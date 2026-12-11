@@ -254,6 +254,58 @@ namespace psibase
             }
             return *pos->second;
          };
+         // One call into an index service: `action` in the service's
+         // instance of the block, in a database transaction of its own,
+         // which is kept if the call returns and gone with everything the
+         // call wrote if it does not. `error`: what it failed with, when
+         // the failure is the code's own (the same on every node). What
+         // the call reported is then taken back, and the instance goes:
+         // what the call did to its memory cannot be undone, so the
+         // service's next call begins with a new one, on every node
+         // alike. The node's own failure is thrown: the thread cannot go
+         // on.
+         struct Called
+         {
+            std::exception_ptr error;
+            // Gas the call used
+            std::uint64_t used = 0;
+         };
+         auto call = [&](AccountNumber service,
+                         std::uint64_t gas,
+                         const Action& action,
+                         bool          storeFails,
+                         bool          engineFails) -> Called
+         {
+            const auto rootBefore = block.indexRoot;
+            Running&   run        = instanceOf(service);
+            Called     result;
+            try
+            {
+               auto session = block.db.startWrite(ctx.writer);
+               if (storeFails)
+                  block.db.failNextStoreCall();
+               if (engineFails)
+                  run.context.engineFailsNext = true;
+               run.context.execAgain(gas, action);
+               session.commit();
+            }
+            catch (...)
+            {
+               result.error = std::current_exception();
+            }
+            // (a test's failure is this call's or nobody's)
+            if (storeFails)
+               block.db.failNextStoreCall(false);
+            result.used = gas - std::min(run.context.fuel.value_or(gas), gas);
+            if (result.error)
+            {
+               if (isNodeFailure(result.error, block.db))
+                  std::rethrow_exception(result.error);
+               running.erase(service);
+               block.indexRoot = rootBefore;
+            }
+            return result;
+         };
          for (const IndexRequest& request : requests)
          {
             ++out.events;
@@ -264,52 +316,30 @@ namespace psibase
                              std::to_string(request.eventNum) + " of " + request.service.str() +
                              ", which cannot fail";
             block.indexCannotFail = cannotFail;
-            const auto rootBefore = block.indexRoot;
-            Running&   run        = instanceOf(request.service);
             const auto began      = Clock::now();
             // The event's gas: what its emitter stated, the same on every
             // node. A service that cannot fail has none.
             const std::uint64_t gas =
                 cannotFail ? std::numeric_limits<std::uint64_t>::max() : request.gas;
-            std::exception_ptr error;
-            try
-            {
-               // The event's own database transaction: kept if the event
-               // succeeds, gone with everything the event wrote if it
-               // does not.
-               auto session = block.db.startWrite(ctx.writer);
-               auto action  = indexAction(request.service, IndexArgs{.emitter   = request.emitter,
-                                                                     .key       = request.key,
-                                                                     .value     = request.value,
-                                                                     .eventNum  = request.eventNum,
-                                                                     .gas       = request.gas,
-                                                                     .blockNum  = shared.blockNum,
-                                                                     .blockTime = shared.time});
-               if (shared.storageFailsAt == request.eventNum)
-                  block.db.failNextStoreCall();
-               if (shared.engineFailsAt == request.eventNum)
-                  run.context.engineFailsNext = true;
-               run.context.execAgain(gas, action);
-               session.commit();
-            }
-            catch (...)
-            {
-               error = std::current_exception();
-            }
-            // (a test's failure is this event's or nobody's)
-            if (shared.storageFailsAt == request.eventNum)
-               block.db.failNextStoreCall(false);
-            const std::uint64_t used = gas - std::min(run.context.fuel.value_or(gas), gas);
+            const auto [error, used] =
+                call(request.service, gas,
+                     indexAction(request.service, IndexArgs{.emitter   = request.emitter,
+                                                            .key       = request.key,
+                                                            .value     = request.value,
+                                                            .eventNum  = request.eventNum,
+                                                            .gas       = request.gas,
+                                                            .blockNum  = shared.blockNum,
+                                                            .blockTime = shared.time}),
+                     shared.storageFailsAt == request.eventNum,
+                     shared.engineFailsAt == request.eventNum);
             out.gasUsed += used;
-            const bool nodeFailed = error && isNodeFailure(error, block.db);
-            if (!nodeFailed)
-               out.samples.push_back({.thread    = thread,
-                                      .service   = request.service,
-                                      .eventNum  = request.eventNum,
-                                      .gasStated = request.gas,
-                                      .gasUsed   = used,
-                                      .ns        = nanoseconds(Clock::now() - began),
-                                      .failed    = error != nullptr});
+            out.samples.push_back({.thread    = thread,
+                                   .service   = request.service,
+                                   .eventNum  = request.eventNum,
+                                   .gasStated = request.gas,
+                                   .gasUsed   = used,
+                                   .ns        = nanoseconds(Clock::now() - began),
+                                   .failed    = error != nullptr});
             if (!error)
             {
                wrote = true;
@@ -317,49 +347,33 @@ namespace psibase
                   out.invalid = "the block's record of failed events marks event " +
                                 std::to_string(request.eventNum) + " and index service " +
                                 request.service.str() + " indexed it here";
+               continue;
             }
-            // The node's own failure, not the event's: the thread cannot
-            // go on.
-            else if (nodeFailed)
-               std::rethrow_exception(error);
-            else
+            const auto why = textOf(error);
+            ++out.failed;
+            if (cannotFail)
             {
-               const auto why = textOf(error);
-               // The event's writes are undone (the session is gone) and
-               // what it reported is taken back. What it did to the memory
-               // of its instance cannot be undone: the instance goes, and
-               // the service's next event begins with a new one, on every
-               // node alike.
-               running.erase(request.service);
-               block.indexRoot = rootBefore;
-               ++out.failed;
-               if (cannotFail)
-               {
-                  PSIBASE_LOG(loggers::generic::get(), error)
-                      << "Block " << shared.blockNum << ": index service " << request.service.str()
-                      << " cannot fail and failed on event " << request.eventNum << ": " << why;
-               }
-               else
-               {
-                  // An event fails by what it does (an abort, a trap, its
-                  // gas), so on every node. Where the block is produced
-                  // the bit says so; a node that follows holds the block
-                  // to it.
-                  PSIBASE_LOG(loggers::generic::get(), debug)
-                      << "Block " << shared.blockNum << ": event " << request.eventNum
-                      << " failed in index service " << request.service.str() << ": " << why;
-                  if (shared.producing)
-                     shared.failed.set(request.eventNum);
-                  else if (!marked && !out.invalid)
-                     out.invalid = "event " + std::to_string(request.eventNum) +
-                                   " of the block is not in its record of failed events and "
-                                   "failed in index service " +
-                                   request.service.str() + " here: " + why;
-                  logFailed(block, ctx.writer, db, shared.blockNum, shared.time, request);
-                  ++rowsAdded;
-                  wrote = true;
-               }
+               PSIBASE_LOG(loggers::generic::get(), error)
+                   << "Block " << shared.blockNum << ": index service " << request.service.str()
+                   << " cannot fail and failed on event " << request.eventNum << ": " << why;
+               continue;
             }
+            // An event fails by what it does (an abort, a trap, its gas),
+            // so on every node. Where the block is produced the bit says
+            // so; a node that follows holds the block to it.
+            PSIBASE_LOG(loggers::generic::get(), debug)
+                << "Block " << shared.blockNum << ": event " << request.eventNum
+                << " failed in index service " << request.service.str() << ": " << why;
+            if (shared.producing)
+               shared.failed.set(request.eventNum);
+            else if (!marked && !out.invalid)
+               out.invalid = "event " + std::to_string(request.eventNum) +
+                             " of the block is not in its record of failed events and failed in "
+                             "index service " +
+                             request.service.str() + " here: " + why;
+            logFailed(block, ctx.writer, db, shared.blockNum, shared.time, request);
+            ++rowsAdded;
+            wrote = true;
          }
          // The end of the block for the chain's root service: after the
          // thread's last event, in every block, whether or not the block
@@ -373,34 +387,18 @@ namespace psibase
          {
             const auto service    = *shared.rootService;
             block.indexCannotFail = true;
-            const auto rootBefore = block.indexRoot;
-            Running&   run        = instanceOf(service);
-            std::exception_ptr error;
-            try
-            {
-               auto session = block.db.startWrite(ctx.writer);
-               auto action  = endBlockAction(
-                   service, EndBlockArgs{.blockNum = shared.blockNum, .blockTime = shared.time});
-               run.context.execAgain(std::numeric_limits<std::uint64_t>::max(), action);
-               session.commit();
-            }
-            catch (...)
-            {
-               error = std::current_exception();
-            }
-            if (!error)
+            const auto ended =
+                call(service, std::numeric_limits<std::uint64_t>::max(),
+                     endBlockAction(service, EndBlockArgs{.blockNum  = shared.blockNum,
+                                                          .blockTime = shared.time}),
+                     false, false);
+            if (!ended.error)
                wrote = true;
-            else if (isNodeFailure(error, block.db))
-               std::rethrow_exception(error);
             else
-            {
-               // (its instance ends with the block's others, below)
-               block.indexRoot = rootBefore;
                PSIBASE_LOG(loggers::generic::get(), error)
                    << "Block " << shared.blockNum
                    << ": the end of the block failed in root service " << service.str() << ": "
-                   << textOf(error);
-            }
+                   << textOf(ended.error);
          }
          // The block's instances end with the block.
          running.clear();
@@ -429,11 +427,11 @@ namespace psibase
        std::span<const std::pair<std::uint32_t, IndexRequest>> requests)
    {
       IndexBlock shared;
-      shared.blockNum  = blockNum;
-      shared.time      = time;
-      shared.producing = true;
-      shared.base      = std::move(base);
-      // (the end of a block is no part of a transaction's trial)
+      // (as the node that produces a block would: IndexBlock's `producing`.
+      // The end of a block is no part of a transaction's trial.)
+      shared.blockNum = blockNum;
+      shared.time     = time;
+      shared.base     = std::move(base);
       std::vector<IndexSample> samples;
       for (std::uint32_t thread = 1; thread < numIndexThreads; ++thread)
       {
