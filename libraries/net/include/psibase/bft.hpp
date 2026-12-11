@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <optional>
@@ -269,31 +270,151 @@ namespace psibase::net
       return commits.blockNum;
    }
 
+   // What a BlockConfirm names and how many signatures it lists, read
+   // from its bytes without unpacking them: the block's number, the number
+   // of `commits`, and of `nextCommits` if they are there. The twin of
+   // confirm_counts in rust/node/psinode/src/snapshot.rs.
+   //
+   // It is written out here, by the rules of the checked readers the Rust
+   // function is made of (psio's pssz_checked.rs: field_bytes,
+   // sequence_count; pssz_view.rs: try_has_value), and not on psio's C++
+   // view: that view is safe to read but takes more (a list whose first
+   // offset is 0 or not a multiple of four, an optional whose selector is
+   // neither 0 nor 1), and the two nodes are to refuse the same bytes at
+   // this step.
+   struct ConfirmCounts
+   {
+      BlockNum                   blockNum = 0;
+      std::size_t                commits  = 0;
+      std::optional<std::size_t> nextCommits;
+   };
+   inline ConfirmCounts confirmCounts(std::span<const char> aux)
+   {
+      auto refuse = [](const char* what) -> std::size_t
+      { throw std::runtime_error(std::string("BlockConfirm: ") + what); };
+      auto le32 = [&](std::span<const char> bytes, std::size_t at) -> std::size_t
+      {
+         if (bytes.size() < 4 || at > bytes.size() - 4)
+            return refuse("an offset is cut short");
+         std::uint32_t value;
+         std::memcpy(&value, bytes.data() + at, 4);
+         return value;
+      };
+      // The record: the size of its fixed part; the fixed part (blockNum,
+      // then an offset of four bytes for each member after it, counted
+      // from the start of the fixed part; members at the end that are
+      // absent have none); the members' bytes.
+      const std::size_t fixed = le32(aux, 0);
+      const auto        body  = aux.subspan(4);
+      if (fixed > body.size())
+         refuse("the fixed part is cut short");
+      // blockNum and commits are not optional
+      if (fixed < 8)
+         refuse("a required member is absent");
+      // The bytes of the member whose offset is at `slot`: from there to
+      // where the next member's begin, or to the end of the record.
+      auto member = [&](std::size_t slot) -> std::span<const char>
+      {
+         const std::size_t begin = le32(body, slot);
+         const std::size_t end   = slot + 8 <= fixed ? le32(body, slot + 4) : body.size();
+         if (begin < fixed || begin > end || end > body.size())
+            refuse("a member's offset is not in the record");
+         return body.subspan(begin, end - begin);
+      };
+      // A list of elements of variable size: empty is no bytes; else the
+      // first offset of its table says how many there are.
+      auto count = [&](std::span<const char> list) -> std::size_t
+      {
+         if (list.empty())
+            return 0;
+         const std::size_t first = le32(list, 0);
+         if (first == 0 || first % 4 != 0 || first > list.size())
+            refuse("the offsets of a list are not a table");
+         return first / 4;
+      };
+      ConfirmCounts result;
+      result.blockNum = static_cast<BlockNum>(le32(body, 0));
+      result.commits  = count(member(4));
+      if (fixed > 8)
+      {
+         if (fixed < 12)
+            refuse("a required member is absent");
+         // An optional list: one byte says whether it is there
+         const auto next = member(8);
+         if (!next.empty() && next[0] == 1)
+            result.nextCommits = count(next.subspan(1));
+         else if (!(next.size() == 1 && next[0] == 0))
+            refuse("the selector of an optional member");
+      }
+      return result;
+   }
+
+   inline std::string tooManySignatures(BlockNum blockNum)
+   {
+      return "the consensus data of block " + std::to_string(blockNum) +
+             " has more signatures than the producers it is checked against";
+   }
+
+   // The id of block `num` on the chain that the block of `state` is on:
+   // taken from that block's own ancestry, not from the best chain by
+   // number (a block on a fork names blocks of its fork). The states the
+   // node holds are walked back; below the irreversible block, where it
+   // holds none, the chain is one and the id is the chain's at that
+   // number. It throws if the ancestry cannot be had (a state above the
+   // irreversible block is missing on the way; no block the node holds is
+   // like that: a block is taken only onto a state it holds). The twin of
+   // ancestor_id in rust/node/psinode/src/snapshot.rs.
+   Checksum256 ancestorId(auto& chain, const BlockHeaderState* state, BlockNum num)
+   {
+      check(num <= state->blockNum(), "blockNum out of range");
+      const BlockHeaderState* at = state;
+      while (at->blockNum() > num)
+      {
+         const BlockHeaderState* prev = chain.get_state(at->info.header.previous);
+         if (!prev)
+         {
+            if (at->blockNum() - 1 <= chain.commit_index())
+               return chain.get_block_id(num);
+            throw std::runtime_error("the ancestry of block " +
+                                     std::to_string(state->blockNum()) + " is not held");
+         }
+         at = prev;
+      }
+      return at->blockId();
+   }
+
    // THE check of consensus data that is stored under a block's id or that
    // a block carries: exactly a BlockConfirm; of a block from `commitNum`
-   // to `blockNum` (the carrying block's commitNum and its own number);
-   // signed by `producers`, and by `next` if a change is pending, over the
-   // id the node's chain has at the number the confirm names. The number.
-   // Under CFT no data passes. The twin of verify_block_data in
-   // rust/node/psinode/src/snapshot.rs (gofractally/psibase#2503).
+   // to `blockNum` (the carrying block's commitNum and its own number,
+   // both inclusive); with no more signatures than `producers`, and
+   // `next`, have producers (looked at before anything is unpacked);
+   // signed by `producers`, and by `next` if a change is pending, over
+   // idOf(the number the confirm names). The number. Under CFT no data
+   // passes. The twin of verify_block_data in
+   // rust/node/psinode/src/snapshot.rs (gofractally/psibase#2503, #2504).
    BlockNum verifyBlockData(auto&                 chain,
                             BlockNum              commitNum,
                             BlockNum              blockNum,
                             const ProducerSet&    producers,
                             const ProducerSet*    next,
+                            auto&&                idOf,
                             std::span<const char> aux)
    {
-      auto commits = exactPssz<BlockConfirm>(aux);
-      check(commits.blockNum >= commitNum && commits.blockNum <= blockNum,
+      const auto counts = confirmCounts(aux);
+      check(counts.blockNum >= commitNum && counts.blockNum <= blockNum,
             "blockNum out of range");
       check(producers.algorithm == ConsensusAlgorithm::bft,
             "a BlockConfirm of a block that is not under BFT");
+      if (counts.commits > producers.size() ||
+          counts.nextCommits.value_or(0) > (next ? next->size() : 0))
+         throw std::runtime_error(tooManySignatures(blockNum));
+      auto commits = exactPssz<BlockConfirm>(aux);
       auto revision = [](const ProducerSet& set)
       {
          check(!!set.authState, "Auth services not loaded");
          return set.authState->revision;
       };
-      auto id = chain.get_block_id(commits.blockNum);
+      const Checksum256 id = idOf(commits.blockNum);
       verifyMsigOn<CommitMessage>(chain, revision(producers), id, commits.commits, producers);
       if (next)
       {
@@ -307,16 +428,20 @@ namespace psibase::net
       return commits.blockNum;
    }
 
-   // verifyBlockData for the row of the block of `state`: the sets are
-   // those of that block's own state (a block that ends a change holds
-   // the set before as current and the set after as next, so the confirm
-   // of an earlier block that it came with passes).
+   // verifyBlockData for the data of the block of `state` (what it came
+   // with, or the row under its id): the sets are those of that block's
+   // own state (a block that ends a change holds the set before as current
+   // and the set after as next, so the confirm of an earlier block that it
+   // came with passes), and the id of the block named is taken from that
+   // block's own ancestry (ancestorId).
    BlockNum verifyBlockDataOf(auto&                   chain,
                               const BlockHeaderState* state,
                               std::span<const char>   aux)
    {
-      return verifyBlockData(chain, state->info.header.commitNum, state->blockNum(),
-                             *state->producers, state->nextProducers.get(), aux);
+      return verifyBlockData(
+          chain, state->info.header.commitNum, state->blockNum(), *state->producers,
+          state->nextProducers.get(),
+          [&](BlockNum num) { return ancestorId(chain, state, num); }, aux);
    }
 
    template <typename Base, typename Timer>
