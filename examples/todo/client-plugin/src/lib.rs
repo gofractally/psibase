@@ -1,7 +1,7 @@
 //! THE CLIENT PLUGIN: the app's logic on the person's own device.
 //!
 //! What it is. A wasm file served from the app's site
-//! (`/client-plugin.wasm`). The browser's supervisor loads it for a page;
+//! (`/client/client-plugin.wasm`). The browser's supervisor loads it for a page;
 //! the terminal client `clpsi` loads the very same file. It is the ONLY
 //! thing either of them talks to.
 //!

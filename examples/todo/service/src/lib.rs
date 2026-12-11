@@ -86,7 +86,7 @@ pub mod tables {
 // ---------------------------------------------------------------------------
 
 /// `name` is the account this service runs as. `./build.sh` writes it from
-/// `app.json`: change it there, not here.
+/// `psibase.json`: change it there, not here.
 #[psibase::service(name = "todo", tables = "tables")] // ACCOUNT
 pub mod service {
     use crate::tables::{Item, ItemTable};

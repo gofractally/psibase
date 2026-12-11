@@ -1,8 +1,8 @@
-// Reads app.json and brings the few places that cannot read it themselves
+// Reads psibase.json and brings the few places that cannot read it themselves
 // in step with it. Run by ./build.sh before anything is compiled; it changes
 // nothing when everything already agrees.
 //
-// WHY THIS EXISTS. The account the app runs as is written ONCE, in app.json.
+// WHY THIS EXISTS. The account the app runs as is written ONCE, in psibase.json.
 // Almost everything learns it when it runs: the client plugin and the views
 // are told by their host, and the page is told by its own address. Two kinds
 // lines need it when they are COMPILED, and cannot read a file:
@@ -29,13 +29,13 @@ const fail = (text) => {
 
 // ---- the account ----------------------------------------------------------
 
-const app = JSON.parse(readFileSync(join(root, "app.json"), "utf8"));
+const app = JSON.parse(readFileSync(join(root, "psibase.json"), "utf8"));
 const account = app.account;
 // An account name: lower-case letters, digits and hyphens, starting with a
 // letter, at most 18 characters. (The chain has the last word: a few longer
 // or rarer names exist. This catches typing mistakes early.)
 if (typeof account !== "string" || !/^[a-z][a-z0-9-]{0,17}$/.test(account)) {
-    fail(`"account" in app.json must be an account name (a-z, 0-9, -; at most 18 characters), not ${JSON.stringify(account)}`);
+    fail(`"account" in psibase.json must be an account name (a-z, 0-9, -; at most 18 characters), not ${JSON.stringify(account)}`);
 }
 
 // file, what follows the name on the line, how many such lines there are
