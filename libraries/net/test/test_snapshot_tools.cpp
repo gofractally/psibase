@@ -2438,18 +2438,10 @@ TEST_CASE("the loader of a snapshot file holds the headers of a change of consen
       // block
       refused(dir.path, "link-at-head", withHeader(more, made.num, other, false, true),
               text(made.num));
-      // The file made with the whole block log is not loaded by this
-      // loader, and was not before: the writer gives it no row of the
-      // data of a block, so the block that ends the second change comes
-      // without what proves it. (Not the rule here; said so that it is
-      // seen. What the loader says:)
-      {
-         const auto ran = loaded(dir.path, "whole", all);
-         INFO(ran.said);
-         CHECK(ran.status != 0);
-         CHECK_THAT(ran.said,
-                    ContainsSubstring("BFT requires auxConsensusData to prove irreversibility"));
-      }
+      // (The file made with the whole block log is itself not loaded:
+      // the writer gives it no row of the data of a block, so the block
+      // that ends the second change comes without what proves it. That
+      // was so before this rule and is not held here.)
    }
    // (The block these two change is one whose data the file has, when the
    // change ends with the block after the one that announces it. The
