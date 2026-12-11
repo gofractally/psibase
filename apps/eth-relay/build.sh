@@ -1,0 +1,70 @@
+#!/bin/sh
+# Builds the Ethereum relay and puts together the folder to deploy.
+#
+#   ./build.sh          build the relay and its validator; the result is eth-relay.app/
+#   ./build.sh test     run every test (no node needed)
+#   ./build.sh relayer  build the relayer (offchain/relayer) and the test
+#                       beacon (core's example dev_beacon): native programs,
+#                       not part of the folder
+#
+# It needs, on PATH: cargo (with the target wasm32-wasip1), node 22, unzip,
+# and psibase's own tools `cargo-psibase` and `psitest`. Two settings, both
+# optional inside the psibase repository:
+#
+#   PSIBASE_SRC     a psibase checkout that CMake has configured
+#   PSIBASE_BUILD   its build tree (cargo-psibase and psitest are in there)
+#   WASI_SDK_PREFIX a wasi-sdk (default: the one the build tree was configured with)
+set -eu
+cd "$(dirname "$0")"
+PSIBASE_BUILD=${PSIBASE_BUILD:-$(cd ../.. && pwd)-build}
+PATH="$PSIBASE_BUILD/rust/release:$PSIBASE_BUILD:$PATH"
+export PATH
+if [ -z "${WASI_SDK_PREFIX:-}" ] && [ -f "$PSIBASE_BUILD/CMakeCache.txt" ]; then
+    WASI_SDK_PREFIX=$(sed -n 's/^WASI_SDK_PREFIX:[A-Z]*=//p' "$PSIBASE_BUILD/CMakeCache.txt")
+fi
+
+need() { command -v "$1" > /dev/null 2>&1 || { echo "build.sh: '$1' was not found on PATH. $2" >&2; exit 1; }; }
+need node "Install Node.js 22."
+need cargo "Install Rust: https://rustup.rs"
+need cargo-psibase "Set PSIBASE_BUILD to a psibase build tree."
+node tools/configure.mjs
+# The validator links blst (C): the wasm build needs a C compiler for
+# wasm32-wasip1, which is the wasi-sdk's.
+if [ -n "${WASI_SDK_PREFIX:-}" ]; then
+    CC_wasm32_wasip1=${CC_wasm32_wasip1:-$WASI_SDK_PREFIX/bin/clang}
+    AR_wasm32_wasip1=${AR_wasm32_wasip1:-$WASI_SDK_PREFIX/bin/llvm-ar}
+    export CC_wasm32_wasip1 AR_wasm32_wasip1
+fi
+
+case "${1:-}" in
+test)
+    need psitest "Set PSIBASE_BUILD to a psibase build tree."
+    # The proofs themselves (SSZ, BLS, tries), natively: the test
+    # fixture, tampered copies of it, and saved mainnet evidence.
+    cargo test -p ethrelay-core --features bls
+    # The relay and its validator: on a simulated chain
+    # (service/src/tests.rs).
+    cargo psibase test -p ethrelay
+    exit 0
+    ;;
+relayer)
+    cargo build --release --manifest-path offchain/relayer/Cargo.toml
+    cargo build --release -p ethrelay-core --features bls --example dev_beacon
+    echo "Built: offchain/relayer/target/release/eth-relayer, target/release/examples/dev_beacon"
+    exit 0
+    ;;
+esac
+
+cargo psibase package
+package=target/wasm32-wasip1/release/packages/EthRelay.psi
+[ -f "$package" ] || { echo "build.sh: $package was not made" >&2; exit 1; }
+
+rm -rf eth-relay.app.new
+mkdir -p eth-relay.app.new
+node tools/app-folder.mjs "$package" eth-relay.app.new
+rm -rf eth-relay.app
+mv eth-relay.app.new eth-relay.app
+
+echo
+echo "Built for the account 'ethrelay':"
+(cd eth-relay.app && find . -type f | sort | sed 's|^\./|  eth-relay.app/|')

@@ -1,7 +1,12 @@
 //! Context-free Ethereum evidence verification. This service reads/writes no
 //! database and makes no calls. A verified claim alone grants no authority:
 //! objective consumers must match its network, anchor, facts and replay state.
-#[psibase::service(name = "verify-eth")]
+//!
+//! It is the relay's validator: `server/validate.wasm` of the app's folder,
+//! deployed as `ethrelay+255` (the name is also `ethrelay_core::VALIDATOR`).
+//! A claim can name it only once its code row has the flag `isVerify`, which
+//! only the network's own authority sets.
+#[psibase::service(name = "ethrelay+255")]
 #[allow(non_snake_case)]
 pub mod service {
     use psibase::*;

@@ -35,3 +35,10 @@ account = "signhash"
 tier = "optional"
 state = "live"
 owner = "unassigned"
+
+[eth-relay]
+path = "apps/eth-relay"
+account = "ethrelay"
+tier = "optional"
+state = "live"
+owner = "unassigned"
