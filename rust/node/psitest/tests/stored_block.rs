@@ -399,3 +399,76 @@ fn a_test_reads_and_writes_the_reference_of_a_blocks_state_delta() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The `state-dump` program (`psinode-difftest/state-dump`, a wasm program
+/// a tester runs on a node's directory) writes a row of the block log as
+/// the PSSZ of its block, whatever form the row has: the same bytes the
+/// node's own dump writes (`psinode --dump-state`).
+#[test]
+fn the_dump_of_a_block_log_row_is_the_block() {
+    let wasm = std::env::var_os("PSINODE_STATE_DUMP_WASM").map_or_else(
+        || {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../psinode-difftest/state-dump/target/wasm32-wasip1/release/state-dump.wasm")
+        },
+        std::path::PathBuf::from,
+    );
+    if !wasm.exists() {
+        assert!(
+            std::env::var_os("PSINODE_REQUIRE").is_none_or(|v| v != "1"),
+            "PSINODE_REQUIRE=1: {} is not built",
+            wasm.display()
+        );
+        eprintln!("SKIPPED: {} is not built (cargo build --manifest-path psinode-difftest/state-dump/Cargo.toml --target wasm32-wasip1 --release)", wasm.display());
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("psitest-state-dump-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let rows = rows(&dir);
+    let chain = dir.join("chain");
+    let path = dir.join("to-a-directory.wat");
+    std::fs::write(&path, module_at(&rows, Some(&chain))).unwrap();
+    assert_eq!(psitest(&path), (0, String::new()));
+
+    let out = dir.join("block-log.statedump");
+    let status = Command::new(env!("CARGO_BIN_EXE_psitest-rs"))
+        .arg(&wasm)
+        .arg(&chain)
+        .arg(&out)
+        .arg("3")
+        .stdin(Stdio::null())
+        .env_remove("PSITEST_TIMEOUT")
+        .env_remove("PSITEST_DEBUG_MODULE")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    // magic, version, then: db, key size, key, value size, value
+    let bytes = std::fs::read(&out).unwrap();
+    let mut dumped = std::collections::BTreeMap::new();
+    let mut at = 8;
+    let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    while at < bytes.len() {
+        assert_eq!(u32_at(at), 3);
+        let key_size = u32_at(at + 4);
+        let key = bytes[at + 8..at + 8 + key_size].to_vec();
+        at += 8 + key_size;
+        let value_size = u32_at(at);
+        dumped.insert(key, bytes[at + 4..at + 4 + value_size].to_vec());
+        at += 4 + value_size;
+    }
+    assert_eq!(at, bytes.len());
+    assert!(dumped.len() >= rows.len());
+    for (key, value) in &dumped {
+        let block: psibase::Block = psibase::exact_pssz(value).expect("the dump of a block log row is a block");
+        assert_eq!(psio::to_key(&block.header.blockNum), *key);
+    }
+    for row in &rows {
+        assert_eq!(row[0], 1, "the pushed row is a stored block");
+        let block = psibase::from_stored(row).unwrap();
+        let pssz = psio::to_pssz(&block);
+        assert_ne!(&pssz, row);
+        assert_eq!(dumped.get(&psio::to_key(&block.header.blockNum)), Some(&pssz), "block {}", block.header.blockNum);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

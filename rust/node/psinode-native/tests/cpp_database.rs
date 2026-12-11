@@ -101,6 +101,11 @@ fn status_of(native: &Map) -> StatusRow {
     psio::from_pssz(&native[&psio::to_key(&psibase::status_key())]).unwrap()
 }
 
+/// What a dump has for a row of the block log: the PSSZ of its block.
+fn block_of(row: &[u8]) -> Vec<u8> {
+    psio::to_pssz(&psibase::from_stored(row).expect("a row of the block log is a stored block"))
+}
+
 fn check_node(capture: &Path, node: &str, snapshot: &str, mode: OpenMode) {
     let scratch = Scratch::new("cpp-node");
     let dir = scratch.join("node");
@@ -125,7 +130,16 @@ fn check_node(capture: &Path, node: &str, snapshot: &str, mode: OpenMode) {
         let session = database.start_read().unwrap();
         for db in DUMPED {
             let expected = &dump[&(db as u32)];
-            reads += check_everything(&database, db, expected, &format!("node {node} head"));
+            if db == DbId::BlockLog {
+                // The dump of a block log row is the PSSZ of its block
+                // (psinode-difftest/state-dump): rows are not compared
+                // as bytes.
+                let blocks: Map = scan(&database, db).into_iter().map(|(k, v)| (k, block_of(&v))).collect();
+                assert!(&blocks == expected, "node {node} head: the blocks of the block log");
+                reads += blocks.len() as u64;
+            } else {
+                reads += check_everything(&database, db, expected, &format!("node {node} head"));
+            }
             rows += expected.len();
         }
         session.commit().unwrap();
@@ -293,7 +307,15 @@ fn cpp_reads_a_database_the_rust_wrote() {
             DbId::BlockProof,
         ] {
             for (k, v) in of(db) {
-                database.kv_put_raw(db, k, v).unwrap();
+                if db == DbId::BlockLog {
+                    // (The file has the PSSZ of the block; the log has
+                    // its stored form, and the dump the PSSZ again.)
+                    let block: psibase::Block = psibase::exact_pssz(v).unwrap();
+                    assert_eq!(psio::to_key(&block.header.blockNum), *k);
+                    database.put_block(&block).unwrap();
+                } else {
+                    database.kv_put_raw(db, k, v).unwrap();
+                }
             }
         }
         database.checkout_subjective().unwrap();
@@ -363,6 +385,9 @@ fn cpp_reads_a_block_the_rust_added_to_a_cpp_database() {
                     database.kv_remove_raw(db, key).unwrap();
                     model.remove(key);
                     changed += 1;
+                } else if db == DbId::BlockLog {
+                    // (A row of the block log is a stored block: none is
+                    // rewritten with other bytes, and none is added.)
                 } else if i % 5 == 0 {
                     let value = rng.value();
                     database.kv_put_raw(db, key, &value).unwrap();
@@ -370,7 +395,7 @@ fn cpp_reads_a_block_the_rust_added_to_a_cpp_database() {
                     changed += 1;
                 }
             }
-            for _ in 0..200 {
+            for _ in 0..(if db == DbId::BlockLog { 0 } else { 200 }) {
                 let (mut key, value) = (b"rust/".to_vec(), rng.value());
                 key.extend(rng.key());
                 database.kv_put_raw(db, &key, &value).unwrap();

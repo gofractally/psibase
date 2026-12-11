@@ -250,7 +250,11 @@ pub fn dump_state(
             out.write_all(&(kv.key.len() as u32).to_le_bytes()).map_err(io)?;
             out.write_all(&kv.key).map_err(io)?;
             // A dump is compared with another node's: a block is written
-            // as its PSSZ, not as this node stored it.
+            // as its PSSZ, not as this node stored it (two rows of one
+            // block need not be the same bytes: block-sections.md,
+            // section 11, S4). The state-dump program
+            // (psinode-difftest/state-dump) writes the same, by the same
+            // function.
             let value = if db_id == DbId::BlockLog {
                 let block = psio::to_pssz(&psibase::from_stored(&kv.value).map_err(|e| e.to_string())?);
                 let parts = psibase::stored_parts(&kv.value).map_err(|e| e.to_string())?;
