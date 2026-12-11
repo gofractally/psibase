@@ -237,6 +237,60 @@ def run_testers(name, args, tag, opts, env, reuse):
     return runs, outputs
 
 
+def classify(name, order, by_name, stored_bytes_differ=None):
+    """The cases of module `name`, each with what every tester said of it
+    (`by_name[case][tester] = (verdict, lines)`): how many are equal, which
+    differ, which differ and are allowed to (`stored_bytes_differ`, by
+    default STORED_BYTES_DIFFER), how many vary between the two C++ runs."""
+    if stored_bytes_differ is None:
+        stored_bytes_differ = STORED_BYTES_DIFFER
+    equal, different, varying = 0, [], 0
+    allowed = []
+    for key in order:
+        cpp = by_name[key].get("cpp")
+        cpp2 = by_name[key].get("cpp2")
+        rs = by_name[key].get("rs")
+        if cpp is not None and rs is not None and cpp2 is not None and cpp[1] != cpp2[1]:
+            # The test varies by itself.
+            varying += 1
+            if cpp[0] != cpp2[0] or len(cpp[1]) != len(cpp2[1]):
+                if cpp[0] == cpp2[0] == rs[0]:
+                    equal += 1
+                else:
+                    different.append({"case": key, "cpp": f"{cpp[0]} / {cpp2[0]} (varies)", "rs": rs[0],
+                                      "first": "the C++ tester's two runs of this case differ in length or verdict"})
+                continue
+            masked = [i for i, (x, y) in enumerate(zip(cpp[1], cpp2[1])) if x != y]
+            a, b = list(cpp[1]), list(rs[1])
+            for i in masked:
+                a[i] = "<varies>"
+                if i < len(b):
+                    b[i] = "<varies>"
+            cpp, rs = (cpp[0], a), (rs[0], b)
+        if cpp is None or rs is None:
+            different.append({"case": key, "cpp": cpp[0] if cpp else "absent",
+                              "rs": rs[0] if rs else "absent",
+                              "first": "the case ran under one tester only"})
+            continue
+        if cpp[0] != rs[0]:
+            diff = first_difference(cpp[1], rs[1])
+            different.append({"case": key, "cpp": cpp[0], "rs": rs[0],
+                              "first": {"line": diff[0], "cpp": diff[1], "rs": diff[2]} if diff else None})
+        elif cpp[1] != rs[1] and (name, key) in stored_bytes_differ:
+            # The same verdict; the report differs where the stored
+            # bytes are counted (see STORED_BYTES_DIFFER).
+            diff = first_difference(cpp[1], rs[1])
+            allowed.append({"case": key, "first": {"line": diff[0], "cpp": diff[1], "rs": diff[2]}})
+            equal += 1
+        elif cpp[1] != rs[1]:
+            diff = first_difference(cpp[1], rs[1])
+            different.append({"case": key, "cpp": cpp[0], "rs": rs[0],
+                              "first": {"line": diff[0], "cpp": diff[1], "rs": diff[2]}})
+        else:
+            equal += 1
+    return equal, different, allowed, varying
+
+
 def compare_module(module, args, opts, env):
     name = os.path.basename(module)
     result = {"module": name}
@@ -284,50 +338,7 @@ def compare_module(module, args, opts, env):
                 by_name[key].pop(tester, None)
         result["alone"].append(key)
 
-    equal, different, varying = 0, [], 0
-    allowed = []
-    for key in order:
-        cpp = by_name[key].get("cpp")
-        cpp2 = by_name[key].get("cpp2")
-        rs = by_name[key].get("rs")
-        if cpp is not None and rs is not None and cpp2 is not None and cpp[1] != cpp2[1]:
-            # The test varies by itself.
-            varying += 1
-            if cpp[0] != cpp2[0] or len(cpp[1]) != len(cpp2[1]):
-                if cpp[0] == cpp2[0] == rs[0]:
-                    equal += 1
-                else:
-                    different.append({"case": key, "cpp": f"{cpp[0]} / {cpp2[0]} (varies)", "rs": rs[0],
-                                      "first": "the C++ tester's two runs of this case differ in length or verdict"})
-                continue
-            masked = [i for i, (x, y) in enumerate(zip(cpp[1], cpp2[1])) if x != y]
-            a, b = list(cpp[1]), list(rs[1])
-            for i in masked:
-                a[i] = "<varies>"
-                if i < len(b):
-                    b[i] = "<varies>"
-            cpp, rs = (cpp[0], a), (rs[0], b)
-        if cpp is None or rs is None:
-            different.append({"case": key, "cpp": cpp[0] if cpp else "absent",
-                              "rs": rs[0] if rs else "absent",
-                              "first": "the case ran under one tester only"})
-            continue
-        if cpp[0] != rs[0]:
-            diff = first_difference(cpp[1], rs[1])
-            different.append({"case": key, "cpp": cpp[0], "rs": rs[0],
-                              "first": {"line": diff[0], "cpp": diff[1], "rs": diff[2]} if diff else None})
-        elif cpp[1] != rs[1] and (name, key) in STORED_BYTES_DIFFER:
-            # The same verdict; the report differs where the stored
-            # bytes are counted (see STORED_BYTES_DIFFER).
-            diff = first_difference(cpp[1], rs[1])
-            allowed.append({"case": key, "first": {"line": diff[0], "cpp": diff[1], "rs": diff[2]}})
-            equal += 1
-        elif cpp[1] != rs[1]:
-            diff = first_difference(cpp[1], rs[1])
-            different.append({"case": key, "cpp": cpp[0], "rs": rs[0],
-                              "first": {"line": diff[0], "cpp": diff[1], "rs": diff[2]}})
-        else:
-            equal += 1
+    equal, different, allowed, varying = classify(name, order, by_name)
     result["cases"] = len(order)
     result["equal"] = equal
     result["different"] = different

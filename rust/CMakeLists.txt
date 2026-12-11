@@ -388,6 +388,21 @@ if(NPROC)
     set_tests_properties(rust-node-psitest-compare PROPERTIES PROCESSORS ${NPROC})
 endif()
 
+# compare.py's own rule for a case whose report holds the size of a stored
+# block, run on reports made by the check (no tester runs): the line for
+# Explorer's "pages of large blocks are cut short" is there and makes the
+# case equal; without it the case is different; two C++ runs that differ
+# make it varying. (On a chain the rule is consulted only when the two
+# C++ runs of the case agree.)
+add_test(
+    NAME rust-node-psitest-compare-selftest
+    COMMAND ${Python_EXECUTABLE} ${rust_node_dir}/psitest/compare_selftest.py
+)
+set_tests_properties(rust-node-psitest-compare-selftest PROPERTIES
+    LABELS rust-node
+    TIMEOUT 120
+)
+
 # The service count of a transaction (doc/consensus/service-count.md): the
 # shared vectors, doc/consensus/vectors/service-count.json, run by the Rust
 # node's tester. (The C++ node's tester runs the same test in
