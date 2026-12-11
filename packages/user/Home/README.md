@@ -714,6 +714,12 @@ Each with the alternative that was not taken.
     a dock. The branch that draws the dock from `apps.txt` when the store
     is NOT installed is temporary and marked so in `main.ts`; it goes when
     every network this dock is installed on has the store.
+    AN ADDRESS THAT NAMES A LISTED APP OPENS IT whether or not the account
+    added it (the store is asked about that one account, once); it is in
+    no list until it is added. An account the store does not list gets
+    the line and the link to a tab of its own, as before. The search
+    field looks in both parts and says `No app matches "..."` once, when
+    neither has it.
     The worker (decision 29) keeps none of this: `/proxy/...` and the
     store's queries are never cached.
     ALTERNATIVES NOT TAKEN: (a) the dock reading the store's query
