@@ -1,0 +1,769 @@
+// Which indexEvent calls a node refuses, held to the vectors both nodes run:
+// rust/node/psinode-native/tests/data/index-refusal-vectors.txt, written by
+// the Rust node's test index_refusal_vectors
+// (rust/node/psinode-native/tests/index_threads.rs). The file's head says
+// what a line is and what of it is consensus: the set of refused calls is,
+// the texts and the order of the checks are not. The definition is in
+// rust/node/psinode-native/INDEX-THREADS.md, "Index requests".
+//
+// And the three host functions of index requests (indexEvent, indexSetRoot,
+// indexGasStated) as a service calls them: psizam-index-service.wat is the
+// transaction service of the chain here.
+
+#include <catch2/catch_all.hpp>
+
+#include <psibase/BlockContext.hpp>
+#include <psibase/Prover.hpp>
+#include <psibase/Socket.hpp>
+#include <psibase/TransactionContext.hpp>
+#include <psibase/Watchdog.hpp>
+#include <psibase/block.hpp>
+#include <psibase/indexRequests.hpp>
+#include <psibase/package.hpp>
+#include <psibase/serviceEntry.hpp>
+#include <psio/pssz.hpp>
+#include <psizam/utils.hpp>
+
+#include <cstdint>
+#include <cstring>
+#include <fstream>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "TempDirectory.hpp"
+
+using namespace psibase;
+
+namespace
+{
+   // What psizam-index-service.wat has in its memory for a test to point at
+   constexpr std::uint32_t keyAt   = 128;
+   constexpr std::uint32_t valueAt = 256;
+   const std::string_view  fixtureKey =
+       "the key of an index request: sixty-four bytes of it, and no more";
+   const std::string_view fixtureValue = "the value of an index request";
+   // Its memory is one page
+   constexpr std::uint32_t memoryBytes = 65536;
+
+   template <typename T>
+   void put(std::vector<char>& out, T value)
+   {
+      char bytes[sizeof(value)];
+      std::memcpy(bytes, &value, sizeof(value));
+      out.insert(out.end(), bytes, bytes + sizeof(value));
+   }
+
+   // The commands of the fixture
+   std::vector<char> command(char kind)
+   {
+      return {'I', 'D', 'X', '!', kind};
+   }
+   std::vector<char> event(std::uint64_t gas,
+                           std::uint32_t thread,
+                           AccountNumber service,
+                           std::uint32_t keyPtr,
+                           std::uint32_t keyLen,
+                           std::uint32_t valuePtr,
+                           std::uint32_t valueLen,
+                           std::uint32_t flags)
+   {
+      auto result = command('e');
+      put(result, gas);
+      put(result, thread);
+      put(result, service.value);
+      put(result, keyPtr);
+      put(result, keyLen);
+      put(result, valuePtr);
+      put(result, valueLen);
+      put(result, flags);
+      return result;
+   }
+   // A request with the fixture's key and value
+   std::vector<char> event(std::uint64_t gas, std::uint32_t thread, AccountNumber service)
+   {
+      return event(gas, thread, service, keyAt, fixtureKey.size(), valueAt, fixtureValue.size(), 0);
+   }
+   std::vector<char> gasStated()
+   {
+      return command('g');
+   }
+   std::vector<char> setRoot(std::uint32_t ptr, std::uint32_t len)
+   {
+      auto result = command('r');
+      put(result, ptr);
+      put(result, len);
+      return result;
+   }
+   std::vector<char> aborts()
+   {
+      return command('a');
+   }
+
+   SignedTransaction transaction(std::initializer_list<std::vector<char>> commands)
+   {
+      std::vector<char> data;
+      for (const auto& command : commands)
+         data.insert(data.end(), command.begin(), command.end());
+      Transaction transaction;
+      transaction.actions.push_back(Action{.rawData = std::move(data)});
+      SignedTransaction result;
+      result.transaction = psio::shared_pssz<Transaction>{transaction};
+      return result;
+   }
+
+   struct NullProver : Prover
+   {
+      std::vector<char> prove(std::span<const char>, const Claim&) const override { return {}; }
+      bool              remove(const Claim&) override { return false; }
+      void              get(std::vector<Claim>&) const override {}
+      void              get(std::vector<ClaimKey>&) const override {}
+   };
+
+   // A chain whose transaction service is the fixture, with `flags`
+   struct Chain
+   {
+      TempDirectory               directory;
+      SharedDatabase              database{directory.path / "db",
+                                           {64ull << 20, 64ull << 20, 64ull << 20, 64ull << 20}};
+      WasmCache                   cache{16};
+      SystemContext               system{database,
+                           cache,
+                                         {},
+                           std::make_shared<WatchdogManager>(),
+                           std::make_shared<Sockets>(database)};
+      WriterPtr                   writer = database.createWriter();
+      std::optional<BlockContext> block;
+
+      explicit Chain(std::uint64_t flags = CodeRow::isPrivileged)
+      {
+         auto              code = psizam::read_wasm(PSIBASE_PSIZAM_INDEX_SERVICE_WASM);
+         GenesisActionData genesis;
+         genesis.services.push_back(
+             {.service   = transactionServiceNum,
+              .flags     = flags,
+              .vmVersion = 0,
+              .code      = {reinterpret_cast<const char*>(code.data()),
+                            reinterpret_cast<const char*>(code.data()) + code.size()}});
+         startBlock();
+         Transaction transaction;
+         transaction.actions.push_back(Action{.rawData = psio::to_pssz(genesis)});
+         SignedTransaction signedTransaction;
+         signedTransaction.transaction = psio::shared_pssz<Transaction>{transaction};
+         TransactionTrace trace;
+         block->pushTransaction(std::move(signedTransaction), trace, std::nullopt, true, true);
+         REQUIRE(!trace.error);
+         nextBlock();
+      }
+
+      void startBlock()
+      {
+         block.emplace(system, database.getHead(), writer, true);
+         block->start();
+         block->callStartBlock();
+      }
+
+      // The block is the head; the next one begins on it
+      void nextBlock()
+      {
+         auto [revision, id] = block->writeRevision(NullProver{}, Claim{});
+         database.setHead(*writer, revision);
+         block.reset();
+         startBlock();
+      }
+
+      struct Ran
+      {
+         // What the fixture kept: the results of its commands
+         std::vector<std::uint64_t> results;
+         // What the transaction failed with, if it did
+         std::optional<std::string> error;
+         bool                       postponed = false;
+      };
+
+      static std::vector<std::uint64_t> results(const TransactionTrace& trace)
+      {
+         std::vector<std::uint64_t> result;
+         if (trace.actionTraces.empty())
+            return result;
+         const auto& bytes = trace.actionTraces.front().rawRetval;
+         for (std::size_t at = 0; at + 8 <= bytes.size(); at += 8)
+         {
+            std::uint64_t value;
+            std::memcpy(&value, bytes.data() + at, 8);
+            result.push_back(value);
+         }
+         return result;
+      }
+
+      // The transaction as a block takes it (`commit`), or as a node tries
+      // it and keeps nothing
+      Ran push(std::initializer_list<std::vector<char>> commands, bool commit = true)
+      {
+         TransactionTrace trace;
+         Ran              ran;
+         try
+         {
+            block->pushTransaction(transaction(commands), trace, std::nullopt, true, commit);
+         }
+         catch (const TransactionDeferred& e)
+         {
+            ran.postponed = true;
+            ran.error     = e.what();
+         }
+         catch (const std::exception& e)
+         {
+            ran.error = e.what();
+         }
+         ran.results = results(trace);
+         return ran;
+      }
+
+      // The fixture run with the transaction in another mode: not as a
+      // transaction of a block
+      Ran runAs(DbMode mode, std::initializer_list<std::vector<char>> commands)
+      {
+         auto               signedTransaction = transaction(commands);
+         TransactionTrace   trace;
+         TransactionContext context{*block, signedTransaction, trace, mode};
+         Ran                ran;
+         try
+         {
+            context.execTransaction();
+         }
+         catch (const std::exception& e)
+         {
+            ran.error = e.what();
+         }
+         ran.results = results(trace);
+         return ran;
+      }
+
+      // A CodeRow as a privileged service leaves it, for the next block on
+      void setFlags(AccountNumber service, std::uint64_t flags)
+      {
+         CodeRow row{.codeNum = service, .flags = flags, .vmType = 0, .vmVersion = 0};
+         row.codeHash.fill(1);
+         block->db.kvPut(CodeRow::db, row.key(), row);
+      }
+   };
+
+   const bool registered = []
+   {
+      ExecutionContext::registerHostFunctions();
+      return true;
+   }();
+
+   std::vector<std::string> fields(const std::string& line)
+   {
+      std::vector<std::string> result{""};
+      for (char c : line)
+         if (c == '\t')
+            result.emplace_back();
+         else
+            result.back() += c;
+      return result;
+   }
+
+   std::string hex(std::span<const char> bytes)
+   {
+      static const char digits[] = "0123456789abcdef";
+      std::string       result;
+      for (unsigned char c : bytes)
+      {
+         result += digits[c >> 4];
+         result += digits[c & 15];
+      }
+      return result;
+   }
+
+   bool contains(const std::optional<std::string>& error, std::string_view text)
+   {
+      return error && error->find(text) != std::string::npos;
+   }
+
+   std::vector<char> chars(std::string_view text)
+   {
+      return {text.begin(), text.end()};
+   }
+}  // namespace
+
+TEST_CASE("The indexEvent calls a node refuses are those of the vectors", "[index-refusal]")
+{
+   REQUIRE(registered);
+   std::vector<std::string> lines;
+   {
+      std::ifstream file(PSIBASE_INDEX_REFUSAL_VECTORS);
+      REQUIRE(file);
+      for (std::string line; std::getline(file, line);)
+         lines.push_back(line);
+   }
+
+   // The target of a call: an account whose CodeRow in the state of the
+   // parent block has the line's flags ("-": no row).
+   std::vector<std::string> known;
+   for (const auto& line : lines)
+      if (line.starts_with("call\t"))
+      {
+         auto flags = fields(line).at(2);
+         if (std::find(known.begin(), known.end(), flags) == known.end())
+            known.push_back(flags);
+      }
+   REQUIRE(known.size() <= 26);
+   auto target = [&](const std::string& flags)
+   {
+      if (flags == "-")
+         return AccountNumber{"idxvnone"};
+      auto          at = std::find(known.begin(), known.end(), flags) - known.begin();
+      AccountNumber account{std::string("idxv") + static_cast<char>('a' + at)};
+      REQUIRE(account != AccountNumber{});
+      return account;
+   };
+
+   Chain chain;
+   // A block that leaves the rows
+   for (const auto& flags : known)
+      if (flags != "-")
+         chain.setFlags(target(flags), std::stoull(flags));
+   chain.nextBlock();
+   auto&               bc = *chain.block;
+   const AccountNumber emitter{"transact"};
+
+   std::size_t calls = 0, refused = 0, postponed = 0, codes = 0;
+   for (std::size_t at = 0; at < lines.size(); ++at)
+   {
+      const auto& line = lines[at];
+      if (line.empty() || line.starts_with("#"))
+         continue;
+      INFO("line " << at + 1 << ": " << line);
+      // (the Rust node's text of a refusal, after the fields)
+      std::string text;
+      auto        f = fields(line);
+      if (auto comment = line.find("\t# "); comment != std::string::npos)
+      {
+         text = line.substr(comment + 3);
+         f    = fields(line.substr(0, comment));
+      }
+      if (f[0] == "call")
+      {
+         REQUIRE(f.size() == 15);
+         auto       n = [&](std::size_t i) { return static_cast<std::uint32_t>(std::stoul(f[i])); };
+         const auto thread = n(1), keyLen = n(4), valueLen = n(5), flags = n(6);
+         const auto gas    = std::stoull(f[3]);
+         const auto events = n(7), eventsTrx = n(8), cannotFail = n(9), cannotFailTrx = n(10);
+         const auto perTrx = n(11), perBlock = n(12);
+         REQUIRE(eventsTrx <= events);
+         REQUIRE(cannotFailTrx <= cannotFail);
+         REQUIRE(cannotFail <= events);
+         REQUIRE(cannotFailTrx <= eventsTrx);
+         const auto              service = target(f[2]);
+         const std::vector<char> key(keyLen, 7);
+         const std::vector<char> value(valueLen, 9);
+         auto                    run = [&](bool producing) -> std::pair<std::string, std::string>
+         {
+            bc.maxCannotFailPerBlock       = perBlock;
+            bc.maxCannotFailPerTransaction = perTrx;
+            bc.indexCountsForTest(events, eventsTrx, cannotFail, cannotFailTrx);
+            bc.deferUncompiledCode = producing;
+            bc.deferral.reset();
+            const auto kept =
+                thread < bc.indexRequests.size() ? bc.indexRequests[thread].size() : 0;
+            try
+            {
+               if (auto refusal = indexRequestRefusal(thread, gas, keyLen, valueLen, flags))
+                  return {"refuse", *refusal};
+               const bool tombstone = flags & indexTombstone;
+               auto       number    = bc.emitIndexEvent(
+                   emitter, gas, thread, service, key,
+                   tombstone ? std::nullopt : std::optional<std::span<const char>>{value});
+               // An accepted call has the next number, and is kept for its
+               // thread as it was made
+               CHECK(number == events);
+               CHECK(bc.indexEventCount == events + 1);
+               CHECK(bc.cannotFailCount == cannotFail + (thread == cannotFailIndexThread));
+               REQUIRE(bc.indexRequests[thread].size() == kept + 1);
+               CHECK(bc.indexRequests[thread].back() ==
+                     IndexRequest{.eventNum = events,
+                                  .trxNum   = bc.transactionsApplied,
+                                  .emitter  = emitter,
+                                  .service  = service,
+                                  .gas      = gas,
+                                  .key      = key,
+                                  .value    = tombstone ? std::nullopt : std::optional{value}});
+               return {"accept", ""};
+            }
+            catch (const TransactionDeferred& e)
+            {
+               // (what exec tells a postponed transaction by)
+               CHECK(bc.deferral == std::optional<std::string>{e.what()});
+               return {"postpone", e.what()};
+            }
+            catch (const std::exception& e)
+            {
+               return {"refuse", e.what()};
+            }
+         };
+         const auto [applies, error] = run(false);
+         // A refused call leaves the counts and the requests as they were
+         if (applies != "accept")
+         {
+            CHECK(bc.indexEventCount == events);
+            CHECK(bc.cannotFailCount == cannotFail);
+         }
+         const auto [produces, why] = run(true);
+         CHECK(applies == f[13]);
+         CHECK(produces == f[14]);
+         CHECK((applies != "accept" || produces == "accept"));
+         // Not consensus, but the texts are the Rust node's here
+         CHECK(error == text);
+         ++calls;
+         refused += applies == "refuse";
+         postponed += produces == "postpone";
+      }
+      else if (f[0] == "code")
+      {
+         REQUIRE(f.size() == 4);
+         if (f[1] == "row")
+         {
+            const auto flags = std::stoull(f[2]);
+            CodeRow    row{.codeNum = AccountNumber{"idxvec"}, .flags = flags};
+            row.codeHash.fill(1);
+            const auto bytes = psio::to_pssz(row);
+            CHECK(hex(bytes) == f[3]);
+            CHECK(psio::from_pssz<CodeRow>(bytes).flags == flags);
+         }
+         else if (f[1] == "running")
+         {
+            const auto mask = std::stoull(f[3]);
+            REQUIRE((f[2] == "chain" || f[2] == "local"));
+            CHECK(mask ==
+                  (f[2] == "chain" ? CodeRow::chainServiceFlags : CodeRow::localServiceFlags));
+            CHECK((mask & CodeRow::indexCannotFail) == 0);
+         }
+         else
+         {
+            REQUIRE(f[1] == "name");
+            ServiceInfo info{.flags = {f[2]}};
+            CHECK(info.parseFlags() == std::stoull(f[3]));
+            CHECK(info.parseFlags() == CodeRow::indexCannotFail);
+         }
+         ++codes;
+      }
+      else
+         FAIL("a line that is neither a call nor of the code");
+   }
+   // (the file has every rule: see its sections)
+   CHECK(calls >= 140);
+   CHECK(refused >= 60);
+   CHECK(postponed >= 10);
+   CHECK(codes == 7);
+}
+
+TEST_CASE("A transaction's index requests are numbered and kept for their threads",
+          "[index-requests]")
+{
+   REQUIRE(registered);
+   Chain               chain;
+   auto&               bc = *chain.block;
+   const AccountNumber first{"first"}, second{"second"};
+   // (the block's start-of-block transaction is the first it applied)
+   REQUIRE(bc.transactionsApplied == 1);
+
+   // Two requests and what the transaction is billed for them
+   auto ran = chain.push({event(1000, 2, first),
+                          event(2000, 3, second, keyAt, 5, memoryBytes + 100, 7, indexTombstone),
+                          gasStated()});
+   INFO(ran.error.value_or(""));
+   REQUIRE(!ran.error);
+   CHECK(ran.results == std::vector<std::uint64_t>{0, 1, 3000});
+   CHECK(bc.indexEventCount == 2);
+   CHECK(bc.cannotFailCount == 0);
+   CHECK(bc.transactionsApplied == 2);
+   REQUIRE(bc.indexRequests[2].size() == 1);
+   CHECK(bc.indexRequests[2][0] == IndexRequest{.eventNum = 0,
+                                                .trxNum   = 1,
+                                                .emitter  = transactionServiceNum,
+                                                .service  = first,
+                                                .gas      = 1000,
+                                                .key      = chars(fixtureKey),
+                                                .value    = chars(fixtureValue)});
+   // A tombstone has no value: its value argument is not read, wherever it
+   // points (the Rust node at rs-sync 1fa8d2712 does the same).
+   REQUIRE(bc.indexRequests[3].size() == 1);
+   CHECK(bc.indexRequests[3][0] == IndexRequest{.eventNum = 1,
+                                                .trxNum   = 1,
+                                                .emitter  = transactionServiceNum,
+                                                .service  = second,
+                                                .gas      = 2000,
+                                                .key      = chars(fixtureKey.substr(0, 5)),
+                                                .value    = std::nullopt});
+   CHECK(bc.indexRequests[0].empty());
+   CHECK(bc.indexRequests[1].empty());
+
+   // The next transaction's go on from there, and its bill is its own
+   ran = chain.push({gasStated(), event(5, 2, second), gasStated()});
+   REQUIRE(!ran.error);
+   CHECK(ran.results == std::vector<std::uint64_t>{0, 2, 5});
+   CHECK(bc.indexEventCount == 3);
+   CHECK(bc.transactionsApplied == 3);
+   REQUIRE(bc.indexRequests[2].size() == 2);
+   CHECK(bc.indexRequests[2][1].eventNum == 2);
+   CHECK(bc.indexRequests[2][1].trxNum == 2);
+
+   // A transaction that fails leaves none, and its numbers are the next
+   // one's
+   ran = chain.push({event(7, 2, first), event(7, 3, first), aborts()});
+   CHECK(contains(ran.error, "index fixture abort"));
+   CHECK(bc.indexEventCount == 3);
+   CHECK(bc.transactionsApplied == 3);
+   CHECK(bc.indexRequests[2].size() == 2);
+   CHECK(bc.indexRequests[3].size() == 1);
+   // Nor does one a node tries and does not put in the block
+   ran = chain.push({event(7, 2, first), event(7, 3, first)}, false);
+   REQUIRE(!ran.error);
+   CHECK(ran.results == std::vector<std::uint64_t>{3, 4});
+   CHECK(bc.indexEventCount == 3);
+   CHECK(bc.transactionsApplied == 3);
+   CHECK(bc.indexRequests[2].size() == 2);
+   CHECK(bc.indexRequests[3].size() == 1);
+   ran = chain.push({event(9, 3, first)});
+   REQUIRE(!ran.error);
+   CHECK(ran.results == std::vector<std::uint64_t>{3});
+   CHECK(bc.indexRequests[3].size() == 2);
+   CHECK(bc.indexRequests[3][1].trxNum == 3);
+
+   // A block begins with none
+   chain.nextBlock();
+   auto& next = *chain.block;
+   CHECK(next.indexEventCount == 0);
+   CHECK(next.transactionsApplied == 1);
+   for (const auto& requests : next.indexRequests)
+      CHECK(requests.empty());
+   ran = chain.push({event(1, 2, first)});
+   REQUIRE(!ran.error);
+   CHECK(ran.results == std::vector<std::uint64_t>{0});
+}
+
+TEST_CASE("A refused index request fails its transaction", "[index-requests]")
+{
+   REQUIRE(registered);
+   Chain               chain;
+   auto&               bc = *chain.block;
+   const AccountNumber service{"service"};
+
+   // What a call must be whatever the block holds
+   auto ran = chain.push({event(1000, 0, service)});
+   CHECK(contains(ran.error, "index thread 0 takes no index requests"));
+   ran = chain.push({event(1000, 2, service, keyAt, maxIndexKey + 1, valueAt, 4, 0)});
+   CHECK(ran.error.has_value());
+   ran = chain.push({event(1000, 2, service, keyAt, maxIndexKey, valueAt, 4, 0)});
+   CHECK(!ran.error);
+   // What the block and the target allow: this service is not one that
+   // cannot fail
+   ran = chain.push({event(0, cannotFailIndexThread, service)});
+   CHECK(contains(ran.error,
+                  "only an index service that cannot fail is indexed on the thread of "
+                  "the services that cannot fail"));
+
+   // The key and the value are the caller's memory. A key that is not in
+   // it, or a value: the call traps. (A zero length is not tried here: see
+   // from-selah/0057.)
+   const auto before = bc.indexEventCount;
+   ran               = chain.push({event(1000, 2, service, memoryBytes - 2, 4, valueAt, 4, 0)});
+   CHECK(ran.error.has_value());
+   ran = chain.push({event(1000, 2, service, keyAt, 4, memoryBytes - 2, 4, 0)});
+   CHECK(ran.error.has_value());
+   ran = chain.push({event(1000, 2, service, keyAt, 4, 0xffff'fff0u, 0x20, 0)});
+   CHECK(ran.error.has_value());
+   CHECK(bc.indexEventCount == before);
+   // The numbers are checked before the key is read, and the key before
+   // the value: with a thread that takes no requests the call is refused
+   // for the thread although neither span is in memory.
+   ran = chain.push({event(1000, 0, service, memoryBytes, 4, memoryBytes, 4, 0)});
+   CHECK(contains(ran.error, "index thread 0 takes no index requests"));
+   // The whole key and the whole value at the end of memory are taken
+   ran = chain.push({event(1000, 2, service, memoryBytes - 4, 4, memoryBytes - 8, 8, 0)});
+   CHECK(!ran.error);
+   REQUIRE(!bc.indexRequests[2].empty());
+   CHECK(bc.indexRequests[2].back().key == std::vector<char>(4, 0));
+   CHECK(bc.indexRequests[2].back().value == std::vector<char>(8, 0));
+}
+
+TEST_CASE("Index requests are a transaction's", "[index-requests]")
+{
+   REQUIRE(registered);
+   Chain               chain;
+   auto&               bc = *chain.block;
+   const AccountNumber service{"service"};
+
+   // A query and a callback make none
+   for (auto mode : {DbMode::rpc(), DbMode::callback()})
+   {
+      auto ran = chain.runAs(mode, {event(1000, 2, service)});
+      INFO(ran.error.value_or("(no error)"));
+      CHECK(contains(ran.error, "index requests can only be made by a transaction"));
+      ran = chain.runAs(mode, {gasStated()});
+      INFO(ran.error.value_or("(no error)"));
+      CHECK(contains(ran.error, "the gas of index requests is a transaction's"));
+   }
+   CHECK(bc.indexEventCount == 0);
+   // Nor does the verification of a proof (only a service with the flag
+   // runs there)
+   {
+      Chain verifying{CodeRow::isPrivileged | CodeRow::isVerify};
+      auto  ran = verifying.runAs(DbMode::verify(), {event(1000, 2, service)});
+      INFO(ran.error.value_or("(no error)"));
+      CHECK(contains(ran.error, "index requests can only be made by a transaction"));
+      ran = verifying.runAs(DbMode::verify(), {gasStated()});
+      INFO(ran.error.value_or("(no error)"));
+      CHECK(contains(ran.error, "the gas of index requests is a transaction's"));
+      CHECK(verifying.block->indexEventCount == 0);
+   }
+   // Code on an index thread makes none either
+   {
+      auto ran = chain.runAs(DbMode::index(2), {event(1000, 2, service)});
+      CHECK(contains(ran.error, "index requests can only be made by a transaction"));
+      ran = chain.runAs(DbMode::index(2), {gasStated()});
+      CHECK(contains(ran.error, "the gas of index requests is a transaction's"));
+   }
+   // A transaction as a node tries it does
+   {
+      auto ran = chain.runAs(DbMode::speculative(), {event(1000, 2, service), gasStated()});
+      INFO(ran.error.value_or(""));
+      CHECK(!ran.error);
+      CHECK(ran.results == std::vector<std::uint64_t>{0, 1000});
+   }
+
+   // A root is reported by an index service that cannot fail, while it
+   // indexes: not by a transaction, and not on a thread of the others.
+   auto ran = chain.push({setRoot(keyAt, 32)});
+   CHECK(contains(ran.error, "a root is reported on an index thread only"));
+   ran = chain.runAs(DbMode::index(2), {setRoot(keyAt, 32)});
+   CHECK(contains(ran.error, "only an index service that cannot fail reports a root"));
+   bc.indexCannotFail = true;
+   ran                = chain.runAs(DbMode::index(1), {setRoot(keyAt, 31)});
+   CHECK(contains(ran.error, "a root is 32 bytes"));
+   ran = chain.runAs(DbMode::index(1), {setRoot(memoryBytes - 31, 32)});
+   CHECK(ran.error.has_value());
+   // The chain has no root service: a root reported is not the block's
+   ran = chain.runAs(DbMode::index(1), {setRoot(keyAt, 32)});
+   INFO(ran.error.value_or(""));
+   CHECK(!ran.error);
+   CHECK(!bc.indexRoot);
+   // It is the block's when the chain's root service reports it
+   bc.indexRootService = AccountNumber{"other"};
+   ran                 = chain.runAs(DbMode::index(1), {setRoot(keyAt, 32)});
+   CHECK(!ran.error);
+   CHECK(!bc.indexRoot);
+   bc.indexRootService = transactionServiceNum;
+   ran                 = chain.runAs(DbMode::index(1), {setRoot(keyAt, 32)});
+   CHECK(!ran.error);
+   REQUIRE(bc.indexRoot.has_value());
+   CHECK(std::string_view(reinterpret_cast<const char*>(bc.indexRoot->data()), 32) ==
+         fixtureKey.substr(0, 32));
+   bc.indexCannotFail = false;
+}
+
+TEST_CASE("The gas of a transaction's index requests is told to a privileged service",
+          "[index-requests]")
+{
+   REQUIRE(registered);
+   Chain chain{0};
+   auto  ran = chain.push({event(1000, 2, AccountNumber{"service"})});
+   INFO(ran.error.value_or(""));
+   CHECK(!ran.error);
+   ran = chain.push({gasStated()});
+   CHECK(contains(ran.error, "indexGasStated requires privileges"));
+}
+
+TEST_CASE("What a service is to the index is what it was when the block began", "[index-requests]")
+{
+   REQUIRE(registered);
+   Chain               chain;
+   const AccountNumber trusted{"trusted"}, late{"late"};
+   chain.setFlags(trusted, CodeRow::indexCannotFail);
+   // The limits and the root service are the chain's, from the next block on
+   chain.block->db.kvPut(IndexConfigRow::db, indexConfigKey(),
+                         IndexConfigRow{.maxCannotFailEventsPerTransaction = 2,
+                                        .maxCannotFailEventsPerBlock       = 3,
+                                        .eventRootService                  = trusted});
+   CHECK(chain.block->maxCannotFailPerTransaction ==
+         IndexConfigRow::defaultCannotFailEventsPerTransaction);
+   CHECK(chain.block->maxCannotFailPerBlock == IndexConfigRow::defaultCannotFailEventsPerBlock);
+   CHECK(!chain.block->indexRootService);
+   // In the block that wrote its row it is not yet one that cannot fail
+   auto ran = chain.push({event(0, cannotFailIndexThread, trusted)});
+   CHECK(contains(ran.error,
+                  "only an index service that cannot fail is indexed on the thread of "
+                  "the services that cannot fail"));
+   ran = chain.push({event(1000, 2, trusted)});
+   CHECK(!ran.error);
+   chain.nextBlock();
+
+   auto& bc = *chain.block;
+   CHECK(bc.maxCannotFailPerTransaction == 2);
+   CHECK(bc.maxCannotFailPerBlock == 3);
+   CHECK(bc.indexRootService == std::optional{trusted});
+   // A row written now is the next block's; the answer for a service the
+   // block has asked about does not change in the block either.
+   chain.setFlags(late, CodeRow::indexCannotFail);
+   chain.setFlags(trusted, 0);
+   ran = chain.push({event(0, cannotFailIndexThread, late)});
+   CHECK(ran.error.has_value());
+   ran = chain.push({event(1000, 3, trusted)});
+   CHECK(contains(ran.error,
+                  "an index service that cannot fail is indexed on the thread of the "
+                  "services that cannot fail only"));
+   ran = chain.push({event(0, cannotFailIndexThread, trusted), gasStated()});
+   INFO(ran.error.value_or(""));
+   REQUIRE(!ran.error);
+   CHECK(ran.results == std::vector<std::uint64_t>{0, 0});
+   CHECK(bc.cannotFailCount == 1);
+   REQUIRE(bc.indexRequests[1].size() == 1);
+   CHECK(bc.indexRequests[1][0].service == trusted);
+   // The thread takes no gas
+   ran = chain.push({event(1, cannotFailIndexThread, trusted)});
+   CHECK(ran.error.has_value());
+
+   // The transaction's limit: a third request in one transaction
+   ran = chain.push({event(0, cannotFailIndexThread, trusted),
+                     event(0, cannotFailIndexThread, trusted),
+                     event(0, cannotFailIndexThread, trusted)});
+   CHECK(contains(ran.error, "transaction exceeds maxCannotFailEventsPerTransaction (2)"));
+   CHECK(bc.cannotFailCount == 1);
+   CHECK(bc.indexRequests[1].size() == 1);
+   // The block's: two more fill it, and the next is refused where the
+   // block is applied and put off where it is built
+   ran = chain.push(
+       {event(0, cannotFailIndexThread, trusted), event(0, cannotFailIndexThread, trusted)});
+   REQUIRE(!ran.error);
+   CHECK(bc.cannotFailCount == 3);
+   ran = chain.push({event(0, cannotFailIndexThread, trusted)});
+   CHECK(contains(ran.error, "block exceeds maxCannotFailEventsPerBlock (3)"));
+   CHECK(!ran.postponed);
+   bc.deferUncompiledCode = true;
+   ran                    = chain.push({event(0, cannotFailIndexThread, trusted)});
+   CHECK(ran.postponed);
+   CHECK(contains(ran.error,
+                  "the block has no room for the transaction's index requests to the "
+                  "services that cannot fail"));
+   bc.deferUncompiledCode = false;
+   CHECK(bc.cannotFailCount == 3);
+   CHECK(bc.indexEventCount == 3);
+   // The other threads are not held to it
+   ran = chain.push({event(1000, 2, AccountNumber{"service"})});
+   CHECK(!ran.error);
+
+   // In the block after, `late` is one and `trusted` is not
+   chain.nextBlock();
+   ran = chain.push({event(0, cannotFailIndexThread, late)});
+   CHECK(!ran.error);
+   ran = chain.push({event(1000, 3, trusted)});
+   CHECK(!ran.error);
+   ran = chain.push({event(0, cannotFailIndexThread, trusted)});
+   CHECK(ran.error.has_value());
+}

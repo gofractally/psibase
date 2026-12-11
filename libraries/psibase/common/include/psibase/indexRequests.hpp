@@ -17,6 +17,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -36,6 +37,59 @@ namespace psibase
    inline constexpr std::uint32_t maxCannotFailEventValue = 1024;
    /// `flags` of indexEvent: the request is a tombstone and has no value.
    inline constexpr std::uint32_t indexTombstone = 1;
+
+   /// The database of index thread `thread` (1 to 3).
+   constexpr DbId eventsDb(std::uint32_t thread)
+   {
+      return static_cast<DbId>(static_cast<std::uint32_t>(DbId::events1) + thread - 1);
+   }
+   /// The index thread (1 to 3) whose database `db` is; none for any other
+   /// database.
+   constexpr std::optional<std::uint32_t> eventsThread(DbId db)
+   {
+      const auto first = static_cast<std::uint32_t>(DbId::events1);
+      const auto n     = static_cast<std::uint32_t>(db);
+      if (n >= first && n < first + numIndexThreads - 1)
+         return n - first + 1;
+      return std::nullopt;
+   }
+
+   /// One index request, as the block that holds it numbers it: what a
+   /// transaction's indexEvent call made.
+   struct IndexRequest
+   {
+      /// The request's number in its block, from 0.
+      std::uint32_t eventNum = 0;
+      /// How many transactions the block had applied when the request was
+      /// made: the transaction's place among them. For the node's own
+      /// counts; nothing of it is in a block.
+      std::uint32_t trxNum = 0;
+      /// The service that made it.
+      AccountNumber emitter;
+      /// The index service it is for.
+      AccountNumber service;
+      /// The gas it states: what its event may use. 0 on the thread of the
+      /// services that cannot fail.
+      std::uint64_t     gas = 0;
+      std::vector<char> key;
+      /// Absent for a tombstone.
+      std::optional<std::vector<char>> value;
+      friend bool operator==(const IndexRequest&, const IndexRequest&) = default;
+   };
+
+   /// What an indexEvent call must be whatever the block holds: the first
+   /// of the two parts of the rule of which calls are refused (the second,
+   /// which needs the block, is BlockContext::emitIndexEvent). The lengths
+   /// are those of the call's arguments; the value's is held to its limit
+   /// for a tombstone too. Why the call is refused; none if it is not. The
+   /// Rust node's twin is index_threads::check_index_request; both are held
+   /// to rust/node/psinode-native/tests/data/index-refusal-vectors.txt,
+   /// where the set of refused calls is consensus and the texts are not.
+   std::optional<std::string> indexRequestRefusal(std::uint32_t thread,
+                                                  std::uint64_t gas,
+                                                  std::uint32_t keyLen,
+                                                  std::uint32_t valueLen,
+                                                  std::uint32_t flags);
 
    /// What a chain sets for its index threads: one row of the native
    /// database, table indexConfigTable. Absent: the defaults below. Its form

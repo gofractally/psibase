@@ -969,6 +969,70 @@ namespace psibase
       *out = psibase::sha256(data.data(), data.size());
    }
 
+   namespace
+   {
+      // A (pointer, length) pair of the caller's memory that a host
+      // function was given as two integers
+      std::span<const char> callerBytes(NativeFunctions& self, std::uint32_t ptr, std::uint32_t len)
+      {
+         check(self.callerSpan != nullptr,
+               "the engine gives a host function no way to read the caller's memory");
+         return self.callerSpan(self, ptr, len);
+      }
+   }  // namespace
+
+   std::uint32_t NativeFunctions::indexEvent(std::uint64_t gas,
+                                             std::uint32_t thread,
+                                             std::uint64_t service,
+                                             std::uint32_t keyPtr,
+                                             std::uint32_t keyLen,
+                                             std::uint32_t valuePtr,
+                                             std::uint32_t valueLen,
+                                             std::uint32_t flags)
+   {
+      // As emitEvent: nothing a service can observe here differs between
+      // nodes. The number returned is the request's place among the
+      // block's index requests.
+      transactionContext.failIfAborting();
+      check(!dbMode.isSubjective && dbMode.isSync && !dbMode.indexThread,
+            "index requests can only be made by a transaction");
+      if (auto refusal = indexRequestRefusal(thread, gas, keyLen, valueLen, flags))
+         throw std::runtime_error(*refusal);
+      const auto                           key = callerBytes(*this, keyPtr, keyLen);
+      std::optional<std::span<const char>> value;
+      // (the value of a tombstone is not read, and so its pair is not held
+      // to the caller's memory)
+      if (!(flags & indexTombstone))
+         value = callerBytes(*this, valuePtr, valueLen);
+      return transactionContext.blockContext.emitIndexEvent(code.codeNum, gas, thread,
+                                                            AccountNumber{service}, key, value);
+   }
+
+   void NativeFunctions::indexSetRoot(std::uint32_t rootPtr, std::uint32_t rootLen)
+   {
+      auto& block = transactionContext.blockContext;
+      check(dbMode.indexThread.has_value(), "a root is reported on an index thread only");
+      check(block.indexCannotFail, "only an index service that cannot fail reports a root");
+      check(rootLen == 32, "a root is 32 bytes");
+      const auto  root = callerBytes(*this, rootPtr, rootLen);
+      Checksum256 value;
+      std::memcpy(value.data(), root.data(), value.size());
+      // One tree, one root: the chain's root service's. What another
+      // service reports is not kept.
+      if (block.indexRootService == code.codeNum)
+         block.indexRoot = value;
+   }
+
+   std::uint64_t NativeFunctions::indexGasStated()
+   {
+      // The same on every node: it is what the transaction's own
+      // indexEvent calls said.
+      check(!dbMode.isSubjective && dbMode.isSync && !dbMode.indexThread,
+            "the gas of index requests is a transaction's");
+      check(code.flags & CodeRow::isPrivileged, "indexGasStated requires privileges");
+      return transactionContext.blockContext.indexGasStated;
+   }
+
    void NativeFunctions::setMaxCpuTime(uint64_t nanoseconds)
    {
       check(code.flags & CodeRow::isPrivileged, "setMaxCpuTime requires privileges");

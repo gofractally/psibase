@@ -242,6 +242,8 @@ namespace psibase
             result |= CodeRow::allowSubjectiveMode;
          else if (flag == "allowCallbackMode")
             result |= CodeRow::allowCallbackMode;
+         else if (flag == "indexCannotFail")
+            result |= CodeRow::indexCannotFail;
          else if (flag == "isReplacement")
             result |= CodeRow::isReplacement;
          else
