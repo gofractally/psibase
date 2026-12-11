@@ -8,18 +8,10 @@ publish.workspace = true
 
 [package.metadata.psibase]
 # The crate that answers HTTP requests sent to this account's host: the query
-# service (../query). The chain asks the query service, never this one.
+# service (../query). This matters for the package that the TESTS install on
+# their simulated chain; a real deploy says the same thing with "+1" in
+# app.json.
 server = "todo-query"
-# The site: everything in ../site/dist is served at the account's host. The
-# page, the client plugin and the terminal view are all just files there.
-data = [{ src = "../site/dist", dst = "/" }]
-postinstall = [
-    # The content policy of the site. It is the default one (the Sites app's),
-    # word for word, with one addition: `frame-ancestors ... home.{{root}}`
-    # lets the network's home page show this app in a frame (the dock).
-    # Without it the dock shows an empty box. A policy is always set whole.
-    { sender = "todo", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data:;font-src 'self';connect-src 'self';frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';" } }, # ACCOUNT (sender)
-]
 
 [dependencies]
 psibase.workspace = true

@@ -2,8 +2,7 @@
 # has. Copy this whole directory anywhere; it refers to nothing beside itself.
 #
 # This file is also the "package": `cargo psibase` reads the
-# [package.metadata.psibase] sections to learn which crates are services and
-# which files are the site.
+# [package.metadata.psibase] sections to learn which crates are services.
 
 [workspace]
 resolver = "2"
@@ -40,8 +39,9 @@ codegen-units = 1
 strip = true
 
 # ---------------------------------------------------------------------------
-# The package (the way an app is installed today, until the deploy flow of
-# gofractally/psibase#2482 exists).
+# The package. `cargo psibase` builds the two services as one package; the
+# tests install it on their simulated chain. The app itself is deployed as a
+# folder (todo.app/, see README.md), not as this package.
 # ---------------------------------------------------------------------------
 [package]
 name = "todo-pkg"
@@ -58,11 +58,11 @@ package-name = "Todo"
 services = ["todo-service"]
 
 # What must already be installed on the chain. Compare `dependencies` in
-# app.json: the same list, for the same reason.
+# app.json: the same services, by the packages they come in.
 [package.metadata.psibase.dependencies]
 Accounts = "0.29.0"
 HttpServer = "0.29.0"
-Sites = "0.29.0"
+Ipfs = "0.29.0"
 Transact = "0.29.0"
 
 [lib]
