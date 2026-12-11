@@ -125,6 +125,14 @@ namespace psibase::deltaAttest
       return rows.get(commitKey(through, producer)).has_value();
    }
 
+   std::optional<ProducerChangeBlocks> changeAround(Rows& rows, BlockNum through)
+   {
+      for (const auto& change : state(rows).changes)
+         if (change.first <= through && through <= change.last)
+            return change;
+      return std::nullopt;
+   }
+
    void noteBlock(Rows& rows, BlockNum num, BlockNum irreversible, bool beforeIsWithinAChange)
    {
       auto row     = state(rows);

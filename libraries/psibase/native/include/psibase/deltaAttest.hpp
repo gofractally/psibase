@@ -122,6 +122,9 @@ namespace psibase::deltaAttest
    // Whether the state holds a commit of `producer` to the checkpoint
    // `through`
    bool hasCommit(Rows& rows, BlockNum through, AccountNumber producer);
+   // The change of the producers that block `through` is within (C9: the
+   // state after the block had a change pending), if it is within one
+   std::optional<ProducerChangeBlocks> changeAround(Rows& rows, BlockNum through);
 
    // C8 and C9's record. `beforeIsWithinAChange`: the state after block
    // `num - 1` has a change of the producers pending (consensus.next,

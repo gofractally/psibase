@@ -2512,7 +2512,9 @@ namespace psibase::net
       //   producer signs its commit, holds it and sends it to the
       //   producers, and sends it again every deltaCommitOfferAgain until
       //   it is in an irreversible block or a reveal has closed its
-      //   checkpoint. Nothing waits for anything.
+      //   checkpoint. If its key changes before that, it signs the commit
+      //   again with the key it has and sends that at once. Nothing waits
+      //   for anything.
       // * DeltaCommitMessage: a producer's commit, held for the blocks
       //   this node makes if it verifies at this node's head (C1); else
       //   dropped. The message is not signed and comes from any peer.
@@ -2554,10 +2556,23 @@ namespace psibase::net
          std::uint64_t ownSetsChanged = 0;
          // What the merge thread's slot held when it was read last
          std::optional<std::pair<std::uint32_t, Checksum256>> slotSeen;
-         // This node's own commits that no irreversible block has yet,
-         // and when each was offered last
-         std::vector<std::pair<DeltaCommit, typename Timer::clock_type::time_point>> own;
-         std::uint64_t commitsMade = 0;
+         // A commit of this node's own that no irreversible block has yet
+         struct OwnCommit
+         {
+            DeltaCommit commit;
+            // The id of the set it is to (the commit is a hash of it)
+            Checksum256 id;
+            // The claim it is signed under
+            Claim claim;
+            // When it was offered last
+            typename Timer::clock_type::time_point offered;
+         };
+         // This node's own commits that no irreversible block has yet
+         std::vector<OwnCommit> own;
+         std::uint64_t          commitsMade = 0;
+         // Commits of its own this node signed again because its key
+         // changed before the commit was in the chain
+         std::uint64_t commitsSignedAgain = 0;
          // Offers of an own commit after the first
          std::uint64_t commitsOfferedAgain = 0;
          std::uint64_t commitsReceived     = 0;
@@ -2639,7 +2654,7 @@ namespace psibase::net
                PSIBASE_LOG(logger, debug) << "This node's delta commit for block " << through
                                           << " is not held: " << e.what();
             }
-            deltaAttestState.own.emplace_back(commit, Timer::clock_type::now());
+            deltaAttestState.own.push_back({commit, id, *claim, Timer::clock_type::now()});
             network().multicast_producers(DeltaCommitMessage{std::move(commit)});
          }
          catch (std::exception& e)
@@ -2651,6 +2666,11 @@ namespace psibase::net
 
       // A producer offers each commit of its own again until the chain's
       // irreversible block has it or a reveal has closed its checkpoint.
+      // And it signs one again when the claim the commit is verified
+      // with in a block after the head (C1) is no longer the one it
+      // signed with: its key changed before the commit was in the chain,
+      // and what it signed verifies in no block any more
+      // (gofractally/psibase#2496).
       void offer_own_delta_commits_again()
       {
          if (deltaAttestState.own.empty())
@@ -2659,21 +2679,59 @@ namespace psibase::net
          auto       own = std::move(deltaAttestState.own);
          deltaAttestState.own.clear();
          auto& kept = deltaAttestState.own;
-         for (auto& [commit, offered] : own)
+         // The claim a commit of this node is verified with in a block
+         // that follows the head
+         const auto claimNow = chain().deltaCommitClaimAtHead(self);
+         for (auto& mine : own)
          {
             bool settled = false;
             try
             {
-               settled = chain().deltaCommitIsSettled(commit.producer, commit.through);
+               settled = chain().deltaCommitIsSettled(mine.commit.producer, mine.commit.through);
             }
             catch (std::exception&)
             {
             }
             if (settled)
                continue;
-            if (now - offered < deltaCommitOfferAgain)
+            // Its key changed before the commit was in the chain: it
+            // signs again under the claim it has, and offers that at
+            // once.
+            if (claimNow && *claimNow != mine.claim)
             {
-               kept.emplace_back(std::move(commit), offered);
+               std::optional<DeltaCommit> again;
+               try
+               {
+                  again = chain().makeDeltaCommit(self, *claimNow, mine.commit.through, mine.id);
+               }
+               catch (std::exception& e)
+               {
+                  PSIBASE_LOG(logger, debug) << "No delta commit for block " << mine.commit.through
+                                             << " under the key this node has now: " << e.what();
+               }
+               if (again)
+               {
+                  ++deltaAttestState.commitsSignedAgain;
+                  PSIBASE_LOG(logger, info)
+                      << "Delta commit: " << self.str() << " signs its commit to its set at block "
+                      << again->through << " again, with the key it has now";
+                  try
+                  {
+                     chain().holdDeltaCommit(*again);
+                  }
+                  catch (std::exception& e)
+                  {
+                     PSIBASE_LOG(logger, debug) << "This node's delta commit for block "
+                                                << again->through << " is not held: " << e.what();
+                  }
+                  network().multicast_producers(DeltaCommitMessage{*again});
+                  kept.push_back({std::move(*again), mine.id, *claimNow, now});
+                  continue;
+               }
+            }
+            if (now - mine.offered < deltaCommitOfferAgain)
+            {
+               kept.push_back(std::move(mine));
                continue;
             }
             // (held again too: a block of this node's own takes it, and
@@ -2681,14 +2739,15 @@ namespace psibase::net
             // verifies now)
             try
             {
-               chain().holdDeltaCommit(commit);
+               chain().holdDeltaCommit(mine.commit);
             }
             catch (std::exception&)
             {
             }
             ++deltaAttestState.commitsOfferedAgain;
-            network().multicast_producers(DeltaCommitMessage{commit});
-            kept.emplace_back(std::move(commit), now);
+            network().multicast_producers(DeltaCommitMessage{mine.commit});
+            mine.offered = now;
+            kept.push_back(std::move(mine));
          }
          // (bounded as the rows are)
          if (kept.size() > deltaAttest::maxOpenCommits)

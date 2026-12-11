@@ -32,6 +32,7 @@
 
 #include <fstream>
 #include <map>
+#include <sstream>
 
 #include <catch2/catch_all.hpp>
 
@@ -285,6 +286,86 @@ namespace
       }
       return all();
    }
+
+   // Three CFT producers a, b, c with keys under the chain's verify
+   // service, and a second key each: the chain starts with the first
+   // ones, and `changeKeys` asks for the second (the same producers, each
+   // with its other key). Every node can sign with both of its keys.
+   struct KeyedThree
+   {
+      static constexpr std::string_view           names[] = {"a", "b", "c"};
+      boost::asio::io_context                     ctx;
+      NodeSet<cft_node>                           nodes{ctx};
+      std::vector<std::shared_ptr<OpenSSLProver>> oldKeys, newKeys;
+      std::vector<Producer>                       first, second;
+      KeyedThree()
+      {
+         for (auto name : names)
+         {
+            auto oldKey = std::make_shared<OpenSSLProver>(verifierFor(KeyType::secp256k1));
+            auto newKey = std::make_shared<OpenSSLProver>(verifierFor(KeyType::secp256k1));
+            auto prover = std::make_shared<CompoundProver>();
+            prover->add(oldKey);
+            prover->add(newKey);
+            oldKeys.push_back(oldKey);
+            newKeys.push_back(newKey);
+            nodes.add(AccountNumber{name}, prover);
+            first.push_back(Producer{AccountNumber{name}, oldKey->get()});
+            second.push_back(Producer{AccountNumber{name}, newKey->get()});
+         }
+         nodes.connect_all();
+         boot(nodes[0], ConsensusData{CftConsensus{first}}, true);
+         runFor(ctx, 12s);
+         REQUIRE(irreversibleOnAll(nodes) >= 8);
+      }
+      static AccountNumber name(std::size_t i) { return AccountNumber{names[i]}; }
+      // The key producer `i` commits with in a block after its node's
+      // head: 'o' the first, 'n' the second
+      char keyOf(std::size_t i)
+      {
+         const auto claim = nodes[i].chain().deltaCommitClaimAtHead(name(i));
+         REQUIRE(claim.has_value());
+         const bool isOld = *claim == oldKeys[i]->get();
+         REQUIRE((isOld || *claim == newKeys[i]->get()));
+         return isOld ? 'o' : 'n';
+      }
+      void leaveOut(bool value)
+      {
+         for (auto& n : nodes.nodes)
+            n->node.chain().deltaAttestLeftOut = value;
+      }
+      // Asks for the second keys. The block that announces the change.
+      BlockNum changeKeys()
+      {
+         BlockContext* block = nullptr;
+         for (int i = 0; i < 50 && !(block = nodes.getBlockContext()); ++i)
+            runFor(ctx, 100ms);
+         REQUIRE(block != nullptr);
+         const auto announced = block->current.header.blockNum;
+         setProducers(block, ConsensusData{CftConsensus{second}});
+         return announced;
+      }
+      // Every node has the second keys with no change pending
+      bool ended()
+      {
+         for (std::size_t i = 0; i < std::size(names); ++i)
+            if (nodes[i].chain().get_head_state()->nextProducers || keyOf(i) != 'n')
+               return false;
+         return true;
+      }
+      void untilEnded()
+      {
+         for (int i = 0; i < 300 && !ended(); ++i)
+            runFor(ctx, 100ms);
+         REQUIRE(ended());
+      }
+      void oneHead()
+      {
+         for (auto& n : nodes.nodes)
+            CHECK(n->node.chain().get_head_state()->blockId() ==
+                  nodes[0].chain().get_head_state()->blockId());
+      }
+   };
 
    // Rule L1 (doc/consensus/delta-set-attestation.md): the record a node
    // has of the block `revealedAt`, which revealed `ref`, when it has its
@@ -1851,6 +1932,430 @@ TEST_CASE("delta attest: a commit the leader lost is offered again", "[delta-att
    const auto before = offered();
    runFor(ctx, 10s);
    CHECK(offered() == before);
+}
+
+// ---- a producer's key changes before its commit is in the chain ----
+// (gofractally/psibase#2496)
+//
+// A commit is verified with the key its producer has in the block that
+// takes it (C1). One signed with the key the producer had, which no block
+// took before the header that ends the change of its key, verifies in no
+// block any more; offered again as it is, it would be dropped for ever,
+// and with every producer's commit needed the checkpoint would never be
+// attested.
+
+// Every producer commits to a checkpoint with its first key, and the
+// keys change before any block has the commits. Each producer signs its
+// commit again with its second key, a node that holds the first one
+// takes the second in its place, and the checkpoint is attested. The
+// twin of a_commit_is_signed_again_when_the_key_of_its_producer_changes
+// (rust/node/psinode/tests/consensus_sim/attest.rs).
+TEST_CASE("delta attest: a commit is signed again when the key of its producer changes",
+          "[delta-attest][node][key-rotation]")
+{
+   TEST_START(logger);
+   KeyedThree f;
+   auto&      ctx   = f.ctx;
+   auto&      nodes = f.nodes;
+   // (no leader puts commits in its blocks until the change has ended)
+   f.leaveOut(true);
+   const auto through = irreversibleOnAll(nodes);
+   const Checksum256 set{7, 7, 7};
+   const DeltaSetRef ref{.through = through, .id = set};
+   for (std::size_t i = 0; i < 3; ++i)
+      REQUIRE(f.keyOf(i) == 'o');
+   for (auto& n : nodes.nodes)
+      n->node.delta_set_finished(through, set);
+   runFor(ctx, 2s);
+   std::map<AccountNumber, DeltaCommit> signedFirst;
+   for (auto& n : nodes.nodes)
+   {
+      CHECK(n->node.delta_attest_state().commitsMade == 1);
+      REQUIRE(n->node.chain().getDeltaCommitsHeld().size() == 3);
+      for (const auto& held : n->node.chain().getDeltaCommitsHeld())
+      {
+         REQUIRE(held.through == through);
+         auto [pos, isNew] = signedFirst.try_emplace(held.producer, held);
+         CHECK(pos->second == held);
+      }
+   }
+   REQUIRE(signedFirst.size() == 3);
+
+   Logged     logged;
+   const auto from      = nodes[0].chain().get_head_state()->blockNum();
+   const auto announced = f.changeKeys();
+   REQUIRE(through < announced);
+   f.untilEnded();
+   runFor(ctx, 3s);
+   for (auto& n : nodes.nodes)
+   {
+      INFO("node " << n->node.producer_name().str());
+      CHECK(n->node.delta_attest_state().commitsMade == 1);
+      CHECK(n->node.delta_attest_state().commitsSignedAgain == 1);
+      // each node holds the three, signed with the second keys: to the
+      // same set, and not the bytes signed first
+      const auto& held = n->node.chain().getDeltaCommitsHeld();
+      REQUIRE(held.size() == 3);
+      for (const auto& commit : held)
+      {
+         const auto& before = signedFirst.at(commit.producer);
+         CHECK(commit.through == through);
+         CHECK(commit.commit == before.commit);
+         CHECK(commit.proof != before.proof);
+      }
+   }
+   // (no block had a commit, and nothing was dropped: what was held gave
+   // way)
+   CHECK(attestOf(nodes[0], from).commits.empty());
+   CHECK(logged.count(" is dropped: ") == 0);
+   CHECK(logged.count(" held under the key it had is replaced by one under the key it has") == 9);
+
+   // The leaders take what they hold again: a block has the three
+   // commits, every node took it (each verified them, C1), and the set is
+   // attested
+   f.leaveOut(false);
+   REQUIRE(waitAttested(ctx, nodes, through, 30s));
+   const auto chain = attestOf(nodes[0], from);
+   REQUIRE(chain.commits.size() == 3);
+   for (const auto& [num, commit] : chain.commits)
+   {
+      CHECK(commit.through == through);
+      CHECK(commit.commit == deltaCommitHash(set, commit.producer, through));
+      CHECK(commit.proof != signedFirst.at(commit.producer).proof);
+   }
+   for (auto& n : nodes.nodes)
+   {
+      CHECK(n->node.chain().deltaAttestAtHead().revealed == std::optional{ref});
+      // signed again once, and not again when nothing changes
+      CHECK(n->node.delta_attest_state().commitsSignedAgain == 1);
+   }
+   f.oneHead();
+}
+
+// What a node holds of a producer for a checkpoint gives way to another
+// commit only when the held one was taken under a key the producer no
+// longer has and the new one verifies. The twin of
+// a_held_commit_gives_way_only_when_its_key_is_gone_and_the_new_one_verifies.
+TEST_CASE(
+    "delta attest: a held commit gives way only when its key is gone and the new one verifies",
+    "[delta-attest][node][key-rotation]")
+{
+   TEST_START(logger);
+   KeyedThree f;
+   auto&      ctx   = f.ctx;
+   auto&      nodes = f.nodes;
+   f.leaveOut(true);
+   const auto          through = irreversibleOnAll(nodes);
+   const AccountNumber b{"b"};
+   // b's commit to the set `id`, signed by b's node with one of its keys
+   const auto make = [&](const std::shared_ptr<OpenSSLProver>& key, std::uint8_t id)
+   { return nodes[1].chain().makeDeltaCommit(b, key->get(), through, Checksum256{id}); };
+   const auto heldOfB = [&]
+   {
+      std::vector<DeltaCommit> result;
+      for (const auto& held : nodes[0].chain().getDeltaCommitsHeld())
+         if (held.producer == b)
+            result.push_back(held);
+      return result;
+   };
+   const auto hold = [&](const DeltaCommit& commit)
+   { return nodes[0].chain().holdDeltaCommit(commit); };
+   const auto first      = make(f.oldKeys[1], 1);
+   const auto firstOther = make(f.oldKeys[1], 2);
+   REQUIRE(first != firstOther);
+   CHECK(hold(first));
+   // the same again, and another that verifies: the held one stays
+   CHECK(!hold(first));
+   CHECK(!hold(firstOther));
+   CHECK(heldOfB() == std::vector{first});
+
+   f.changeKeys();
+   f.untilEnded();
+   runFor(ctx, 2s);
+   // one that does not verify under the key b has now is refused, and
+   // the held one stays
+   CHECK_THROWS(hold(firstOther));
+   CHECK(heldOfB() == std::vector{first});
+   // one that does takes its place
+   const auto second = make(f.newKeys[1], 1);
+   CHECK(hold(second));
+   CHECK(heldOfB() == std::vector{second});
+   // and is not replaced in its turn while it verifies
+   const auto secondOther = make(f.newKeys[1], 2);
+   CHECK(!hold(secondOther));
+   CHECK(!hold(first));
+   CHECK(heldOfB() == std::vector{second});
+}
+
+// Which blocks are within a change (C9), block by block: the change is
+// announced by block A and ended by the header of block E (the first
+// whose commitNum is at or above A). The state after each of A..E has
+// the change pending, E included: the block after E is the one that
+// promotes. `changes` is A..E. A checkpoint at E is not attested, and the
+// leader says that it leaves its commits out; one at E + 1 is. The twin
+// of the_block_whose_header_ends_a_change_is_within_it_and_the_next_is_not
+// (doc/consensus/delta-set-attestation.md, section 9, "The blocks inside
+// a change").
+TEST_CASE("delta attest: the block whose header ends a change is within it and the next is not",
+          "[delta-attest][node][key-rotation]")
+{
+   TEST_START(logger);
+   KeyedThree f;
+   auto&      ctx   = f.ctx;
+   auto&      nodes = f.nodes;
+   Logged     logged;
+   const auto asked = f.changeKeys();
+   // (block, commitNum of its header, the header state has a next set,
+   // the state after the block has consensus.next)
+   struct Seen
+   {
+      BlockNum num;
+      BlockNum commitNum;
+      bool     headerNext;
+      bool     pending;
+   };
+   std::vector<Seen> seen;
+   for (int after = 0; after < 4;)
+   {
+      runFor(ctx, 50ms);
+      const auto* head = nodes[0].chain().get_head_state();
+      if (!seen.empty() && seen.back().num == head->blockNum())
+         continue;
+      REQUIRE((seen.empty() || seen.back().num + 1 == head->blockNum()));
+      const bool pending = nodes[0].chain().deltaAttestChangesAtHead().first;
+      seen.push_back(
+          {head->blockNum(), head->info.header.commitNum, !!head->nextProducers, pending});
+      if (std::ranges::any_of(seen, &Seen::pending) && !pending)
+         ++after;
+      REQUIRE(seen.size() < 60);
+   }
+   const auto changes   = nodes[0].chain().deltaAttestChangesAtHead().second;
+   const auto announced = std::ranges::find_if(seen, &Seen::pending)->num;
+   const auto ended     = std::ranges::find_if(seen.rbegin(), seen.rend(), &Seen::pending)->num;
+   const auto inChanges = [&](BlockNum num)
+   {
+      return std::ranges::any_of(
+          changes, [&](const ProducerChangeBlocks& c) { return c.first <= num && num <= c.last; });
+   };
+   {
+      std::ostringstream out;
+      for (const auto& row : seen)
+         out << "block " << row.num << ": commitNum " << row.commitNum
+             << (row.num == announced ? " (announces)"
+                 : row.num == ended   ? " (its header ends the change)"
+                                      : "")
+             << "; the header state " << (row.headerNext ? "has" : "has not")
+             << " a next set; the state after it " << (row.pending ? "has" : "has not")
+             << " consensus.next; " << (inChanges(row.num) ? "in" : "not in") << " `changes`\n";
+      out << "changes:";
+      for (const auto& c : changes)
+         out << " [" << c.first << ", " << c.last << "]";
+      WARN(out.str());
+   }
+   CHECK(announced == asked);
+   // the header of `ended` is the first whose commitNum reaches the
+   // announcing block
+   const auto commitNum = [&](BlockNum num)
+   { return std::ranges::find(seen, num, &Seen::num)->commitNum; };
+   CHECK(commitNum(ended) >= announced);
+   for (BlockNum num = announced + 1; num < ended; ++num)
+      CHECK(commitNum(num) < announced);
+   // the header state and the status row agree on every block
+   for (const auto& row : seen)
+      CHECK(row.headerNext == row.pending);
+   // `changes` has exactly the blocks announced..ended of this change
+   CHECK(std::ranges::any_of(changes, [&](const ProducerChangeBlocks& c)
+                             { return c.first == announced && c.last == ended; }));
+   CHECK(!inChanges(announced - 1));
+   CHECK(!inChanges(ended + 1));
+
+   // a checkpoint at the block whose header ends the change: its commits
+   // are held and never enter a block
+   for (int i = 0; i < 300 && irreversibleOnAll(nodes) <= ended + 1; ++i)
+      runFor(ctx, 100ms);
+   REQUIRE(irreversibleOnAll(nodes) > ended + 1);
+   const Checksum256 atEnd{7, 7, 7}, afterEnd{8, 8, 8};
+   for (auto& n : nodes.nodes)
+      n->node.delta_set_finished(ended, atEnd);
+   runFor(ctx, 8s);
+   for (auto& n : nodes.nodes)
+   {
+      INFO("node " << n->node.producer_name().str());
+      CHECK(!n->node.delta_set_attested().has_value());
+      CHECK(n->node.chain().deltaAttestAtHead().commits.empty());
+   }
+   // (said once, by the node that makes the blocks)
+   CHECK(logged.count("Delta commits for block " + std::to_string(ended) +
+                      " are left out of this node's blocks (3 held): the block is within a "
+                      "change of the producers that began at block " +
+                      std::to_string(announced) + ", so its set is not attested") == 1);
+   CHECK(logged.count(" are left out of this node's blocks (") == 1);
+   // one at the block after it is attested
+   for (auto& n : nodes.nodes)
+      n->node.delta_set_finished(ended + 1, afterEnd);
+   REQUIRE(waitAttested(ctx, nodes, ended + 1, 30s));
+   for (auto& n : nodes.nodes)
+      CHECK(n->node.chain().deltaAttestAtHead().revealed ==
+            std::optional{DeltaSetRef{.through = ended + 1, .id = afterEnd}});
+   f.oneHead();
+}
+
+// The same change of every producer's key with nothing held back, for
+// each checkpoint from two blocks before the change to two after it,
+// told to the producers at each of the four heads after it. Block S
+// announces the change and E is the block whose header ends it: S to E
+// are within the change, and from E on a commit is checked with the
+// second key.
+//
+// - A checkpoint within the change is not attested, and the leader says
+//   that it leaves its commits out.
+// - Every other one is attested, whichever key its commits were signed
+//   with first: one block has the three commits and reveals the set, and
+//   a commit in it is the one its producer signed first exactly when the
+//   key it was signed with is the key that block checks with. (The
+//   producers told at head E-1 sign with the first keys while the block
+//   on E-1 is open; the first block that can take the commits is built
+//   on E, which checks with the second. Before #2496 was closed those
+//   commits reached no block.)
+//
+// Each row is printed: what was signed with which key, what the block
+// checks with, where the commits are.
+TEST_CASE("delta attest: the checkpoints around a change of every producer's key",
+          "[delta-attest][node][key-rotation]")
+{
+   TEST_START(logger);
+   struct Row
+   {
+      int checkpoint;  // against S
+      int told;        // the head, against S
+   };
+   const Row         row = GENERATE(from_range(
+       []
+       {
+          std::vector<Row> rows;
+          for (int c = -2; c <= 4; ++c)
+             for (int t = c + 1; t <= c + 4; ++t)
+                rows.push_back({c, t});
+          return rows;
+       }()));
+   KeyedThree        f;
+   auto&             ctx   = f.ctx;
+   auto&             nodes = f.nodes;
+   Logged            logged;
+   const BlockNum    S          = f.changeKeys();
+   const BlockNum    checkpoint = S + row.checkpoint;
+   const BlockNum    tellAt     = S + row.told;
+   const Checksum256 set{7, 7, 7};
+   const DeltaSetRef ref{.through = checkpoint, .id = set};
+
+   // What node a's chain says as it grows
+   std::map<BlockNum, BlockNum> commitNumOf;
+   std::map<BlockNum, char>     keyAfter;
+   bool                         withinAChange = false;
+   // What each producer signed first, and with which key
+   std::map<AccountNumber, DeltaCommit> signedFirst;
+   std::map<AccountNumber, char>        signedWith;
+   BlockNum                             toldAt = 0;
+   for (int i = 0; i < 300; ++i)
+   {
+      runFor(ctx, 100ms);
+      const auto* head              = nodes[0].chain().get_head_state();
+      commitNumOf[head->blockNum()] = head->info.header.commitNum;
+      keyAfter[head->blockNum()]    = f.keyOf(0);
+      for (const auto& range : nodes[0].chain().deltaAttestChangesAtHead().second)
+         if (range.first <= checkpoint && checkpoint <= range.last)
+            withinAChange = true;
+      if (toldAt == 0 &&
+          std::ranges::all_of(nodes.nodes, [&](auto& n)
+                              { return n->node.chain().get_head_state()->blockNum() >= tellAt; }))
+      {
+         toldAt = head->blockNum();
+         for (std::size_t k = 0; k < 3; ++k)
+         {
+            const auto name  = f.name(k);
+            signedWith[name] = f.keyOf(k);
+            nodes[k].delta_set_finished(checkpoint, set);
+            for (const auto& held : nodes[k].chain().getDeltaCommitsHeld())
+               if (held.producer == name && held.through == checkpoint)
+                  signedFirst.insert_or_assign(name, held);
+         }
+      }
+   }
+   REQUIRE(toldAt != 0);
+   REQUIRE(signedFirst.size() == 3);
+
+   // The change: announced by S, ended by E's header
+   BlockNum E = 0;
+   for (const auto& [num, commitNum] : commitNumOf)
+      if (num >= S && commitNum >= S && E == 0)
+         E = num;
+   REQUIRE(E > S);
+   for (const auto& [num, key] : keyAfter)
+   {
+      INFO("the key a commit is checked with after head " << num << ", E is " << E);
+      CHECK(key == (num < E ? 'o' : 'n'));
+   }
+   REQUIRE(f.ended());
+   CHECK(withinAChange == (S <= checkpoint && checkpoint <= E));
+
+   const auto chain    = attestOf(nodes[0], S - 3);
+   const bool attested = std::ranges::all_of(nodes.nodes,
+                                             [&](auto& n)
+                                             {
+                                                const auto& got = n->node.delta_set_attested();
+                                                return got && got->second == ref;
+                                             });
+   const auto about    = [&](BlockNum num)
+   {
+      return "S" + std::string(num >= S ? "+" : "-") + std::to_string(num >= S ? num - S : S - num);
+   };
+   std::ostringstream out;
+   out << "S = " << S << ", E = " << about(E) << "; checkpoint " << about(checkpoint)
+       << (withinAChange ? " (within the change)" : "") << ", told at head " << about(toldAt)
+       << ", signed with ";
+   for (std::size_t k = 0; k < 3; ++k)
+      out << signedWith[f.name(k)];
+   out << "; the first block that can take the commits, " << about(toldAt + 2) << ", checks with "
+       << (keyAfter.count(toldAt + 1) ? keyAfter[toldAt + 1] : '?') << "; ";
+   if (chain.commits.empty())
+      out << "no block has them";
+   for (const auto& [num, commit] : chain.commits)
+      out << commit.producer.str() << " in " << about(num) << " (checked with " << keyAfter[num - 1]
+          << (commit == signedFirst.at(commit.producer) ? ", as signed first) "
+                                                        : ", signed again) ");
+   out << "; " << (attested ? "attested" : "NOT attested") << "; " << logged.count(" is dropped: ")
+       << " dropped";
+   WARN(out.str());
+
+   const auto leftOut = logged.count("Delta commits for block " + std::to_string(checkpoint) +
+                                     " are left out of this node's blocks (");
+   if (withinAChange)
+   {
+      // C9, as built: no block takes a commit for it, and the leader
+      // says so
+      CHECK(!attested);
+      CHECK(chain.commits.empty());
+      CHECK(chain.reveals.empty());
+      CHECK(leftOut == 1);
+   }
+   else
+   {
+      REQUIRE(attested);
+      REQUIRE(chain.commits.size() == 3);
+      REQUIRE(chain.reveals.size() == 1);
+      CHECK(chain.reveals[0].second == ref);
+      for (const auto& [num, commit] : chain.commits)
+      {
+         INFO("the commit of " << commit.producer.str() << " in block " << num);
+         CHECK(num == chain.reveals[0].first);
+         CHECK(commit.through == checkpoint);
+         CHECK(commit.commit == deltaCommitHash(set, commit.producer, checkpoint));
+         const bool asFirst = commit == signedFirst.at(commit.producer);
+         CHECK(asFirst == (signedWith.at(commit.producer) == keyAfter.at(num - 1)));
+      }
+      CHECK(leftOut == 0);
+   }
+   f.oneHead();
 }
 
 // What a node shows of the attested set (GET <admin>/delta-set-attested):
