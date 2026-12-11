@@ -20,8 +20,12 @@
 
 #include <boost/asio/io_context.hpp>
 
+#include <psio/to_hex.hpp>
+
+#include <iostream>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <variant>
@@ -135,10 +139,9 @@ TEST_CASE("headers nobody asked for leave nothing in the node's own database",
       const auto rows = blockDataRows(context);
       INFO("after one header the node is receiving a snapshot: "
            << peerIs<ConnectionStateReceiveFastForward>(a));
+      const auto row = chain.getBlockData(id);
       INFO("the row under the key of the header's id: "
-           << (chain.getBlockData(id) ? std::string{chain.getBlockData(id)->begin(),
-                                                    chain.getBlockData(id)->end()}
-                                      : std::string{"(none)"}));
+           << (row ? std::string{row->begin(), row->end()} : std::string{"(none)"}));
       CHECK(rows.size() == dataBefore.size());
       CHECK(!chain.getBlockData(id).has_value());
    }
@@ -183,52 +186,58 @@ TEST_CASE("headers nobody asked for leave nothing in the node's own database",
    }
 }
 
-// The TRUE header of a block the node holds and has not made irreversible,
-// sent as a header nobody asked for, with other bytes as its consensus
-// data: the node must not take those bytes as the data of that block.
+// The TRUE header of a block the node holds and has not yet made
+// irreversible, sent as a header nobody asked for, with data of the peer's
+// making: a BlockConfirm of that block by one producer of four, which no
+// check of the node would pass. The node must not take it as the data of
+// that block; and what reads a block's data must not meet it.
+//
+// The chain: four producers under BFT, of which the node `a` is one; the
+// peer `main` plays the other three. Block 3 is made irreversible by three
+// commits. Block 4 is the node's head and not irreversible when the peer
+// sends its header. Block 5 is then made irreversible by three commits, and
+// block 4 with it.
 TEST_CASE("an unasked header of a block the node holds does not become that block's data",
           "[unasked-headers]")
 {
    TEST_START(logger);
-   // Four producers, of which the node is one: nothing becomes
-   // irreversible by the node alone.
    SingleNode<node_type> node({"a", "b", "c", "d"});
    auto&                 a       = node.nodes[0];
    auto&                 chain   = a.chain();
    auto*                 context = node.nodes.nodes[0]->system.get();
    REQUIRE(chain.get_head_state()->blockNum() == 2);
-   // A block by b, which the node takes as its head
-   auto block1 = makeBlock(node.headState(), "b", 5);
+   auto block3 = makeBlock(node.headState(), "b", 5);
    node.send(makeViewChange("b", 5));
    node.send(makeViewChange("c", 5));
-   node.send(block1);
-   REQUIRE(chain.get_head_state()->blockId() == block1.id());
-   REQUIRE(chain.commit_index() < block1.info().header.blockNum);
-   REQUIRE(!chain.getBlockData(block1.id()).has_value());
+   node.send(block3);
+   REQUIRE(chain.get_head_state()->blockId() == block3.id());
+   node.send(makeCommit(block3, "b"));
+   node.send(makeCommit(block3, "c"));
+   node.send(makeCommit(block3, "d"));
+   REQUIRE(chain.commit_index() == 3);
+   auto block4 = makeBlock(block3, "b", 5);
+   node.send(block4);
+   REQUIRE(chain.get_head_state()->blockId() == block4.id());
+   REQUIRE(chain.commit_index() == 3);
+   REQUIRE(!chain.getBlockData(block4.id()).has_value());
+   REQUIRE(peerIs<ConnectionStateReady>(a));
    const auto dataBefore = blockDataRows(context);
-   INFO("the connection is in step before: " << peerIs<ConnectionStateReady>(a));
 
-   // (what the node's check of a header's consensus state will see)
+   // What the peer sends as the block's data: it reads as a BlockConfirm
+   // of block 4, and is of one producer where three are wanted
+   const auto planted =
+       psio::to_pssz(BlockConfirm{4, {ProducerConfirm{AccountNumber{"b"}, {}}}, std::nullopt});
    {
-      const auto  light  = chain.light_validate();
-      const auto* commit = chain.get_state(chain.get_block_id(chain.commit_index()));
-      INFO("commit index " << chain.commit_index() << ", its header's commitNum "
-                           << commit->info.header.commitNum << ", a change is pending there: "
-                           << commit->readState(context).next.has_value()
-                           << ", and for the validator: " << light.state.next.has_value());
-      INFO("the validator's hash is the commit block's consensusState: "
-           << (light.stateHash == commit->info.header.consensusState)
-           << ", is the block's: " << (light.stateHash == block1.info().header.consensusState)
-           << "; the two headers' are equal: "
-           << (commit->info.header.consensusState == block1.info().header.consensusState));
-      CHECK(light.stateHash == block1.info().header.consensusState);
+      const auto light = chain.light_validate();
+      REQUIRE(light.stateHash == block4.info().header.consensusState);
+      REQUIRE(!light.state.next.has_value());
    }
 
-   const auto  data = chars("not what was committed");
+   // --- the header nobody asked for ---
    std::string threw;
    try
    {
-      node.send(headerMessage(block1.info().header, data));
+      node.send(headerMessage(block4.info().header, planted));
    }
    catch (std::exception& e)
    {
@@ -236,9 +245,160 @@ TEST_CASE("an unasked header of a block the node holds does not become that bloc
    }
    INFO("the receive handler threw: " << (threw.empty() ? "(nothing)" : threw));
    INFO("the node is receiving a snapshot: " << peerIs<ConnectionStateReceiveFastForward>(a));
-   const auto row = chain.getBlockData(block1.id());
-   INFO("the data the node now has for the block: "
-        << (row ? std::string{row->begin(), row->end()} : std::string{"(none)"}));
-   CHECK(!row.has_value());
-   CHECK(blockDataRows(context) == dataBefore);
+   {
+      const auto row = chain.getBlockData(block4.id());
+      INFO("the data the node now has for block 4 is the peer's: " << (row && *row == planted));
+      CHECK(!row.has_value());
+      CHECK(blockDataRows(context) == dataBefore);
+   }
+
+   // --- block 5 becomes irreversible, and block 4 with it ---
+   auto block5 = makeBlock(block4, "b", 5);
+   try
+   {
+      node.send(block5);
+      node.send(makeCommit(block5, "b"));
+      node.send(makeCommit(block5, "c"));
+      node.send(makeCommit(block5, "d"));
+   }
+   catch (std::exception& e)
+   {
+      threw = e.what();
+   }
+   INFO("while block 5 was made irreversible the node threw: "
+        << (threw.empty() ? "(nothing)" : threw));
+   REQUIRE(chain.commit_index() == 5);
+   {
+      const auto row = chain.getBlockData(block4.id());
+      INFO("block 4 is irreversible; the data the node has for it is the peer's: "
+           << (row && *row == planted));
+      CHECK(!(row && *row == planted));
+   }
+
+   // --- reader: the light records ---
+   // The node's record of the BlockConfirm of block 4, which it gives to
+   // whoever asks for the proof of that block
+   {
+      const auto record = chain.lightRecord(DbId::blockConfirm, 4);
+      INFO("the node's light record of block 4's BlockConfirm: "
+           << (!record ? "(none)"
+                       : *record == planted ? "the peer's bytes"
+                                            : "other bytes"));
+      INFO("light record errors: " << chain.lightRecordErrors());
+      CHECK(!(record && *record == planted));
+   }
+
+   // --- reader: what the node gives a peer for that block ---
+   // A node that connects now and has nothing is sent the chain. It must
+   // come to block 5.
+   {
+      // (the first peer goes: what it plays would otherwise be asked of it)
+      NodeSet<node_type>::adjust_connection(node.nodes[0], node.nodes[1], false, {});
+      std::string clientThrew;
+      try
+      {
+         node.addClient();
+         runFor(node.ctx, 10s);
+      }
+      catch (std::exception& e)
+      {
+         clientThrew = e.what();
+      }
+      INFO("with the new peer connected, thrown: "
+           << (clientThrew.empty() ? "(nothing)" : clientThrew));
+      INFO("the new peer's head is block " << node.clientHead().header.blockNum
+                                           << ", the node's is block "
+                                           << node.head().header.blockNum);
+      if (auto sent = chain.get(block4.id()))
+      {
+         auto data = (*sent)->auxConsensusData();
+         INFO("the node gives block 4 with the peer's bytes as its data: "
+              << (data && data->unpack() == planted));
+         CHECK(!(data && data->unpack() == planted));
+      }
+      CHECK(node.clientHead().blockId == node.head().blockId);
+   }
+}
+
+// Not a check of the node: what an honest sender's header message holds,
+// and how large the things are that the headers of a snapshot carry. The
+// numbers are printed (lines that begin with MEASURE).
+TEST_CASE("the size and shape of the headers of a snapshot", "[unasked-headers][shape]")
+{
+   TEST_START(logger);
+   SingleNode<node_type> node({"a"});
+   auto&                 chain   = node.nodes[0].chain();
+   auto*                 context = node.nodes.nodes[0]->system.get();
+   runFor(node.ctx, 3s);
+   auto hex = [](std::span<const char> bytes) { return psio::to_hex(bytes.begin(), bytes.end()); };
+   auto say = [](const std::string& line) { std::cout << "MEASURE " << line << std::endl; };
+
+   // The message as blocknet's async_send_next makes it
+   const auto num      = chain.commit_index();
+   auto       blockptr = chain.get_block_by_num(num);
+   REQUIRE(blockptr.has_value());
+   auto header    = (*blockptr)->block().header().unpack();
+   auto signature = (*blockptr)->signature().unpack();
+   auto aux       = (*blockptr)->auxConsensusData().unpack();
+   auto headerptr = psio::shared_pssz<SignedBlock>(SignedBlock{Block{header}, signature, aux});
+   const std::span<const char> whole  = psio::bytes(headerptr);
+   const auto                  block  = packedSignedBlockBlockBytes(whole);
+   const auto                  packed = packedBlockHeaderBytes(block);
+   say("block " + std::to_string(num) + " as a header message: signed block " +
+       std::to_string(whole.size()) + " bytes, of which the block " + std::to_string(block.size()) +
+       ", of which the header " + std::to_string(packed.size()) + "; signature " +
+       std::to_string(signature.size()) + " bytes; data " +
+       (aux ? std::to_string(aux->size()) + " bytes" : std::string{"absent"}));
+   say("the block's bytes: " + hex(block));
+   say("the header's bytes: " + hex(packed));
+   say("as the validator's block log holds it: " + hex(storedFromPacked(block)));
+   {
+      const auto unpacked = psio::from_pssz<Block>(block);
+      say("transactions " + std::to_string(unpacked.transactions.size()) + ", subjectiveData " +
+          std::to_string(unpacked.subjectiveData.size()) + ", proofHash is zero: " +
+          std::to_string(unpacked.proofHash == Checksum256{}) + ", proofs present: " +
+          std::to_string(unpacked.proofs.has_value()) + ", failedEvents present: " +
+          std::to_string(unpacked.failedEvents.has_value()) + ", deltaCommits present: " +
+          std::to_string(unpacked.deltaCommits.has_value()));
+      say("the true block's proofHash is zero: " +
+          std::to_string((*blockptr)->block().unpack().proofHash == Checksum256{}) +
+          "; the true block's proofs present: " +
+          std::to_string((*blockptr)->block().unpack().proofs.has_value()) +
+          "; the header message's block matches its header (bodyMatchesHeader): " +
+          std::to_string(unpacked.bodyMatchesHeader()));
+   }
+
+   // A header that announces a consensus of n BFT producers, each with a
+   // key of `keyBytes` bytes
+   auto announcing = [&](std::size_t n, std::size_t keyBytes)
+   {
+      BlockHeader  h = header;
+      Consensus    c = chain.get_head_state()->readState(context).current;
+      BftConsensus bft;
+      for (std::size_t i = 0; i < n; ++i)
+         bft.producers.push_back(Producer{
+             AccountNumber{"producer"},
+             Claim{AccountNumber{"verify-sig"}, std::vector<char>(keyBytes, 'k')}, std::nullopt});
+      c.data         = std::move(bft);
+      h.newConsensus = std::move(c);
+      return psio::to_pssz(h).size();
+   };
+   say("a header: " + std::to_string(psio::to_pssz(header).size()) + " bytes");
+   for (std::size_t n : {0, 1, 2, 21, 100, 1000})
+      say("a header that announces " + std::to_string(n) + " producers with 91-byte keys: " +
+          std::to_string(announcing(n, 91)) + " bytes");
+   // A BlockConfirm of n producers, each signature of `sigBytes` bytes
+   auto confirm = [&](std::size_t n, std::size_t sigBytes, bool both)
+   {
+      std::vector<ProducerConfirm> commits(
+          n, ProducerConfirm{AccountNumber{"producer"}, std::vector<char>(sigBytes, 's')});
+      return psio::to_pssz(BlockConfirm{num, commits,
+                                        both ? std::optional{commits} : std::nullopt})
+          .size();
+   };
+   for (std::size_t n : {0, 1, 2, 21, 100, 1000})
+      say("a BlockConfirm of " + std::to_string(n) + " commits with 64-byte signatures: " +
+          std::to_string(confirm(n, 64, false)) + " bytes; of both sets: " +
+          std::to_string(confirm(n, 64, true)) + " bytes");
+   SUCCEED();
 }
