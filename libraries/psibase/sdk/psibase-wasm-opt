@@ -18,8 +18,10 @@
 # is named by a hash of those. An entry is written whole before it gets its
 # name, so builds that run at once can share the directory, and it can be
 # removed at any time. An entry that was not used for 30 days is removed when
-# another is added. Without the variable nothing is kept and nothing is
-# looked up.
+# another is added; that is the only limit: nothing bounds the size of the
+# directory, which has an entry for every module, set of options and version
+# of wasm-opt that was built in those days. Without the variable nothing is
+# kept and nothing is looked up.
 
 features="--enable-sign-ext --enable-nontrapping-float-to-int --enable-simd --enable-bulk-memory --enable-wide-arithmetic --enable-multivalue"
 
