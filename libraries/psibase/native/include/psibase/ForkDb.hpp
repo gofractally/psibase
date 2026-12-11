@@ -3617,14 +3617,32 @@ namespace psibase
       // offer_own_delta_commits_again), so nothing has to be kept on
       // trust.
       //
+      // A producer signs a commit again when its key changes before the
+      // commit is in the chain. So one held for the producer and the
+      // checkpoint gives way to another only when the held one was
+      // verified under a claim that is not the producer's at the head any
+      // more (it can enter no block now) and the new one verifies. A held
+      // commit that is still good is never replaced, whatever comes.
+      //
       // True: held. False: one of this producer for this checkpoint is
-      // held already (it was verified; this one is not looked at).
-      // Throws: refused, and why.
+      // held already and is still good, or this is the one held (this
+      // one is not looked at). Throws: refused, and why.
       bool holdDeltaCommit(DeltaCommit commit)
       {
-         for (const auto& held : deltaCommitsHeld)
-            if (held.producer == commit.producer && held.through == commit.through)
+         bool replaces = false;
+         auto same     = [&](const auto& of)
+         { return of.producer == commit.producer && of.through == commit.through; };
+         if (auto held = std::ranges::find_if(deltaCommitsHeld, same);
+             held != deltaCommitsHeld.end())
+         {
+            if (*held == commit)
                return false;
+            const auto under = std::ranges::find_if(deltaCommitsHeldUnder, same);
+            const auto now   = deltaCommitClaim(*head, commit.producer);
+            if (under == deltaCommitsHeldUnder.end() || !now || under->claim == *now)
+               return false;
+            replaces = true;
+         }
          // The checks that cost nothing first. What a reveal has closed is
          // of no use to any block; a checkpoint is a block that is
          // irreversible (C2), so one above this node's head is not one
@@ -3667,6 +3685,16 @@ namespace psibase
          // commits to its newest checkpoints. (While nothing is revealed
          // every checkpoint adds one of each producer.)
          const auto producer = commit.producer;
+         if (replaces)
+         {
+            PSIBASE_LOG(logger, info)
+                << "The delta commit of " << producer.str() << " for block " << commit.through
+                << " held under the key it had is replaced by one under the key it has";
+            std::erase_if(deltaCommitsHeld, same);
+         }
+         std::erase_if(deltaCommitsHeldUnder, same);
+         if (auto claim = deltaCommitClaim(*head, producer))
+            deltaCommitsHeldUnder.push_back({producer, commit.through, std::move(*claim)});
          deltaCommitsHeld.push_back(std::move(commit));
          std::size_t count  = 0;
          BlockNum    lowest = std::numeric_limits<BlockNum>::max();
@@ -3773,6 +3801,16 @@ namespace psibase
                        [&](const DeltaSetRef& known) { return known.through <= revealed; });
          std::erase_if(deltaCommitsHeld, [&](const DeltaCommit& held)
                        { return !deltaCommitClaim(*head, held.producer); });
+         std::erase_if(
+             deltaCommitsHeldUnder,
+             [&](const DeltaCommitHeldUnder& under)
+             {
+                return std::ranges::none_of(
+                    deltaCommitsHeld, [&](const DeltaCommit& held)
+                    { return held.producer == under.producer && held.through == under.through; });
+             });
+         std::erase_if(deltaWithinChangeSaid,
+                       [&](BlockNum through) { return through <= revealed; });
       }
 
       // This node's commit to the set `id` at `through`, as `producer`,
@@ -3813,6 +3851,19 @@ namespace psibase
          return {deltaAttest::state(rows).revealed, deltaAttest::commits(rows)};
       }
       DeltaAttestHeld deltaAttestAtHead() { return deltaAttestAt(head->revision); }
+
+      // What C9 goes by, at the head: whether the state after the head
+      // block has a change of the producers pending (the status row as
+      // the block left it, before a block that follows promotes), and the
+      // ranges of blocks within a change that the state records.
+      std::pair<bool, std::vector<ProducerChangeBlocks>> deltaAttestChangesAtHead()
+      {
+         Database                  db{systemContext->sharedDatabase, head->revision};
+         auto                      session = db.startRead();
+         auto                      status  = db.kvGet<StatusRow>(StatusRow::db, statusKey());
+         deltaAttest::DatabaseRows rows{db};
+         return {status && status->consensus.next.has_value(), deltaAttest::state(rows).changes};
+      }
 
       // deltaCommitClaim for a block that follows the head
       std::optional<Claim> deltaCommitClaimAtHead(AccountNumber producer)
@@ -3921,7 +3972,9 @@ namespace psibase
       // What the block this node is about to make is offered: the held
       // commits whose signature verifies with the producer's key as the
       // head has it (C1), and the known sets. What a reveal has closed is
-      // forgotten here. Nothing held and nothing known: nothing.
+      // forgotten here, and what is held for a checkpoint within a change
+      // of the producers is left out (and stays held). Nothing held and
+      // nothing known: nothing.
       std::optional<BlockContext::OfferedForAttest> deltaAttestForBlock(BlockContext& bc)
       {
          if (deltaAttestLeftOut || (deltaCommitsHeld.empty() && deltaSetsKnown.empty()))
@@ -3934,10 +3987,43 @@ namespace psibase
             std::erase_if(deltaSetsKnown,
                           [&](const DeltaSetRef& known) { return known.through <= revealed->through; });
          }
+         // C9: a checkpoint within a change of the producers is not
+         // attested. The block would refuse a commit for it, so it is
+         // left out; said once a checkpoint.
+         std::vector<std::pair<BlockNum, ProducerChangeBlocks>> within;
+         auto                                                   isWithin = [&](BlockNum through)
+         {
+            return std::ranges::any_of(within,
+                                       [&](const auto& found) { return found.first == through; });
+         };
+         for (const auto& held : deltaCommitsHeld)
+         {
+            if (isWithin(held.through))
+               continue;
+            if (auto change = deltaAttest::changeAround(rows, held.through))
+               within.emplace_back(held.through, *change);
+         }
+         for (const auto& [through, change] : within)
+         {
+            if (std::ranges::find(deltaWithinChangeSaid, through) == deltaWithinChangeSaid.end())
+            {
+               const auto held = std::ranges::count_if(deltaCommitsHeld,
+                                                       [&, through = through](const DeltaCommit& c)
+                                                       { return c.through == through; });
+               PSIBASE_LOG(logger, info)
+                   << "Delta commits for block " << through
+                   << " are left out of this node's blocks (" << held
+                   << " held): the block is within a change of the producers that began at block "
+                   << change.first << ", so its set is not attested";
+               deltaWithinChangeSaid.push_back(through);
+            }
+         }
          BlockContext::OfferedForAttest offered;
          std::erase_if(deltaCommitsHeld,
                        [&](const DeltaCommit& held)
                        {
+                          if (isWithin(held.through))
+                             return false;
                           // (one the chain has already: kept until a reveal
                           // closes it, for another fork, and not verified
                           // again for this block)
@@ -3965,6 +4051,20 @@ namespace psibase
       // it makes: its own and those other producers sent it, until a set
       // at or after their checkpoint is revealed.
       std::vector<DeltaCommit> deltaCommitsHeld;
+      // The claim each held commit verified with when it was taken. A
+      // producer whose key changes signs its commits again: the one held
+      // under the claim it had gives way to one that verifies under the
+      // claim it has (holdDeltaCommit).
+      struct DeltaCommitHeldUnder
+      {
+         AccountNumber producer;
+         BlockNum      through;
+         Claim         claim;
+      };
+      std::vector<DeltaCommitHeldUnder> deltaCommitsHeldUnder;
+      // The checkpoints within a change of the producers whose held
+      // commits this node has said it leaves out of its blocks
+      std::vector<BlockNum> deltaWithinChangeSaid;
       // Commits in a producer's name that came and did not verify since
       // the last block (deltaAttest::maxUnverifiedABlock)
       std::vector<std::pair<AccountNumber, std::uint32_t>> deltaCommitsUnverified;
