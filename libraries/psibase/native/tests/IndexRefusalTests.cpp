@@ -975,6 +975,25 @@ TEST_CASE("A service reads an events database as the block before left it, and n
    }
 }
 
+namespace
+{
+   // The fixture that counts its calls (psizam-index-root-service.wat) as
+   // the code of `service`, written to the open block as the node writes
+   void putCountingService(Chain& chain, AccountNumber service, std::uint64_t flags)
+   {
+      auto       code = psizam::read_wasm(PSIBASE_PSIZAM_INDEX_ROOT_SERVICE_WASM);
+      const auto hash = sha256(reinterpret_cast<const char*>(code.data()), code.size());
+      CodeRow    row{.codeNum   = service,
+                     .flags     = flags,
+                     .codeHash  = hash,
+                     .vmType    = 0,
+                     .vmVersion = 1};
+      chain.block->db.kvPut(CodeRow::db, row.key(), row);
+      CodeByHashRow byHash{.codeHash = hash, .vmType = 0, .vmVersion = 1, .code = code};
+      chain.block->db.kvPut(CodeByHashRow::db, byHash.key(), byHash);
+   }
+}  // namespace
+
 // The root in the header (INDEX-THREADS.md, "The root in the header"), on
 // a chain whose blocks are indexed at the join: the last root the chain's
 // root service reported in the block, 32 zero bytes if it reported none,
@@ -1004,6 +1023,16 @@ TEST_CASE("The header has the root the chain's root service last reported in the
       return status->head->header.eventMerkleRoot;
    };
    auto rootOfBlock = [&] { return chain.endBlock().header.eventMerkleRoot; };
+   // A root written to the status row in the open block, as a privileged
+   // service may write it (before there was a root service, that was the
+   // header's root)
+   auto writeToStatus = [&](const Checksum256& value)
+   {
+      auto status = chain.block->db.kvGet<StatusRow>(StatusRow::db, statusKey());
+      REQUIRE(status.has_value());
+      status->current.eventMerkleRoot = value;
+      chain.block->db.kvPut(StatusRow::db, status->key(), *status);
+   };
    // The status row of the state the last block left (the block that is
    // open has put its own header in the row it reads)
    auto stateAfter = [&]
@@ -1026,20 +1055,9 @@ TEST_CASE("The header has the root the chain's root service last reported in the
    };
    // The service and its code, and the row that names it the chain's root
    // service, written as the node: they hold from the next block on
-   {
-      auto       code = psizam::read_wasm(PSIBASE_PSIZAM_INDEX_ROOT_SERVICE_WASM);
-      const auto hash = sha256(reinterpret_cast<const char*>(code.data()), code.size());
-      CodeRow    row{.codeNum   = root,
-                     .flags     = CodeRow::indexCannotFail,
-                     .codeHash  = hash,
-                     .vmType    = 0,
-                     .vmVersion = 1};
-      chain.block->db.kvPut(CodeRow::db, row.key(), row);
-      CodeByHashRow byHash{.codeHash = hash, .vmType = 0, .vmVersion = 1, .code = code};
-      chain.block->db.kvPut(CodeByHashRow::db, byHash.key(), byHash);
-      chain.block->db.kvPut(IndexConfigRow::db, indexConfigKey(),
-                            IndexConfigRow{.eventRootService = root});
-   }
+   putCountingService(chain, root, CodeRow::indexCannotFail);
+   chain.block->db.kvPut(IndexConfigRow::db, indexConfigKey(),
+                         IndexConfigRow{.eventRootService = root});
    // The block that wrote the row has no root service yet
    CHECK(!chain.block->indexRootService);
    CHECK(rootOfBlock() == zeros);
@@ -1059,6 +1077,14 @@ TEST_CASE("The header has the root the chain's root service last reported in the
    // zeros, whatever the block before had
    CHECK(rootOfBlock() == zeros);
    CHECK(inStatus() == zeros);
+   // and whatever a service wrote to the status row: on a chain with a
+   // root service the header's root is that service's and no other
+   writeToStatus(rootOf(9));
+   CHECK(rootOfBlock() == zeros);
+   CHECK(stateAfter().current.eventMerkleRoot == zeros);
+   writeToStatus(rootOf(9));
+   events(1);
+   CHECK(rootOfBlock() == rootOf(2));
    // Two events: the end of the block is the third call, which reports
    // and fails. The root is the one from before it
    events(2);
@@ -1091,8 +1117,8 @@ TEST_CASE("The header has the root the chain's root service last reported in the
    // A chain that names no root service any more: the block that removes
    // the name still has the service (the row is read as the block before
    // left it) and its root. From the next block on the header has the
-   // root of the status row, as before there were index threads: that
-   // is the root of the header the block began with, zeros, whatever the
+   // root of the status row, as before there were index threads: the
+   // root of the header the block began with, zeros, whatever the
    // service that was the root service reports
    chain.block->db.kvPut(IndexConfigRow::db, indexConfigKey(), IndexConfigRow{});
    events(1);
@@ -1103,4 +1129,41 @@ TEST_CASE("The header has the root the chain's root service last reported in the
    CHECK(rootOfBlock() == zeros);
    CHECK(inStatus() == zeros);
    CHECK(stateAfter().current.eventMerkleRoot == zeros);
+   // or what a service wrote to the row in the block, as before
+   writeToStatus(rootOf(9));
+   CHECK(rootOfBlock() == rootOf(9));
+   CHECK(stateAfter().current.eventMerkleRoot == rootOf(9));
+   CHECK(rootOfBlock() == zeros);
+}
+
+// The index requests of a block are run on the state the block is built
+// on (INDEX-THREADS.md, "The prior block's database"): the code of an
+// index service is the code the block before left. A service that gets
+// its code in a block has none for the block's own requests, which fail;
+// from the next block on it is indexed.
+TEST_CASE("An index service's code is what the block before left", "[index-requests][join][base]")
+{
+   REQUIRE(registered);
+   Chain               chain{CodeRow::isPrivileged, true};
+   const AccountNumber late{"late"};
+   auto                oneEvent = [&]
+   {
+      auto ran = chain.push({event(1'000'000, 2, late)});
+      INFO(ran.error.value_or(""));
+      REQUIRE(!ran.error);
+      return chain.endBlock();
+   };
+   putCountingService(chain, late, 0);
+   {
+      auto made = oneEvent();
+      REQUIRE(made.failedEvents.has_value());
+      auto record = unpackIndexRecord(*made.failedEvents);
+      REQUIRE(record.has_value());
+      CHECK(record->count == 1);
+      CHECK(record->failed == std::vector<std::uint64_t>{1});
+   }
+   // (the first call of an instance of the fixture reports nothing and
+   // ends; every block has a new instance)
+   CHECK(!oneEvent().failedEvents);
+   CHECK(!oneEvent().failedEvents);
 }

@@ -59,8 +59,9 @@ namespace psibase
       // The chain's index work (psibase/IndexThreads.hpp): what runs a
       // block's index requests, at the join (BlockContext::writeRevision).
       // Null where nothing indexes: a block's index requests are numbered
-      // and kept, none is run or marked, and a received block's record is
-      // taken as it came. Used by the chain's thread only.
+      // and kept, none is run or marked, and a received block is held to
+      // the count of its record and no more. Used by the chain's thread
+      // only.
       std::shared_ptr<IndexPartition> indexPartition;
 
    };  // SystemContext
@@ -99,9 +100,10 @@ namespace psibase
       void                           addSystemContext(std::unique_ptr<SystemContext> context);
       /// A system context for the node's index work (IndexPartition): over
       /// the node's database with `cache` as its module cache, a metered
-      /// one for the services that run under gas. It keeps no traces. Not
-      /// one of the contexts getSystemContext hands out, and never given
-      /// back.
+      /// one for the services that run under gas. It keeps no traces,
+      /// whatever setTrace is told. Not one of the contexts
+      /// getSystemContext hands out, never given back, and its owner's
+      /// to destroy: the shared state keeps no pointer to it.
       std::unique_ptr<SystemContext> makeIndexContext(WasmCache cache);
    };
 }  // namespace psibase

@@ -419,6 +419,21 @@ TEST_CASE("The contexts psinode makes for index work", "[index-blocks][contexts]
    CHECK(other.get() != metered.get());
    CHECK(other.get() != plain.get());
    CHECK(!other->indexPartition);
+   // and what the node is told about those is not about these
+   node.shared->setTrace(false);
+   CHECK(!other->trace);
+   node.shared->setTrace(true);
+   CHECK(other->trace);
+   CHECK(!metered->trace);
+   CHECK(!plain->trace);
+   // An index context is its owner's to destroy: the shared state goes on
+   // without it (it walks the contexts it knows for setTrace and for the
+   // memory statistics)
+   metered.reset();
+   plain.reset();
+   node.shared->setTrace(false);
+   CHECK(!other->trace);
+   (void)node.shared->linearMemorySpan();
 }
 
 // The index work is done for a block of the chain. A block that is run
