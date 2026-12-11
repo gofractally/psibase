@@ -1,0 +1,7 @@
+# Everything a build makes.
+/target/
+/eth-relay.app/
+/eth-relay.app.new/
+/offchain/relayer/target/
+# Written by tools/configure.mjs: it holds a path of this computer.
+/.cargo/config.toml
