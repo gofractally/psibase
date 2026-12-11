@@ -15,7 +15,8 @@
 //   a_row_that_does_not_verify_is_removed_when_its_block_becomes_irreversible
 //   the_row_of_a_block_that_ends_a_change_is_kept
 //   verified_data_replaces_the_row_and_reports_only_a_row_that_does_not_verify
-// and the check at start, which has no test there.
+// and the check at start, which has no test there; and the node's own
+// count of a block's commits, which goes the way verified data goes.
 
 #include <psibase/bft.hpp>
 
@@ -26,6 +27,7 @@
 
 #include <boost/asio/io_context.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <initializer_list>
 #include <memory>
@@ -337,6 +339,60 @@ TEST_CASE("verified data replaces the row and reports only a row that does not v
    CHECK(log.count(storedDataOf(4) + replacedLine) == 1);
    CHECK(log.count(replacedLine) == 1);
    CHECK(log.count(removedLine) == 0);
+}
+
+// The node's own count of a block's commits is data the node verified, and
+// goes the way such data goes (bft.hpp, save_commit_data). Here a row that
+// does not pass the check lies under the id of block 5 when the node has
+// three commits of it: the row is the node's count afterwards, and the row
+// it wrote over is reported, once.
+TEST_CASE("the node's own count of a block's commits replaces the row and reports it",
+          "[block-data]")
+{
+   TEST_START(logger);
+   Logged          log;
+   Block4AtTheHead f;
+   auto&           node  = f.node;
+   auto&           chain = node.nodes[0].chain();
+
+   auto block5 = makeBlock(*f.block4, "b", 5);
+   node.send(block5);
+   REQUIRE(chain.get_head_state()->blockId() == block5.id());
+   REQUIRE(chain.commit_index() == 3);
+   REQUIRE(!chain.getBlockData(block5.id()).has_value());
+
+   const auto planted = confirm(5, {"b"});
+   chain.setBlockData(block5.id(), std::vector<char>{planted});
+   REQUIRE(chain.getBlockData(block5.id()) == planted);
+   REQUIRE(chain.blockDataReplaced() == 0);
+
+   node.send(makeCommit(block5, "b"));
+   node.send(makeCommit(block5, "c"));
+   node.send(makeCommit(block5, "d"));
+   REQUIRE(chain.commit_index() == 5);
+
+   const auto row = chain.getBlockData(block5.id());
+   REQUIRE(row.has_value());
+   CHECK(*row != planted);
+   {
+      const auto counted = psio::from_pssz<BlockConfirm>(*row);
+      CHECK(counted.blockNum == 5);
+      std::vector<AccountNumber> producers;
+      for (const auto& commit : counted.commits)
+         producers.push_back(commit.producer);
+      INFO("the commits counted: " << producers.size());
+      CHECK(producers.size() >= 3);
+      for (auto p : {"b", "c", "d"})
+         CHECK(std::ranges::find(producers, AccountNumber{p}) != producers.end());
+      CHECK(!counted.nextCommits.has_value());
+   }
+   CHECK(chain.blockDataReplaced() == 1);
+   CHECK(chain.blockDataRemoved() == 0);
+   CHECK(log.count(storedDataOf(5) + replacedLine) == 1);
+   CHECK(log.count(replacedLine) == 1);
+   CHECK(log.count(removedLine) == 0);
+   CHECK(chain.lightRecord(DbId::blockConfirm, 5) == *row);
+   CHECK(chain.lightRecordErrors() == 0);
 }
 
 // At start the blocks after the irreversible one are read with the row
