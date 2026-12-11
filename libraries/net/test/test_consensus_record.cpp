@@ -42,15 +42,19 @@ namespace
    template <typename C>
    struct RestartNode
    {
+      // prover: what "a" signs with until it is restarted (a test that
+      // takes its key away)
       explicit RestartNode(const std::vector<std::string_view>& producers,
-                           std::filesystem::path                recordFile = {})
+                           std::filesystem::path                recordFile = {},
+                           std::shared_ptr<psibase::Prover>     prover =
+                               std::make_shared<CompoundProver>())
       {
          std::filesystem::create_directories(dir.path);
          record = recordFile.empty() ? dir.path / "consensus-record" : recordFile;
          // "a" boots the chain itself: the one start without a record
          // that does not wait
          nodes.nodes.push_back(std::make_unique<TestNode<node_type>>(
-             ctx, AccountNumber{"a"}, std::make_shared<CompoundProver>(), TempDatabase{}, record));
+             ctx, AccountNumber{"a"}, std::move(prover), TempDatabase{}, record));
          nodes.add(AccountNumber{"main"});
          nodes.connect_all();
          boot<C>(nodes[0], producers);
@@ -3494,6 +3498,125 @@ TEST_CASE("the notice of the wait does not block on a full pipe", "[record]")
    node_type::write_record_notice(other[1], text);
    ::signal(SIGPIPE, ignored);
    ::close(other[1]);
+}
+
+// ---------------------------------------------------------------------
+// A node that is told to stop while it waits for one of these
+// ---------------------------------------------------------------------
+
+namespace
+{
+   // The producer's key, which the test takes away: from then on nothing
+   // can be signed with it. (The claims of these chains name no service,
+   // and for those an empty signature is one.)
+   struct TakenAwayKey : psibase::Prover
+   {
+      std::vector<char> prove(std::span<const char>, const Claim&) const override
+      {
+         if (gone)
+            throw std::runtime_error("the key is not here");
+         return {};
+      }
+      bool remove(const Claim&) override { return false; }
+      void get(std::vector<Claim>&) const override {}
+      void get(std::vector<ClaimKey>&) const override {}
+      bool gone = false;
+   };
+
+   // Whether the context has something left to wait for: what keeps
+   // psinode's process alive after it was told to stop. The mock clock
+   // stands, so a timer that waits goes on waiting.
+   bool somethingWaits(boost::asio::io_context& ctx)
+   {
+      ctx.poll();
+      bool result = !ctx.stopped();
+      ctx.restart();
+      return result;
+   }
+}  // namespace
+
+// The timer that announces a producer's view again (bft.hpp
+// sync_current_term) waits 30 seconds, where the producer is in a view it
+// could not announce. Here its record cannot be written, so it may sign
+// nothing. Told to stop, it does not wait for that timer, and nothing a
+// stopping node still does sets it again.
+TEST_CASE("bft: a producer that could not record its view is told to stop and waits for nothing",
+          "[bft][record][leave]")
+{
+   TEST_START(logger);
+   TempDir                   dir{"psibase-consensus-record"};
+   RestartNode<BftConsensus> node({"a", "b", "c", "d"},
+                                  dir.path / "missing" / "consensus-record");
+   for (auto producer : {"b", "c", "d"})
+      node.send(makeViewChange(producer, 4));
+   REQUIRE(node.a().current_term == 4);
+   REQUIRE(!node.waiting());
+   // It is in the view and has not said so
+   REQUIRE(node.a().is_view_outdated());
+   REQUIRE(somethingWaits(node.ctx));
+
+   node.nodes[1].async_shutdown();
+   node.a().async_shutdown();
+   CHECK(!somethingWaits(node.ctx));
+   // What announces the view, in a node that is stopping (a message that
+   // was on its way comes to this): the view is still not announced, and
+   // no timer is set for it
+   REQUIRE(node.a().is_view_outdated());
+   node.a().sync_current_term();
+   CHECK(!somethingWaits(node.ctx));
+}
+
+// The same timer where the record can be written and the view change
+// cannot be signed: the key is gone.
+TEST_CASE("bft: a producer that could not sign its view is told to stop and waits for nothing",
+          "[bft][record][leave]")
+{
+   TEST_START(logger);
+   auto                      key = std::make_shared<TakenAwayKey>();
+   RestartNode<BftConsensus> node({"a", "b", "c", "d"}, {}, key);
+   key->gone = true;
+   for (auto producer : {"b", "c", "d"})
+      node.send(makeViewChange(producer, 4));
+   REQUIRE(node.a().current_term == 4);
+   REQUIRE(!node.waiting());
+   // The view is recorded (the record says what the producer may not
+   // sign any more) and not announced
+   REQUIRE(peek(node.record).find(AccountNumber{"a"}) != nullptr);
+   REQUIRE(peek(node.record).find(AccountNumber{"a"})->term == 4);
+   REQUIRE(node.a().is_view_outdated());
+   REQUIRE(somethingWaits(node.ctx));
+
+   node.nodes[1].async_shutdown();
+   node.a().async_shutdown();
+   CHECK(!somethingWaits(node.ctx));
+   REQUIRE(node.a().is_view_outdated());
+   node.a().sync_current_term();
+   CHECK(!somethingWaits(node.ctx));
+}
+
+// A producer that began without its record waits before it signs, and a
+// timer looks once a second whether the wait is over (blocknet.hpp
+// wait_for_record). Told to stop inside the wait, it does not wait for
+// that second.
+TEST_CASE("a producer that waits for its record is told to stop and waits for nothing",
+          "[bft][record][leave]")
+{
+   TEST_START(logger);
+   BftRestart node;
+   std::filesystem::remove(node.record);
+   node.waitFor(60s);
+   node.restart();
+   REQUIRE(node.waiting());
+   node.pass(5s);
+   REQUIRE(node.waiting());
+   REQUIRE(somethingWaits(node.ctx));
+
+   node.nodes[1].async_shutdown();
+   node.a().async_shutdown();
+   CHECK(!somethingWaits(node.ctx));
+   // (the wait is not ended by the stop: the node signs nothing)
+   CHECK(node.waiting());
+   CHECK(!std::filesystem::exists(node.record));
 }
 
 TEST_CASE("consensus record: a full disk is an error, not a fault", "[.record-full-disk]")
