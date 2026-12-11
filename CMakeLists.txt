@@ -226,9 +226,24 @@ if(DEFINED WASI_SDK_PREFIX)
     # server: the code that verifies signatures is then held where the rest
     # of the project's code is, and any change to it is a commit there that
     # can be reviewed. The fork's master is upstream's history, unmodified.
+    #
+    # It is the archive of that commit, pinned by hash, and not a clone: a
+    # project fetched by git has an update step that runs on every build, and
+    # the steps after it with it, so that every build installed the library
+    # again and the services using it were linked again. (The files of the
+    # archive are those of the commit: compared with a clone when the hash
+    # was taken.)
+    set(WASM_BEARSSL_COMMIT 7bea48e5e850ab4cafbe68d3765cdaba13a86d6f)
+    set(wasm_bearssl_headers)
+    foreach(header bearssl bearssl_aead bearssl_block bearssl_ec bearssl_hash
+            bearssl_hmac bearssl_kdf bearssl_pem bearssl_prf bearssl_rand
+            bearssl_rsa bearssl_ssl bearssl_x509)
+        list(APPEND wasm_bearssl_headers <SOURCE_DIR>/inc/${header}.h)
+    endforeach()
     ExternalProject_Add(wasm-bearssl
-        GIT_REPOSITORY https://github.com/gofractally/BearSSL.git
-        GIT_TAG 7bea48e5e850ab4cafbe68d3765cdaba13a86d6f
+        URL https://github.com/gofractally/BearSSL/archive/${WASM_BEARSSL_COMMIT}.tar.gz
+        URL_HASH SHA256=8f02ff853b88477a760df9c963a3feea8fa057328f50ebdb94a7be6886b862cd
+        DOWNLOAD_NAME BearSSL-${WASM_BEARSSL_COMMIT}.tar.gz
         DEPENDS ${wasm-deps}
         PREFIX ${CMAKE_CURRENT_BINARY_DIR}/wasm/bearssl
         INSTALL_DIR ${CMAKE_CURRENT_BINARY_DIR}/wasm/deps
@@ -240,8 +255,11 @@ if(DEFINED WASI_SDK_PREFIX)
             AR=${WASI_SDK_PREFIX}/bin/llvm-ar
             BUILD=build-wasm
             "CFLAGS=${wasm_crypto_c_flags} -DBR_64=1 -DBR_INT128=1 -DBR_USE_URANDOM=0 -DBR_USE_GETENTROPY=0 -DBR_USE_UNIX_TIME=0"
-        INSTALL_COMMAND ${CMAKE_COMMAND} -E copy <SOURCE_DIR>/build-wasm/libbearssl.a <INSTALL_DIR>/lib/libbearssl.a
-        COMMAND ${CMAKE_COMMAND} -E copy_directory <SOURCE_DIR>/inc <INSTALL_DIR>/include/bearssl
+        # Files that did not change keep their time, so that building the
+        # library again to the same bytes does not link its users again.
+        INSTALL_COMMAND ${CMAKE_COMMAND} -E make_directory <INSTALL_DIR>/lib <INSTALL_DIR>/include/bearssl
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different <SOURCE_DIR>/build-wasm/libbearssl.a <INSTALL_DIR>/lib/libbearssl.a
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${wasm_bearssl_headers} <INSTALL_DIR>/include/bearssl/
     )
 
     # blst (BLS12-381 signatures) for verify-bls. A release, pinned by hash,
