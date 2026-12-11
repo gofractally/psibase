@@ -472,14 +472,19 @@ fn link_entry(
     // only once its thread has stored something, so the entry of a block
     // on a chain without index requests is what it was (a reader takes a
     // part that is not there as an empty tree).
+    //
+    // An entry that is written again (a state given to a block the store
+    // already has an entry of: a snapshot loaded over the block, a
+    // tester's `commitState`) is the state it is written with now: a part
+    // the entry has for a thread that now has stored nothing is removed,
+    // or its old rows would be read under the block's id.
     for thread in 1..DbId::NUM_INDEX_THREADS {
         let tree = &r.trees[events_tree(thread)];
+        let key = layout::block_part_key(block_id, BlockPart::EventIndex(thread as u8));
         if !tree.is_null() {
-            session.upsert_tree(
-                top_root,
-                &layout::block_part_key(block_id, BlockPart::EventIndex(thread as u8)),
-                tree,
-            )?;
+            session.upsert_tree(top_root, &key, tree)?;
+        } else if session.get_tree(&*top_root, &key)?.is_some() {
+            session.remove(top_root, &key)?;
         }
     }
     Ok(())
