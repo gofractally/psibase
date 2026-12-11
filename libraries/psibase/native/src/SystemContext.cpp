@@ -177,6 +177,25 @@ namespace psibase
       return result;
    }
 
+   std::unique_ptr<SystemContext> SharedState::makeIndexContext(WasmCache cache)
+   {
+      std::lock_guard<std::mutex> lock{impl->mutex};
+      // (an index event is ended by what it does, never by this node's
+      // clock: nothing sets a watchdog in such a context)
+      auto result = std::make_unique<SystemContext>(SystemContext{impl->db,
+                                                                  std::move(cache),
+                                                                  {},
+                                                                  impl->watchdogManager,
+                                                                  impl->sockets,
+                                                                  impl->mountpoints,
+                                                                  impl->usage,
+                                                                  impl->files,
+                                                                  impl->uiEvents,
+                                                                  false});
+      impl->allSystemContexts.push_back(result.get());
+      return result;
+   }
+
    void SharedState::addSystemContext(std::unique_ptr<SystemContext> context)
    {
       std::lock_guard<std::mutex> lock{impl->mutex};

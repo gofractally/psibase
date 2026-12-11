@@ -245,6 +245,18 @@ if(vm_default_engine STREQUAL "WASMTIME")
     target_link_libraries(IndexEventVectorsTests psibase Catch2::Catch2WithMain Threads::Threads)
     add_test(NAME IndexEventVectorsTests COMMAND IndexEventVectorsTests)
     set_tests_properties(IndexEventVectorsTests PROPERTIES TIMEOUT 300 PROCESSORS 2)
+
+    # Whole blocks with index requests (the join): the chain of five blocks
+    # the Rust node recorded, produced again here and applied to a node
+    # that never saw the producer; and what a node that follows refuses of
+    # a block's record of failed events.
+    add_executable(IndexBlockVectorsTests IndexBlockVectorsTests.cpp)
+    target_compile_definitions(IndexBlockVectorsTests PRIVATE
+        PSIBASE_INDEX_BLOCK_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/index-block-vectors.txt")
+    target_link_directories(IndexBlockVectorsTests PRIVATE ${ICU_LIBRARY_DIR})
+    target_link_libraries(IndexBlockVectorsTests psibase Catch2::Catch2WithMain Threads::Threads)
+    add_test(NAME IndexBlockVectorsTests COMMAND IndexBlockVectorsTests)
+    set_tests_properties(IndexBlockVectorsTests PROPERTIES TIMEOUT 300 PROCESSORS 2)
 endif()
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
