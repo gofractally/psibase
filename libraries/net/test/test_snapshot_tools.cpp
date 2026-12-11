@@ -1220,6 +1220,63 @@ TEST_CASE("the snapshot tools carry the events databases of index threads 1 to 3
       refused(dir.path, "events-db-" + std::to_string(db), fileOf(bytes, other),
               "Unexpected database id: " + std::to_string(db));
    }
+
+   // The node's own rows (65) come after the three. A file has such rows
+   // where the node keeps what was committed of a block of a change of
+   // consensus (a BFT chain's); this chain keeps none, so a row is put
+   // there for each block the file has of the block log, and the file is
+   // made again. (Last in this case: it writes to the node's directory.)
+   {
+      const auto own      = static_cast<std::uint32_t>(DbId::nativeSubjective);
+      const auto blockLog = static_cast<std::uint32_t>(DbId::blockLog);
+      REQUIRE(std::ranges::count_if(rows, [&](const FileRow& row) { return row.db == own; }) == 0);
+      {
+         SharedDatabase database{dir.path / "a", sizes};
+         auto           writer = database.createWriter();
+         std::size_t    put    = 0;
+         for (const auto& row : rows)
+         {
+            if (row.db != blockLog)
+               continue;
+            const auto id = BlockInfo{psio::from_pssz<Block>(row.value).header}.blockId;
+            database.kvPutSubjective(*writer, DbId::nativeSubjective,
+                                     psio::to_key(blockDataKey(id)), chars("what was committed"));
+            ++put;
+         }
+         REQUIRE(put > 0);
+      }
+      const auto withOwn = (dir.path / "a-own.snapshot").string();
+      {
+         auto [status, said] =
+             tool(dir.path, "create-snapshot", {(dir.path / "a").string(), withOwn});
+         INFO(said);
+         REQUIRE(status == 0);
+      }
+      const auto                 ownBytes = bytesOf(withOwn);
+      std::vector<std::uint32_t> order;
+      for (const auto& row : rowsOf(ownBytes))
+         if (order.empty() || order.back() != row.db)
+            order.push_back(row.db);
+      CHECK(std::ranges::count(order, own) == 1);
+      CHECK(std::ranges::is_sorted(order));
+      const auto place = [&](std::uint32_t db)
+      { return std::ranges::find(order, db) - order.begin(); };
+      REQUIRE(place(own) < static_cast<std::ptrdiff_t>(order.size()));
+      CHECK(place(first17) < place(own));
+      CHECK(place(first17 + 2) < place(own));
+      CHECK(place(own) + 1 == place(snapshot::SnapshotFooter::id));
+      // and the file is taken: the rows of the three, the signed checksum
+      const auto ownDir = dir.path / "own";
+      {
+         auto [status, said] = load(dir.path, ownDir, withOwn);
+         INFO(said);
+         REQUIRE(status == 0);
+      }
+      CHECK(headRows(ownDir, DbId::events1) == first);
+      CHECK(headRows(ownDir, DbId::events2).empty());
+      CHECK(headRows(ownDir, DbId::events3) == third);
+      CHECK(headChecksum(ownDir) == made.checksum);
+   }
 }
 
 // Each of the three alone. The roots are in what is signed and the rows
