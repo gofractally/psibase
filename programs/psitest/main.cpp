@@ -583,6 +583,43 @@ struct test_chain
       db     = {};
    }
 
+   // State deltas, as on a node (doc/consensus/state-deltas.md): the delta
+   // of every block of a test chain is made and kept beside the database,
+   // the header of a block names the delta of the block before it, and the
+   // head's entry names the head's. A directory a test wrote is one a node
+   // starts on, and its blocks have the ids a node would give them.
+   //
+   // What names the state delta of the head: what the header of the next
+   // block carries. None for a chain without a block (the first block's
+   // header has none). It is the reference in the head's entry in the fork
+   // database, whatever the state came from (a block this chain ran, or a
+   // snapshot: commitStateWithDelta). A head whose entry has none is one
+   // nothing is built on, as on a node (section 1, rule 6).
+   std::optional<psibase::StateDeltaRef> deltaOfHead()
+   {
+      std::optional<psibase::StatusRow> status;
+      {
+         psibase::Database state{sys->sharedDatabase, head};
+         auto              reading = state.startRead();
+         status = state.kvGet<psibase::StatusRow>(psibase::StatusRow::db, psibase::statusKey());
+      }
+      if (!status || !status->head || status->head->header.blockNum < 2)
+         return std::nullopt;
+      const auto& id = status->head->blockId;
+      if (auto stored = db.getDeltaRef(*writer, id))
+         return stored;
+      throw std::runtime_error("this node has no reference of the state delta of block " +
+                               psibase::loggers::to_string(id));
+   }
+
+   // The delta a block's run made is kept as its file before the block is
+   // the head, as a node keeps it (ForkDb::keepDelta)
+   void keepDelta(const psibase::Checksum256& id, const psibase::BlockContext& ctx)
+   {
+      psibase::state_delta::keepBlockDelta(psibase::state_delta::deltasDirectory(db.directory()),
+                                           id, ctx.delta);
+   }
+
    void startBlock(std::optional<psibase::BlockTime> time,
                    psibase::AccountNumber            producer,
                    psibase::TermNum                  term,
@@ -590,6 +627,8 @@ struct test_chain
    {
       // TODO: undo control
       finishBlock();
+      // (read before the block is opened: without it no block is left open)
+      auto previousDelta   = deltaOfHead();
       revisionAtBlockStart = head;
       nativeFunctions.reset();
       nativeFunctionsActionContext.reset();
@@ -599,6 +638,8 @@ struct test_chain
       vmReplayCapture.begin(db, head, name);
       blockContext =
           std::make_unique<psibase::BlockContext>(*sys, revisionAtBlockStart, writer, true);
+      blockContext->makeDelta     = true;
+      blockContext->previousDelta = std::move(previousDelta);
 
       blockContext->start(time, producer, term, commitNum);
       // A test can read back what a block emitted (takeEvents). The
@@ -666,6 +707,7 @@ struct test_chain
          nativeFunctionsActionContext.reset();
          nativeFunctionsTransactionContext.reset();
          auto [revision, blockId] = blockContext->writeRevision(NullProver{}, psibase::Claim{});
+         keepDelta(blockId, *blockContext);
          if (auto events = blockContext->takeUiEvents(blockId))
          {
             eventHub->publish(std::move(events));
@@ -781,7 +823,13 @@ struct test_chain
          }
       }
 
+      // The block is run as a node runs one it is given: its header names
+      // the delta this chain made of the block before, or it is refused
+      // before it starts, and its own delta is made
+      auto                  previousDelta = deltaOfHead();
       psibase::BlockContext ctx{*sys, head, writer, false};
+      ctx.makeDelta     = true;
+      ctx.previousDelta = std::move(previousDelta);
       ctx.start(std::move(block));
       // The row that is written is the one that was given
       ctx.storedRow = std::make_shared<const std::vector<char>>(row.begin(), row.end());
@@ -811,6 +859,7 @@ struct test_chain
       auto [revision, id] =
           ctx.writeRevision(psibase::FixedProver{{}}, *claim, next.getProdsAuthRevision());
       psibase::check(id == info.blockId, "the block run has another id than the row's header");
+      keepDelta(id, ctx);
       head = revision;
       db.setHead(*writer, revision);
       db.removeRevisions(*writer, id);  // as finishBlock: the head is irreversible

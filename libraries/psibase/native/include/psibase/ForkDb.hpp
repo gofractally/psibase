@@ -20,6 +20,7 @@
 #include <psibase/log.hpp>
 #include <psibase/serviceEntry.hpp>
 #include <psibase/stateDelta.hpp>
+#include <psibase/stateDeltaMerger.hpp>
 #include <fstream>
 #include <psio/to_hex.hpp>
 
@@ -1110,28 +1111,17 @@ namespace psibase
       bool                  stateDeltas = false;
       std::filesystem::path deltaFile(const id_type& id) const
       {
-         return systemContext->sharedDatabase.directory() / "state-deltas" /
-                (psio::to_hex(id.begin(), id.end()) + ".delta");
+         return state_delta::blockDeltaFile(
+             state_delta::deltasDirectory(systemContext->sharedDatabase.directory()), id);
       }
       void keepDelta(const id_type& id, const BlockContext& ctx)
       {
          // (a block that was opened before deltas were turned on made none)
          if (!ctx.makeDelta)
             return;
-         auto path = deltaFile(id);
-         std::filesystem::create_directories(path.parent_path());
-         auto partial = path;
-         partial += ".partial";
-         {
-            std::ofstream out{partial, std::ios::binary | std::ios::trunc};
-            out.write(reinterpret_cast<const char*>(ctx.delta.data()), ctx.delta.size());
-            out.close();
-            if (!out)
-               throw std::runtime_error("the state delta of block " +
-                                        std::to_string(getBlockNum(id)) +
-                                        " cannot be written: " + partial.string());
-         }
-         std::filesystem::rename(partial, path);
+         state_delta::keepBlockDelta(
+             state_delta::deltasDirectory(systemContext->sharedDatabase.directory()), id,
+             ctx.delta);
          deltaRefs[id] = ctx.deltaRef;
       }
       // What names the delta of `block`: what the header of the next block
