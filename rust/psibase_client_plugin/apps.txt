@@ -17,3 +17,4 @@ contacts | Contacts | Accounts you gave a name of your own, kept on this device.
 profiles | Profile | Your name and picture, as other accounts see them.
 cli | Terminal | Every app as a text screen, for people who like a keyboard.
 vserver | Resources | Your fuel, and what the network charges for it.
+appstore | App Store | Find apps, read about them, and add them to your dock.
