@@ -334,6 +334,26 @@ fn follower_of_a_cluster_on_link_b_a() {
     follow_cluster(&["relay-b-a"], ["a", "b"]);
 }
 
+/// A block sent in parts (`BlockPartsMessage`, block-sections.md, section
+/// 12) as the plain message of the same block: the two tests below take a
+/// block's message apart and change it. Nodes that both ask for parts
+/// send no `BlockMessage`, so a capture of them has only these.
+fn plain_block(message: psinode_net::Message) -> psinode_net::Message {
+    match message {
+        psinode_net::Message::BlockParts(m) => {
+            let signed = psibase::SignedBlock {
+                block: psibase::from_stored(&m.block).expect("the block of a BlockPartsMessage"),
+                signature: m.signature,
+                auxConsensusData: m.auxConsensusData,
+            };
+            psinode_net::Message::Block(psinode_net::BlockMessage {
+                block: psio::pssz::Nested::unchecked(psio::to_pssz(&signed)),
+            })
+        }
+        message => message,
+    }
+}
+
 /// One producer's commit, repeated, is not a proof of irreversibility
 /// (gofractally/psibase#2389, review notes item 0; `bft.rs` `verify_msig`,
 /// the same rule as the C++ `verifyMsig`). Every `BlockConfirm` of the BFT
@@ -369,7 +389,7 @@ fn a_proof_of_one_producer_repeated_does_not_advance_irreversibility() {
         let Ok(psinode_net::Frame::Native(message)) = psinode_net::decode_frame(&record.payload) else {
             continue;
         };
-        let message = match message {
+        let message = match plain_block(message) {
             psinode_net::Message::Prepare(_) | psinode_net::Message::Commit(_) => {
                 withheld += 1;
                 continue;
@@ -457,9 +477,10 @@ fn a_block_with_a_changed_transaction_ends_in_a_consensus_failure() {
         if peer == next {
             harness.connect(peer).unwrap();
         }
-        let Ok(psinode_net::Frame::Native(mut message)) = psinode_net::decode_frame(&record.payload) else {
+        let Ok(psinode_net::Frame::Native(message)) = psinode_net::decode_frame(&record.payload) else {
             continue;
         };
+        let mut message = plain_block(message);
         if let psinode_net::Message::Block(m) = &message {
             let mut signed = m.block.decode().unwrap();
             let id = psibase::block_id(&signed.block.header);

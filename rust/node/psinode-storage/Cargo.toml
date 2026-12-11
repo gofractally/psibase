@@ -25,3 +25,7 @@ adb = { git = "https://github.com/gofractally/psitri.git", rev = "7c82bb90" }
 # as psitri above, so the same package in the lock file: the two lines move
 # together at a pin bump (pins-agree fails on a lock with two psitri commits).
 sal = { git = "https://github.com/gofractally/psitri.git", rev = "7c82bb90" }
+# For tests/cpp_store.rs alone: a row of the block log is compared as its
+# block (psibase::from_stored), not as the bytes a node stored.
+psibase = { path = "../../psibase" }
+psio = { path = "../../../external/psio/rust/psio" }

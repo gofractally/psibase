@@ -264,6 +264,19 @@ impl Chain {
                     self.add_block(block, &name)?;
                     blocks += 1;
                 }
+                // The same block, sent in parts (block-sections.md,
+                // section 12): what two nodes that both ask for parts
+                // send each other in place of a BlockMessage.
+                Message::BlockParts(m) => {
+                    let block = SignedBlock {
+                        block: psibase::from_stored(&m.block)
+                            .map_err(|e| format!("{name}: block parts message: {e}"))?,
+                        signature: m.signature,
+                        auxConsensusData: m.auxConsensusData,
+                    };
+                    self.add_block(block, &name)?;
+                    blocks += 1;
+                }
                 Message::StateChecksum(m) => {
                     if let Some(known) = self.checksums.get(&m.blockId) {
                         if *known != m.state {

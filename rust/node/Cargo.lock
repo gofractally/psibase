@@ -2898,6 +2898,8 @@ name = "psinode-storage"
 version = "0.29.0"
 dependencies = [
  "adb",
+ "psibase",
+ "psio",
  "psitri",
  "sal",
 ]

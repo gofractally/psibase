@@ -205,11 +205,11 @@ fn check_node(capture: &Path, node: &str, snapshot: &str, mode: OpenMode) {
     // what the file carries of the block log is in the revision
     for db in [DbId::BlockLog, DbId::BlockProof] {
         for (key, value) in snapshot_rows.get(&(db as u32)).into_iter().flatten() {
-            assert_eq!(
-                database.kv_get_raw(db, key).unwrap().as_ref(),
-                Some(value),
-                "node {node} {db:?}"
-            );
+            let row = database.kv_get_raw(db, key).unwrap();
+            // (The file has the PSSZ of a block; the log has its stored
+            // form: block-sections.md, S7.)
+            let found = if db == DbId::BlockLog { row.map(|row| block_of(&row)) } else { row };
+            assert_eq!(found.as_ref(), Some(value), "node {node} {db:?}");
             reads += 1;
         }
     }
