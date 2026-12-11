@@ -305,8 +305,12 @@ namespace psibase
       static constexpr uint64_t indexCannotFail = uint64_t(1) << 4;
       static constexpr uint64_t isReplacement = uint64_t(1) << 32;
 
+      // The flags a service's code runs with are its row's and one of
+      // these (ExecutionContext, getCode). indexCannotFail is in neither:
+      // no running code is told it cannot fail. The node reads that bit
+      // from the row in native, in the state of the parent block.
       static constexpr auto chainServiceFlags =
-          isPrivileged | isVerify | allowSubjectiveMode | allowCallbackMode | indexCannotFail;
+          isPrivileged | isVerify | allowSubjectiveMode | allowCallbackMode;
       static constexpr auto localServiceFlags = isPrivileged | isReplacement;
       static constexpr auto allFlags          = chainServiceFlags | localServiceFlags;
 
