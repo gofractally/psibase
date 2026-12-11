@@ -474,3 +474,126 @@ TEST_CASE("a packed signed block without its data", "[block-data]")
                             "the bytes are not those of a signed block"));
    }
 }
+
+// What a BlockConfirm names and how many signatures it lists is read from
+// its bytes before anything is unpacked. The reader takes what the Rust
+// node's takes (psio's checked accessors there) and no more: a list whose
+// first offset is no table, a selector of an optional that is neither 0
+// nor 1.
+TEST_CASE("the counts of a block confirm are read from its bytes", "[block-data]")
+{
+   auto counts = [](const std::vector<char>& bytes) -> std::string
+   {
+      try
+      {
+         const auto c = confirmCounts(bytes);
+         return std::to_string(c.blockNum) + " " + std::to_string(c.commits) + " " +
+                (c.nextCommits ? std::to_string(*c.nextCommits) : std::string{"-"});
+      }
+      catch (std::exception& e)
+      {
+         return std::string{"refused: "} + e.what();
+      }
+   };
+   auto refused = [&](const std::vector<char>& bytes)
+   { return counts(bytes).starts_with("refused: BlockConfirm: "); };
+   CHECK(counts(confirm(4, {"a", "b", "c"})) == "4 3 -");
+   CHECK(counts(psio::to_pssz(BlockConfirm{9, by({"a"}), by({"a", "b", "c", "d", "e"})})) ==
+         "9 1 5");
+   CHECK(counts(psio::to_pssz(BlockConfirm{7, {}, std::vector<ProducerConfirm>{}})) == "7 0 0");
+   CHECK(refused(std::vector<char>(3, 1)));
+   // (bytes: the size of the fixed part; the block's number and an offset
+   // for each member that is there, from the start of the fixed part; the
+   // members)
+   auto record = [](std::initializer_list<std::uint32_t> words, std::vector<char> rest)
+   {
+      std::vector<char> result;
+      for (std::uint32_t word : words)
+         for (int i = 0; i < 4; ++i)
+            result.push_back(static_cast<char>(word >> (8 * i)));
+      result.insert(result.end(), rest.begin(), rest.end());
+      return result;
+   };
+   // no commits, and no place for nextCommits
+   CHECK(counts(record({8, 5, 8}, {})) == "5 0 -");
+   // nextCommits: absent by its selector, there and empty
+   CHECK(counts(record({12, 5, 12, 12}, {0})) == "5 0 -");
+   CHECK(counts(record({12, 5, 12, 12}, {1})) == "5 0 0");
+   // a selector that is neither, an absent one with bytes after it, none
+   CHECK(refused(record({12, 5, 12, 12}, {2})));
+   CHECK(refused(record({12, 5, 12, 12}, {0, 0})));
+   CHECK(refused(record({12, 5, 12, 12}, {})));
+   // a list whose first offset is 0, is not of whole offsets, is past its end
+   CHECK(refused(record({8, 5, 8}, {0, 0, 0, 0})));
+   CHECK(refused(record({8, 5, 8}, {6, 0, 0, 0, 0, 0, 0, 0})));
+   CHECK(refused(record({8, 5, 8}, {8, 0, 0, 0})));
+   CHECK(refused(record({12, 5, 12, 12}, {1, 0, 0, 0, 0})));
+   // a fixed part without the block's number, without commits, with half
+   // an offset, longer than the bytes
+   CHECK(refused(record({0}, {})));
+   CHECK(refused(record({4, 5}, {})));
+   CHECK(refused(record({10, 5, 10}, {0, 0})));
+   CHECK(refused(record({16, 5, 12, 12}, {})));
+   // an offset into the fixed part, past the end, after the next member's
+   CHECK(refused(record({8, 5, 4}, {})));
+   CHECK(refused(record({8, 5, 9}, {})));
+   CHECK(refused(record({12, 5, 13, 12}, {0})));
+   // What the reader says of bytes a node makes is what unpacking them says
+   for (const auto& made :
+        {BlockConfirm{3, by({"b", "c", "d"}), std::nullopt},
+         BlockConfirm{4, by({"b", "c", "d"}), by({"b", "c", "e"})},
+         BlockConfirm{0xfffffffe, {}, std::nullopt},
+         BlockConfirm{6, {ProducerConfirm{AccountNumber{"b"}, std::vector<char>(70, 9)}},
+                      std::vector<ProducerConfirm>{}}})
+   {
+      const auto bytes = psio::to_pssz(made);
+      const auto c     = confirmCounts(bytes);
+      CHECK(c.blockNum == made.blockNum);
+      CHECK(c.commits == made.commits.size());
+      CHECK(c.nextCommits.has_value() == made.nextCommits.has_value());
+      if (made.nextCommits && c.nextCommits)
+         CHECK(*c.nextCommits == made.nextCommits->size());
+   }
+}
+
+// The id of block `num` on the chain of a block is taken from that
+// block's own ancestry: for a block on a fork that is not the best chain
+// it is the fork's block, where the node's chain has another block at
+// that number.
+TEST_CASE("the id of an ancestor is taken from the block's own chain", "[block-data]")
+{
+   TEST_START(logger);
+   Block4AtTheHead f;
+   auto&           node  = f.node;
+   auto&           chain = node.nodes[0].chain();
+   const auto      id2   = chain.get_block_id(2);
+   auto            block5 = makeBlock(*f.block4, "b", 5);
+   auto            block6 = makeBlock(block5, "b", 5);
+   auto            block7 = makeBlock(block6, "b", 5);
+   node.send(block5);
+   node.send(block6);
+   node.send(block7);
+   REQUIRE(chain.get_head_state()->blockId() == block7.id());
+   // The fork, one block shorter: another block 5, and a block 6 on it
+   auto five = makeSibling(block5);
+   auto six  = makeBlock(five, "b", 5);
+   node.send(five);
+   node.send(six);
+   REQUIRE(chain.get_head_state()->blockId() == block7.id());
+   REQUIRE(chain.get_block_id(5) == block5.id());
+   REQUIRE(chain.get_block_id(6) == block6.id());
+   const auto* state = chain.get_state(six.id());
+   REQUIRE(state != nullptr);
+   CHECK(ancestorId(chain, state, 6) == six.id());
+   CHECK(ancestorId(chain, state, 5) == five.id());
+   CHECK(ancestorId(chain, state, 4) == f.block4->id());
+   CHECK(ancestorId(chain, state, 3) == f.block3->id());
+   // (below the irreversible block the chain is one)
+   CHECK(ancestorId(chain, state, 2) == id2);
+   CHECK_THROWS_WITH(ancestorId(chain, state, 7), "blockNum out of range");
+   // and of a block of the best chain
+   const auto* best = chain.get_state(block7.id());
+   REQUIRE(best != nullptr);
+   CHECK(ancestorId(chain, best, 6) == block6.id());
+   CHECK(ancestorId(chain, best, 5) == block5.id());
+}
