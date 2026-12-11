@@ -1,7 +1,7 @@
 # Reassembles the psizam test fixtures and compares them with the checked-in
 # modules. Run by the PsizamFixtureTests test.
 file(MAKE_DIRECTORY "${WORK_DIR}")
-foreach(fixture policy service debug-service index-service)
+foreach(fixture policy service debug-service index-service index-root-service index-call-service)
     set(built "${WORK_DIR}/psizam-${fixture}.wasm")
     # The debugging tests look for the service's function names.
     set(names)
