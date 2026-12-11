@@ -236,6 +236,44 @@ namespace psibase
       return packedBlockHeaderBytes(packedSignedBlockBlockBytes(signedBlock));
    }
 
+   std::vector<char> packedSignedBlockWithoutData(std::span<const char> signedBlock)
+   {
+      const char* const what = "the bytes are not those of a signed block";
+      auto              le32 = [&](std::size_t at) -> std::size_t
+      {
+         if (signedBlock.size() < 4 || at > signedBlock.size() - 4)
+            abortMessage(what);
+         std::uint32_t value;
+         std::memcpy(&value, signedBlock.data() + at, 4);
+         return value;
+      };
+      const std::size_t fixed = le32(0);
+      const auto        body  = signedBlock.subspan(4);
+      const auto        block = packedSignedBlockBlockBytes(signedBlock);
+      const std::size_t start = le32(8);
+      // (the signature ends where the data begins, or where the record
+      // does if it has no data)
+      const std::size_t end = fixed >= 12 ? le32(12) : body.size();
+      if (start > end || end > body.size())
+         abortMessage(what);
+      const auto        signature = body.subspan(start, end - start);
+      std::vector<char> packed;
+      packed.reserve(12 + block.size() + signature.size());
+      auto put32 = [&](std::size_t value)
+      {
+         const std::uint32_t v = static_cast<std::uint32_t>(value);
+         char                bytes[4];
+         std::memcpy(bytes, &v, 4);
+         packed.insert(packed.end(), bytes, bytes + 4);
+      };
+      put32(8);
+      put32(8);
+      put32(8 + block.size());
+      packed.insert(packed.end(), block.begin(), block.end());
+      packed.insert(packed.end(), signature.begin(), signature.end());
+      return packed;
+   }
+
    std::optional<PackedStatusHead> packedStatusHead(std::span<const char> row)
    {
       static constexpr const char* notARow = "the bytes are not those of a status row";
