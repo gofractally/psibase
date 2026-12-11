@@ -39,6 +39,6 @@ It has no service on the chain and keeps nothing there.
 Taken from the app running on a test chain, on Testnet4, by its browser walk
 (`tests/browser.mjs`); the coins are test coins.
 
-![The balance and activity of a wallet that has received a payment](img/1-balance.png)
-![Receiving: an address as a QR code and as text](img/2-receive.png)
-![A payment that has been sent](img/3-sent.png)
+![The balance and activity of a wallet that has received a payment](img/screenshot-1.png)
+![Receiving: an address as a QR code and as text](img/screenshot-2.png)
+![A payment that has been sent](img/screenshot-3.png)
