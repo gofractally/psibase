@@ -534,6 +534,12 @@ int main(int argc, const char* const* argv)
    }
    std::string_view   out_path = argv[1];
    auto               in_path  = argv[2];
+   // A load that fails leaves nothing of its own in the place it was
+   // given: the directory is removed if this call makes it, and from a
+   // directory that is there, what this call adds to it. (A database that
+   // is in it is as it was: nothing is made its head before the end.) The
+   // tester does it when this program has ended.
+   raw::removeOnFailure(out_path.data(), out_path.size());
    psibase::TestChain chain(out_path, O_CREAT | O_RDWR);
    auto               handle = chain.nativeHandle();
    auto          oldStatus   = chain.kvGet<psibase::StatusRow>(DbId::native, psibase::statusKey());
