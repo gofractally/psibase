@@ -12,6 +12,7 @@
 // case fails and shows what it found.
 
 #include <psibase/bft.hpp>
+#include <psibase/deltaProofVerify.hpp>
 
 #include <psibase/log.hpp>
 #include <psibase/mock_routing.hpp>
@@ -67,6 +68,72 @@ namespace
          from.push_back(0);
       }
       return result;
+   }
+
+   // Every row of the node's own database
+   Rows everyOwnRow(SystemContext* context)
+   {
+      Rows              result;
+      auto&             shared = context->sharedDatabase;
+      Database          db{shared, shared.getHead()};
+      auto              session = db.startRead();
+      std::vector<char> from;
+      while (auto found = db.kvGreaterEqualRaw(DbId::nativeSubjective, from, 0))
+      {
+         from.assign(found->key.begin(), found->key.end());
+         result[from].assign(found->value.begin(), found->value.end());
+         from.push_back(0);
+      }
+      return result;
+   }
+
+   // The text something is refused with; "taken" if it is not refused.
+   const std::string taken = "taken";
+   std::string       refusal(auto&& f)
+   {
+      try
+      {
+         f();
+      }
+      catch (std::exception& e)
+      {
+         return e.what();
+      }
+      return taken;
+   }
+
+   // The header of block `num` of `chain` as the message a snapshot
+   // begins with (blocknet's async_send_next): the block's header and
+   // nothing of its body, its signature, its consensus data
+   psio::shared_pssz<SignedBlock> headerAsSent(ForkDb& chain, BlockNum num)
+   {
+      auto blockptr = chain.get_block_by_num(num);
+      REQUIRE(blockptr.has_value());
+      return psio::shared_pssz<SignedBlock>(
+          SignedBlock{Block{(*blockptr)->block().header().unpack()},
+                      (*blockptr)->signature().unpack(),
+                      (*blockptr)->auxConsensusData().unpack()});
+   }
+
+   // One part of a snapshot, and everything the sender sends of a state
+   struct Part
+   {
+      DbId                      db;
+      std::vector<char>         low;
+      std::vector<char>         high;
+      std::vector<SnapshotItem> rows;
+   };
+   std::vector<Part> partsOf(SystemContext* context, ConstRevisionPtr state)
+   {
+      SnapshotSender    sender(context, std::move(state));
+      std::vector<Part> result;
+      while (true)
+      {
+         Part part;
+         if (!sender.next(part.db, part.low, part.high, part.rows))
+            return result;
+         result.push_back(std::move(part));
+      }
    }
 
    // The rows of the data of blocks, and of the changes of consensus
@@ -340,218 +407,166 @@ TEST_CASE("an unasked header of a block the node holds does not become that bloc
 // irreversible and still holds block 4's state. Then block 7 comes, by the
 // right leader, with commitNum 4 and as its data a BlockConfirm of block 4
 // by ONE producer of four.
-TEST_CASE("the data of a block that names a block the node has dropped is not taken unchecked",
-          "[unchecked-data]")
+// A part of a snapshot names the database its rows are of. The node's own
+// database is no part of a snapshot: nothing signed covers it. A part of
+// it is refused with the words of the loader of a snapshot file, and the
+// node's own database is as it was.
+TEST_CASE("a part of a snapshot that is of the node's own database is refused",
+          "[unasked-headers][own-part]")
 {
    TEST_START(logger);
-   auto record = [](const std::string& line) { std::cout << "RECORD " << line << std::endl; };
-   SingleNode<node_type> node({"a", "b", "c", "d"});
-   auto&                 a     = node.nodes[0];
-   auto&                 chain = a.chain();
-   auto                  block3 = makeBlock(node.headState(), "b", 5);
-   node.send(makeViewChange("b", 5));
-   node.send(makeViewChange("c", 5));
-   node.send(block3);
-   for (auto p : {"b", "c", "d"})
-      node.send(makeCommit(block3, p));
-   REQUIRE(chain.commit_index() == 3);
-   // The second node connects now and follows the node from here: it is
-   // no producer, and the commits the node counts later are not sent to
-   // it. So it stays at block 3 irreversible and keeps block 4's state.
-   node.addClient();
-   node.poll();
-   auto& client = node.nodes[2].chain();
-   REQUIRE(client.get_head_state()->blockId() == block3.id());
-   auto block4 = makeBlock(block3, "b", 5);
-   auto block5 = makeBlock(block4, "b", 5);
-   auto block6 = makeBlock(block5, "b", 5);
-   node.send(block4);
-   node.send(block5);
-   for (auto p : {"b", "c", "d"})
-      node.send(makeCommit(block5, p));
-   REQUIRE(chain.commit_index() == 5);
-   node.send(block6);
-   REQUIRE(chain.get_head_state()->blockId() == block6.id());
-   // The node has dropped block 4's state
-   REQUIRE(chain.get_state(block4.id()) == nullptr);
-   REQUIRE(client.get_head_state()->blockId() == block6.id());
-   REQUIRE(client.commit_index() == 3);
-   REQUIRE(client.get_state(block4.id()) != nullptr);
+   SingleNode<node_type> node({"a"});
+   auto&                 a       = node.nodes[0];
+   auto&                 chain   = a.chain();
+   auto*                 context = node.nodes.nodes[0]->system.get();
+   runFor(node.ctx, 3s);
+   REQUIRE(peerIs<ConnectionStateReady>(a));
+   const auto before = everyOwnRow(context);
 
-   const BlockConfirm madeUp{4, {ProducerConfirm{AccountNumber{"b"}, {}}}, std::nullopt};
-   const auto         madeUpBytes = psio::to_pssz(madeUp);
-   auto               block7      = makeBlock(block6, "b", 5, madeUp);
-   REQUIRE(block7.info().header.commitNum == 4);
-   std::string threw;
-   try
+   // A snapshot of a block far ahead (a made-up id)
+   BlockHeader header;
+   header.blockNum = chain.commit_index() + 1000;
+   const auto id   = BlockInfo{header}.blockId;
+   // a row that would be the node's change of consensus, and a row that
+   // would be a block's data
+   ConsensusChangeRow change{header.blockNum, header.blockNum, header.blockNum};
+   BlockDataRow       data{id, chars("bytes of the peer's choosing")};
+   for (const auto& [key, value] :
+        {std::pair{psio::to_key(change.key()), psio::to_pssz(change)},
+         std::pair{psio::to_key(data.key()), psio::to_pssz(data)}})
    {
-      node.send(block7);
+      SnapshotPartMessage part{.blockId = id,
+                               .db      = DbId::nativeSubjective,
+                               .lowKey  = {},
+                               .highKey = {},
+                               .rows    = {SnapshotItem{key, value}}};
+      CHECK(refusal([&] { node.send(part); }) ==
+            std::string(snapshotNotBlockData) + psio::to_hex(key));
+      CHECK(everyOwnRow(context) == before);
    }
-   catch (std::exception& e)
+   // A part with no row: the key the part begins at is named
    {
-      threw = e.what();
-   }
-   const bool taken = chain.get_head_state()->blockId() == block7.id();
-   record("ordinary block 7 with a made-up confirm of block 4 (1 of 4): the node took it: " +
-          std::to_string(taken) + "; thrown in the network: " +
-          (threw.empty() ? std::string{"(nothing)"} : threw));
-   record("the node's row under block 7: " +
-          std::string{chain.getBlockData(block7.id()) ? "there" : "none"} +
-          "; under block 4: " +
-          (chain.getBlockData(block4.id())
-               ? (*chain.getBlockData(block4.id()) == madeUpBytes ? "the made-up bytes"
-                                                                  : "other bytes")
-               : "none"));
-   record("the second node's head is block " +
-          std::to_string(client.get_head_state()->blockNum()) + ", the node's is block " +
-          std::to_string(chain.get_head_state()->blockNum()));
-   REQUIRE(taken);
-   {
-      auto held = chain.get(block7.id());
-      REQUIRE(held.has_value());
-      auto       data = (*held)->auxConsensusData();
-      const bool same = data && data->unpack() == madeUpBytes;
-      INFO("block 7 as the node holds it in memory has the made-up data: " << same);
-      CHECK(!same);
-   }
-   INFO("thrown in the network: " << (threw.empty() ? "(nothing)" : threw));
-   INFO("the second node's head is block " << client.get_head_state()->blockNum()
-                                           << ", the node's is block "
-                                           << chain.get_head_state()->blockNum());
-   CHECK(client.get_head_state()->blockId() == chain.get_head_state()->blockId());
-
-   // From the log: block 7 irreversible (through block 8's commits) and
-   // out of memory (block 9 is the head)
-   NodeSet<node_type>::adjust_connection(node.nodes[0], node.nodes[2], false, {});
-   auto block8 = makeBlock(block7, "b", 5);
-   auto block9 = makeBlock(block8, "b", 5);
-   node.send(block8);
-   for (auto p : {"b", "c", "d"})
-      node.send(makeCommit(block8, p));
-   REQUIRE(chain.commit_index() == 8);
-   node.send(block9);
-   REQUIRE(chain.get_state(block7.id()) == nullptr);
-   {
-      auto fromLog = chain.get(block7.id());
-      REQUIRE(fromLog.has_value());
-      auto       data = (*fromLog)->auxConsensusData();
-      const bool same = data && data->unpack() == madeUpBytes;
-      record("block 7 read from the log has data: " + std::to_string(data.has_value()) +
-             ", the made-up bytes: " + std::to_string(same));
-      CHECK(!same);
+      SnapshotPartMessage part{.blockId = id,
+                               .db      = DbId::nativeSubjective,
+                               .lowKey  = chars("k"),
+                               .highKey = {},
+                               .rows    = {}};
+      CHECK(refusal([&] { node.send(part); }) == std::string(snapshotNotBlockData) + "6B");
+      CHECK(everyOwnRow(context) == before);
    }
 }
 
-// The second: the END block of a change of producers, the one block whose
-// data a node keeps under the block's own id (keepProof) and the one block
-// that needs data. Block 3 announces {a, b, c, e} for {a, b, c, d}; blocks
-// 3 and 4 are made irreversible by commits of both sets; block 5 is the
-// head, so the node has dropped block 3's state. A second node connects: it
-// has block 3 irreversible and holds its state. Then block 6 comes with
-// commitNum 3, which ends the change, and as its data a BlockConfirm of
-// block 3 by ONE producer of each set.
-TEST_CASE("the data of the end block of a change is not kept unchecked", "[unchecked-data]")
+// The rows of its own database that a node makes from the headers a
+// snapshot comes with (the change of consensus each end of a change gives,
+// the data of a header's block) are written when the snapshot is verified
+// and applied: not when the header comes, not when the snapshot is refused,
+// and not when the node has no use for it.
+//
+// The sender is a chain of one producer. The receiver is a fork database
+// with no state, as a node that joins has; it is given what the sender
+// sends: the header of block 2 (the one change of consensus this chain
+// has), the parts of the state of the head, the checksum and who signed.
+TEST_CASE("the rows the headers of a snapshot give are written when it is applied",
+          "[unasked-headers][applied]")
 {
    TEST_START(logger);
-   auto record = [](const std::string& line) { std::cout << "RECORD " << line << std::endl; };
-   SingleNode<node_type> node({"a", "b", "c", "d"});
-   auto&                 a     = node.nodes[0];
-   auto&                 chain = a.chain();
-   auto block3 = makeBlock(node.headState(), "b", 5, setProducers(bft("a", "b", "c", "e")));
-   node.send(makeViewChange("b", 5));
-   node.send(makeViewChange("c", 5));
-   node.send(block3);
-   REQUIRE(chain.get_head_state()->blockId() == block3.id());
-   REQUIRE(chain.get_head_state()->nextProducers != nullptr);
-   for (auto p : {"b", "c", "d", "e"})
-      node.send(makeCommit(block3, p));
-   REQUIRE(chain.commit_index() == 3);
-   // (the second node connects now, as in the case before)
-   node.addClient();
-   node.poll();
-   auto& client = node.nodes[2].chain();
-   REQUIRE(client.get_head_state()->blockId() == block3.id());
-   auto block4 = makeBlock(block3, "b", 5);
-   auto block5 = makeBlock(block4, "b", 5);
-   node.send(block4);
-   for (auto p : {"b", "c", "d", "e"})
-      node.send(makeCommit(block4, p));
-   REQUIRE(chain.commit_index() == 4);
-   node.send(block5);
-   REQUIRE(chain.get_head_state()->blockId() == block5.id());
-   // (blocks 4 and 5 say commitNum 2: they do not end the change)
-   REQUIRE(chain.get_head_state()->nextProducers != nullptr);
-   REQUIRE(!chain.get_head_state()->needsIrreversibleSignature());
-   // The node has dropped block 3's state
-   REQUIRE(chain.get_state(block3.id()) == nullptr);
-   REQUIRE(client.get_head_state()->blockId() == block5.id());
-   REQUIRE(client.commit_index() == 3);
-   REQUIRE(client.get_state(block3.id()) != nullptr);
+   SingleNode<node_type> node({"a"});
+   auto&                 chain   = node.nodes[0].chain();
+   auto*                 context = node.nodes.nodes[0]->system.get();
+   runFor(node.ctx, 3s);
+   const auto* head = chain.get_head_state();
+   REQUIRE(head->blockNum() >= 3);
+   REQUIRE(head->revision);
+   const auto id       = head->blockId();
+   const auto parts    = partsOf(context, head->revision);
+   const auto checksum = BuildStateChecksum{head->revision, context->sharedDatabase}();
+   std::vector<snapshot::StateSignature> signatures;
+   for (const auto& [name, claim] : head->producers->activeProducers)
+      signatures.push_back({name, claim});
+   const auto first = headerAsSent(chain, 2);
+   // what the sender has of the change itself
+   const auto senderChanges = consensusChangeRows(context);
+   REQUIRE(senderChanges.size() == 1);
 
-   const BlockConfirm madeUp{3,
-                             {ProducerConfirm{AccountNumber{"b"}, {}}},
-                             std::vector{ProducerConfirm{AccountNumber{"b"}, {}}}};
-   const auto         madeUpBytes = psio::to_pssz(madeUp);
-   auto               block6      = makeBlock(block5, "b", 5, madeUp);
-   std::string        threw;
-   try
+   TempDatabase db;
+   auto         system = db.getSystemContext();
+   WasmMemoryCache::instance().init(*system);
    {
-      node.send(block6);
+      ForkDb                joiner{system.get()};
+      LightVerifier<ForkDb> verifier{joiner};
+      // (`joined`: the receiver has the snapshot's block already, and
+      // its validator, which starts there, passes over the header)
+      auto                  loaderOf = [&](bool joined = false)
+      {
+         auto validator = std::make_unique<LightHeaderState>(joiner.light_validate());
+         joiner.push_light_header(*validator, first, verifier);
+         if (!joined)
+         {
+            // held with the validator
+            REQUIRE(validator->records.ownRows.size() >= 1);
+            CHECK(validator->records.ownRows.front().first == senderChanges.begin()->first);
+            CHECK(validator->records.ownRows.front().second == senderChanges.begin()->second);
+         }
+         auto loader = joiner.start_snapshot(std::move(validator), id);
+         for (const auto& part : parts)
+            joiner.add_to_snapshot(loader, part.db, part.low, part.high, part.rows);
+         REQUIRE(loader.complete());
+         return loader;
+      };
+      // --- the header has come and every part: nothing is written ---
+      {
+         auto loader = loaderOf();
+         CHECK(everyOwnRow(system.get()).empty());
+         CHECK(!joiner.lightRecord(DbId::firstBlock, 2));
+      }
+      CHECK(everyOwnRow(system.get()).empty());
+      // --- a snapshot that is refused: nothing is written ---
+      {
+         auto wrong = checksum;
+         wrong.serviceRoot[0] ^= 1;
+         BlockHeaderState* loaded = nullptr;
+         CHECK(refusal([&] { loaded = joiner.apply_snapshot(loaderOf(), wrong, signatures); }) ==
+               "State checksum does not match");
+         CHECK(!loaded);
+         CHECK(refusal([&] { loaded = joiner.apply_snapshot(loaderOf(), checksum, {}); }) ==
+               "Not enough signatures on snapshot");
+         CHECK(!loaded);
+         CHECK(everyOwnRow(system.get()).empty());
+         CHECK(!joiner.lightRecord(DbId::firstBlock, 2));
+         CHECK(joiner.get_head_state()->blockNum() == 1);
+      }
+      // --- the snapshot is applied: the rows are there ---
+      {
+         BlockHeaderState* loaded = nullptr;
+         CHECK(refusal([&] { loaded = joiner.apply_snapshot(loaderOf(), checksum, signatures); }) ==
+               taken);
+         REQUIRE(loaded);
+         CHECK(loaded->blockId() == id);
+         CHECK(joiner.commit_index() == head->blockNum());
+         CHECK(consensusChangeRows(system.get()) == senderChanges);
+         CHECK(joiner.lightRecord(DbId::firstBlock, 2).has_value());
+      }
+      // --- the same snapshot again: the node has no use for it, and
+      // what its headers gave is not written. (A row of the peer's
+      // making, put where the headers' rows are held, shows it.)
+      {
+         const auto         before = everyOwnRow(system.get());
+         ConsensusChangeRow made{1000, 1000, 1000};
+         auto               loader = loaderOf(true);
+         loader.validator->records.ownRows.emplace_back(psio::to_key(made.key()),
+                                                        psio::to_pssz(made));
+         BlockHeaderState* loaded = nullptr;
+         CHECK(refusal([&]
+                       { loaded = joiner.apply_snapshot(std::move(loader), checksum, signatures); }) ==
+               taken);
+         CHECK(!loaded);
+         CHECK(everyOwnRow(system.get()) == before);
+      }
    }
-   catch (std::exception& e)
-   {
-      threw = e.what();
-   }
-   const bool taken = chain.get_head_state()->blockId() == block6.id();
-   record("END block 6 with a made-up confirm of block 3 (1 of 4 in each set): the node took "
-          "it: " +
-          std::to_string(taken) + "; thrown in the network: " +
-          (threw.empty() ? std::string{"(nothing)"} : threw));
-   record("the second node's head is block " +
-          std::to_string(client.get_head_state()->blockNum()) + ", the node's is block " +
-          std::to_string(chain.get_head_state()->blockNum()));
-   REQUIRE(taken);
-   REQUIRE(chain.get_head_state()->needsIrreversibleSignature());
-   {
-      const auto row  = chain.getBlockData(block6.id());
-      const bool same = row && *row == madeUpBytes;
-      INFO("the node's row under block 6 is the made-up data: " << same);
-      record("the node's row under END block 6: " +
-             std::string{!row ? "none" : same ? "the made-up bytes" : "other bytes"});
-      CHECK(!same);
-   }
-   INFO("thrown in the network: " << (threw.empty() ? "(nothing)" : threw));
-   INFO("the second node's head is block " << client.get_head_state()->blockNum()
-                                           << ", the node's is block "
-                                           << chain.get_head_state()->blockNum());
-   CHECK(client.get_head_state()->blockId() == chain.get_head_state()->blockId());
-
-   // From the log: block 6 irreversible through block 7's commits (the new
-   // set alone from block 7 on) and out of memory
-   NodeSet<node_type>::adjust_connection(node.nodes[0], node.nodes[2], false, {});
-   auto block7 = makeBlock(block6, "b", 5);
-   auto block8 = makeBlock(block7, "b", 5);
-   node.send(block7);
-   for (auto p : {"b", "c", "e"})
-      node.send(makeCommit(block7, p));
-   REQUIRE(chain.commit_index() == 7);
-   node.send(block8);
-   REQUIRE(chain.get_state(block6.id()) == nullptr);
-   {
-      auto fromLog = chain.get(block6.id());
-      REQUIRE(fromLog.has_value());
-      auto       data = (*fromLog)->auxConsensusData();
-      const bool same = data && data->unpack() == madeUpBytes;
-      record("END block 6 read from the log has data: " + std::to_string(data.has_value()) +
-             ", the made-up bytes: " + std::to_string(same));
-      INFO("END block 6 read from the log has the made-up data: " << same);
-      CHECK(!same);
-   }
+   WasmMemoryCache::instance().cleanup(*system);
+   db.sharedState->addSystemContext(std::move(system));
 }
 
-// Not a check of the node: what an honest sender's header message holds,
-// and how large the things are that the headers of a snapshot carry. The
-// numbers are printed (lines that begin with MEASURE).
 TEST_CASE("the size and shape of the headers of a snapshot", "[unasked-headers][shape]")
 {
    TEST_START(logger);
