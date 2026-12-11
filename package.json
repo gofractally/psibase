@@ -25,6 +25,7 @@
             "packages/user/Bridge/ui",
             "packages/user/Relay/ui",
             "packages/user/Contacts/ui",
+            "packages/user/Mining/ui",
             "packages/user/Profiles/ui",
             "packages/user/Www/ui",
             "packages/user/Cli/ui",

@@ -469,7 +469,7 @@ ExternalProject_Add(SupervisorWasm
 # Each app's `/client/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client/client-plugin.wasm`.
-set(CLIENT_PLUGIN_APPS Tokens:tokens Symbol:symbol Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Contacts:contacts Relay:relay Bridge:bridge)
+set(CLIENT_PLUGIN_APPS Tokens:tokens Symbol:symbol Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Contacts:contacts Relay:relay Bridge:bridge Mining:mining)
 set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
@@ -520,6 +520,10 @@ endforeach()
 # The web terminal's shell, `cli`'s `/cli-host.wasm` (packages/user/Cli/host):
 # clpsi's screen code and its navigation, for the page.
 set(CLI_HOST_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/host/dist/cli-host.wasm)
+# The mining page's miner, `mining`'s `/miner.wasm` (packages/user/Mining/miner,
+# gofractally/psibase#2506): a module that imports nothing, which the page's
+# background threads load. It goes beside the app's client plugin.
+set(MINING_MINER_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Mining/client-plugin/dist/miner.wasm)
 ExternalProject_Add(ClientPlugins
     SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/packages/user
     CONFIGURE_COMMAND   ""
@@ -537,7 +541,9 @@ ExternalProject_Add(ClientPlugins
     ${CLI_VIEW_COPIES}
     COMMAND             ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/host/dist
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/cli_host.wasm ${CLI_HOST_FILE}
-    BUILD_BYPRODUCTS    ${CLIENT_PLUGIN_FILES} ${CONTACTS_CLI_VIEW_FILE} ${WWW_CLIENT_PLUGIN_FILE} ${WWW_CLI_VIEW_FILE} ${IPFS_CLI_VIEW_FILE} ${CLI_VIEW_FILES} ${CLI_HOST_FILE}
+    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p mining-miner
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/mining_miner.wasm ${MINING_MINER_FILE}
+    BUILD_BYPRODUCTS    ${MINING_MINER_FILE} ${CLIENT_PLUGIN_FILES} ${CONTACTS_CLI_VIEW_FILE} ${WWW_CLIENT_PLUGIN_FILE} ${WWW_CLI_VIEW_FILE} ${IPFS_CLI_VIEW_FILE} ${CLI_VIEW_FILES} ${CLI_HOST_FILE}
     BUILD_ALWAYS        1
     INSTALL_COMMAND     ""
 )
@@ -944,6 +950,17 @@ cargo_psibase_package(
     TARGET_DIR ${USER_WORKSPACE_TARGET}
     DEPENDS ${AppStore_js_DEP} ClientPlugins
 )
+
+# Merged mining of PSI (gofractally/psibase#2506): the `mining` service and
+# its query service, with its page (packages/user/Mining/ui), its client
+# plugin and the page's miner as its site's files. In no default package set.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/Mining.psi
+    PATH packages/user/Mining
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ${Mining_js_DEP}
+)
+add_dependencies(Mining_ext ClientPlugins)
 
 # The escrow demo over tokens (gofractally/psibase#2410).
 cargo_psibase_package(
@@ -1994,7 +2011,7 @@ endfunction()
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle Nft Nop Minimal Packages Permissions Producers Profiles Relay RelayTest SingleProd TestDefault HttpServer Registry
-    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow AppStore Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault BtcWallet Config
+    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault BtcWallet Config
     XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -2035,6 +2052,7 @@ install(
           ${SERVICE_DIR}/Ipfs.psi
           ${SERVICE_DIR}/AppStore.psi
           ${SERVICE_DIR}/Escrow.psi
+          ${SERVICE_DIR}/Mining.psi
           ${SERVICE_DIR}/Bridge.psi
           ${SERVICE_DIR}/Host.psi
           ${SERVICE_DIR}/HostLoginPrompt.psi

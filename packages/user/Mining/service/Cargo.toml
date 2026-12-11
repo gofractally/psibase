@@ -16,6 +16,11 @@ data = [
     { src = "../client-plugin/dist", dst = "/" },
 ]
 postinstall = [
+    # THE QUERIES ARE ANSWERED WITH NO SESSION: the pool-facing program
+    # (rust/psibase_mining_proxy) asks them and cannot sign in, and all
+    # they answer is in the service's public actions and events. So this
+    # account's host is public (as relay's).
+    { sender = "mining", service = "http", method = "setPublic", data = { isPublic = true } },
     # The page's background threads load `/miner.wasm`: `script-src` allows
     # compiling WebAssembly ('wasm-unsafe-eval'), and `worker-src` this
     # site's own worker file. The pages may hold the key vault's frame and
