@@ -1926,6 +1926,8 @@ const onDevice = (user: string) => {
     fuelNow: () => (carry ? carry.ask(FUEL_APP, "fuel") : Promise.resolve(null)),
     /** The settings file read again now (as coming back to the page does). */
     syncSettings: () => syncSettings(),
+    /** The settings file's bytes as the account's files keep them (hex: the vault's sealed bytes, nothing readable), or null: for a walk on a node that answers no reader without a session. */
+    settingsFile: () => (carry ? carry.ask(DOCK_APP, "settings_read") : Promise.resolve(null)),
     /** How the account chose things to look ("dark", "auto", "light"), and the scheme that comes to on this device. */
     get appearance() {
         return preferences.current.appearance;

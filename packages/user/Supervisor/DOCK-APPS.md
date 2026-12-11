@@ -406,13 +406,21 @@ const settings = openSettings({
    (`@<user>/apps/home/preferences`: the dock's Settings is the one place
    they are chosen). Another app cannot read that file, by design; it asks
    the library. On a device where the dock has not run for the account, a
-   page at its own address has no cookie: the library asks the Supervisor's
-   frame (`user-preferences`), which fetches the dock's file, has the vault
-   open it as the dock's data of the account the page is signed in as, and
-   answers ONLY the preferences (`appearance`), which the library keeps in
-   the network's cookie. That page's first picture may be the device's own
-   scheme; every page after it is right from its first frame.
-   (`Supervisor/ui/src/host/user-preferences.ts`.)
+   page at its own address has no cookie: THE SUPERVISOR'S FRAME under that
+   page learns them itself, as soon as the page is the account's (it
+   fetches the dock's file, has the vault open it as the dock's data of the
+   account the page is signed in as, takes ONLY the preferences,
+   `appearance`, and keeps them in the network's cookie with the library's
+   own writer; never over what the device already has). So an app built
+   with ANY version of the library is right from its next page on. A page
+   built with this library also asks the frame (`user-preferences`) and
+   takes the answer at once. That first page's first picture may be the
+   device's own scheme; every page after it is right from its first frame.
+   The file is read by the Files service's two doors that another origin
+   may read (`resolve`, then the one block by its content id), with the
+   user's token where the node asks who reads.
+   (`Supervisor/ui/src/host/user-preferences.ts`, `files-door.ts`,
+   `host-entry.ts learn`.)
 5. THE DOCK has its folder by the network's default (Files `AppDefault`,
    64 KiB, set by the Files package's install): its small file is written
    with no question at all. A user sees it under Apps in Files and can end

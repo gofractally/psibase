@@ -5,8 +5,9 @@
 // `@<account>/apps/home/preferences` of the account's own files (common-lib `settings.ts`). A page under the dock
 // is told them by the dock, and every page of the network on a device where the dock has run reads them from the
 // network's cookie (common-lib `preferences.ts`). A page opened AT ITS OWN ADDRESS ON A DEVICE WHERE THE DOCK HAS
-// NOT RUN for this account has neither: it asks this frame (`user-preferences`), and the library keeps the answer in
-// the cookie, so the pages after it draw right from their first script.
+// NOT RUN for this account has neither: THIS FRAME'S OWN PAGE LEARNS THEM as soon as the page under it is the
+// account's (host-entry.ts `learn`: an app built with any library is then right from its next page), and a page
+// built with this library also asks (`user-preferences`) and keeps the answer in the cookie itself.
 //
 // WHAT THIS FRAME DOES FOR THAT: fetches the file (anybody can: a user's files are public, and the file is
 // ciphertext), has the vault's frame open it AS THE DOCK'S DATA of the account its host runs as, and answers ONLY
