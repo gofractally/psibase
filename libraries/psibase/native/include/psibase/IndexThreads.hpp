@@ -133,6 +133,13 @@ namespace psibase
    /// function's refusal, a missing export, no such service.
    bool isNodeFailure(const std::exception_ptr& error, const Database& db);
 
+   /// The same list where the Database the code ran on is gone: the
+   /// failure of its store is then a StoreFailure (ForkDb::verify makes
+   /// it one). For a check a node makes of what it was given or holds: a
+   /// failure of the node's own is no answer of the check (ForkDb.hpp,
+   /// blockDataNotChecked).
+   bool isNodeFailure(const std::exception_ptr& error);
+
    /// Whether the block of time `now` has rows to remove from the table of
    /// failed events of `thread`'s database as `database` has it (the block
    /// before's). Such a block is the thread's work even when it has no

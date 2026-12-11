@@ -22,6 +22,7 @@ std::vector<char> psibase::VerifyProver::prove(std::span<const char> data, const
    SignedTransaction  tx;
    TransactionTrace   trace;
    TransactionContext tc{bc, tx, trace, DbMode::verify()};
+   tc.engineFailsNext = engineFailsNext;
    tc.execVerifyProof(sha256(data.data(), data.size()), claim, proof);
    return proof;
 }

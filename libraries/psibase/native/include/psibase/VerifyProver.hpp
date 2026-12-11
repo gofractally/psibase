@@ -15,6 +15,9 @@ namespace psibase
       virtual void      get(std::vector<ClaimKey>&) const {}
       BlockContext&     bc;
       std::vector<char> proof;
+      // For a test: the engine fails under the call of the verify service
+      // (TransactionContext::engineFailsNext)
+      bool engineFailsNext = false;
    };
 
 }  // namespace psibase
