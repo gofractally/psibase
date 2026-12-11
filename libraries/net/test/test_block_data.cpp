@@ -17,23 +17,47 @@
 //   verified_data_replaces_the_row_and_reports_only_a_row_that_does_not_verify
 // and the check at start, which has no test there; and the node's own
 // count of a block's commits, which goes the way verified data goes.
+//
+// And the consensus data a block ARRIVES with (gofractally/psibase#2504;
+// the rule and its cases E1 to H3 are in
+// rust/node/psinode/SNAPSHOT-AND-BLOCKLOG.md). The block that ends a
+// change of the producers is the one block that needs data: its data is
+// held to the whole check as it arrives, whether or not the node holds
+// the state of the block named, and the block is not taken with data that
+// fails. Any other block is taken whatever its data: data that fails is
+// dropped, data the node cannot check is neither used nor stored. The
+// twins of
+//   the_data_of_an_end_block_is_checked_when_the_block_it_names_is_let_go
+//   the_data_of_an_end_block_on_a_fork_names_a_block_of_its_fork
+//   the_counts_of_a_block_confirm_are_read_from_its_bytes
+//   an_ordinary_block_is_taken_without_data_that_does_not_hold
+//   a_one_producer_block_is_taken_without_data_that_does_not_hold
+//   data_a_relay_cannot_check_is_checked_by_the_node_that_can
+// The producers of those chains have no key, there as here: a confirm
+// holds by the producers it names. The last case here is of producers
+// that have keys, where it holds by its signatures.
 
 #include <psibase/bft.hpp>
 
+#include <psibase/OpenSSLProver.hpp>
 #include <psibase/log.hpp>
 #include <psibase/mock_routing.hpp>
 #include <psibase/mock_timer.hpp>
 #include <psibase/node.hpp>
+#include <psibase/verifier.hpp>
 
 #include <boost/asio/io_context.hpp>
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <initializer_list>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_all.hpp>
@@ -78,6 +102,69 @@ namespace
       return "taken";
    }
 
+   std::vector<char> bytesOf(const psio::shared_pssz<SignedBlock>& block)
+   {
+      const auto bytes = psio::bytes(block);
+      return {bytes.begin(), bytes.end()};
+   }
+   std::vector<char> bytesOf(const TestBlock& block)
+   {
+      return bytesOf(block.block.block);
+   }
+
+   // `block` with `aux` as its data and, if one is given, `signature` as
+   // its signature: the same block, by its id. (The producers of the
+   // chains without keys sign with no bytes, and any bytes there are
+   // refused when the block is run: L4 of doc/consensus/header-v2.md. So
+   // the cases without keys leave the signature empty; that a signature's
+   // bytes are held as they came is in the case with keys.)
+   TestBlock withData(const TestBlock&                 block,
+                      std::vector<char>                aux,
+                      std::optional<std::vector<char>> signature = {})
+   {
+      SignedBlock copy      = block.block.block->unpack();
+      copy.auxConsensusData = std::move(aux);
+      if (signature)
+         copy.signature = std::move(*signature);
+      TestBlock result{BlockMessage{copy}, block.state};
+      REQUIRE(result.id() == block.id());
+      return result;
+   }
+
+   // How many times the node's first peer has sent it consensus data that
+   // did not verify
+   std::uint32_t failures(node_type& node)
+   {
+      auto& peers = node.consensus()._peers;
+      REQUIRE(!peers.empty());
+      return peers[0]->dataFailures;
+   }
+
+   // The copy of `block` that the node holds is the block without data:
+   // the record of the block's and the signature's bytes as they came.
+   void heldWithoutData(ForkDb& chain, const TestBlock& block, const std::string& what)
+   {
+      INFO(what);
+      const auto came = bytesOf(block);
+      const auto held = chain.get(block.id());
+      REQUIRE(held.has_value());
+      CHECK(!(*held)->auxConsensusData().has_value());
+      const auto packed = bytesOf(*held);
+      CHECK(packed == packedSignedBlockWithoutData(came));
+      CHECK(std::ranges::equal(packedSignedBlockBlockBytes(packed),
+                               packedSignedBlockBlockBytes(came)));
+      SignedBlock sent = block.block.block->unpack();
+      CHECK(psio::from_pssz<SignedBlock>(packed).signature == sent.signature);
+      sent.auxConsensusData.reset();
+      CHECK(packed == psio::to_pssz(sent));
+   }
+
+   const std::string notUsedLine = " does not verify and is not used: ";
+   std::string       dataOf(BlockNum num)
+   {
+      return "the consensus data of block " + std::to_string(num);
+   }
+
    const std::string removedLine  = " does not verify; removed";
    const std::string replacedLine = " was not what this node verified; replaced";
    std::string       storedDataOf(BlockNum num)
@@ -109,6 +196,62 @@ namespace
          REQUIRE(!chain.getBlockData(block4->id()).has_value());
          REQUIRE(chain.getBlockData(block3->id()) == confirm(3, {"b", "c", "d"}));
          REQUIRE(chain.lightRecordErrors() == 0);
+      }
+   };
+
+   // Producers that have a key each. The test holds the keys: it makes
+   // the blocks of a chain, each signed by its producer, and the commits
+   // of a block, each signed by the producer that commits.
+   struct Keyed
+   {
+      std::map<std::string, std::shared_ptr<OpenSSLProver>, std::less<>> keys;
+      explicit Keyed(std::initializer_list<const char*> names)
+      {
+         for (auto name : names)
+            keys.emplace(name, std::make_shared<OpenSSLProver>(verifierFor(KeyType::secp256k1)));
+      }
+      const OpenSSLProver& key(std::string_view name) const
+      {
+         auto pos = keys.find(name);
+         REQUIRE(pos != keys.end());
+         return *pos->second;
+      }
+      ConsensusData set(std::initializer_list<const char*> names) const
+      {
+         std::vector<Producer> result;
+         for (auto name : names)
+            result.push_back(Producer{AccountNumber{name}, key(name).get()});
+         return BftConsensus{std::move(result)};
+      }
+      // The commits of the block `id` by `names`, in the order a confirm
+      // lists them
+      std::vector<ProducerConfirm> commits(const Checksum256&                 id,
+                                           std::initializer_list<const char*> names) const
+      {
+         std::vector<ProducerConfirm> result;
+         for (auto name : names)
+         {
+            const auto claim = key(name).get();
+            const auto message =
+                serializeUnsignedMessage(CommitMessage{id, AccountNumber{name}, claim});
+            result.push_back(
+                ProducerConfirm{AccountNumber{name}, key(name).prove(message, claim)});
+         }
+         std::ranges::sort(result, {}, &ProducerConfirm::producer);
+         return result;
+      }
+      // `block` signed by its producer, with `aux` as its data if given
+      TestBlock sign(const TestBlock& block, std::optional<std::vector<char>> aux = {}) const
+      {
+         SignedBlock copy = block.block.block->unpack();
+         const auto  info = block.info();
+         const auto  name = info.header.producer.str();
+         copy.signature   = key(name).prove(BlockSignatureInfo(info), key(name).get());
+         if (aux)
+            copy.auxConsensusData = std::move(*aux);
+         TestBlock result{BlockMessage{copy}, block.state};
+         REQUIRE(result.id() == block.id());
+         return result;
       }
    };
 
@@ -205,27 +348,48 @@ TEST_CASE("a row that does not verify is removed when its block becomes irrevers
    }
 }
 
-// What the row above would have been to a node that was sent it: block 4
-// with a BlockConfirm of block 4 by one producer of four as its data.
-TEST_CASE("a block with consensus data that does not verify is refused", "[block-data]")
+// What the row above would have been to a node that was sent it: block 5
+// with a BlockConfirm of block 5 by one producer of four as its data. A
+// node takes such a block without the data (gofractally/psibase#2504;
+// until that rule it refused the block and dropped the peer: "Not enough
+// confirmations").
+TEST_CASE("a block with consensus data that does not verify is taken without it",
+          "[block-data]")
 {
    TEST_START(logger);
    Block4AtTheHead f;
-   auto&           node  = f.node;
-   auto&           chain = node.nodes[0].chain();
-   auto            good  = makeBlock(*f.block4, "b", 5);
-   SignedBlock     copy  = good.block.block->unpack();
-   copy.auxConsensusData = confirm(5, {"b"});
-   TestBlock withTheRow{BlockMessage{copy}, good.state};
-   REQUIRE(withTheRow.id() == good.id());
-   const auto refused = refusal([&] { node.send(withTheRow); });
-   INFO(refused);
-   CHECK(refused.find("Not enough confirmations") != std::string::npos);
-   CHECK(chain.get_state(good.id()) == nullptr);
-   CHECK(chain.get_head_state()->blockId() == f.block4->id());
+   auto&           node       = f.node;
+   auto&           chain      = node.nodes[0].chain();
+   auto            good       = makeBlock(*f.block4, "b", 5);
+   auto            withTheRow = withData(good, confirm(5, {"b"}));
+   const auto      said       = refusal([&] { node.send(withTheRow); });
+   INFO(said);
+   CHECK(said == "taken");
+   heldWithoutData(chain, withTheRow, "block 5");
+   CHECK(chain.get_head_state()->blockId() == good.id());
    CHECK(chain.commit_index() == 3);
+   CHECK(!chain.getBlockData(good.id()).has_value());
+   CHECK(failures(node.nodes[0]) == 1);
    CHECK(chain.blockDataRemoved() == 0);
    CHECK(chain.blockDataReplaced() == 0);
+   // What the node sends on: a node that connects now and has nothing is
+   // sent block 5 without the data.
+   {
+      // (the first peer goes: what it plays would otherwise be asked of it)
+      NodeSet<node_type>::adjust_connection(node.nodes[0], node.nodes[1], false, {});
+      const auto threw = refusal(
+          [&]
+          {
+             node.addClient();
+             runFor(node.ctx, 10s);
+          });
+      INFO("with the new peer connected: " << threw);
+      REQUIRE(node.clientHead().blockId == good.id());
+      const auto sent = node.nodes[2].chain().get(good.id());
+      REQUIRE(sent.has_value());
+      CHECK(bytesOf(*sent) == packedSignedBlockWithoutData(bytesOf(withTheRow)));
+      CHECK(failures(node.nodes[2]) == 0);
+   }
 }
 
 // The row of a block that ends a change of the producers is the data the
@@ -596,4 +760,548 @@ TEST_CASE("the id of an ancestor is taken from the block's own chain", "[block-d
    REQUIRE(best != nullptr);
    CHECK(ancestorId(chain, best, 6) == block6.id());
    CHECK(ancestorId(chain, best, 5) == block5.id());
+}
+
+// O2, O4, H2, the size refusals and the count (the list of cases in
+// SNAPSHOT-AND-BLOCKLOG.md): a block that does not end a change is taken
+// whatever its data is. Data that does not hold is dropped: the copy the
+// node holds and sends on has none, and the block's and the signature's
+// bytes are as they came. The peer is not dropped, until it has sent such
+// data more than 16 times.
+TEST_CASE("an ordinary block is taken without data that does not hold", "[block-data]")
+{
+   TEST_START(logger);
+   Logged          log;
+   Block4AtTheHead f;
+   auto&           node  = f.node;
+   auto&           chain = node.nodes[0].chain();
+   const auto      id4   = f.block4->id();
+   REQUIRE(failures(node.nodes[0]) == 0);
+   const std::vector<std::pair<std::string, std::vector<char>>> cases = {
+       {"O2: a confirm of block 4 by one producer", confirm(4, {"b"})},
+       {"O4: bytes that are no BlockConfirm", std::vector<char>(64, 1)},
+       {"O4: a confirm of a block before the block's commitNum", confirm(2, {"b", "c", "d"})},
+       {"more signatures than the set has producers", confirm(4, {"a", "b", "c", "d", "e"})},
+       {"data larger than a node sends on", std::vector<char>((1 << 20) + 1, 0)},
+   };
+   std::vector<TestBlock> sent;
+   TestBlock              prev  = *f.block4;
+   std::uint32_t          count = 0;
+   for (const auto& [what, aux] : cases)
+   {
+      INFO(what);
+      // (blocks 5 to 9: each says that block 3 is irreversible)
+      auto block = withData(makeBlock(prev, "b", 5), aux);
+      REQUIRE(block.info().header.commitNum == 3);
+      const auto said = refusal([&] { node.send(block); });
+      CHECK(said == "taken");
+      REQUIRE(chain.get_head_state()->blockId() == block.id());
+      heldWithoutData(chain, block, what);
+      CHECK(!chain.getBlockData(id4).has_value());
+      CHECK(!chain.getBlockData(block.id()).has_value());
+      CHECK(chain.commit_index() == 3);
+      CHECK(failures(node.nodes[0]) == ++count);
+      sent.push_back(block);
+      prev = block;
+   }
+   CHECK(log.count(dataOf(5) + notUsedLine + "Not enough confirmations") == 1);
+   CHECK(log.count(dataOf(6) + notUsedLine + "BlockConfirm: ") == 1);
+   CHECK(log.count(dataOf(7) + notUsedLine + "blockNum out of range") == 1);
+   CHECK(log.count(dataOf(8) + notUsedLine + dataOf(8) +
+                   " has more signatures than the producers it is checked against") == 1);
+   CHECK(log.count(dataOf(9) + notUsedLine + dataOf(9) + " is larger than a node sends on") ==
+         1);
+   CHECK(log.count(notUsedLine) == 5);
+   // H2: a block the node holds without data comes again with data that
+   // does not hold: the held copy stays, and the peer.
+   for (std::uint32_t again = 6; again <= 16; ++again)
+   {
+      INFO("time " << again);
+      const auto said = refusal([&] { node.send(sent[0]); });
+      CHECK(said == "taken");
+      CHECK(failures(node.nodes[0]) == again);
+      heldWithoutData(chain, sent[0], "H2");
+   }
+   // the seventeenth time
+   {
+      const auto said = refusal([&] { node.send(sent[0]); });
+      CHECK(said == "this peer sent consensus data that does not verify too many times");
+   }
+   CHECK(chain.get_head_state()->blockNum() == 9);
+   CHECK(chain.commit_index() == 3);
+   CHECK(chain.lightRecordErrors() == 0);
+}
+
+// S2: on a chain of one BFT producer a block with made-up data is taken
+// without it, and what is irreversible still moves by the header.
+//
+// (Here a one-producer block says of ITSELF that it is irreversible: the
+// node's execution sets commitNum to the block's own number, so the data
+// that can be made up for block 5 is a confirm of block 5. A node that
+// follows commits no further than its head as it accepts a block, so it
+// has block N irreversible when block N + 1 is accepted.)
+TEST_CASE("a one-producer block is taken without data that does not hold", "[block-data]")
+{
+   TEST_START(logger);
+   // (the node `a` is not the producer: the peer plays `b`)
+   SingleNode<node_type> node(std::vector<std::string_view>{"b"});
+   auto&                 chain = node.nodes[0].chain();
+   REQUIRE(chain.get_head_state()->blockNum() == 2);
+   node.send(makeViewChange("b", 5));
+   auto next = [&](const BlockArg& prev, const std::optional<BlockConfirm>& aux = {})
+   { return makeBlock(prev.info, prev.state, "b", 5, {}, prev.info.header.blockNum + 1, aux); };
+   // block 2 (the boot) announced {b}; block 3 is the first under it
+   auto block3 = next(node.headState());
+   node.send(block3);
+   REQUIRE(chain.get_head_state()->blockId() == block3.id());
+   REQUIRE(chain.get_head_state()->producers->algorithm == ConsensusAlgorithm::bft);
+   REQUIRE(chain.get_head_state()->singleProducer());
+   auto block4 = next(block3);
+   node.send(block4);
+   REQUIRE(chain.get_head_state()->blockId() == block4.id());
+   REQUIRE(chain.commit_index() == 3);
+   // (`c` is no producer)
+   auto block5 = next(block4, BlockConfirm{5, by({"c"}), std::nullopt});
+   REQUIRE(block5.info().header.commitNum == 5);
+   const auto said = refusal([&] { node.send(block5); });
+   CHECK(said == "taken");
+   REQUIRE(chain.get_head_state()->blockId() == block5.id());
+   heldWithoutData(chain, block5, "S2");
+   CHECK(chain.commit_index() == 4);
+   CHECK(!chain.getBlockData(block4.id()).has_value());
+   CHECK(!chain.getBlockData(block5.id()).has_value());
+   CHECK(failures(node.nodes[0]) == 1);
+}
+
+// E3, E4 (and E5, E6): the block that ends a change, when the node no
+// longer holds the state of the block its data names. The data is checked all the same,
+// against the end block's own two sets. Made up: the block is not taken
+// from that peer (not kept, not marked invalid). True: taken, and the data
+// kept under the end block.
+//
+// Block 3 announces {a, b, c, e} for {a, b, c, d}; blocks 3 and 4 are made
+// irreversible by commits of both sets; block 5 is the head, so the node
+// has let go of the state of block 3. Block 6 says that block 3 is
+// irreversible, which ends the change, and comes with a BlockConfirm of
+// block 3.
+TEST_CASE("the data of an end block is checked when the block it names is let go",
+          "[block-data]")
+{
+   TEST_START(logger);
+   SingleNode<node_type> node(std::vector<std::string_view>{"a", "b", "c", "d"});
+   auto&                 chain = node.nodes[0].chain();
+   auto block3 = makeBlock(node.headState(), "b", 5, setProducers(bft("a", "b", "c", "e")));
+   node.send(makeViewChange("b", 5));
+   node.send(makeViewChange("c", 5));
+   node.send(block3);
+   REQUIRE(chain.get_head_state()->blockId() == block3.id());
+   REQUIRE(chain.get_head_state()->nextProducers != nullptr);
+   for (auto p : {"b", "c", "d", "e"})
+      node.send(makeCommit(block3, p));
+   REQUIRE(chain.commit_index() == 3);
+   auto block4 = makeBlock(block3, "b", 5);
+   auto block5 = makeBlock(block4, "b", 5);
+   node.send(block4);
+   for (auto p : {"b", "c", "d", "e"})
+      node.send(makeCommit(block4, p));
+   REQUIRE(chain.commit_index() == 4);
+   node.send(block5);
+   REQUIRE(chain.get_head_state()->blockId() == block5.id());
+   REQUIRE(chain.get_head_state()->nextProducers != nullptr);
+   REQUIRE(!chain.get_head_state()->needsIrreversibleSignature());
+   // the test's premise: the state of block 3 is no longer held
+   REQUIRE(chain.get_state(block3.id()) == nullptr);
+
+   const BlockConfirm of3{3, by({"b", "c", "d"}), by({"b", "c", "e"})};
+   const auto         data = psio::to_pssz(of3);
+   auto       end  = makeBlock(block5, "b", 5, of3);
+   const auto id6  = end.id();
+   REQUIRE(end.info().header.commitNum == 3);
+   // one producer of the set before, the set after
+   auto madeUp = withData(end, psio::to_pssz(BlockConfirm{3, by({"b"}), by({"b", "c", "e"})}));
+   {
+      const auto refused = refusal([&] { node.send(madeUp); });
+      INFO(refused);
+      CHECK(refused.find("Not enough confirmations") != std::string::npos);
+   }
+   CHECK(chain.get_state(id6) == nullptr);
+   CHECK(!chain.get(id6).has_value());
+   CHECK(!chain.getBlockData(id6).has_value());
+   CHECK(chain.get_head_state()->blockId() == block5.id());
+   // one producer of the set after
+   {
+      auto other = withData(end, psio::to_pssz(BlockConfirm{3, by({"b", "c", "d"}), by({"e"})}));
+      const auto refused = refusal([&] { node.send(other); });
+      INFO(refused);
+      CHECK(refused.find("Not enough confirmations") != std::string::npos);
+      CHECK(chain.get_state(id6) == nullptr);
+   }
+   // more signatures than the set before has producers: nothing of it is
+   // unpacked
+   {
+      auto other = withData(
+          end,
+          psio::to_pssz(BlockConfirm{3, by({"a", "b", "c", "d", "e"}), by({"b", "c", "e"})}));
+      const auto refused = refusal([&] { node.send(other); });
+      INFO(refused);
+      CHECK(refused == dataOf(6) + " has more signatures than the producers it is checked against");
+      CHECK(chain.get_state(id6) == nullptr);
+   }
+   // E5: a confirm by both sets of a block before the one the end commits
+   {
+      auto other =
+          withData(end, psio::to_pssz(BlockConfirm{2, by({"b", "c", "d"}), by({"b", "c", "e"})}));
+      const auto refused = refusal([&] { node.send(other); });
+      INFO(refused);
+      CHECK(refused.find("blockNum out of range") != std::string::npos);
+      CHECK(chain.get_state(id6) == nullptr);
+   }
+   // E6: without data
+   {
+      SignedBlock copy = end.block.block->unpack();
+      copy.auxConsensusData.reset();
+      TestBlock  bare{BlockMessage{copy}, end.state};
+      const auto refused = refusal([&] { node.send(bare); });
+      CHECK(refused == "Missing irreversibility proof");
+      CHECK(chain.get_state(id6) == nullptr);
+   }
+   // (nothing of this is counted: the count is of blocks that were taken)
+   CHECK(failures(node.nodes[0]) == 0);
+
+   {
+      const auto said = refusal([&] { node.send(end); });
+      CHECK(said == "taken");
+   }
+   {
+      const auto held = chain.get(id6);
+      REQUIRE(held.has_value());
+      // held as it came
+      CHECK(bytesOf(*held) == bytesOf(end));
+   }
+   CHECK(chain.get_head_state()->blockId() == id6);
+   CHECK(chain.get_head_state()->needsIrreversibleSignature());
+   CHECK(chain.getBlockData(id6) == data);
+   CHECK(failures(node.nodes[0]) == 0);
+   CHECK(chain.lightRecordErrors() == 0);
+}
+
+// An end block on a fork that is not the best chain, whose data is a true
+// confirm of its own ancestor at a number where the best chain has another
+// block: the id the confirm is checked over is taken from the end block's
+// own ancestry, and the block is taken. (The producers of this chain have
+// no key, so a confirm holds by the producers it names whatever id it is
+// checked over: the id is looked at directly here.)
+TEST_CASE("the data of an end block on a fork names a block of its fork", "[block-data]")
+{
+   TEST_START(logger);
+   SingleNode<node_type> node(std::vector<std::string_view>{"a", "b", "c", "d"});
+   auto&                 chain = node.nodes[0].chain();
+   const auto            id2   = chain.get_head_state()->blockId();
+   auto                  block3 = makeBlock(node.headState(), "b", 5);
+   node.send(makeViewChange("b", 5));
+   node.send(makeViewChange("c", 5));
+   node.send(block3);
+   auto block4 = makeBlock(block3, "b", 5, BlockConfirm{3, by({"b", "c", "d"}), std::nullopt});
+   node.send(block4);
+   REQUIRE(chain.commit_index() == 3);
+   // Block 5 announces {a, b, c, e}
+   auto block5 = makeBlock(block4, "b", 5, setProducers(bft("a", "b", "c", "e")));
+   node.send(block5);
+   REQUIRE(chain.get_head_state()->blockId() == block5.id());
+   REQUIRE(chain.get_head_state()->nextProducers != nullptr);
+   // The node's chain is one block longer than the fork when the fork comes
+   auto block6 = makeBlock(block5, "b", 5);
+   auto block7 = makeBlock(block6, "b", 5);
+   node.send(block6);
+   node.send(block7);
+   REQUIRE(chain.get_head_state()->blockId() == block7.id());
+   // The fork: another block 6, and block 7 on it, which says that its
+   // block 6 is irreversible and comes with the confirm of it
+   auto six = makeSibling(block6);
+   REQUIRE(six.id() != block6.id());
+   const BlockConfirm of6{6, by({"b", "c", "d"}), by({"b", "c", "e"})};
+   const auto         data = psio::to_pssz(of6);
+   auto               end  = makeBlock(six, "b", 5, of6);
+   node.send(six);
+   // (the fork did not become the best chain before its end came)
+   REQUIRE(chain.get_head_state()->blockId() == block7.id());
+   REQUIRE(chain.get_block_id(6) == block6.id());
+   REQUIRE(chain.get_state(six.id()) != nullptr);
+   {
+      const auto said = refusal([&] { node.send(end); });
+      CHECK(said == "taken");
+   }
+   {
+      const auto held = chain.get(end.id());
+      REQUIRE(held.has_value());
+      CHECK(bytesOf(*held) == bytesOf(end));
+   }
+   CHECK(chain.getBlockData(end.id()) == data);
+   const auto* state = chain.get_state(end.id());
+   REQUIRE(state != nullptr);
+   CHECK(ancestorId(chain, state, 7) == end.id());
+   CHECK(ancestorId(chain, state, 6) == six.id());
+   CHECK(ancestorId(chain, state, 5) == block5.id());
+   CHECK(ancestorId(chain, state, 2) == id2);
+   CHECK_THROWS_WITH(ancestorId(chain, state, 8), "blockNum out of range");
+}
+
+// F1, F2: a block passes through a node that has let go of the block its
+// data names (it cannot check the data: it uses none of it, keeps none,
+// and sends the block on as it came) to a node that holds that block. True
+// data moves that node's irreversible block; made-up data is dropped
+// there, and the node that passed it on is not.
+//
+// The second node connects when block 3 is irreversible and follows the
+// first: it is no producer, and the commits the first counts later are not
+// sent to it. So it stays at block 3 irreversible and keeps the state of
+// block 4, which the first lets go of.
+TEST_CASE("data a relay cannot check is checked by the node that can", "[block-data]")
+{
+   TEST_START(logger);
+   const bool trueData = GENERATE(true, false);
+   INFO((trueData ? "F1: a true confirm of block 4" : "F2: a confirm of block 4 by one producer"));
+   SingleNode<node_type> node(std::vector<std::string_view>{"a", "b", "c", "d"});
+   auto&                 relay = node.nodes[0];
+   auto&                 chain = relay.chain();
+   auto                  block3 = makeBlock(node.headState(), "b", 5);
+   node.send(makeViewChange("b", 5));
+   node.send(makeViewChange("c", 5));
+   node.send(block3);
+   for (auto p : {"b", "c", "d"})
+      node.send(makeCommit(block3, p));
+   REQUIRE(chain.commit_index() == 3);
+   node.addClient();
+   node.poll();
+   auto& follower = node.nodes[2];
+   auto& other    = follower.chain();
+   REQUIRE(other.get_head_state()->blockId() == block3.id());
+   auto block4 = makeBlock(block3, "b", 5);
+   auto block5 = makeBlock(block4, "b", 5);
+   auto block6 = makeBlock(block5, "b", 5);
+   node.send(block4);
+   node.send(block5);
+   for (auto p : {"b", "c", "d"})
+      node.send(makeCommit(block5, p));
+   REQUIRE(chain.commit_index() == 5);
+   node.send(block6);
+   REQUIRE(chain.get_head_state()->blockId() == block6.id());
+   // the test's premise: the relay does not hold the state of block 4,
+   // and the follower does
+   REQUIRE(chain.get_state(block4.id()) == nullptr);
+   REQUIRE(other.get_head_state()->blockId() == block6.id());
+   REQUIRE(other.commit_index() == 3);
+   REQUIRE(other.get_state(block4.id()) != nullptr);
+   const auto before = chain.getBlockData(block4.id());
+   REQUIRE(!other.getBlockData(block4.id()).has_value());
+
+   const BlockConfirm of4{4, trueData ? by({"b", "c", "d"}) : by({"b"}), std::nullopt};
+   const auto         aux = psio::to_pssz(of4);
+   auto block7 = makeBlock(block6, "b", 5, of4);
+   REQUIRE(block7.info().header.commitNum == 4);
+   const auto came = bytesOf(block7);
+   {
+      // (what the follower throws is thrown here too: one context)
+      const auto said = refusal([&] { node.send(block7); });
+      CHECK(said == "taken");
+   }
+   // The relay: its copy is as the block came, it stored nothing and
+   // counted nothing
+   {
+      const auto held = chain.get(block7.id());
+      REQUIRE(held.has_value());
+      CHECK(bytesOf(*held) == came);
+   }
+   CHECK(chain.get_head_state()->blockId() == block7.id());
+   CHECK(chain.getBlockData(block4.id()) == before);
+   CHECK(!chain.getBlockData(block7.id()).has_value());
+   CHECK(chain.commit_index() == 5);
+   CHECK(failures(relay) == 0);
+   // The follower
+   CHECK(other.get_head_state()->blockId() == block7.id());
+   if (trueData)
+   {
+      CHECK(other.commit_index() == 4);
+      CHECK(other.getBlockData(block4.id()) == aux);
+      const auto held = other.get(block7.id());
+      REQUIRE(held.has_value());
+      CHECK(bytesOf(*held) == came);
+      CHECK(failures(follower) == 0);
+   }
+   else
+   {
+      CHECK(other.commit_index() == 3);
+      CHECK(!other.getBlockData(block4.id()).has_value());
+      heldWithoutData(other, block7, "F2");
+      CHECK(failures(follower) == 1);
+   }
+   CHECK(!other.getBlockData(block7.id()).has_value());
+}
+
+// The same with producers that have keys: what a confirm is held to is its
+// signatures, and the id they are checked over. The node `a` follows a
+// chain of the four producers b, c, d and e; the test holds their keys.
+//
+// An ordinary block: with a confirm in which one signature is not the
+// producer's, and with one signed over another block's id, it is taken
+// without the data; the same block with the true confirm then gives the
+// node the data, and what it proves.
+//
+// The end of a change on a fork that is not the best chain: its data is a
+// confirm of the fork's own block 6, signed over that block's id. It is
+// taken. The same confirm signed over the id the BEST chain has at number
+// 6, or with a signature of either set that is not the producer's, is
+// refused.
+TEST_CASE("the consensus data a block arrives with is held to its signatures",
+          "[block-data][keys]")
+{
+   TEST_START(logger);
+   Logged                  log;
+   const Keyed             keyed{"b", "c", "d", "e", "g"};
+   boost::asio::io_context ctx;
+   NodeSet<node_type>      nodes{ctx};
+   nodes.add(makeAccounts({"a", "main"}));
+   nodes.partition(NetworkPartition::all());
+   boot(nodes[0], keyed.set({"b", "c", "d", "e"}), true);
+   runFor(ctx, 1s);
+   auto& node  = nodes[0];
+   auto& chain = node.chain();
+   REQUIRE(chain.get_head_state()->blockNum() == 2);
+   // (the boot's block announces the set: block 3 is the first under it)
+   REQUIRE(chain.get_head_state()->nextProducers != nullptr);
+   REQUIRE(chain.get_head_state()->nextProducers->size() == 4);
+   const TermNum view = chain.get_head_state()->info.header.term;
+   // (the leader of the view, by the order of the set)
+   const char* const order[] = {"b", "c", "d", "e"};
+   const std::string leader  = order[view % 4];
+   auto              send    = [&](const TestBlock& block)
+   {
+      return refusal(
+          [&]
+          {
+             nodes[1].sendto(node.producer_name(), block.block);
+             ctx.restart();
+             ctx.poll();
+          });
+   };
+   auto flipped = [](std::vector<ProducerConfirm> commits)
+   {
+      REQUIRE(!commits.empty());
+      REQUIRE(!commits.back().signature.empty());
+      commits.back().signature.back() ^= 1;
+      return commits;
+   };
+
+   auto block3 = keyed.sign(makeBlock(nodes.nodes[0]->head(), leader, view));
+   REQUIRE(send(block3) == "taken");
+   REQUIRE(chain.get_head_state()->blockId() == block3.id());
+   const auto before = chain.commit_index();
+   REQUIRE(before < 3);
+
+   // ---- an ordinary block ----
+   const BlockConfirm of3{3, keyed.commits(block3.id(), {"b", "c", "d"}), std::nullopt};
+   const auto         data3  = psio::to_pssz(of3);
+   const auto         block4 = keyed.sign(makeBlock(block3, leader, view, of3));
+   REQUIRE(block4.info().header.commitNum == 3);
+   REQUIRE(bytesOf(block4) == bytesOf(withData(block4, data3)));
+   {
+      // one signature is not the producer's
+      const auto aux  = psio::to_pssz(BlockConfirm{3, flipped(of3.commits), std::nullopt});
+      const auto sent = withData(block4, aux);
+      const auto said = send(sent);
+      CHECK(said == "taken");
+      REQUIRE(chain.get_head_state()->blockId() == block4.id());
+      heldWithoutData(chain, sent, "a signature that is not the producer's");
+      CHECK(chain.commit_index() == before);
+      CHECK(!chain.getBlockData(block3.id()).has_value());
+      CHECK(failures(node) == 1);
+      CHECK(log.count(dataOf(4) + notUsedLine) == 1);
+      CHECK(log.count(dataOf(4) + notUsedLine + "Not enough confirmations") == 0);
+   }
+   {
+      // the three sign, but another block's id
+      const auto aux = psio::to_pssz(BlockConfirm{
+          3, keyed.commits(chain.get_block_id(2), {"b", "c", "d"}), std::nullopt});
+      const auto sent = withData(block4, aux);
+      const auto said = send(sent);
+      CHECK(said == "taken");
+      heldWithoutData(chain, sent, "signatures over another block's id");
+      CHECK(chain.commit_index() == before);
+      CHECK(!chain.getBlockData(block3.id()).has_value());
+      CHECK(failures(node) == 2);
+      CHECK(log.count(dataOf(4) + notUsedLine) == 2);
+   }
+   {
+      // the true confirm
+      const auto said = send(block4);
+      CHECK(said == "taken");
+      const auto held = chain.get(block4.id());
+      REQUIRE(held.has_value());
+      CHECK(bytesOf(*held) == bytesOf(block4));
+      CHECK(chain.commit_index() == 3);
+      CHECK(chain.getBlockData(block3.id()) == data3);
+      CHECK(failures(node) == 2);
+      CHECK(log.count(dataOf(4) + notUsedLine) == 2);
+   }
+
+   // ---- the end of a change, on a fork ----
+   // Block 5 announces {b, c, d, g}
+   auto block5 =
+       keyed.sign(makeBlock(block4, leader, view, setProducers(keyed.set({"b", "c", "d", "g"}))));
+   REQUIRE(send(block5) == "taken");
+   REQUIRE(chain.get_head_state()->blockId() == block5.id());
+   REQUIRE(chain.get_head_state()->nextProducers != nullptr);
+   // The node's chain is one block longer than the fork when the fork comes
+   auto block6 = keyed.sign(makeBlock(block5, leader, view));
+   auto block7 = keyed.sign(makeBlock(block6, leader, view));
+   REQUIRE(send(block6) == "taken");
+   REQUIRE(send(block7) == "taken");
+   REQUIRE(chain.get_head_state()->blockId() == block7.id());
+   // The fork: another block 6, and block 7 on it, which says that its
+   // block 6 is irreversible
+   auto six = keyed.sign(makeSibling(block6));
+   REQUIRE(six.id() != block6.id());
+   REQUIRE(send(six) == "taken");
+   REQUIRE(chain.get_head_state()->blockId() == block7.id());
+   REQUIRE(chain.get_block_id(6) == block6.id());
+   REQUIRE(chain.get_state(six.id()) != nullptr);
+   const BlockConfirm of6{6, keyed.commits(six.id(), {"b", "c", "d"}),
+                          keyed.commits(six.id(), {"b", "c", "g"})};
+   const auto         data6 = psio::to_pssz(of6);
+   const auto         end   = keyed.sign(makeBlock(six, leader, view, of6));
+   REQUIRE(end.info().header.commitNum == 6);
+   auto refusedWith = [&](const std::string& what, const BlockConfirm& confirm)
+   {
+      INFO(what);
+      const auto said = send(withData(end, psio::to_pssz(confirm)));
+      INFO(said);
+      CHECK(said != "taken");
+      CHECK(said.find("Not enough confirmations") == std::string::npos);
+      CHECK(chain.get_state(end.id()) == nullptr);
+      CHECK(!chain.getBlockData(end.id()).has_value());
+      CHECK(chain.get_head_state()->blockId() == block7.id());
+   };
+   refusedWith("signed over the id the best chain has at number 6",
+               BlockConfirm{6, keyed.commits(block6.id(), {"b", "c", "d"}),
+                            keyed.commits(block6.id(), {"b", "c", "g"})});
+   refusedWith("a signature of the set before that is not the producer's",
+               BlockConfirm{6, flipped(of6.commits), of6.nextCommits});
+   refusedWith("a signature of the set after that is not the producer's",
+               BlockConfirm{6, of6.commits, flipped(*of6.nextCommits)});
+   CHECK(failures(node) == 2);
+   {
+      const auto said = send(end);
+      CHECK(said == "taken");
+   }
+   {
+      const auto held = chain.get(end.id());
+      REQUIRE(held.has_value());
+      CHECK(bytesOf(*held) == bytesOf(end));
+   }
+   CHECK(chain.getBlockData(end.id()) == data6);
+   CHECK(chain.get_head_state()->blockId() == end.id());
+   CHECK(chain.commit_index() == 6);
+   CHECK(chain.get_block_id(6) == six.id());
+   CHECK(failures(node) == 2);
+   CHECK(chain.lightRecordErrors() == 0);
 }
