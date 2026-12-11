@@ -3,6 +3,13 @@ cmake_policy(VERSION 3.16.3...3.31.6)
 project(psibase)
 include(ExternalProject)
 
+# No target here uses C++ modules. With the policies of CMake 3.28 and later
+# (cmake_policy above) every source of a target built as C++20 or later is
+# scanned for them before it is compiled: a step for each source, and a step
+# for each such target after every run of CMake. (wasm/CMakeLists.txt has the
+# same line.)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+
 if(CMAKE_BINARY_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     message(FATAL_ERROR "Building in-source is not supported; create a build dir and remove ${CMAKE_SOURCE_DIR}/CMakeCache.txt and ${CMAKE_SOURCE_DIR}/CMakeFiles")
 endif()
