@@ -90,7 +90,7 @@ postinstall = [
 ]
 ```
 
-The keys are documented in [Building packages](../services/rust-service/package.md). Register the crates in `packages/user/Cargo.toml`, the UI in `packages/package.json`, and the package in the root `CMakeLists.txt` with `cargo_psibase_package`.
+The keys are documented in [Building packages](../services/rust-service/package.md). Register the crates in `packages/user/Cargo.toml`, the UI in the root `package.json`, and the package in the root `CMakeLists.txt` with `cargo_psibase_package`.
 
 ## 1. The service
 
@@ -433,7 +433,7 @@ Plugin
 - [ ] Native unit tests for the logic.
 
 UI
-- [ ] In the `packages/package.json` workspace, built with `vite.shared.ts`, using `@shared`.
+- [ ] In the root `package.json` workspace, built with `vite.shared.ts`, using `@shared`.
 - [ ] Calls only its own plugin, through typed descriptors.
 - [ ] Reads: `graphqlAuth` + zod + query keys. Writes: `usePluginFunctionMutation`, then invalidate.
 - [ ] No direct fetches to other services; no keys or tokens.

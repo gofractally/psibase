@@ -50,9 +50,9 @@
       "**/.yarn": true,
       "**/.pnp.*": true,
     },
-    "eslint.nodePath": "/root/psibase/packages/.yarn/sdks",
-    "prettier.prettierPath": "/root/psibase/packages/.yarn/sdks/prettier/index.cjs",
-    "typescript.tsdk": "/root/psibase/packages/.yarn/sdks/typescript/lib",
+    "eslint.nodePath": "/root/psibase/.yarn/sdks",
+    "prettier.prettierPath": "/root/psibase/.yarn/sdks/prettier/index.cjs",
+    "typescript.tsdk": "/root/psibase/.yarn/sdks/typescript/lib",
     "typescript.enablePromptUseWorkspaceTsdk": true,
     "[markdown]": {
       "files.trimTrailingWhitespace": false,
