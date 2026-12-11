@@ -12,7 +12,7 @@ runs are compared:
 * per module: the exit status, and the tester's own log on standard error
   (`-v`, as CTest runs the modules), up to time stamps and durations.
 
-A case that fails under both testers the same way is equal. Three cases are
+A case that fails under both testers the same way is equal. Four cases are
 allowed by name to have reports that differ, with the same verdict
 (`STORED_BYTES_DIFFER`): they print the size of a block log row.
 
@@ -56,6 +56,11 @@ import time
 STORED_BYTES_DIFFER = {
     ("Explorer-test.wasm", "a block's header, id and sizes"),
     ("Explorer-test.wasm", "every block of the chain in one query"),
+    # A block of seven 1 MiB transactions: its subjectiveData part (144
+    # bytes) is deflated by the C++ tester's writer and stored as it is by
+    # the Rust tester's, about 80 bytes apart; the C++ number also moves
+    # from run to run with the times in that part.
+    ("Explorer-test.wasm", "pages of large blocks are cut short"),
     ("Db-test.wasm", "the header of a row is read without its body"),
 }
 
