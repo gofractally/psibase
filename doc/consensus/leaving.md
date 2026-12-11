@@ -206,6 +206,14 @@ without it moves as before.
   message`), `test_cft_consensus.cpp` and `test_bft_consensus.cpp` (`a leader
   that leaves is replaced at once`), and against a running node
   `psinode_test_clean_stop`.
+- C++, section 3: `libraries/net/test/test_bft_consensus.cpp`, the cases
+  tagged `[leave]`: `a leave moves a producer only while it is connected to
+  a quorum` (four producers; ignored with 1 and 2 of 3 connected, acted on
+  with 3), `a leader that stops when one producer is left does not move it`
+  (seven that keep their records, stopped one by one, started again: one
+  term, nobody ahead), `a leader that leaves a quorum behind is replaced at
+  once` (six of seven up), and `a producer ahead of the network says so and
+  rejoins at the next view change` (the status member and the log lines).
 - Rust, section 3: `rust/node/psinode/tests/leaving.rs`
   (`bft_a_leave_moves_the_view`: ignored with 1 and 2 of 3 connected, acted
   on with 3) and `consensus_sim`:
