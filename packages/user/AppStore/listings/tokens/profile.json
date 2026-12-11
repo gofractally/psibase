@@ -1,0 +1,8 @@
+{
+    "name": "Wallet",
+    "line": "Your tokens: send, receive, and what is waiting for you.",
+    "category": "money",
+    "links": {
+        "source": "https://github.com/gofractally/psibase"
+    }
+}

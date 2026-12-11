@@ -1,0 +1,8 @@
+{
+    "name": "Bitcoin Wallet",
+    "line": "Hold, send and receive bitcoin. Your keys stay in your vault.",
+    "category": "money",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/packages/user/BtcWallet"
+    }
+}

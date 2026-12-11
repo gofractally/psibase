@@ -1,0 +1,11 @@
+[package]
+name = "appstore-client-api"
+description = "The interface of the app store's client plugin: the listed apps, one app's page, add and remove"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }

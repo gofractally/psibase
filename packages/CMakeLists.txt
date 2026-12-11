@@ -57,6 +57,8 @@ if(DEFINED IS_WASM)
     # The file store on chain: handles against the IPFS tools' vectors,
     # reference counts, bounded release, and its query service over HTTP.
     add_usr_cargo_psibase_test(Ipfs)
+    # The app store: who is listed, adding and removing, its queries over HTTP.
+    add_usr_cargo_psibase_test(AppStore)
     add_usr_cargo_psibase_test(Profiles)
     add_usr_cargo_psibase_test(Registry)
     add_usr_cargo_psibase_test(Subgroups)

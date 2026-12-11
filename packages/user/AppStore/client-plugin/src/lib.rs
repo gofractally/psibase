@@ -1,0 +1,303 @@
+//! The app store's client plugin (`/client-plugin.wasm`): the store's
+//! logic on the person's own device. The page is a view of it.
+//!
+//! It reads the store's own query service (the host attaches the
+//! person's session) and sends two actions of the store's service, `add`
+//! and `remove`. It asks nothing of any other app.
+
+pub use appstore_client_api as api;
+
+use api::{events, ApiHandler, AppPage, Card, WorksWith};
+use appstore::Wrapper as Service;
+use psibase::ServiceWrapper;
+use psibase_client_plugin::{apps, envelope, host, kind, Connection, Edge, Error, Notify, Page, PageInfo, Result};
+use serde::Deserialize;
+
+struct Store;
+
+fn own_view_only() -> Result<()> {
+    if host::origin() == host::service() && envelope::is_view(&host::sender()) {
+        Ok(())
+    } else {
+        Err(Error::new("this is for the app store's own view"))
+    }
+}
+
+/// An account's name as a caller gave it, or a refusal: nothing else is
+/// ever put into a query's text.
+pub fn account(text: &str) -> Result<String> {
+    psibase::AccountNumber::from_exact(text).map(|a| a.to_string()).map_err(|_| Error::new("that is not an account"))
+}
+
+/// A word of a query's text: letters, digits and spaces only, so that
+/// nothing a caller sends can end the text and begin another.
+pub fn word(text: &str, most: usize) -> Result<String> {
+    let text = text.trim();
+    if text.len() > most || text.chars().any(|c| c == '"' || c == '\\' || c.is_control()) {
+        return Err(Error::new("that cannot be searched for"));
+    }
+    Ok(text.to_string())
+}
+
+/// The sentence for how an app's account is controlled. Calm: a fact,
+/// never a warning.
+pub fn control_says(kind: &str, owner: &str, service: &str) -> String {
+    match kind {
+        "" => "One key controls this app's account, as with most accounts. Whoever holds it can change the app.".to_string(),
+        "robot" => "No key controls this app's account. Nobody can change the app by signing as it.".to_string(),
+        "lock" => "More than one key controls this app's account.".to_string(),
+        _ if !owner.is_empty() => format!("The account @{owner} controls this app's account and can change the app."),
+        _ => format!("This app's account is controlled in a way of its own (through {service})."),
+    }
+}
+
+const CARD: &str = "account name line category icon banner version control added preAdded published updated";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CardJson {
+    account: String,
+    name: String,
+    line: String,
+    category: String,
+    icon: bool,
+    banner: bool,
+    version: String,
+    control: String,
+    added: u64,
+    pre_added: bool,
+    published: u32,
+    updated: u32,
+}
+
+fn card(c: CardJson) -> Card {
+    Card {
+        // (`v`: the listed folder's id, so a new listing is a new address.)
+        icon: if c.icon { format!("/listing/{}/icon?v={}", c.account, c.version) } else { String::new() },
+        banner: if c.banner { format!("/listing/{}/banner?v={}", c.account, c.version) } else { String::new() },
+        account: c.account,
+        name: c.name,
+        line: c.line,
+        category: c.category,
+        control: c.control,
+        added: c.added,
+        pre_added: c.pre_added,
+        published: c.published,
+        updated: c.updated,
+    }
+}
+
+#[derive(Deserialize)]
+struct Answer<T> {
+    data: Option<T>,
+    errors: Option<serde_json::Value>,
+}
+
+async fn ask<T: for<'a> Deserialize<'a>>(query: String) -> Result<T> {
+    let text = host::query(query).await?;
+    let answer: Answer<T> = serde_json::from_str(&text).map_err(|_| Error::new("the app store's answer could not be read"))?;
+    match answer.data {
+        Some(data) => Ok(data),
+        None => Err(Error::new(format!("the app store refused: {}", answer.errors.unwrap_or_default()))),
+    }
+}
+
+/// The text of the query for a page of cards.
+pub fn apps_query(category: &str, search: &str, page: &Page) -> Result<String> {
+    let (size, from_the_front) = page.size()?;
+    if !from_the_front {
+        return Err(Error::new("the store's list is read from its start"));
+    }
+    let mut arguments = format!("first: {size}");
+    let category = word(category, 20)?;
+    if !category.is_empty() {
+        arguments.push_str(&format!(", category: \"{category}\""));
+    }
+    let search = word(search, 40)?;
+    if !search.is_empty() {
+        arguments.push_str(&format!(", search: \"{search}\""));
+    }
+    if let Some(after) = page.after.as_deref().filter(|c| !c.is_empty()) {
+        arguments.push_str(&format!(", after: \"{}\"", account(after)?));
+    }
+    Ok(format!("query {{ apps({arguments}) {{ edges {{ node {{ {CARD} }} cursor }} hasNextPage endCursor }} }}"))
+}
+
+impl ApiHandler for Store {
+    async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
+        Ok(())
+    }
+
+    async fn categories(&self) -> Result<Vec<String>> {
+        own_view_only()?;
+        Ok(appstore::CATEGORIES.iter().map(|c| c.to_string()).collect())
+    }
+
+    async fn apps(&self, category: String, search: String, page: Page) -> Result<Connection<Card>> {
+        own_view_only()?;
+        #[derive(Deserialize)]
+        struct EdgeJson {
+            node: CardJson,
+            cursor: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Apps {
+            edges: Vec<EdgeJson>,
+            has_next_page: bool,
+            end_cursor: String,
+        }
+        #[derive(Deserialize)]
+        struct Data {
+            apps: Apps,
+        }
+        let data: Data = ask(apps_query(&category, &search, &page)?).await?;
+        let edges: Vec<Edge<Card>> = data.apps.edges.into_iter().map(|edge| Edge { cursor: edge.cursor, node: card(edge.node) }).collect();
+        Ok(Connection {
+            page_info: PageInfo {
+                has_next_page: data.apps.has_next_page,
+                has_previous_page: false,
+                start_cursor: edges.first().map(|edge| edge.cursor.clone()).unwrap_or_default(),
+                end_cursor: data.apps.end_cursor,
+            },
+            edges,
+            block: 0,
+        })
+    }
+
+    async fn featured(&self) -> Result<Vec<Card>> {
+        own_view_only()?;
+        #[derive(Deserialize)]
+        struct Data {
+            featured: Vec<CardJson>,
+        }
+        let data: Data = ask(format!("query {{ featured {{ {CARD} }} }}")).await?;
+        Ok(data.featured.into_iter().map(card).collect())
+    }
+
+    async fn app(&self, account: String) -> Result<Option<AppPage>> {
+        own_view_only()?;
+        let account = self::account(&account)?;
+        #[derive(Deserialize)]
+        struct ControlJson {
+            kind: String,
+            owner: Option<String>,
+            service: String,
+        }
+        #[derive(Deserialize)]
+        struct Dep {
+            account: String,
+            name: String,
+            reason: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PageJson {
+            card: CardJson,
+            developer_name: String,
+            control: ControlJson,
+            about: String,
+            shots: Vec<u32>,
+            works_with: Vec<Dep>,
+            source: String,
+            terms: String,
+            mine: bool,
+        }
+        #[derive(Deserialize)]
+        struct Data {
+            app: Option<PageJson>,
+        }
+        let data: Data = ask(format!(
+            "query {{ app(account: \"{account}\") {{ card {{ {CARD} }} developerName control {{ kind owner service }} about shots worksWith {{ account name reason }} source terms mine }} }}"
+        ))
+        .await?;
+        let Some(page) = data.app else { return Ok(None) };
+        let version = page.card.version.clone();
+        Ok(Some(AppPage {
+            developer_name: page.developer_name,
+            control_says: control_says(&page.control.kind, page.control.owner.as_deref().unwrap_or(""), &page.control.service),
+            about: page.about,
+            shots: page.shots.iter().map(|n| format!("/listing/{account}/shot/{n}?v={version}")).collect(),
+            works_with: page
+                .works_with
+                .into_iter()
+                .map(|dep| WorksWith {
+                    // The name people know it by: the network's own list, then its listing, then the account.
+                    name: match apps::name_of(&dep.account) {
+                        name if name != dep.account => name.to_string(),
+                        _ if !dep.name.is_empty() => dep.name,
+                        _ => dep.account.clone(),
+                    },
+                    account: dep.account,
+                    reason: dep.reason,
+                })
+                .collect(),
+            source: page.source,
+            terms: page.terms,
+            mine: page.mine,
+            card: card(page.card),
+        }))
+    }
+
+    async fn add(&self, account: String) -> Result<String> {
+        own_view_only()?;
+        change(&account, true).await
+    }
+
+    async fn remove(&self, account: String) -> Result<String> {
+        own_view_only()?;
+        change(&account, false).await
+    }
+}
+
+async fn change(app: &str, add: bool) -> Result<String> {
+    if host::user().is_empty() {
+        return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
+    }
+    let name = account(app)?;
+    let number = psibase::AccountNumber::from_exact(&name).map_err(|_| Error::new("that is not an account"))?;
+    let action = if add { Service::pack().add(number) } else { Service::pack().remove(number) };
+    let mut transaction = host::transaction();
+    transaction.add(action.method.to_string(), action.rawData.to_vec());
+    transaction.submit().await?;
+    events::api::Proxy(Notify::views()).changed(name);
+    Ok(if add { "Added to your dock".to_string() } else { "Removed from your dock".to_string() })
+}
+
+psibase_client_plugin::export! {
+    interfaces: [api::api::Tag, api::events::api::Tag],
+    tables: [],
+    dispatch: |m: psibase_client_plugin::Incoming| async move {
+        api::api_dispatch(&Store, &m.method, &m.body).await
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_a_caller_sends_can_end_the_query_text() {
+        assert!(apps_query("games", "to", &Page::first(24)).unwrap().contains("first: 24, category: \"games\", search: \"to\""));
+        assert!(apps_query("", "", &Page::first(24)).unwrap().contains("apps(first: 24)"));
+        assert!(apps_query("", "a\") { x } #", &Page::first(24)).is_err());
+        assert!(apps_query("ga\\mes", "", &Page::first(24)).is_err());
+        assert!(apps_query("", "", &Page::after(24, "todo\") {")).is_err());
+        assert!(apps_query("", "", &Page::after(24, "todo")).unwrap().contains("after: \"todo\""));
+        assert!(account("To Do").is_err());
+        assert_eq!(account("todo").unwrap(), "todo");
+    }
+
+    #[test]
+    fn how_an_app_is_controlled_is_said_calmly() {
+        assert!(control_says("", "", "auth-sig").starts_with("One key controls"));
+        assert!(control_says("robot", "", "auth-none").starts_with("No key controls"));
+        assert_eq!(control_says("lock", "", "auth-sig"), "More than one key controls this app's account.");
+        assert_eq!(control_says("other", "root", "auth-delegate"), "The account @root controls this app's account and can change the app.");
+        assert!(control_says("other", "", "auth-any").contains("auth-any"));
+        for kind in ["", "robot", "lock", "other"] {
+            let says = control_says(kind, "", "x").to_lowercase();
+            assert!(!says.contains("warning") && !says.contains("danger") && !says.contains('!'), "{says}");
+        }
+    }
+}
