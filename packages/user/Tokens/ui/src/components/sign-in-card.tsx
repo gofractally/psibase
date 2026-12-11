@@ -10,8 +10,14 @@ import {
     CardTitle,
 } from "@shared/shadcn/ui/card";
 
-/** Shown in place of every page while nobody is signed in. */
-export const SignInCard = () => {
+/**
+ * Shown in place of every page while nobody is signed in.
+ *
+ * IN THE DOCK (`inDock`: the page is not the top of its tab) THE BAR OWNS SIGNING IN: the dock's account is every
+ * app's, and its bar has the one "Sign in". So the card there has no button of its own and says where to sign in.
+ * At the wallet's own address it keeps its "Log in".
+ */
+export const SignInCard = ({ inDock = false }: { inDock?: boolean }) => {
     const { mutate: login, isPending } = useConnectAccount();
 
     return (
@@ -24,13 +30,17 @@ export const SignInCard = () => {
                 <CardDescription>
                     Hold, send and receive tokens, and create your own.
                 </CardDescription>
-                <CardDescription>Log in to continue</CardDescription>
+                <CardDescription data-testid="sign-in-how">
+                    {inDock ? "Sign in at the top right of this page to continue." : "Log in to continue"}
+                </CardDescription>
             </CardHeader>
-            <CardFooter className="flex justify-end">
-                <Button disabled={isPending} onClick={() => login()}>
-                    Log in
-                </Button>
-            </CardFooter>
+            {!inDock && (
+                <CardFooter className="flex justify-end">
+                    <Button disabled={isPending} onClick={() => login()}>
+                        Log in
+                    </Button>
+                </CardFooter>
+            )}
         </Card>
     );
 };

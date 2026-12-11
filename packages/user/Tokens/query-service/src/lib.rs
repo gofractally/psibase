@@ -14,6 +14,13 @@
 //! Amounts are the stored integers, written as decimal digits in a
 //! string because a JSON number cannot hold a u64; the plugin formats
 //! them with the token's precision.
+//!
+//! One GraphQL schema, served as pql and nothing else (`psibase::serve_pql`):
+//! a client's host compiles the query text against the schema published at
+//! `/pql-schema` and posts the compiled query to `/pql`; the answer is
+//! pssz. No query text is parsed here: there is no `/graphql` of this
+//! service's own (a tool that posts text is answered by the node's virtual
+//! door, which compiles it and asks `/pql`).
 
 pub mod pages;
 mod types;
@@ -205,8 +212,8 @@ mod service {
     use crate::pages::{self, connection, cursor};
     use crate::types::{Activity, AddressRow, Token};
     use crate::{page_size, DEFAULT_PAGE, MAX_IDS};
-    use async_graphql::connection::Connection;
-    use async_graphql::*;
+    use psio::graphql::Connection;
+    use psibase::pql::EventConnection;
     use core::ops::Bound;
     use psibase::services::http_server;
     use psibase::*;
@@ -244,23 +251,25 @@ mod service {
         user: Option<AccountNumber>,
     }
 
+    /// What a field that can refuse answers: the refusal is the field's
+    /// error, in these words, and the field is null.
+    type Answer<T> = Result<T, String>;
+
     impl Query {
-        fn check_user_auth(&self, user: AccountNumber) -> async_graphql::Result<()> {
+        fn check_user_auth(&self, user: AccountNumber) -> Answer<()> {
             if self.user != Some(user) {
-                return Err(async_graphql::Error::new(format!(
+                return Err(format!(
                     "permission denied: '{}' must authorize your app to make this query. Send it through `tokens:plugin/authorized::graphql`.",
                     user
-                )));
+                ));
             }
             Ok(())
         }
     }
 
-    // Both engines read this one block: async-graphql for a query sent as
-    // text (`/graphql`), psio for one sent as pql (`/pql`). psio's
-    // attribute is outermost, since it reads the block as written.
+    // The query root, on psio's engine alone: each method is a field, its
+    // parameters the field's arguments, an `Err` the field's error.
     #[psio::graphql_object]
-    #[Object]
     impl Query {
         /// The rows `user` is the beneficiary of: its own balances, what
         /// is held for it, and the transfers that wait for it; by token,
@@ -275,7 +284,7 @@ mod service {
         /// with the answer, and sends the events of the blocks after
         /// it). Each is in the order of its key and can be asked for in
         /// no other; a cursor is a row's key.
-        async fn mine(
+        fn mine(
             &self,
             user: AccountNumber,
             tokenId: Option<u32>,
@@ -284,7 +293,7 @@ mod service {
             last: Option<i32>,
             before: Option<String>,
             after: Option<String>,
-        ) -> async_graphql::Result<Connection<String, AddressRow>> {
+        ) -> Answer<Connection<AddressRow>> {
             self.check_user_auth(user)?;
             let (after, before) = (cursor(&after, pages::row_from_cursor)?, cursor(&before, pages::row_from_cursor)?);
             let within = match (tokenId, trustee.map(|trustee| trustee.value)) {
@@ -297,7 +306,7 @@ mod service {
                 (Some(token), None) => {
                     (Bound::Included((token, 0, 0, 0)), Bound::Included((token, u64::MAX, u8::MAX, u128::MAX)))
                 }
-                (None, Some(_)) => return Err(async_graphql::Error::new("`trustee` needs `tokenId`")),
+                (None, Some(_)) => return Err("`trustee` needs `tokenId`".into()),
                 (None, None) => (Bound::Unbounded, Bound::Unbounded),
             };
             let slice = pages::slice(first, last, after, before, within)?;
@@ -319,7 +328,7 @@ mod service {
         /// by token, beneficiary, kind, tag. With `tokenId`, that token's
         /// only. Read from a display index outside the chain's objective
         /// state. The user only.
-        async fn heldByMe(
+        fn heldByMe(
             &self,
             user: AccountNumber,
             tokenId: Option<u32>,
@@ -327,7 +336,7 @@ mod service {
             last: Option<i32>,
             before: Option<String>,
             after: Option<String>,
-        ) -> async_graphql::Result<Connection<String, AddressRow>> {
+        ) -> Answer<Connection<AddressRow>> {
             self.check_user_auth(user)?;
             let (after, before) = (cursor(&after, pages::row_from_cursor)?, cursor(&before, pages::row_from_cursor)?);
             let within = match tokenId {
@@ -358,18 +367,18 @@ mod service {
         /// of a token that was created letting its issuer see all, and
         /// of no other. As the service's own `getEscrow`; anybody else
         /// is refused. One read by key.
-        async fn address(
+        fn address(
             &self,
             tokenId: u32,
             trustee: AccountNumber,
             beneficiary: AccountNumber,
             kind: u8,
             tag: String,
-        ) -> async_graphql::Result<Option<AddressRow>> {
-            let tag = tokens::tag_value(&tag).ok_or_else(|| async_graphql::Error::new("a tag is empty or 32 hex digits"))?;
+        ) -> Answer<Option<AddressRow>> {
+            let tag = tokens::tag_value(&tag).ok_or("a tag is empty or 32 hex digits")?;
             let addr = Addr::tagged(trustee.value, beneficiary.value, kind, tag);
             if tag != 0 && kind == tokens_core::kind::NONE {
-                return Err(async_graphql::Error::new("not an address"));
+                return Err("not an address".into());
             }
             let chain = ledger();
             let asker = self.user.map(|user| user.value);
@@ -386,9 +395,9 @@ mod service {
                 return Ok(held.exists.then(|| AddressRow::new(tokenId, &addr, &row)));
             }
             if !asker.is_some_and(|asker| addr.has(asker) || sees_all(&chain, tokenId, asker)) {
-                return Err(async_graphql::Error::new(
-                    "permission denied: an address is read by its trustee and its beneficiary, and by the issuer of a token created to let its issuer see all",
-                ));
+                return Err(
+                    "permission denied: an address is read by its trustee and its beneficiary, and by the issuer of a token created to let its issuer see all".into(),
+                );
             }
             Ok(chain.at(tokenId, &addr).map(|row| AddressRow::new(tokenId, &addr, &row)))
         }
@@ -399,17 +408,17 @@ mod service {
         /// nothing if it takes none of that kind. Public, as the
         /// service's own `getOffer`: an offer is made to everybody. One
         /// read by key.
-        async fn offer(&self, tokenId: u32, account: AccountNumber, kind: u8) -> Option<u8> {
+        fn offer(&self, tokenId: u32, account: AccountNumber, kind: u8) -> Option<u8> {
             ledger().offer(account.value, tokenId, kind)
         }
 
         /// A token's public details.
-        async fn token(&self, tokenId: u32) -> Option<Token> {
+        fn token(&self, tokenId: u32) -> Option<Token> {
             read_token(&ledger(), tokenId)
         }
 
         /// The token a symbol is on, if it is on one. Public.
-        async fn tokenBySymbol(&self, symbol: AccountNumber) -> Option<Token> {
+        fn tokenBySymbol(&self, symbol: AccountNumber) -> Option<Token> {
             // No symbol is the account number 0, which every token
             // without one has: it finds nothing.
             if symbol.value == 0 {
@@ -425,7 +434,7 @@ mod service {
         /// The token an issuer gave this name to (`setName`), if there
         /// is one; `group` empty for a name with none. Public. One read
         /// by key.
-        async fn tokenByName(&self, issuer: AccountNumber, group: String, name: String) -> Option<Token> {
+        fn tokenByName(&self, issuer: AccountNumber, group: String, name: String) -> Option<Token> {
             let named = tokens_core::name::TokenName::parse(&group, &name)?;
             let id = ledger().named(issuer.value, &named)?;
             read_token(&ledger(), id)
@@ -433,9 +442,9 @@ mod service {
 
         /// The public details of up to 100 tokens, in the order asked;
         /// null where there is no such token.
-        async fn tokens(&self, ids: Vec<u32>) -> async_graphql::Result<Vec<Option<Token>>> {
+        fn tokens(&self, ids: Vec<u32>) -> Answer<Vec<Option<Token>>> {
             if ids.len() > MAX_IDS {
-                return Err(async_graphql::Error::new("at most 100 tokens per query"));
+                return Err("at most 100 tokens per query".into());
             }
             let chain = ledger();
             Ok(ids.into_iter().map(|id| read_token(&chain, id)).collect())
@@ -445,14 +454,14 @@ mod service {
         /// never changes). A connection, by the token's number; a cursor
         /// is that number. The user only. Read from a list by issuer
         /// that is written when a token is created: nothing is searched.
-        async fn issuedTokens(
+        fn issuedTokens(
             &self,
             user: AccountNumber,
             first: Option<i32>,
             last: Option<i32>,
             before: Option<String>,
             after: Option<String>,
-        ) -> async_graphql::Result<Connection<String, Token>> {
+        ) -> Answer<Connection<Token>> {
             self.check_user_auth(user)?;
             let (after, before) =
                 (cursor(&after, pages::token_from_cursor)?, cursor(&before, pages::token_from_cursor)?);
@@ -461,25 +470,25 @@ mod service {
             let rows = chain.issued_by(user.value, &slice);
             let (previous, next) =
                 if slice.from_end { (rows.more, before.is_some()) } else { (after.is_some(), rows.more) };
-            let mut answer = Connection::new(previous, next);
-            answer.edges.extend(rows.rows.into_iter().filter_map(|(id, ())| {
-                Some(async_graphql::connection::Edge::new(pages::token_cursor(&id), read_token(&chain, id)?))
-            }));
-            Ok(answer)
+            Ok(Connection::new(
+                rows.rows.into_iter().filter_map(|(id, ())| Some((pages::token_cursor(&id), read_token(&chain, id)?))),
+                previous,
+                next,
+            ))
         }
 
         /// What the issuer of a token has recorded for `account` in
         /// advance of its accepting the token: 0 nothing, 1 approved, 2
         /// rejected. For the account itself and the token's issuer (who
         /// recorded it); anybody else is refused.
-        async fn holder(&self, tokenId: u32, account: AccountNumber) -> async_graphql::Result<u8> {
+        fn holder(&self, tokenId: u32, account: AccountNumber) -> Answer<u8> {
             let chain = ledger();
             let asker = self.user.map(|user| user.value);
             let issues = |asker: u64| chain.token(tokenId).is_some_and(|t| t.issuer == asker);
             if !asker.is_some_and(|asker| asker == account.value || issues(asker)) {
-                return Err(async_graphql::Error::new(
-                    "permission denied: what an issuer recorded for an account is told to that account and to the issuer",
-                ));
+                return Err(
+                    "permission denied: what an issuer recorded for an account is told to that account and to the issuer".into(),
+                );
             }
             Ok(tokens_core::Holder::to_u8(chain.holder(tokenId, account.value)))
         }
@@ -490,31 +499,30 @@ mod service {
         /// `user` is the issuer. For any other token, and for anybody
         /// else, it is refused: a token's holders are nobody's to list
         /// unless the token said so when it was created.
-        async fn holders(
+        fn holders(
             &self,
             user: AccountNumber,
             tokenId: u32,
             first: Option<i32>,
             after: Option<String>,
-        ) -> async_graphql::Result<Connection<String, AddressRow>> {
+        ) -> Answer<Connection<AddressRow>> {
             self.check_user_auth(user)?;
             let chain = ledger();
             if !sees_all(&chain, tokenId, user.value) {
-                return Err(async_graphql::Error::new(crate::NOT_SEEN));
+                return Err(crate::NOT_SEEN.into());
             }
             let after = cursor(&after, |text| AccountNumber::from_exact(text).ok().map(|a| a.value))?;
             let slice = pages::slice(first, None, after, None, (Bound::Unbounded, Bound::Unbounded))?;
             let rows = chain.holders_of(tokenId, &slice);
-            let mut answer = Connection::new(after.is_some(), rows.more);
-            answer.edges.extend(rows.rows.into_iter().filter_map(|(account, ())| {
-                let addr = Addr::own(account);
-                let row = chain.at(tokenId, &addr)?;
-                Some(async_graphql::connection::Edge::new(
-                    AccountNumber::new(account).to_string(),
-                    AddressRow::new(tokenId, &addr, &row),
-                ))
-            }));
-            Ok(answer)
+            Ok(Connection::new(
+                rows.rows.into_iter().filter_map(|(account, ())| {
+                    let addr = Addr::own(account);
+                    let row = chain.at(tokenId, &addr)?;
+                    Some((AccountNumber::new(account).to_string(), AddressRow::new(tokenId, &addr, &row)))
+                }),
+                after.is_some(),
+                rows.more,
+            ))
         }
 
         /// THE WHOLE HISTORY OF A TOKEN, FOR ITS ISSUER, where the token
@@ -523,8 +531,7 @@ mod service {
         /// refused, though the stored events exist: what is stored is
         /// not thereby anybody's to read. (An issuer that wants to follow
         /// its token's transfers as they happen asks this again.)
-        #[pql(skip)]
-        async fn tokenHistory(
+        fn tokenHistory(
             &self,
             user: AccountNumber,
             tokenId: u32,
@@ -532,13 +539,13 @@ mod service {
             last: Option<i32>,
             before: Option<String>,
             after: Option<String>,
-        ) -> async_graphql::Result<EventConnection<Activity>> {
+        ) -> Answer<EventConnection<Activity>> {
             self.check_user_auth(user)?;
             if !sees_all(&ledger(), tokenId, user.value) {
-                return Err(async_graphql::Error::new(crate::NOT_SEEN));
+                return Err(crate::NOT_SEEN.into());
             }
             if first.is_some() && last.is_some() {
-                return Err(async_graphql::Error::new("give `first` or `last`, not both"));
+                return Err("give `first` or `last`, not both".into());
             }
             let first = page_size(first);
             let last = match (first, page_size(last)) {
@@ -551,7 +558,7 @@ mod service {
                 .last(last)
                 .before(before)
                 .after(after)
-                .query()
+                .pql()
         }
 
         /// THE STORED ACCEPTANCES OF A TOKEN (the history event
@@ -559,8 +566,7 @@ mod service {
         /// issuer see all, every account that accepted it, in the order
         /// they did; for anybody else, `user`'s own acceptance of it and
         /// no other. Read from the index over the token.
-        #[pql(skip)]
-        async fn accepted(
+        fn accepted(
             &self,
             user: AccountNumber,
             tokenId: u32,
@@ -568,10 +574,10 @@ mod service {
             last: Option<i32>,
             before: Option<String>,
             after: Option<String>,
-        ) -> async_graphql::Result<EventConnection<crate::types::Acceptance>> {
+        ) -> Answer<EventConnection<crate::types::Acceptance>> {
             self.check_user_auth(user)?;
             if first.is_some() && last.is_some() {
-                return Err(async_graphql::Error::new("give `first` or `last`, not both"));
+                return Err("give `first` or `last`, not both".into());
             }
             let first = page_size(first);
             let last = match (first, page_size(last)) {
@@ -584,7 +590,7 @@ mod service {
             } else {
                 query.condition_with_params(format!("token_id = {tokenId} AND account = ?"), vec![user.to_string()])
             };
-            query.first(first).last(last).before(before).after(after).query()
+            query.first(first).last(last).before(before).after(after).pql()
         }
 
         /// The block this answer was read at: the head block. `history`
@@ -594,7 +600,7 @@ mod service {
         /// still being built. So a page that was told of a movement in
         /// block N asks for this beside `history`, and asks again while
         /// it is below N.
-        async fn headBlock(&self) -> u32 {
+        fn headBlock(&self) -> u32 {
             head_block()
         }
 
@@ -624,8 +630,7 @@ mod service {
         /// `beneficiary`. It is read from an index of addresses, never by
         /// going through the account's other movements; while that index
         /// is being built the answer is a refusal that says so.
-        #[pql(skip)]
-        async fn history(
+        fn history(
             &self,
             user: AccountNumber,
             tokenId: Option<u32>,
@@ -639,10 +644,10 @@ mod service {
             last: Option<i32>,
             before: Option<String>,
             after: Option<String>,
-        ) -> async_graphql::Result<EventConnection<Activity>> {
+        ) -> Answer<EventConnection<Activity>> {
             self.check_user_auth(user)?;
             if first.is_some() && last.is_some() {
-                return Err(async_graphql::Error::new("give `first` or `last`, not both"));
+                return Err("give `first` or `last`, not both".into());
             }
             let first = page_size(first);
             let last = match (first, page_size(last)) {
@@ -651,10 +656,10 @@ mod service {
             };
 
             if let Some((trustee, beneficiary, kind, tag)) =
-                crate::one_address(user, trustee, beneficiary, kind, tag.as_deref()).map_err(async_graphql::Error::new)?
+                crate::one_address(user, trustee, beneficiary, kind, tag.as_deref())?
             {
                 let Some(token) = tokenId else {
-                    return Err(async_graphql::Error::new("an account's activity is of one token: give `tokenId`"));
+                    return Err("an account's activity is of one token: give `tokenId`".into());
                 };
                 return EventQuery::new("history.tokens.transferred")
                     .condition_with_params(
@@ -665,7 +670,7 @@ mod service {
                     .last(last)
                     .before(before)
                     .after(after)
-                    .query();
+                    .pql();
             }
 
             // `any_account`: every row that names the user in one of its
@@ -689,7 +694,7 @@ mod service {
                 .last(last)
                 .before(before)
                 .after(after)
-                .query()
+                .pql()
         }
     }
 
@@ -813,11 +818,11 @@ mod service {
         .then_some(user)
         .flatten();
 
-        // One root for both doors: who is asking is decided once, above.
+        // Who is asking is decided once, above.
         let root = Query { user };
+        // `POST /pql` and `GET /pql-schema` are the whole of what is
+        // answered as a query: no query text is parsed here.
         None.or_else(|| serve_pql(&request, &root))
-            .or_else(|| serve_graphql(&request, root))
-            .or_else(|| serve_graphiql(&request))
             // Everything else is a file of the site: the folder `site` of
             // this app's files in Files (`ipfs`), which a package install
             // switches in the transaction that sets this service's code

@@ -1121,7 +1121,7 @@ await step("3f.1", "the wallet has four places and none of them is for holding t
     await nav(page, "Wallet");
 });
 
-await step("3h.1", "one page for a desk and for a phone: wide, the four places are along the top and the token list stays beside whatever is open, with the open token marked; narrow, they are along the bottom and each screen has the window to itself; changing the width reloads nothing", b, async (page) => {
+await step("3h.1", "one page for a desk and for a phone: wide, the four places are at the top of the side list and the token list stays beside whatever is open, with the open token marked; narrow, they are along the bottom and each screen has the window to itself; changing the width reloads nothing", b, async (page) => {
     const loads = b.loads;
     const bar = page.locator('[data-testid="tabbar"]');
     const beside = page.locator('main aside[data-testid="your-tokens"]');
@@ -1131,7 +1131,7 @@ await step("3h.1", "one page for a desk and for a phone: wide, the four places a
     };
     const wide = async () => {
         await page.setViewportSize(DESK);
-        await page.locator('header [data-testid="tabbar"]').waitFor({ timeout: T });
+        await page.locator('aside [data-testid="tabbar"]').waitFor({ timeout: T });
         if ((await bar.count()) !== 1) throw new Error("wide: the places are shown twice");
         // The list is beside every place.
         for (const place of ["Activity", "Issue", "Settings", "Wallet"]) {
@@ -1147,7 +1147,7 @@ await step("3h.1", "one page for a desk and for a phone: wide, the four places a
         await page.waitForURL(`${APP}/token/${token}`, { timeout: T });
         await beside.locator(`[data-testid="token-row"][data-token="${token}"][aria-current="true"]`).waitFor({ timeout: T });
         if ((await beside.locator('[aria-current="true"]').count()) !== 1) throw new Error("wide: more than one token is marked as open");
-        if (await main(page).getByRole("link", { name: "Wallet", exact: true }).count()) throw new Error("wide: a token's screen has a link back to a list that is beside it");
+        if (await main(page).locator('[data-testid="page"]').getByRole("link", { name: "Wallet", exact: true }).count()) throw new Error("wide: a token's screen has a link back to a list that is beside it");
         // Under the token's head, its figures: how what B is sent arrives
         // (B accepts this token automatically), and nothing said to be
         // waiting or held while nothing is.
@@ -1167,7 +1167,7 @@ await step("3h.1", "one page for a desk and for a phone: wide, the four places a
     };
     const narrow = async () => {
         await page.setViewportSize(PHONE);
-        await page.locator('header [data-testid="tabbar"]').waitFor({ state: "detached", timeout: T });
+        await page.locator('aside [data-testid="tabbar"]').waitFor({ state: "detached", timeout: T });
         await bar.waitFor({ timeout: T });
         if ((await bar.count()) !== 1) throw new Error("narrow: the places are shown twice");
         if (await page.locator("aside").count()) throw new Error("narrow: the list is beside the screen");

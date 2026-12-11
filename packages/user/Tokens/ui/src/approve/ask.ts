@@ -589,6 +589,12 @@ export function balanceText(
  * account. `whoami`: the account, `null` for nobody, `undefined` where
  * the host could not be asked. Anything else draws nothing of the
  * request and asks the plugin nothing about it.
+ *
+ * IN THE DOCK since 2026-12-10 `whoami` is THE DOCK'S ACCOUNT, as the dock
+ * said it (main.ts `hostAccount`): nothing enters the wallet's own host
+ * there, and the page's reads and its answer all go through the dock's
+ * supervisor as that one account. The rule is the same: only for the
+ * account the request was made as.
  */
 export const mayDraw = (
     whoami: string | null | undefined,

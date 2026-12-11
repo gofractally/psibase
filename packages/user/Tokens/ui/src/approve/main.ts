@@ -417,6 +417,12 @@ let decidedHere = false;
  * each time, never kept: the session is a cookie this page cannot read.
  */
 const hostAccount = async (): Promise<string | null | undefined> => {
+    // IN THE DOCK (2026-12-10, Home README decision 2): the dock's session serves every app in it, and nothing
+    // enters the wallet's own host there any more. The account is the dock's, as the dock said it from its own
+    // origin (the library hears nobody else: common-lib `account`, `dock`); this page's calls go through the dock's
+    // one supervisor as that account, so what is shown and what is approved are one account's. In a frame that is
+    // not the dock's the library asks this host, as below.
+    if (framed()) return account.refresh();
     try {
         const reply = await fetch("/common/whoami", { cache: "no-store" });
         if (!reply.ok) return undefined;
@@ -455,9 +461,9 @@ const read = async () => {
     if (state.status === "starting") return;
     if (decidedHere) return;
     const mine = ++reading;
-    // BEFORE ANYTHING OF THE REQUEST: the wallet's own host must be
-    // entered as the account the request was made as (`mayDraw`). The
-    // plugin's state is not that: under the dock it is the dock's account.
+    // BEFORE ANYTHING OF THE REQUEST: this page must be for the account the
+    // request was made as (`mayDraw`): on a page of its own, who the
+    // wallet's host is entered as; in the dock, the dock's account.
     const who = await hostAccount();
     if (mine !== reading) return;
     const expected = hinted ?? (state.user || undefined);

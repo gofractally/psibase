@@ -416,131 +416,135 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
             </div>
         );
 
+    // A very wide window has room for the token's history beside its
+    // balances: two columns there, one under the other anywhere else.
     return (
-        <div className="flex flex-1 flex-col">
-            <Back />
-            <div className="lg:flex lg:items-center lg:gap-4 lg:px-2 lg:pt-5">
-                <div className="px-5 pb-3 pt-2 text-center lg:flex lg:min-w-0 lg:flex-1 lg:items-center lg:gap-4 lg:pb-3.5 lg:text-left">
-                    <TokenIcon
-                        tokenId={tokenId}
-                        iconHash={token.iconHash}
-                        className="mx-auto mb-2 size-14 text-xl lg:mx-0 lg:mb-0 lg:shrink-0"
-                    />
-                    <div className="min-w-0">
-                        <div className="flex flex-wrap items-center justify-center gap-x-1.5 text-lg font-semibold lg:justify-start">
-                            {groups.data ? (
-                                <GroupTitle groups={groups.data} />
-                            ) : (
-                                // (Until the plugin has answered: the
-                                // name as the page knows it.)
-                                <span data-testid="token-title">{name}</span>
-                            )}
-                            <button
-                                type="button"
-                                aria-label="Details and settings"
-                                aria-expanded={open}
-                                onClick={() => setOpen((was) => !was)}
-                                className="text-muted-foreground hover:text-foreground rounded-full"
-                            >
-                                <Info className="size-4" />
-                            </button>
+        <div className="flex flex-1 flex-col min-[1560px]:grid min-[1560px]:grid-cols-[minmax(0,1fr)_minmax(340px,30%)]">
+            <div className="flex min-w-0 flex-col">
+                <Back />
+                <div className="lg:flex lg:items-center lg:gap-4 lg:px-2 lg:pt-5">
+                    <div className="px-5 pb-3 pt-2 text-center lg:flex lg:min-w-0 lg:flex-1 lg:items-center lg:gap-4 lg:pb-3.5 lg:text-left">
+                        <TokenIcon
+                            tokenId={tokenId}
+                            iconHash={token.iconHash}
+                            className="mx-auto mb-2 size-14 text-xl lg:mx-0 lg:mb-0 lg:shrink-0"
+                        />
+                        <div className="min-w-0">
+                            <div className="flex flex-wrap items-center justify-center gap-x-1.5 text-lg font-semibold lg:justify-start">
+                                {groups.data ? (
+                                    <GroupTitle groups={groups.data} />
+                                ) : (
+                                    // (Until the plugin has answered: the
+                                    // name as the page knows it.)
+                                    <span data-testid="token-title">{name}</span>
+                                )}
+                                <button
+                                    type="button"
+                                    aria-label="Details and settings"
+                                    aria-expanded={open}
+                                    onClick={() => setOpen((was) => !was)}
+                                    className="text-muted-foreground hover:text-foreground rounded-full"
+                                >
+                                    <Info className="size-4" />
+                                </button>
+                            </div>
                         </div>
                     </div>
+                    {!cancelled && (
+                        <div className="lg:w-80 lg:shrink-0">
+                            <Actions tokenId={tokenId} />
+                        </div>
+                    )}
                 </div>
-                {!cancelled && (
-                    <div className="lg:w-80 lg:shrink-0">
-                        <Actions tokenId={tokenId} />
+                {cancelled && (
+                    <CancelledToken token={token} user={user} rows={mine}>
+                        {groups.data && <GroupNotes groups={groups.data} />}
+                    </CancelledToken>
+                )}
+                {!cancelled && groups.data && groups.data.notes.length > 0 && (
+                    <div
+                        className="text-muted-foreground px-5 pb-3 text-[13px]"
+                        data-testid="run-by-issuer"
+                    >
+                        <GroupNotes groups={groups.data} />
                     </div>
                 )}
-            </div>
-            {cancelled && (
-                <CancelledToken token={token} user={user} rows={mine}>
-                    {groups.data && <GroupNotes groups={groups.data} />}
-                </CancelledToken>
-            )}
-            {!cancelled && groups.data && groups.data.notes.length > 0 && (
-                <div
-                    className="text-muted-foreground px-5 pb-3 text-[13px]"
-                    data-testid="run-by-issuer"
-                >
-                    <GroupNotes groups={groups.data} />
-                </div>
-            )}
-            {open && (
-                <Details token={token} balance={balance} accepted={accepted} />
-            )}
-            {/* The step before anything of this token can be claimed:
-                shown where something waits or is held for the user, and
-                with the details (a token can be accepted in advance). */}
-            {/* A token whose issuer keeps its balances has no row here to
-                say that the user accepted it: the acceptance is offered
-                with the details, and the issuer's contract is what knows. */}
-            {!cancelled &&
-                !accepted &&
-                (kept ? open : waitsForMe || heldForMe || open) && (
-                    <AcceptToken
-                        user={user}
-                        token={token}
-                        waiting={waitsForMe}
-                    />
+                {open && (
+                    <Details token={token} balance={balance} accepted={accepted} />
                 )}
-            {offer && accepted && stateOf(wallet, tokenId) === "ask" && (
-                <div className="px-3.5 pb-3">
-                    <AlwaysAcceptOffer
-                        tokenId={tokenId}
-                        onDone={() => setOffer(false)}
+                {/* The step before anything of this token can be claimed:
+                    shown where something waits or is held for the user, and
+                    with the details (a token can be accepted in advance). */}
+                {/* A token whose issuer keeps its balances has no row here to
+                    say that the user accepted it: the acceptance is offered
+                    with the details, and the issuer's contract is what knows. */}
+                {!cancelled &&
+                    !accepted &&
+                    (kept ? open : waitsForMe || heldForMe || open) && (
+                        <AcceptToken
+                            user={user}
+                            token={token}
+                            waiting={waitsForMe}
+                        />
+                    )}
+                {offer && accepted && stateOf(wallet, tokenId) === "ask" && (
+                    <div className="px-3.5 pb-3">
+                        <AlwaysAcceptOffer
+                            tokenId={tokenId}
+                            onDone={() => setOffer(false)}
+                        />
+                    </div>
+                )}
+                {groups.data ? (
+                    <BalanceGroups
+                        groups={groups.data}
+                        busy={actions.busy}
+                        open={opened}
+                        onToggle={(row) => setOpened((was) => toggle(was, row.key))}
+                        onAct={(row, action) => void actions.act(row, action)}
+                        under={under}
+                        onChange={() => setOpen(true)}
+                        onMore={() => setRows((was) => was + 100)}
+                        loadingMore={groups.isFetching}
                     />
-                </div>
-            )}
-            {groups.data ? (
-                <BalanceGroups
-                    groups={groups.data}
-                    busy={actions.busy}
-                    open={opened}
-                    onToggle={(row) => setOpened((was) => toggle(was, row.key))}
-                    onAct={(row, action) => void actions.act(row, action)}
-                    under={under}
-                    onChange={() => setOpen(true)}
-                    onMore={() => setRows((was) => was + 100)}
-                    loadingMore={groups.isFetching}
+                ) : groups.isError ? (
+                    <div className="px-5 pb-5 text-center" data-testid="groups-failed">
+                        <p className="text-sm">
+                            This token's balances could not be read.
+                        </p>
+                        <p className="text-muted-foreground text-xs">
+                            {(groups.error as Error).message}
+                        </p>
+                        <Button
+                            variant="outline"
+                            className="mt-3 rounded-xl"
+                            onClick={() => void groups.refetch()}
+                        >
+                            Try again
+                        </Button>
+                    </div>
+                ) : (
+                    <div className="space-y-3 px-5 pb-5">
+                        <Skeleton className="h-10 w-full" />
+                        <Skeleton className="h-16 w-full" />
+                        <Skeleton className="h-16 w-full" />
+                    </div>
+                )}
+                {/* A trustee opens an escrow in its own name before anybody
+                    funds it: it then stands under what the user holds for
+                    others. */}
+                {!cancelled && accepted && (
+                    <SetUpEscrow tokenId={tokenId} me={user} onDone={actions.again} />
+                )}
+                <RowActionDialog
+                    user={user}
+                    asking={actions.asking}
+                    pending={actions.busy}
+                    onClose={actions.close}
+                    onPlace={(draft, form) => void actions.place(draft, form)}
                 />
-            ) : groups.isError ? (
-                <div className="px-5 pb-5 text-center" data-testid="groups-failed">
-                    <p className="text-sm">
-                        This token's balances could not be read.
-                    </p>
-                    <p className="text-muted-foreground text-xs">
-                        {(groups.error as Error).message}
-                    </p>
-                    <Button
-                        variant="outline"
-                        className="mt-3 rounded-xl"
-                        onClick={() => void groups.refetch()}
-                    >
-                        Try again
-                    </Button>
-                </div>
-            ) : (
-                <div className="space-y-3 px-5 pb-5">
-                    <Skeleton className="h-10 w-full" />
-                    <Skeleton className="h-16 w-full" />
-                    <Skeleton className="h-16 w-full" />
-                </div>
-            )}
-            {/* A trustee opens an escrow in its own name before anybody
-                funds it: it then stands under what the user holds for
-                others. */}
-            {!cancelled && accepted && (
-                <SetUpEscrow tokenId={tokenId} me={user} onDone={actions.again} />
-            )}
-            <RowActionDialog
-                user={user}
-                asking={actions.asking}
-                pending={actions.busy}
-                onClose={actions.close}
-                onPlace={(draft, form) => void actions.place(draft, form)}
-            />
-            <Panel>
+            </div>
+            <Panel className="min-[1560px]:border-l min-[1560px]:border-t-0">
                 <ActivityList user={user} wallet={wallet} tokenId={tokenId} />
             </Panel>
         </div>

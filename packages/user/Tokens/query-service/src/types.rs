@@ -1,11 +1,8 @@
 //! What the queries return.
 //!
-//! Each type has async-graphql's derive, for a query sent as text, and
-//! psio's, for one sent as pql (`psibase::serve_pql`): the same fields
-//! under the same names from one declaration. A computed field's `impl`
-//! block has both attributes, psio's outermost.
+//! Each type is a GraphQL object on psio's engine (`psio::GraphqlObject`),
+//! answered as pql (`psibase::serve_pql`), its fields named in camelCase.
 
-use async_graphql::{ComplexObject, SimpleObject};
 use psibase::AccountNumber;
 use serde::Deserialize;
 use serde_aux::field_attributes::{deserialize_number_from_string, deserialize_string_from_number};
@@ -18,7 +15,7 @@ fn name(account: u64) -> String {
 }
 
 /// A token's public details. Amounts are the stored integers as digits.
-#[derive(SimpleObject, psio::GraphqlObject)]
+#[derive(psio::GraphqlObject)]
 pub struct Token {
     pub id: u32,
     pub precision: u8,
@@ -90,7 +87,7 @@ pub fn token_details(id: u32) -> Option<Token> {
 /// an own balance (trustee and beneficiary the same account, kind 0, no
 /// tag), an escrow, or a transfer that waits (kind 1). There are no
 /// totals: a reader sums the rows it has read.
-#[derive(SimpleObject, psio::GraphqlObject)]
+#[derive(psio::GraphqlObject)]
 #[graphql(complex)]
 pub struct AddressRow {
     pub token_id: u32,
@@ -123,10 +120,9 @@ impl AddressRow {
 }
 
 #[psio::graphql_object(complex)]
-#[ComplexObject]
 impl AddressRow {
     /// The token's public details, looked up by its number.
-    async fn token(&self) -> Option<Token> {
+    fn token(&self) -> Option<Token> {
         token_details(self.token_id)
     }
 }
@@ -139,7 +135,7 @@ impl AddressRow {
 /// waited is two entries: the one that sent it has the temporary escrow
 /// as its destination (`to_kind` 1, `to_tag`), the one that ended it has
 /// the same address as its source.
-#[derive(Deserialize, SimpleObject)]
+#[derive(Deserialize, psio::GraphqlObject)]
 pub struct Activity {
     #[serde(deserialize_with = "deserialize_number_from_string")]
     pub token_id: u32,
@@ -185,7 +181,7 @@ fn bytes_as_hex<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Str
 
 /// One acceptance, from the stored history: `account` accepted the
 /// token, agreeing to its issuer's terms.
-#[derive(Deserialize, SimpleObject)]
+#[derive(Deserialize, psio::GraphqlObject)]
 pub struct Acceptance {
     #[serde(deserialize_with = "deserialize_number_from_string")]
     pub token_id: u32,
