@@ -360,9 +360,17 @@ fn choose(shared: &SharedDatabase) -> Result<Chosen> {
                 // A state does not hold what names the delta of its
                 // block; the store does, and the file carries it
                 // (doc/consensus/state-deltas.md, section 6a). A file
-                // without it is refused by every node.
+                // without it is refused by every node, so none is made:
+                // not of block 1 either, the state before the chain's
+                // first block, of which there is no delta.
                 let head_delta = native(shared.get_delta_reference(&writer, &snapshot.id))?;
-                if head_delta.is_none() && psibase::get_block_num(&snapshot.id) >= 2 {
+                if head_delta.is_none() {
+                    if psibase::get_block_num(&snapshot.id) < 2 {
+                        return fail(format!(
+                            "No snapshot is made of block {}: it is before the chain's first block, so there is no state delta for the file to name, and a node takes no snapshot that names none",
+                            psibase::get_block_num(&snapshot.id)
+                        ));
+                    }
                     return fail(format!(
                         "This database has no reference of the state delta of block {}",
                         psio::hex::to_hex(&snapshot.id)
@@ -669,6 +677,16 @@ mod tests {
         assert_eq!(chosen(5, &["a", "a", "a"], true), none);
         assert_eq!(chosen(5, &["a", "mallory"], true), none);
         assert_eq!(chosen(5, &["a"], true), none);
+    }
+
+    /// No file is made that would not name the state delta of its block
+    /// (section 6a of doc/consensus/state-deltas.md): no node takes one.
+    #[test]
+    fn no_snapshot_is_made_that_names_no_state_delta() {
+        let error = chosen(5, &["a", "b"], false).unwrap_err();
+        assert!(error.starts_with("This database has no reference of the state delta of block 00000005"), "{error}");
+        let error = chosen(1, &["a", "b"], false).unwrap_err();
+        assert!(error.starts_with("No snapshot is made of block 1: it is before the chain's first block"), "{error}");
     }
 
     fn status(next: Option<BlockNum>) -> StatusRow {

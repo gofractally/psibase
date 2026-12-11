@@ -507,7 +507,11 @@ StateChecksum {
    member is in it. `psinode-rs-create-snapshot` reads the reference
    from the block's entry and refuses to make a file of a block that has
    none (`This database has no reference of the state delta of block
-   <id>`).
+   <id>`). That includes block 1, the state before the chain's first
+   block: no delta is made of it, so its checksum has no member, and by
+   rule 9 no node takes such a file. The tool says so and makes none
+   (`No snapshot is made of block 1: ...`). Making and taking agree:
+   there is no file a tool makes that a node refuses for this member.
 8. **A snapshot sent by a peer** has the checksum in `SnapshotVerify`
    (`hash`) as before; the member is in it.
 9. **A node that loads a snapshot** (either way) computes the roots from
