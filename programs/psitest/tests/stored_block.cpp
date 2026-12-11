@@ -458,11 +458,12 @@ TEST_CASE("the head of a chain a test wrote names its state delta")
 
    Stopped stopped{chain};
    CHECK(stopped.head() == source.ids[1]);
+   // (the same block run on the same state: the same delta)
+   CHECK(stopped.named(source.ids[1]) == std::optional{source.deltas[1]});
+   // The delta of each block is in its file
    for (std::size_t i = 0; i < 2; ++i)
    {
       INFO("block " << 2 + i);
-      // (the same block run on the same state: the same delta)
-      CHECK(stopped.named(source.ids[i]) == std::optional{source.deltas[i]});
       CHECK(stopped.kept(source.ids[i]) == std::optional{source.deltas[i]});
    }
 }
@@ -490,9 +491,10 @@ TEST_CASE("the blocks a test chain builds carry their state deltas")
       INFO(said);
       REQUIRE(status == 0);
    }
-   std::vector<std::vector<char>>            rows;
-   std::vector<Checksum256>                  ids;
-   std::vector<std::optional<StateDeltaRef>> named;
+   std::vector<std::vector<char>> rows;
+   std::vector<Checksum256>       ids;
+   // (what names each block's delta: the id and the size of its file)
+   std::vector<std::optional<StateDeltaRef>> deltas;
    {
       Stopped stopped{made};
       for (BlockNum num = 2; num <= 5; ++num)
@@ -500,20 +502,23 @@ TEST_CASE("the blocks a test chain builds carry their state deltas")
          INFO("block " << num);
          rows.push_back(stopped.row(num));
          ids.push_back(storedBlockId(rows.back()));
-         named.push_back(stopped.named(ids.back()));
-         // The entry names a delta, and it is the delta in the file
-         REQUIRE(named.back().has_value());
-         CHECK(stopped.kept(ids.back()) == named.back());
+         // The block's delta is in its file
+         deltas.push_back(stopped.kept(ids.back()));
+         REQUIRE(deltas.back().has_value());
          // The header names the delta of the block before (the first
          // block of a chain names none)
          const auto header = fromStored(rows.back()).header;
          if (num == 2)
             CHECK(!header.previousDelta);
          else
-            CHECK(header.previousDelta == named[named.size() - 2]);
+            CHECK(header.previousDelta == deltas[deltas.size() - 2]);
       }
+      // The head's entry names the head's delta. (The head of a test's
+      // chain is irreversible: the entries of the blocks before it are
+      // not kept.)
       CHECK(stopped.head() == ids.back());
-      CHECK(named[0] == std::optional{source.deltas[0]});
+      CHECK(stopped.named(ids.back()) == deltas.back());
+      CHECK(deltas[0] == std::optional{source.deltas[0]});
    }
 
    // Another chain is given those blocks and runs them, as a node runs
@@ -527,11 +532,11 @@ TEST_CASE("the blocks a test chain builds carry their state deltas")
       REQUIRE(status == 0);
       Stopped stopped{again};
       CHECK(stopped.head() == ids.back());
+      CHECK(stopped.named(ids.back()) == deltas.back());
       for (std::size_t i = 0; i < ids.size(); ++i)
       {
          INFO("block " << 2 + i);
-         CHECK(stopped.named(ids[i]) == named[i]);
-         CHECK(stopped.kept(ids[i]) == named[i]);
+         CHECK(stopped.kept(ids[i]) == deltas[i]);
       }
    }
 
