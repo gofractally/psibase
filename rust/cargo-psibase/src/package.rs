@@ -768,16 +768,23 @@ pub async fn build_packages(
         }
     }
     // A package whose services are crates of ANOTHER workspace (an app this
-    // one depends on, by path) is in the build only through its package
-    // crate. Cargo resolves features from the packages it is told to
-    // build, and does not find such a service unless its package crate is
-    // among them (it panics in its feature resolver instead of saying so).
-    // So a package crate that has a library is built too.
-    for root in roots {
-        let package = metadata.packages.get(root.repr.as_str()).unwrap();
-        let has_lib = package.targets.iter().any(|t| t.kind.iter().any(|k| k.to_string() == "lib" || k.to_string() == "rlib"));
-        if has_lib && !extra_roots.contains(root) {
-            extra_roots.push(*root);
+    // one depends on, by path) is in the build only through the package
+    // crates. Cargo resolves features from the packages it is told to
+    // build, and does not find such a service unless the package crates
+    // are among them (it panics in its feature resolver instead of saying
+    // so). So WHERE A PACKAGE OF ANOTHER WORKSPACE IS BEING BUILT, the
+    // package crates that have a library are built too. Where every
+    // package is of this workspace nothing changes: building a package
+    // crate beside its services changes which features their dependencies
+    // are built with, and so the services' code.
+    let crosses_workspaces = roots.iter().any(|root| !metadata.metadata.workspace_members.contains(root));
+    if crosses_workspaces {
+        for root in roots {
+            let package = metadata.packages.get(root.repr.as_str()).unwrap();
+            let has_lib = package.targets.iter().any(|t| t.kind.iter().any(|k| k.to_string() == "lib" || k.to_string() == "rlib"));
+            if has_lib && !extra_roots.contains(root) {
+                extra_roots.push(*root);
+            }
         }
     }
 
