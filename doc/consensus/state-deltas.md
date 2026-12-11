@@ -85,11 +85,17 @@ StateDeltaRef {
      `"blockStartFailure": {"error": "<the last error>", "since": <seconds since 1970 of the first failure>, "attempts": <K>}`
      while it lasts, and `"blockStartFailure": null` otherwise
      (`/native/admin/rs/status` on the Rust node).
+     The member means: this node is the leader and cannot start a
+     block. A node that stops leading (another leader is elected, it is
+     no longer a producer, it may not sign, it stops) has `null` from
+     then on, with no line in the log; if it leads again and fails
+     again, that is a new failure with its own `since` and count.
 
    Both nodes retry; the log schedule and the status member
    `blockStartFailure` (`error`, `since`, `attempts`) are what the C++
-   node takes from here. Test: `consensus_sim`,
-   `cft::a_leader_that_cannot_start_a_block_tries_again_and_says_so_less_and_less`.
+   node takes from here. Tests: `consensus_sim`,
+   `cft::a_leader_that_cannot_start_a_block_tries_again_and_says_so_less_and_less`
+   and `cft::a_node_that_stops_leading_reports_no_block_start_failure`.
 7. The status row holds the header (`StatusRow::current`, `head`), so the
    member is in the state from the block that carries it.
 

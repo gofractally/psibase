@@ -197,3 +197,26 @@ fn a_leader_that_cannot_start_a_block_tries_again_and_says_so_less_and_less() {
     assert!(status(&sim).contains("\"blockStartFailure\":null"));
     let _ = StartFailure::FIRST_WAIT;
 }
+
+/// The failure to start a block is the leader's to report: a node that
+/// stops leading reports none, though the cause is still there.
+#[test]
+fn a_node_that_stops_leading_reports_no_block_start_failure() {
+    let mut sim = Sim::new(seed_or(62));
+    sim.setup(&cft(&["a", "b", "c"]));
+    sim.run_for(secs(5));
+    let leader = (0..3).find(|&i| sim.is_leader(i)).expect("a leader");
+    let status = |sim: &Sim| psinode::status::Status::of(sim.node(leader)).json();
+    sim.with_node(leader, |node| node.chain.start_block_fails = Some("no".to_string()));
+    sim.run_for(secs(3));
+    if sim.is_leader(leader) {
+        assert!(sim.node(leader).production.start_failure.is_some(), "{}", sim.describe());
+        assert!(!status(&sim).contains("\"blockStartFailure\":null"), "{}", status(&sim));
+    }
+    // It makes no block, so another is elected and it follows
+    sim.run_until(secs(120), std::time::Duration::from_millis(100), |sim| !sim.is_leader(leader) && (0..3).any(|i| sim.is_leader(i)));
+    assert!(!sim.is_leader(leader), "{}", sim.describe());
+    assert!(sim.node(leader).chain.start_block_fails.is_some());
+    assert_eq!(sim.node(leader).production.start_failure, None, "{}", sim.describe());
+    assert!(status(&sim).contains("\"blockStartFailure\":null"), "{}", status(&sim));
+}

@@ -162,7 +162,8 @@ impl StartFailure {
 }
 
 pub struct ProductionState {
-    /// Set while the leader cannot start a block.
+    /// Set while this node is the leader and cannot start a block; `None`
+    /// from where it stops leading ([`Node::drop_deferred_transactions`]).
     pub start_failure: Option<StartFailure>,
     /// C++ `_block_timer`: when the block being built is finished. `None`:
     /// not waiting (C++ `_leader_cancel` tells a cancelled wait from a live
@@ -694,7 +695,13 @@ impl Node {
     /// Called where this node stops producing (not where it only abandons
     /// a block and opens the next one). What was deferred is forgotten: see
     /// the C++ (`blocknet.hpp:819-836`).
+    ///
+    /// And a failure to start a block is no longer this node's to report:
+    /// `start_failure` says that this node is the leader and cannot start
+    /// a block. Should it lead again and fail again, that is a new
+    /// failure, counted and logged from its start.
     pub(crate) fn drop_deferred_transactions(&mut self) {
+        self.production.start_failure = None;
         self.production.deferred_transactions.clear();
         self.production.retry_transactions.clear();
         self.production.deferred_ids.clear();
