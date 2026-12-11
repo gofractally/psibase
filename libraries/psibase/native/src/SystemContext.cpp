@@ -177,6 +177,29 @@ namespace psibase
       return result;
    }
 
+   std::unique_ptr<SystemContext> SharedState::makeIndexContext(WasmCache cache)
+   {
+      std::lock_guard<std::mutex> lock{impl->mutex};
+      // (an index event is ended by what it does, never by this node's
+      // clock: nothing sets a watchdog in such a context)
+      //
+      // Not in allSystemContexts. That list is for setTrace, which is not
+      // for these, and for the memory statistics, which read the
+      // reservations of an engine index services do not run in (theirs
+      // has a memory with each instance); and the list's contexts are
+      // never destroyed while the shared state lives, which these are.
+      return std::make_unique<SystemContext>(SystemContext{impl->db,
+                                                           std::move(cache),
+                                                           {},
+                                                           impl->watchdogManager,
+                                                           impl->sockets,
+                                                           impl->mountpoints,
+                                                           impl->usage,
+                                                           impl->files,
+                                                           impl->uiEvents,
+                                                           false});
+   }
+
    void SharedState::addSystemContext(std::unique_ptr<SystemContext> context)
    {
       std::lock_guard<std::mutex> lock{impl->mutex};

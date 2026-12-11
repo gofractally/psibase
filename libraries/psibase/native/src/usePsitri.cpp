@@ -1575,6 +1575,16 @@ namespace psibase
       impl->work.roots[tree] = from->roots[tree];
    }
 
+   void Database::adoptEvents(std::uint32_t thread, const ConstRevisionPtr& from)
+   {
+      check(impl->writing && impl->frames.empty(),
+            "adoptEvents needs the top-level write session");
+      check(thread >= 1 && thread < numIndexThreads, "no such events database");
+      const auto tree = chainPlace(impl->work, eventsDb(thread)).tree;
+      check(impl->pending[tree].empty(), "an events database has one writer");
+      impl->work.roots[tree] = from->roots[tree];
+   }
+
    ConstRevisionPtr Database::getModifiedRevision()
    {
       return impl->modifiedRevision();

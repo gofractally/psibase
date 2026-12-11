@@ -241,14 +241,19 @@ TEST_CASE("block parts: a node refuses a block with a record of failed events",
           "[parts][failed-events]")
 {
    TEST_START(logger);
-   const std::string why = "the block's record of failed events does not match its index requests";
    // A record of twelve requests of which three failed; the Rust test's
-   // record of one request that failed; bytes that are no record
+   // record of one request that failed; bytes that are no record. The
+   // block makes no index request, so the first two are not its record;
+   // the third is none at all, which is told as the block starts.
    const std::vector<std::vector<char>> records{
        {0, 12, 0, 0b11, 0b0100'0100, 0b0100}, {1, 1, 0, 0, 0}, {7}};
    for (const auto& record : records)
       for (bool inParts : {true, false})
       {
+         const std::string why =
+             record.size() == 1
+                 ? "the block's record of failed events is not valid"
+                 : "the block's record of failed events does not match its index requests";
          INFO("record of " << record.size() << " bytes, " << (inParts ? "in parts" : "whole"));
          SingleNode<bft_node> node({"a", "b", "c", "d"});
          node.nodes[0].network().ask_compressed = inParts;
