@@ -2525,6 +2525,22 @@ TEST_CASE("the loader of a snapshot file holds the headers of a change of consen
          CHECK(ownRow(dir.path / "data-end-before", keyOfData(endId)) ==
                std::optional{psio::to_pssz(BlockDataRow{endId, trueAux})});
       }
+      // The same confirm with a header that ends the change by committing
+      // the block AFTER the one that announces it: a true confirm of a
+      // block of the change, of a block before the one the end commits.
+      // (The header is of this test's making; nothing but the range
+      // tells the loader so: the end of a change under BFT is held to
+      // its data, and no block of the file follows it.)
+      if (start.blockNum + 1 <= end.blockNum)
+      {
+         auto later      = end;
+         later.commitNum = start.blockNum + 1;
+         refused(dir.path, "data-end-commits-later",
+                 withData(withHeader(bytes, end.blockNum,
+                                     [&](BlockHeader& header) { header.commitNum = later.commitNum; }),
+                          BlockInfo{later}.blockId, trueAux),
+                 "blockNum out of range");
+      }
       std::cout << "MEASURE the four-chain: the second change is announced by block "
                 << start.blockNum << " and ended by block " << end.blockNum << ", which commits block "
                 << end.commitNum << std::endl;
