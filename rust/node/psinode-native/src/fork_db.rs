@@ -902,17 +902,27 @@ fn previous_delta(
     writer: &WriterPtr,
     prev: &BlockHeaderState,
 ) -> Result<Option<Option<psibase::StateDeltaRef>>> {
+    previous_delta_of(system_context, writer, prev.block_id())
+}
+
+/// [`previous_delta`] for whoever builds blocks on a head without a fork
+/// database (the tester): `prev` is the id of the head.
+pub fn previous_delta_of(
+    system_context: &SystemContext,
+    writer: &WriterPtr,
+    prev: &Checksum256,
+) -> Result<Option<Option<psibase::StateDeltaRef>>> {
     let Some(deltas) = system_context.state_deltas.borrow().clone() else {
         return Ok(None);
     };
-    if prev.block_num() < 2 {
+    if get_block_num(prev) < 2 {
         return Ok(Some(None));
     }
-    match delta_reference(system_context, writer, &deltas, prev.block_id())? {
+    match delta_reference(system_context, writer, &deltas, prev)? {
         Some(reference) => Ok(Some(Some(reference))),
         None => Err(Error::msg(format!(
             "this node has no reference of the state delta of block {}",
-            psio::hex::to_hex(prev.block_id())
+            psio::hex::to_hex(prev)
         ))),
     }
 }
@@ -923,7 +933,7 @@ fn previous_delta(
 /// next block starts), and what names it is written to the block's entry
 /// in the same publication: a node whose head is such a block names the
 /// head's delta after any stop, whatever became of the file.
-fn set_head_executed(system_context: &SystemContext, writer: &WriterPtr, revision: ConstRevisionPtr) -> Result<()> {
+pub fn set_head_executed(system_context: &SystemContext, writer: &WriterPtr, revision: ConstRevisionPtr) -> Result<()> {
     let deltas = system_context.state_deltas.borrow().clone();
     if let (Some(deltas), Some(id)) = (deltas, revision.block_id()) {
         deltas.stored(&id)?;

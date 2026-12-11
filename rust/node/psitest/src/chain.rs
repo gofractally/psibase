@@ -454,6 +454,15 @@ impl TestChain {
                 })))));
         }
         let head = db.get_head();
+        // State deltas, as on a node (doc/consensus/state-deltas.md): the
+        // delta of every block is made and kept beside the database, the
+        // header of a block names the delta of the block before it, and
+        // the head's entry names the head's. A chain a test writes is one
+        // a node runs and other nodes take.
+        *sys.state_deltas.borrow_mut() = Some(Rc::new(psinode_native::state_deltas::StateDeltas::new(
+            db.share(),
+            Some(psinode_native::state_deltas::directory_of(&db.directory())),
+        )?));
         Ok(TestChain {
             db,
             writer,
@@ -555,6 +564,9 @@ impl TestChain {
         self.alt_block_context = None;
 
         let bc = BlockContext::new(&self.sys, self.head.clone(), self.writer.clone(), true)?;
+        if let Some(previous) = self.previous_delta()? {
+            bc.make_state_delta(previous)?;
+        }
         self.block_context = Some(bc.clone());
         // A block of the chain: its index requests are indexed (set
         // before `start`, where the block's index work begins).
@@ -562,6 +574,15 @@ impl TestChain {
         bc.start(time, producer, term, commit_num)?;
         bc.begin_indexing();
         Ok(())
+    }
+
+    /// What the header of the block after the head names as the head's
+    /// state delta (`fork_db::previous_delta_of`).
+    fn previous_delta(&self) -> Result<Option<Option<psibase::StateDeltaRef>>> {
+        match self.head.block_id() {
+            Some(id) => Ok(psinode_native::fork_db::previous_delta_of(&self.sys, &self.writer, &id)?),
+            None => Ok(Some(None)),
+        }
     }
 
     /// `start_if_needed`
@@ -601,7 +622,8 @@ impl TestChain {
             }
         }
         self.head = revision.clone();
-        self.db.set_head(&self.writer, revision)?;
+        // (the delta thread is waited for: the head's entry names its delta)
+        psinode_native::fork_db::set_head_executed(&self.sys, &self.writer, revision)?;
         // temp rule: head is now irreversible
         self.db.remove_revisions(&self.writer, &block_id)?;
         let mut record = Record::new(Level::Info, "Produced block");
@@ -670,7 +692,7 @@ impl TestChain {
             .clone()
             .ok_or_else(|| Error::msg("the block was not executed"))?;
         self.head = revision.clone();
-        self.db.set_head(&self.writer, revision)?;
+        psinode_native::fork_db::set_head_executed(&self.sys, &self.writer, revision)?;
         self.db.remove_revisions(&self.writer, &id)?;
         Ok(id)
     }

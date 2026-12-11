@@ -14,6 +14,7 @@ use psibase::{
 use psinode_native::block_context::BlockContext;
 use psinode_native::db::{Database, SharedDatabase};
 use psinode_native::prover::FixedProver;
+use psinode_native::state_deltas::{self, StateDeltas};
 use psinode_native::system_context::SystemContext;
 use psinode_native::vm_engine::WasmCache;
 use psinode_storage::{DatabaseConfig, OpenMode};
@@ -28,15 +29,22 @@ const TRANSACT_WAT: &str = r#"
   (func (export "called") (param i64 i64)))
 "#;
 
-/// The stored rows of blocks 2 (genesis) and 3 (empty) of a new chain.
-fn rows(dir: &std::path::Path) -> Vec<Vec<u8>> {
+/// The stored rows of blocks 2 (genesis) and 3 (empty) of a new chain,
+/// made as a node makes its blocks: with state deltas, so the header of
+/// block 3 names the delta of block 2. And the last block's id with what
+/// names its delta.
+fn rows_and_last(dir: &std::path::Path) -> (Vec<Vec<u8>>, psibase::Checksum256, psibase::StateDeltaRef) {
     let shared = SharedDatabase::open(&dir.join("source"), &DatabaseConfig::with_sizes(1 << 27), OpenMode::CreateNew).unwrap();
     let system_context = Rc::new(SystemContext::new(shared.clone(), WasmCache::new(16, None).unwrap()));
+    let deltas = Rc::new(StateDeltas::new(shared.share(), None).unwrap());
+    *system_context.state_deltas.borrow_mut() = Some(deltas.clone());
     let writer = shared.create_writer();
     let mut revision = shared.get_head();
     let mut rows = Vec::new();
+    let mut last = None;
     for num in 2u32..=3 {
         let bc = BlockContext::new(&system_context, revision.clone(), writer.clone(), true).unwrap();
+        bc.make_state_delta(last.map(|(_, reference)| reference)).unwrap();
         bc.start(None, AccountNumber::default(), 0, 0).unwrap();
         if num == 2 {
             let data = GenesisActionData {
@@ -69,8 +77,14 @@ fn rows(dir: &std::path::Path) -> Vec<Vec<u8>> {
         let row = db.kv_get_raw(DbId::BlockLog, &psio::to_key(&num)).unwrap().expect("the block's row");
         assert_eq!(psibase::stored_block_id(&row).unwrap(), id);
         rows.push(row);
+        last = Some((id, deltas.reference(&id).unwrap()));
     }
-    rows
+    let (id, reference) = last.unwrap();
+    (rows, id, reference)
+}
+
+fn rows(dir: &std::path::Path) -> Vec<Vec<u8>> {
+    rows_and_last(dir).0
 }
 
 fn data(bytes: &[u8]) -> String {
@@ -83,9 +97,16 @@ fn data(bytes: &[u8]) -> String {
 /// block log and holds its length to the row pushed. Exits 0, or with the
 /// number of the step that failed.
 fn module(rows: &[Vec<u8>]) -> String {
+    module_at(rows, None)
+}
+
+/// [`module`] with the chain in a directory (`openChain`, a new one)
+/// instead of a temporary one.
+fn module_at(rows: &[Vec<u8>], directory: Option<&std::path::Path>) -> String {
     let mut wat = String::from(
         r#"(module
   (import "psibase" "createChain" (func $create (param i64 i64 i64 i64) (result i32)))
+  (import "psibase" "openChain" (func $open (param i32 i32 i32 i64 i32) (result i32)))
   (import "psibase" "pushStoredBlock" (func $push (param i32 i32 i32) (result i32)))
   (import "psibase" "kvGet" (func $get (param i32 i32 i32 i32) (result i32)))
   (import "psibase" "getResult" (func $result (param i32 i32 i32) (result i32)))
@@ -100,16 +121,29 @@ fn module(rows: &[Vec<u8>]) -> String {
         places.push((at, row.len()));
         at += row.len() + 16;
     }
+    // the directory's path, and the four sizes of a new database
+    let path = directory.map(|d| d.to_str().unwrap().as_bytes().to_vec()).unwrap_or_default();
+    wat.push_str(&format!("  (data (i32.const {at}) \"{}\")\n", data(&path)));
+    let (path_at, sizes_at) = (at, at + path.len() + 16);
+    wat.push_str(&format!("  (data (i32.const {sizes_at}) \"{}\")\n", data(&[0, 0, 0, 8, 0, 0, 0, 0].repeat(4))));
+    at = sizes_at + 32;
     assert!(at < 4 * 65536);
     // the key of the last block in the block log: its number, big-endian
     let last = 1 + rows.len() as u32;
     wat.push_str(&format!("  (data (i32.const 64) \"{}\")\n", data(&last.to_be_bytes())));
-    wat.push_str(
-        r#"  (func (export "_start") (local $c i32)
-    (local.set $c (call $create (i64.const 134217728) (i64.const 134217728)
+    wat.push_str("  (func (export \"_start\") (local $c i32)\n");
+    match directory {
+        None => wat.push_str(
+            r#"    (local.set $c (call $create (i64.const 134217728) (i64.const 134217728)
                                 (i64.const 134217728) (i64.const 134217728)))
 "#,
-    );
+        ),
+        // (create | excl; read | write)
+        Some(_) => wat.push_str(&format!(
+            "    (local.set $c (call $open (i32.const {path_at}) (i32.const {}) (i32.const 5) (i64.const 66) (i32.const {sizes_at})))\n",
+            path.len()
+        )),
+    }
     for (i, (at, len)) in places.iter().enumerate() {
         let num = 2 + i as u32;
         let step = 10 * (i as u32 + 1);
@@ -173,7 +207,12 @@ fn a_test_pushes_blocks_given_their_stored_rows() {
     // The second block first: it does not follow the chain's head.
     let (status, stderr) = run("out-of-order.wat", &rows[1..]);
     assert_eq!(status, 1, "{stderr}");
-    assert!(stderr.contains("block previous does not match expected"), "{stderr}");
+    // (The first thing it fails: its header names the delta of block 2,
+    // and the chain has no block before it.)
+    assert!(
+        stderr.contains("the state delta of block 1 is not the one the header of block 3 names: this node made none"),
+        "{stderr}"
+    );
 
     // The genesis header has two places after its fixed members
     // (newConsensus, authCode). `more` places after them, each holding
@@ -227,5 +266,32 @@ fn a_test_pushes_blocks_given_their_stored_rows() {
     assert_eq!(status, 1, "{stderr}");
     assert!(stderr.contains("not a stored block: "), "{stderr}");
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A chain a test writes to a directory is one a node starts on: the
+/// head's entry in the fork database names the head's state delta (what
+/// the header of the next block carries), and the delta is in its file
+/// beside the database.
+#[test]
+fn the_head_of_a_chain_a_test_wrote_names_its_state_delta() {
+    let dir = std::env::temp_dir().join(format!("psitest-head-delta-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (rows, id, reference) = rows_and_last(&dir);
+    assert!(psibase::from_stored(&rows[1]).unwrap().header.previousDelta.is_some());
+    let chain = dir.join("chain");
+    let path = dir.join("to-a-directory.wat");
+    std::fs::write(&path, module_at(&rows, Some(&chain))).unwrap();
+    let (status, stderr) = psitest(&path);
+    assert_eq!((status, stderr.as_str()), (0, ""));
+
+    let shared = SharedDatabase::open(&chain, &DatabaseConfig::with_sizes(1 << 27), OpenMode::ReadWrite).unwrap();
+    let writer = shared.create_writer();
+    assert_eq!(shared.get_head().block_id(), Some(&id));
+    // (the same block run on the same state: the same delta)
+    assert_eq!(shared.get_delta_reference(&writer, &id).unwrap(), Some(reference));
+    let deltas = StateDeltas::new(shared.share(), Some(state_deltas::directory_of(&shared.directory()))).unwrap();
+    assert!(deltas.has(&id).unwrap(), "the delta of the head is in its file");
     let _ = std::fs::remove_dir_all(&dir);
 }
