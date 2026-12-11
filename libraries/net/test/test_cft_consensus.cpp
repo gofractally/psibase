@@ -4,6 +4,7 @@
 #include <psibase/mock_routing.hpp>
 #include <psibase/mock_timer.hpp>
 #include <psibase/node.hpp>
+#include <psibase/node_status.hpp>
 
 #include <boost/asio/io_context.hpp>
 
@@ -203,4 +204,112 @@ TEST_CASE("cft a leader that leaves is replaced at once", "[cft]")
    CHECK(after.term > head.term);
    CHECK(after.producer != leader);
    CHECK(after.blockNum > head.blockNum);
+}
+
+// doc/consensus/state-deltas.md, section 1, rule 6: a leader that cannot
+// start a block makes none, stays up and tries again at each block time,
+// whatever the error. It says so at the first failure and then after 1,
+// 2, 4 ... seconds (60 at most), and in its status; and once more when a
+// block starts again. The twin of
+// cft::a_leader_that_cannot_start_a_block_tries_again_and_says_so_less_and_less
+// in rust/node/psinode/tests/consensus_sim.
+TEST_CASE("cft a leader that cannot start a block tries again and says so less and less",
+          "[cft][start-failure]")
+{
+   TEST_START(logger);
+
+   boost::asio::io_context ctx;
+   NodeSet<node_type>      nodes(ctx);
+
+   setup<CftConsensus>(nodes, {"a"});
+   runFor(ctx, 5s);
+
+   auto& node   = nodes[0];
+   auto& chain  = node.chain();
+   auto  status = [&] { return rsBlockStartFailure(node.consensus()); };
+   auto  height = [&] { return chain.get_head_state()->blockNum(); };
+   CHECK(status() == "null");
+   CHECK(!node.start_failure);
+
+   const std::string error = "the store said \"no\"";
+   const std::string line  = "Failed to start a block: " + error;
+   const std::string again = "A block starts again (block ";
+   Logged            logged;
+   chain.startBlockFails = error;
+   const auto head       = height();
+   const auto setAt =
+       std::chrono::duration_cast<std::chrono::seconds>(mock_clock::now().time_since_epoch())
+           .count();
+   CHECK_NOTHROW(runFor(ctx, 20s));
+   // (the block that was open when the failure began is finished)
+   const auto stoppedAt = height();
+   CHECK(stoppedAt <= head + 1);
+   CHECK(chain.getBlockContext() == nullptr);
+   REQUIRE(node.start_failure);
+   const auto failure = *node.start_failure;
+   // an attempt at each block time
+   CHECK(failure.attempts >= 17);
+   CHECK(failure.attempts <= 21);
+   // lines at 0, 1, 3, 7 and 15 s
+   CHECK(failure.logged == 5);
+   CHECK(logged.count(line) == 5);
+   CHECK(logged.count(line + ". No block is made; the node tries again at each block time") == 1);
+   CHECK(logged.count(line +
+                      " (2 attempts failed in 1 s; the node tries again at each block time)") == 1);
+   CHECK(logged.count(line +
+                      " (4 attempts failed in 3 s; the node tries again at each block time)") == 1);
+   CHECK(logged.count(line +
+                      " (8 attempts failed in 7 s; the node tries again at each block time)") == 1);
+   CHECK(logged.count(
+             line + " (16 attempts failed in 15 s; the node tries again at each block time)") == 1);
+   CHECK(status() ==
+         "{\"error\":\"the store said \\\"no\\\"\",\"since\":" + std::to_string(failure.since) +
+             ",\"attempts\":" + std::to_string(failure.attempts) + "}");
+   // (seconds of the test's clock: the first failure came when the block
+   // that was open had ended)
+   CHECK(failure.since >= static_cast<std::uint64_t>(setAt));
+   CHECK(failure.since <= static_cast<std::uint64_t>(setAt) + 2);
+
+   // much later a line a minute
+   CHECK_NOTHROW(runFor(ctx, 300s));
+   REQUIRE(node.start_failure);
+   const auto later = *node.start_failure;
+   CHECK(later.since == failure.since);
+   CHECK(later.attempts >= failure.attempts + 290);
+   // 0, 1, 3, 7, 15, 31, 63, 123, 183, 243, 303
+   CHECK(later.logged == 11);
+   CHECK(logged.count(line) == 11);
+   CHECK(height() == stoppedAt);
+   CHECK(logged.count(again) == 0);
+
+   // the cause goes: blocks again, and nothing is left of the failure
+   chain.startBlockFails.reset();
+   CHECK_NOTHROW(runFor(ctx, 3s));
+   CHECK(height() > stoppedAt);
+   CHECK(!node.start_failure);
+   CHECK(status() == "null");
+   CHECK(logged.count(line) == 11);
+   CHECK(logged.count(again) == 1);
+   CHECK(logged.count(again + std::to_string(stoppedAt + 1) + "), after ") == 1);
+   CHECK(logged.count(". The last error was: " + error) == 1);
+}
+
+// The texts of a status are JSON whatever an error holds.
+TEST_CASE("the status writes an error text as a JSON string", "[cft][start-failure]")
+{
+   CHECK(rsJsonString("") == "\"\"");
+   CHECK(rsJsonString("plain") == "\"plain\"");
+   CHECK(rsJsonString("a \"b\" \\ c") == "\"a \\\"b\\\" \\\\ c\"");
+   CHECK(rsJsonString("one\ntwo\ttab\x01\x1f") == "\"one\\ntwo\\u0009tab\\u0001\\u001f\"");
+   // UTF-8 as it is: two, three and four bytes
+   CHECK(rsJsonString("\xc3\xa9 \xe2\x82\xac \xf0\x9f\x98\x80") ==
+         "\"\xc3\xa9 \xe2\x82\xac \xf0\x9f\x98\x80\"");
+   // what is not UTF-8 (a lone byte, a cut sequence, an overlong form, a
+   // surrogate, a value past U+10FFFF) is U+FFFD for each byte
+   CHECK(rsJsonString("a\xffz") == "\"a\xef\xbf\xbdz\"");
+   CHECK(rsJsonString("a\xe2\x82") == "\"a\xef\xbf\xbd\xef\xbf\xbd\"");
+   CHECK(rsJsonString("\xc0\x80") == "\"\xef\xbf\xbd\xef\xbf\xbd\"");
+   CHECK(rsJsonString("\xed\xa0\x80") == "\"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\"");
+   CHECK(rsJsonString("\xf4\x90\x80\x80") ==
+         "\"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\"");
 }

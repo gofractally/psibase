@@ -2965,6 +2965,8 @@ namespace psibase
       void start_block(A&&... a)
       {
          assert(!blockContext);
+         if (startBlockFails)
+            throw std::runtime_error(*startBlockFails);
          // The header names this node's delta of the block it builds on.
          // Read before the block is opened: a node without the reference
          // does not produce (doc/consensus/state-deltas.md, section 1,
@@ -3912,6 +3914,9 @@ namespace psibase
       // holds
       bool deltaAttestLeftOut = false;
       void loseDeltaCommitsHeld() { deltaCommitsHeld.clear(); }
+      // For tests: starting a block fails with this error.
+      std::optional<std::string> startBlockFails;
+
       const std::vector<DeltaSetRef>& getDeltaSetsKnown() const { return deltaSetsKnown; }
       std::vector<std::pair<BlockNum, DeltaSetRef>> takeDeltaSetsAttested()
       {
