@@ -435,7 +435,7 @@ mod service {
         /// volume, custody moves and theirs, the accounts holding some,
         /// what was issued and retired. Public. One read of the
         /// token's record and one of its totals.
-        async fn tokenStats(&self, tokenId: u32) -> Option<crate::types::TokenStats> {
+        fn tokenStats(&self, tokenId: u32) -> Option<crate::types::TokenStats> {
             let chain = ledger();
             let t = chain.token(tokenId)?;
             let totals = chain.totals(tokenId);
@@ -458,8 +458,7 @@ mod service {
         /// totals of the day that is not closed yet are `tokenStats`.
         /// Public. (A series by week or month, kept for good, is a later
         /// step with an indexer of its own: gofractally/psibase#2470.)
-        #[pql(skip)]
-        async fn tokenDays(&self, tokenId: u32, last: Option<i32>) -> Vec<crate::types::TokenDay> {
+        fn tokenDays(&self, tokenId: u32, last: Option<i32>) -> Vec<crate::types::TokenDay> {
             let limit = last.unwrap_or(MAX_IDS as i32).clamp(1, MAX_IDS as i32);
             // (Numbers only are written into the text: nothing a caller typed.)
             let query = format!("SELECT * FROM \"history.tokens.dayclosed\" WHERE token_id = {tokenId} ORDER BY day DESC LIMIT {limit}");

@@ -191,7 +191,7 @@ pub struct Acceptance {
 /// A TOKEN'S PUBLIC TOTALS (gofractally/psibase#2470): how much it is
 /// used. Counts and amounts are the stored integers as digits (a volume
 /// outgrows 64 bits); amounts are in the token's smallest unit.
-#[derive(SimpleObject, psio::GraphqlObject, Clone, Debug, PartialEq, Eq)]
+#[derive(psio::GraphqlObject, Clone, Debug, PartialEq, Eq)]
 pub struct TokenStats {
     /// Movements after which the funds were another account's, and how
     /// much they moved.
