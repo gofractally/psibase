@@ -1359,6 +1359,323 @@ TEST_CASE("the snapshot tools carry an events database that alone has rows",
 // way, and the test holds it to that either way. The case of a directory
 // that has the services is the same on every machine: it fails at the
 // file.
+// The node's own database (65) is under no signature and no checksum of a
+// snapshot, and it also holds the code of the node's local services, what
+// the node is to run, and its settings. A file brings one kind of row
+// there and no other: the data of a block (BlockDataRow) under the key of
+// a block the log holds at a number the file names, with a value that is
+// exactly the packing of a row of that block's id. Any other row refuses
+// the whole file, by the key; and the writer puts no other row in a file
+// (gofractally/psibase#2284).
+TEST_CASE("a snapshot file brings no row of the node's own database but the data of its blocks",
+          "[snapshot-tools][own-rows]")
+{
+   using Catch::Matchers::ContainsSubstring;
+   TEST_START(logger);
+   TempDir dir{"snapshot-tools-own-rows"};
+   std::filesystem::create_directories(dir.path);
+   const auto key  = std::make_shared<OpenSSLProver>(verifierFor(KeyType::secp256k1));
+   const auto made = makeChain(dir.path / "a", key, true);
+   const auto file = (dir.path / "a.snapshot").string();
+   {
+      auto [status, said] = tool(dir.path, "create-snapshot", {(dir.path / "a").string(), file});
+      INFO(said);
+      REQUIRE(status == 0);
+   }
+   const auto bytes    = bytesOf(file);
+   const auto rows     = rowsOf(bytes);
+   const auto own      = static_cast<std::uint32_t>(DbId::nativeSubjective);
+   const auto blockLog = static_cast<std::uint32_t>(DbId::blockLog);
+   // This chain keeps no data of a block (a BFT chain's node does), so
+   // its file has no row of 65
+   REQUIRE(std::ranges::count_if(rows, [&](const FileRow& row) { return row.db == own; }) == 0);
+   // The blocks the file has of the block log. The block of the snapshot
+   // is not one of them.
+   std::vector<Checksum256> ids;
+   for (const auto& row : rows)
+      if (row.db == blockLog)
+         ids.push_back(BlockInfo{psio::from_pssz<Block>(row.value).header}.blockId);
+   REQUIRE(!ids.empty());
+   REQUIRE(std::ranges::find(ids, made.id) == ids.end());
+   const auto id        = ids.front();
+   const auto trueKey   = psio::to_key(blockDataKey(id));
+   const auto trueValue = psio::to_pssz(BlockDataRow{.blockId = id});
+   const auto withData  = psio::to_pssz(BlockDataRow{.blockId = id, .auxConsensusData = chars("abc")});
+
+   using OwnRows = std::vector<std::pair<std::vector<char>, std::vector<char>>>;
+   // The file with these rows of 65: after every other row, before the
+   // footer
+   auto with = [&](const OwnRows& extra)
+   {
+      std::vector<FileRow> result;
+      bool                 put = false;
+      for (const auto& row : rows)
+      {
+         if (row.db == snapshot::SnapshotFooter::id && !put)
+         {
+            for (const auto& [k, v] : extra)
+               result.push_back(FileRow{.db = own, .key = k, .value = v});
+            put = true;
+         }
+         result.push_back(row);
+      }
+      REQUIRE(put);
+      return fileOf(bytes, result);
+   };
+   // The bytes of a key as the tools print them
+   auto hex = [](const std::vector<char>& bytes)
+   {
+      static const char digits[] = "0123456789ABCDEF";
+      std::string       result;
+      for (unsigned char c : bytes)
+      {
+         result += digits[c >> 4];
+         result += digits[c & 15];
+      }
+      return result;
+   };
+   // What a stopped directory has under a key of its own database
+   auto ownRow = [](const std::filesystem::path& where, const std::vector<char>& k)
+   {
+      SharedDatabase database{where, sizes, storage::open_mode::read_only};
+      auto           writer = database.createWriter();
+      return database.kvGetSubjective(*writer, DbId::nativeSubjective, k);
+   };
+   const std::string text =
+       "the snapshot holds a row of the node's own database that is not the data of one of its "
+       "blocks: key ";
+   // The file with these rows is refused by the key of `bad`, and the
+   // directory has nothing under any of the keys
+   auto no = [&](const std::string& name, const OwnRows& extra, const std::vector<char>& bad)
+   {
+      refused(dir.path, "own-" + name, with(extra), text + hex(bad) + "\n");
+      INFO(name);
+      for (const auto& [k, v] : extra)
+         CHECK(!ownRow(dir.path / ("own-" + name), k).has_value());
+   };
+   auto one = [&](const std::string& name, const std::vector<char>& k, const std::vector<char>& v)
+   { no(name, {{k, v}}, k); };
+
+   // --- rows that are not the data of a block ---
+   const auto code = chars("not a module, and no node may come to hold it");
+   CodeRow    codeRow{.codeNum  = AccountNumber{"x-evil"},
+                      .flags    = CodeRow::isPrivileged,
+                      .codeHash = sha256(code.data(), code.size())};
+   one("code", psio::to_key(codeRow.key()), psio::to_pssz(codeRow));
+   CodeByHashRow codeByHashRow{.codeHash = codeRow.codeHash, .code = {code.begin(), code.end()}};
+   one("code-by-hash", psio::to_key(codeByHashRow.key()), psio::to_pssz(codeByHashRow));
+   RunRow runRow{};
+   runRow.id = 1;
+   one("run", psio::to_key(runRow.key()), psio::to_pssz(runRow));
+   // A row under a key the directory HAS is checked all the same: the
+   // code row of a local service (every directory the tester opens has
+   // x-http). The directory's own is as it was.
+   {
+      CodeRow    there{.codeNum = AccountNumber{"x-http"}};
+      const auto k = psio::to_key(there.key());
+      there.flags    = CodeRow::isPrivileged;
+      there.codeHash = codeRow.codeHash;
+      refused(dir.path, "own-code-there", with({{k, psio::to_pssz(there)}}), text + hex(k) + "\n");
+      const auto kept = ownRow(dir.path / "own-code-there", k);
+      REQUIRE(kept.has_value());
+      CHECK(psio::from_pssz<CodeRow>(*kept).codeHash != codeRow.codeHash);
+   }
+
+   // --- the data of a block the file does not have ---
+   // (the block of the snapshot: a block of this chain)
+   one("block-not-in-file", psio::to_key(blockDataKey(made.id)),
+       psio::to_pssz(BlockDataRow{.blockId = made.id}));
+   {
+      auto other = id;
+      other[31] ^= 1;
+      one("block-of-no-chain", psio::to_key(blockDataKey(other)),
+          psio::to_pssz(BlockDataRow{.blockId = other}));
+   }
+
+   // --- the key of a block of the file, the value not that block's row ---
+   one("other-id", trueKey, psio::to_pssz(BlockDataRow{.blockId = made.id}));
+   one("no-value", trueKey, {});
+   {
+      // a byte after the row
+      auto longer = trueValue;
+      longer.push_back(0);
+      one("left-over", trueKey, longer);
+      longer = withData;
+      longer.push_back(0);
+      one("left-over-with-data", trueKey, longer);
+   }
+   {
+      // Bytes that read as the row of this block with this data and are
+      // not what packing it gives: the packing with one byte more in it
+      // and one byte of it raised (a place moved up by one). The first
+      // such bytes are taken; the test does not say where they differ.
+      std::optional<std::vector<char>> other;
+      for (std::size_t raised = 0; raised < withData.size() && !other; ++raised)
+         for (std::size_t added = 0; added < withData.size() && !other; ++added)
+         {
+            auto candidate = withData;
+            ++candidate[raised];
+            candidate.insert(candidate.begin() + added, 0);
+            if (!psio::validate_pssz<BlockDataRow>(candidate).ok())
+               continue;
+            auto row = psio::from_pssz<BlockDataRow>(candidate);
+            if (row.blockId == id && row.auxConsensusData == chars("abc") &&
+                !isExactPssz<BlockDataRow>(candidate))
+               other = std::move(candidate);
+         }
+      REQUIRE(other.has_value());
+      REQUIRE(*other != withData);
+      one("not-the-packing", trueKey, *other);
+   }
+
+   // --- a key that is not exactly a block's ---
+   {
+      auto longer = trueKey;
+      longer.push_back(0);
+      one("key-longer", longer, trueValue);
+      auto shorter = trueKey;
+      shorter.pop_back();
+      one("key-shorter", shorter, trueValue);
+   }
+
+   // --- a true row does not carry another in ---
+   no("true-then-code", {{trueKey, trueValue}, {psio::to_key(codeRow.key()), psio::to_pssz(codeRow)}},
+      psio::to_key(codeRow.key()));
+
+   // --- the true rows are taken ---
+   // without data, as a node keeps the row of a block nothing was
+   // committed of
+   {
+      auto [status, said] = loaded(dir.path, "own-true", with({{trueKey, trueValue}}));
+      INFO(said);
+      REQUIRE(status == 0);
+      CHECK(ownRow(dir.path / "own-true", trueKey) == trueValue);
+      CHECK(headChecksum(dir.path / "own-true") == made.checksum);
+   }
+   // with data: of a block that ends no change of consensus the loader
+   // reads nothing of it, and it is stored as it is
+   {
+      auto [status, said] = loaded(dir.path, "own-true-data", with({{trueKey, withData}}));
+      INFO(said);
+      REQUIRE(status == 0);
+      CHECK(ownRow(dir.path / "own-true-data", trueKey) == withData);
+   }
+   // one for each block the file has
+   {
+      OwnRows all;
+      for (const auto& each : ids)
+         all.push_back({psio::to_key(blockDataKey(each)), psio::to_pssz(BlockDataRow{.blockId = each})});
+      std::ranges::sort(all);
+      auto [status, said] = loaded(dir.path, "own-true-all", with(all));
+      INFO(said);
+      REQUIRE(status == 0);
+      for (const auto& [k, v] : all)
+         CHECK(ownRow(dir.path / "own-true-all", k) == v);
+   }
+
+   // --- a directory that has the row ---
+   // The node's own row of the block stays, and the file's row is checked
+   // all the same. The directory `own-true` gets data of its own.
+   {
+      const auto target = dir.path / "own-true";
+      const auto mine   = psio::to_pssz(BlockDataRow{.blockId = id, .auxConsensusData = chars("mine")});
+      {
+         SharedDatabase database{target, sizes};
+         auto           writer = database.createWriter();
+         database.kvPutSubjective(*writer, DbId::nativeSubjective, trueKey, mine);
+      }
+      const auto head = headOf(target);
+      // a row that is not the block's: refused, and the directory is as
+      // it was
+      {
+         const auto before = entriesOf(target);
+         auto [status, said] =
+             loaded(dir.path, "own-true", with({{trueKey, psio::to_pssz(BlockDataRow{.blockId = made.id})}}));
+         INFO(said);
+         CHECK(status == 1);
+         CHECK_THAT(said, ContainsSubstring(text + hex(trueKey) + "\n"));
+         CHECK(said.find("Snapshot successfully loaded") == std::string::npos);
+         CHECK(entriesOf(target) == before);
+         CHECK(ownRow(target, trueKey) == mine);
+         CHECK(headOf(target) == head);
+      }
+      // a true row: taken, and the directory's own is kept
+      {
+         auto [status, said] = loaded(dir.path, "own-true", with({{trueKey, withData}}));
+         INFO(said);
+         REQUIRE(status == 0);
+         CHECK(ownRow(target, trueKey) == mine);
+         CHECK(headOf(target) == head);
+         CHECK(headChecksum(target) == made.checksum);
+      }
+   }
+
+   // --- the writer ---
+   // (Last in this case: these write to the node's directory.)
+   // A row under a longer key is no block's data: no row of 65 is written
+   // for it.
+   {
+      auto longer = trueKey;
+      longer.push_back(0);
+      {
+         SharedDatabase database{dir.path / "a", sizes};
+         auto           writer = database.createWriter();
+         database.kvPutSubjective(*writer, DbId::nativeSubjective, longer, trueValue);
+      }
+      const auto again = (dir.path / "a-longer.snapshot").string();
+      auto [status, said] = tool(dir.path, "create-snapshot", {(dir.path / "a").string(), again});
+      INFO(said);
+      REQUIRE(status == 0);
+      CHECK(bytesOf(again) == bytes);
+   }
+   // The true row: written, under its key, as it is
+   {
+      {
+         SharedDatabase database{dir.path / "a", sizes};
+         auto           writer = database.createWriter();
+         database.kvPutSubjective(*writer, DbId::nativeSubjective, trueKey, withData);
+      }
+      const auto again = (dir.path / "a-true.snapshot").string();
+      auto [status, said] = tool(dir.path, "create-snapshot", {(dir.path / "a").string(), again});
+      INFO(said);
+      REQUIRE(status == 0);
+      CHECK(bytesOf(again) == with({{trueKey, withData}}));
+   }
+   // A row under the key of a block's data that is not that block's data:
+   // no file is made of the directory
+   for (const auto& [name, value] :
+        {std::pair{std::string{"other-id"}, psio::to_pssz(BlockDataRow{.blockId = made.id})},
+         std::pair{std::string{"left-over"}, [&] {
+                      auto longer = trueValue;
+                      longer.push_back(0);
+                      return longer;
+                   }()}})
+   {
+      INFO(name);
+      {
+         SharedDatabase database{dir.path / "a", sizes};
+         auto           writer = database.createWriter();
+         database.kvPutSubjective(*writer, DbId::nativeSubjective, trueKey, value);
+      }
+      const auto again = dir.path / ("a-" + name + ".snapshot");
+      auto [status, said] =
+          tool(dir.path, "create-snapshot", {(dir.path / "a").string(), again.string()});
+      INFO(said);
+      CHECK(status != 0);
+      CHECK_THAT(said, ContainsSubstring("the node's own database has, under the key of a block's "
+                                         "data, a row that is not the data of that block: key " +
+                                         hex(trueKey)));
+      // What the tool had written when it stopped is no snapshot file
+      if (std::filesystem::exists(again))
+      {
+         auto [loadStatus, loadSaid] = load(dir.path, dir.path / ("a-" + name), again.string());
+         INFO(loadSaid);
+         CHECK(loadStatus == 1);
+         CHECK(loadSaid.find("Snapshot successfully loaded") == std::string::npos);
+      }
+   }
+}
+
 TEST_CASE("a load that fails leaves the place of the database as it found it", "[snapshot-tools]")
 {
    using Catch::Matchers::ContainsSubstring;
