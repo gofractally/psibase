@@ -58,7 +58,7 @@ package-name = "Todo"
 services = ["todo-service"]
 
 # What must already be installed on the chain. Compare `dependencies` in
-# app.json: the same services, by the packages they come in.
+# psibase.json: the same services, by the packages they come in.
 [package.metadata.psibase.dependencies]
 Accounts = "0.29.0"
 HttpServer = "0.29.0"

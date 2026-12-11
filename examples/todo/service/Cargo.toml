@@ -10,7 +10,7 @@ publish.workspace = true
 # The crate that answers HTTP requests sent to this account's host: the query
 # service (../query). This matters for the package that the TESTS install on
 # their simulated chain; a real deploy says the same thing with "+1" in
-# app.json.
+# psibase.json.
 server = "todo-query"
 
 [dependencies]
