@@ -394,18 +394,40 @@ impl Node {
     /// C++ `basic_cft_consensus::on_produce_block`.
     pub(crate) fn cft_on_produce_block(&mut self, block_num: BlockNum) -> ForkResult<()> {
         if self.is_cft() {
-            self.update_match_index(self.self_, block_num)?;
+            // The leader's own block counts for a set as a follower's
+            // confirmation does: when it signs for it under the claim
+            // that set has for it. (The confirmation is not sent.)
+            let keys = self.for_each_key();
+            if keys.is_empty() {
+                // (a chain with no producers yet: its first blocks)
+                return self.update_match_index(self.self_, &psibase::Claim::default(), block_num);
+            }
+            for k in keys {
+                let msg = ConfirmMessage {
+                    term: self.current_term,
+                    follower_id: self.self_,
+                    head_num: block_num,
+                    signer: k.clone(),
+                };
+                if self.sign_message(&msg).is_ok() {
+                    self.update_match_index(self.self_, &k, block_num)?;
+                }
+            }
         }
         Ok(())
     }
 
     // ------------------- Implementation utilities ----- -----------
 
-    /// C++ `update_match_index(producer, match)`.
-    pub(crate) fn update_match_index(&mut self, producer: AccountNumber, matched: BlockNum) -> ForkResult<()> {
+    /// C++ `update_match_index(producer, match)`. `claim`: the claim the
+    /// confirmation is signed under. It counts for a set whose claim for
+    /// the producer that is (as `bft.rs` counts a prepare or a commit):
+    /// a producer whose claim differs between the two sets confirms
+    /// under each.
+    pub(crate) fn update_match_index(&mut self, producer: AccountNumber, claim: &psibase::Claim, matched: BlockNum) -> ForkResult<()> {
         let mut joint_commit_index = self
-            .update_match_index_group(producer, matched, 0)
-            .min(self.update_match_index_group(producer, matched, 1));
+            .update_match_index_group(producer, claim, matched, 0)
+            .min(self.update_match_index_group(producer, claim, matched, 1));
         if joint_commit_index == BlockNum::MAX {
             debug_assert!(self.active_producers[0].as_ref().is_some_and(|p| p.size() == 0));
             debug_assert!(self.active_producers[1].is_none());
@@ -421,9 +443,9 @@ impl Node {
         Ok(())
     }
 
-    fn update_match_index_group(&mut self, producer: AccountNumber, confirmed: BlockNum, group: usize) -> BlockNum {
+    fn update_match_index_group(&mut self, producer: AccountNumber, claim: &psibase::Claim, confirmed: BlockNum, group: usize) -> BlockNum {
         if let Some(producers) = self.active_producers[group].clone() {
-            if let Some(idx) = producers.get_index(producer) {
+            if let Some(idx) = producers.get_index_with_claim(producer, claim) {
                 if let Some(slot) = self.cft.match_index[group].get_mut(idx) {
                     *slot = (*slot).max(confirmed);
                 }
@@ -590,15 +612,30 @@ impl Node {
         self.cft.voted_for = self.self_;
         self.cft.votes_for_me[0].clear();
         self.cft.votes_for_me[1].clear();
+        // Its own vote counts for a set as any vote does: when it signs
+        // its request under the claim that set has for it.
+        let signs_under = |node: &Self, claim: Option<psibase::Claim>| {
+            claim.is_some_and(|signer| {
+                let head = node.chain.get_head();
+                let msg = RequestVoteRequest {
+                    term: node.current_term,
+                    candidate_id: node.self_,
+                    last_log_index: head.blockNum,
+                    last_log_term: head.term,
+                    signer,
+                };
+                node.sign_message(&msg).is_ok()
+            })
+        };
         if self.active_producers[0]
             .as_ref()
-            .is_some_and(|p| p.is_producer(self.self_) || p.size() == 0)
+            .is_some_and(|p| p.size() == 0 || signs_under(self, p.get_claim(self.self_)))
         {
             self.cft.votes_for_me[0].push(self.self_);
         }
         if self.active_producers[1]
             .as_ref()
-            .is_some_and(|p| p.is_producer(self.self_))
+            .is_some_and(|p| signs_under(self, p.get_claim(self.self_)))
         {
             self.cft.votes_for_me[1].push(self.self_);
         }
@@ -663,7 +700,7 @@ impl Node {
         )?;
         self.update_term(response.term)?;
         if response.term == self.current_term && self.state == ProducerState::Leader {
-            self.update_match_index(response.follower_id, response.head_num)?;
+            self.update_match_index(response.follower_id, &response.signer, response.head_num)?;
         }
         // otherwise ignore out-dated response
         Ok(())
@@ -756,9 +793,11 @@ impl Node {
             && self.state == ProducerState::Candidate
         {
             for i in 0..2 {
+                // (a vote counts for a set when it is signed under the
+                // claim that set has for the voter)
                 if self.active_producers[i]
                     .as_ref()
-                    .is_some_and(|p| p.is_producer(response.voter_id))
+                    .is_some_and(|p| p.get_index_with_claim(response.voter_id, &response.signer).is_some())
                     && !self.cft.votes_for_me[i].contains(&response.voter_id)
                 {
                     self.cft.votes_for_me[i].push(response.voter_id);

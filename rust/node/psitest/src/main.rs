@@ -236,6 +236,7 @@ fn run(wasm: &str, args: Vec<String>, options: &RunOptions) -> Result<(), Failur
         files: wasi::initial_files(),
         sockets: Vec::new(),
         chains: Vec::new(),
+        remove_on_failure: Vec::new(),
         shared,
         result_key: Vec::new(),
         result_value: Vec::new(),
@@ -304,6 +305,11 @@ fn run(wasm: &str, args: Vec<String>, options: &RunOptions) -> Result<(), Failur
     // when `run` returns).
     store.data_mut().sockets.clear();
     store.data_mut().chains.clear();
+    // removeOnFailure: success is the start function returning, or
+    // proc_exit(0).
+    if !matches!(result, Ok(()) | Err(Failure::Exit(0))) {
+        state::remove_what_was_made(&store.data().remove_on_failure);
+    }
     result
 }
 

@@ -17,7 +17,7 @@ use common::{open, Harness};
 use psibase::{
     AccountNumber, BftConsensus, Block, BlockHeader, BlockInfo, CftConsensus, Checksum256, Claim,
     Consensus, ConsensusData, DbId, JointConsensus, PendingConsensus, Producer, ProducerChangeFinality,
-    ProducerChangeRecord, SignedBlock, StateSignature, StatusRow,
+    ProducerChangeRecord, SignedBlock, StateChecksum, StateSignature, StatusRow,
 };
 use psinode_native::db::Database;
 use psinode_native::fork_db::{
@@ -87,7 +87,7 @@ fn executor(system_context: Rc<SystemContext>) -> TestExecutor {
         let db = Database::new(shared.clone(), prev.revision.clone().expect("the block before was executed"));
         let session = db.start_write(shared.create_writer()).map_err(psinode_native::Error::from)?;
         let num = block.block.header.blockNum;
-        db.kv_put(DbId::BlockLog, &num, &block.block).map_err(psinode_native::Error::from)?;
+        db.put_block(&block.block).map_err(psinode_native::Error::from)?;
         db.kv_put(DbId::BlockProof, &num, &block.signature).map_err(psinode_native::Error::from)?;
         // The status row, as far as the fork database reads it: the head,
         // the chain id, and the consensus the headers imply.
@@ -125,6 +125,7 @@ fn executor(system_context: Rc<SystemContext>) -> TestExecutor {
 /// `consensusState` is what the blocks before imply.
 struct Script {
     _dir: tempfile::TempDir,
+    shared: psinode_native::db::SharedDatabase,
     harness: Harness,
     previous: Checksum256,
     previous_commit: u32,
@@ -139,6 +140,7 @@ struct Next<'a> {
     aux: Option<Vec<u8>>,
     signature: &'a [u8],
     auth_code: Option<Vec<psibase::BlockHeaderCode>>,
+    delta_set: Option<psibase::DeltaSetRef>,
 }
 
 fn commit(commit: u32) -> Next<'static> {
@@ -148,6 +150,7 @@ fn commit(commit: u32) -> Next<'static> {
         aux: None,
         signature: &[],
         auth_code: None,
+        delta_set: None,
     }
 }
 
@@ -155,12 +158,13 @@ impl Script {
     fn new() -> Script {
         common::record_log();
         let dir = tempfile::tempdir().unwrap();
-        let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
+        let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
         let chain = ForkDb::new_for_test(system_context.clone(), executor(system_context)).unwrap();
         let mut harness = Harness::new(chain);
         harness.connect(PEER).unwrap();
         Script {
             _dir: dir,
+            shared,
             harness,
             previous: Checksum256::default(),
             previous_commit: 0,
@@ -210,6 +214,14 @@ impl Script {
                     consensusState: consensus_state_hash(&self.joint),
                     newConsensus: next.new_consensus,
                     authCode: next.auth_code,
+                    // Every block but the first names a state delta (this
+                    // node has no delta thread: the member is taken as it
+                    // is), so the headers the records hold have the member.
+                    previousDelta: (self.num > 2).then(|| psibase::StateDeltaRef {
+                        id: psibase::sha256(&self.num.to_le_bytes()),
+                        size: u64::from(self.num),
+                    }),
+                    deltaSet: next.delta_set,
                     ..Default::default()
                 },
                 ..Default::default()
@@ -300,6 +312,83 @@ fn the_fork_database_reads_a_block_confirm_as_the_consensus_writes_it() {
     assert_eq!(psinode_native::fork_db::confirm_block_num(&[1, 2, 3]), None);
 }
 
+/// doc/consensus/header-v2.md, section 4, rule L1: every header the
+/// records hold (`firstBlock`, and `startHeader`, `commitHeader`,
+/// `endHeader` and `finality.headers` of `producerChange`) is exactly the
+/// bytes its block's id is the hash of, and a reader's id for it is the
+/// SHA-256 of the bytes as stored with the block number over the first
+/// four bytes. Here with headers that carry `previousDelta`, and one
+/// (block 4) that the block has with `authCode`.
+#[test]
+fn the_headers_the_records_hold_are_the_bytes_hashed_and_hash_to_the_blocks_id() {
+    let new = ["a", "b", "e"];
+    // A CFT chain; block 4 announces a verify service and carries its
+    // code in authCode; block 6 ends the change.
+    let (x, x_code) = verify_service("verify-x", b"code of x");
+    let mut announced = consensus(false, &["a"]);
+    announced.services = vec![x];
+    let mut cft = Script::new();
+    cft.block(Next {
+        new_consensus: Some(consensus(false, &["a"])),
+        ..commit(2)
+    });
+    cft.block(commit(2));
+    cft.block(Next {
+        new_consensus: Some(announced),
+        auth_code: Some(vec![x_code]),
+        ..commit(3)
+    });
+    cft.block(commit(3));
+    cft.block(commit(4));
+    cft.block(commit(5));
+    cft.block(commit(6));
+    assert_eq!(cft.keys(DbId::ProducerChange), [2, 4]);
+    assert!(cft.header(4).authCode.is_some() && cft.header(4).previousDelta.is_some());
+    // A BFT chain whose records have the `finality` part, with headers.
+    let mut bft = bft_chain_to_the_end(Some(Duration::from_secs(5)));
+    bft.block(commit(6));
+    bft.block(Next {
+        aux: Some(confirm(8, &new, None)),
+        ..commit(8)
+    });
+
+    let (mut held, mut with_delta, mut with_code) = (0, 0, 0);
+    for s in [&cft, &bft] {
+        let mut stored: Vec<Vec<u8>> = s.rows(DbId::FirstBlock).into_iter().map(|(_, row)| row).collect();
+        assert_eq!(stored.len(), 1);
+        for start in s.keys(DbId::ProducerChange) {
+            let record = s.change(start);
+            stored.extend([record.startHeader, record.commitHeader, record.endHeader]);
+            stored.extend(record.finality.into_iter().flat_map(|f| f.headers));
+        }
+        for bytes in stored {
+            let num = psibase::packed_header_block_num(&bytes).unwrap();
+            let header = s.header(num);
+            let id = psibase::block_id(header);
+            // Exactly `hashed`: of the header as the block has it ...
+            let packed = psio::to_pssz(header);
+            assert_eq!(&psibase::header_without_auth_code(&packed).unwrap()[..], &bytes[..], "block {num}");
+            // ... and the function leaves the stored bytes as they are.
+            assert!(matches!(
+                psibase::header_without_auth_code(&bytes).unwrap(),
+                std::borrow::Cow::Borrowed(_)
+            ));
+            // The reader's id: the hash of the bytes as stored.
+            let mut read = psibase::sha256(&bytes);
+            read[..4].copy_from_slice(&num.to_be_bytes());
+            assert_eq!(read, id, "block {num}");
+            assert_eq!(psibase::packed_header_block_id(&bytes).unwrap(), id, "block {num}");
+            assert_eq!(read_light_header(&bytes).unwrap().blockId, id, "block {num}");
+            held += 1;
+            with_delta += usize::from(header.previousDelta.is_some());
+            with_code += usize::from(header.authCode.is_some());
+        }
+    }
+    assert!(held >= 12, "{held}");
+    assert!(with_delta >= 8, "{with_delta}");
+    assert!(with_code >= 1, "{with_code}");
+}
+
 /// A CFT chain: the first block's header and the record of the first
 /// producer change are written when block 2 is irreversible and not
 /// before; a later change of the producers has its record when its end
@@ -337,10 +426,13 @@ fn a_change_out_of_a_cft_set_is_recorded_when_its_end_is_irreversible() {
         ..commit(3)
     });
     s.block(commit(3));
-    s.block(Next {
-        signature: b"signature of block 6",
-        ..commit(4)
-    });
+    // (The producers of this script have no key, and a claim that names
+    // no service has the empty proof, L4 of doc/consensus/header-v2.md:
+    // the end block's signature is the empty one. Until that rule the
+    // script signed block 6 with some bytes, which every node took. A
+    // record with a real signature as its proof is shown on the live
+    // chain with keys, `delta_attest_live.py --phases keys`.)
+    s.block(commit(4));
     s.block(commit(5));
     // Block 6 is not irreversible yet.
     assert_eq!(s.chain().commit_index(), 5);
@@ -351,7 +443,7 @@ fn a_change_out_of_a_cft_set_is_recorded_when_its_end_is_irreversible() {
     let record = s.change(4);
     assert_eq!((record.start, record.commit, record.end), (4, 4, 6));
     assert_eq!(record.proofKind, ProducerChangeRecord::END_SIGNATURE);
-    assert_eq!(record.proof, b"signature of block 6");
+    assert_eq!(record.proof, Vec::<u8>::new());
     assert_eq!(record.startHeader, light_header_bytes(s.header(4)));
     assert_eq!(record.commitHeader, record.startHeader);
     assert_eq!(record.endHeader, light_header_bytes(s.header(6)));
@@ -508,10 +600,7 @@ fn headers_of(source: &Script, nums: &[u32]) -> Vec<SignedBlock> {
         .map(|num| {
             let stored = source.harness.node.chain.get_block_by_num(*num).unwrap().unwrap();
             SignedBlock {
-                block: Block {
-                    header: stored.block.block.header.clone(),
-                    transactions: Vec::new(),
-                },
+                block: Block::header_only(stored.block.block.header.clone()),
                 signature: stored.block.signature.clone(),
                 auxConsensusData: stored.block.auxConsensusData.clone(),
             }
@@ -522,14 +611,33 @@ fn headers_of(source: &Script, nums: &[u32]) -> Vec<SignedBlock> {
 /// A new node is given `headers` and then a snapshot whose state is of
 /// block `head` of `source`'s chain. Returns the node, and how it ended.
 fn join(source: &Script, headers: &[SignedBlock], head: u32) -> (tempfile::TempDir, ForkDb, Result<(), String>) {
+    let (dir, chain, result) = join_with(source, headers, head, &[], None);
+    (dir, chain, result.map(|_| ()))
+}
+
+/// One more part of a snapshot: the database's number, the part's two
+/// bounds, and its rows.
+type Part = (u32, Vec<u8>, Vec<u8>, Vec<(Vec<u8>, Vec<u8>)>);
+
+/// `join`, with `parts` after the parts of `service` and `native`, and
+/// with `claimed` as the state checksum the producers signed (`None`: the
+/// checksum of what was loaded). Returns the checksum that was given to
+/// the loader.
+fn join_with(
+    source: &Script,
+    headers: &[SignedBlock],
+    head: u32,
+    parts: &[Part],
+    claimed: Option<&StateChecksum>,
+) -> (tempfile::TempDir, ForkDb, Result<StateChecksum, String>) {
     let dir = tempfile::tempdir().unwrap();
     let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
     let mut chain = ForkDb::new(system_context.clone()).unwrap();
-    let result = (|| -> Result<(), String> {
+    let result = (|| -> Result<StateChecksum, String> {
         let mut validator = Box::new(chain.light_validate().map_err(|e| e.to_string())?);
         for header in headers {
             chain
-                .push_light_header(&mut validator, header, &mut |c, s, i, b| {
+                .push_light_header(&mut validator, header, &psio::to_pssz(header), &mut |c, s, i, b| {
                     psinode::snapshot::light_verify(c, s, i, b)
                 })
                 .map_err(|e| e.to_string())?;
@@ -560,7 +668,27 @@ fn join(source: &Script, headers: &[SignedBlock], head: u32) -> (tempfile::TempD
                 [(key.as_slice(), value.as_slice())].into_iter(),
             )
             .map_err(|e| e.to_string())?;
-        let hash = build_state_checksum(&system_context, &loader.revision).map_err(|e| e.to_string())?;
+        for (db, low, high, rows) in parts {
+            chain
+                .add_to_snapshot(
+                    &mut loader,
+                    *db,
+                    low.clone(),
+                    high.clone(),
+                    rows.iter().map(|(key, value)| (key.as_slice(), value.as_slice())),
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        let hash = match claimed {
+            Some(claimed) => claimed.clone(),
+            // (What producers sign names the state delta of the block
+            // too. The state here is not one a block left, so there is
+            // no delta: the name is one the test makes up, and the node
+            // takes the signed checksum's word for it.)
+            None => build_state_checksum(&system_context, &loader.revision)
+                .map_err(|e| e.to_string())?
+                .with_head_delta(Some(psibase::StateDeltaRef { id: [0xd1; 32].into(), size: 1 })),
+        };
         let signatures: Vec<StateSignature> = ["a", "e"]
             .iter()
             .map(|name| StateSignature {
@@ -571,7 +699,7 @@ fn join(source: &Script, headers: &[SignedBlock], head: u32) -> (tempfile::TempD
             .collect();
         let applied = chain.apply_snapshot(loader, &hash, &signatures).map_err(|e| e.to_string())?;
         assert_eq!(applied, Some(info.blockId));
-        Ok(())
+        Ok(hash)
     })();
     (dir, chain, result)
 }
@@ -654,6 +782,145 @@ fn a_node_that_joins_from_a_snapshot_has_the_first_block_and_the_producer_change
     let chain = ForkDb::new(system_context).unwrap();
     assert_eq!(chain.light_records(DbId::ProducerChange).unwrap(), source_changes);
     assert_eq!(chain.light_records(DbId::FirstBlock).unwrap(), source.rows(DbId::FirstBlock));
+}
+
+/// The rows of one database of the node's head state.
+fn head_rows(chain: &ForkDb, db: DbId) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let state = chain.get_head_state();
+    let database = Database::new(chain.system_context().shared_database.clone(), state.revision.clone().unwrap());
+    let _session = database.start_read().unwrap();
+    let mut rows = Vec::new();
+    let mut from = Vec::new();
+    while let Some(row) = database.kv_greater_equal_raw(db, &from, 0).unwrap() {
+        from.clone_from(&row.key);
+        from.push(0);
+        rows.push((row.key, row.value));
+    }
+    rows
+}
+
+/// A node that joins from a snapshot through the loader a peer's parts go
+/// through (`start_snapshot`, `add_to_snapshot`, `apply_snapshot`) takes
+/// the `events` databases of index threads 1 to 3 with it: the parts are
+/// written, the checksum the producers signed must be the checksum of
+/// `service`, `native` and those rows, and the node's head state holds
+/// them, also after a restart. A row that is not what was signed, a row
+/// more, a database that was signed and did not come, half a database,
+/// and a part of the history index (database 16) or of any other
+/// database are refused, and the node is as it was.
+///
+/// (As everywhere in this file the producers have no key, so what is
+/// tested is that the loader computes the checksum over the `events`
+/// rows and compares it with the signed one, not a signature.)
+#[test]
+fn a_snapshot_through_the_loader_brings_the_events_databases() {
+    let source = bft_chain(None, 12);
+    let headers = headers_for_a_new_node(&source);
+    let failed = psibase::FailedIndexEventRow {
+        blockNum: 9,
+        blockTime: source.header(9).time,
+        eventNum: 3,
+        service: account("idx"),
+        emitter: account("emitter"),
+        key: b"key".to_vec(),
+        value: Some(b"value".to_vec()),
+        gas: 77,
+    };
+    let rows = |db: DbId| -> Vec<(Vec<u8>, Vec<u8>)> {
+        match db {
+            DbId::Events1 => vec![(b"a".to_vec(), b"1".to_vec()), (b"b".to_vec(), Vec::new())],
+            DbId::Events3 => vec![
+                (psio::to_key(&failed.key()), psio::to_pssz(&failed)),
+                (vec![0xff, 0x00], vec![7; 300]),
+            ],
+            _ => Vec::new(),
+        }
+    };
+    let part = |db: DbId| -> Part { (db as u32, Vec::new(), Vec::new(), rows(db)) };
+    // `events2` is empty: it has no part
+    let parts = vec![part(DbId::Events1), part(DbId::Events3)];
+
+    // Without the parts: the checksum has no member for them
+    let (_dir, chain, plain) = join_with(&source, &headers, 10, &[], None);
+    let plain = plain.unwrap();
+    assert_eq!(plain.eventsRoots, None);
+    assert!(head_rows(&chain, DbId::Events1).is_empty());
+    drop(chain);
+
+    // With them
+    let (dir, chain, signed) = join_with(&source, &headers, 10, &parts, None);
+    let signed = signed.unwrap();
+    assert_eq!(chain.get_head().blockNum, 10);
+    let roots = signed.eventsRoots.clone().expect("the roots of the events databases");
+    assert_ne!(roots.events1, roots.events2);
+    assert_ne!(roots.events3, roots.events2);
+    assert_eq!((signed.serviceRoot, signed.nativeRoot), (plain.serviceRoot, plain.nativeRoot));
+    let check = |chain: &ForkDb| {
+        for db in [DbId::Events1, DbId::Events2, DbId::Events3] {
+            let mut expected = rows(db);
+            expected.sort();
+            assert_eq!(head_rows(chain, db), expected, "{db:?}");
+        }
+        let head = chain.get_head_state().revision.clone().unwrap();
+        // (The roots are of the state; what names the state delta of the
+        // head is what the node holds for its head, here and after a
+        // restart.)
+        let head_delta = chain.head_delta_of(chain.get_head_state().block_id()).unwrap();
+        assert_eq!(build_state_checksum(chain.system_context(), &head).unwrap().with_head_delta(head_delta), signed);
+    };
+    check(&chain);
+    drop(chain);
+    let (system_context, _shared) = open(dir.path(), OpenMode::ReadWrite);
+    let chain = ForkDb::new(system_context).unwrap();
+    assert_eq!(chain.get_head().blockNum, 10);
+    check(&chain);
+    drop(chain);
+
+    // What is refused. Each time the node stays at the start
+    let refused = |parts: &[Part], claimed: Option<&StateChecksum>, message: &str| {
+        let (_dir, chain, result) = join_with(&source, &headers, 10, parts, claimed);
+        let error = result.expect_err(message);
+        assert!(error.contains(message), "{error} (expected: {message})");
+        assert_eq!(chain.get_head().blockNum, 1, "{message}");
+        assert!(head_rows(&chain, DbId::Events1).is_empty());
+        assert!(head_rows(&chain, DbId::Events3).is_empty());
+    };
+    // A row whose value is not the signed one
+    let mut changed = parts.clone();
+    changed[1].3[1].1[0] ^= 1;
+    refused(&changed, Some(&signed), "State checksum does not match");
+    // A row more than was signed
+    let mut more = parts.clone();
+    more[0].3.push((b"c".to_vec(), b"3".to_vec()));
+    refused(&more, Some(&signed), "State checksum does not match");
+    // A row less
+    let mut less = parts.clone();
+    less[0].3.pop();
+    refused(&less, Some(&signed), "State checksum does not match");
+    // A database that was signed and did not come
+    refused(&parts[..1], Some(&signed), "State checksum does not match");
+    refused(&[], Some(&signed), "State checksum does not match");
+    // Rows in a database the signed checksum has as empty
+    let mut other = parts.clone();
+    other.push((DbId::Events2 as u32, Vec::new(), Vec::new(), vec![(b"x".to_vec(), b"y".to_vec())]));
+    refused(&other, Some(&signed), "State checksum does not match");
+    // Rows that were signed by nobody: the plain checksum
+    refused(&parts, Some(&plain), "State checksum does not match");
+    // Half a database
+    let mut half = parts.clone();
+    half[0].2 = b"b".to_vec();
+    half[0].3.pop();
+    refused(&half, None, "Incomplete snapshot");
+    // The same part twice
+    let mut twice = parts.clone();
+    twice.push(part(DbId::Events1));
+    refused(&twice, None, "Snapshot parts overlap");
+    // The history index, and a database that is not chain state
+    for db in [16u32, 20, DbId::Subjective as u32, DbId::BlockLog as u32] {
+        let mut wrong = parts.clone();
+        wrong.push((db, Vec::new(), Vec::new(), vec![(b"x".to_vec(), b"y".to_vec())]));
+        refused(&wrong, None, "Wrong database in snapshot");
+    }
 }
 
 /// What came with a snapshot is not taken on anybody's word: a confirm
@@ -902,134 +1169,57 @@ fn verify_service(name: &str, code: &[u8]) -> (psibase::BlockHeaderAuthAccount, 
     )
 }
 
-/// The BFT chain of the other tests with the change announced twice: by
-/// block 5, and again by block 6 with another proof wasm configuration.
-/// The joint period is measured from block 6: block 8 is the first whose
-/// commitNum reaches 6.
-fn replaced_chain() -> Script {
-    let old = ["a", "b", "c"];
-    let new = ["a", "b", "e"];
-    let mut s = Script::new();
-    s.chain().set_confirm_retention(None);
-    s.block(Next {
-        new_consensus: Some(consensus(true, &["a", "b", "c", "d"])),
-        ..commit(2)
-    });
-    s.block(commit(2));
-    s.block(Next {
-        aux: Some(confirm(3, &old, None)),
-        ..commit(3)
-    });
-    s.block(Next {
-        aux: Some(confirm(4, &old, None)),
-        new_consensus: Some(consensus(true, &["a", "b", "c", "e"])),
-        ..commit(4)
-    });
-    // The same producers again, announced by block 6. (The header carries
-    // `authCode`, with no code: none is new.)
-    s.block(Next {
-        aux: Some(confirm(5, &old, Some(&new))),
-        new_consensus: Some(with_wasm_config(consensus(true, &["a", "b", "c", "e"]), 7)),
-        auth_code: Some(Vec::new()),
-        ..commit(5)
-    });
-    // Block 7 commits 5, the first announcement: with one announcement it
-    // would end the change. It does not: the second is at 6.
-    s.block(Next {
-        aux: Some(confirm(6, &old, Some(&new))),
-        ..commit(5)
-    });
-    s.block(Next {
-        aux: Some(confirm(7, &old, Some(&new))),
-        ..commit(6)
-    });
-    s.block(Next {
-        aux: Some(confirm(8, &old, Some(&new))),
-        ..commit(8)
-    });
-    for num in 10..=12 {
+/// header-v2.md, L6, for a node that follows the chain block by block: a
+/// header that announces a change while one is pending is refused,
+/// whatever it announces.
+#[test]
+fn a_node_that_follows_refuses_a_second_announcement_while_a_change_is_pending() {
+    use psinode_native::header_validation::CHANGE_PENDING;
+    // The BFT chain of the other tests: block 5 announces {a, b, c, e}.
+    // `second`: what block 6 announces.
+    let bft = |second: Consensus| -> Result<(), String> {
+        let old = ["a", "b", "c"];
+        let new = ["a", "b", "e"];
+        let mut s = Script::new();
+        s.chain().set_confirm_retention(None);
         s.block(Next {
-            aux: Some(confirm(num - 1, &new, None)),
-            ..commit(num - 1)
+            new_consensus: Some(consensus(true, &["a", "b", "c", "d"])),
+            ..commit(2)
         });
+        s.block(commit(2));
+        s.block(Next {
+            aux: Some(confirm(3, &old, None)),
+            ..commit(3)
+        });
+        s.block(Next {
+            aux: Some(confirm(4, &old, None)),
+            new_consensus: Some(consensus(true, &["a", "b", "c", "e"])),
+            ..commit(4)
+        });
+        s.try_block(Next {
+            aux: Some(confirm(5, &old, Some(&new))),
+            new_consensus: Some(second),
+            ..commit(5)
+        })
+        .map(|_| ())
+    };
+    // the same again; other producers; what it changes from
+    for second in [consensus(true, &["a", "b", "c", "e"]), consensus(true, &["a", "b", "c", "f"]), consensus(true, &["a", "b", "c", "d"])] {
+        let error = bft(second).expect_err("a second announcement");
+        assert!(error.contains(CHANGE_PENDING), "{error}");
     }
-    s
-}
 
-/// Hazard 1: the light validator refuses a second `newConsensus` while a
-/// change is pending ("Already in joint consensus"). Outcome:
-///
-/// * a node that follows the chain block by block accepts the replaced
-///   change, and records it from the second announcement;
-/// * a node that joins from a snapshot is refused if it is sent both
-///   announcements, and joins if it is sent the second one alone, which is
-///   what a sender sends for a change that has ended (the consensus change
-///   row has the second announcement as its start, `block_context.rs`
-///   `write_revision`; the scripted chain has no such row, so the list of
-///   headers is put together here by that rule).
-#[test]
-fn a_replaced_change_and_the_light_validator() {
-    let source = replaced_chain();
-    source.no_errors();
-    assert_eq!(source.harness.node.chain.commit_index(), 11);
-    // The record: from the second announcement, 6, to block 8.
-    assert_eq!(source.keys(DbId::ProducerChange), [2, 6]);
-    let record = source.change(6);
-    assert_eq!((record.start, record.commit, record.end), (6, 7, 8));
-    assert_eq!(
-        read_light_header(&record.startHeader).unwrap().header.newConsensus,
-        Some(with_wasm_config(consensus(true, &["a", "b", "c", "e"]), 7))
-    );
-    // Block 8 is still under both sets, block 9 under the new one.
-    assert_eq!(source.header(8).consensusState, source.header(6).consensusState);
-    assert_ne!(source.header(9).consensusState, source.header(8).consensusState);
-    assert_ne!(source.header(6).consensusState, source.header(5).consensusState);
-
-    // Both announcements: refused at the second.
-    let (_dir, chain, result) = join(&source, &headers_of(&source, &[2, 5, 6, 7, 8]), 10);
-    let error = result.expect_err("both announcements");
-    assert!(error.contains("Already in joint consensus"), "{error}");
-    nothing_recorded(&chain);
-    // Every header from the first announcement on: the same.
-    let (_dir, chain, result) = join(&source, &headers_of(&source, &[2, 5, 6]), 10);
-    let error = result.expect_err("both announcements");
-    assert!(error.contains("Already in joint consensus"), "{error}");
-    nothing_recorded(&chain);
-
-    // The second announcement alone, the block its end commits and its
-    // end: accepted, and the record is the source's (without the
-    // `finality` part).
-    let (_dir, chain, result) = join(&source, &headers_of(&source, &[2, 6, 7, 8]), 10);
-    result.unwrap();
-    let changes = chain.light_records(DbId::ProducerChange).unwrap();
-    assert_eq!(changes.iter().map(|(num, _)| *num).collect::<Vec<_>>(), [2, 6]);
-    let joined: ProducerChangeRecord = psio::from_pssz(&changes[1].1).unwrap();
-    assert_eq!((joined.start, joined.end), (6, 8));
-    assert_eq!(joined.startHeader, record.startHeader);
-    assert_eq!(joined.endHeader, record.endHeader);
-}
-
-/// A second announcement while a change is pending: `BlockHeaderState::next`
-/// works out the verify services from those of the *pending* consensus,
-/// which is what the producer that made the block compared with when it
-/// listed `authCode` (`update_auth_services`). So the header of a second
-/// announcement, as a producer makes it, is taken also when the first
-/// announcement brought in a verify service. (Judged against the current
-/// producers' services it was refused, "Missing required code".)
-#[test]
-fn a_replaced_change_whose_first_announcement_added_a_verify_service() {
+    // A CFT chain of one producer; block 4 announces the verify service x
+    // and carries its code; block 5, which commits 3, announces again.
     let (x, x_code) = verify_service("verify-x", b"code of x");
     let (y, y_code) = verify_service("verify-y", b"code of y");
     let with_services = |services: &[&psibase::BlockHeaderAuthAccount]| {
-        let mut consensus = consensus(false, &["a", "b", "c"]);
+        let mut consensus = consensus(false, &["a"]);
         consensus.services = services.iter().map(|s| (*s).clone()).collect();
         consensus.services.sort_by_key(|s| s.codeNum);
         consensus
     };
-    // A CFT chain of one producer; block 4 announces {a, b, c} with the
-    // verify service x and carries its code. `second`: what block 5 then
-    // announces and carries. Block 5 commits 3: the change is pending.
-    let run = |second: Consensus, code: Vec<psibase::BlockHeaderCode>| -> Result<(), String> {
+    let cft = |second: Consensus, code: Vec<psibase::BlockHeaderCode>| -> Result<(), String> {
         let mut s = Script::new();
         s.block(Next {
             new_consensus: Some(consensus(false, &["a"])),
@@ -1048,24 +1238,162 @@ fn a_replaced_change_whose_first_announcement_added_a_verify_service() {
         })
         .map(|_| ())
     };
+    for (second, code) in [
+        (with_services(&[&x, &y]), vec![y_code.clone()]),
+        (with_services(&[&x, &y]), vec![x_code.clone(), y_code.clone()]),
+        (with_wasm_config(with_services(&[&x]), 7), Vec::new()),
+        (with_services(&[]), Vec::new()),
+    ] {
+        let error = cft(second, code).expect_err("a second announcement");
+        assert!(error.contains(CHANGE_PENDING), "{error}");
+    }
+}
 
-    // As a producer makes it: y is new against the pending consensus, so
-    // the header carries the code of y alone.
-    run(with_services(&[&x, &y]), vec![y_code.clone()]).unwrap();
-    // The same for a change of the proof wasm configuration alone: no
-    // code is new against the pending consensus.
-    run(with_wasm_config(with_services(&[&x]), 7), Vec::new()).unwrap();
-    // The code of a service the pending consensus already had may come
-    // too: any code of the announced services is allowed.
-    run(with_services(&[&x, &y]), vec![x_code.clone(), y_code.clone()]).unwrap();
-    // A second announcement that drops x again needs no code.
-    run(with_wasm_config(with_services(&[]), 7), Vec::new()).unwrap();
-    // What is new against the pending consensus must come: y without its
-    // code is refused.
-    let error = run(with_services(&[&x, &y]), Vec::new()).expect_err("y without its code");
-    assert!(error.contains("Missing required code"), "{error}");
-    let error = run(with_services(&[&x, &y]), vec![x_code.clone()]).expect_err("the code of x alone");
-    assert!(error.contains("Missing required code"), "{error}");
+/// The same for a node that joins from a snapshot: the headers of a chain
+/// whose block 5 changes the producers, with a header inside the change
+/// made to announce again.
+#[test]
+fn a_node_that_joins_refuses_a_second_announcement_while_a_change_is_pending() {
+    let source = bft_chain(None, 10);
+    let mut headers = headers_for_a_new_node(&source);
+    assert_eq!(headers[2].block.header.blockNum, 6);
+    headers[2].block.header.newConsensus = headers[1].block.header.newConsensus.clone();
+    let (_dir, chain, result) = join(&source, &headers, 9);
+    let error = result.expect_err("a second announcement");
+    assert!(error.contains(psinode_native::header_validation::CHANGE_PENDING), "{error}");
+    nothing_recorded(&chain);
+}
+
+/// Two changes one after the other, as a chain has them when the second
+/// waited for the first to end (header-v2.md, L5): the BFT chain of the
+/// other tests, whose change of the producers ends with block 7, and then
+/// block 10 announces the verify service x and block 11 ends that. A node
+/// that joins from a snapshot is given the headers of both and takes
+/// them.
+#[test]
+fn a_joiner_takes_a_change_announced_after_the_end_of_another() {
+    let (x, x_code) = verify_service("verify-x", b"code of x");
+    let new = ["a", "b", "e"];
+    let mut with_x = consensus(true, &["a", "b", "c", "e"]);
+    with_x.services = vec![x];
+    let mut source = bft_chain(None, 9);
+    source.block(Next {
+        aux: Some(confirm(9, &new, None)),
+        new_consensus: Some(with_x),
+        auth_code: Some(vec![x_code]),
+        ..commit(9)
+    });
+    // (under both consensuses, which have the same producers, until the
+    // block after the one whose commitNum reaches 10)
+    for num in 11..=12 {
+        source.block(Next {
+            aux: Some(confirm(num - 1, &new, Some(&new))),
+            ..commit(num - 1)
+        });
+    }
+    for num in 13..=15 {
+        source.block(Next {
+            aux: Some(confirm(num - 1, &new, None)),
+            ..commit(num - 1)
+        });
+    }
+    source.no_errors();
+    assert_eq!(source.keys(DbId::ProducerChange), [2, 5, 10]);
+    let record = source.change(10);
+    let (_dir, chain, result) = join(&source, &headers_of(&source, &[2, 5, 6, 7, record.start, record.commit, record.end]), 14);
+    result.unwrap();
+    let changes = chain.light_records(DbId::ProducerChange).unwrap();
+    assert_eq!(changes.iter().map(|(num, _)| *num).collect::<Vec<_>>(), [2, 5, 10]);
+    let joined: ProducerChangeRecord = psio::from_pssz(&changes[2].1).unwrap();
+    assert_eq!((joined.start, joined.end), (record.start, record.end));
+    assert_eq!(joined.startHeader, record.startHeader);
+    assert_eq!(joined.endHeader, record.endHeader);
+}
+
+fn keyed(mut consensus: Consensus, service: &str) -> Consensus {
+    let producers = match &mut consensus.data {
+        ConsensusData::BftConsensus(c) => &mut c.producers,
+        ConsensusData::CftConsensus(c) => &mut c.producers,
+    };
+    for producer in producers {
+        producer.auth = Claim { service: account(service), rawData: producer.name.to_string().into_bytes().into() };
+    }
+    consensus
+}
+
+/// header-v2.md, L5, for a node that follows the chain block by block: a
+/// header that changes the producers and the verify services is refused,
+/// and one whose claims are under a service that is not a verify service
+/// of it; a header that changes one side is taken.
+#[test]
+fn a_node_that_follows_takes_a_header_that_changes_one_thing() {
+    let (x, x_code) = verify_service("verify-x", b"code of x");
+    let (y, y_code) = verify_service("verify-y", b"code of y");
+    let with_services = |mut consensus: Consensus, services: &[&psibase::BlockHeaderAuthAccount]| {
+        consensus.services = services.iter().map(|s| (*s).clone()).collect();
+        consensus.services.sort_by_key(|s| s.codeNum);
+        consensus
+    };
+    // A CFT chain of one producer with the verify service x (announced by
+    // block 3, in force from block 5). `change`: what block 5 announces.
+    let run = |change: Consensus, code: Option<Vec<psibase::BlockHeaderCode>>| -> Result<(), String> {
+        let mut s = Script::new();
+        // (the first change of a chain sets both sides)
+        s.block(Next {
+            new_consensus: Some(consensus(false, &["a"])),
+            ..commit(2)
+        });
+        s.block(Next {
+            new_consensus: Some(with_services(consensus(false, &["a"]), &[&x])),
+            auth_code: Some(vec![x_code.clone()]),
+            ..commit(2)
+        });
+        s.block(commit(3));
+        s.try_block(Next {
+            new_consensus: Some(change),
+            auth_code: code,
+            ..commit(4)
+        })
+        .map(|_| ())
+    };
+    let one = || consensus(false, &["a"]);
+    let three = || consensus(false, &["a", "b", "c"]);
+    // the verify services alone
+    run(with_services(one(), &[&x, &y]), Some(vec![y_code.clone()])).unwrap();
+    run(with_wasm_config(with_services(one(), &[&x]), 7), Some(Vec::new())).unwrap();
+    // the producers alone, with claims under the service that is there
+    run(with_services(three(), &[&x]), None).unwrap();
+    run(keyed(with_services(three(), &[&x]), "verify-x"), None).unwrap();
+    // both
+    let error = run(with_services(three(), &[&x, &y]), Some(vec![y_code.clone()])).expect_err("both");
+    assert!(error.contains(psinode_native::header_validation::CHANGES_BOTH), "{error}");
+    let error = run(keyed(with_services(one(), &[&x, &y]), "verify-y"), Some(vec![y_code.clone()])).expect_err("both");
+    assert!(error.contains(psinode_native::header_validation::CHANGES_BOTH), "{error}");
+    // the producers, with claims under a service that is not there
+    let error = run(keyed(with_services(three(), &[&x]), "verify-y"), None).expect_err("a claim under y");
+    assert!(error.contains(psinode_native::header_validation::CLAIM_WITHOUT_SERVICE), "{error}");
+}
+
+/// The same for a node that joins from a snapshot (the light validator):
+/// the headers of a chain whose block 5 changes the producers, with that
+/// header as the chain has it, and changed to announce more.
+#[test]
+fn a_node_that_joins_takes_a_header_that_changes_one_thing() {
+    let source = bft_chain(None, 10);
+    let (_dir, _chain, result) = join(&source, &headers_for_a_new_node(&source), 9);
+    result.unwrap();
+    let changed = |change: &dyn Fn(&mut Consensus)| {
+        let mut headers = headers_for_a_new_node(&source);
+        change(headers[1].block.header.newConsensus.as_mut().expect("block 5 announces"));
+        let (_dir, chain, result) = join(&source, &headers, 9);
+        let error = result.expect_err("the header is not the chain's");
+        nothing_recorded(&chain);
+        error
+    };
+    let error = changed(&|consensus| consensus.wasmConfig.numExecutionMemories = 7);
+    assert!(error.contains(psinode_native::header_validation::CHANGES_BOTH), "{error}");
+    let error = changed(&|consensus| *consensus = keyed(consensus.clone(), "verify-x"));
+    assert!(error.contains(psinode_native::header_validation::CLAIM_WITHOUT_SERVICE), "{error}");
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -1122,10 +1450,12 @@ fn the_worked_examples_of_the_write_up() {
         term: 0,
         commitNum: 2,
         consensusState: [0x11; 32],
-        trxMerkleRoot: [0x22; 32],
+        trxHash: [0x22; 32],
         eventMerkleRoot: [0x33; 32],
         newConsensus: None,
         authCode: None,
+        previousDelta: None,
+        deltaSet: None,
     };
     let header_bytes = light_header_bytes(&header);
     assert_eq!(
@@ -1162,6 +1492,32 @@ fn the_worked_examples_of_the_write_up() {
     let mut id = psibase::sha256(&header_bytes);
     id[..4].copy_from_slice(&2u32.to_be_bytes());
     assert_eq!(id, psibase::block_id(&header));
+
+    // The combined header (doc/consensus/header-v2.md): a record's header
+    // keeps `previousDelta`, and is the bytes the id is the hash of, for
+    // every case of doc/consensus/vectors/block-header-v2.json.
+    let vectors: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../doc/consensus/vectors/block-header-v2.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let unhex = |text: &str| -> Vec<u8> {
+        (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
+    };
+    let mut with_delta = 0;
+    for case in vectors["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let header: BlockHeader = psio::from_pssz(&unhex(case["header"].as_str().unwrap())).unwrap();
+        let held = light_header_bytes(&header);
+        assert_eq!(hex(&held), case["hashed"].as_str().unwrap(), "{name}");
+        let read = psinode_native::fork_db::read_light_header(&held).unwrap();
+        assert_eq!(hex(&read.blockId), case["id"].as_str().unwrap(), "{name}");
+        assert_eq!(read.header.previousDelta, header.previousDelta, "{name}");
+        with_delta += usize::from(read.header.previousDelta.is_some());
+    }
+    assert_eq!(with_delta, 4);
 
     let record = ProducerChangeRecord {
         start: 5,
@@ -1212,4 +1568,357 @@ fn the_worked_examples_of_the_write_up() {
     let signed = psinode_net::commit_signed_bytes(&psibase::block_id(&header), account("a"), &Claim::default());
     assert_eq!(signed[0], 0x27);
     assert_eq!(&psibase::BlockSignatureInfo::new(&[0x55; 32]).data[..5], [0x00, 0xce, 0xa8, 0x42, 0x55]);
+}
+
+// ---- the proof of an attested delta set (delta-set-attestation.md, L1 and section 10) ----
+
+fn reveal_record(s: &Script, num: u32) -> psibase::DeltaRevealRecord {
+    let bytes = s.harness.node.chain.light_record(DbId::DeltaReveal, num).unwrap().expect("the record of the revealing block");
+    psio::from_pssz(&bytes).unwrap()
+}
+
+fn a_set(through: u32) -> psibase::DeltaSetRef {
+    psibase::DeltaSetRef { through, id: psibase::sha256(&through.to_be_bytes()) }
+}
+
+/// `bft_chain` to block 12 (the producers are a, b, c, e from block 8),
+/// then: block 13 reveals the set at 9 and block 14 carries its confirm;
+/// block 16 reveals the set at 13, no block carries a confirm of it, and
+/// block 18 carries the confirm of 17.
+fn attested_bft_chain() -> Script {
+    let new = ["a", "b", "e"];
+    let mut s = bft_chain(None, 12);
+    s.block(Next { aux: Some(confirm(12, &new, None)), delta_set: Some(a_set(9)), ..commit(12) });
+    s.block(Next { aux: Some(confirm(13, &new, None)), ..commit(13) });
+    s.block(Next { aux: Some(confirm(14, &new, None)), ..commit(14) });
+    s.block(Next { aux: Some(confirm(15, &new, None)), delta_set: Some(a_set(13)), ..commit(15) });
+    // (17 carries nothing: 16 becomes irreversible with 17, by 18)
+    s.block(commit(15));
+    s.block(Next { aux: Some(confirm(17, &new, None)), ..commit(17) });
+    assert_eq!(s.chain().commit_index(), 17);
+    s.no_errors();
+    s
+}
+
+/// A new node, with no state.
+fn empty_node() -> (tempfile::TempDir, ForkDb) {
+    let dir = tempfile::tempdir().unwrap();
+    let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
+    let chain = ForkDb::new(system_context).unwrap();
+    (dir, chain)
+}
+
+fn checked(genesis: &Checksum256, proof: &psibase::DeltaSetProof) -> Result<psinode::delta_proof::Attested, String> {
+    let (_dir, chain) = empty_node();
+    psinode::delta_proof::verify(&chain, genesis, proof)
+}
+
+/// L1: a revealing block has a record; the record gets the proof of the
+/// first irreversible block at or after it that the node holds a confirm
+/// of, with the headers in between; no retention removes it.
+#[test]
+fn a_revealing_block_is_recorded_with_its_proof_of_finality() {
+    let s = attested_bft_chain();
+    assert_eq!(s.keys(DbId::DeltaReveal), [13, 16]);
+    let first = reveal_record(&s, 13);
+    assert_eq!((first.reveal, first.through, first.id), (13, 9, a_set(9).id));
+    assert_eq!(first.proofKind, psibase::DeltaRevealRecord::BLOCK_CONFIRM);
+    assert_eq!(first.headers, [light_header_bytes(s.header(13))]);
+    assert_eq!(first.proof, confirm(13, &["a", "b", "e"], None));
+    // No block carried a confirm of 16: the proof is the confirm of 17.
+    let second = reveal_record(&s, 16);
+    assert_eq!((second.reveal, second.through), (16, 13));
+    assert_eq!(second.headers, [light_header_bytes(s.header(16)), light_header_bytes(s.header(17))]);
+    assert_eq!(second.proof, confirm(17, &["a", "b", "e"], None));
+    assert_eq!(s.harness.node.chain.delta_reveals_recorded, 2);
+
+    // With a retention of five seconds (blocks are a second apart) the
+    // confirms go and the records stay whole.
+    let mut s = bft_chain(Some(Duration::from_secs(5)), 12);
+    let new = ["a", "b", "e"];
+    s.block(Next { aux: Some(confirm(12, &new, None)), delta_set: Some(a_set(9)), ..commit(12) });
+    for num in 14..=40 {
+        s.block(Next { aux: Some(confirm(num - 1, &new, None)), ..commit(num - 1) });
+    }
+    assert!(!s.keys(DbId::BlockConfirm).contains(&13));
+    assert_eq!(reveal_record(&s, 13).proof, confirm(13, &new, None));
+    s.no_errors();
+}
+
+/// A reveal inside a change of the producers gets no proof (a joiner is
+/// given another reveal), and a reveal with no confirm yet has none.
+#[test]
+fn a_reveal_inside_a_change_of_the_producers_has_no_proof() {
+    let old = ["a", "b", "c"];
+    let mut s = Script::new();
+    s.block(Next { new_consensus: Some(consensus(true, &["a", "b", "c", "d"])), ..commit(2) });
+    s.block(commit(2));
+    s.block(Next { aux: Some(confirm(3, &old, None)), ..commit(3) });
+    // Block 5 starts a change and reveals.
+    s.block(Next {
+        aux: Some(confirm(4, &old, None)),
+        new_consensus: Some(consensus(true, &["a", "b", "c", "e"])),
+        delta_set: Some(a_set(3)),
+        ..commit(4)
+    });
+    s.block(commit(4));
+    s.block(Next { aux: Some(confirm(6, &old, Some(&["a", "b", "e"]))), ..commit(5) });
+    s.block(Next { aux: Some(confirm(7, &old, Some(&["a", "b", "e"]))), ..commit(7) });
+    for num in 9..=12 {
+        s.block(Next { aux: Some(confirm(num - 1, &["a", "b", "e"], None)), ..commit(num - 1) });
+    }
+    let record = reveal_record(&s, 5);
+    assert_eq!((record.proofKind, record.headers.len()), (psibase::DeltaRevealRecord::NONE, 0));
+    // So this node has nothing to give a joiner.
+    assert_eq!(psinode::delta_proof::build(&s.shared).unwrap(), None);
+    s.no_errors();
+}
+
+/// Steps 1 and 2 of a join by an attested set: the proof a node makes is
+/// accepted by a node that knows the id of the chain's first block and
+/// nothing else, and refused when any part of it is not the chain's.
+#[test]
+fn the_proof_of_an_attested_set_from_the_chains_first_block() {
+    let s = attested_bft_chain();
+    let genesis = psibase::block_id(s.header(2));
+    let proof = psinode::delta_proof::build(&s.shared).unwrap().expect("a proof");
+    // The newest reveal that has a proof, and the headers of both
+    // changes of the producers: 2, and 5, 6, 7.
+    assert_eq!(proof.reveal, reveal_record(&s, 16));
+    let nums: Vec<u32> = proof
+        .changes
+        .iter()
+        .map(|bytes| psio::from_pssz::<SignedBlock>(bytes).unwrap().block.header.blockNum)
+        .collect();
+    assert_eq!(nums, [2, 5, 6, 7]);
+
+    let found = checked(&genesis, &proof).unwrap();
+    assert_eq!(found.reveal, 16);
+    assert_eq!(found.reveal_id, psibase::block_id(s.header(16)));
+    assert_eq!(found.set, a_set(13));
+    assert_eq!((found.proven, found.changes), (17, 2));
+
+    // An older reveal is as true (it costs a longer tail).
+    let older = psibase::DeltaSetProof { changes: proof.changes.clone(), reveal: reveal_record(&s, 13) };
+    assert_eq!(checked(&genesis, &older).unwrap().set, a_set(9));
+
+    let refused = |proof: &psibase::DeltaSetProof, genesis: &Checksum256, why: &str| {
+        let e = checked(genesis, proof).expect_err(why);
+        assert!(e.contains(why), "{e}: expected {why}");
+    };
+    // Another chain.
+    refused(&proof, &psibase::sha256(b"another chain"), "not at the chain's first block");
+    // A change of the producers left out: the revealing block is not
+    // under the producers the headers lead to.
+    let mut short = proof.clone();
+    short.changes.truncate(1);
+    refused(&short, &genesis, "a change of the producers is missing or under way");
+    // The headers stop inside the change.
+    let mut inside = proof.clone();
+    inside.changes.truncate(2);
+    refused(&inside, &genesis, "end inside a change of the producers");
+    // The change's end without its confirm.
+    let mut unproven = proof.clone();
+    let mut end: SignedBlock = psio::from_pssz(&unproven.changes[3]).unwrap();
+    end.auxConsensusData = None;
+    unproven.changes[3] = psio::to_pssz(&end);
+    refused(&unproven, &genesis, "Consensus data missing");
+    // The change's end with a confirm of the old producers alone.
+    end.auxConsensusData = Some(confirm(6, &["a", "b", "c"], None));
+    unproven.changes[3] = psio::to_pssz(&end);
+    refused(&unproven, &genesis, "nextCommits required");
+    // A confirm of the revealing chain by too few, by the producers
+    // before the change, by one named twice, of another block.
+    for (wrong, why) in [
+        (confirm(17, &["a", "b"], None), "Not enough confirmations"),
+        (confirm(17, &["a", "b", "d"], None), "Not a valid producer"),
+        (confirm(17, &["a", "a", "b"], None), "Confirmations must be ordered"),
+        (confirm(16, &["a", "b", "e"], None), "of another block"),
+    ] {
+        let mut bad = proof.clone();
+        bad.reveal.proof = wrong;
+        refused(&bad, &genesis, why);
+    }
+    // No proof at all, or the kind of another consensus.
+    let mut bad = proof.clone();
+    bad.reveal.proofKind = psibase::DeltaRevealRecord::END_SIGNATURE;
+    refused(&bad, &genesis, "not of the kind");
+    // Another set than the header names.
+    let mut bad = proof.clone();
+    bad.reveal.id = psibase::sha256(b"another set");
+    refused(&bad, &genesis, "does not name the delta set");
+    let mut bad = proof.clone();
+    bad.reveal.through = 12;
+    refused(&bad, &genesis, "does not name the delta set");
+    // A header that reveals nothing.
+    let mut bad = proof.clone();
+    bad.reveal.reveal = 17;
+    bad.reveal.headers.remove(0);
+    refused(&bad, &genesis, "does not name the delta set");
+    // Headers that are not a chain.
+    let mut bad = proof.clone();
+    bad.reveal.headers[1] = light_header_bytes(s.header(15));
+    refused(&bad, &genesis, "does not build on");
+    // A revealing block from before the last change (its producers are
+    // not the ones the headers lead to).
+    let mut bad = proof.clone();
+    let mut early = s.header(4).clone();
+    early.authCode = None;
+    early.deltaSet = Some(a_set(2));
+    bad.reveal = psibase::DeltaRevealRecord {
+        reveal: 4,
+        through: 2,
+        id: a_set(2).id,
+        headers: vec![light_header_bytes(&early)],
+        proofKind: psibase::DeltaRevealRecord::BLOCK_CONFIRM,
+        proof: confirm(4, &["a", "b", "c"], None),
+    };
+    refused(&bad, &genesis, "not after the last change of the producers");
+    // A database with a state is not checked from the first block.
+    assert!(psinode::delta_proof::verify(&s.harness.node.chain, &genesis, &proof)
+        .unwrap_err()
+        .contains("the database has a state"));
+}
+
+/// Under CFT the proof is the signature of a block whose header commits
+/// the revealing block.
+#[test]
+fn the_proof_of_an_attested_set_under_cft() {
+    let mut s = Script::new();
+    s.block(Next { new_consensus: Some(consensus(false, &["a"])), ..commit(2) });
+    for num in 3..=5 {
+        s.block(commit(num - 1));
+    }
+    s.block(Next { delta_set: Some(a_set(3)), ..commit(5) });
+    // Block 7 does not commit 6; block 8 does; block 9 makes 8 irreversible.
+    s.block(commit(5));
+    s.block(commit(7));
+    assert_eq!(reveal_record(&s, 6).proofKind, psibase::DeltaRevealRecord::NONE);
+    s.block(commit(8));
+    let record = reveal_record(&s, 6);
+    assert_eq!(record.proofKind, psibase::DeltaRevealRecord::END_SIGNATURE);
+    assert_eq!(record.headers, [6, 7, 8].map(|num| light_header_bytes(s.header(num))));
+    s.no_errors();
+
+    let genesis = psibase::block_id(s.header(2));
+    let proof = psinode::delta_proof::build(&s.shared).unwrap().expect("a proof");
+    let found = checked(&genesis, &proof).unwrap();
+    assert_eq!((found.reveal, found.proven, found.set.clone()), (6, 8, a_set(3)));
+    // Without the header that commits it.
+    let mut bad = proof.clone();
+    bad.reveal.headers.pop();
+    assert!(checked(&genesis, &bad).unwrap_err().contains("does not commit the revealing block"));
+    // The kind of the other consensus.
+    let mut bad = proof.clone();
+    bad.reveal.proofKind = psibase::DeltaRevealRecord::BLOCK_CONFIRM;
+    assert!(checked(&genesis, &bad).unwrap_err().contains("not of the kind"));
+}
+
+/// A node that joined by a proof keeps the headers it was given. It has
+/// nothing to give the next joiner until it has a record of its own
+/// whose set it has the blocks after (it cannot give the tail of the set
+/// it took itself); then it gives that record on the headers it was
+/// given, and the next joiner accepts it.
+#[test]
+fn a_node_that_joined_gives_the_headers_it_was_given() {
+    let s = attested_bft_chain();
+    let genesis = psibase::block_id(s.header(2));
+    let proof = psinode::delta_proof::build(&s.shared).unwrap().expect("a proof");
+
+    // A node with no state: it checks the proof and keeps it.
+    let dir = tempfile::tempdir().unwrap();
+    let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
+    assert!(psinode::delta_proof::build(&shared).unwrap().is_none());
+    let chain = ForkDb::new(system_context).unwrap();
+    psinode::delta_proof::verify(&chain, &genesis, &proof).unwrap();
+    psinode::delta_proof::keep(&shared, &proof).unwrap();
+    // It has the record, and no block after the set's checkpoint.
+    assert!(shared
+        .kv_get_subjective(&shared.create_writer(), DbId::DeltaReveal, &psio::to_key(&16u32))
+        .unwrap()
+        .is_some());
+    assert!(psinode::delta_proof::build(&shared).unwrap().is_none());
+
+    // A node that has the later blocks and records but not the records
+    // of the changes of the producers (as one that joined, later): with
+    // the headers it was given it gives its own record.
+    let later = attested_bft_chain();
+    let writer = later.shared.create_writer();
+    for start in [2u32, 5] {
+        later.shared.kv_remove_subjective(&writer, DbId::ProducerChange, &psio::to_key(&start)).unwrap();
+    }
+    assert!(psinode::delta_proof::build(&later.shared).unwrap_err().contains("no record of the chain's first producers"));
+    let mut given = proof.clone();
+    given.reveal = reveal_record(&s, 13);
+    psinode::delta_proof::keep(&later.shared, &given).unwrap();
+    let passed_on = psinode::delta_proof::build(&later.shared).unwrap().expect("a proof");
+    assert_eq!(passed_on.changes, proof.changes);
+    assert_eq!(passed_on.reveal, reveal_record(&later, 16));
+    assert_eq!(checked(&genesis, &passed_on).unwrap().set, a_set(13));
+}
+
+/// A joiner keeps one proof, the one it was given last: what it kept
+/// before, of a newer set too, is gone with its headers.
+#[test]
+fn a_joiner_keeps_the_proof_it_was_given_last() {
+    let s = attested_bft_chain();
+    let newer = psinode::delta_proof::build(&s.shared).unwrap().expect("a proof");
+    let mut older = newer.clone();
+    older.reveal = reveal_record(&s, 13);
+    older.changes.truncate(older.changes.len().saturating_sub(1));
+    assert!(older.reveal.reveal < newer.reveal.reveal);
+    assert_ne!(older.changes, newer.changes);
+    let dir = tempfile::tempdir().unwrap();
+    let (_system_context, shared) = open(dir.path(), OpenMode::CreateNew);
+    let keep = psinode::delta_proof::keep_alone;
+    keep(&shared, &newer).unwrap();
+    assert_eq!(psinode::delta_proof::kept(&shared).unwrap(), Some(newer.clone()));
+    keep(&shared, &older).unwrap();
+    assert_eq!(psinode::delta_proof::kept(&shared).unwrap(), Some(older));
+}
+
+/// A reveal inside a change of the producers: the chain attests the set
+/// as any other (that is the state's, not the record's), but no proof
+/// is kept for that revealing block. A joiner is given the reveal before
+/// it (an older attested set, a longer tail) until a reveal after the
+/// change is proven; then that one, with the change's headers.
+#[test]
+fn a_joiner_is_given_the_reveal_before_a_change_until_one_after_it_is_proven() {
+    let p1 = ["a", "b", "e"];
+    let p2 = ["a", "b", "f"];
+    let mut s = attested_bft_chain();
+    let genesis = psibase::block_id(s.header(2));
+    // Block 19 starts a change and reveals the set at 17.
+    s.block(Next {
+        aux: Some(confirm(18, &p1, None)),
+        new_consensus: Some(consensus(true, &["a", "b", "c", "f"])),
+        delta_set: Some(a_set(17)),
+        ..commit(18)
+    });
+    s.block(commit(18));
+    s.block(Next { aux: Some(confirm(20, &p1, Some(&p2))), ..commit(19) });
+    s.block(Next { aux: Some(confirm(21, &p1, Some(&p2))), ..commit(21) });
+    for num in 23..=24 {
+        s.block(Next { aux: Some(confirm(num - 1, &p2, None)), ..commit(num - 1) });
+    }
+    s.no_errors();
+    assert_eq!(s.keys(DbId::ProducerChange), [2, 5, 19]);
+    assert_eq!(reveal_record(&s, 19).proofKind, psibase::DeltaRevealRecord::NONE);
+    // The joiner gets the reveal of block 16 (the set at 13), with the
+    // headers of the two changes before it, and accepts it.
+    let proof = psinode::delta_proof::build(&s.shared).unwrap().expect("a proof");
+    assert_eq!((proof.reveal.reveal, proof.reveal.through, proof.changes.len()), (16, 13, 4));
+    let found = checked(&genesis, &proof).unwrap();
+    assert_eq!((found.reveal, found.set.clone(), found.changes), (16, a_set(13), 2));
+
+    // A reveal after the change, and its confirm.
+    s.block(Next { aux: Some(confirm(24, &p2, None)), delta_set: Some(a_set(21)), ..commit(24) });
+    s.block(Next { aux: Some(confirm(25, &p2, None)), ..commit(25) });
+    s.no_errors();
+    let proof = psinode::delta_proof::build(&s.shared).unwrap().expect("a proof");
+    assert_eq!((proof.reveal.reveal, proof.reveal.through), (25, 21));
+    let found = checked(&genesis, &proof).unwrap();
+    assert_eq!((found.reveal, found.set.clone(), found.changes), (25, a_set(21), 3));
+    // The record of block 19 never gets one.
+    assert_eq!(reveal_record(&s, 19).proofKind, psibase::DeltaRevealRecord::NONE);
 }

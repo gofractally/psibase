@@ -147,7 +147,16 @@ use std::sync::{Arc, Mutex};
 const OBJECTIVE_TREE: usize = 0;
 const EVENT_TREE: usize = 1;
 const LIGHT_TREE: usize = 2;
-const NUM_TREES: usize = 3;
+/// The `events` databases of index threads 1 and up (`events0` is
+/// `EVENT_TREE`): one tree each, part `10 + n` of the block's entry.
+const fn events_tree(thread: u32) -> usize {
+    if thread == 0 {
+        EVENT_TREE
+    } else {
+        LIGHT_TREE + thread as usize
+    }
+}
+const NUM_TREES: usize = 3 + (DbId::NUM_INDEX_THREADS as usize - 1);
 
 /// Where the rows of a chain database are in a revision: the tree, and the
 /// byte its keys begin with there (none: the tree is the database).
@@ -160,7 +169,10 @@ struct Place {
 fn chain_place(native_prefix: u8, db: DbId) -> Place {
     match db {
         DbId::Native => Place { tree: OBJECTIVE_TREE, prefix: Some(native_prefix) },
-        DbId::WriteOnly => Place { tree: EVENT_TREE, prefix: None },
+        DbId::WriteOnly | DbId::Events1 | DbId::Events2 | DbId::Events3 => Place {
+            tree: events_tree(db.events_thread().expect("an events database")),
+            prefix: None,
+        },
         // No database of its own any more: the outgoing auth services in
         // the block's light tree.
         DbId::PrevAuthServices => Place {
@@ -359,6 +371,11 @@ impl Revision {
             native_prefix: self.native_prefix,
         }
     }
+    /// This state behind handles of the calling thread's own: for a
+    /// thread that was handed the revision by another (an index thread).
+    pub fn for_thread(&self) -> ConstRevisionPtr {
+        Arc::new(self.unshared())
+    }
     /// The tree that holds one chain database: the objective tree
     /// (`service`, `native`, `blockLog`, `blockProof`, each under its
     /// byte), the event index (`writeOnly`) or the light tree
@@ -424,6 +441,11 @@ fn load_revision(
     revision.trees[LIGHT_TREE] = s
         .get_tree(top_root, &layout::block_part_key(block_id, BlockPart::Light))?
         .unwrap_or_default();
+    for thread in 1..DbId::NUM_INDEX_THREADS {
+        revision.trees[events_tree(thread)] = s
+            .get_tree(top_root, &layout::block_part_key(block_id, BlockPart::EventIndex(thread as u8)))?
+            .unwrap_or_default();
+    }
     revision.block_id = Some(*block_id);
     Ok(Some(revision))
 }
@@ -446,7 +468,58 @@ fn link_entry(
         &layout::block_part_key(block_id, BlockPart::EventIndex(0)),
         &r.trees[EVENT_TREE],
     )?;
+    // The `events` databases of index threads 1 and up: a part is written
+    // only once its thread has stored something, so the entry of a block
+    // on a chain without index requests is what it was (a reader takes a
+    // part that is not there as an empty tree).
+    for thread in 1..DbId::NUM_INDEX_THREADS {
+        let tree = &r.trees[events_tree(thread)];
+        if !tree.is_null() {
+            session.upsert_tree(
+                top_root,
+                &layout::block_part_key(block_id, BlockPart::EventIndex(thread as u8)),
+                tree,
+            )?;
+        }
+    }
     Ok(())
+}
+
+/// The value of `BlockPart::DeltaRef`: the id, then the size.
+fn delta_ref_bytes(delta: &psibase::StateDeltaRef) -> [u8; 40] {
+    let mut bytes = [0u8; 40];
+    bytes[..32].copy_from_slice(&delta.id);
+    bytes[32..].copy_from_slice(&delta.size.to_le_bytes());
+    bytes
+}
+
+/// State deltas: the state the head was produced on, kept in the fork
+/// database beside the head (`layout::BEFORE_HEAD_TAG`).
+fn link_before_head(session: &Writer, top_root: &mut SharedRoot, r: &Revision) -> Result<()> {
+    for (part, tree) in [
+        (BlockPart::Light, LIGHT_TREE),
+        (BlockPart::Objective, OBJECTIVE_TREE),
+        (BlockPart::EventIndex(0), EVENT_TREE),
+    ] {
+        session.upsert_tree(top_root, &layout::before_head_part_key(part), &r.trees[tree])?;
+    }
+    Ok(())
+}
+
+/// See [`link_before_head`]. `None`: none is kept.
+fn load_before_head(s: &storage::ReadSession, top_root: &SharedRoot) -> Result<Option<Revision>> {
+    let Some(objective) = s.get_tree(top_root, &layout::before_head_part_key(BlockPart::Objective))? else {
+        return Ok(None);
+    };
+    let mut revision = Revision::default();
+    revision.trees[OBJECTIVE_TREE] = objective;
+    revision.trees[EVENT_TREE] = s
+        .get_tree(top_root, &layout::before_head_part_key(BlockPart::EventIndex(0)))?
+        .unwrap_or_default();
+    revision.trees[LIGHT_TREE] = s
+        .get_tree(top_root, &layout::before_head_part_key(BlockPart::Light))?
+        .unwrap_or_default();
+    Ok(Some(revision))
 }
 
 /// Checks a `HostConfigRow`'s JSON before it is stored; the error is the
@@ -790,7 +863,21 @@ impl SharedDatabaseImpl {
     /// head's key in one publication of the fork database, at the store's
     /// sync level. (The entry is written here whether or not it was stored
     /// before: the head never names a block without one.)
-    fn set_head(&self, session: &Writer, r: ConstRevisionPtr) -> Result<()> {
+    ///
+    /// `before` (state deltas): the state the block was produced on, kept
+    /// in the same publication until the head moves again; `None` removes
+    /// what was kept.
+    ///
+    /// `delta` (state deltas): what names the delta of the block, written
+    /// as a part of its entry in the same publication; `None` leaves what
+    /// the entry has.
+    fn set_head(
+        &self,
+        session: &Writer,
+        r: ConstRevisionPtr,
+        before: Option<&Revision>,
+        delta: Option<&psibase::StateDeltaRef>,
+    ) -> Result<()> {
         self.owns(session)?;
         let Some(block_id) = r.block_id else {
             return fail("setHead needs the revision of a block");
@@ -799,6 +886,17 @@ impl SharedDatabaseImpl {
         // edited from the tree that is committed when it opens.
         session.edit_top_root(true, |top| {
             link_entry(session, top, &block_id, &r)?;
+            if let Some(delta) = delta {
+                session.upsert(top, &layout::block_part_key(&block_id, BlockPart::DeltaRef), &delta_ref_bytes(delta))?;
+            }
+            match before {
+                Some(before) => link_before_head(session, top, before)?,
+                None => {
+                    if session.get_into(&*top, &layout::before_head_part_key(BlockPart::Objective), None, None)? {
+                        session.remove_range(top, &layout::BEFORE_HEAD_BEGIN, &layout::BEFORE_HEAD_END)?;
+                    }
+                }
+            }
             Ok::<(), Error>(session.upsert(top, &layout::HEAD_KEY, &block_id)?)
         })?;
         session.set_head_cache(&r.trees[OBJECTIVE_TREE])?;
@@ -812,6 +910,33 @@ impl SharedDatabaseImpl {
     fn write_revision(&self, session: &Writer, block_id: &Checksum256, r: &Revision) -> Result<()> {
         self.owns(session)?;
         session.edit_top_root(false, |top| link_entry(session, top, block_id, r))
+    }
+
+    /// State deltas: writes what names the delta of `block_id` to the
+    /// block's entry, if the fork database has that entry (a block whose
+    /// state is not stored has none, and nothing is written). Committed
+    /// without a flush, as [`Self::write_revision`].
+    fn set_delta_reference(&self, session: &Writer, block_id: &Checksum256, delta: &psibase::StateDeltaRef) -> Result<bool> {
+        self.owns(session)?;
+        if !session.get_into(&session.get_top_root()?, &layout::block_part_key(block_id, BlockPart::Objective), None, None)? {
+            return Ok(false);
+        }
+        session.edit_top_root(false, |top| {
+            Ok::<(), Error>(session.upsert(top, &layout::block_part_key(block_id, BlockPart::DeltaRef), &delta_ref_bytes(delta))?)
+        })?;
+        Ok(true)
+    }
+
+    /// What names the delta of `block_id`, from the block's entry.
+    fn get_delta_reference(&self, session: &Writer, block_id: &Checksum256) -> Result<Option<psibase::StateDeltaRef>> {
+        self.owns(session)?;
+        let Some(bytes) = session.get(&session.get_top_root()?, &layout::block_part_key(block_id, BlockPart::DeltaRef))? else {
+            return Ok(None);
+        };
+        let (Ok(id), Ok(size)) = (<[u8; 32]>::try_from(&bytes[..bytes.len().min(32)]), <[u8; 8]>::try_from(bytes.get(32..).unwrap_or(&[]))) else {
+            return fail("the reference of a block's state delta in the fork database is not 40 bytes");
+        };
+        Ok(Some(psibase::StateDeltaRef { id, size: u64::from_le_bytes(size) }))
     }
 
     /// Publishes the node-local databases and gives up the node-local
@@ -917,7 +1042,24 @@ pub struct SubjectiveWrite {
 impl SharedDatabase {
     /// C++ `SharedDatabase(dir, config, mode)`. The store is in `dir/state`
     /// (in a new directory under `dir` for [`storage::OpenMode::Temporary`]).
+    /// Opens the database at `dir`. One that holds a join by deltas that
+    /// did not finish is refused
+    /// ([`crate::state_deltas::JOIN_UNFINISHED`]): only the join opens
+    /// it ([`SharedDatabase::open_to_join`]).
     pub fn open(
+        dir: &Path,
+        config: &storage::DatabaseConfig,
+        mode: storage::OpenMode,
+    ) -> Result<Self> {
+        if crate::state_deltas::join_is_unfinished(dir) {
+            return Err(Error::Message(crate::state_deltas::JOIN_UNFINISHED.to_string()));
+        }
+        Self::open_to_join(dir, config, mode)
+    }
+
+    /// [`SharedDatabase::open`] for a join by deltas, which begins or
+    /// continues on a database that holds an unfinished one.
+    pub fn open_to_join(
         dir: &Path,
         config: &storage::DatabaseConfig,
         mode: storage::OpenMode,
@@ -1273,7 +1415,40 @@ impl SharedDatabase {
         Ok(Rc::new(self.imp.trie.start_owned_writer()?))
     }
     pub fn set_head(&self, writer: &Writer, revision: ConstRevisionPtr) -> Result<()> {
-        self.imp.set_head(writer, revision)
+        self.imp.set_head(writer, revision, None, None)
+    }
+    /// State deltas: [`Self::set_head`], and what names the delta of the
+    /// block is written to its entry in the same publication.
+    pub fn set_head_with_delta(&self, writer: &Writer, revision: ConstRevisionPtr, delta: &psibase::StateDeltaRef) -> Result<()> {
+        self.imp.set_head(writer, revision, None, Some(delta))
+    }
+    /// State deltas: what names the delta of `block_id` is written to the
+    /// block's entry, if it has one (`false`: it has none). Not flushed:
+    /// it is durable with the next publication that is.
+    pub fn set_delta_reference(&self, writer: &Writer, block_id: &Checksum256, delta: &psibase::StateDeltaRef) -> Result<bool> {
+        self.imp.set_delta_reference(writer, block_id, delta)
+    }
+    /// State deltas: what names the delta of `block_id`, from the block's
+    /// entry in the fork database.
+    pub fn get_delta_reference(&self, writer: &Writer, block_id: &Checksum256) -> Result<Option<psibase::StateDeltaRef>> {
+        self.imp.get_delta_reference(writer, block_id)
+    }
+    /// State deltas: [`Self::set_head`] for a block this node produced on
+    /// the state `before`, which is kept beside the head, in the same
+    /// publication, until the head moves again
+    /// ([`Self::get_before_head`]).
+    pub fn set_head_produced(&self, writer: &Writer, revision: ConstRevisionPtr, before: &Revision) -> Result<()> {
+        self.imp.set_head(writer, revision, Some(before), None)
+    }
+    /// The state the head was produced on, if the head is a block this
+    /// node produced. `block_id`: the block it is the state of, which the
+    /// head's header names (the caller checks the state against it).
+    pub fn get_before_head(&self, writer: &Writer, block_id: &Checksum256) -> Result<Option<ConstRevisionPtr>> {
+        self.imp.owns(writer)?;
+        Ok(load_before_head(writer, &writer.get_top_root()?)?.map(|mut revision| {
+            revision.block_id = Some(*block_id);
+            Arc::new(revision)
+        }))
     }
     /// Stores `revision` under `block_id`, as the session that made it
     /// would have (`Session::write_revision`): for a revision that was
@@ -1311,6 +1486,27 @@ impl SharedDatabase {
             key = storage::prefix_end(&layout::block_prefix(&id));
         }
         Ok(ids)
+    }
+
+    /// Rust only, for the test that holds the fork database's keys to
+    /// `doc/consensus/vectors/state-delta-reference.json`: every key of
+    /// the fork database's root in key order, each with its value if the
+    /// value is bytes (`None`: a tree is linked there).
+    #[doc(hidden)]
+    pub fn fork_database_keys(&self, writer: &Writer) -> Result<Vec<(Vec<u8>, Option<Vec<u8>>)>> {
+        self.imp.owns(writer)?;
+        let top_root = writer.get_top_root()?;
+        let (mut key, mut found, mut out) = (Vec::new(), Vec::new(), Vec::new());
+        while writer.get_greater_equal(&top_root, &key, Some(&mut found), None, None)? {
+            let value = match writer.get_tree(&top_root, &found) {
+                Ok(Some(_)) => None,
+                _ => writer.get(&top_root, &found)?,
+            };
+            out.push((found.clone(), value));
+            key.clone_from(&found);
+            key.push(0);
+        }
+        Ok(out)
     }
 
     /// Relies on block ids sorting by height (their first four bytes are the
@@ -1749,6 +1945,80 @@ struct SubjectiveRevision {
 struct Frame {
     roots: [SharedRoot; NUM_TREES],
     marks: [Mark; NUM_TREES],
+    /// Where the write log was ([`WriteLog`])
+    log_mark: usize,
+}
+
+/// The write log of a block (`state_deltas.rs`, design:
+/// `doc/src/psibase/snapshots.md`, "A block's delta"): every write to a
+/// covered database, a record a write, in the order written. It is what
+/// the delta thread makes the block's state delta from; that thread reads
+/// the value before each row itself.
+///
+/// What this thread does for it: a write appends its record (one copy of
+/// the key and the value); a nested session that is abandoned (a
+/// transaction that fails) moves the position back to where it began;
+/// when the outermost nested session is committed (a transaction is
+/// applied) and when the block's revision is made, the records since the
+/// last time are handed to the delta thread: they are behind the mark and
+/// are never changed.
+///
+/// Not as designed: the log is a sequence of buffers, one handed over at
+/// each mark through a channel, not one region with a mark that is moved
+/// by an atomic store. The records and their order are the same.
+pub struct WriteLog {
+    sender: std::sync::mpsc::Sender<Vec<u8>>,
+    segment: Vec<u8>,
+    /// The size of the largest segment handed over: the next one's room.
+    room: usize,
+}
+
+/// A record of the write log: the database's number in one byte, `1` for a
+/// put or `0` for a removal, the key's length in four bytes, the key, and
+/// for a put the value's length in four bytes and the value.
+pub fn read_write_log(mut segment: &[u8], mut f: impl FnMut(u8, &[u8], Option<&[u8]>)) {
+    fn take<'a>(segment: &mut &'a [u8], n: usize) -> &'a [u8] {
+        let (head, rest) = segment.split_at(n);
+        *segment = rest;
+        head
+    }
+    while !segment.is_empty() {
+        let head = take(&mut segment, 6);
+        let (database, put) = (head[0], head[1] == 1);
+        let key = take(&mut segment, u32::from_le_bytes(head[2..6].try_into().expect("four bytes")) as usize);
+        let value = put.then(|| {
+            let len = u32::from_le_bytes(take(&mut segment, 4).try_into().expect("four bytes")) as usize;
+            take(&mut segment, len)
+        });
+        f(database, key, value);
+    }
+}
+
+impl WriteLog {
+    #[inline]
+    fn append(&mut self, db: DbId, key: &[u8], value: Option<&[u8]>) {
+        let out = &mut self.segment;
+        out.reserve(10 + key.len() + value.map_or(0, <[u8]>::len));
+        out.push(db as u32 as u8);
+        out.push(value.is_some() as u8);
+        out.extend_from_slice(&(key.len() as u32).to_le_bytes());
+        out.extend_from_slice(key);
+        if let Some(value) = value {
+            out.extend_from_slice(&(value.len() as u32).to_le_bytes());
+            out.extend_from_slice(value);
+        }
+    }
+    /// The mark moves to the end: what was written is handed over.
+    fn publish(&mut self) {
+        if self.segment.is_empty() {
+            return;
+        }
+        self.room = self.room.max(self.segment.len());
+        let segment = std::mem::replace(&mut self.segment, Vec::with_capacity(self.room));
+        // (A delta thread that is gone: the block's delta is never made,
+        // and whoever waits for it is told so.)
+        let _ = self.sender.send(segment);
+    }
 }
 
 struct DatabaseImpl {
@@ -1771,6 +2041,9 @@ struct DatabaseImpl {
     work: Revision,
     pending: [Delta; NUM_TREES],
     frames: Vec<Frame>,
+    // The block's write log, if its state delta is made
+    // (`Database::set_write_log`). It goes when the session ends.
+    write_log: Option<WriteLog>,
 
     temporary_db: DbPtr,
     // The most bytes of changes one chain database may hold in this
@@ -2076,9 +2349,16 @@ impl DatabaseImpl {
     // nested session. Meant for once per block (or per snapshot batch), not
     // once per transaction.
     fn fold(&mut self, all: bool) -> Result<()> {
-        if self.detached && self.pending.iter().any(|changes| !changes.empty()) {
+        if self.detached
+            && self
+                .pending
+                .iter()
+                .zip(&self.owned)
+                .any(|(changes, owned)| !changes.empty() && owned.is_none())
+        {
             // Trees are made by the writer: the thread that executes
-            // blocks.
+            // blocks. (An index thread makes the tree of its own `events`
+            // database, with a writer of its own.)
             return fail(NO_TREES_HERE);
         }
         for i in 0..NUM_TREES {
@@ -2094,7 +2374,7 @@ impl DatabaseImpl {
         if self.pending[i].empty() {
             return Ok(());
         }
-        if self.detached {
+        if self.detached && self.owned[i].is_none() {
             return fail(NO_TREES_HERE);
         }
         let session = self.write_session()?.clone();
@@ -2116,6 +2396,7 @@ impl DatabaseImpl {
         Ok(())
     }
     fn end_write(&mut self) {
+        self.write_log = None;
         self.writing = false;
         self.deferred = Default::default();
         self.frames.clear();
@@ -2189,6 +2470,7 @@ impl DatabaseImpl {
                 frame.roots[i] = self.work.trees[i].clone();
                 frame.marks[i] = self.pending[i].save();
             }
+            frame.log_mark = self.write_log.as_ref().map_or(0, |log| log.segment.len());
             self.frames.push(frame);
         }
         Ok(())
@@ -2201,6 +2483,13 @@ impl DatabaseImpl {
             return fail("final commit needs writeRevision()");
         } else if self.writing {
             self.frames.pop(); // the nested session's changes stay
+            if self.frames.is_empty() {
+                // A transaction was applied: its writes are behind the
+                // write log's mark.
+                if let Some(log) = &mut self.write_log {
+                    log.publish();
+                }
+            }
         } else {
             return fail("mismatched commit");
         }
@@ -2231,6 +2520,10 @@ impl DatabaseImpl {
     fn final_revision(&mut self, block_id: &Checksum256) -> Result<ConstRevisionPtr> {
         check(self.write_session.is_some(), "writeSession is missing")?;
         check(self.writing && self.frames.is_empty(), "not final commit")?;
+        // The block is closed: the last of its write log is handed over.
+        if let Some(mut log) = self.write_log.take() {
+            log.publish();
+        }
         self.fold(true)?;
         self.write_light()?;
         let mut rev = self.work.clone_revision();
@@ -2353,6 +2646,11 @@ impl DatabaseImpl {
             self.end_write();
         } else if self.writing {
             let frame = self.frames.pop().expect("not empty");
+            // A transaction that fails: the write log's position moves
+            // back to where it began. Its records were never handed over.
+            if let Some(log) = &mut self.write_log {
+                log.segment.truncate(frame.log_mark);
+            }
             for (i, (root, mark)) in frame.roots.into_iter().zip(frame.marks).enumerate() {
                 self.work.trees[i] = root;
                 self.pending[i].restore(&mark);
@@ -2722,6 +3020,9 @@ pub struct KvResult {
 /// database.
 pub struct Database {
     imp: RefCell<DatabaseImpl>,
+    /// For a test: the next put fails as the store would on an I/O error.
+    #[doc(hidden)]
+    pub fail_next_put: std::cell::Cell<bool>,
 }
 
 /// C++ `Database::Session`: an open session. Dropped without
@@ -2827,6 +3128,7 @@ impl Database {
                 work: Revision::default(),
                 pending: Default::default(),
                 frames: Vec::new(),
+                write_log: None,
                 temporary_db: SharedRoot::null(),
                 subjective_locked: false,
                 subjective_counted: false,
@@ -2844,6 +3146,7 @@ impl Database {
                 deferred: Default::default(),
                 owned: Default::default(),
             }),
+            fail_next_put: std::cell::Cell::new(false),
         }
     }
 
@@ -2858,6 +3161,42 @@ impl Database {
     }
     pub fn get_base_revision(&self) -> ConstRevisionPtr {
         self.imp.borrow().base_revision.clone()
+    }
+
+    /// From here to the end of the open write session every write to a
+    /// covered database (`state_delta::is_covered`) is also a record of a
+    /// write log, handed to `sender` at every mark ([`WriteLog`]). Needs
+    /// the top-level write session, before anything is written. The
+    /// sender is dropped when the session ends, however it ends.
+    pub fn set_write_log(&self, sender: std::sync::mpsc::Sender<Vec<u8>>) -> Result<()> {
+        let mut imp = self.imp.borrow_mut();
+        check(
+            imp.writing && imp.frames.is_empty(),
+            "the write log needs the top-level write session",
+        )?;
+        check(
+            imp.pending[OBJECTIVE_TREE].empty(),
+            "the write log comes before the first write",
+        )?;
+        imp.write_log = Some(WriteLog { sender, segment: Vec::new(), room: 0 });
+        Ok(())
+    }
+
+    /// Ends the write log of the open session here: what was written
+    /// since the last mark is handed over and the sender is dropped. (An
+    /// index thread, whose session ends without a block's revision.)
+    pub fn take_write_log(&self) {
+        if let Some(mut log) = self.imp.borrow_mut().write_log.take() {
+            log.publish();
+        }
+    }
+    /// Records another thread made of its own writes for this block (an
+    /// index thread's, `index_threads.rs`) join this session's write log,
+    /// at its end. Nothing if the session has no log.
+    pub fn append_write_log(&self, records: &[u8]) {
+        if let Some(log) = &mut self.imp.borrow_mut().write_log {
+            log.segment.extend_from_slice(records);
+        }
     }
 
     /// The trees of `db` are edited with this writer from now on (the
@@ -2893,6 +3232,25 @@ impl Database {
         )?;
         let tree = chain_tree(db);
         check(imp.deferred[tree], "adoptRoot needs deferFold")?;
+        imp.work.trees[tree] = from.trees[tree].clone();
+        Ok(())
+    }
+    /// The tree an index thread built for its `events` database (thread 1
+    /// and up) becomes this session's: the join at the close of a block.
+    /// The chain thread writes nothing to such a database, so there is
+    /// nothing to put on top.
+    pub fn adopt_events(&self, thread: u32, from: &ConstRevisionPtr) -> Result<()> {
+        let mut imp = self.imp.borrow_mut();
+        check(
+            imp.writing && imp.frames.is_empty(),
+            "adoptEvents needs the top-level write session",
+        )?;
+        check(
+            (1..DbId::NUM_INDEX_THREADS).contains(&thread),
+            "no such events database",
+        )?;
+        let tree = events_tree(thread);
+        check(imp.pending[tree].empty(), "an events database has one writer")?;
         imp.work.trees[tree] = from.trees[tree].clone();
         Ok(())
     }
@@ -3026,6 +3384,12 @@ impl Database {
         if is_node_record(db) {
             return fail(NODE_RECORD_WRITE);
         }
+        if self.fail_next_put.replace(false) {
+            return Err(Error::Storage(storage::Error::Io(
+                "the store failed (as a test asked)".into(),
+                std::io::Error::other("input/output error"),
+            )));
+        }
         let mut imp = self.imp.borrow_mut();
         let session = imp.writing()?;
         if is_independent(db) {
@@ -3052,14 +3416,23 @@ impl Database {
             let place = chain_place(imp.work.native_prefix, db);
             let changes = &mut imp.pending[place.tree];
             with_placed(place.prefix, key, |key| changes.put(key, value))?;
-            if limit.is_some_and(|limit| changes.bytes() > limit) {
+            let bytes = changes.bytes();
+            // Logged before the limit is judged: the change is made by now,
+            // and the log holds every change made. (A session that is
+            // abandoned for the limit cuts its records with its changes.)
+            if crate::state_delta::is_covered(db) {
+                if let Some(log) = &mut imp.write_log {
+                    log.append(db, key, Some(value));
+                }
+            }
+            if limit.is_some_and(|limit| bytes > limit) {
                 return fail(CHANGE_LIMIT_EXCEEDED);
             }
             // (Folding early only bounds memory. A thread that is not the
             // writer makes no trees and drops its changes with the
             // session, so there they stay aside whatever their size: a
             // run on such a thread never fails for having written much.)
-            if changes.bytes() > FOLD_BYTES && !imp.detached {
+            if bytes > FOLD_BYTES && !imp.detached && imp.owned[place.tree].is_none() {
                 imp.fold(false)?;
             }
         } else if imp.detached && db == DbId::Temporary {
@@ -3095,6 +3468,11 @@ impl Database {
             let place = chain_place(imp.work.native_prefix, db);
             let changes = &mut imp.pending[place.tree];
             with_placed(place.prefix, key, |key| changes.erase(key));
+            if crate::state_delta::is_covered(db) {
+                if let Some(log) = &mut imp.write_log {
+                    log.append(db, key, None);
+                }
+            }
         } else if imp.detached && db == DbId::Temporary {
             imp.temp_pending.erase(key);
         } else {
@@ -3244,6 +3622,47 @@ impl Database {
     }
     pub fn kv_remove<K: psio::key::KeyPack + ?Sized>(&self, db: DbId, key: &K) -> Result<()> {
         self.kv_remove_raw(db, &psio::to_key(key))
+    }
+    /// Writes a block to the block log, in the form blocks are stored in
+    /// (`psibase::to_stored`; doc/consensus/block-sections.md, section 11).
+    /// Every write of a block to the log is this one.
+    /// P: the row of a block that was received, made of the bytes it came
+    /// as (`psibase::stored_from_packed`).
+    pub fn put_block_row(&self, num: psibase::BlockNum, row: &[u8]) -> Result<()> {
+        self.kv_put_raw(DbId::BlockLog, &psio::to_key(&num), row)
+    }
+    pub fn put_block(&self, block: &psibase::Block) -> Result<()> {
+        self.kv_put_raw(DbId::BlockLog, &psio::to_key(&block.header.blockNum), &psibase::to_stored(block))
+    }
+    /// A block of the block log (`psibase::from_stored`). A row that is
+    /// not a stored block is an error.
+    pub fn get_block(&self, num: psibase::BlockNum) -> Result<Option<psibase::Block>> {
+        match self.kv_get_raw(DbId::BlockLog, &psio::to_key(&num))? {
+            None => Ok(None),
+            Some(row) => psibase::from_stored(&row)
+                .map(Some)
+                .map_err(|e| Error::Message(format!("block {num}: {e}"))),
+        }
+    }
+    /// The header of a block of the block log. Nothing of the block is
+    /// decompressed.
+    pub fn get_block_header(&self, num: psibase::BlockNum) -> Result<Option<psibase::BlockHeader>> {
+        match self.kv_get_raw(DbId::BlockLog, &psio::to_key(&num))? {
+            None => Ok(None),
+            Some(row) => psibase::stored_header(&row)
+                .map(Some)
+                .map_err(|e| Error::Message(format!("block {num}: {e}"))),
+        }
+    }
+    /// The id of a block of the block log, from its header's bytes as they
+    /// lie in the row (P of doc/consensus/header-v2.md).
+    pub fn stored_block_id(&self, num: psibase::BlockNum) -> Result<Option<psibase::Checksum256>> {
+        match self.kv_get_raw(DbId::BlockLog, &psio::to_key(&num))? {
+            None => Ok(None),
+            Some(row) => psibase::stored_block_id(&row)
+                .map(Some)
+                .map_err(|e| Error::Message(format!("block {num}: {e}"))),
+        }
     }
     /// C++ `kvGet<V>(db, key)`. The C++ decodes the row as trusted bytes;
     /// here a row that is not a `V` is an error.

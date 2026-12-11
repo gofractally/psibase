@@ -53,6 +53,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import socket_paths  # noqa: E402
+
 CONFIG = '''# psinode config
 [logger.size]
 type         = file
@@ -165,7 +168,7 @@ class Node:
     def __init__(self, args):
         self.args = args
         self.dir = os.path.join(args.work, 'node')
-        self.socketpath = os.path.join(self.dir, 'socket')
+        self.socketpath = socket_paths.socket_path(os.path.join(self.dir, 'socket'))
         self.child = None
         os.makedirs(self.dir, exist_ok=True)
         with open(os.path.join(self.dir, 'config'), 'w') as f:

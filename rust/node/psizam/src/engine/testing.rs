@@ -253,6 +253,10 @@ impl Host for Double {
         socket_subscribe = "socketSubscribe" (fd: i32, subscription: Span) -> i32;
         events_region = "eventsRegion" (region: Span) -> u32;
         events_wait = "eventsWait" (region: Span, consumed: u32) -> u32;
+        index_event = "indexEvent" (gas: u64, thread: u32, service: u64, key: Span, value: Span, flags: u32) -> u32;
+        index_set_root = "indexSetRoot" (root: Span) -> ();
+        index_gas_stated = "indexGasStated" () -> u64;
+        sha256 = "sha256" (data: Span, out: Ptr<[u8; 32]>) -> ();
     }
 }
 

@@ -230,6 +230,14 @@ fn native_fields(message: &Message) -> (J, Option<Signed>) {
         ),
         Message::Block(m) => (block(&m.block), None),
         Message::BlockHeader(m) => (block(&m.block), None),
+        Message::BlockParts(m) => (
+            J::Obj(vec![
+                ("block", J::hex(&m.block)),
+                ("signature", J::hex(&m.signature)),
+                ("auxConsensusData", m.auxConsensusData.as_ref().map_or(J::Null, |d| J::hex(d))),
+            ]),
+            None,
+        ),
         Message::Confirm(m) => {
             let (v, s) = signed(m);
             (
@@ -328,11 +336,23 @@ fn native_fields(message: &Message) -> (J, Option<Signed>) {
                 s,
             )
         }
+        Message::DeltaCommit(m) => (
+            J::Obj(vec![
+                ("producer", J::account(m.commit.producer)),
+                ("through", J::Num(m.commit.through as u64)),
+                ("commit", J::hex(&m.commit.commit)),
+                ("proof", J::hex(&m.commit.proof)),
+            ]),
+            None,
+        ),
+        Message::DeltaReveal(m) => (J::Obj(vec![("through", J::Num(m.through as u64)), ("id", J::hex(&m.id))]), None),
         Message::StateChecksum(m) => (
             J::Obj(vec![
                 ("blockId", J::hex(&m.blockId)),
                 ("serviceRoot", J::hex(&m.state.serviceRoot)),
                 ("nativeRoot", J::hex(&m.state.nativeRoot)),
+                state_checksum_extras(&m.state)[0].clone(),
+                state_checksum_extras(&m.state)[1].clone(),
                 ("signature", state_signature(&m.signature)),
             ]),
             None,
@@ -352,6 +372,8 @@ fn native_fields(message: &Message) -> (J, Option<Signed>) {
                 ("blockId", J::hex(&m.blockId)),
                 ("serviceRoot", J::hex(&m.hash.serviceRoot)),
                 ("nativeRoot", J::hex(&m.hash.nativeRoot)),
+                state_checksum_extras(&m.hash)[0].clone(),
+                state_checksum_extras(&m.hash)[1].clone(),
                 (
                     "signatures",
                     J::Arr(m.signatures.iter().map(state_signature).collect()),
@@ -389,6 +411,29 @@ fn service_fields(message: &ServiceMessage) -> J {
         )]),
         ServiceMessage::CheckDuplicates(_) => J::Obj(vec![]),
     }
+}
+
+/// The members of a state checksum that a chain may not have
+/// (`StateChecksum::eventsRoots`, `headDelta`): each `null` when absent.
+pub fn state_checksum_extras(state: &psibase::StateChecksum) -> [(&'static str, J); 2] {
+    [
+        (
+            "eventsRoots",
+            state.eventsRoots.as_ref().map_or(J::Null, |r| {
+                J::Obj(vec![
+                    ("events1", J::hex(&r.events1)),
+                    ("events2", J::hex(&r.events2)),
+                    ("events3", J::hex(&r.events3)),
+                ])
+            }),
+        ),
+        (
+            "headDelta",
+            state.headDelta.as_ref().map_or(J::Null, |d| {
+                J::Obj(vec![("id", J::hex(&d.id)), ("size", J::Num(d.size))])
+            }),
+        ),
+    ]
 }
 
 /// Decodes a frame the way a node does: the content of a routing envelope

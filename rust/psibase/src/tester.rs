@@ -41,6 +41,15 @@ pub fn execute(command: &str) -> i32 {
     unsafe { tester_raw::testerExecute(command.as_ptr(), command.len()) }
 }
 
+/// Asks the tester to remove what the program makes at `path` if the
+/// program does not end with success: called before a chain is opened
+/// there. A path that was not there is removed with all in it; from one
+/// that was there, every entry that was not in it. Several paths may be
+/// asked for.
+pub fn remove_on_failure(path: &str) {
+    unsafe { tester_raw::removeOnFailure(path.as_ptr(), path.len() as u32) }
+}
+
 /// Block chain under test
 #[derive(Debug)]
 pub struct Chain {
@@ -539,6 +548,41 @@ impl Chain {
         self.producing.replace(false);
     }
 
+    /// Pushes a block given as the row a block log stores it in: what
+    /// `kv_get_bytes(DbId::BlockLog, key of the block number)` returns on
+    /// a chain that has the block. The row is taken as a node takes a row
+    /// of a block log (refused unless its header and every part are
+    /// exactly their packing; the id is the hash of the header's bytes as
+    /// they lie in the row), and the block is run on this chain's head:
+    /// it must follow the head. A block being built is finished first. A
+    /// row that is refused ends the test. Returns the block's id.
+    pub fn push_stored_block(&self, row: &[u8]) -> Checksum256 {
+        let size = unsafe { tester_raw::pushStoredBlock(self.chain_handle, row.as_ptr(), row.len() as u32) };
+        self.producing.replace(false);
+        get_result_bytes(size).try_into().expect("the id of a block is 32 bytes")
+    }
+
+    /// What names the state delta of the block `id` (what the header of
+    /// the block after it carries as `previousDelta`), from the block's
+    /// entry in the chain's fork database. `None` if the entry names
+    /// none.
+    pub fn delta_ref(&self, id: &Checksum256) -> Option<crate::StateDeltaRef> {
+        let size = unsafe { tester_raw::getDeltaRef(self.chain_handle, id.as_ptr()) };
+        if size == u32::MAX {
+            return None;
+        }
+        Some(psio::from_pssz(&get_result_bytes(size)).expect("a packed StateDeltaRef"))
+    }
+
+    /// Writes what the test changed in the chain's state outside a block
+    /// (`commitState`), and `reference` to the head's entry as what names
+    /// the head's state delta: for a state the chain did not run a block
+    /// to (a snapshot's).
+    pub fn commit_state_with_delta(&self, reference: &crate::StateDeltaRef) {
+        let packed = psio::to_pssz(reference);
+        unsafe { tester_raw::commitStateWithDelta(self.chain_handle, packed.as_ptr(), packed.len() as u32) }
+    }
+
     /// By default, the TestChain will automatically advance blocks.
     /// When disabled, the the chain will only advance blocks manually.
     /// To manually advance a block, call start_block.
@@ -611,6 +655,46 @@ impl Chain {
             Ok(Some(psio::from_pssz::<V>(&v)?))
         } else {
             Ok(None)
+        }
+    }
+
+    /// The packed header of a finished block, as the block has it
+    /// (`authCode` included if the block carries one), or nothing if the
+    /// chain's block log has no such block.
+    ///
+    /// A test reads headers here and not from the block log itself: a
+    /// row of the log is a stored block (doc/consensus/block-sections.md,
+    /// section 11), not a packed `Block`, and only
+    /// [`stored_header_bytes`](crate::stored_header_bytes) knows where
+    /// the header lies in it. No host function of its own: the row is
+    /// read with `kvGet`, so the C++ tester needs nothing new.
+    pub fn block_header_bytes(&self, block_num: crate::BlockNum) -> Option<Vec<u8>> {
+        let row = self.kv_get_bytes(DbId::BlockLog, &psio::to_key(&block_num))?;
+        match crate::stored_header_bytes(&row) {
+            Ok(header) => Some(header.to_vec()),
+            Err(e) => panic!("block {block_num}: {e}"),
+        }
+    }
+
+    /// The header of a finished block ([`Chain::block_header_bytes`],
+    /// decoded).
+    pub fn block_header(&self, block_num: crate::BlockNum) -> Option<crate::BlockHeader> {
+        let bytes = self.block_header_bytes(block_num)?;
+        match psio::from_pssz(&bytes) {
+            Ok(header) => Some(header),
+            Err(e) => panic!("block {block_num}: its header does not decode: {e}"),
+        }
+    }
+
+    /// The bytes the id of a finished block is the hash of: its header
+    /// packed without `authCode`
+    /// ([`header_without_auth_code`](crate::header_without_auth_code)).
+    /// What a light record holds for the block.
+    pub fn block_header_hashed(&self, block_num: crate::BlockNum) -> Option<Vec<u8>> {
+        let bytes = self.block_header_bytes(block_num)?;
+        match crate::header_without_auth_code(&bytes) {
+            Ok(hashed) => Some(hashed.into_owned()),
+            Err(e) => panic!("block {block_num}: {e}"),
         }
     }
 

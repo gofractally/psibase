@@ -57,6 +57,23 @@ namespace psibase
       /// [[doc(hidden)]]
       numChainDatabases,
 
+      /// The `events` database of index thread 1
+      ///
+      /// Written only by the index services that run on that thread, which
+      /// see it as their standard database and never by this number; read
+      /// by everything else, by this number, as the block before left it.
+      ///
+      /// The database of index thread `t` (1 to 3) has the number
+      /// `16 + t`. Thread 0 is the history index and its database is
+      /// `writeOnly`; 16 is not a database, and not one a service may open.
+      events1 = 17,
+
+      /// The `events` database of index thread 2
+      events2,
+
+      /// The `events` database of index thread 3
+      events3,
+
       /// [[doc(hidden)]]
       beginIndependent = 64,
 
@@ -124,6 +141,15 @@ namespace psibase
       /// `blockConfirm` is.
       firstBlock,
 
+      /// Node records: one row for each block that reveals a delta set
+      ///
+      /// Key: the number of the block whose header has `deltaSet`. Value:
+      /// `DeltaRevealRecord`: the headers from that block to one the node
+      /// holds a proof of finality of, and the proof. Kept for good
+      /// (doc/consensus/delta-set-attestation.md, rule L1). Written and
+      /// read as `blockConfirm` is.
+      deltaReveal,
+
       /// [[doc(hidden)]]
       endNodeRecords,
    };
@@ -137,6 +163,9 @@ namespace psibase
                      blockLog,
                      blockProof,
                      prevAuthServices,
+                     events1,
+                     events2,
+                     events3,
                      subjective,
                      nativeSubjective,
                      session,
@@ -144,7 +173,8 @@ namespace psibase
                      temporary,
                      blockConfirm,
                      producerChange,
-                     firstBlock)
+                     firstBlock,
+                     deltaReveal)
 
    /// Whether the database is one of the node's records: written by the
    /// node alone, read by privileged services outside blocks.

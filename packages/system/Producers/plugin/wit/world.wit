@@ -25,11 +25,35 @@ interface api {
     /// This also changes the current consensus mode to BFT (byzantine fault tolerant).
     set-bft-consensus: func(prods: list<string>) -> result<_, error>;
 
-    /// Set the producers for the current consensus mode.
+    /// Set the producers for the current consensus mode: the whole list,
+    /// fixed when it is proposed. To add or remove one producer use
+    /// `add-producer`, `remove-producer` or `change-producers`.
     set-producers: func(prods: list<string>) -> result<_, error>;
 
-    /// Register as a candidate for election to the active set of infrastructure providers
-    register-candidate: func(endpoint: string, claim: claim-type) -> result<_, error>;
+    /// Propose that the candidate `name` becomes a producer, with the key
+    /// it has proven, as it is when the proposal runs. For an account that
+    /// is a producer already: that it takes the key it has proven since.
+    add-producer: func(name: string) -> result<_, error>;
+
+    /// Propose that `name` stops being a producer.
+    remove-producer: func(name: string) -> result<_, error>;
+
+    /// Propose the additions and removals that make the producers this
+    /// list: one `add-producer` for each name that is not a producer now
+    /// and one `remove-producer` for each producer that is not named, in
+    /// one transaction. Each reads the producers when it runs, so another
+    /// proposal that passes meanwhile is not undone.
+    change-producers: func(prods: list<string>) -> result<_, error>;
+
+    /// Register as a candidate for election to the active set of infrastructure providers.
+    ///
+    /// `proof` shows that the candidate's node holds the key of `claim`.
+    /// The node makes it, for this account and this key:
+    /// `psibase prove-key --account A --key KEY [--claim-service S]`
+    /// (or POST /native/admin/keys/prove). It travels as bytes; hex is
+    /// only what a person reads or pastes. It may be empty when the same
+    /// key is registered again (another endpoint).
+    register-candidate: func(endpoint: string, claim: claim-type, proof: list<u8>) -> result<_, error>;
 
     /// Unregister as a candidate for election to the active set of infrastructure providers
     unregister-candidate: func();

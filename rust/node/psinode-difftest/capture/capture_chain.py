@@ -329,7 +329,14 @@ class Capture:
     def __init__(self, args):
         self.args = args
         self.build = os.path.abspath(args.build)
-        self.psinode = os.path.join(self.build, 'psinode')
+        # The node the material is captured from: the Rust node when
+        # --psinode-rs names it (the fixtures are then what that node
+        # wrote: regression vectors, not a comparison with another node).
+        self.rust = bool(getattr(args, 'psinode_rs', None))
+        self.psinode = os.path.abspath(args.psinode_rs) if self.rust else os.path.join(self.build, 'psinode')
+        if self.rust:
+            # (where the Rust node finds the packages and services of the build)
+            os.environ['PSINODE_RS_PREFIX'] = self.build
         self.psibase = os.path.join(self.build, 'rust', 'release', 'psibase')
         self.tools = os.path.abspath(args.tools)
         self.out = os.path.abspath(args.out)
@@ -498,8 +505,12 @@ class Capture:
         return self.wait_head(node, self.head(node)['blockNum'] + n, timeout)
 
     def snapshot(self, node, path, blocks=True):
-        args = ['create-snapshot'] + (['--blocks'] if blocks else []) + [node.dir, path]
-        r = node.run_psibase(args, check=False)
+        args = (['--blocks'] if blocks else []) + [node.dir, path]
+        if self.rust:
+            # (beside the node: psinode-rs-create-snapshot)
+            r = subprocess.run([self.psinode + '-create-snapshot'] + args, timeout=300)
+        else:
+            r = node.run_psibase(['create-snapshot'] + args, check=False)
         if r.returncode != 0 or not os.path.exists(path):
             # A failed run leaves a partial file behind.
             if os.path.exists(path):
@@ -509,6 +520,11 @@ class Capture:
 
     def statedump(self, node, path):
         """The native databases of a stopped node, read by a wasm tool under the C++ psitest."""
+        if self.rust:
+            # The Rust node writes the same file itself.
+            subprocess.run([self.psinode, node.dir, '--dump-state', path], check=True, timeout=120,
+                           stdout=subprocess.DEVNULL)
+            return
         tool = self.args.state_dump
         if not os.path.exists(tool):
             raise Exception('%s not built (see state-dump/Cargo.toml)' % tool)
@@ -537,11 +553,11 @@ class Capture:
                     if m and not re.fullmatch(r'\d+ bytes', m.group(1)):
                         messages.add(m.group(1))
         with open(os.path.join(self.out, scenario, 'messages-logged.txt'), 'w') as f:
-            f.write('# peer messages as the C++ nodes logged them (Sending message: / Received message:), each once\n')
+            f.write('# peer messages as the nodes logged them (Sending message: / Received message:), each once\n')
             for text in sorted(messages):
                 f.write(text + '\n')
         with open(os.path.join(self.out, scenario, 'block-ids.txt'), 'w') as f:
-            f.write('# block ids as the C++ nodes logged them: number, id, where\n')
+            f.write('# block ids as the nodes logged them: number, id, where\n')
             for ident in sorted(reported):
                 f.write('%d %s %s\n' % (int(ident[:8], 16), ident, ','.join(sorted(reported[ident]))))
 
@@ -935,7 +951,13 @@ class Capture:
         self.step('create-snapshot --blocks %s' % source.hostname,
                   lambda: self.snapshot(source, os.path.join(out, source.hostname + '.snapshot')))
         e = self.node(cluster, 'e', start=False)
-        self.step('load-snapshot into e', lambda: e.run_psibase(['load-snapshot', e.dir, snap]), required=True)
+        def load():
+            if self.rust:
+                # (beside the node: psinode-rs-load-snapshot)
+                subprocess.run([self.psinode + '-load-snapshot', e.dir, snap], check=True, timeout=300)
+            else:
+                e.run_psibase(['load-snapshot', e.dir, snap])
+        self.step('load-snapshot into e', load, required=True)
         # (e is a name of this capture, on a database that was loaded a
         # moment ago: nothing was ever signed as e. The harness does not say
         # so by itself for a directory that is not empty, psinode.py
@@ -1005,6 +1027,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True, help='the C++ build tree (psinode, rust/release/psibase, share/)')
     parser.add_argument('--out', required=True, help='directory for the capture')
+    parser.add_argument('--psinode-rs', help='capture from this Rust node instead of the C++ psinode of --build')
     parser.add_argument('--scenario', default='single,cluster')
     parser.add_argument('--work', help='directory for node databases (default: a new /tmp/psinode-rs-fixtures-*)')
     parser.add_argument('--keep', action='store_true', help='keep the work directory')

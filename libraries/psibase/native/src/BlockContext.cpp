@@ -952,7 +952,7 @@ namespace psibase
       }
 
       status->current.consensusState = current.header.consensusState = sha256(status->consensus);
-      status->current.trxMerkleRoot = current.header.trxMerkleRoot = makeTransactionMerkle();
+      status->current.trxHash = current.header.trxHash = makeTransactionMerkle();
       current.header.eventMerkleRoot = status->current.eventMerkleRoot;
 
       status->head = current;  // Also calculates blockId

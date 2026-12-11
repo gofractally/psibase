@@ -14,7 +14,7 @@ Accept: application/json | application/octet-stream
 | `wait_for` | answered when |
 |---|---|
 | `none` | the push is accepted (well formed, within the size limits, not tried yet) |
-| `speculative` | the trial run against the last published state has finished |
+| `speculative` | provisionally accepted: the trial run against the last published state has passed on this node and the transaction was handed to the producers (see "What `speculative` promises") |
 | `block` | a block containing the transaction is published: a query sent now reads it |
 | `final` | that block is irreversible |
 
@@ -60,9 +60,31 @@ Block { number: u32, id: string (64 hex) }
 | `level` | members | sent from | meaning |
 |---|---|---|---|
 | `none` | `id` | the push itself | accepted. Not tried. Everything can still happen. |
-| `speculative` | `id`, `head`, `trace`, `events` | `onSpecTrx` / `onVerify`, whichever is last | the trial passed on top of `head`. **Not applied.** No `block` member, ever: a caller cannot mistake it for done. |
+| `speculative` | `id`, `head`, `trace`, `events` | `onSpecTrx` / `onVerify`, whichever is last | the trial passed on top of `head`, on this node. **Not applied.** No `block` member, ever: a caller cannot mistake it for done. See "What `speculative` promises". |
 | `block` | `id`, `block`, `trace`, `events` | `onBlock` of that block | applied in `block`, which is published (the node holds the reply until it is: N1). `trace` and `events` are what block production saw, never the trial's. `block.number` is the caller's query floor (`Psibase-At-Least-Block`, #2425). May still be forked out. |
 | `final` | `id`, `block`, `trace`, `events` | `onBlock`, as today | the same, and `block` is irreversible. `block` is the containing block, not the block at which it became final. |
+
+### What `speculative` promises
+
+`speculative` with `outcome: "ok"` is a PROVISIONAL accepted: it looks good
+to this node; forwarded; waiting to hear from the producers. In full: the
+trial passed on this node and the transaction was sent to the producers;
+it is not in a block and this node may be the only holder; wait for `block`
+or `final` if it must survive this node stopping.
+
+* The node answers after BOTH the trial and the signature checks, and
+  after it has handed the transaction to the producers (`sendProds`), in
+  that order (gofractally/psibase#2478).
+* Until a producer has it, this node holds the only copy, in memory. A
+  node that stops just after answering can take the transaction with it:
+  it is then in no block, and its sender sends it again. (Measured once: 2
+  of 1,580 answered transfers, on a leader stopped with kill -9.)
+* What each node on the way and each producer says of the transaction
+  afterwards, and how that reaches the submitter, is the transaction's
+  record: `TX-STATUS.md`, "What each node reports back".
+* A caller that shows this level to a person says exactly that: looks good
+  here, sent on, waiting to hear from the producers. Nothing shown for it
+  may read as done.
 
 ### When `trace` is a marker, and when it is absent
 

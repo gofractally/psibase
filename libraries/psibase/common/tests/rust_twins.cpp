@@ -406,10 +406,11 @@ namespace
       using SystemService::NewAccountMode;
       using SystemService::AuthSig::SubjectPublicKeyInfo;
       f.add<DbId>("DbId", {DbId::service, DbId::writeOnly, DbId::native, DbId::blockLog,
-                           DbId::blockProof, DbId::prevAuthServices, DbId::subjective,
+                           DbId::blockProof, DbId::prevAuthServices, DbId::events1,
+                           DbId::events2, DbId::events3, DbId::subjective,
                            DbId::nativeSubjective, DbId::session, DbId::nativeSession,
                            DbId::temporary, DbId::blockConfirm, DbId::producerChange,
-                           DbId::firstBlock});
+                           DbId::firstBlock, DbId::deltaReveal});
       f.add<NewAccountMode>("NewAccountMode", {NewAccountMode::keepExisting,
                                                NewAccountMode::matchExisting,
                                                NewAccountMode::requireNew});

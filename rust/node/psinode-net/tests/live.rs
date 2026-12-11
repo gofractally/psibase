@@ -18,7 +18,8 @@
 //!
 //! The link itself has no chain: the tests play the part of a node with an
 //! empty database, which says `HelloRequest{id: 0, num: 1}` and is then
-//! sent every block from 2 on (plan 4.6). There are no block requests in
+//! sent every block from 2 on (plan 4.6), as `BlockMessage` or, since its
+//! `InitMessage` asks for compressed blocks, as `BlockPartsMessage`. There are no block requests in
 //! the protocol.
 
 use psibase::block_id;
@@ -103,6 +104,8 @@ fn follows_a_cpp_node() {
 
             let mut last: Option<(u32, [u8; 32])> = None;
             let mut blocks = 0u32;
+            // (of them, those that came as `BlockPartsMessage`)
+            let mut as_parts = 0u32;
             let mut others = std::collections::BTreeMap::<&'static str, u32>::new();
             let mut first_block_at = None;
             loop {
@@ -124,9 +127,20 @@ fn follows_a_cpp_node() {
                         net.async_send(peer, &hello).expect("send hello");
                     }
                     NetEvent::Message { message, .. } => match message {
-                        Message::Block(block) => {
-                            let signed = block.block.decode().expect("the block decodes");
-                            let header = &signed.block.header;
+                        // A block comes whole or as parts, whichever
+                        // this side's `InitMessage` asked for
+                        // (`compressed`: `RoutingBase` asks for parts).
+                        // Its header is read from either.
+                        message @ (Message::Block(_) | Message::BlockParts(_)) => {
+                            let header = match &message {
+                                Message::Block(block) => block.block.decode().expect("the block decodes").block.header,
+                                Message::BlockParts(parts) => {
+                                    as_parts += 1;
+                                    psibase::stored_header(&parts.block).expect("the header of the block parts decodes")
+                                }
+                                _ => unreachable!(),
+                            };
+                            let header = &header;
                             let id = block_id(header);
                             match last {
                                 None => assert_eq!(
@@ -192,7 +206,8 @@ fn follows_a_cpp_node() {
             for (name, count) in &others {
                 writeln!(out, "received {} {}", count, name).unwrap();
             }
-            writeln!(out, "received {} BlockMessage", blocks).unwrap();
+            writeln!(out, "received {} BlockMessage", blocks - as_parts).unwrap();
+            writeln!(out, "received {} BlockPartsMessage", as_parts).unwrap();
             writeln!(
                 out,
                 "connected_seconds {:.3}",

@@ -66,6 +66,21 @@ namespace
       return to<Transact>().checkFirstAuth(id, *trx.transaction());
    }
 
+   // Whether this node has the transaction already: it waits for its
+   // signature checks or its trial, it waits to be included, or it is in
+   // the chain and has not expired. Lookups only (no section, nothing run).
+   bool isKnown(const Checksum256& id, TimePointSec expiration)
+   {
+      if (RTransact::Session{}.open<PendingTransactionTable>().get(id))
+         return true;
+      if (RTransact{}.open<UnverifiedTransactionTable>().get(id))
+         return true;
+      return Transact::Tables{Transact::service}
+          .open<IncludedTrxTable>()
+          .get(std::tuple(expiration, id))
+          .has_value();
+   }
+
    bool isResMonitoring()
    {
       auto table  = Transact{}.open<ResMonitoringConfigTable>(KvMode::read);
@@ -1489,10 +1504,15 @@ void RTransact::onVerify(std::uint64_t                      id,
    }
    // The trial's trace is the one that was kept (keepTrial), not this
    // signature check's.
-   if (passedTxId)
-      sendTrialPassed(*passedTxId, std::nullopt);
+   // HANDED TO THE PRODUCERS FIRST, ANSWERED SECOND (gofractally/psibase#2478):
+   // whoever waits for `speculative` is told once the transaction has been
+   // handed to the producers, not before. That answer is provisional: it
+   // looks good to this node, it was forwarded, and the producers have yet
+   // to be heard from (PUSH-LEVELS.md; what they report back: TX-STATUS.md).
    if (broadcastTxId)
       forwardStoredTransaction(*broadcastTxId);
+   if (passedTxId)
+      sendTrialPassed(*passedTxId, std::nullopt);
 }
 
 void RTransact::onRequeue(std::uint64_t id, psio::pssz_view<TransactionTrace> trace)
@@ -1607,10 +1627,11 @@ void RTransact::onSpecTrx(std::uint64_t id, psio::pssz_view<TransactionTrace> tr
    {
       sendTrialFailed(*errorTxId, trace, true);
    }
-   if (passedTxId)
-      sendTrialPassed(*passedTxId, trace);
+   // Handed to the producers first, answered second: see onVerify.
    if (broadcastTxId)
       forwardStoredTransaction(*broadcastTxId);
+   if (passedTxId)
+      sendTrialPassed(*passedTxId, trace);
 }
 
 namespace
@@ -1701,10 +1722,13 @@ namespace
       to<HttpServer>().deferReply(client.socket);
    }
 
+   // `received`: it came from another producer (recv), which has sent it
+   // to every producer: this node does not send it on.
    bool pushTransaction(const Checksum256&                 id,
                         psio::pssz_view<SignedTransaction> trx,
                         bool                               speculate,
-                        std::optional<TraceClientInfo>     client = std::nullopt)
+                        std::optional<TraceClientInfo>     client   = std::nullopt,
+                        bool                               received = false)
    {
       // A client that waits for `block` when the transaction already is in
       // one, the head or below it (the record of it is in the state this
@@ -1760,7 +1784,7 @@ namespace
          auto speculative = speculate ? std::optional{scheduleSpeculative(id, trx)} : std::nullopt;
          scheduleVerify(id, trx, false, speculative);
          queued = pending.get(id).has_value();
-         Session{}.open<TransactionDataTable>().put(TransactionDataView{id, trx});
+         Session{}.open<TransactionDataTable>().put(TransactionDataView{id, received, trx});
          auto statsTable = Session{}.open<TxStatsTable>();
          auto stats      = statsTable.get({}).value_or(TxStatsRecord{});
          ++stats.unprocessed;
@@ -1769,12 +1793,13 @@ namespace
       }
       // No trace: this run made no trial (the transaction is one that is
       // not tried, or its trial was answered to whoever pushed it first).
-      if (queued && client && waitsFor(*client, PushLevel::speculative))
-         sendTrialPassed(id, std::nullopt);
-      if (result && !speculate && trx.transaction()->claims().size() == 0)
+      // (Handed to the producers first, answered second: see onVerify.)
+      if (result && !received && !speculate && trx.transaction()->claims().size() == 0)
       {
          forwardTransaction(trx);
       }
+      if (queued && client && waitsFor(*client, PushLevel::speculative))
+         sendTrialPassed(id, std::nullopt);
       return result;
    }
 
@@ -1902,7 +1927,20 @@ namespace
    {
       auto table = RTransact{}.open<TransactionDataTable>();
       auto data  = table.getView(id);  // a lookup: no section
-      if (data)
+      // ONLY THE NODE A CLIENT GAVE IT TO SENDS IT (gofractally/psibase#2478).
+      // Sent on again by each of N producers it arrived N - 1 times at
+      // every node.
+      //
+      // HELD, NOT TO LAND AS IT IS: what a node sends to the producers
+      // reaches only the producers it is DIRECTLY connected to. The node
+      // does not pass a service's message on from one node to the next (an
+      // envelope that holds one is refused as the wrong type where it
+      // arrives: rust/node/psinode/src/shortest_path_routing.rs,
+      // recv_routing_envelope; the C++ the same). Until the node relays
+      // these over more than one hop, receivers sending it on again is
+      // what reaches a producer the origin has no connection to, and this
+      // rule strands a transaction on any network that is not a full mesh.
+      if (data && !(*data)->received())
          forwardTransaction((*data)->trx());
    }
 
@@ -2147,10 +2185,17 @@ void RTransact::requeue()
 void RTransact::recv(psio::pssz_view<SignedTransaction> trx)
 {
    check(getSender() == HttpServer::service, "Wrong sender");
-   auto packed      = trx.transaction().bytes();
-   auto id          = psibase::sha256(packed.data(), packed.size());
+   auto packed = trx.transaction().bytes();
+   auto id     = psibase::sha256(packed.data(), packed.size());
+   // KNOWN FIRST (gofractally/psibase#2478): a transaction this node has
+   // already (waiting for its checks, waiting to be included, or in the
+   // chain) is done with here, by lookups, before anything is run for it.
+   // Validating it first cost a run of transact, accounts and the auth
+   // service for every copy that arrived.
+   if (isKnown(id, trx.transaction()->tapos().expiration()))
+      return;
    bool enforceAuth = validateTransaction(id, trx);
-   pushTransaction(id, trx, enforceAuth);
+   pushTransaction(id, trx, enforceAuth, std::nullopt, true);
 }
 
 void RTransact::submit(psio::pssz_view<SignedTransaction> trx)

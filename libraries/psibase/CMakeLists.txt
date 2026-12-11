@@ -193,9 +193,25 @@ function(add suffix)
             ../../packages/user/Symbol/include
             ../../packages/user/Tokens/include
         )
+        # A test module's own stack. Without --stack-first the linker puts
+        # it above the module's data and it grows down into it: a test that
+        # used more than it had (test_stack.cpp, 1000 frames deep and then a
+        # pushed transaction) overwrote statics and the module trapped in a
+        # destructor at exit, after "All tests passed". First in memory, an
+        # overflow traps where it happens.
+        #
+        # The SIZE is not given here: everything that links psitestlib
+        # would get it, and a schema generator (`<service>-schema-gen`,
+        # sdk/pack_service.cmake) links it with its service's own link
+        # options, among them a fixed --initial-memory (VerifyR1: 6
+        # pages) that a large stack does not fit in ("initial memory too
+        # small"). A test executable gets its stack from the `catch2`
+        # target (external/CMakeLists.txt), which the tests link and the
+        # generators do not.
         target_link_options(psitestlib${suffix} PUBLIC
             -Wl,--entry,_start
             -nostdlib
+            -Wl,--stack-first
         )
     endif()
 

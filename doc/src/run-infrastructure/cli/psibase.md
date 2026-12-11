@@ -16,6 +16,7 @@ psibase - The psibase blockchain command line client
 `psibase` `list` [`-a` *url*] [`--all` | `--available` | `--installed` | `--updates`]  
 `psibase` `login` [`-a` *url*] *account*  
 `psibase` `modify` [`-a` *url*] [`-i` | `-k` *public-key* | `-o` *account*] *account*  
+`psibase` `prove-key` [`-a` *url*] `--account` *account* `--key` *public-key* [`--claim-service` *service*]  
 `psibase` `publish` [`-a` *url*] `-S` *sender* *files*\.\.\.  
 `psibase` `push` [`-a` *url*] *files*\.\.\.  
 `psibase` `search` [`-a` *url*] *regex*\.\.\.  
@@ -356,6 +357,24 @@ Modify an account
 - `-S`, `--sender` *sender*
 
   Requires `--create`. Sender to use when creating the account [default: root]
+
+### prove-key
+
+`psibase` `prove-key` [`-a` *url*] `--account` *account* `--key` *public-key* [`--claim-service` *service*]  
+
+Ask a node to prove that it holds a block signing key, for an account that registers the key as a candidate's block key. The node is asked on its admin API (`POST` to `x-admin`'s `/native/admin/keys/prove`, see [x-admin](../../default-apps/x-admin/http-endpoints.md#key-ring)), and its reply is printed: the account, the claim, the digest it signed and the proof. A node that does not hold the key refuses.
+
+- `--account` *account*
+
+  The account the proof is for
+
+- `--key` *public-key*
+
+  The public key of a key that the node holds, in any form that `boot --block-key` takes
+
+- `--claim-service` *service*
+
+  The verify service the claim names, if it is not the default one for the key
 
 ### publish
 

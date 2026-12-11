@@ -5,7 +5,9 @@
 # carry: all of `nativeSubjective`, and `prevAuthServices`.
 #
 # It is its own workspace, so that building it (for wasm32-wasip1) touches
-# neither rust/Cargo.toml nor rust/Cargo.lock. It has no dependencies.
+# neither rust/Cargo.toml nor rust/Cargo.lock. It depends on the psibase
+# library for one thing: a row of the block log is written as the PSSZ of
+# its block, by the library's own reading of a stored block.
 #
 #   cargo build --manifest-path rust/node/psinode-difftest/state-dump/Cargo.toml \
 #       --target wasm32-wasip1 --release
@@ -15,6 +17,10 @@ name = "state-dump"
 version = "0.0.0"
 edition = "2021"
 publish = false
+
+[dependencies]
+psibase = { path = "../../../psibase" }
+psio = { path = "../../../../external/psio/rust/psio" }
 
 [workspace]
 

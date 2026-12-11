@@ -38,7 +38,24 @@ import { Textarea } from "@shared/shadcn/ui/textarea";
 const RegisterCandidateParams = z.object({
     endpoint: z.string().url().min(1, "Endpoint is required"),
     pemKey: z.string().min(1, "PEM key is required"),
+    // What the candidate's node printed for this account and key
+    // (`psibase prove-key`): hex, as a person pastes it. Empty when the
+    // same key is registered again.
+    proof: z
+        .string()
+        .trim()
+        .regex(/^([0-9a-fA-F]{2})*$/, "The proof is hex text"),
 });
+
+// Hex is only what a person pastes: the plugin and the chain take bytes.
+const hexToBytes = (hex: string): Uint8Array => {
+    const text = hex.trim();
+    const bytes = new Uint8Array(text.length / 2);
+    for (let i = 0; i < bytes.length; i++) {
+        bytes[i] = parseInt(text.slice(2 * i, 2 * i + 2), 16);
+    }
+    return bytes;
+};
 
 type RegisterCandidateParams = z.infer<typeof RegisterCandidateParams>;
 
@@ -116,14 +133,15 @@ export const BlockProduction = () => {
         defaultValues: {
             endpoint: authenticatedCandidate?.endpoint || "",
             pemKey: "",
+            proof: "",
         } as RegisterCandidateParams,
         validators: {
             onChange: RegisterCandidateParams,
         },
         onSubmit: async ({ value }) => {
-            const { endpoint, pemKey } = value;
+            const { endpoint, pemKey, proof } = value;
             const claim = { tag: "pubkey-pem", val: pemKey };
-            await registerCandidate([endpoint, claim]);
+            await registerCandidate([endpoint, claim, hexToBytes(proof)]);
             refetchCandidates();
             setShowModal(false);
         },
@@ -313,6 +331,36 @@ export const BlockProduction = () => {
                                     />
                                     <registerForm.Subscribe
                                         selector={(f) => f.fieldMeta.pemKey}
+                                        children={(fieldMeta) => (
+                                            <FieldErrors meta={fieldMeta} />
+                                        )}
+                                    />
+                                </div>
+                            )}
+                        </registerForm.Field>
+
+                        <registerForm.Field name="proof">
+                            {(field) => (
+                                <div className="flex flex-col gap-2">
+                                    <Label htmlFor="proof">
+                                        Proof that your node holds the key
+                                    </Label>
+                                    <Textarea
+                                        id="proof"
+                                        placeholder="psibase prove-key --account <your account> --key <the key>"
+                                        value={field.state.value}
+                                        onChange={(e) =>
+                                            field.handleChange(e.target.value)
+                                        }
+                                        rows={3}
+                                    />
+                                    <p className="text-muted-foreground text-sm">
+                                        Paste what the command printed. Leave
+                                        it empty to change only the endpoint
+                                        of a key you have registered.
+                                    </p>
+                                    <registerForm.Subscribe
+                                        selector={(f) => f.fieldMeta.proof}
                                         children={(fieldMeta) => (
                                             <FieldErrors meta={fieldMeta} />
                                         )}

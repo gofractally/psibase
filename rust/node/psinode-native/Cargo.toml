@@ -29,6 +29,10 @@ psibase = { path = "../../psibase" }
 psio = { path = "../../../external/psio/rust/psio" }
 psinode-storage = { path = "../psinode-storage" }
 psizam = { path = "../psizam", features = ["engine"] }
+# The `sha256` host function (INDEX-THREADS.md). 0.11, beside the 0.10 of
+# the rest of the node: 0.11 uses the processor's SHA instructions on
+# aarch64 as on x86 (0.10 does so on x86 only, without its `asm` feature).
+sha2_11 = { package = "sha2", version = "0.11" }
 # The fork database logs in the C++ phrases the test harness reads (channels
 # "chain" and "block"). Already in the lock file (psinode-net).
 log = "0.4"
@@ -56,3 +60,6 @@ wat = "=1.263.0"
 # The recorded answers of the C++ node (tests/data). Already in the lock file
 # through psibase.
 serde_json = "1.0"
+# The signatures of doc/consensus/vectors/delta-attest-rules.json, checked
+# without a service. The version the prover pins; in the lock file already.
+k256 = { version = "=0.13.4", default-features = false, features = ["ecdsa", "sha256", "std"] }

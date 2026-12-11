@@ -108,6 +108,9 @@ class Cluster(object):
             kw.setdefault(k, v)
         kw.setdefault('started_producers', self.started_producers)
         result = Node(dir=os.path.join(self.dir, hostname), hostname=hostname, producer=name, **kw)
+        # (a node asks the others of its cluster to prove their keys:
+        # API.prove_candidate_key)
+        result.cluster = self
         self.nodes[hostname] = result
         return result
     def disconnected(self, *names, **kw):
@@ -642,9 +645,57 @@ class API:
         return self.push_transaction(Transaction(self.get_tapos(), actions=[Action(sender, service, method, data)], claims=[]), keys=keys)
 
     # Transactions for key system services
-    def set_producers(self, prods, algorithm=None):
+    def prove_candidate_key(self, account, claim, provers=None):
         '''
-        Pushes a transaction to set the block producers.
+        The proof that `account` holds the key of `claim`, as hex, from the
+        first node that holds the key (POST /native/admin/keys/prove: this
+        node, the nodes of `provers`, the other nodes of this node's
+        cluster). None if no node that answers holds it.
+        '''
+        nodes = [self] + list(provers or [])
+        cluster = getattr(self, 'cluster', None)
+        if cluster is not None:
+            nodes += list(cluster.nodes.values())
+        for node in nodes:
+            try:
+                with node.post('/native/admin/keys/prove', service='x-admin', json={'account': account, 'claim': claim}) as reply:
+                    if reply.status_code == 200:
+                        return reply.json()['proof']
+            except Exception:
+                # (a node that is not running)
+                pass
+        return None
+
+    def register_candidates(self, producers, provers=None, creator='accounts', keys=[]):
+        '''
+        What the Producers service asks of a producer with a key before it
+        takes it into a set: the account registers as a candidate with a
+        proof that it holds the key (regCandidate). For each producer of
+        `producers` (the json form) that has a key: its account is made
+        if there is none (auth-any; by the accounts service's own account,
+        which may make a name of any length: the tests' producers have
+        names of one letter; `keys` sign that transaction: once the
+        producers have keys, that account's actions need them),
+        a node that holds the key proves it, and the account registers.
+        A producer whose key no node holds is left as it is: the service
+        refuses the set.
+        '''
+        keyed = [p for p in producers if p['auth'].get('service')]
+        if not keyed:
+            return
+        for p in keyed:
+            name, claim = p['name'], {'service': p['auth']['service'], 'rawData': p['auth']['rawData']}
+            proof = self.prove_candidate_key(name, claim, provers)
+            if proof is None:
+                continue
+            self.push_action(creator, 'accounts', 'newAccount', {'name': name, 'authService': 'auth-any', 'mode': 0}, keys=keys)
+            self.push_action(name, 'producers', 'regCandidate', {'endpoint': '', 'claim': claim, 'proof': proof})
+
+    def set_producers(self, prods, algorithm=None, provers=None):
+        '''
+        Pushes a transaction to set the block producers. A producer with
+        a key is registered as a candidate first (register_candidates;
+        `provers`: more nodes to ask for the proof of a key).
         prods should be a list whose elements are any of
         - The name of a producer
         - A Node object
@@ -652,6 +703,7 @@ class API:
         algorithm should be either "cft" or "bft". If algorithm is None, the current consensus algorithm will be used.
         '''
         producers = [_get_producer_claim(p) for p in prods]
+        self.register_candidates(producers, provers=provers)
         if algorithm is None:
             return self.push_action('producers', 'producers', 'setProducers', {'producers': producers})
         elif algorithm == 'cft':

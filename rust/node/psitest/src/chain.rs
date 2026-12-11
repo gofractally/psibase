@@ -9,8 +9,8 @@
 
 use crate::logger::{self, ChainScope};
 use psibase::{
-    AccountNumber, BlockNum, BlockTime, Checksum256, Claim, HttpReply, HttpSocketInfo,
-    LocalEndpoint, ProducerMulticastSocketInfo, SignedTransaction, SocketEndpoint, SocketInfo,
+    AccountNumber, BlockInfo, BlockNum, BlockTime, Checksum256, Claim, HttpReply, HttpSocketInfo,
+    LocalEndpoint, ProducerMulticastSocketInfo, SignedBlock, SignedTransaction, SocketEndpoint, SocketInfo,
     SocketRow, StatusRow, TermNum, TransactionTrace,
 };
 use psinode_config::log::{Level, Record, TimeStamp, Value};
@@ -424,7 +424,45 @@ impl TestChain {
                     Ok(context)
                 }))));
         }
+        // Index requests (`indexEvent`) are indexed as on a node: by the
+        // node's own code (`psinode_native::index_threads`), on this
+        // thread, when a block is finished. An index service gets its
+        // thread's `events` database for its standard database, runs
+        // under the gas its request stated, and a failed event is in the
+        // block's record and in the table of failed events; the root
+        // service ends every block and gives the header its root
+        // (psinode-native/INDEX-THREADS.md). `Spawn::Inline` is what a
+        // node runs with PSINODE_INDEX_THREADS=inline; the blocks and
+        // the databases are the same as with threads. (The history
+        // index stays with the indexer above.)
+        {
+            use psinode_native::index_threads::{IndexThreads, Spawn};
+            let db = db.clone();
+            *sys.index_threads.borrow_mut() =
+                Some(Rc::new(IndexThreads::new(Spawn::Inline(Box::new(move |metered| {
+                    // (made when the chain first has an index request)
+                    let artifacts = crate::engine::artifact_directory()
+                        .map(psizam::engine::ArtifactCache::in_directory);
+                    let cache = if metered {
+                        WasmCache::metered(128, artifacts)?
+                    } else {
+                        WasmCache::new(128, artifacts)?
+                    };
+                    let mut context = SystemContext::new(db.clone(), cache);
+                    context.trace = false;
+                    Ok(context)
+                })))));
+        }
         let head = db.get_head();
+        // State deltas, as on a node (doc/consensus/state-deltas.md): the
+        // delta of every block is made and kept beside the database, the
+        // header of a block names the delta of the block before it, and
+        // the head's entry names the head's. A chain a test writes is one
+        // a node runs and other nodes take.
+        *sys.state_deltas.borrow_mut() = Some(Rc::new(psinode_native::state_deltas::StateDeltas::new(
+            db.share(),
+            Some(psinode_native::state_deltas::directory_of(&db.directory())),
+        )?));
         Ok(TestChain {
             db,
             writer,
@@ -526,10 +564,25 @@ impl TestChain {
         self.alt_block_context = None;
 
         let bc = BlockContext::new(&self.sys, self.head.clone(), self.writer.clone(), true)?;
+        if let Some(previous) = self.previous_delta()? {
+            bc.make_state_delta(previous)?;
+        }
         self.block_context = Some(bc.clone());
+        // A block of the chain: its index requests are indexed (set
+        // before `start`, where the block's index work begins).
+        bc.keep_ui_events.set(true);
         bc.start(time, producer, term, commit_num)?;
         bc.begin_indexing();
         Ok(())
+    }
+
+    /// What the header of the block after the head names as the head's
+    /// state delta (`fork_db::previous_delta_of`).
+    fn previous_delta(&self) -> Result<Option<Option<psibase::StateDeltaRef>>> {
+        match self.head.block_id() {
+            Some(id) => Ok(psinode_native::fork_db::previous_delta_of(&self.sys, &self.writer, &id)?),
+            None => Ok(Some(None)),
+        }
     }
 
     /// `start_if_needed`
@@ -569,7 +622,8 @@ impl TestChain {
             }
         }
         self.head = revision.clone();
-        self.db.set_head(&self.writer, revision)?;
+        // (the delta thread is waited for: the head's entry names its delta)
+        psinode_native::fork_db::set_head_executed(&self.sys, &self.writer, revision)?;
         // temp rule: head is now irreversible
         self.db.remove_revisions(&self.writer, &block_id)?;
         let mut record = Record::new(Level::Info, "Produced block");
@@ -580,6 +634,67 @@ impl TestChain {
         self.block_context = None;
         self.revision_at_block_start = None;
         Ok(())
+    }
+
+    /// Pushes a block given as the row a block log stores it in
+    /// (doc/consensus/block-sections.md, section 11): what the test read
+    /// from a chain's block log with `kvGetRaw`. The row goes the way a
+    /// row of a node's block log does: it is refused unless its header
+    /// and every part are exactly their packing (L3 of
+    /// doc/consensus/header-v2.md), the block's id is the hash of the
+    /// header's bytes as they lie in the row (L2), and the block is run on
+    /// the chain's head as a node runs a block it was given: it must
+    /// follow the head, its body must be the one its header names, and
+    /// running it must give its id. The block becomes the head and is
+    /// irreversible, as a block the test finishes is.
+    ///
+    /// A row has no signature of the producer, so none is checked: a
+    /// stored block is one a node accepted. The commits to delta sets in
+    /// it are checked against the producers' keys as in any block.
+    ///
+    /// A block being built is finished first. Returns the block's id.
+    pub fn push_stored_block(&mut self, row: &[u8]) -> Result<Checksum256> {
+        use psinode_native::fork_db::{execute_block_state, BlockHeaderState};
+        self.finish_block()?;
+        let _scope = self.scope();
+        self.reset_contexts();
+        self.alt_block_context = None;
+        let refused = |e: psibase::StoredBlockError| Error::msg(format!("not a stored block: {}", e.0));
+        let block = psibase::from_stored(row).map_err(refused)?;
+        let id = psibase::stored_block_id(row).map_err(refused)?;
+        let info = BlockInfo { header: block.header.clone(), blockId: id };
+        let prev = {
+            let db = psinode_native::db::Database::new(self.db.clone(), self.head.clone());
+            let _session = db.start_read()?;
+            let status: Option<StatusRow> = db.kv_get(StatusRow::DB, &psibase::status_key())?;
+            match status.and_then(|s| s.head) {
+                None => {
+                    let mut state = BlockHeaderState::initial();
+                    state.revision = Some(self.head.clone());
+                    state
+                }
+                Some(head) => BlockHeaderState::from_revision(head, &self.sys, self.head.clone())?,
+            }
+        };
+        prev.load_auth_state(&self.sys, &self.writer)?;
+        check(
+            info.header.previous == *prev.block_id() || prev.block_num() == 1,
+            "block does not follow the block before",
+        )?;
+        let state = BlockHeaderState::next(&self.sys, &self.writer, &prev, info, None)?;
+        let signed = SignedBlock { block, signature: Vec::new(), auxConsensusData: None };
+        let executed = execute_block_state(&self.sys, &self.writer, &prev, state, &signed, true, false, false)
+            .map_err(|failure| failure.error)?;
+        check(*executed.state.block_id() == id, "the block run has another id than the row's header")?;
+        let revision = executed
+            .state
+            .revision
+            .clone()
+            .ok_or_else(|| Error::msg("the block was not executed"))?;
+        self.head = revision.clone();
+        psinode_native::fork_db::set_head_executed(&self.sys, &self.writer, revision)?;
+        self.db.remove_revisions(&self.writer, &id)?;
+        Ok(id)
     }
 
     /// `readBlockContext`
@@ -600,6 +715,25 @@ impl TestChain {
 
     /// `writeRevision` (the tester's `commitState`)
     pub fn write_revision(&mut self) -> Result<()> {
+        self.write_revision_naming(None)
+    }
+
+    /// `commitStateWithDelta`: `commitState`, and `delta` is written to
+    /// the head's entry in the fork database as what names the head's
+    /// state delta, in the same publication. For a tool that gives a
+    /// chain a state it did not run a block to (a snapshot's): the next
+    /// block names that delta.
+    pub fn write_revision_with_delta(&mut self, delta: &psibase::StateDeltaRef) -> Result<()> {
+        self.write_revision_naming(Some(delta))
+    }
+
+    /// What names the state delta of the block `id`, from the block's
+    /// entry in the fork database.
+    pub fn delta_reference(&self, id: &Checksum256) -> Result<Option<psibase::StateDeltaRef>> {
+        Ok(self.db.get_delta_reference(&self.writer, id)?)
+    }
+
+    fn write_revision_naming(&mut self, delta: Option<&psibase::StateDeltaRef>) -> Result<()> {
         check(
             self.block_context.is_none(),
             "may not call writeRevision while building a block",
@@ -615,7 +749,15 @@ impl TestChain {
             let revision = alt.write_session_revision(&head.blockId)?;
             self.alt_block_context = None;
             self.head = revision.clone();
-            self.db.set_head(&self.writer, revision)?;
+            match delta {
+                Some(delta) => self.db.set_head_with_delta(&self.writer, revision, delta)?,
+                None => self.db.set_head(&self.writer, revision)?,
+            }
+        } else if let Some(delta) = delta {
+            // Nothing was written since the head was published: the
+            // head again, with the reference.
+            check(self.head.block_id().is_some(), "the chain has no head to name the state delta of")?;
+            self.db.set_head_with_delta(&self.writer, self.head.clone(), delta)?;
         }
         Ok(())
     }

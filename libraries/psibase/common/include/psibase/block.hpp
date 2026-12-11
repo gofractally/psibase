@@ -383,6 +383,41 @@ namespace psibase
    // TODO: Protocol Activation? Main reason to put here is to support light-client validation.
    // TODO: Are we going to attempt to support light-client validation? Didn't seem to work out easy last time.
    // TODO: Consider placing consensus alg in a service; might affect how header is laid out.
+   /// The state delta of a block, by its id and its size
+   /// (doc/consensus/header-v2.md): what a header's `previousDelta` names.
+   /// Rust: `psibase::StateDeltaRef`.
+   struct StateDeltaRef
+   {
+      Checksum256   id   = {};
+      std::uint64_t size = 0;
+      friend bool   operator==(const StateDeltaRef&, const StateDeltaRef&) = default;
+      PSIO_REFLECT(StateDeltaRef, definitionWillNotChange(), id, size)
+   };
+
+   /// A delta set, as a header reveals it
+   /// (doc/consensus/delta-set-attestation.md): the checkpoint it runs
+   /// through and its id. 36 bytes, fixed.
+   struct DeltaSetRef
+   {
+      BlockNum    through = 0;
+      Checksum256 id      = {};
+      friend bool operator==(const DeltaSetRef&, const DeltaSetRef&) = default;
+      PSIO_REFLECT(DeltaSetRef, definitionWillNotChange(), through, id)
+   };
+
+   /// A producer's commitment to the delta set it has at a checkpoint
+   /// (doc/consensus/delta-set-attestation.md, section 3), as a block
+   /// includes it. Rust: `psibase::DeltaCommit`.
+   struct DeltaCommit
+   {
+      AccountNumber     producer;
+      BlockNum          through = 0;
+      Checksum256       commit  = {};
+      std::vector<char> proof;
+      friend bool       operator==(const DeltaCommit&, const DeltaCommit&) = default;
+      PSIO_REFLECT(DeltaCommit, producer, through, commit, proof)
+   };
+
    struct BlockHeader
    {
       Checksum256   previous = {};
@@ -395,11 +430,12 @@ namespace psibase
       // Holds a sha256 of the current JointConsensus
       Checksum256 consensusState;
 
-      // Holds a merkle root of the transactions in the block.
-      // This does not depend on execution, so that it can be
-      // verified early. The leaves of the tree have type
-      // TransactionInfo.
-      Checksum256 trxMerkleRoot;
+      // What the header commits to of the block's body
+      // (doc/consensus/header-v2.md): SHA-256(executionHash ‖ proofHash).
+      // It stands where the merkle root of the transactions stood and is
+      // as long. (The C++ node of this tree still writes that root here:
+      // its own header-v2 work is not in this tree.)
+      Checksum256 trxHash;
       // The merkle root of events generated while processing the block.
       // It is zero-initialized at the start of a block and
       // may be updated by services.
@@ -415,6 +451,14 @@ namespace psibase
       // It MAY contain code that is unchanged from the previous block
       // authCode MUST NOT be included when calculating a block hash.
       std::optional<std::vector<BlockHeaderCode>> authCode;
+      // The state delta of the block before (doc/consensus/header-v2.md).
+      // The last member. A service that hands a header on, or answers
+      // one, carries it; nothing in this tree's C++ sets it.
+      std::optional<StateDeltaRef> previousDelta;
+      // The delta set this block reveals
+      // (doc/consensus/delta-set-attestation.md): absent in every other
+      // block, and then the header has the bytes it had.
+      std::optional<DeltaSetRef> deltaSet;
       PSIO_REFLECT(BlockHeader,
                    previous,
                    blockNum,
@@ -423,10 +467,12 @@ namespace psibase
                    term,
                    commitNum,
                    consensusState,
-                   trxMerkleRoot,
+                   trxHash,
                    eventMerkleRoot,
                    newConsensus,
-                   authCode)
+                   authCode,
+                   previousDelta,
+                   deltaSet)
    };
 
    struct TransactionInfo

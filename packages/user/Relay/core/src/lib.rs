@@ -538,7 +538,8 @@ pub struct HeaderRead {
 // Where the members read lie in a packed header: a four-byte size of the
 // fixed part, then the fixed-size members in order: previous 32, blockNum
 // 4, time 8, producer 8, term 4, commitNum 4, consensusState 32,
-// trxMerkleRoot 32, eventMerkleRoot 32. (`tests::the_header_is_read_where_the_node_puts_it`
+// trxHash 32, eventMerkleRoot 32 (156 bytes; the places of the optional
+// members follow, `previousDelta` the last, and are not read here). (`tests::the_header_is_read_where_the_node_puts_it`
 // pins this against the node's own type.)
 const HEADER_FIXED: usize = 156;
 
@@ -546,11 +547,19 @@ fn word32(bytes: &[u8], at: usize) -> Checksum256 {
     bytes[at..at + 32].try_into().unwrap()
 }
 
-/// Reads a header's bytes. `None` if they are too short to be one.
+/// Reads a header's bytes. `None` if they are not a header: too short, or
+/// NOT EXACTLY THE PACKING of the header read from them (a place the
+/// header does not have, a place at the end that holds nothing, a byte
+/// packing would not write). The rule every node applies to the bytes it
+/// hashes (`psibase::exact_pssz`; doc/consensus/header-v2.md, L2 and L3):
+/// the other chain's own nodes refuse such bytes, so no producer ever
+/// signed an id made from them, and one header has one byte string here
+/// as there.
 pub fn read_header(bytes: &[u8]) -> Option<HeaderRead> {
     if bytes.len() < 4 + HEADER_FIXED {
         return None;
     }
+    psibase::exact_pssz::<psibase::BlockHeader>(bytes).ok()?;
     let fixed = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
     if fixed < HEADER_FIXED || 4 + fixed > bytes.len() {
         return None;

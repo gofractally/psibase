@@ -31,6 +31,16 @@ if(IS_WASM)
     # has a weak definition of __main_argc_argv that makes the linker
     # think that it doesn't need the one from libCatch2Main.a.
     target_link_libraries(catch2 INTERFACE -Wl,--whole-archive Catch2::Catch2WithMain -Wl,--no-whole-archive Catch2::Catch2)
+    # A test module's stack: 1 MiB, first in memory (--stack-first is
+    # psitestlib's). Here and not on psitestlib, so that it reaches the
+    # test executables alone: a schema generator links psitestlib too,
+    # with its service's fixed --initial-memory. Without this the size
+    # was whatever a linked service library asked for itself (32 KiB by
+    # way of the verify services), and a deep test overflowed it. The
+    # tests name this target after the service libraries and psitestlib,
+    # so this comes after their sizes on the link line, and the last one
+    # counts.
+    target_link_libraries(catch2 INTERFACE -Wl,-z,stack-size=1048576)
 else()
     # Catch2's per-case fatal handlers replace the VM's process-wide handlers.
     # Native trap tests must leave SIGSEGV/FPE under psizam ownership; CTest

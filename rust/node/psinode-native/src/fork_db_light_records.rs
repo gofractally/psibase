@@ -23,7 +23,7 @@
 //! fork database's private members.
 
 use super::*;
-use psibase::{ProducerChangeFinality, ProducerChangeRecord};
+use psibase::{DeltaRevealRecord, ProducerChangeFinality, ProducerChangeRecord};
 
 /// How long a `BlockConfirm` that no producer change rests on is kept,
 /// unless the node is told otherwise (`confirm-retention`): 30 days.
@@ -87,18 +87,65 @@ pub fn confirm_block_num(confirm: &[u8]) -> Option<BlockNum> {
 /// A header as the records hold it: `pssz(BlockHeader)` with `authCode`
 /// absent. The SHA-256 of these bytes, with the block number written over
 /// its first four bytes, is the block's id (`BlockInfo::make_block_id`).
+///
+/// The rule is `psibase::header_without_auth_code`'s
+/// (doc/consensus/header-v2.md, sections 2 and 4, L1).
+///
+/// This packs the header: for a header this node made, or holds only as
+/// a value. A block that was received has [`light_header_of`] (P: the
+/// bytes received).
 pub fn light_header_bytes(header: &BlockHeader) -> Vec<u8> {
-    let mut header = header.clone();
-    header.authCode = None;
-    psio::to_pssz(&header)
+    psibase::header_without_auth_code(&psio::to_pssz(header))
+        .expect("a header this node packed")
+        .into_owned()
+}
+
+/// P: the header of a block the node holds, as the records hold it, from
+/// the bytes the block came as: `header_without_auth_code` of the header
+/// as it lies in them, not of the header packed again.
+pub fn light_header_of(block: &super::StoredBlock) -> Result<Vec<u8>> {
+    psibase::packed_signed_block_header_bytes(&block.packed)
+        .and_then(psibase::header_without_auth_code)
+        .map(|bytes| bytes.into_owned())
+        .map_err(|e| not_the_bytes_received(block, e))
+}
+
+/// L2: where the bytes a block is held as do not give its header, nothing
+/// is packed in their place. (After L3 at insert this does not happen: a
+/// block is held only as bytes that were read as exactly a signed block.)
+fn not_the_bytes_received(block: &super::StoredBlock, e: psibase::PackedHeaderError) -> Error {
+    Error::msg(format!(
+        "block {}: the bytes this node holds for it do not give its header ({}); a header is not packed again in their place",
+        block.block.block.header.blockNum, e.0
+    ))
+}
+
+/// P: the id of a block the node holds, of the bytes it came as.
+pub fn block_info_of(block: &super::StoredBlock) -> Result<BlockInfo> {
+    let id = psibase::packed_signed_block_header_bytes(&block.packed)
+        .and_then(psibase::packed_header_block_id)
+        .map_err(|e| not_the_bytes_received(block, e))?;
+    Ok(BlockInfo { blockId: id, header: block.block.block.header.clone() })
+}
+
+impl ForkDb {
+    /// [`light_header_of`] the block of a state, where the fork database
+    /// holds the block; of the header packed otherwise (a state made
+    /// from a snapshot or by this node).
+    pub(super) fn light_header_of_state(&self, state: &BlockHeaderState) -> Result<Vec<u8>> {
+        match self.blocks.get(state.block_id()) {
+            Some(block) => light_header_of(block),
+            None => Ok(light_header_bytes(&state.info.header)),
+        }
+    }
 }
 
 /// The header and id of a header a record holds.
 pub fn read_light_header(bytes: &[u8]) -> Result<BlockInfo> {
-    let header: BlockHeader =
-        psio::from_pssz(bytes).map_err(|e| Error::msg(format!("header of a light record: {e}")))?;
-    check(header.authCode.is_none(), "a header of a light record has authCode")?;
-    Ok(BlockInfo::new(header))
+    // L1 and P: the id is the hash of the bytes the record holds.
+    let info = BlockInfo::from_packed(bytes).map_err(|e| Error::msg(format!("header of a light record: {}", e.0)))?;
+    check(info.header.authCode.is_none(), "a header of a light record has authCode")?;
+    Ok(info)
 }
 
 /// What a [`ProducerChangeRecord`] must be whatever chain it is of: what a
@@ -255,7 +302,7 @@ impl ForkDb {
         let id = *state.block_id();
         if num == 2 {
             // The chain's first block. (There is no block 1.)
-            self.put_light_record(DbId::FirstBlock, num, &light_header_bytes(&state.info.header))?;
+            self.put_light_record(DbId::FirstBlock, num, &self.light_header_of_state(state)?)?;
         }
         let mut own_confirm = None;
         if state.producers.algorithm == ConsensusAlgorithm::Bft {
@@ -275,6 +322,11 @@ impl ForkDb {
         let mut earlier = Ok(());
         if let Some(confirm) = &own_confirm {
             earlier = self.record_finality(state, confirm);
+        }
+        // (rule L1 of delta-set-attestation.md)
+        let reveals = self.record_delta_reveal(state, own_confirm.as_deref());
+        if earlier.is_ok() {
+            earlier = reveals;
         }
         if state.ends_joint_consensus() {
             let Some(verify) = self.light_verify else {
@@ -302,6 +354,139 @@ impl ForkDb {
             }
         }
         earlier
+    }
+
+    /// The revealing blocks from `from` on whose record has no proof.
+    fn awaiting_reveal(&mut self, from: BlockNum) -> Result<&mut BTreeSet<BlockNum>> {
+        if self.awaiting_reveal.is_none() {
+            let mut waiting = BTreeSet::new();
+            let mut at = from;
+            while let Some(num) = self.next_light_record(DbId::DeltaReveal, at)? {
+                let unproven = self
+                    .light_record(DbId::DeltaReveal, num)?
+                    .and_then(|bytes| psio::from_pssz::<DeltaRevealRecord>(&bytes).ok())
+                    .is_some_and(|record| record.proofKind == DeltaRevealRecord::NONE);
+                if unproven {
+                    waiting.insert(num);
+                }
+                at = num + 1;
+            }
+            self.awaiting_reveal = Some(waiting);
+        }
+        Ok(self.awaiting_reveal.as_mut().expect("set above"))
+    }
+
+    /// Rule L1 (`doc/consensus/delta-set-attestation.md`): the block of
+    /// `state` is irreversible. If its header reveals a delta set it gets
+    /// a record; and every revealing block that has no proof yet gets
+    /// this block's, if this block proves it: no change of the producers
+    /// is pending from the revealing block to this one, and the node
+    /// holds a `BlockConfirm` of this block that passes the check (BFT;
+    /// `own_confirm`), or this block's header commits the revealing block
+    /// (CFT: the proof is this block's signature).
+    fn record_delta_reveal(&mut self, state: &BlockHeaderState, own_confirm: Option<&[u8]>) -> Result<()> {
+        let num = state.block_num();
+        // (key 0 is not a record: `psinode::delta_proof::inherited_key`)
+        let from = num.saturating_sub(MAX_FINALITY_DISTANCE).max(1);
+        if let Some(set) = &state.info.header.deltaSet {
+            let record = DeltaRevealRecord {
+                reveal: num,
+                through: set.through,
+                id: set.id,
+                headers: Vec::new(),
+                proofKind: DeltaRevealRecord::NONE,
+                proof: Vec::new(),
+            };
+            self.put_light_record(DbId::DeltaReveal, num, &psio::to_pssz(&record))?;
+            self.awaiting_reveal(from)?.insert(num);
+        }
+        let due: Vec<BlockNum> = self.awaiting_reveal(from)?.iter().copied().collect();
+        let mut result = Ok(());
+        for reveal in due {
+            if reveal > num {
+                continue;
+            }
+            if num - reveal > MAX_FINALITY_DISTANCE {
+                // (a reveal inside a change of the producers, or a node
+                // that never held a confirm: no proof is kept for it)
+                self.awaiting_reveal(from)?.remove(&reveal);
+                continue;
+            }
+            match self.delta_reveal_proof(reveal, state, own_confirm) {
+                Ok(Some(record)) => {
+                    self.put_light_record(DbId::DeltaReveal, reveal, &psio::to_pssz(&record))?;
+                    self.awaiting_reveal(from)?.remove(&reveal);
+                    self.delta_reveals_recorded += 1;
+                }
+                Ok(None) => {}
+                Err(e) => result = Err(e),
+            }
+        }
+        result
+    }
+
+    /// The record of the revealing block `reveal` with the proof the
+    /// irreversible block of `state` gives, if it gives one.
+    fn delta_reveal_proof(
+        &self,
+        reveal: BlockNum,
+        state: &BlockHeaderState,
+        own_confirm: Option<&[u8]>,
+    ) -> Result<Option<DeltaRevealRecord>> {
+        let num = state.block_num();
+        if state.next_producers.is_some() {
+            return Ok(None);
+        }
+        let Some(bytes) = self.light_record(DbId::DeltaReveal, reveal)? else {
+            return Ok(None);
+        };
+        let mut record: DeltaRevealRecord =
+            psio::from_pssz(&bytes).map_err(|e| Error::msg(format!("DeltaRevealRecord: {e}")))?;
+        if record.proofKind != DeltaRevealRecord::NONE {
+            return Ok(None);
+        }
+        let mut headers = Vec::new();
+        let mut previous: Option<Checksum256> = None;
+        for between in reveal..=num {
+            let (header, id, bytes) = if between == num {
+                (state.info.header.clone(), state.info.blockId, self.light_header_of_state(state)?)
+            } else {
+                match self.get_block_by_num(between)? {
+                    Some(block) => (block.block.block.header.clone(), block_info_of(&block)?.blockId, light_header_of(&block)?),
+                    None => return Ok(None),
+                }
+            };
+            // (a change of the producers between the two: no proof)
+            if header.consensusState != state.info.header.consensusState
+                || previous.is_some_and(|id| id != header.previous)
+            {
+                return Ok(None);
+            }
+            previous = Some(id);
+            headers.push(bytes);
+        }
+        match state.producers.algorithm {
+            ConsensusAlgorithm::Bft => {
+                let (Some(confirm), Some(verify)) = (own_confirm, self.confirm_verify) else {
+                    return Ok(None);
+                };
+                verify(self, state, confirm)?;
+                record.proofKind = DeltaRevealRecord::BLOCK_CONFIRM;
+                record.proof = confirm.to_vec();
+            }
+            ConsensusAlgorithm::Cft => {
+                if state.info.header.commitNum < reveal {
+                    return Ok(None);
+                }
+                let Some(block) = self.get(state.block_id())? else {
+                    return Ok(None);
+                };
+                record.proofKind = DeltaRevealRecord::END_SIGNATURE;
+                record.proof = block.block.signature.clone();
+            }
+        }
+        record.headers = headers;
+        Ok(Some(record))
     }
 
     /// The changes whose record has no `finality` part: end block ->
@@ -385,10 +570,10 @@ impl ForkDb {
         let mut headers = Vec::new();
         for between in end + 1..=num {
             if between == num {
-                headers.push(light_header_bytes(&state.info.header));
+                headers.push(self.light_header_of_state(state)?);
             } else {
                 match self.get_block_by_num(between)? {
-                    Some(block) => headers.push(light_header_bytes(&block.block.block.header)),
+                    Some(block) => headers.push(light_header_of(&block)?),
                     None => return Ok(None),
                 }
             }
@@ -445,10 +630,11 @@ impl ForkDb {
         let end = state.block_num();
         let missing = |num: BlockNum| Error::msg(format!("producer change {start}..{end}: block {num} is missing"));
         let end_block = self.get(state.block_id())?.ok_or_else(|| missing(end))?;
-        let start_header = if start == end {
-            state.info.header.clone()
+        // (P: the headers of the record are of the bytes the blocks came as)
+        let start_bytes = if start == end {
+            self.light_header_of_state(state)?
         } else {
-            self.get_block_by_num(start)?.ok_or_else(|| missing(start))?.block.block.header.clone()
+            light_header_of(&self.get_block_by_num(start)?.ok_or_else(|| missing(start))?)?
         };
         let revision = state
             .revision
@@ -482,10 +668,7 @@ impl ForkDb {
             })
         };
         let signed = |aux: Option<Vec<u8>>| SignedBlock {
-            block: Block {
-                header: state.info.header.clone(),
-                transactions: Vec::new(),
-            },
+            block: Block::header_only(state.info.header.clone()),
             signature: end_block.block.signature.clone(),
             auxConsensusData: aux,
         };
@@ -532,20 +715,20 @@ impl ForkDb {
             commit >= start && commit <= end,
             "the block a producer change commits is outside the change",
         )?;
-        let commit_header = if commit == end {
-            state.info.header.clone()
+        let commit_bytes = if commit == end {
+            self.light_header_of_state(state)?
         } else if commit == start {
-            start_header.clone()
+            start_bytes.clone()
         } else {
-            self.get_block_by_num(commit)?.ok_or_else(|| missing(commit))?.block.block.header.clone()
+            light_header_of(&self.get_block_by_num(commit)?.ok_or_else(|| missing(commit))?)?
         };
         let record = ProducerChangeRecord {
             start,
             commit,
             end,
-            startHeader: light_header_bytes(&start_header),
-            commitHeader: light_header_bytes(&commit_header),
-            endHeader: light_header_bytes(&state.info.header),
+            startHeader: start_bytes,
+            commitHeader: commit_bytes,
+            endHeader: self.light_header_of_state(state)?,
             proofKind: proof_kind,
             proof,
             finality: None,
@@ -569,6 +752,7 @@ impl ForkDb {
         }
         self.change_commits = None;
         self.awaiting_finality = None;
+        self.awaiting_reveal = None;
         self.confirm_prune_from = 0;
         Ok(())
     }
@@ -584,9 +768,8 @@ impl ForkDb {
         };
         let db = Database::new(self.system_context.shared_database.clone(), revision);
         let _session = db.start_read()?;
-        Ok(db
-            .kv_get::<Block, _>(DbId::BlockLog, &num)?
-            .map(|block| block.header.time.ticks()))
+        // The row is a stored block: its header is read, nothing inflated.
+        Ok(db.get_block_header(num)?.map(|header| header.time.ticks()))
     }
 
     /// The blocks a producer change record names as `commit`: their
@@ -652,5 +835,31 @@ impl ForkDb {
         }
         self.confirms_pruned += removed as u64;
         Ok(removed)
+    }
+}
+
+#[cfg(test)]
+mod held_bytes {
+    use super::*;
+    use std::rc::Rc;
+
+    /// L2: the header and the id of a block the node holds are of the
+    /// bytes it holds it as. Where those bytes do not give a header there
+    /// is an error, and no header packed in their place.
+    #[test]
+    fn a_header_is_not_packed_again_where_the_held_bytes_are_refused() {
+        let mut signed = psibase::SignedBlock::default();
+        signed.block.header.blockNum = 9;
+        let packed = psio::to_pssz(&signed);
+        let held = |packed: Vec<u8>| crate::fork_db::StoredBlock { packed: Rc::new(packed), block: Rc::new(signed.clone()), body_checked: false };
+        let good = held(packed.clone());
+        assert_eq!(light_header_of(&good).unwrap(), light_header_bytes(&signed.block.header));
+        assert_eq!(block_info_of(&good).unwrap().blockId, psibase::block_id(&signed.block.header));
+        for bad in [Vec::new(), packed[..40].to_vec()] {
+            let bad = held(bad);
+            let refused = light_header_of(&bad).expect_err("not a header packed again").to_string();
+            assert!(refused.contains("block 9: the bytes this node holds for it do not give its header"), "{refused}");
+            assert!(block_info_of(&bad).is_err());
+        }
     }
 }

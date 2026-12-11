@@ -128,9 +128,7 @@ impl Chain {
                 let block: psibase::Block =
                     psio::from_pssz(value).map_err(|e| format!("{name}: block row: {e}"))?;
                 // A snapshot without --blocks keeps headers only.
-                if psibase::trx_merkle_root(&block.transactions).ok()
-                    != Some(block.header.trxMerkleRoot)
-                {
+                if !psibase::body_matches_header(&block) {
                     headers_only += 1;
                     continue;
                 }
@@ -157,7 +155,7 @@ impl Chain {
             "{name}: {whole} blocks, {headers_only} headers without transactions, {} rows of state",
             databases
                 .iter()
-                .filter(|(db, _)| **db == 0 || **db == 2)
+                .filter(|(db, _)| **db == 0 || **db == 2 || (17..=19).contains(*db))
                 .map(|(_, rows)| rows.len())
                 .sum::<usize>()
         ));
@@ -220,7 +218,11 @@ impl Chain {
             return Err(format!("{name}: no status row, so no block to compare at"));
         };
         // Node-local databases are not compared.
-        databases.retain(|db, _| *db < DbId::NUM_CHAIN_DATABASES);
+        // (The history index, `events0`, is node-local too: what is in
+        // it depends on the node's settings.)
+        databases.retain(|db, _| {
+            DbId::from_u32(*db).is_some_and(|db| db.is_chain_database() && db.events_thread() != Some(0))
+        });
         self.notes.push(format!(
             "{name}: databases {:?} at block {}",
             databases.keys().collect::<Vec<_>>(),
@@ -396,7 +398,8 @@ pub struct Options {
     pub recorded: Vec<traces::Recorded>,
 }
 
-/// Every row of `db` at `revision`.
+/// Every row of `db` at `revision`. A row of the block log is given as a
+/// snapshot file has it (the packed block), not in the stored form.
 pub fn read_database(
     shared: &SharedDatabase,
     revision: &ConstRevisionPtr,
@@ -412,7 +415,14 @@ pub fn read_database(
     {
         key = kv.key.clone();
         key.push(0);
-        rows.insert(kv.key, kv.value);
+        let value = if db == DbId::BlockLog {
+            let block = psibase::from_stored(&kv.value)
+                .map_err(|e| format!("block log row {:02x?}: {e}", kv.key))?;
+            psio::to_pssz(&block)
+        } else {
+            kv.value
+        };
+        rows.insert(kv.key, value);
     }
     Ok(rows)
 }
@@ -530,6 +540,27 @@ fn open(options: &Options) -> Result<Node, String> {
     let wasm_cache = WasmCache::new(128, artifacts).map_err(|e| e.to_string())?;
     let mut system_context = SystemContext::new(shared.clone(), wasm_cache);
     system_context.keep_events = options.keep_events;
+    // The index requests of the blocks are run here as every node runs
+    // them (psinode-native/INDEX-THREADS.md), on this thread
+    // (`Spawn::Inline`, what a node does with PSINODE_INDEX_THREADS=inline):
+    // the record of failed events of each block is checked, and the
+    // `events` databases of threads 1 to 3 are there for the checksum and
+    // for the comparison of rows.
+    {
+        use psinode_native::index_threads::{IndexThreads, Spawn};
+        let shared = shared.clone();
+        let artifacts = options.artifacts.clone();
+        *system_context.index_threads.borrow_mut() =
+            Some(Rc::new(IndexThreads::new(Spawn::Inline(Box::new(move |metered| {
+                let artifacts = artifacts.as_ref().map(psizam::engine::ArtifactCache::in_directory);
+                let cache = if metered {
+                    WasmCache::metered(128, artifacts)?
+                } else {
+                    WasmCache::new(128, artifacts)?
+                };
+                Ok(SystemContext::new(shared.clone(), cache))
+            })))));
+    }
     let writer = shared.create_writer();
     Ok(Node {
         system_context: Rc::new(system_context),
@@ -724,9 +755,9 @@ fn recorded_run(trace: &serde_json::Value) -> Option<psibase::Action> {
     })
 }
 
-fn describe(trx: &psibase::SignedTransaction) -> String {
-    let id = psibase::transaction_id(trx);
-    match psio::from_pssz::<psibase::Transaction>(trx.transaction.bytes()) {
+fn describe(trx: &psio::pssz::Nested<psibase::Transaction>) -> String {
+    let id = psibase::packed_transaction_id(trx);
+    match psio::from_pssz::<psibase::Transaction>(trx.bytes()) {
         Ok(t) => format!(
             "{} [{}]",
             &hex(&id)[..16],
@@ -783,7 +814,7 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
     let in_blocks: std::collections::BTreeSet<Checksum256> = chain
         .blocks
         .values()
-        .flat_map(|b| b.block.transactions.iter().map(psibase::transaction_id))
+        .flat_map(|b| b.block.transactions.iter().map(psibase::packed_transaction_id))
         .collect();
     //
     // **Which head a transaction that was not applied ran on.** The capture
@@ -884,7 +915,7 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
             report.block_signatures_verified += 1;
         }
         for (trace, trx) in executed.traces.iter().zip(&block.block.transactions) {
-            let id = psibase::transaction_id(trx);
+            let id = psibase::packed_transaction_id(trx);
             let Some(recorded) = applied_by_id.get(&id) else {
                 continue;
             };
@@ -919,7 +950,7 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
                 report.traces.push(ReplayedTransaction {
                     block: num,
                     index,
-                    id: psibase::transaction_id(trx),
+                    id: psibase::packed_transaction_id(trx),
                     trace,
                 });
             }
@@ -948,17 +979,29 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
         // (b) The state root the C++ producers signed for this block.
         let mut checksum_differs = None;
         if let Some(expected) = chain.checksums.get(&expected_id) {
+            // (The roots are compared: this tool runs blocks without
+            // state deltas and cannot name the delta of a block.)
             let actual = build_state_checksum(&node.system_context, &revision)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| e.to_string())?
+                .with_head_delta(expected.headDelta);
             if actual == *expected {
                 report.checksums_equal += 1;
             } else {
+                let events = |checksum: &StateChecksum| match &checksum.eventsRoots {
+                    None => "none".to_string(),
+                    Some(roots) => {
+                        format!("{} {} {}", hex(&roots.events1), hex(&roots.events2), hex(&roots.events3))
+                    }
+                };
                 checksum_differs = Some(format!(
-                    "state checksum differs: service C++ {} / here {}; native C++ {} / here {}",
+                    "state checksum differs: service C++ {} / here {}; native C++ {} / here {}; \
+                     events 1 to 3 C++ {} / here {}",
                     hex(&expected.serviceRoot),
                     hex(&actual.serviceRoot),
                     hex(&expected.nativeRoot),
-                    hex(&actual.nativeRoot)
+                    hex(&actual.nativeRoot),
+                    events(expected),
+                    events(&actual)
                 ));
             }
         }
@@ -1034,7 +1077,7 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
                 Ok(trace) => trace,
                 Err(e) => {
                     tr.skipped
-                        .push(format!("after block {num}, {}: {e}", describe(trx)));
+                        .push(format!("after block {num}, {}: {e}", describe(&trx.transaction)));
                     continue;
                 }
             };
@@ -1049,7 +1092,7 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
                     }
                     Err(difference) => Some(format!(
                         "after block {num}, transaction {} (not applied): {difference}",
-                        describe(trx)
+                        describe(&trx.transaction)
                     )),
                 },
                 None => {
@@ -1062,7 +1105,7 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
                     } else {
                         Some(format!(
                             "after block {num}, transaction {} (refused): C++ answered {cpp:?}; the error here is {error:?}",
-                            describe(trx)
+                            describe(&trx.transaction)
                         ))
                     }
                 }
@@ -1095,7 +1138,7 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
             } else {
                 report.trace_report.skipped.push(format!(
                     "{}: given to the C++ node at block {head}, which was not replayed",
-                    describe(&pending.trx)
+                    describe(&pending.trx.transaction)
                 ));
             }
         }

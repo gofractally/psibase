@@ -71,6 +71,29 @@ use tokio::sync::mpsc;
 /// The Rust node's status targets.
 pub const STATUS_TARGET: &str = "/native/admin/rs/status";
 pub const STATE_CHECKSUM_TARGET: &str = "/native/admin/rs/state-checksum";
+/// State deltas for a node that joins (`delta_sync.rs`), by block number
+/// on this node's chain: `<N>` is the canonical bytes of the delta of
+/// block N; `<N>/next-header` the header of block N + 1, which names it
+/// (PSSZ, without `authCode`); `<N>/block` block N itself as the block log
+/// has it (PSSZ `Block`: for measuring a delta against its block). 404 for
+/// a block this node has no delta or no next block of.
+pub const STATE_DELTA_TARGET: &str = "/native/admin/rs/state-delta/";
+/// `GET`: the delta set of the node's last finished checkpoint
+/// (doc/consensus/state-deltas.md, section 12), from the merge thread's
+/// state file: `{"checkpoint": N, "id": "<set id>", "fanOut": F,
+/// "lowestLevel": L, "rate": R, "deltas": [{"first", "last", "kind":
+/// "base" or the level, "id", "size", "reserved"}], "decided": [{"first",
+/// "last", "kind", "place", "bytes"}]}`; `{"checkpoint": null}` before the
+/// first.
+pub const STATE_DELTA_SET_TARGET: &str = "/native/admin/rs/state-delta-set";
+/// The newest attested delta set, as the state at the head has it
+/// (doc/consensus/delta-set-attestation.md, C8).
+pub const DELTA_SET_ATTESTED_TARGET: &str = "/native/admin/rs/delta-set-attested";
+/// `GET /native/admin/rs/delta-set-proof/newest`: the PSSZ of a
+/// `psibase::DeltaSetProof` for the newest revealing block this node
+/// holds a proof of finality of (`crate::delta_proof`), for a node that
+/// joins by the attested set. 404: the node has none.
+pub const DELTA_SET_PROOF_TARGET: &str = "/native/admin/rs/delta-set-proof/";
 /// How many sockets the node has (the socket set, WebSockets, outgoing
 /// requests): what a test looks at to see that nothing leaks.
 pub const SOCKETS_TARGET: &str = "/native/admin/rs/sockets";
@@ -384,8 +407,11 @@ fn hub_config(args: &HubArgs, system: &Rc<SystemContext>, events: &mpsc::Unbound
         Box::new(move |node: &HttpNode| {
             let head = node.system.shared_database.get_head();
             match build_state_checksum(&node.system, &head) {
+                // (`blockId`: the block whose state this is, the published
+                // head; the status can be at another block for a moment)
                 Ok(checksum) => format!(
-                    "{{\"serviceRoot\":\"{}\",\"nativeRoot\":\"{}\"}}",
+                    "{{\"blockId\":\"{}\",\"serviceRoot\":\"{}\",\"nativeRoot\":\"{}\"}}",
+                    head.block_id().map(psio::hex::to_hex).unwrap_or_default(),
                     psio::hex::to_hex(checksum.serviceRoot),
                     psio::hex::to_hex(checksum.nativeRoot)
                 ),
@@ -393,6 +419,44 @@ fn hub_config(args: &HubArgs, system: &Rc<SystemContext>, events: &mpsc::Unbound
             }
             .into_bytes()
         })
+    }));
+    http.extra_streams.push((
+        crate::delta_stream::STATE_DELTA_STREAM_TARGET,
+        crate::delta_stream::http_delta_stream(
+            system.shared_database.share(),
+            psinode_native::state_deltas::directory_of(&system.shared_database.directory()),
+        ),
+    ));
+    http.extra_get_under.push((STATE_DELTA_TARGET, Box::new(|node: &HttpNode, rest: &[u8]| serve_state_delta(node, rest))));
+    http.extra_get.push((
+        crate::delta_stream::STATE_DELTA_STREAMS_TARGET,
+        Box::new(|_: &HttpNode| crate::delta_stream::streams_status()),
+    ));
+    http.extra_get.push((DELTA_SET_ATTESTED_TARGET, Box::new(|node: &HttpNode| delta_set_attested_status(node))));
+    http.extra_get_under.push((
+        DELTA_SET_PROOF_TARGET,
+        Box::new(|node: &HttpNode, rest: &[u8]| {
+            // `newest`, or `before/<N>`: the newest whose set has its
+            // checkpoint before block N.
+            let before = match rest {
+                b"newest" => None,
+                _ => Some(std::str::from_utf8(rest).ok()?.strip_prefix("before/")?.parse::<u32>().ok().filter(|n| n.to_string().as_bytes() == &rest[7..])?),
+            };
+            match crate::delta_proof::build_before(&node.system.shared_database, before) {
+                Ok(proof) => proof.map(|proof| match std::env::var("PSINODE_RS_TEST_DELTA_PROOF") {
+                    Ok(how) => psio::to_pssz(&crate::delta_proof::forged(proof, &how)),
+                    Err(_) => psio::to_pssz(&proof),
+                }),
+                Err(e) => {
+                    log::warn!(target: "psinode", "No proof of an attested delta set is given: {e}");
+                    None
+                }
+            }
+        }),
+    ));
+    http.extra_get.push((STATE_DELTA_SET_TARGET, {
+        let directory = psinode_native::state_deltas::directory_of(&system.shared_database.directory());
+        Box::new(move |_: &HttpNode| state_delta_set_status(&directory))
     }));
     http.extra_get.push((SOCKETS_TARGET, {
         Box::new(move |node: &HttpNode| {
@@ -528,6 +592,12 @@ fn hub_main(
         *system.usage.borrow_mut() = args.usage.clone();
         *system.ui_events.borrow_mut() = args.ui_events.clone();
         *system.watchdog_manager.borrow_mut() = args.watchdog.clone();
+        // (trial runs of index requests, and the node's record of its
+        // index threads for `/native/admin/perf`)
+        if let Some(node) = args.threads.local.as_ref().and_then(|local| local.trial_indexing.clone()) {
+            *system.index_threads.borrow_mut() =
+                Some(Rc::new(psinode_native::index_threads::IndexThreads::for_trials(node)));
+        }
         let http = hub_config(&args, &system, &events);
         let writer: WriterPtr = system.shared_database.create_writer();
         let node = psinode_http::prepare(
@@ -671,6 +741,7 @@ impl Http {
                 cache_size: 128,
                 logger: Arc::new(log),
                 validate_host_config: Some(admin.validator()),
+                trial_indexing: system.index_threads.borrow().as_ref().and_then(|threads| threads.trial_indexing()),
             }),
             router: psinode_native::socket::SocketRouter::new(),
             usage: system.usage.borrow().clone(),
@@ -983,4 +1054,138 @@ mod tests {
             assert!(record.get(name).is_some(), "{name}");
         }
     }
+}
+
+/// [`DELTA_SET_ATTESTED_TARGET`]: the rows of `native` at the head.
+/// `attested`: the newest set whose revealing block (`revealedBy`) the
+/// chain of the head says is irreversible; `revealed`: the set revealed
+/// last, which may not be attested yet; `commits`: the commits no reveal
+/// has closed. `files`: what the merge thread's last look at the delta
+/// files found (`state_delta_prune.rs`): the bytes in files that stand
+/// (of the attested set, of newer sets, the tail), the bytes in files an
+/// attested set has replaced and that wait (the grace time, a stream),
+/// what was removed since the node started, and the slowest supported
+/// rate the grace time is counted with.
+fn delta_set_attested_status(node: &HttpNode) -> Vec<u8> {
+    use psinode_native::db::Database;
+    use psinode_native::delta_attest;
+    let shared = &node.system.shared_database;
+    let database = Database::new(shared.clone(), shared.get_head());
+    let read = || -> Option<String> {
+        let _reading = database.start_read().ok()?;
+        let row = delta_attest::state(&database).ok()?;
+        let commits = delta_attest::commits(&database).ok()?;
+        let set = |set: &Option<psibase::DeltaSetRef>, by: u32| match set {
+            Some(set) => format!(
+                "{{\"through\":{},\"id\":\"{}\",\"revealedBy\":{by}}}",
+                set.through,
+                psio::hex::to_hex(&set.id).to_lowercase()
+            ),
+            None => "null".to_string(),
+        };
+        let commits: Vec<String> = commits
+            .iter()
+            .map(|c| format!("{{\"through\":{},\"producer\":\"{}\"}}", c.through, c.producer))
+            .collect();
+        let files = {
+            let deltas = psinode_native::state_deltas::directory_of(&shared.directory());
+            let files = psinode_native::state_delta_prune::shared(&deltas);
+            let files = files.lock().unwrap_or_else(|e| e.into_inner());
+            format!(
+                "{{\"standingBytes\":{},\"waitingBytes\":{},\"freedBytes\":{},\"removedFiles\":{},\"slowestRate\":{}}}",
+                files.held.standing_bytes, files.held.waiting_bytes, files.held.freed_bytes, files.held.removed_files, files.rate
+            )
+        };
+        // What the node holds for the blocks it makes: bounded on every
+        // node (`ForkDb::forget_closed_delta_attest`).
+        let held = format!(
+            "{{\"commits\":{},\"sets\":{}}}",
+            delta_attest::HELD_COMMITS.load(std::sync::atomic::Ordering::Relaxed),
+            delta_attest::KNOWN_SETS.load(std::sync::atomic::Ordering::Relaxed)
+        );
+        Some(format!(
+            "{{\"attested\":{},\"revealed\":{},\"commits\":[{}],\"held\":{held},\"files\":{files}}}",
+            set(&row.attested, row.attestedAt),
+            set(&row.revealed, row.revealedAt),
+            commits.join(",")
+        ))
+    };
+    read().unwrap_or_else(|| "{\"attested\":null,\"revealed\":null,\"commits\":[]}".to_string()).into_bytes()
+}
+
+/// [`STATE_DELTA_SET_TARGET`]: a read of one file. Nothing waits for the
+/// merge thread.
+fn state_delta_set_status(directory: &std::path::Path) -> Vec<u8> {
+    use psinode_native::state_delta_set::{set_directory, set_id, Kind, Schedule};
+    let schedule = std::fs::read_to_string(psinode_native::state_delta_merger::state_file(directory))
+        .ok()
+        .and_then(|text| Schedule::from_text(&text, |_| Some(())).ok());
+    let Some((schedule, checkpoint)) = schedule.and_then(|s| s.checkpoint.map(|c| (s, c))) else {
+        return b"{\"checkpoint\":null}".to_vec();
+    };
+    let kind = |kind: Kind| match kind {
+        Kind::Base => "\"base\"".to_string(),
+        Kind::Level(level) => level.to_string(),
+    };
+    let deltas: Vec<String> = schedule
+        .entries
+        .iter()
+        .map(|e| {
+            format!(
+                "{{\"first\":{},\"last\":{},\"kind\":{},\"id\":\"{}\",\"size\":{},\"reserved\":{}}}",
+                e.first,
+                e.last,
+                kind(e.kind),
+                psio::hex::to_hex(&e.made.reference.id).to_lowercase(),
+                e.made.reference.size,
+                e.reserved
+            )
+        })
+        .collect();
+    let decided: Vec<String> = schedule
+        .decided
+        .iter()
+        .map(|d| format!("{{\"first\":{},\"last\":{},\"kind\":{},\"place\":{},\"bytes\":{}}}", d.first, d.last, kind(d.kind), d.place, d.bytes))
+        .collect();
+    format!(
+        "{{\"checkpoint\":{checkpoint},\"id\":\"{}\",\"fanOut\":{},\"lowestLevel\":{},\"rate\":{},\"deltas\":[{}],\"decided\":[{}]}}",
+        psio::hex::to_hex(&set_id(&set_directory(&schedule.entries))).to_lowercase(),
+        schedule.params.fan_out,
+        schedule.params.lowest_level,
+        schedule.params.rate,
+        deltas.join(","),
+        decided.join(",")
+    )
+    .into_bytes()
+}
+
+/// [`STATE_DELTA_TARGET`]: a read of the block log at the head and of a
+/// file. Nothing is made here.
+fn serve_state_delta(node: &HttpNode, rest: &[u8]) -> Option<Vec<u8>> {
+    use psinode_native::db::Database;
+    let rest = std::str::from_utf8(rest).ok()?;
+    let (number, header) = match rest.strip_suffix("/next-header") {
+        Some(number) => (number, true),
+        None => (rest, false),
+    };
+    let (number, block) = match number.strip_suffix("/block") {
+        Some(number) => (number, true),
+        None => (number, false),
+    };
+    let number: u32 = number.parse().ok()?;
+    let shared = &node.system.shared_database;
+    let database = Database::new(shared.clone(), shared.get_head());
+    let _reading = database.start_read().ok()?;
+    let block_of = |n: u32| database.get_block(n).ok().flatten();
+    if block {
+        return Some(psio::to_pssz(&block_of(number)?));
+    }
+    let next = block_of(number.checked_add(1)?)?.header;
+    if header {
+        // (the bytes the next block's id is the hash of: header-v2.md, L1)
+        return psibase::header_without_auth_code(&psio::to_pssz(&next)).ok().map(|bytes| bytes.into_owned());
+    }
+    // (the id of block N is what the next header builds on)
+    let directory = psinode_native::state_deltas::directory_of(&shared.directory());
+    psinode_native::state_deltas::read_stored(&directory, &next.previous).ok().flatten()
 }

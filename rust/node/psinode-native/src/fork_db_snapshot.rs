@@ -187,6 +187,9 @@ pub struct SnapshotLoader {
     pub revision: ConstRevisionPtr,
     pub service_keys: KeyRanges,
     pub native_keys: KeyRanges,
+    /// Rust only: the `events` databases of index threads 1 to 3
+    /// (`SNAPSHOT_EVENTS_DBS`). One that is empty has no part.
+    pub events_keys: [KeyRanges; 3],
     /// (C++ `std::unique_ptr<LightHeaderState> validator`. `None` only
     /// after the connection took it back, `start_receive_fast_forward`.)
     pub validator: Option<Box<LightHeaderState>>,
@@ -202,6 +205,7 @@ impl SnapshotLoader {
             revision: state.revision.clone(),
             service_keys: KeyRanges::default(),
             native_keys: KeyRanges::default(),
+            events_keys: Default::default(),
             validator: Some(state),
             rows: 0,
             bytes: 0,
@@ -212,6 +216,10 @@ impl SnapshotLoader {
         match DbId::from_u32(db) {
             Some(DbId::Service) => Ok((DbId::Service, &mut self.service_keys)),
             Some(DbId::Native) => Ok((DbId::Native, &mut self.native_keys)),
+            Some(db @ (DbId::Events1 | DbId::Events2 | DbId::Events3)) => {
+                let thread = db.events_thread().expect("an events database") as usize;
+                Ok((db, &mut self.events_keys[thread - 1]))
+            }
             _ => Err(Error::msg("Wrong database in snapshot")),
         }
     }
@@ -245,7 +253,11 @@ impl SnapshotLoader {
     }
 
     pub fn complete(&self) -> bool {
-        self.service_keys.complete() && self.native_keys.complete()
+        // (an `events` database that is empty is not sent: no part of it,
+        // or all of it. What is missing shows in the checksum.)
+        self.service_keys.complete()
+            && self.native_keys.complete()
+            && self.events_keys.iter().all(|keys| keys.ranges.is_empty() || keys.complete())
     }
 }
 
@@ -279,6 +291,29 @@ impl SnapshotSender {
         }
     }
 
+    /// The database after `db`: `service`, `native`, then each `events`
+    /// database of index threads 1 to 3 that has a row.
+    fn after(&self, db: DbId) -> Result<Option<DbId>> {
+        let rest: &[DbId] = match db {
+            DbId::Service => return Ok(Some(DbId::Native)),
+            DbId::Native => &SNAPSHOT_EVENTS_DBS,
+            DbId::Events1 => &SNAPSHOT_EVENTS_DBS[1..],
+            DbId::Events2 => &SNAPSHOT_EVENTS_DBS[2..],
+            _ => &[],
+        };
+        for db in rest {
+            let mut any = false;
+            events_rows(&self.database, *db, &[], &mut |_, _| {
+                any = true;
+                Ok(false)
+            })?;
+            if any {
+                return Ok(Some(*db));
+            }
+        }
+        Ok(None)
+    }
+
     // (not an Iterator: reading can fail)
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Result<Option<SnapshotPart>> {
@@ -291,17 +326,22 @@ impl SnapshotSender {
         {
             let _session = self.database.start_read()?;
             while total_size < Self::LIMIT {
-                if let Some(row) = self.database.kv_greater_equal_raw(db, &self.current_key, 0)? {
-                    self.current_key.clone_from(&row.key);
-                    total_size += row.key.len() + row.value.len() + 16;
-                    rows.push((row.key, row.value));
+                let mut found = None;
+                if db.events_thread().is_some() {
+                    events_rows(&self.database, db, &self.current_key, &mut |key, value| {
+                        found = Some((key.to_vec(), value.to_vec()));
+                        Ok(false)
+                    })?;
+                } else if let Some(row) = self.database.kv_greater_equal_raw(db, &self.current_key, 0)? {
+                    found = Some((row.key, row.value));
+                }
+                if let Some((key, value)) = found {
+                    self.current_key.clone_from(&key);
+                    total_size += key.len() + value.len() + 16;
+                    rows.push((key, value));
                 } else {
                     self.current_key.clear();
-                    self.current_db = if db == DbId::Service {
-                        Some(DbId::Native)
-                    } else {
-                        None
-                    };
+                    self.current_db = self.after(db)?;
                     break;
                 }
                 self.current_key.push(0);
@@ -358,9 +398,18 @@ impl ForkDb {
         &self,
         state: &mut LightHeaderState,
         block: &SignedBlock,
+        packed: &[u8],
         light_verify: LightVerify<'_>,
     ) -> Result<()> {
-        let info = BlockInfo::new(block.block.header.clone());
+        // P: `packed` is the signed block as it came (`block` was read from
+        // it, exactly: L3). The id, the light record's header and the
+        // block log's row are of those bytes, not of the block packed
+        // again.
+        let received_header = psibase::packed_signed_block_header_bytes(packed).map_err(|e| Error::msg(format!("block header: {e}")))?;
+        let info = BlockInfo {
+            blockId: psibase::packed_header_block_id(received_header).map_err(|e| Error::msg(format!("block header: {e}")))?,
+            header: block.block.header.clone(),
+        };
         // The initial state used to contruct the light validator
         // might be ahead of the point that the peer starts sending.
         if info.header.blockNum <= state.prev_block_num {
@@ -368,7 +417,8 @@ impl ForkDb {
         }
         state.maybe_advance();
         if let Some(new_consensus) = &info.header.newConsensus {
-            check(state.next_producers.is_none(), "Already in joint consensus")?;
+            check(state.next_producers.is_none(), crate::header_validation::CHANGE_PENDING)?;
+            crate::header_validation::check_consensus_change(&state.state.current, new_consensus)?;
             let next_producers = Rc::new(ProducerSet::of_consensus(new_consensus));
             // (C++ dereferences `producers->authState`.)
             let auth_state = state
@@ -393,7 +443,9 @@ impl ForkDb {
             "consensus state does not match",
         )?;
         // Rust only: the node's light records (`light_records`).
-        let header_bytes = light_header_bytes(&info.header);
+        let header_bytes = psibase::header_without_auth_code(received_header)
+            .map_err(|e| Error::msg(format!("block header: {e}")))?
+            .into_owned();
         if info.header.blockNum == 2 {
             state.records.first_block = Some(header_bytes.clone());
         }
@@ -426,7 +478,10 @@ impl ForkDb {
         let block_num_key = psio::to_key(&info.header.blockNum);
         let database = Database::new(self.system_context.shared_database.clone(), state.revision.clone());
         let _session = database.start_write(self.writer.clone())?;
-        database.kv_put_raw(DbId::BlockLog, &block_num_key, &psio::to_pssz(&block.block))?;
+        let row = psibase::packed_signed_block_block_bytes(packed)
+            .and_then(psibase::stored_from_packed)
+            .map_err(|e| Error::msg(format!("block header: {e}")))?;
+        database.put_block_row(info.header.blockNum, &row)?;
         if !block.signature.is_empty() {
             database.kv_put_raw(DbId::BlockProof, &block_num_key, &psio::to_pssz(&block.signature))?;
         }
@@ -462,7 +517,7 @@ impl ForkDb {
                 return Ok(bytes.clone());
             }
             match self.get_block_by_num(num)? {
-                Some(own) => Ok(light_header_bytes(&own.block.block.header)),
+                Some(own) => light_header_of(&own),
                 None => Err(Error::msg(format!(
                     "Missing header of block {num} of the producer change {start}..{}",
                     end.header.blockNum
@@ -675,8 +730,21 @@ impl ForkDb {
         self.verify_snapshot_signatures(&validator.producers, hash, signatures)?;
         // verify hash
         let revision = loader.revision.clone();
-        let actual_hash = build_state_checksum(&self.system_context, &revision)?;
+        check(hash.is_canonical(), "State checksum is not in its one form")?;
+        // (A state does not hold what names the delta of its head: the
+        // checksum's word for it is under the signatures verified above.)
+        let actual_hash = build_state_checksum(&self.system_context, &revision)?.with_head_delta(hash.headDelta);
         check(actual_hash == *hash, "State checksum does not match")?;
+        // A node that has state deltas holds the header of the next block
+        // to this, and names it in the next block it produces: without
+        // it the snapshot is refused.
+        let head_delta = match (self.system_context.state_deltas.borrow().is_some(), hash.headDelta) {
+            (true, None) if get_block_num(&loader.block_id) >= 2 => {
+                return Err(Error::msg("The snapshot does not name the state delta of its head").into());
+            }
+            (true, named) => named,
+            (false, _) => None,
+        };
         // Rust only: the node's light records. The first block the headers
         // gave must be the chain's, and a node must not end without it.
         let records = validator.records.clone();
@@ -734,9 +802,17 @@ impl ForkDb {
             let session = database.start_write(self.writer.clone())?;
             session.write_revision(&id)?
         };
-        self.system_context
-            .shared_database
-            .set_head(&self.writer, revision.clone())?;
+        // The reference is a part of the head's entry, written with it.
+        match &head_delta {
+            Some(reference) => self
+                .system_context
+                .shared_database
+                .set_head_with_delta(&self.writer, revision.clone(), reference)?,
+            None => self
+                .system_context
+                .shared_database
+                .set_head(&self.writer, revision.clone())?,
+        }
         self.states.get_mut(&id).expect("inserted").revision = Some(revision);
         self.head = id;
         // Do not call commit(). It tries to step forward over blocks that

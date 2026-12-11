@@ -395,7 +395,6 @@ fn commit_from_the_accept_callback_is_clamped_to_the_old_head() {
 /// takes the producers' word does not verify the proofs of a received
 /// block's transactions; every other node does. That a transaction has as
 /// many proofs as claims is checked by both.
-#[cfg(feature = "embedding")]
 #[test]
 fn a_node_that_trusts_the_producers_does_not_verify_transaction_proofs() {
     use psibase::{Claim, SignedTransaction, Transaction};
@@ -427,9 +426,10 @@ fn a_node_that_trusts_the_producers_does_not_verify_transaction_proofs() {
         proofs: vec![vec![2]; proofs],
         subjectiveData: None,
     };
-    let block_of = |trx: SignedTransaction| Block {
-        transactions: vec![trx],
-        ..Default::default()
+    let block_of = |trx: SignedTransaction| {
+        let mut block = Block { proofs: Some(Vec::new()), ..Default::default() };
+        block.push(trx);
+        block
     };
     let validate = |block: &Block| validate_transaction_signatures(&system_context, &bc, block, &revision);
 
@@ -442,28 +442,42 @@ fn a_node_that_trusts_the_producers_does_not_verify_transaction_proofs() {
     assert!(validate(&block_of(signed(1, 1))).is_err());
     refuses_a_missing_proof();
     // A node that trusts the producers (there is no way back): not looked at.
+    // A block without its proofs section: a node that verifies proofs
+    // refuses it, whatever its transactions claim.
+    let without = |trx: SignedTransaction| block_of(trx).without_proofs();
+    for claims in [0, 1] {
+        let error = validate(&without(signed(claims, claims))).unwrap_err();
+        assert_eq!(error.to_string(), "block has no proofs section");
+    }
     system_context.trust_producers_for_transaction_proofs();
     assert!(!system_context.verifies_transaction_proofs());
     assert_eq!(validate(&block_of(signed(1, 1))).unwrap().len(), 0);
-    // Still: a proof for every claim.
+    // Still, where the section is there: a proof for every claim.
     refuses_a_missing_proof();
+    // And the block without the section is taken.
+    assert_eq!(validate(&without(signed(1, 1))).unwrap().len(), 0);
+    // Sections of different lengths are no block, for either node.
+    let mut short = block_of(signed(0, 0));
+    short.subjectiveData.clear();
+    assert_eq!(validate(&short).unwrap_err().to_string(), "block sections differ in length");
 }
 
-/// A node, as it is built (without the feature `embedding`), verifies the
-/// proofs of received blocks and has no way not to.
-#[cfg(not(feature = "embedding"))]
+/// A node verifies the proofs of received blocks unless it was started to
+/// take blocks without them (`psinode --block-proofs none`, or a program
+/// that links the node): nothing in this crate gives up the verification by
+/// itself.
 #[test]
-fn a_node_verifies_transaction_proofs_and_cannot_be_told_not_to() {
+fn a_node_verifies_transaction_proofs_unless_it_was_started_not_to() {
     let c = chain("verifies");
     assert!(c.db.system_context().verifies_transaction_proofs());
-    // The setter is not compiled: its only mention in this build of the
-    // crate is behind the feature.
-    let source = include_str!("../src/system_context.rs");
-    let at = source.find("pub fn trust_producers_for_transaction_proofs").expect("the setter's source");
-    assert!(source[..at].trim_end().ends_with("#[cfg(feature = \"embedding\")]"));
-    let manifest = include_str!("../Cargo.toml");
-    assert!(manifest.contains("\nembedding = []\n"), "the feature enables nothing by itself");
-    assert!(!manifest.contains("default = ["), "and is in no default set");
+    let setter = "trust_producers_for_transaction_proofs()";
+    for (name, source) in [
+        ("fork_db.rs", include_str!("../src/fork_db.rs")),
+        ("block_context.rs", include_str!("../src/block_context.rs")),
+        ("transaction_context.rs", include_str!("../src/transaction_context.rs")),
+    ] {
+        assert!(!source.contains(setter), "{name} calls the setter");
+    }
 }
 
 /// Which blocks a node in catch-up takes on their hash links: those ten

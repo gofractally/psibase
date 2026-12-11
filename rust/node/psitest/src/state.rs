@@ -20,6 +20,9 @@ pub struct State {
     pub files: Vec<File>,
     pub sockets: Vec<Option<Rc<HttpSocket>>>,
     pub chains: Vec<Option<Box<TestChain>>>,
+    /// `removeOnFailure`: the paths asked for, each with the names that
+    /// were in it then (None: there was nothing at the path).
+    pub remove_on_failure: Vec<(std::path::PathBuf, Option<Vec<std::ffi::OsString>>)>,
     pub shared: Rc<Shared>,
     pub result_key: Vec<u8>,
     pub result_value: Vec<u8>,
@@ -143,4 +146,36 @@ pub fn memory_at(memory_len: usize, ptr: u32, size: u64) -> HostResult<usize> {
         return fail(Fail::Memory(POINTER));
     }
     Ok(ptr as usize)
+}
+
+/// The names in a directory (none when it cannot be read).
+pub fn entries_of(directory: &std::path::Path) -> Vec<std::ffi::OsString> {
+    std::fs::read_dir(directory)
+        .map(|entries| entries.flatten().map(|entry| entry.file_name()).collect())
+        .unwrap_or_default()
+}
+
+/// What `removeOnFailure` promises, for a program that did not end with
+/// success; the chains are closed. A path that was not there is removed
+/// with all in it; from one that was, every entry that was not in it.
+pub fn remove_what_was_made(asked: &[(std::path::PathBuf, Option<Vec<std::ffi::OsString>>)]) {
+    let remove = |path: &std::path::Path| {
+        let _ = match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
+            Ok(_) => std::fs::remove_file(path),
+            Err(_) => Ok(()),
+        };
+    };
+    for (path, found) in asked {
+        match found {
+            None => remove(path),
+            Some(found) => {
+                for name in entries_of(path) {
+                    if !found.contains(&name) {
+                        remove(&path.join(&name));
+                    }
+                }
+            }
+        }
+    }
 }

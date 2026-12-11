@@ -64,7 +64,8 @@ pub fn open(dir: &Path, mode: OpenMode) -> (Rc<SystemContext>, SharedDatabase) {
     let shared = SharedDatabase::open(dir, &config, mode).expect("open");
     let cache = artifacts().as_ref().map(psizam::engine::ArtifactCache::in_directory);
     let wasm_cache = WasmCache::new(128, cache).expect("wasm cache");
-    (Rc::new(SystemContext::new(shared.clone(), wasm_cache)), shared)
+    // As the node makes its own (with the store of state deltas).
+    (psinode::run::node_system_context(&shared, wasm_cache).expect("the node's system context"), shared)
 }
 
 /// A node whose link is this struct: frames it sends are kept, writes
@@ -115,7 +116,9 @@ impl Harness {
     }
 
     pub fn connect(&mut self, peer: PeerId) -> ForkResult<()> {
-        self.node.connect(peer)?;
+        // (The peer's `InitMessage` is the link's: a node that has the
+        // proofs sections of blocks.)
+        self.node.connect_peer(peer, true)?;
         self.drain()
     }
 

@@ -414,6 +414,7 @@ impl Node {
                         },
                     );
                     self.select_route(msg.producer, peer);
+                    self.ask_for_a_newer_route(peer, &key);
                 }
             }
             Some(route) => {
@@ -422,10 +423,34 @@ impl Node {
                     route.metric = msg.metric;
                     route.seqno = msg.seqno;
                     self.select_route(key.producer, key.peer);
+                    if msg.metric != RouteMetric::INFINITE {
+                        self.ask_for_a_newer_route(peer, &key);
+                    }
                 }
             }
         }
         Ok(())
+    }
+
+    /// A route that was just advertised could not be taken (it is not
+    /// feasible against what this node remembers of its source) and this
+    /// node has no route to the producer at all: the peer that advertised
+    /// it is asked for a newer sequence number, which makes the route
+    /// feasible when it comes. (`select_route` asks when a route is lost,
+    /// of the peers there are at that moment; a route that is offered
+    /// later, by a peer that was not there then, is asked for here.)
+    fn ask_for_a_newer_route(&mut self, peer: PeerId, key: &RouteKey) {
+        if self.routing.selected_routes.contains_key(&key.producer) {
+            return;
+        }
+        if let Some(source) = self.routing.source_table.get(&(key.producer, key.router)) {
+            let request = RouteSeqnoRequest {
+                producer: key.producer,
+                seqno: source.seqno.add(1),
+                ttl: 64,
+            };
+            self.async_send(peer, &Message::RouteSeqnoRequest(request));
+        }
     }
 
     fn make_update(&self, producer: ProducerId) -> RouteUpdateMessage {
@@ -606,17 +631,17 @@ impl Node {
         }
         let verdict = match &inner {
             Message::Confirm(m) => {
-                if self.check_signature(m, None).is_ok() { Verdict::Now } else { Verdict::Drop }
+                if self.check_signature_at_head(m).is_ok() { Verdict::Now } else { Verdict::Drop }
             }
             Message::RequestVoteRequest(m) => {
-                if self.check_signature(m, None).is_ok() { Verdict::Now } else { Verdict::Drop }
+                if self.check_signature_at_head(m).is_ok() { Verdict::Now } else { Verdict::Drop }
             }
             Message::RequestVoteResponse(m) => {
-                if self.check_signature(m, None).is_ok() { Verdict::Now } else { Verdict::Drop }
+                if self.check_signature_at_head(m).is_ok() { Verdict::Now } else { Verdict::Drop }
             }
             Message::Prepare(m) => {
                 let data = m.unpack().map_err(|e| other(e.to_string()))?;
-                if self.check_signature(m, Some((data.block_id, data.producer))).is_ok() {
+                if self.check_signature(m, (data.block_id, data.producer)).is_ok() {
                     Verdict::After(data.block_id)
                 } else {
                     Verdict::Drop
@@ -624,24 +649,42 @@ impl Node {
             }
             Message::Commit(m) => {
                 let data = m.unpack().map_err(|e| other(e.to_string()))?;
-                if self.check_signature(m, Some((data.block_id, data.producer))).is_ok() {
+                if self.check_signature(m, (data.block_id, data.producer)).is_ok() {
                     Verdict::After(data.block_id)
                 } else {
                     Verdict::Drop
                 }
             }
             Message::StateChecksum(m) => Verdict::After(m.blockId),
+            // (what they say is held to the chain by whoever uses it)
+            Message::DeltaCommit(_) | Message::DeltaReveal(_) => Verdict::Now,
             Message::Leave(m) => {
                 let data = m.unpack().map_err(|e| other(e.to_string()))?;
-                if self.check_signature(m, Some((data.head, data.producer))).is_ok() {
+                if self.check_signature(m, (data.head, data.producer)).is_ok() {
                     Verdict::After(data.head)
                 } else {
                     Verdict::Drop
                 }
             }
+            // A service's message for the producers is forwarded toward
+            // its destination as a consensus message is, so that it
+            // reaches a producer this node's peer is not connected to.
+            // It is held here to what it is held to where it arrives
+            // (`check_producer_message`): a relay does not carry what
+            // names no producer of the schedule, or a claim that is not
+            // that producer's. (The C++ node has no `validate_message`
+            // for it and forwards it to nobody: there it reaches
+            // neighbours only.)
+            Message::WasmProducer(m) => match self.check_producer_message(m) {
+                Ok(()) => Verdict::Now,
+                Err(e) => {
+                    log::debug!(target: "p2p", "[peer {peer}] A service's message for the producers is not carried on: {e}");
+                    Verdict::Drop
+                }
+            },
             // (C++: no `validate_message` for these, so an envelope with a
-            // view change, a wasm producer message or anything else is not
-            // forwarded. See NOTES.md, "In the C++".)
+            // view change or anything else is not forwarded. See NOTES.md,
+            // "In the C++".)
             _ => Verdict::WrongType,
         };
         match verdict {
@@ -654,6 +697,16 @@ impl Node {
             Verdict::Now | Verdict::After(_) => {
                 self.stats.signed_verified += u64::from(inner.is_signed());
                 match self.routing.selected_routes.get(&msg.destination).copied() {
+                    // An envelope has no hop limit: what bounds its way
+                    // is that the selected routes have no loop (the
+                    // feasibility condition of the routing). A service's
+                    // message comes once for every transaction, so for
+                    // it one more thing is held: it never goes back to
+                    // the peer it came from.
+                    Some(selected) if selected.peer == peer && matches!(inner, Message::WasmProducer(_)) => {
+                        self.stats.producer_messages_not_returned += 1;
+                        log::debug!(target: "p2p", "[peer {peer}] A producer message for {} is not sent back where it came from", msg.destination);
+                    }
                     Some(selected) => {
                         self.stats.envelopes_forwarded += 1;
                         let envelope = Message::RoutingEnvelope(msg);

@@ -50,16 +50,40 @@ fn frames(corpus: &Path, files: &[&str], both_directions: bool) -> Frames {
             let Ok(psinode_net::Frame::Native(message)) = psinode_net::decode_frame(&record.payload) else {
                 continue;
             };
+            // A block sent in parts (block-sections.md, section 12) is
+            // the same block: the tests below take a block's frame apart
+            // and change it, so it is held as the plain message.
+            let (message, payload) = match message {
+                psinode_net::Message::BlockParts(m) => {
+                    let signed = psibase::SignedBlock {
+                        block: psibase::from_stored(&m.block).expect("the block of a BlockPartsMessage"),
+                        signature: m.signature,
+                        auxConsensusData: m.auxConsensusData,
+                    };
+                    let message = psinode_net::Message::Block(psinode_net::BlockMessage {
+                        block: psio::pssz::Nested::unchecked(psio::to_pssz(&signed)),
+                    });
+                    let payload = message.encode();
+                    (message, payload)
+                }
+                message => (message, record.payload),
+            };
             if let psinode_net::Message::Block(m) = &message {
-                if seen.insert(record.payload.clone()) {
+                if seen.insert(payload.clone()) {
                     let num = m.block.decode().unwrap().block.header.blockNum;
-                    out.blocks.push((num, record.payload));
+                    out.blocks.push((num, payload));
                 }
             } else {
-                out.rest.push(record.payload);
+                out.rest.push(payload);
             }
         }
     }
+    assert!(
+        !out.blocks.is_empty(),
+        "no block was recorded in {files:?} of {} (neither a BlockMessage nor a BlockPartsMessage{}): the tests of catch-up need the blocks of a chain",
+        corpus.display(),
+        if both_directions { "" } else { ", to the client" }
+    );
     out
 }
 

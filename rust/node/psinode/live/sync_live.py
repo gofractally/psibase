@@ -173,6 +173,9 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import socket_paths  # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 NODE = os.path.abspath(os.path.join(HERE, '..', '..'))
 sys.path.insert(0, os.path.join(NODE, 'psinode-difftest', 'capture'))
@@ -439,7 +442,7 @@ class RustNode:
         self.name = name
         self.dir = os.path.join(live.work, scenario, name)
         os.makedirs(self.dir, exist_ok=True)
-        self.socketpath = os.path.join(self.dir, 'socket')
+        self.socketpath = socket_paths.socket_path(os.path.join(self.dir, 'socket'))
         self.logpath = os.path.join(self.dir, 'psinode-rs.log')
         self.outpath = os.path.join(self.dir, 'psinode-rs.out')
         self.peers = list(peers)
@@ -610,10 +613,59 @@ class RustNode:
         return r.stdout.strip()
 
 
+# The nodes this script names "C++" (ca, cb, the "C++ producer", ...) run
+# the executable of --cpp-psinode. Without that option they run psinode-rs
+# like every other node (cc.Capture: the node of a run with --psinode-rs is
+# the Rust node), and what the script prints and records says so: a run of
+# Rust nodes alone is not a run against a C++ node.
+CPP_ROLE = 'Rust-as-C++'
+CPP_LABELS = [
+    # (not what is C++ whatever the nodes are: the tools, the tester, the build)
+    (re.compile(r'C\+\+(?= (?!tools?\b|psitest|tests?\b|tester|build|reference|load\b|programs?\b|psinode|binary|executable)\w)'), CPP_ROLE),
+    (re.compile(r'\(C\+\+(?=[,):])'), '(' + CPP_ROLE),
+    (re.compile(r'-> C\+\+'), '-> ' + CPP_ROLE),
+    (re.compile(r'C\+\+ ->'), CPP_ROLE + ' ->'),
+    (re.compile(r'\bC\+\+(?=:)'), CPP_ROLE),
+]
+
+
+def cpp_role(text):
+    """`text` with a node called C++ named as what it is in a run without
+    a C++ node."""
+    for pattern, label in CPP_LABELS:
+        text = pattern.sub(label, text)
+    return text
+
+
+class RoleNamingOutput:
+    """What is printed, with `cpp_role` applied to every line."""
+    def __init__(self, out):
+        self.out = out
+
+    def write(self, text):
+        return self.out.write(cpp_role(text))
+
+    def __getattr__(self, name):
+        return getattr(self.out, name)
+
+
 class Live(cc.Capture):
     def __init__(self, args):
         super().__init__(args)
         self.psinode_rs = os.path.abspath(args.psinode_rs)
+        # What the nodes the script calls C++ run
+        self.cpp_is_rust = not args.cpp_psinode
+        if args.cpp_psinode:
+            self.psinode = os.path.abspath(args.cpp_psinode)
+            if not (os.path.isfile(self.psinode) and os.access(self.psinode, os.X_OK)):
+                sys.exit('--cpp-psinode %s: there is no such executable; a C++ node was asked for and none is run in its place'
+                         % args.cpp_psinode)
+            print('the nodes called C++ run %s' % self.psinode, flush=True)
+        else:
+            print('NO C++ NODE IN THIS RUN: --cpp-psinode was not given, so every node runs %s. The nodes the script '
+                  'names as the C++ side (ca, cb, ..., "the C++ producer") are printed and recorded as "%s".'
+                  % (self.psinode_rs, CPP_ROLE), flush=True)
+            sys.stdout = RoleNamingOutput(sys.stdout)
         self.rs_artifacts = os.path.join(self.work, 'rs-artifacts')
         self.checks = []
         self.report = {}
@@ -625,6 +677,8 @@ class Live(cc.Capture):
         print(text, flush=True)
 
     def check(self, ok, text):
+        if self.cpp_is_rust:
+            text = cpp_role(text)
         self.checks.append((bool(ok), text))
         self.say('  %s %s' % ('PASS ' if ok else 'FAIL ', text))
         return bool(ok)
@@ -1170,6 +1224,8 @@ class Live(cc.Capture):
                             extra_args=argv, start=start,
                             started_producers=cluster.started_producers)
         cluster.nodes[name] = node
+        # (set_producers asks the nodes of the cluster to prove their keys)
+        node.cluster = cluster
         node.psibase = self.psibase
         node.is_rust = True
         self.record_pushes(node)
@@ -7116,6 +7172,13 @@ class Live(cc.Capture):
                 os.remove(path)
         self.save(scenario, cluster, rust_nodes)
 
+    def segment_bytes(self, directory):
+        """The size `database-max-size` is held against: the store's
+        segment file, `state/segs` (the engine's `size_bytes`, the
+        `Storage size` of the node's log). The other files under `state/`
+        (the header, the control blocks, the state deltas) are not in it."""
+        return os.path.getsize(os.path.join(directory, 'state', 'segs'))
+
     def store_bytes(self, directory):
         """The bytes of the files of a node's store."""
         total = 0
@@ -7168,7 +7231,12 @@ class Live(cc.Capture):
         activity(15)
         self.step('rsref follows', lambda: rsref.wait_head(self.head(a)['blockNum'], timeout=240), required=True)
         MIB = 1 << 20
-        needed = self.store_bytes(rsref.dir)
+        # The limit is held against the segment file alone, so it is
+        # worked out from that file and not from everything under
+        # `state/` (which was 160 MiB more on a store of 224 MiB: no node
+        # ever reached a limit taken from the sum).
+        needed = self.segment_bytes(rsref.dir)
+        files = self.store_bytes(rsref.dir)
         m = re.search(r'Storage size (\d+) MiB, may grow to (\d+) MiB', rsref.log_text())
         # Below what a node needs for this chain, by a segment (32 MiB) or
         # more, and above the 128 MiB the engine keeps for removes and
@@ -7176,9 +7244,11 @@ class Live(cc.Capture):
         # made at all, and both nodes end with the engine's error);
         # --storage-full-limit overrides it.
         limit = self.args.storage_full_limit or max(192 * MIB, (needed // (32 * MIB) - 1) * 32 * MIB)
-        self.say('storage-full: a follower of this chain holds %d MiB (its log at start: %s); the limit is %d MiB' % (
-            needed // MIB, m.group(0) if m else '?', limit // MIB))
-        self.report['limit'] = {'reference_store_bytes': needed, 'limit_bytes': limit}
+        self.say('storage-full: the segment file of a follower of this chain is %d MiB (all its store\'s files: %d MiB; its log at start: %s); the limit is %d MiB' % (
+            needed // MIB, files // MIB, m.group(0) if m else '?', limit // MIB))
+        self.check(self.args.storage_full_limit or limit < needed,
+                   'the limit (%d MiB) is below the segment file of a node that holds the chain (%d MiB)' % (limit // MIB, needed // MIB))
+        self.report['limit'] = {'reference_store_bytes': needed, 'reference_files_bytes': files, 'limit_bytes': limit}
         REACHED = r'\[critical\][^\n]*: The database has reached database-max-size: (\d+) MiB of (\d+) MiB\. Stopping\.'
         STOPPED = r'\[critical\][^\n]*: Stopped because the database is full; see database-max-size and database-min-free-space'
 
@@ -7880,6 +7950,9 @@ def main():
     parser.add_argument('--peers-blocks', type=int, default=60, help='peers: blocks before the nodes start')
     parser.add_argument('--no-through', action='store_true', help='single: without the C++ node that syncs through a Rust node')
     parser.add_argument('--no-aux', action='store_true', help='cluster: without the pair of followers behind proof-rewriting relays')
+    parser.add_argument('--cpp-psinode',
+                        help='the C++ psinode that runs the nodes this script calls C++. Without it those nodes run psinode-rs too, '
+                             'and the output names them "%s"' % CPP_ROLE.replace('%', '%%'))
     parser.add_argument('--cpp-kill', action='store_true',
                         help='produce-bft: also SIGKILL a C++ producer mid-round and compare its consensus record with what the others saw it sign (needs a C++ node that keeps the record)')
     parser.add_argument('--no-crash-points', action='store_true',
@@ -7891,7 +7964,9 @@ def main():
     args = parser.parse_args()
     if args.work is None:
         args.work = tempfile.mkdtemp(prefix='psinode-rs-integ-', dir='/tmp')
-    args.work = os.path.realpath(args.work)
+    # (the real path, unless that is too long for a unix socket's path and
+    # --work is a short link to it: socket_paths.py)
+    args.work = socket_paths.work_path(args.work)
     if args.out is None:
         args.out = os.path.join(args.work, 'out')
     os.makedirs(args.aot_cache, exist_ok=True)
@@ -7960,6 +8035,7 @@ def main():
         print('  FAILED: ' + text[:400], flush=True)
     if failed:
         status = 1
+    live.report['cpp_nodes_run'] = live.psinode
     print('report: %s' % json.dumps(live.report, sort_keys=True, default=str)[:3000], flush=True)
     if not args.keep and status == 0:
         # Logs and reports are kept; the databases are not.

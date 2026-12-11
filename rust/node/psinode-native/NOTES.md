@@ -1235,3 +1235,172 @@ nothing yet); the idle grace (`idleGraceMs`: nothing to switch off). Tests:
 subscriber is sent), `../psinode-http/src/websocket.rs` (the sink's
 bounds), `../psinode-http/tests/events.rs` (x-events over a real
 WebSocket).
+
+## The block log is compressed behind the block thread (branch `claude/rs-trx-hash`, 2026-12-08)
+
+The owner's design: "you store it once uncompressed, commit, then compress
+it and update". The format of a row is in
+`doc/consensus/block-sections.md`, section 11; this is how the node gets
+from one form of a row to the other. None of it is consensus: the block
+log is in no state checksum (`StateChecksum` is the roots of the service
+and native databases only), and snapshot files and `--dump-state` carry the
+block's PSSZ, not its row.
+
+1. **At a block's write** (`BlockContext::write_revision`) the row is
+   `psibase::to_stored_with(block, None)`: every part as it is. The block
+   thread never deflates. The row is in the block's own commit, as before:
+   a block that is committed can be read.
+2. **One worker**, the node's own thread `block-log`
+   (`block_compressor::BlockCompressor`), is given the row's buffer (an
+   `Arc`, not a copy) with the block's number and id after the revision is
+   written. It makes the row the node would have written at once
+   (`psibase::compress_stored`: deflate at level 3, the probe for parts
+   above 1 MiB) or finds that nothing shrinks. It is not the block thread,
+   not a service thread, not the network's.
+3. **The row is replaced by the block thread, in a later block's commit.**
+   `write_revision` of every block first takes what the worker has finished
+   (`finished`, which never waits) and applies the replace rule
+   (`block_compressor::replace`) against the row at that number in the
+   revision it is writing: replace only if there is a row, its header's id
+   is the id the worker was given, and its transactions and subjective data
+   are still both as they are. Otherwise the result is dropped: no row
+   (`Missing`), another block at that number, which is a fork that was
+   abandoned (`AnotherBlock`), or a row that is compressed already. A block
+   on a fork the node switched away from is therefore never written over
+   the block that replaced it; and if the fork becomes the chain again its
+   row is as it was written, which is a valid row.
+4. **Bounds**: 64 blocks or 64 MiB of rows waiting (for the worker or to be
+   replaced). One more is not given to the worker and its row stays as it
+   is; nothing waits and nothing fails. Only a restart looks at it again.
+5. **Stopping does not wait.** What was not replaced stays as it was
+   written. A crash between the two writes leaves the same thing: a valid
+   row.
+6. **At a start** the last 64 rows of the head's chain that are still
+   wholly as they are go to the worker again (`requeue`). That is the whole
+   retry: one look for each start, at most 64 blocks back. A row older than
+   that which was never compressed stays so for good. A row in which
+   nothing shrinks looks the same as one never tried, so it is tried again
+   at each start while it is among the last 64 (for a long part that is the
+   probe).
+7. **Readers** take either form (`psibase::from_stored`,
+   `stored_header`). Nothing holds a row across a block's write.
+8. **`block-log-compression = off`** (command line or config file, this
+   node only; default `on`): no second write; the rows this node makes
+   stay as written. The worker still runs, for the peers (below), and a
+   block that came in compressed parts is still stored as it came. Rows a
+   node wrote while it was on stay as they are.
+9. **Not through the worker**: `Database::put_block`, used by the snapshot
+   loader and the fork database's snapshot path, still deflates where it is
+   called. Those are not the block thread executing a block, and there is
+   no later block's commit to carry the replacement.
+
+Counters: `block_store_stats`; one line (`Block log: ...`) at the stop.
+`--dump-state` prints `block-log rows=.. compressed=.. row-bytes=..
+block-bytes=..` on standard error.
+
+Measured (`examples/block_sections_measure.rs` on a bench chain's log;
+the live numbers from `programs/psinode/tests/test_block_proofs.py`):
+
+| | Row made on the block thread, before | now | The worker |
+|---|---|---|---|
+| a block of 1,360 transfers (468 KB) | 398 us | 46 us | 334 us |
+| a boot block (4.1 MB on average) | 31,762 us | 237 us | 33,239 us |
+| a block of incompressible payloads (1.8 MB) | 1,351 us | 93 us | 1,656 us |
+
+Live, the boot blocks and a few transactions (21 blocks, 37.5 MB): making
+and putting the row 0.9 to 1.6 ms a block (the longest 5 to 10 ms, the
+11 MB block), putting the replacement 0.2 to 0.7 ms a block; before,
+22 to 26 ms a block and 116 to 119 ms the longest. The worker: 15 to 30 ms
+a block, the longest 104 to 152 ms. Rows were replaced one block after
+their own on average, two at most. Written: 37.5 MB of rows as they are,
+then 14.1 MB of replacements for the 31.0 MB that shrank: 51.5 MB written
+for 20.5 MB of rows kept, where deflating on the block thread wrote
+20.5 MB. For transfer blocks the same arithmetic from the tool: 1.25 times
+the block written, 0.25 kept.
+
+Not measured: how far the worker falls behind under a sustained load of
+full transfer blocks in a live node (no bench run was made on this branch).
+From the tool, the worker needs 0.33 ms for a block of 1,360 transfers, so
+one worker keeps up with several hundred such blocks a second; a run of
+boot-sized blocks (33 ms each) at more than 30 a second would fill the
+queue, and the rest would stay as written.
+
+Tests: `rust/psibase/src/block_store.rs` (a row written as it is and
+compressed afterwards is the row written at once),
+`src/block_compressor.rs` (the replace rule; the bounds),
+`programs/psinode/tests/test_block_proofs.py`
+(`test_block_log_is_compressed_behind_the_block_thread`: with and without
+the worker the same block ids and state; all rows but the last compressed;
+a node stopped with rows as written compresses them at its next start).
+
+## Blocks go to peers in the parts their producer made (branch `claude/rs-trx-hash`, 2026-12-08)
+
+The protocol is `doc/consensus/block-sections.md`, section 12 (W1 to W7).
+The owner's rules: compress once, at the node that first has the block; a
+sender waits for the compressed parts, without a time limit; a node that
+gets a block in parts keeps those bytes, stores them once, and sends them
+on. This is where each of those is in the node.
+
+- **One result for each block.** `BlockCompressor` (the worker of the
+  section above) keeps rows by block id (`kept`, at most 256 blocks or
+  64 MiB, the oldest dropped first): the row the worker made, or the row a
+  block came in. The block log and the senders both read it.
+- **Sending** (`psinode::blocknet::block_parts_for`, in the send loop of a
+  peer that said `compressed`). The row is, in order: the kept one; the
+  block log's row if it is deflated or has nothing worth deflating; else
+  `BlockCompressor::want` gives the block to the worker (once, however
+  many peers ask) and answers `Pending`. On `Pending` the peer's `last
+  sent` is not moved, the peer is put in `Node::awaiting_row`, and the
+  send loop returns: nothing waits on the node's thread. The worker's
+  waker posts one task to the node's loop (`run.rs`), which calls
+  `Node::rows_ready`: every waiting peer's send loop runs again. A clean
+  stop keeps its links while a peer is owed the head (as before, 2 s at
+  most), and takes those tasks meanwhile.
+- **Receiving** (`recv_block_parts`): `psibase::from_stored_within(row,
+  16 MiB)` (the bound, then the inflating, then the PSSZ), then the block
+  is inserted as any block (`ForkDb::insert`: R7 first). Only when it was
+  inserted is the row kept, and that is before the block is executed.
+- **Storing** (`BlockContext::write_revision`): if a row is kept for the
+  block's id, with the block's header and with or without proofs as the
+  block is, that row is written, once; nothing is given to the worker. So
+  a relay and a follower compress nothing and write each row once. A
+  block the node produced, or got as a `BlockMessage`, is written as it is
+  and replaced (the section above), unless a sender had the worker make
+  its row before it was written.
+- A node without the worker (the tests that make a `Node` by hand) sends
+  parts as they are.
+
+Measured, three nodes in a line (producer, relay, follower; the relay's
+peer is the only source of the follower), the boot blocks and 41 signed
+transactions, 28 blocks, 37,476,406 bytes of blocks
+(`test_blocks_cross_a_line_of_nodes_in_the_parts_their_producer_made`):
+each hop carried 20,507,356 bytes (54.7 %), the same on both hops; the
+producer's worker compressed 28 rows, the relay's and the follower's none;
+the relay and the follower wrote 28 rows once each (72 and 550 us a
+block) and their block logs are the same bytes. Three of the producer's 28
+sends waited for the worker, 4.4 ms on average and 8.0 ms at the longest;
+for the others the parts were done when the send loop came to the block.
+(A second run, 88 blocks, most of them small: 23 sends waited, 2.1 ms on
+average, 8.8 ms at the longest; the hop below 7.5 ms, 2.2 ms of it
+executing.)
+From the relay accepting a block to the follower accepting it: 7.9 ms on
+average over the last 8 blocks, 2.9 ms of it the follower executing. (The
+machine had a load average near 400 during these runs.)
+
+For blocks of transfers, from `block_sections_measure` (214 blocks of
+1,360 transfers): a hop carries 344.0 bytes a signed transfer as a
+`BlockMessage`, 86.7 in parts, 14.7 in parts to a peer without proofs;
+compressing is 334 us a block, once; inflating is 292 us a block at each
+node. The link speed below which the compressed block is there sooner
+(bytes saved over time added): 4.5 Gbit/s on the first hop (compress and
+inflate), 9.6 Gbit/s on each later hop (inflate only). For the 11.4 MB
+boot block (5.1 MB in parts; 230 ms to compress, 55 ms to inflate):
+177 Mbit/s on the first hop, 908 Mbit/s on later hops.
+
+Not done: the parts are not required to be the canonical PSSZ of their
+members (a relay could send the same block in other bytes; every reader
+decodes them); a block served from a block log whose row is as written is
+compressed by the worker each time it has left `kept` (the row in the log
+is not replaced by that); no test holds the worker back to show a sender
+waiting for long (the unit test of `want` and the three waits of the live
+run are what there is); the C++ node has none of this.

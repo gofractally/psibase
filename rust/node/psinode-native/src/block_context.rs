@@ -89,7 +89,49 @@ fn producers_of_mut(data: &mut ConsensusData) -> &mut Vec<Producer> {
     }
 }
 
+/// What a block does about attesting delta sets
+/// (doc/consensus/delta-set-attestation.md, section 3).
+enum DeltaAttest {
+    /// A block this node makes: see [`BlockContext::attest_delta_sets`].
+    Produce {
+        commits: Vec<psibase::DeltaCommit>,
+        known: Vec<psibase::DeltaSetRef>,
+    },
+    /// A block as it came: every commit and the reveal must be valid.
+    Receive {
+        commits: Option<Vec<psibase::DeltaCommit>>,
+        reveal: Option<psibase::DeltaSetRef>,
+    },
+}
+
 /// C++ `singleProducer(status, producer)`.
+impl BlockContext {
+    /// Marks every verify service, of the state and of the consensus, as
+    /// one this block touched, so that `update_auth_services` compares the
+    /// whole state with the consensus. Gives whether they differ now.
+    fn note_all_auth_services(&self, status: &StatusRow) -> Result<bool> {
+        let current = &status.consensus.current;
+        let mut modified = self.modified_auth_accounts.borrow_mut();
+        let mut removed = self.removed_code.borrow_mut();
+        for service in &current.services {
+            modified.insert(service.codeNum);
+        }
+        removed.extend(nt::get_code_keys(&current.services));
+        let prefix = psio::to_key(&nt::code_prefix());
+        let mut key = prefix.clone();
+        while let Some(row) = self.db.kv_greater_equal_raw(CodeRow::DB, &key, prefix.len())? {
+            if let Ok(code) = psio::pssz::try_from_pssz_trusted::<CodeRow>(&row.value) {
+                if code.flags & CodeRow::IS_VERIFY != 0 {
+                    modified.insert(code.codeNum);
+                }
+            }
+            key = row.key;
+            key.push(0);
+        }
+        auth_services_differ(&self.db, current, &modified, &removed)
+    }
+}
+
 fn single_producer(status: &StatusRow) -> bool {
     let prods = producers_of(&status.consensus.current.data);
     if prods.len() == 1 {
@@ -138,6 +180,11 @@ pub struct BlockContext {
     /// reverted when a transaction fails.
     pub modified_auth_accounts: RefCell<BTreeSet<AccountNumber>>,
     pub removed_code: RefCell<BTreeSet<CodeByHashKeyType>>,
+    /// The block follows the end of a change of consensus, and the verify
+    /// services of the state are not the ones of the consensus: the block
+    /// announces them, so it announces no change of the producers
+    /// (header-v2.md, L5).
+    pub services_change_due: Cell<bool>,
 
     /// Initialized on first use
     verify_context_id: Cell<Option<Checksum256>>,
@@ -180,6 +227,17 @@ pub struct BlockContext {
     ui_stream: RefCell<Option<crate::ui_event_stream::StreamedBlock>>,
     /// How many transactions were applied (the next one's index)
     transactions_applied: Cell<u32>,
+    /// The header's two hashes of the body, fed by each transaction when
+    /// it joins the block ([`Self::append`]) and by nothing else: a
+    /// transaction that failed or was deferred was never in them, and
+    /// finishing the block hashes nothing.
+    hashes: RefCell<psibase::BlockHashes>,
+    /// The block was received (`start_block`): its `proofHash` is the
+    /// sender's and is held to the proofs, where they are there.
+    received: Cell<bool>,
+    /// The received block's body was held to this `trxHash` before it was
+    /// given here ([`Self::body_was_checked`]): the hashes are not fed.
+    checked_trx_hash: Cell<Option<Checksum256>>,
     /// C++ `indexing`: the block's history events are indexed when it is
     /// complete (`begin_indexing`).
     indexing: Cell<bool>,
@@ -190,6 +248,62 @@ pub struct BlockContext {
     /// C++ `indexerFinished`: set by `eventsWait` in the context the
     /// indexer's service runs in, once it has been given every event.
     pub indexer_finished: Cell<bool>,
+    /// What names the state delta of the block before this one: the
+    /// header's `previousDelta` ([`BlockContext::make_state_delta`]).
+    pub previous_delta: Cell<Option<psibase::StateDeltaRef>>,
+    /// What this block does about attesting delta sets
+    /// ([`BlockContext::attest_delta_sets`]), taken by `start`.
+    delta_attest: RefCell<Option<DeltaAttest>>,
+    /// This block's own delta, while the block is executed.
+    pending_delta: RefCell<Option<crate::state_deltas::PendingDelta>>,
+    /// Index requests (`indexEvent`; `index_threads.rs`,
+    /// `../INDEX-THREADS.md`). How many the block has made: the next
+    /// one's event number. Counted on every node and in every kind of
+    /// run, like the other events, whether or not anything indexes them.
+    pub index_event_count: Cell<u32>,
+    /// What `index_event_count` was when the transaction being executed
+    /// began.
+    index_tx_start: Cell<u32>,
+    /// The block's index requests so far to the thread of the services
+    /// that cannot fail, what that was when the transaction being
+    /// executed began, and the most a block and a transaction may make
+    /// (`ConfigRow`, as the block before left it).
+    /// The sum of the gas stated in the index requests of the transaction
+    /// being executed (`indexGasStated`): what it is billed for them.
+    pub index_gas_stated: Cell<u64>,
+    cannot_fail_count: Cell<u32>,
+    cannot_fail_tx_start: Cell<u32>,
+    /// Which services were index services that cannot fail when the
+    /// block began, as far as this block has asked.
+    cannot_fail_services: RefCell<std::collections::BTreeMap<AccountNumber, bool>>,
+    /// `Some`: this block is a trial run, and the index requests made in
+    /// it are kept here to be run by [`BlockContext::run_trial_index`].
+    pub trial_index: RefCell<Option<Vec<(usize, crate::index_threads::IndexRequest)>>>,
+    max_cannot_fail: Cell<[u32; 2]>,
+    /// The block's index work, where the node has index threads and the
+    /// block is one of the chain's (`keep_ui_events`).
+    index: RefCell<Option<crate::index_threads::BlockIndex>>,
+    /// History events go to index thread 0 while the block is built, not
+    /// to `events` and `SystemContext::event_indexer` when it is complete.
+    history_threaded: Cell<bool>,
+    /// On a node that follows: the count in the block's record of failed
+    /// events (the record is the last subjective entry of the block's
+    /// first transaction).
+    index_record_count: Cell<Option<u32>>,
+    /// What the join gave: the root for the header (on a chain with a
+    /// root service) and how long this thread waited. `None` for a block
+    /// without index threads, or before `write_revision`.
+    pub index_result: RefCell<Option<(Option<Checksum256>, std::time::Duration)>>,
+    /// In the context an index thread runs its services in: the root the
+    /// thread's cannot-fail service reported for the block
+    /// (`indexSetRoot`), and whether the service running now cannot fail.
+    pub index_root: Cell<Option<Checksum256>>,
+    /// In the context an index thread runs its services in: the chain's
+    /// root service, the only one whose `indexSetRoot` counts. In a
+    /// block's own context: the same, as the state said when the block
+    /// began (`IndexConfigRow::eventRootService`).
+    pub index_root_service: Cell<Option<AccountNumber>>,
+    pub index_cannot_fail: Cell<bool>,
     this: Weak<BlockContext>,
 }
 
@@ -294,6 +408,7 @@ impl BlockContext {
             events: RefCell::new(Vec::new()),
             modified_auth_accounts: RefCell::new(BTreeSet::new()),
             removed_code: RefCell::new(BTreeSet::new()),
+            services_change_due: Cell::new(false),
             verify_context_id: Cell::new(None),
             defer_uncompiled_code: Cell::new(false),
             deferral: RefCell::new(None),
@@ -304,11 +419,101 @@ impl BlockContext {
             events_streamed: Cell::new(0),
             ui_stream: RefCell::new(None),
             transactions_applied: Cell::new(0),
+            hashes: RefCell::new(psibase::BlockHashes::default()),
+            received: Cell::new(false),
+            checked_trx_hash: Cell::new(None),
             indexing: Cell::new(false),
             store_revision: Cell::new(true),
             indexer_finished: Cell::new(false),
+            previous_delta: Cell::new(None),
+            delta_attest: RefCell::new(None),
+            pending_delta: RefCell::new(None),
+            index_event_count: Cell::new(0),
+            index_tx_start: Cell::new(0),
+            index_gas_stated: Cell::new(0),
+            cannot_fail_count: Cell::new(0),
+            cannot_fail_tx_start: Cell::new(0),
+            cannot_fail_services: RefCell::default(),
+            trial_index: RefCell::new(None),
+            max_cannot_fail: Cell::new([
+                psibase::IndexConfigRow::DEFAULT_CANNOT_FAIL_EVENTS_PER_BLOCK,
+                psibase::IndexConfigRow::DEFAULT_CANNOT_FAIL_EVENTS_PER_TRANSACTION,
+            ]),
+            index: RefCell::new(None),
+            history_threaded: Cell::new(false),
+            index_record_count: Cell::new(None),
+            index_result: RefCell::new(None),
+            index_root: Cell::new(None),
+            index_root_service: Cell::new(None),
+            index_cannot_fail: Cell::new(false),
             this: this.clone(),
         })
+    }
+
+    /// What the block this node makes may include of attesting delta
+    /// sets (doc/consensus/delta-set-attestation.md): the commits the node
+    /// holds, of which the block takes those that are valid in it (at
+    /// most one of a producer), and the sets the node knows the id of,
+    /// of which the block reveals the newest that its state lets it (C6).
+    /// Before `start`. A block made without this includes nothing.
+    pub fn attest_delta_sets(&self, commits: Vec<psibase::DeltaCommit>, known: Vec<psibase::DeltaSetRef>) -> Result<()> {
+        check(!self.started.get(), "block has already been started")?;
+        *self.delta_attest.borrow_mut() = Some(DeltaAttest::Produce { commits, known });
+        Ok(())
+    }
+
+    /// The attesting of delta sets in this block, in `start`, before its
+    /// first transaction: C9's record, the commits, the reveal
+    /// (`crate::delta_attest`). `pending_before`: the state before this
+    /// block has a change of the producers pending.
+    fn apply_delta_attest(&self, status: &StatusRow, current: &mut Block, pending_before: bool) -> Result<()> {
+        use crate::delta_attest as attest;
+        let input = self.delta_attest.borrow_mut().take();
+        if self.is_read_only {
+            return Ok(());
+        }
+        let rows: &dyn attest::Rows = &*self.db;
+        attest::note_block(rows, current.header.blockNum, current.header.commitNum, pending_before)?;
+        let names = |data: &ConsensusData| producers_of(data).iter().map(|p| p.name).collect::<Vec<_>>();
+        let current_producers = names(&status.consensus.current.data);
+        let next_producers = status.consensus.next.as_ref().map(|next| names(&next.consensus.data));
+        let producers = attest::Producers {
+            current: &current_producers,
+            next: next_producers.as_deref(),
+        };
+        let irreversible = current.header.commitNum;
+        match input {
+            None => {}
+            Some(DeltaAttest::Receive { commits, reveal }) => {
+                attest::apply_received(rows, current.header.blockNum, irreversible, &producers, commits.as_deref(), reveal.as_ref())?;
+                current.deltaCommits = commits;
+                current.header.deltaSet = reveal;
+            }
+            Some(DeltaAttest::Produce { commits, known }) => {
+                let taken = attest::take_commits(rows, irreversible, &producers, commits)?;
+                let reveal = attest::newest_revealable(rows, &producers, &known)?;
+                if let Some(set) = &reveal {
+                    attest::apply_reveal(rows, current.header.blockNum, &producers, set)?;
+                }
+                current.deltaCommits = (!taken.is_empty()).then_some(taken);
+                current.header.deltaSet = reveal;
+            }
+        }
+        Ok(())
+    }
+
+    /// This is a block of the chain on a node that has state deltas
+    /// (`SystemContext::state_deltas`): its delta is made, and its header
+    /// names the delta of the block before it (`previous`; `None` for the
+    /// first block of a chain). Before `start`.
+    pub fn make_state_delta(&self, previous: Option<psibase::StateDeltaRef>) -> Result<()> {
+        check(!self.started.get(), "block has already been started")?;
+        self.previous_delta.set(previous);
+        let deltas = self.system_context.state_deltas.borrow().clone();
+        if let Some(deltas) = deltas {
+            *self.pending_delta.borrow_mut() = Some(deltas.begin(&self.db, self.db.get_base_revision())?);
+        }
+        Ok(())
     }
 
     fn rc(&self) -> Rc<BlockContext> {
@@ -356,8 +561,11 @@ impl BlockContext {
         let mut status = self.status()?.unwrap_or_else(default_status);
 
         let mut current = self.current.borrow_mut();
+        // A block made here has all three sections.
+        current.proofs = Some(Vec::new());
         current.header.producer = producer;
         current.header.term = term;
+        current.header.previousDelta = self.previous_delta.get();
         if let Some(head) = &status.head {
             current.header.previous = head.blockId;
             current.header.blockNum = head.header.blockNum + 1;
@@ -377,6 +585,7 @@ impl BlockContext {
         }
         // (The C++ reads `status->head` here without a check; `next` is
         // never set without a head, plan R10.)
+        let pending_before = status.head.is_some() && status.consensus.next.is_some();
         let promote = match (&status.consensus.next, &status.head) {
             (Some(next), Some(head)) => next.blockNum <= head.header.commitNum,
             _ => false,
@@ -386,6 +595,10 @@ impl BlockContext {
             status.consensus.current = next.consensus;
             if !self.is_read_only {
                 self.db.set_prev_auth_services(None)?;
+                // What the state did to its verify services while the
+                // change was pending was not announced: this block is
+                // the first that can.
+                self.services_change_due.set(self.note_all_auth_services(&status)?);
             }
         }
         if single_producer(&status) {
@@ -395,6 +608,7 @@ impl BlockContext {
         } else {
             current.header.commitNum = irreversible;
         }
+        self.apply_delta_attest(&status, &mut current, pending_before)?;
         if status.head.is_none() {
             status.consensus.next = Some(PendingConsensus {
                 consensus: Consensus::default(),
@@ -419,6 +633,44 @@ impl BlockContext {
             self.events_streamed.set(0);
             self.ui_stream.borrow_mut().take();
             self.transactions_applied.set(0);
+            self.index_event_count.set(0);
+            self.index_tx_start.set(0);
+            self.cannot_fail_count.set(0);
+            self.cannot_fail_tx_start.set(0);
+            self.cannot_fail_services.borrow_mut().clear();
+            // The index threads' settings are a row of their own
+            // (`IndexConfigRow`); absent, the defaults.
+            let index_config = self
+                .db
+                .kv_get_or_default::<psibase::IndexConfigRow, _>(psibase::IndexConfigRow::DB, &nt::index_config_key())?;
+            self.max_cannot_fail.set([
+                index_config.maxCannotFailEventsPerBlock,
+                index_config.maxCannotFailEventsPerTransaction,
+            ]);
+            self.index_record_count.set(None);
+            self.history_threaded.set(false);
+            // (read before the block's first transaction: what the block
+            // before left)
+            self.index_root_service.set(index_config.root_service());
+            // The block's index work begins with the block: the threads
+            // are given events as transactions are applied, and read
+            // their `events` databases as the block before left them.
+            *self.index.borrow_mut() = None;
+            if self.keep_ui_events.get() && !self.is_read_only {
+                let threads = self.system_context.index_threads.borrow().clone();
+                // (a thread that only tries transactions does trial runs
+                // and has no index threads of its own)
+                if let Some(threads) = threads.filter(|threads| !threads.trial_only()) {
+                    *self.index.borrow_mut() = Some(crate::index_threads::BlockIndex::begin(
+                        &threads,
+                        current.header.blockNum,
+                        current.header.time,
+                        self.db.get_base_revision(),
+                        self.is_producing.get(),
+                        index_config.root_service(),
+                    ));
+                }
+            }
             if self.keep_ui_events.get() {
                 self.begin_indexing();
             }
@@ -433,6 +685,12 @@ impl BlockContext {
 
     /// C++ `start(Block&&)`: a received block.
     pub fn start_block(&self, src: Block) -> Result<()> {
+        // What the block says of attesting delta sets is held to the
+        // rules in `start`, before anything else of the block is applied.
+        *self.delta_attest.borrow_mut() = Some(DeltaAttest::Receive {
+            commits: src.deltaCommits.clone(),
+            reveal: src.header.deltaSet,
+        });
         let status = self.start(
             Some(src.header.time),
             src.header.producer,
@@ -450,10 +708,36 @@ impl BlockContext {
                 src.header.blockNum == current.header.blockNum,
                 "block num does not match expected",
             )?;
+            src.check_sections().map_err(|e| Error::msg(e.to_string()))?;
+            // The sections wait here, whole, until `exec_all_in_block`
+            // takes them apart: nothing of the body is in the hashes yet.
             current.transactions = src.transactions;
+            current.subjectiveData = src.subjectiveData;
+            current.proofs = src.proofs;
+            // The block's record of failed events is a section of its own
+            // (doc/consensus/header-v2.md, section 10): read here, before
+            // the block's first transaction, and held to at the join.
+            current.failedEvents = src.failedEvents;
+            if let Some(record) = &current.failedEvents {
+                let (count, words) = crate::index_threads::unpack_record(record)?;
+                self.index_record_count.set(Some(count));
+                if let Some(index) = self.index.borrow_mut().as_mut() {
+                    index.follow(&words);
+                }
+            }
+            // What stands for the proofs section where it is absent. (Of
+            // a block with the section the hash is computed here.)
+            current.proofHash = src.proofHash;
+            self.received.set(true);
             let mut bytes = self.transaction_bytes.get();
             for trx in &current.transactions {
-                bytes += Self::block_bytes(trx);
+                bytes += trx.len() as u64;
+            }
+            // (A block without its proofs section is measured without
+            // them: the node that takes such blocks leaves the limit to
+            // the nodes that have the section.)
+            for proof in current.proofs.iter().flatten().flatten() {
+                bytes += proof.len() as u64;
             }
             self.transaction_bytes.set(bytes);
         }
@@ -618,8 +902,16 @@ impl BlockContext {
     /// not be filled is zero. (Plan R8: a subjective service gates an
     /// objective check. A node without local services has no such row and
     /// verifies everything.)
-    pub fn call_preverify(&self, trx: &SignedTransaction) -> Result<Vec<Checksum256>> {
-        let mut tokens = vec![[0u8; 32]; trx.proofs.len()];
+    ///
+    /// The callback is a service's: it is given a `SignedTransaction`, and
+    /// this is where one is made of the two parts for it (a copy of each,
+    /// and only in a node that has the callback).
+    pub fn call_preverify(
+        &self,
+        transaction: &psio::pssz::Nested<psibase::Transaction>,
+        proofs: &[Vec<u8>],
+    ) -> Result<Vec<Checksum256>> {
+        let mut tokens = vec![[0u8; 32]; proofs.len()];
         let writer = self.writer()?;
         let key = psio::to_key(&nt::notify_key(nt::notify_type::PREVERIFY_TRANSACTION));
         let Some(data) = self.system_context.shared_database.kv_get_subjective(
@@ -636,7 +928,11 @@ impl BlockContext {
         let row: NotifyRow = psio::from_pssz_trusted(&data);
         let old_is_producing = self.is_producing.replace(true);
         let this = self.rc();
-        let raw_data = psio::to_pssz(&(trx.clone(),));
+        let raw_data = psio::to_pssz(&(SignedTransaction {
+            transaction: transaction.clone(),
+            proofs: proofs.to_vec(),
+            subjectiveData: None,
+        },));
         for a in &row.actions {
             if a.sender != AccountNumber::default() || !a.rawData.is_empty() {
                 continue;
@@ -764,11 +1060,6 @@ impl BlockContext {
         Ok(found)
     }
 
-    pub fn make_transaction_merkle(&self) -> Result<Checksum256> {
-        psibase::trx_merkle_root(&self.current.borrow().transactions)
-            .map_err(|e| Error::msg(e.to_string()))
-    }
-
     /// Completes the header, writes the status row, the block and its proof,
     /// and stores the state as the revision of the block's id.
     pub fn write_revision(
@@ -784,18 +1075,79 @@ impl BlockContext {
         )?;
         self.active.set(false);
 
+        // The join (events.md PB-E6, index-billing.md PB-I3): before
+        // anything of the header is decided, this thread waits until
+        // every index thread has finished the block's events, and takes
+        // from each its `events` tree, the events that failed and its
+        // root.
+        let index_count = self.index_event_count.get();
+        let joined = match self.index.borrow_mut().take() {
+            Some(index) => {
+                // A block removes erased rows of the tables of failed
+                // events (consensus), so a thread whose table has one in
+                // the state of the block before works in this block even
+                // without an event. Read here, from that state.
+                let now = self.current.borrow().header.time;
+                let mut removes = [false; crate::index_threads::NUM_INDEX_THREADS];
+                for (thread, removes) in removes.iter_mut().enumerate().skip(1) {
+                    *removes = crate::index_threads::has_erased(&self.db, thread, now)?;
+                }
+                Some(index.join(index_count, removes)?)
+            }
+            None => None,
+        };
+        if let Some(joined) = &joined {
+            log::debug!(target: "psinode",
+                "Index threads joined in {} us ({index_count} index requests)",
+                joined.waited.as_micros());
+            // The threads' writes to `events1` to `events3` enter the
+            // block's write log here: after the join, before the delta
+            // is closed (doc/consensus/state-deltas.md, section 14).
+            for records in &joined.logs {
+                self.db.append_write_log(records);
+            }
+        }
+
         let Some(mut status) = self.status()? else {
             return Err(Error::msg("missing status record"));
         };
 
         let mut current = self.current.borrow_mut();
-        update_auth_services(
-            &self.db,
-            &mut status,
-            &mut current,
-            &self.modified_auth_accounts.borrow(),
-            &self.removed_code.borrow(),
-        )?;
+        // The record of failed events (PB-E9) is a section of the block
+        // (`Block::failedEvents`; doc/consensus/header-v2.md, section 10),
+        // written here, at the join, and covered by the execution hash.
+        // Present exactly when an index request of the block failed.
+        // (Where nothing indexes, a tool, no event is marked and a
+        // block's section is taken as it came.)
+        if self.is_producing.get() {
+            current.failedEvents = joined.as_ref().and_then(|joined| joined.record.clone());
+        } else {
+            check(
+                match self.index_record_count.get() {
+                    Some(count) => count == index_count,
+                    // No section: no index request of the block failed.
+                    // (The threads refuse a failure the section does not
+                    // mark; here, that the block has none.)
+                    None => current.failedEvents.is_none(),
+                },
+                "the block's record of failed events does not match its index requests",
+            )?;
+        }
+        // A change of consensus changes one thing (header-v2.md, L5):
+        // with a change pending, or with a change of the producers
+        // asked for in this block, the verify services of the state are
+        // not announced. The first block after the change has ended
+        // announces them (`note_all_auth_services`). The genesis block
+        // sets both.
+        if self.is_genesis_block.get() || status.consensus.next.is_none() {
+            update_auth_services(
+                &self.db,
+                &mut status,
+                &mut current,
+                &self.modified_auth_accounts.borrow(),
+                &self.removed_code.borrow(),
+            )?;
+        }
 
         if let Some(next) = &mut status.consensus.next {
             if next.blockNum == status.current.blockNum {
@@ -808,6 +1160,9 @@ impl BlockContext {
                         auth: Claim::default(),
                         finality: None,
                     });
+                }
+                if !self.is_genesis_block.get() {
+                    crate::header_validation::check_consensus_change(&status.consensus.current, &next.consensus)?;
                 }
                 current.header.newConsensus = Some(next.consensus.clone());
                 status.current.newConsensus = Some(next.consensus.clone());
@@ -863,11 +1218,62 @@ impl BlockContext {
         let consensus_state = psibase::sha256(&psio::to_pssz(&status.consensus));
         current.header.consensusState = consensus_state;
         status.current.consensusState = consensus_state;
-        let trx_merkle_root = psibase::trx_merkle_root(&current.transactions)
+        // Nothing of the body is hashed here: the two hashes were fed
+        // as each transaction joined the block. What is hashed is the two
+        // of them, 64 bytes.
+        current
+            .check_sections()
             .map_err(|e| Error::msg(e.to_string()))?;
-        current.header.trxMerkleRoot = trx_merkle_root;
-        status.current.trxMerkleRoot = trx_merkle_root;
+        let trx_hash = if let Some(checked) = self.checked_trx_hash.get() {
+            // The sections were hashed when the block arrived, and are
+            // the ones that were executed here: `proofHash` is the
+            // block's and `trxHash` the header's.
+            checked
+        } else {
+            let hashes = self.hashes.borrow();
+            if current.proofs.is_some() {
+                let proof_hash = hashes.proof_hash();
+                // A received block says what the hash of its proofs is:
+                // it goes on to peers as it came, and to those that take
+                // it without the section that member is all they get.
+                check(
+                    !self.received.get() || current.proofHash == proof_hash,
+                    "proofHash is not the hash of the proofs section",
+                )?;
+                current.proofHash = proof_hash;
+            }
+            // (Without the section, `proofHash` is the one the block came
+            // with: if it is not the hash the producer made the header
+            // with, the id below is not the block's.)
+            // The section of failed events comes after the last
+            // transaction, and only now is it known (the join is above).
+            // The commits to delta sets come after it.
+            let execution_hash = if current.failedEvents.is_some() || current.deltaCommits.is_some() {
+                let mut with_sections = hashes.clone();
+                if let Some(record) = &current.failedEvents {
+                    with_sections.push_failed_events(record);
+                }
+                if let Some(commits) = &current.deltaCommits {
+                    with_sections.push_delta_commits(&psio::to_pssz(commits));
+                }
+                with_sections.execution_hash()
+            } else {
+                hashes.execution_hash()
+            };
+            psibase::trx_hash_of(&execution_hash, &current.proofHash)
+        };
+        current.header.trxHash = trx_hash;
+        status.current.trxHash = trx_hash;
         current.header.eventMerkleRoot = status.current.eventMerkleRoot;
+        // On a chain that names a root service
+        // (`IndexConfigRow::eventRootService`) the header's event root is the
+        // last root that service reported in this block, read after the
+        // join (PB-E5, PB-E6); zero when it reported none. On a chain
+        // without one the root is the status row's, as before.
+        if let Some(root) = joined.as_ref().and_then(|joined| joined.root) {
+            current.header.eventMerkleRoot = root;
+            status.current.eventMerkleRoot = root;
+        }
 
         // Also calculates blockId
         let mut head = BlockInfo::new(current.header.clone());
@@ -890,9 +1296,51 @@ impl BlockContext {
 
         self.db.kv_put(StatusRow::DB, &nt::status_key(), &status)?;
 
-        // TODO (C++): avoid repacking
+        // The block log holds the block in its stored form, written here
+        // with every part as it is: this thread does not compress. The
+        // worker does, afterwards, and rows it has finished are replaced
+        // here, in this block's commit (`block_compressor`).
+        // A block that came in compressed parts, or that a peer's sender
+        // had compressed already, has its row: it is written once, as it
+        // is kept (the same bytes that are sent on).
+        let stored = std::time::Instant::now();
+        let kept = self
+            .system_context
+            .block_compressor
+            .borrow()
+            .as_ref()
+            .and_then(|compressor| compressor.row(&block_id))
+            .filter(|row| {
+                psibase::stored_parts(row).is_ok_and(|parts| (parts[2].0 != psibase::PART_ABSENT) == current.proofs.is_some())
+                    && psibase::stored_header(row).is_ok_and(|header| header == current.header)
+            });
+        let was_kept = kept.is_some();
+        // P: a block that was received and has no kept row is stored as
+        // the bytes that came (the fork database made the row of them):
+        // its header and parts are not packed again.
+        let received = || {
+            self.system_context
+                .received_row
+                .borrow()
+                .as_ref()
+                .filter(|(id, row)| {
+                    *id == block_id
+                        && psibase::stored_parts(row).is_ok_and(|parts| (parts[2].0 != psibase::PART_ABSENT) == current.proofs.is_some())
+                        && psibase::stored_block_id(row).is_ok_and(|id| id == block_id)
+                })
+                .map(|(_, row)| row.clone())
+        };
+        let row = kept
+            .or_else(received)
+            .unwrap_or_else(|| std::sync::Arc::new(psibase::to_stored_with(&current, None)));
         self.db
-            .kv_put(DbId::BlockLog, &current.header.blockNum, &*current)?;
+            .kv_put_raw(DbId::BlockLog, &psio::to_key(&current.header.blockNum), &row)?;
+        if was_kept {
+            crate::block_store_stats::written_as_kept(stored.elapsed(), row.len());
+        } else {
+            crate::block_store_stats::written(stored.elapsed(), row.len());
+        }
+        self.replace_compressed_rows(current.header.blockNum)?;
         let proof = prover.prove(&BlockSignatureInfo::new(&block_id).data, claim)?;
         self.db
             .kv_put(DbId::BlockProof, &current.header.blockNum, &proof)?;
@@ -911,9 +1359,28 @@ impl BlockContext {
         }
         called?;
 
-        // The block waits for its history index and stores the tree the
-        // indexer built beside the state. What this context wrote to that
-        // database itself goes on top of it.
+        // The trees the index threads built become the block's. Only
+        // now: everything the block ran, its onBlock callbacks included,
+        // read the `events` databases as the block before left them.
+        if let Some(joined) = joined {
+            for thread in 1..crate::index_threads::NUM_INDEX_THREADS {
+                if let Some(revision) = &joined.revisions[thread] {
+                    self.db.adopt_events(thread as u32, revision)?;
+                }
+            }
+            if self.history_threaded.replace(false) {
+                // (What this context wrote to `writeOnly` itself goes on
+                // top of the tree thread 0 built, as before.)
+                if let Some(revision) = &joined.revisions[0] {
+                    self.db.adopt_root(DbId::WriteOnly, revision)?;
+                }
+            }
+            *self.index_result.borrow_mut() = Some((joined.root, joined.waited));
+        }
+
+        // Without index threads: the block waits for its history index
+        // and stores the tree the indexer built beside the state. What
+        // this context wrote to that database itself goes on top of it.
         if self.indexing.replace(false) {
             let indexer = self.system_context.event_indexer.borrow().clone();
             if let Some(indexer) = indexer {
@@ -941,11 +1408,59 @@ impl BlockContext {
         let Some(session) = self.session.borrow_mut().take() else {
             return Err(Error::msg("Session ended; can not create revision"));
         };
-        if self.store_revision.get() {
-            Ok((session.write_revision(&block_id)?, block_id))
+        let revision_started = std::time::Instant::now();
+        let revision = if self.store_revision.get() {
+            session.write_revision(&block_id)?
         } else {
-            Ok((session.finish_revision(&block_id)?, block_id))
+            session.finish_revision(&block_id)?
+        };
+        // The block is written: its row goes to the worker (the buffer is
+        // shared with it, not copied).
+        if let Some(compressor) = &*self.system_context.block_compressor.borrow() {
+            if compressor.rows && !was_kept && crate::block_compressor::wants_compressing(&row) {
+                compressor.submit(block_num, block_id, row);
+            }
         }
+        crate::fork_db::BLOCK_PHASES.with(|phases| {
+            // (a measurement; a received block's close, phase 4, includes it)
+            let mut all = phases.get();
+            all[5] += revision_started.elapsed();
+            phases.set(all);
+        });
+        // The block is closed: the delta thread has the last of its
+        // writes and is told its id. Nothing is waited for.
+        if let Some(delta) = self.pending_delta.borrow_mut().take() {
+            delta.close(&block_id);
+        }
+        Ok((revision, block_id))
+    }
+
+    /// Replaces, in the revision being written, the rows the worker has
+    /// finished: each only if the row at its number here is that block's,
+    /// still as it was written (`block_compressor::replace`). Never waits.
+    fn replace_compressed_rows(&self, now: BlockNum) -> Result<()> {
+        use crate::block_compressor::{replace, Replace};
+        use crate::block_store_stats as stats;
+        let compressor = self.system_context.block_compressor.borrow();
+        let Some(compressor) = &*compressor else {
+            return Ok(());
+        };
+        while let Some(done) = compressor.finished() {
+            let started = std::time::Instant::now();
+            let key = psio::to_key(&done.num);
+            let existing = self.db.kv_get_raw(DbId::BlockLog, &key)?;
+            match replace(existing.as_deref(), &done) {
+                Replace::Yes => {
+                    let row = done.row.as_ref().expect("a row to store");
+                    self.db.kv_put_raw(DbId::BlockLog, &key, &row[..])?;
+                    stats::replaced(done.before, row.len(), now.saturating_sub(done.num), started.elapsed());
+                }
+                Replace::NotShrunk => stats::not_shrunk(),
+                Replace::AlreadyCompressed => {}
+                Replace::Missing | Replace::AnotherBlock => stats::dropped(stats::Dropped::Fork),
+            }
+        }
+        Ok(())
     }
 
     /// C++ `beginIndexing` (a tester calls it itself, once the block is
@@ -954,10 +1469,27 @@ impl BlockContext {
     /// (`SystemContext::event_indexer`). The fork database asks for it
     /// with `keep_ui_events`, for every block it builds or applies.
     pub fn begin_indexing(&self) {
-        if self.indexing.get()
-            || self.is_read_only
-            || self.system_context.event_indexer.borrow().is_none()
-        {
+        if self.indexing.get() || self.history_threaded.get() || self.is_read_only {
+            return;
+        }
+        // With index threads the history index is thread 0's, fed while
+        // the block is built.
+        let threaded = self
+            .system_context
+            .index_threads
+            .borrow()
+            .as_ref()
+            .is_some_and(|threads| threads.threaded());
+        if threaded {
+            if let Some(index) = self.index.borrow_mut().as_mut() {
+                if self.db.defer_fold(DbId::WriteOnly).is_ok() {
+                    index.history_threaded = true;
+                    self.history_threaded.set(true);
+                }
+                return;
+            }
+        }
+        if self.system_context.event_indexer.borrow().is_none() {
             return;
         }
         // This context's own changes to the history database stay aside
@@ -1027,14 +1559,37 @@ impl BlockContext {
         error_context: Option<&BlockContext>,
         token: &Checksum256,
     ) -> (TransactionTrace, Result<()>) {
-        let id = psibase::sha256(trx.transaction.bytes());
+        self.verify_proof_of(
+            trx.transaction.bytes(),
+            &trx.proofs,
+            i,
+            watchdog_limit,
+            error_context,
+            token,
+        )
+    }
+
+    /// The same for a transaction that is in a block's sections: the
+    /// packed transaction and its entry of the proofs section, borrowed.
+    /// The verify service is given the claim and the proof in its action;
+    /// nothing else of the transaction reaches it.
+    pub fn verify_proof_of(
+        &self,
+        transaction: &[u8],
+        proofs: &[Vec<u8>],
+        i: usize,
+        watchdog_limit: Option<std::time::Duration>,
+        error_context: Option<&BlockContext>,
+        token: &Checksum256,
+    ) -> (TransactionTrace, Result<()>) {
+        let id = psibase::sha256(transaction);
         let mut trace = TransactionTrace {
             action_traces: Vec::new(),
             error: None,
         };
         let result = (|| -> Result<()> {
             self.check_active()?;
-            let Some(act) = psibase::make_verify_for(trx, &id, i) else {
+            let Some(act) = psibase::make_verify_of(transaction, proofs, &id, i) else {
                 return Err(Error::msg("proofs and claims must have same size"));
             };
             if *token != [0u8; 32] {
@@ -1050,7 +1605,11 @@ impl BlockContext {
                     return Ok(());
                 }
             }
-            let t = TransactionContext::new(&self.rc(), trx.clone(), DbMode::verify());
+            let t = TransactionContext::new(
+                &self.rc(),
+                Rc::new(SignedTransaction::default()),
+                DbMode::verify(),
+            );
             if let Some(limit) = watchdog_limit {
                 t.set_watchdog(limit);
             }
@@ -1076,10 +1635,24 @@ impl BlockContext {
     /// A producer adds a transaction to the block it is building.
     pub fn push_transaction(
         &self,
-        mut trx: SignedTransaction,
+        trx: SignedTransaction,
         enable_undo: bool,
         commit: bool,
     ) -> (TransactionTrace, Result<()>) {
+        let (trace, result, _) = self.push_shared(Rc::new(trx), enable_undo, commit);
+        (trace, result)
+    }
+
+    /// [`Self::push_transaction`] for a transaction the caller shares with
+    /// the verification of its proofs. Nothing of it is copied: it is
+    /// executed where it is and, applied, taken apart into the block's
+    /// sections. If it did not join the block it comes back.
+    pub fn push_shared(
+        &self,
+        trx: Rc<SignedTransaction>,
+        enable_undo: bool,
+        commit: bool,
+    ) -> (TransactionTrace, Result<()>, Option<Rc<SignedTransaction>>) {
         if trx.subjectiveData.is_some() {
             return (
                 TransactionTrace {
@@ -1089,20 +1662,53 @@ impl BlockContext {
                 Err(Error::msg(
                     "Subjective data should be set by the block producer",
                 )),
+                Some(trx),
             );
         }
-        let shared = Rc::new(trx.clone());
-        let (trace, result) = self.exec(&shared, enable_undo, commit);
+        let (trace, result) = self.exec(&trx, enable_undo, commit);
         match result {
             Ok(subjective_data) => {
+                // The execution has let go of it; a caller that kept a
+                // share pays for a copy.
+                let mut trx = Rc::try_unwrap(trx).unwrap_or_else(|shared| (*shared).clone());
                 trx.subjectiveData = Some(subjective_data);
                 self.transaction_bytes
                     .set(self.transaction_bytes.get() + Self::block_bytes(&trx));
-                self.current.borrow_mut().transactions.push(trx);
-                (trace, Ok(()))
+                self.append(trx);
+                (trace, Ok(()), None)
             }
-            Err(e) => (trace, Err(e)),
+            Err(e) => (trace, Err(e), Some(trx)),
         }
+    }
+
+    /// The one place a transaction joins the block: its three parts are
+    /// moved to the ends of the three sections and fed to the header's
+    /// two hashes. Called when the transaction has been applied, so what
+    /// failed, was deferred or was undone is in neither.
+    fn append(&self, trx: SignedTransaction) {
+        let mut current = self.current.borrow_mut();
+        if self.checked_trx_hash.get().is_none() {
+            let mut hashes = self.hashes.borrow_mut();
+            hashes.push_transaction(
+                trx.transaction.bytes(),
+                trx.subjectiveData.as_deref().unwrap_or_default(),
+            );
+            if current.proofs.is_some() {
+                hashes.push_proofs(&trx.proofs);
+            }
+        }
+        current.push(trx);
+    }
+
+    /// For a received block (`start_block`) whose sections the caller has
+    /// held to the header's `trxHash` already, with `proofHash` and the
+    /// proofs section (`psibase::body_matches_header`): executing it
+    /// hashes nothing of the body a second time. Every transaction of the
+    /// sections is executed or the block fails, so the body in the block
+    /// that is written is the body that was checked.
+    pub fn body_was_checked(&self, trx_hash: Checksum256) {
+        debug_assert!(self.received.get());
+        self.checked_trx_hash.set(Some(trx_hash));
     }
 
     /// What a transaction counts for against maxBlockSize: its packed size
@@ -1146,30 +1752,29 @@ impl BlockContext {
                 Err(Error::msg("Missing subjective data")),
             );
         }
-        let shared = Rc::new(trx.clone());
+        let shared = Rc::new(trx);
         let (trace, result) = self.exec(&shared, false, true);
         if result.is_ok() {
-            self.current.borrow_mut().transactions.push(trx);
+            self.append(Rc::try_unwrap(shared).unwrap_or_else(|shared| (*shared).clone()));
         }
         (trace, result.map(|_| ()))
     }
 
+    /// Executes the transactions of a received block (`start_block`). The
+    /// sections are taken apart, each transaction is executed where it is,
+    /// and applied it goes back into the sections and into the hashes:
+    /// the bytes of the body are read once, by SHA-256, and copied nowhere.
     // TODO (C++): call callStartBlock() here? caller's responsibility?
     // TODO (C++): caller needs to verify proofs
     pub fn exec_all_in_block(&self) -> Result<()> {
-        let transactions: Vec<Rc<SignedTransaction>> = self
-            .current
-            .borrow()
-            .transactions
-            .iter()
-            .cloned()
-            .map(Rc::new)
-            .collect();
-        for trx in &transactions {
-            check(trx.subjectiveData.is_some(), "Missing subjective data")?;
-            let (trace, result) = self.exec(trx, false, true);
+        let transactions: Vec<SignedTransaction> =
+            self.current.borrow_mut().take_transactions().collect();
+        for trx in transactions {
+            let shared = Rc::new(trx);
+            let (trace, result) = self.exec(&shared, false, true);
             self.transaction_traces.borrow_mut().push(trace);
             result?;
+            self.append(Rc::try_unwrap(shared).unwrap_or_else(|shared| (*shared).clone()));
         }
         Ok(())
     }
@@ -1193,6 +1798,12 @@ impl BlockContext {
         // transaction: the buffer is cut back to it unless the transaction
         // is committed.
         let events_before = self.events.borrow().len();
+        let index_before = self.index_event_count.get();
+        let index_mark = self.index.borrow().as_ref().map(|index| index.mark());
+        self.index_tx_start.set(index_before);
+        self.index_gas_stated.set(0);
+        let cannot_fail_before = self.cannot_fail_count.get();
+        self.cannot_fail_tx_start.set(cannot_fail_before);
         let result = (|| -> Result<Vec<Vec<u8>>> {
             self.check_active()?;
             *self.deferral.borrow_mut() = None;
@@ -1235,10 +1846,7 @@ impl BlockContext {
                     }
                     if !self.is_producing.get() {
                         let recorded = trx.subjectiveData.as_ref().map_or(0, |s| s.len());
-                        check(
-                            t.next_subjective_read.get() == recorded,
-                            "transaction has unread subjective data",
-                        )?;
+                        check(t.next_subjective_read.get() == recorded, "transaction has unread subjective data")?;
                     }
                     Ok(std::mem::take(&mut *t.subjective_data.borrow_mut()))
                 })();
@@ -1263,6 +1871,11 @@ impl BlockContext {
                     session.commit()?;
                 }
                 reached_commit = true;
+                // Its index requests and history events are the index
+                // threads' from here: one store per log that grew.
+                if let Some(index) = self.index.borrow_mut().as_mut() {
+                    index.publish()?;
+                }
                 // The transaction is applied: its events are known. THE
                 // one call of the event stream on this thread: a push onto
                 // a channel (`ui_event_stream.rs`).
@@ -1272,6 +1885,15 @@ impl BlockContext {
             }
             Ok(result)
         })();
+        if !reached_commit {
+            // Not in the block: its index requests are forgotten and
+            // their numbers are the next transaction's.
+            self.index_event_count.set(index_before);
+            self.cannot_fail_count.set(cannot_fail_before);
+            if let (Some(index), Some(mark)) = (self.index.borrow_mut().as_mut(), &index_mark) {
+                index.rollback(mark);
+            }
+        }
         if result.is_err() {
             if let Some(why) = self.deferral.borrow_mut().take() {
                 // Not a result of the transaction: no error in the trace,
@@ -1324,6 +1946,12 @@ impl BlockContext {
         }
         count[k] += 1;
         self.event_count.set(count);
+        // To index thread 0, if the history index is built there.
+        if kind == crate::event_indexer::EVENT_KIND_HISTORY && self.history_threaded.get() {
+            if let Some(index) = self.index.borrow_mut().as_mut() {
+                index.emit_history(service, event);
+            }
+        }
         // One copy, into the block's buffer, if a reader wants it: a tool
         // that prints events, the history indexer, the node's hub.
         if self.system_context.keep_events
@@ -1337,6 +1965,168 @@ impl BlockContext {
             });
         }
         Ok(())
+    }
+
+    /// How many of the block's index requests index thread `thread` has
+    /// finished so far, by the number after its last one (0: none; `None`:
+    /// the node has no index threads). The thread works while the block is
+    /// built; nothing waits for it before the join.
+    pub fn index_progress(&self, thread: usize) -> Option<u32> {
+        self.index.borrow().as_ref().map(|index| index.progress(thread))
+    }
+
+    /// When the block being produced must be closed: from now on a
+    /// transaction from the queue is put off if an index thread cannot be
+    /// expected to finish its requests in time (`BlockIndex::emit`).
+    pub fn set_index_deadline(&self, deadline: std::time::Instant) {
+        if let Some(index) = self.index.borrow_mut().as_mut() {
+            index.deadline = Some(deadline);
+        }
+    }
+
+    /// The time allowed for what index thread `thread` was given in this
+    /// block and has not finished (`BlockIndex::backlog_ns`).
+    pub fn index_backlog_ns(&self, thread: usize) -> Option<u64> {
+        self.index.borrow_mut().as_mut().map(|index| index.backlog_ns(thread))
+    }
+
+    /// The trial run of the index requests made since
+    /// [`BlockContext::trial_index`] was set, by this thread's
+    /// `IndexThreads` (`IndexThreads::trial`). Nothing where this context
+    /// has none, or none were made.
+    pub fn run_trial_index(&self) -> Result<Vec<crate::index_threads::Sample>> {
+        let requests = self.trial_index.borrow_mut().take().unwrap_or_default();
+        let threads = self.system_context.index_threads.borrow().clone();
+        let (Some(threads), false) = (threads, requests.is_empty()) else {
+            return Ok(Vec::new());
+        };
+        let current = self.current.borrow();
+        threads.trial(self.db.get_base_revision(), current.header.blockNum, current.header.time, &requests)
+    }
+
+    /// For a test of a node that follows: this block is built as by a
+    /// producer that holds itself to other limits than the chain's.
+    #[doc(hidden)]
+    pub fn max_cannot_fail_for_test(&self, per_block: u32, per_transaction: u32) {
+        self.max_cannot_fail.set([per_block, per_transaction]);
+    }
+
+    /// For the test of `tests/data/index-refusal-vectors.txt`: the block
+    /// is taken to hold `events` index requests, `events_by_transaction`
+    /// of them made by the transaction being executed, and of those
+    /// `cannot_fail` and `cannot_fail_by_transaction` to the thread of the
+    /// services that cannot fail.
+    #[doc(hidden)]
+    pub fn index_counts_for_test(&self, events: u32, events_by_transaction: u32, cannot_fail: u32, cannot_fail_by_transaction: u32) {
+        self.index_event_count.set(events);
+        self.index_tx_start.set(events - events_by_transaction);
+        self.cannot_fail_count.set(cannot_fail);
+        self.cannot_fail_tx_start.set(cannot_fail - cannot_fail_by_transaction);
+    }
+
+    /// An index request of the transaction being executed (`indexEvent`):
+    /// numbers it and logs it for its index thread. Returns the event's
+    /// number in the block. Fails if the block cannot take it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit_index_event(
+        &self,
+        emitter: AccountNumber,
+        gas: u64,
+        thread: u32,
+        service: AccountNumber,
+        key: &[u8],
+        value: Option<&[u8]>,
+    ) -> Result<u32> {
+        let count = self.index_event_count.get();
+        if count >= crate::index_threads::MAX_BLOCK_INDEX_EVENTS {
+            // As for the other events: a producer offers the transaction
+            // again in a later block unless it is over the limit alone.
+            if self.defer_uncompiled_code.get()
+                && count - self.index_tx_start.get() < crate::index_threads::MAX_BLOCK_INDEX_EVENTS
+            {
+                let why = "the block has no room for the transaction's index requests";
+                *self.deferral.borrow_mut() = Some(why.into());
+                return Err(Error::Deferred(why.into()));
+            }
+            return Err(Error::msg(
+                "transaction exceeds the index requests a block may hold",
+            ));
+        }
+        // One thread is for the services that cannot fail, and they are
+        // indexed nowhere else. What a service is, is what it was when
+        // the block began: the state its index thread reads its code
+        // from. So a flag set or taken away in a block holds from the
+        // next block on, like the code itself.
+        let known = self.cannot_fail_services.borrow().get(&service).copied();
+        let trusted = match known {
+            Some(trusted) => trusted,
+            None => {
+                let parent = Database::new(self.system_context.shared_database.clone(), self.db.get_base_revision());
+                let trusted = {
+                    let _session = parent.start_read()?;
+                    parent
+                        .kv_get::<CodeRow, _>(CodeRow::DB, &nt::code_key(service))?
+                        .is_some_and(|row| row.flags & CodeRow::INDEX_CANNOT_FAIL != 0)
+                };
+                self.cannot_fail_services.borrow_mut().insert(service, trusted);
+                trusted
+            }
+        };
+        if thread == psibase::IndexConfigRow::CANNOT_FAIL_INDEX_THREAD {
+            check(
+                trusted,
+                "only an index service that cannot fail is indexed on the thread of the services that cannot fail",
+            )?;
+            let [per_block, per_transaction] = self.max_cannot_fail.get();
+            let made = self.cannot_fail_count.get();
+            let by_transaction = made - self.cannot_fail_tx_start.get();
+            if by_transaction >= per_transaction {
+                return Err(Error::msg(format!(
+                    "transaction exceeds maxCannotFailEventsPerTransaction ({per_transaction}): the index requests a transaction may make to the services that cannot fail"
+                )));
+            }
+            if made >= per_block {
+                // As above: a producer offers it again in a later block,
+                // unless it is over the limit alone.
+                if self.defer_uncompiled_code.get() && by_transaction < per_block {
+                    let why = "the block has no room for the transaction's index requests to the services that cannot fail";
+                    *self.deferral.borrow_mut() = Some(why.into());
+                    return Err(Error::Deferred(why.into()));
+                }
+                return Err(Error::msg(format!(
+                    "block exceeds maxCannotFailEventsPerBlock ({per_block}): the index requests a block may make to the services that cannot fail"
+                )));
+            }
+            self.cannot_fail_count.set(made + 1);
+        } else {
+            check(
+                !trusted,
+                "an index service that cannot fail is indexed on the thread of the services that cannot fail only",
+            )?;
+        }
+        let request = || crate::index_threads::IndexRequest {
+            event_num: count,
+            trx_num: self.transactions_applied.get(),
+            emitter,
+            service,
+            gas,
+            key: key.to_vec(),
+            value: value.map(<[u8]>::to_vec),
+        };
+        if let Some(index) = self.index.borrow_mut().as_mut() {
+            if let Err(e) = index.emit(thread as usize, request(), self.defer_uncompiled_code.get()) {
+                if let Error::Deferred(why) = &e {
+                    *self.deferral.borrow_mut() = Some(why.clone());
+                }
+                return Err(e);
+            }
+        } else if let Some(trial) = self.trial_index.borrow_mut().as_mut() {
+            trial.push((thread as usize, request()));
+        }
+        self.index_event_count.set(count + 1);
+        // (thread 1 states none: `gas` is 0 there)
+        self.index_gas_stated.set(self.index_gas_stated.get().saturating_add(gas));
+        Ok(count)
     }
 
     /// Hands the events emitted since the last transaction that was handed
@@ -1394,6 +2184,26 @@ impl BlockContext {
             None => BlockTime::default(),
         })
     }
+}
+
+/// The verify services of the state against those of `consensus`, with
+/// nothing known of what changed: whether they differ.
+fn auth_services_differ(
+    db: &Database,
+    consensus: &Consensus,
+    modified_auth_accounts: &BTreeSet<AccountNumber>,
+    removed_code: &BTreeSet<CodeByHashKeyType>,
+) -> Result<bool> {
+    let mut status = StatusRow {
+        consensus: JointConsensus {
+            current: consensus.clone(),
+            next: None,
+        },
+        ..default_status()
+    };
+    let mut block = Block::default();
+    update_auth_services(db, &mut status, &mut block, modified_auth_accounts, removed_code)?;
+    Ok(status.consensus.next.is_some())
 }
 
 /// C++ `updateAuthServices`: computes the list of verify services from the
@@ -1500,7 +2310,8 @@ fn update_auth_services(
         vmOptions: proof_wasm_config.vmOptions,
     };
 
-    // Check for changes and update the consensus field
+    // Check for changes and update the consensus field. (A consensus is
+    // pending here in the genesis block alone: `write_revision`.)
     if modified_auth_services != current_auth_services || old_wasm_config != new_wasm_config {
         current.header.authCode = Some(auth_code);
         match &mut status.consensus.next {
