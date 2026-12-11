@@ -31,11 +31,13 @@ apps/signing/
 - **A deploy registers no schema**, so `psibase push` with JSON arguments
   (which is how the daemon publishes) works only after the account has
   sent `packages.setSchema` itself; `tests/walk.sh` does that as a step.
-- **The daemon reads with no session**, so on a network that asks who is
-  asking, the account must make its host public (`http.setPublic`), which
-  shows its pending requests to anyone, and the daemon's psibase command
-  must go through the provider's own node's socket (`cli_proxy`). A daemon
-  that signs in as the provider is not built.
+- **The daemon reads with no session.** On a network that asks who is
+  asking, `/snapshot` is answered only if `signhash` has made its host
+  public (`http.setPublic`), which shows every provider's pending requests
+  (digests and public keys) to anyone. `tests/walk.sh` does that on its
+  throw-away development chain ONLY; it is not what the app does when it is
+  deployed, and whether the host is ever public is the owner's decision.
+  See "A daemon that signs in" below for the alternative.
 - **The daemon is an outside program** run by each provider; nothing in
   the folder installs or starts it.
 - **The icon is a placeholder mark** (the store has drawn none for it).
@@ -116,3 +118,27 @@ of its psibase account key (`auth_key_path`), the deployment identity and
 the journal's path. Publication is signed with the provider's own account
 key. The configuration holds no Bitcoin or Ethereum setting: the daemon
 signs digests and knows nothing of what they are for.
+
+## A daemon that signs in (not built)
+
+What it would take for the daemon to read as the provider, so that the
+host need not be public:
+
+1. **The daemon signs in.** It already holds the provider's psibase account
+   key (`auth_key_path`). At start, and again when the token expires, it
+   asks the node for a session for that account at `signhash`'s host, the
+   way `clpsi login` does (a signed sign-in transaction answered with a
+   token), and sends the token with each `/snapshot` request.
+2. **The query service answers a provider only about itself.** `serveSys`
+   is given the signed-in `user`; `/snapshot?provider=X` is answered only
+   when `user` is `X`, and refused for anyone else, a visitor included.
+3. **Nothing public.** `http.setPublic` is not sent; the walk drops that
+   step and signs the daemon in.
+4. **The psibase command the daemon publishes with** goes on using the
+   provider's key; it needs the service's schema, which a deploy does not
+   register yet (today: `packages.setSchema`, or the node's own socket
+   through `cli_proxy`).
+
+Size: the sign-in and token refresh in `offchain/daemon` (the part that
+needs care: a native program holding a session), a three-line check in
+`query/src/lib.rs`, one test of the refusal, and the walk.
