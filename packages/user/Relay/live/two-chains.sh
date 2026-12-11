@@ -100,6 +100,23 @@ boot() { # name host port
         echo "chain $name: a change of consensus did not end; see $dir/node.log" >&2; return 1
     }
     settled
+    # A PRODUCER'S KEY IS PROVEN BEFORE IT IS SET (gofractally/psibase#2484):
+    # the Producers service takes a producer with a key into a set only if
+    # that account registered that key as a candidate, with the proof that
+    # it holds it. The node that holds the key makes the proof for the
+    # account (POST /native/admin/keys/prove), and the account sends it
+    # (producers.regCandidate). Called for each producer with a key that a
+    # change of producers names.
+    candidate() { # account claim
+        local who=$1 what=$2 proof
+        proof=$(curl -sS --unix-socket "$dir/socket" "http://x-admin.$host/native/admin/keys/prove" \
+            -H 'Content-Type: application/json' -d "{\"account\":\"$who\",\"claim\":$what}" 2> "$dir/prove-$who.log" |
+            tee -a "$dir/prove-$who.log" | python3 -c "import json,sys;print(json.load(sys.stdin)['proof'])" 2>/dev/null) ||
+            { echo "the node of chain $name did not prove the key of $who; see $dir/prove-$who.log" >&2; return 1; }
+        echo "[{\"sender\":\"$who\",\"service\":\"producers\",\"method\":\"regCandidate\",\"data\":{\"endpoint\":\"\",\"claim\":$what,\"proof\":\"$proof\"}}]" |
+            P push $api - > "$dir/candidate-$who.log" 2>&1 ||
+            { echo "registering the key of $who on chain $name failed; see $dir/candidate-$who.log" >&2; return 1; }
+    }
     # The range length, then BFT with the one producer. Each is an act of an
     # account of the chain's own, which answers to the producer's key.
     # (Billing is on: a transaction is paid for by the sender of its first
@@ -108,6 +125,7 @@ boot() { # name host port
     local first='{"sender":"prod","service":"relay","method":"chainId","data":{}}'
     echo "[$first,{\"sender\":\"merkle\",\"service\":\"merkle\",\"method\":\"setRange\",\"data\":{\"length\":$RANGE}}]" |
         P push $api --sign "$dir/block.key" - > "$dir/range.log" 2>&1 || { echo "setting the range length on chain $name failed; see $dir/range.log" >&2; }
+    candidate prod "$claim" || true
     echo "[$first,{\"sender\":\"producers\",\"service\":\"producers\",\"method\":\"setConsensus\",\"data\":{\"consensus\":{\"BftConsensus\":{\"producers\":[{\"name\":\"prod\",\"auth\":$claim}]}}}}]" |
         P push $api --sign "$dir/block.key" - > "$dir/bft.log" 2>&1 || { echo "moving chain $name to BFT failed; see $dir/bft.log" >&2; }
     settled bft
