@@ -1,5 +1,5 @@
 //! `profile.json` of an app folder: the app's profile as the app store
-//! lists it (`packages/user/AppStore/STORE.md`). Apart from `app.json`,
+//! lists it (`packages/user/AppStore/STORE.md`). Apart from `psibase.json`,
 //! which says what the folder's code and site are.
 
 /// The file's name in the app's folder.
@@ -24,7 +24,7 @@ pub struct AppProfile {
     pub name: String,
     /// One line about it. At most 100 bytes.
     #[serde(default)]
-    pub line: String,
+    pub summary: String,
     /// One of `CATEGORIES`.
     pub category: String,
     #[serde(default)]
@@ -40,8 +40,8 @@ impl AppProfile {
         if profile.name.is_empty() || profile.name.len() > MAX_NAME || !plain(&profile.name) {
             return Err(anyhow::anyhow!("{APP_PROFILE}: \"name\" is 1 to {MAX_NAME} bytes of text on one line"));
         }
-        if profile.line.len() > MAX_LINE || !plain(&profile.line) {
-            return Err(anyhow::anyhow!("{APP_PROFILE}: \"line\" is at most {MAX_LINE} bytes of text on one line"));
+        if profile.summary.len() > MAX_LINE || !plain(&profile.summary) {
+            return Err(anyhow::anyhow!("{APP_PROFILE}: \"summary\" is at most {MAX_LINE} bytes of text on one line"));
         }
         if !CATEGORIES.contains(&profile.category.as_str()) {
             return Err(anyhow::anyhow!("{APP_PROFILE}: \"category\" is one of: {}", CATEGORIES.join(", ")));
@@ -59,13 +59,13 @@ mod tests {
 
     #[test]
     fn a_profile_is_read_and_what_the_store_would_refuse_is_said_in_words() {
-        let profile = AppProfile::parse(r#"{"name":"To do","line":"A list of things to do","category":"productivity","links":{"source":"https://example.org/x"},"later":{"a":1}}"#).unwrap();
+        let profile = AppProfile::parse(r#"{"name":"To do","summary":"A list of things to do","category":"productivity","links":{"source":"https://example.org/x"},"later":{"a":1}}"#).unwrap();
         assert_eq!((profile.name.as_str(), profile.category.as_str(), profile.links.source.as_deref()), ("To do", "productivity", Some("https://example.org/x")));
         let refused = |text: &str| AppProfile::parse(text).unwrap_err().to_string();
         assert!(refused(r#"{"name":"","category":"tools"}"#).contains("\"name\""));
         assert!(refused(&format!(r#"{{"name":"{}","category":"tools"}}"#, "x".repeat(41))).contains("\"name\""));
         assert!(refused(r#"{"name":"A","category":"cooking"}"#).contains("one of: games"));
-        assert!(refused(r#"{"name":"A","category":"tools","line":"two\nlines"}"#).contains("\"line\""));
+        assert!(refused(r#"{"name":"A","category":"tools","summary":"two\nlines"}"#).contains("\"summary\""));
         assert!(refused(r#"{"name":"A","category":"tools","links":{"source":"http://example.org"}}"#).contains("https"));
         assert!(refused(r#"{"name":"A"}"#).contains("category"));
     }
