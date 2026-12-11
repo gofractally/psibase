@@ -295,6 +295,12 @@ namespace psibase
       void setOwnedWriter(DbId db, std::shared_ptr<storage::owned_writer> writer);
       void deferFold(DbId db);
       void adoptRoot(DbId db, const ConstRevisionPtr& from);
+      // The tree the index work of a block built for the events database
+      // of `thread` (1 and up) becomes this session's: the join at the
+      // close of a block. The chain's thread writes nothing to such a
+      // database, so there is nothing to put on top, and nothing to say
+      // beforehand. Needs the top-level write session.
+      void adoptEvents(std::uint32_t thread, const ConstRevisionPtr& from);
       ConstRevisionPtr getModifiedRevision();
       Session          startRead();
       Session          startWrite(WriterPtr writer);
