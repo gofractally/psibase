@@ -1,7 +1,7 @@
 {
     "name": "Bitcoin wallet",
     "summary": "Bitcoin wallet: your keys stay in your vault.",
-    "category": "financial",
+    "category": "money",
     "links": {
         "source": "https://github.com/gofractally/psibase/tree/main/apps/btc-wallet"
     }
