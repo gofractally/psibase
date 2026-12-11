@@ -48,7 +48,9 @@ StateDeltaRef {
    of the delta of block N − 1: the same id and the same size, or absent
    for the first block. If they differ the block is refused with
 
-   `the state delta of block <N-1> is not the one the header of block <N> names: this node made <id> of <size> bytes, the header names <id> of <size> bytes`
+   `the header of block <N> names <id> of <size> bytes as the state delta of the block before it, and this node made <id> of <size> bytes for block <P>, which it builds the block on`
+
+   (`<P>` is the node's block the new one is built on: `<N-1>` on a node; `none` stands for a reference that is not there)
 
    (`none` for an absent one). The design says a node that differs has a
    state fault and stops. This version refuses the block and goes on: it

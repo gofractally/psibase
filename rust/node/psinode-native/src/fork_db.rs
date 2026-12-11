@@ -1046,11 +1046,11 @@ fn execute_checked_block_state(
                         None => "none".to_string(),
                     };
                     return Err(Error::msg(format!(
-                        "the state delta of block {} is not the one the header of block {} names: this node made {}, the header names {}",
-                        prev.block_num(),
+                        "the header of block {} names {} as the state delta of the block before it, and this node made {} for block {}, which it builds the block on",
                         state.info.header.blockNum,
+                        show(&named),
                         show(&expected),
-                        show(&named)
+                        prev.block_num()
                     )));
                 }
                 ctx.make_state_delta(expected)?;

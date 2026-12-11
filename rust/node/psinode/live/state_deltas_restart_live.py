@@ -109,7 +109,7 @@ def main():
         check(ok, '%s: a produces from block %d on and b accepts its blocks' % (what, start + 1))
         check(ok and create(a, 'r%d' % int(time.time() * 10 % 10**9), tries=5) and same_state(a, b),
               '%s: after a transaction b has a\'s state at a\'s head' % what)
-        check(log_count(b, 'is not the one the header') == 0, '%s: b refused no header' % what)
+        check(log_count(b, 'as the state delta of the block before it') == 0, '%s: b refused no header' % what)
 
     try:
         a = Node(args, 'a', producer=True).start()

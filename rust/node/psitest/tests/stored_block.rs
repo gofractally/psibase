@@ -210,7 +210,7 @@ fn a_test_pushes_blocks_given_their_stored_rows() {
     // (The first thing it fails: its header names the delta of block 2,
     // and the chain has no block before it.)
     assert!(
-        stderr.contains("the state delta of block 1 is not the one the header of block 3 names: this node made none"),
+        stderr.contains("the header of block 3 names ") && stderr.contains("as the state delta of the block before it, and this node made none for block 1"),
         "{stderr}"
     );
 

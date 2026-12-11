@@ -377,7 +377,7 @@ fn every_header_names_the_delta_of_the_block_before_and_a_validating_node_agrees
             .err()
             .expect("the block is refused");
         let text = failure.error.to_string();
-        assert!(text.contains("is not the one the header of block"), "{text}");
+        assert!(text.contains("as the state delta of the block before it"), "{text}");
         assert!(validator.receive(&block).is_err());
     }
     assert_eq!(validator.head(), id_of(&blocks[last - 1]));
@@ -585,7 +585,7 @@ fn a_node_whose_delta_file_is_gone_still_checks_and_still_produces() {
     assert!(validator.receive(&wrong).is_err());
     let (id, error) = validator.db.last_rejected.clone().expect("refused");
     assert_eq!(id, id_of(&wrong));
-    assert!(error.contains("is not the one the header of block 5 names"), "{error}");
+    assert!(error.contains("the header of block 5 names ") && error.contains("as the state delta of the block before it"), "{error}");
     assert_eq!(validator.head(), head);
     // and the block that names it is run
     for block in &blocks[3..] {
@@ -847,7 +847,7 @@ fn a_node_loaded_from_a_snapshot_refuses_a_block_that_names_another_delta() {
     let (id, error) = loaded.db.last_rejected.clone().expect("refused");
     assert_eq!(id, id_of(&wrong));
     assert!(
-        error.contains("the state delta of block 5 is not the one the header of block 6 names: this node made"),
+        error.contains("the header of block 6 names ") && error.contains("as the state delta of the block before it, and this node made ") && error.contains(" for block 5"),
         "{error}"
     );
     assert_eq!(loaded.head(), head);
@@ -868,7 +868,7 @@ fn a_node_loaded_from_a_snapshot_refuses_a_block_that_names_another_delta() {
     let mut misled = from_snapshot("snapshot-misled", &made, at, Some(other));
     assert!(misled.receive(&made.blocks[at + 1]).is_err());
     let (_, error) = misled.db.last_rejected.clone().expect("refused");
-    assert!(error.contains("is not the one the header of block 6 names"), "{error}");
+    assert!(error.contains("the header of block 6 names ") && error.contains("as the state delta of the block before it"), "{error}");
 
     // A store with a head and no reference of its delta (no load leaves
     // one: a snapshot without the member is refused): the next block is
