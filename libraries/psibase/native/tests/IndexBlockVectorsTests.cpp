@@ -23,7 +23,9 @@
 #include <psio/pssz.hpp>
 #include <psio/key.hpp>
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <fstream>
 #include <functional>
@@ -187,16 +189,25 @@ namespace
       std::optional<StateDeltaRef> lastDelta;
       std::vector<unsigned char>   lastDeltaBytes;
 
-      Node()
+      // What psinode makes its index contexts with, on a node that is
+      // asked to do it that way
+      std::unique_ptr<SharedState> shared;
+
+      // The index requests of its blocks are run at the join. `asPsinode`:
+      // in contexts SharedState makes (makeIndexContext), as psinode's are
+      explicit Node(bool asPsinode = false)
       {
-         // The index requests of its blocks are run at the join, as
-         // psinode runs them
+         if (asPsinode)
+            shared = std::make_unique<SharedState>(database, cache);
          system.indexPartition = std::make_shared<IndexPartition>(
              [this](bool metered)
              {
+                auto ofThread = metered ? WasmCache::metered(16, nullptr) : cache;
+                if (shared)
+                   return shared->makeIndexContext(std::move(ofThread));
                 auto context = std::make_unique<SystemContext>(
-                    SystemContext{database, metered ? WasmCache::metered(16, nullptr) : cache,
-                                  {}, std::make_shared<WatchdogManager>(),
+                    SystemContext{database, std::move(ofThread), {},
+                                  std::make_shared<WatchdogManager>(),
                                   std::make_shared<Sockets>(database)});
                 context->trace = false;
                 return context;
@@ -239,11 +250,12 @@ namespace
       }
 
       // Applies a block another node produced. Throws what refuses it;
-      // the node is then as it was.
-      Checksum256 apply(Block block)
+      // the node is then as it was. `ofTheChain`: the block is one that
+      // may become the head, as every block a node's ForkDb runs is.
+      Checksum256 apply(Block block, bool ofTheChain = true)
       {
          BlockContext context{system, revision, writer, false};
-         context.keepUiEvents = true;
+         context.keepUiEvents = ofTheChain;
          context.start(std::move(block));
          context.execAllInBlock();
          auto [after, id] = context.writeRevision(NullProver{}, Claim{});
@@ -364,7 +376,12 @@ TEST_CASE("A node that applies the recorded blocks holds what the file says",
    CHECK(recordLine(4) == "record\t4\t8\t2,6");
    CHECK(recordLine(5) == "record\t5\tnone\t-");
    CHECK(recordLine(6) == "record\t6\t4\t2");
-   Node        node;
+   // (twice: with index contexts made here, and with the ones psinode
+   // makes)
+   for (bool asPsinode : {false, true})
+   {
+   INFO((asPsinode ? "index contexts of SharedState" : "index contexts of the test"));
+   Node        node{asPsinode};
    std::size_t lines = 0;
    for (const auto& block : blocks)
    {
@@ -381,6 +398,163 @@ TEST_CASE("A node that applies the recorded blocks holds what the file says",
       lines += ours.size();
    }
    CHECK(lines == recorded.size());
+   }
+}
+
+TEST_CASE("The contexts psinode makes for index work", "[index-blocks][contexts]")
+{
+   REQUIRE(registered);
+   Node node{true};
+   auto metered = node.shared->makeIndexContext(WasmCache::metered(16, nullptr));
+   auto plain   = node.shared->makeIndexContext(node.cache);
+   REQUIRE(metered);
+   REQUIRE(plain);
+   CHECK(metered->wasmCache.isMetered());
+   CHECK(!plain->wasmCache.isMetered());
+   // (no traces: nothing reads an index event's)
+   CHECK(!metered->trace);
+   CHECK(!plain->trace);
+   // Not the contexts the node hands out for everything else
+   auto other = node.shared->getSystemContext();
+   CHECK(other.get() != metered.get());
+   CHECK(other.get() != plain.get());
+   CHECK(!other->indexPartition);
+}
+
+// The index work is done for a block of the chain. A block that is run
+// without being one (nothing in a node does that with a context that has
+// an index partition; the Rust node's keep_ui_events) is held to the
+// count of its record and no more, and nothing is indexed.
+TEST_CASE("A block that is not the chain's is not indexed", "[index-blocks][record]")
+{
+   REQUIRE(registered);
+   const auto recorded = readVectors();
+   const auto blocks   = blocksOf(recorded);
+   REQUIRE(blocks.size() == 5);
+   Node node;
+   node.apply(blocks[0]);
+   node.apply(blocks[1], false);
+   for (const auto& rows : node.events())
+      CHECK(rows.empty());
+   // (the same block as the chain's: the control)
+   Node chain;
+   chain.apply(blocks[0]);
+   chain.apply(blocks[1]);
+   CHECK(!chain.events()[2].empty());
+}
+
+// A block removes erased rows of the tables of failed events, so a thread
+// whose table has one works in a block that has no request for it. After
+// the recorded block 4 the database of thread 3 holds five rows of failed
+// events; a block with no transaction, 61 minutes later, removes them
+// (thread 3 has no request and no end of the block to run). A node that
+// follows comes to the same block.
+TEST_CASE("A block without an index request removes the erased rows of failed events",
+          "[index-blocks][removals]")
+{
+   REQUIRE(registered);
+   const auto recorded = readVectors();
+   const auto blocks   = blocksOf(recorded);
+   REQUIRE(blocks.size() == 5);
+   const auto table = psio::to_key(failedIndexEventPrefix());
+   auto       failedRows = [&](Node& node)
+   {
+      std::size_t count = 0;
+      for (const auto& [key, value] : node.rows(DbId::events3))
+         count += key.size() >= table.size() &&
+                  std::equal(table.begin(), table.end(), key.begin());
+      return count;
+   };
+   Node producer, follower;
+   for (std::size_t i = 0; i < 3; ++i)
+   {
+      producer.apply(blocks[i]);
+      follower.apply(blocks[i]);
+   }
+   CHECK(failedRows(producer) == 5);
+   const auto later = blocks[2].header.time + std::chrono::minutes{61};
+   auto [made, id]  = producer.produce(later, {});
+   CHECK(made.transactions.empty());
+   CHECK(!made.failedEvents);
+   CHECK(failedRows(producer) == 0);
+   CHECK(follower.apply(made) == id);
+   CHECK(failedRows(follower) == 0);
+   CHECK(follower.events() == producer.events());
+   CHECK(psio::to_pssz(follower.checksum()) == psio::to_pssz(producer.checksum()));
+}
+
+// The tree an index thread built for its events database becomes the
+// block's whole (Database::adoptEvents): the chain's thread writes nothing
+// to such a database, so there is nothing to put on top.
+TEST_CASE("An events database is taken whole from the revision that built it",
+          "[index-blocks][adopt]")
+{
+   TempDirectory    directory;
+   SharedDatabase   database{directory.path / "db",
+                             {64ull << 20, 64ull << 20, 64ull << 20, 64ull << 20}};
+   WriterPtr        writer = database.createWriter();
+   ConstRevisionPtr empty  = database.getHead();
+   const std::vector<char> key{'k'}, value{'v'}, other{'o'};
+   auto get = [](Database& db, DbId id, const std::vector<char>& key)
+   {
+      std::optional<std::vector<char>> result;
+      if (auto found = db.kvGetRaw(id, key))
+         result.emplace(found->begin(), found->end());
+      return result;
+   };
+   // What a thread built: a row in events2, and one in service that is
+   // not its to give
+   ConstRevisionPtr built;
+   {
+      Database db{database, empty};
+      auto     session = db.startWrite(writer);
+      db.kvPutRaw(DbId::events2, key, value);
+      db.kvPutRaw(DbId::service, key, value);
+      built = db.getModifiedRevision();
+   }
+   {
+      Database db{database, empty};
+      auto     session = db.startWrite(writer);
+      db.kvPutRaw(DbId::service, other, value);
+      db.adoptEvents(2, built);
+      CHECK(get(db, DbId::events2, key) == value);
+      // That database and no other; what the session wrote stays
+      CHECK(!get(db, DbId::events3, key));
+      CHECK(!get(db, DbId::events1, key));
+      CHECK(!get(db, DbId::service, key));
+      CHECK(get(db, DbId::service, other) == value);
+      // and it is in the revision the session makes
+      auto     after = db.getModifiedRevision();
+      Database read{database, after};
+      auto     reading = read.startRead();
+      CHECK(get(read, DbId::events2, key) == value);
+      CHECK(get(read, DbId::service, other) == value);
+      CHECK(!get(read, DbId::service, key));
+      // The threads of index requests are 1 to 3
+      CHECK_THROWS_WITH(db.adoptEvents(0, built), "no such events database");
+      CHECK_THROWS_WITH(db.adoptEvents(4, built), "no such events database");
+      // Not inside a nested session
+      {
+         auto nested = db.startWrite(writer);
+         CHECK_THROWS_WITH(db.adoptEvents(3, built),
+                           "adoptEvents needs the top-level write session");
+      }
+   }
+   // A session that wrote the database itself has no tree to take
+   {
+      Database db{database, empty};
+      auto     session = db.startWrite(writer);
+      db.kvPutRaw(DbId::events2, other, value);
+      CHECK_THROWS_WITH(db.adoptEvents(2, built), "an events database has one writer");
+      db.adoptEvents(3, built);
+   }
+   // Nor one that only reads
+   {
+      Database db{database, empty};
+      auto     session = db.startRead();
+      CHECK_THROWS_WITH(db.adoptEvents(2, built),
+                        "adoptEvents needs the top-level write session");
+   }
 }
 
 TEST_CASE("A node that follows holds a block to its record of failed events at the join",
