@@ -441,3 +441,36 @@ TEST_CASE("at start a stored row that does not verify is removed", "[block-data]
    // (the row of the irreversible block is not looked at)
    CHECK(chain.getBlockData(id3) == confirm(3, {"b", "c", "d"}));
 }
+
+// ---- the consensus data a block arrives with (gofractally/psibase#2504) ----
+
+// A signed block without its data is the record of the block's and the
+// signature's bytes as they lie in it (what a node holds, and sends on,
+// of a block whose data did not hold).
+TEST_CASE("a packed signed block without its data", "[block-data]")
+{
+   SignedBlock block;
+   block.block.header.blockNum = 7;
+   block.block.header.producer = AccountNumber{"b"};
+   for (const auto& signature : {std::vector<char>{}, std::vector<char>{1, 2, 3}})
+   {
+      block.signature = signature;
+      block.auxConsensusData.reset();
+      const auto without = psio::to_pssz(block);
+      CHECK(packedSignedBlockWithoutData(without) == without);
+      for (const auto& aux : {std::vector<char>{}, confirm(6, {"b", "c", "d"})})
+      {
+         block.auxConsensusData = aux;
+         const auto with        = psio::to_pssz(block);
+         REQUIRE(with != without);
+         CHECK(packedSignedBlockWithoutData(with) == without);
+      }
+   }
+   for (std::size_t size : {0, 3, 4, 11})
+   {
+      const std::vector<char> few(size, 0);
+      CHECK_THROWS_WITH(packedSignedBlockWithoutData(few),
+                        Catch::Matchers::ContainsSubstring(
+                            "the bytes are not those of a signed block"));
+   }
+}
