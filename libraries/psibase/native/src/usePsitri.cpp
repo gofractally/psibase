@@ -435,13 +435,21 @@ namespace psibase
                              r.roots[objectiveTree]);
          session.upsert_tree(proposed, layout::blockPartKey(id, layout::eventIndex(0)),
                              r.roots[eventTree]);
-         // The databases of index threads 1 to 3: a part is written only
-         // once its thread has stored something, so the entry of a block
-         // on a chain without index requests is what it was.
+         // The databases of index threads 1 to 3: a part is there only
+         // when its database has a row, so the entry of a block on a
+         // chain without index requests is what it was. A block's entry
+         // can be written again, by what gives a block a state without
+         // running it (a snapshot loaded where the block has an entry, a
+         // tester's commitState): the part of a database that has no row
+         // any more goes, or the rows it had would be the state's again.
          for (unsigned thread = 1; thread < numIndexThreads; ++thread)
+         {
+            const auto part = layout::blockPartKey(id, layout::eventIndex(thread));
             if (const auto& tree = r.roots[eventsTree(thread)])
-               session.upsert_tree(proposed, layout::blockPartKey(id, layout::eventIndex(thread)),
-                                   tree);
+               session.upsert_tree(proposed, part, tree);
+            else
+               session.remove(proposed, part);
+         }
          if (deltaRef)
          {
             const auto value = layout::deltaRefValue(idBytes(deltaRef->id), deltaRef->size);

@@ -3380,6 +3380,79 @@ TEST_CASE("the part of an events database that lost all its rows", "[storage][ps
    CHECK(!stored(third));
 }
 
+// A block's entry written again, by what gives a block a state without
+// running it (a snapshot loaded where the block has an entry, a tester's
+// commitState). A database of an index thread that had rows in the entry
+// and has none in the state written has no part in the entry any more: the
+// rows it had are not the state's again when the entry is read.
+TEST_CASE("an entry written again loses the part of an events database that has no row",
+          "[storage][psitri][events]")
+{
+   namespace layout = psibase::storage::layout;
+   auto       path  = directory("events-rewritten");
+   const auto first = blockId(1), second = blockId(2);
+   {
+      SharedDatabase shared(path, config, psibase::storage::open_mode::create_new);
+      auto           writer = shared.createWriter();
+      auto           one    = revision(shared, writer, first, blockId(0), "block-1");
+      shared.setHead(*writer, one);
+      // Block 2 has a row in each of the three
+      ConstRevisionPtr two;
+      {
+         Database db(shared, one);
+         auto     session = db.startWrite(writer);
+         put(db, DbId::events1, "thread-1");
+         put(db, DbId::events2, "thread-2");
+         put(db, DbId::events3, "thread-3");
+         two = session.writeRevision(second);
+         shared.setHead(*writer, two);
+      }
+      // The state of block 2 written again: the database of thread 2
+      // without its row, that of thread 3 with another, that of thread 1
+      // as it was
+      {
+         Database db(shared, two);
+         auto     session = db.startWrite(writer);
+         db.kvRemoveRaw(DbId::events2, span("contract"));
+         put(db, DbId::events3, "thread-3 again");
+         shared.setHead(*writer, session.writeRevision(second));
+      }
+      // The entry read by the block's id
+      auto byId = shared.getRevision(*writer, second);
+      REQUIRE(byId);
+      Database db(shared, byId);
+      auto     reading = db.startRead();
+      CHECK(value(db, DbId::events1) == "thread-1");
+      CHECK(value(db, DbId::events2) == "<missing>");
+      CHECK(!db.kvGreaterEqualRaw(DbId::events2, span(""), 0));
+      CHECK(value(db, DbId::events3) == "thread-3 again");
+   }
+   {
+      // The store opened again
+      SharedDatabase shared(path, config, psibase::storage::open_mode::read_write);
+      Database       db(shared, shared.getHead());
+      auto           reading = db.startRead();
+      CHECK(value(db, DbId::events1) == "thread-1");
+      CHECK(value(db, DbId::events2) == "<missing>");
+      CHECK(!db.kvGreaterEqualRaw(DbId::events2, span(""), 0));
+      CHECK(value(db, DbId::events3) == "thread-3 again");
+   }
+   psibase::storage::database raw(path / "state", config, psibase::storage::open_mode::read_write);
+   auto                       s   = raw.start_write_session();
+   auto                       top = s->get_top_root();
+   auto                       stored = [&](unsigned thread)
+   {
+      layout::BlockIdBytes id;
+      std::memcpy(id.data(), second.data(), id.size());
+      const auto        part = layout::blockPartKey(id, layout::eventIndex(thread));
+      std::vector<char> key{part.begin(), part.end()}, found;
+      return s->get_greater_equal(top, key, &found, nullptr) && found == key;
+   };
+   CHECK(stored(1));
+   CHECK(!stored(2));
+   CHECK(stored(3));
+}
+
 TEST_CASE("the signed state checksum has the roots of the events databases when one has a row",
           "[storage][psitri][events]")
 {
