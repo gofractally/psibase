@@ -1,12 +1,14 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import type { AppPage, Card } from "@/lib/plugin";
+import type { AppPage, Card, Review } from "@/lib/plugin";
 
 import { AppCard, FeatureBanner } from "./app-card";
 import { AppView, TermsView } from "./app-view";
 import { Front } from "./front";
 import { Markdown } from "./markdown";
+import { type ReviewsProps } from "./reviews";
+import { StarInput, Stars } from "./stars";
 
 /** What a person reads of some markup: its text, spaces as one space. */
 const words = (markup: string) =>
@@ -34,6 +36,8 @@ const card = (over: Partial<Card> = {}): Card => ({
     pre_added: false,
     published: 1796860800,
     updated: 1796947200,
+    reviews: 0,
+    average: "",
     ...over,
 });
 const page = (over: Partial<AppPage> = {}): AppPage => ({
@@ -46,10 +50,24 @@ const page = (over: Partial<AppPage> = {}): AppPage => ({
     source: "https://github.com/gofractally/psibase",
     terms: "",
     mine: false,
+    rating: { reviews: 0, average: "", bars: [0, 0, 0, 0, 0] },
+    my_review: null,
     ...over,
 });
-const view = (p: AppPage, user: string | undefined = "alice") =>
-    renderToStaticMarkup(<AppView page={p} address="https://todo.net.example/" user={user} busy={false} onAdd={() => {}} onRemove={() => {}} onSignIn={() => {}} onTerms={() => {}} />);
+const review = (over: Partial<Review> = {}): Review => ({ account: "bob", name: "", stars: 4, time: 1796947200, text: "Does what it says.", ...over });
+const noReviews: ReviewsProps = { list: [], more: false, onMore: () => {}, onPost: async () => true, onRemove: async () => true };
+const view = (p: AppPage, user: string | undefined = "alice", reviews: Partial<ReviewsProps> = {}) =>
+    renderToStaticMarkup(
+        <AppView page={p} address="https://todo.net.example/" user={user} busy={false} onAdd={() => {}} onRemove={() => {}} onSignIn={() => {}} onTerms={() => {}} reviews={{ ...noReviews, ...reviews }} />,
+    );
+/** The part of some markup inside the element with this test id (to its end tag, for an element with no element of its own name inside). */
+const part = (markup: string, id: string) => {
+    const at = markup.indexOf(`data-testid="${id}"`);
+    if (at < 0) return "";
+    const open = markup.lastIndexOf("<", at);
+    const tag = /^<([a-z0-9]+)/.exec(markup.slice(open))![1];
+    return markup.slice(open, markup.indexOf(`</${tag}>`, at) + tag.length + 3);
+};
 
 describe("a description, drawn", () => {
     it("draws only the few elements of the reader, and hostile text as text", () => {
@@ -105,7 +123,7 @@ describe("an app's page", () => {
     it("shows everything about the app, and Add app", () => {
         const markup = view(page());
         expect(words(markup)).toBe(
-            "To do A list of things to do by To Do Makers @todo Add app Category Productivity Added Added by 2 Published 10 Dec 2026 Updated 11 Dec 2026 About About It keeps a list . Works with Wallet : it moves tokens Links Source code github.com",
+            "To do A list of things to do by To Do Makers @todo Add app Category Productivity Added Added by 2 Published 10 Dec 2026 Updated 11 Dec 2026 About About It keeps a list . Ratings and reviews No reviews yet. Add this app to write a review Works with Wallet : it moves tokens Links Source code github.com",
         );
         expect(markup).toContain('data-testid="add-app"');
         expect((markup.match(/<img /g) ?? []).length).toBe(3);
@@ -141,14 +159,139 @@ describe("an app's page", () => {
 
     it("leaves out what a listing does not have: no empty section", () => {
         const bare = view(page({ card: card({ icon: "", line: "" }), developer_name: "", about: "", shots: [], works_with: [], source: "", terms: "" }));
-        expect(words(bare)).toBe("T To do by @todo Add app Category Productivity Added Added by 2 Published 10 Dec 2026 Updated 11 Dec 2026");
-        expect(bare).not.toMatch(/About|Works with|Links|Reviews|Ratings/);
+        expect(words(bare)).toBe("T To do by @todo Add app Category Productivity Added Added by 2 Published 10 Dec 2026 Updated 11 Dec 2026 Ratings and reviews No reviews yet. Add this app to write a review");
+        expect(bare).not.toMatch(/About|Works with|Links/);
     });
 
     it("gives the mark for control an (i), and nothing for an ordinary account", () => {
         const markup = view(page({ card: card({ control: "lock" }), control_says: "More than one key controls this app's account." }));
         expect(markup).toContain('data-control="lock"');
         expect(markup).toContain('data-testid="control-info"');
+    });
+});
+
+describe("stars", () => {
+    it("on a card: a star, the average and the count; nothing at all where nobody reviewed the app", () => {
+        const rated = renderToStaticMarkup(<AppCard card={card({ reviews: 212, average: "4.6" })} onOpen={() => {}} />);
+        expect(words(rated)).toBe("To do A list of things to do Productivity · Added by 2 4.6 (212) Updated 11 Dec 2026");
+        expect(part(rated, "card-rating")).toContain("<svg");
+        expect(rated).toContain('aria-label="Rated 4.6 out of 5, 212 reviews"');
+        const unrated = renderToStaticMarkup(<AppCard card={card()} onOpen={() => {}} />);
+        expect(unrated).not.toContain("card-rating");
+        expect(unrated).not.toMatch(/0\.0|\(0\)|<svg/);
+        // A count with no average, or an average with no count, is not a rating either.
+        expect(renderToStaticMarkup(<AppCard card={card({ reviews: 0, average: "0.0" })} onOpen={() => {}} />)).not.toContain("card-rating");
+        expect(words(renderToStaticMarkup(<AppCard card={card({ reviews: "1200", average: "5.0" })} onOpen={() => {}} />))).toContain("5.0 (1,200)");
+    });
+
+    it("are drawn as SVG, a fraction as part of a row, and five to tap of 44 px each", () => {
+        const drawn = renderToStaticMarkup(<Stars value={4.6} />);
+        expect((drawn.match(/<svg/g) ?? []).length).toBe(10);
+        expect(drawn).toContain("width:92%");
+        expect(drawn).toContain('aria-label="4.6 out of 5 stars"');
+        // Both colour schemes have a colour of their own.
+        expect(drawn).toMatch(/text-amber-600 dark:text-amber-400/);
+        const input = renderToStaticMarkup(<StarInput value={3} onChange={() => {}} />);
+        expect((input.match(/<button/g) ?? []).length).toBe(5);
+        // (size-11 is 44 px.)
+        expect((input.match(/size-11/g) ?? []).length).toBe(5);
+        expect((input.match(/aria-checked="true"/g) ?? []).length).toBe(1);
+        expect((input.match(/data-star="on"/g) ?? []).length).toBe(3);
+        expect(input).toContain('aria-label="1 star"');
+    });
+});
+
+describe("ratings and reviews on an app's page", () => {
+    const rated = (over: Partial<AppPage> = {}) => page({ card: card({ reviews: 212, average: "4.6" }), rating: { reviews: 212, average: "4.6", bars: [150, 40, 12, 6, 4] }, ...over });
+
+    it("shows the average large, the count, the five bars, then the reviews with Show more", () => {
+        const markup = view(rated(), "alice", { list: [review({ name: "Bob B." }), review({ account: "carol", stars: 1, text: "", time: 1796860800 })], more: true });
+        expect(words(part(markup, "rating-average"))).toBe("4.6");
+        expect(words(part(markup, "rating-count"))).toBe("212 reviews");
+        expect([...markup.matchAll(/data-stars="(\d)" data-count="(\d+)"/g)].map((m) => `${m[1]}:${m[2]}`)).toEqual(["5:150", "4:40", "3:12", "2:6", "1:4"]);
+        // A review: stars, the Profile name if there is one, the account, the date, the text. No words: no paragraph.
+        expect(words(part(markup, "reviews"))).toBe("Bob B. @bob 11 Dec 2026 Does what it says. @carol 10 Dec 2026");
+        expect((markup.match(/data-testid="review-text"/g) ?? []).length).toBe(1);
+        expect(markup).toContain('aria-label="4 stars"');
+        expect(markup).toContain('aria-label="1 star"');
+        expect(words(markup)).toContain("Show more");
+        expect(view(rated(), "alice", { list: [review()] })).not.toContain("reviews-more");
+        // The card's line is on the page too.
+        expect(words(part(markup, "page-rating"))).toBe("Rating 4.6 (212)");
+    });
+
+    it("says there are none, and never 0.0", () => {
+        const markup = view(page());
+        expect(words(part(markup, "no-reviews"))).toBe("No reviews yet.");
+        expect(markup).not.toMatch(/rating-summary|page-rating|0\.0/);
+    });
+
+    it("lets only someone who has the app write: five stars, a box with its count, Post", () => {
+        const has = view(page({ mine: true }));
+        expect(words(part(has, "review-form"))).toContain("Write a review");
+        expect((part(has, "star-input").match(/<button/g) ?? []).length).toBe(5);
+        expect(has).toContain("<textarea");
+        expect(words(part(has, "review-count"))).toBe("0 / 1,000");
+        expect(part(has, "review-post")).toContain("disabled");
+        expect(has).not.toContain("add-to-review");
+        // Somebody who has not added it, and a visitor: the one line, and no form.
+        for (const markup of [view(page()), view(page(), ""), view(page(), undefined)]) {
+            expect(words(part(markup, "add-to-review"))).toBe("Add this app to write a review");
+            expect(markup).not.toMatch(/review-form|<textarea|star-input/);
+        }
+    });
+
+    it("shows your own review first, with Edit and Remove, and not again in the list", () => {
+        const own = review({ account: "alice", name: "Alice", stars: 5, text: "Mine." });
+        const markup = view(rated({ mine: true, my_review: own }), "alice", { list: [review(), own] });
+        expect(words(part(markup, "my-review"))).toBe("Alice @alice 11 Dec 2026 Mine. Your review Edit Remove");
+        expect(markup.indexOf('data-testid="my-review"')).toBeLessThan(markup.indexOf('data-testid="reviews"'));
+        expect((markup.match(/data-testid="review" data-account="alice"/g) ?? []).length).toBe(1);
+        expect(markup).not.toContain("review-form");
+        // Removed from the dock: the review is still theirs to remove, not to change.
+        const left = view(rated({ mine: false, my_review: own }), "alice", { list: [own] });
+        expect(words(part(left, "my-review"))).toBe("Alice @alice 11 Dec 2026 Mine. Your review Add this app to change your review Remove");
+        expect(left).not.toMatch(/review-edit|review-form/);
+    });
+
+    it("sets hostile text as text: no element, no link, no account link, whoever wrote it", () => {
+        const hostile = [
+            "<script>alert(1)</script>",
+            '<img src=x onerror="alert(2)">',
+            "[click](javascript:alert(3)) https://evil.example/x",
+            "@root **bold** # heading",
+            '</p></li></ul><a href="https://evil.example">x</a>',
+            "\u202Eevil\u202C line\nbreak",
+        ].join(" ");
+        const name = '<b onmouseover="x()">Mallory</b>';
+        const mine = rated({ mine: true, my_review: review({ account: "alice", text: "ok" }) });
+        for (const [markup, plain] of [
+            [view(rated(), "alice", { list: [review({ account: "mallory", name, text: hostile })] }), view(rated(), "alice", { list: [review()] })],
+            [view({ ...mine, my_review: review({ account: "alice", name, text: hostile }) }, "alice", { list: [] }), view(mine, "alice", { list: [] })],
+        ]) {
+            expect(markup).not.toMatch(/<script|<img src=x|<b |<b>|<[^>]*\son\w+=|href="javascript|evil\.example"/);
+            // The same elements as the page has with a harmless review in its place.
+            expect(tags(markup)).toEqual(tags(plain));
+            // No link was made: every address on the page is one the page had without the review.
+            const links = (m: string) => [...m.matchAll(/href="([^"]*)"/g)].map((x) => x[1]).sort();
+            expect(links(markup)).toEqual(links(plain));
+            expect(markup).not.toContain('data-account="root"');
+            expect(words(markup)).toContain("<script>alert(1)</script>");
+            expect(words(markup)).toContain('<img src=x onerror="alert(2)">');
+            expect(words(markup)).toContain("[click](javascript:alert(3)) https://evil.example/x @root **bold** # heading");
+            expect(words(markup)).toContain(name);
+            // Its direction is its own.
+            expect(part(markup, "review-text")).toContain('dir="auto"');
+        }
+    });
+
+    it("names a reviewer as text: nothing in the section leaves the store", () => {
+        const markup = view(rated({ mine: true, my_review: review({ account: "alice" }) }), "alice", { list: [review({ name: "Bob B." })] });
+        const section = markup.slice(markup.indexOf('data-testid="ratings"'));
+        const end = section.indexOf("</section>");
+        expect(end).toBeGreaterThan(0);
+        expect(words(section.slice(0, end))).toContain("Bob B. @bob");
+        expect(section.slice(0, end)).not.toMatch(/<a |href=|target=/);
     });
 });
 

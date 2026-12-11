@@ -21,8 +21,8 @@ pub mod service {
         unimplemented!()
     }
 
-    /// Removes the listing of `app` if its site is no longer the site it
-    /// was listed with. Anyone.
+    /// Removes the listing of `app` if it is no longer true: the account
+    /// has no site, or the folder it listed is not what it was. Anyone.
     #[action]
     fn refresh(app: AccountNumber) -> bool {
         unimplemented!()
@@ -53,6 +53,38 @@ pub mod service {
     fn setPreAdded(apps: Vec<AccountNumber>) {
         unimplemented!()
     }
+
+    /// The apps everybody has, as the package has them: kept only where
+    /// no list was ever set (what installing the package sends). The
+    /// store's own account only.
+    #[action]
+    fn initPreAdded(apps: Vec<AccountNumber>) {
+        unimplemented!()
+    }
+
+    /// The sender rates `app`, `stars` from 1 to 5, with `text` (plain
+    /// text, at most 1,000 characters, may be empty). The sender must
+    /// have the app. Sent again, it replaces the sender's review.
+    #[action]
+    fn review(app: AccountNumber, stars: u8, text: String) {
+        unimplemented!()
+    }
+
+    /// The sender removes its own review of `app`.
+    #[action]
+    fn removeReview(app: AccountNumber) {
+        unimplemented!()
+    }
+
+    /// `account` reviewed `app` with `stars`; `was`: the stars of the
+    /// review this replaced, 0 if it is new. `reviews`, `sum`: how many
+    /// reviews the app has now and all their stars together.
+    #[event(history)]
+    pub fn reviewed(audience: Audience, account: AccountNumber, app: AccountNumber, stars: u8, was: u8, time: u32, reviews: u64, sum: u64) {}
+
+    /// `account` removed its review of `app`, which had `stars`.
+    #[event(history)]
+    pub fn reviewRemoved(audience: Audience, account: AccountNumber, app: AccountNumber, stars: u8, reviews: u64, sum: u64) {}
 
     /// `app` is listed, or its listing changed: the row's new values.
     #[event(history)]

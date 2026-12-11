@@ -26,8 +26,10 @@ data = [
     { src = "../site-settings", dst = "/" },
 ]
 postinstall = [
-    # What everybody has without adding it: the network's basics.
-    { sender = "appstore", service = "appstore", method = "setPreAdded", data = { apps = ["tokens", "ipfs", "appstore", "profiles", "vserver", "contacts"] } },
+    # What everybody has without adding it: the network's basics. Kept only
+    # where no list was ever set, so installing the package again leaves the
+    # network's own list as it is.
+    { sender = "appstore", service = "appstore", method = "initPreAdded", data = { apps = ["tokens", "ipfs", "appstore", "profiles", "vserver", "contacts"] } },
 ]
 
 [dependencies]

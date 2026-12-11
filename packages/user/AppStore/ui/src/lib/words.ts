@@ -17,6 +17,20 @@ export const addedSays = (added: number | string, preAdded: boolean) => {
     return n === 1 ? "Added by 1" : `Added by ${n.toLocaleString("en-US")}`;
 };
 
+/** How many reviews, in words. */
+export const reviewsSay = (reviews: number | string) => {
+    const n = Number(reviews);
+    return n === 1 ? "1 review" : `${n.toLocaleString("en-US")} reviews`;
+};
+
+/** A card's rating: "4.6 (212)" beside a star; "" where nobody reviewed the app (never "0.0"). */
+export const ratingSays = (average: string, reviews: number | string) => (Number(reviews) > 0 && average ? `${average} (${Number(reviews).toLocaleString("en-US")})` : "");
+
+/** The most characters of a review (the service's `MAX_REVIEW_CHARS`). */
+export const MAX_REVIEW_CHARS = 1000;
+/** A review's length as the store counts it: characters of the text as it is sent (one kind of line break, no space at either end). */
+export const reviewLength = (text: string) => [...text.replace(/\r\n?/g, "\n").trim()].length;
+
 /** The label of the small mark that says how an app's account is controlled; "" for none. */
 export const controlLabel = (control: string) =>
     control === "robot" ? "No key" : control === "lock" ? "More than one key" : control === "other" ? "Controlled another way" : "";

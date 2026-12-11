@@ -8,5 +8,7 @@ apps whose site is kept in the file store: `profile.json` and `appstore/`.
     psibase files upload ./tokens -S tokens --to /listing -a <node>
     psibase files list   ./tokens -S tokens --to /listing -a <node>
 
-The store ties the row to the site the account has when it is listed, so
-it is sent again after the package is upgraded.
+The row is true while that folder is unchanged and the account has a
+site: an upgrade of the app's package, which changes its site, does not
+take the app out of the store. `list` is sent again only when the listing
+folder itself changes.

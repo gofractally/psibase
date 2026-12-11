@@ -29,7 +29,16 @@ export type Card = {
     /** Seconds since 1970. */
     published: number;
     updated: number;
+    /** How many reviews it has, and their average to one decimal ("4.6"); 0 and "" for none. */
+    reviews: number | string;
+    average: string;
 };
+
+/** How an app is rated. `bars`: how many reviews gave 5, 4, 3, 2 and 1 stars. */
+export type Rating = { reviews: number | string; average: string; bars: number[] };
+
+/** A review: somebody else's words. `text` is PLAIN TEXT: shown as text, never as markup. */
+export type Review = { account: string; name: string; stars: number; time: number; text: string };
 
 export type WorksWith = { account: string; name: string; reason: string };
 
@@ -46,6 +55,9 @@ export type AppPage = {
     /** The app's terms of service: its own markdown, as text. "" for none. */
     terms: string;
     mine: boolean;
+    rating: Rating;
+    /** The signed-in account's own review, if it wrote one. */
+    my_review: Review | null;
 };
 
 export type Methods = {
@@ -57,6 +69,9 @@ export type Methods = {
     my_apps: { args: Record<string, never>; result: Card[] };
     add: { args: { account: string }; result: string };
     remove: { args: { account: string }; result: string };
+    reviews: { args: { account: string; page: Page }; result: Connection<Review> };
+    review: { args: { account: string; stars: number; text: string }; result: string };
+    remove_review: { args: { account: string }; result: string };
 };
 
 export type Events = {
@@ -72,4 +87,7 @@ export interface StorePlugin {
 }
 
 export const PAGE_SIZE = 24;
+/** Reviews are read 20 at a time (the store gives no more). */
+export const REVIEWS_PAGE = 20;
+export const reviewsPage = (after: string | null = null): Page => ({ first: REVIEWS_PAGE, after, last: null, before: null });
 export const firstPage = (after: string | null = null): Page => ({ first: PAGE_SIZE, after, last: null, before: null });

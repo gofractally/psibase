@@ -50,10 +50,11 @@ fn resolve(app: AccountNumber, folder: &str, path: &str) -> Option<r_ipfs::Resol
     r_ipfs::Wrapper::call().resolve(app, folder.to_string(), path.to_string())
 }
 
-/// Whether the row is true: the site it was listed with is the account's
-/// site now.
+/// Whether the row is true (`appstore::listing_true`): the account has a
+/// site, and the folder it listed is still where it was and what it was.
 pub fn is_true(row: &Listing) -> bool {
-    resolve(row.app, "site", "").is_some_and(|site| site.kind == "folder" && site.handle == row.site_id)
+    let id = |folder: &str| resolve(row.app, folder, "").filter(|found| found.kind == "folder").map(|found| found.handle);
+    appstore::listing_true(row, id("site").as_deref(), id(&row.folder).as_deref())
 }
 
 /// Whether the listed folder is still where it was and what it was: only

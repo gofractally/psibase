@@ -8,6 +8,10 @@
 //!   `/pql-schema` and posts the compiled query to `/pql`; no query text
 //!   is parsed here. (The client plugin sends its text through the host,
 //!   which compiles it.)
+//! - REVIEWS are other people's words, and public: an app's rating (how
+//!   many reviews, the average, how many gave each number of stars), its
+//!   reviews newest first, at most 20 at a time, and the asker's own. A
+//!   review's text is given out as the text it is.
 //! - `GET /listing/<app>/icon`, `/banner` and `/shot/<n>`: a listing's
 //!   pictures, read from the app's deployed folder in the file store and
 //!   answered from THIS host, so that a visitor of the store needs no
@@ -31,13 +35,24 @@ pub const MAX_PAGE: usize = 48;
 /// The most rows one request walks to fill a page (rows whose listing is
 /// no longer true are passed over).
 pub const MAX_SCAN: usize = 400;
+/// The most reviews one request is given.
+pub const MAX_REVIEWS: usize = 20;
 /// The most apps of an account one request is given.
 pub const MAX_MINE: usize = 200;
+
+/// An average in tenths of a star as it is shown: "4.6"; "" for none.
+pub fn average_says(tenths: u32) -> String {
+    if tenths == 0 {
+        String::new()
+    } else {
+        format!("{}.{}", tenths / 10, tenths % 10)
+    }
+}
 
 #[psibase::service(name = "appstore+1")]
 mod service {
     use crate::listing::{self, Control};
-    use crate::{MAX_MINE, MAX_PAGE, MAX_SCAN};
+    use crate::{MAX_MINE, MAX_PAGE, MAX_REVIEWS, MAX_SCAN};
     use appstore::tables::*;
     use appstore::{category_of, has_app, name_key, pre_added, CATEGORIES};
     use psibase::services::http_server;
@@ -66,6 +81,43 @@ mod service {
         pre_added: bool,
         published: u32,
         updated: u32,
+        /// How many reviews it has, and their average in tenths of a star
+        /// (46: 4.6). Both 0 where nobody reviewed it.
+        reviews: u64,
+        rating: u32,
+    }
+
+    /// How an app is rated.
+    #[derive(psio::GraphqlObject, Clone, Default)]
+    struct RatingSummary {
+        reviews: u64,
+        /// The average in tenths of a star, to the nearest; 0 for none.
+        tenths: u32,
+        /// The average as it is shown, to one decimal ("4.6"); "" for none.
+        average: String,
+        /// How many reviews gave 5, 4, 3, 2 and 1 stars, in that order.
+        bars: Vec<u32>,
+    }
+
+    /// A review: somebody else's words, as text.
+    #[derive(psio::GraphqlObject, Clone)]
+    struct ReviewNode {
+        account: String,
+        /// The account's own name for itself (Profile), or "".
+        name: String,
+        stars: u32,
+        /// Seconds: when it was written, or last replaced.
+        time: u32,
+        text: String,
+    }
+
+    #[derive(psio::GraphqlObject, Default)]
+    struct ReviewPage {
+        /// Newest first.
+        reviews: Vec<ReviewNode>,
+        has_next_page: bool,
+        /// The account of the last review given: `after` of the next page.
+        end_cursor: String,
     }
 
     #[derive(psio::GraphqlObject)]
@@ -107,6 +159,9 @@ mod service {
         terms: String,
         /// Whether the account that asks has it. False for a visitor.
         mine: bool,
+        rating: RatingSummary,
+        /// The asker's own review of it, if it wrote one.
+        my_review: Option<ReviewNode>,
     }
 
     struct Query {
@@ -117,12 +172,32 @@ mod service {
         CountTable::with_service(STORE).get_index_pk().get(&app).map_or(0, |row| row.added)
     }
 
+    fn rating_row(app: AccountNumber) -> Rating {
+        RatingTable::with_service(STORE).get_index_pk().get(&app).unwrap_or_else(|| Rating::of(app))
+    }
+
+    fn rating(app: AccountNumber) -> RatingSummary {
+        let row = rating_row(app);
+        RatingSummary { reviews: row.reviews(), tenths: row.tenths(), average: crate::average_says(row.tenths()), bars: row.bars().into_iter().rev().collect() }
+    }
+
+    fn review_node(row: Review) -> ReviewNode {
+        ReviewNode { account: row.account.to_string(), name: listing::display_name(row.account), stars: row.stars as u32, time: row.time, text: row.text }
+    }
+
+    fn review_of(app: AccountNumber, account: AccountNumber) -> Option<ReviewNode> {
+        ReviewTable::with_service(STORE).get_index_pk().get(&(app, account)).map(review_node)
+    }
+
     /// The card of a row, or nothing where the row is no longer true.
     fn card(row: &Listing, pre: &[AccountNumber]) -> Option<Card> {
         if !listing::is_true(row) {
             return None;
         }
+        let rated = rating_row(row.app);
         Some(Card {
+            reviews: rated.reviews(),
+            rating: rated.tenths(),
             account: row.app.to_string(),
             name: row.name.clone(),
             line: row.line.clone(),
@@ -254,6 +329,8 @@ mod service {
                 source: manifest.source,
                 terms: listing::terms(&row),
                 mine: self.user.is_some_and(|user| has_app(STORE, user, account)),
+                rating: rating(account),
+                my_review: self.user.and_then(|user| review_of(account, user)),
                 card,
             })
         }
@@ -290,6 +367,8 @@ mod service {
                         pre_added: pre.contains(&app),
                         published: 0,
                         updated: 0,
+                        reviews: 0,
+                        rating: 0,
                     })
                 })
                 .collect())
@@ -301,6 +380,50 @@ mod service {
             let pre = pre_added(STORE);
             let table = ListingTable::with_service(STORE);
             FeaturedTable::with_service(STORE).get_index_pk().get(&()).map(|row| row.apps).unwrap_or_default().iter().filter_map(|app| card(&table.get_index_pk().get(app)?, &pre)).collect()
+        }
+
+        /// How `app` is rated: the count, the average, and how many
+        /// reviews gave each number of stars.
+        fn rating(&self, app: String) -> Answer<RatingSummary> {
+            Ok(rating(AccountNumber::from_exact(&app).map_err(|_| "that is not an account".to_string())?))
+        }
+
+        /// The reviews of `app`, newest first, at most 20 at a time;
+        /// `after`: the `endCursor` of the page before. Public: every
+        /// review is shown to everybody, whether or not its author still
+        /// has the app.
+        fn reviews(&self, app: String, first: Option<u32>, after: Option<String>) -> Answer<ReviewPage> {
+            let app = AccountNumber::from_exact(&app).map_err(|_| "that is not an account".to_string())?;
+            let first = (first.unwrap_or(MAX_REVIEWS as u32) as usize).clamp(1, MAX_REVIEWS);
+            let table = ReviewTable::with_service(STORE);
+            // The cursor is the account of the last review given: its row says where the walk goes on.
+            use std::ops::Bound::{Excluded, Included};
+            let upper = match after.as_deref().filter(|c| !c.is_empty()) {
+                None => Included((app, u32::MAX, AccountNumber::new(u64::MAX))),
+                Some(cursor) => {
+                    let account = AccountNumber::from_exact(cursor).map_err(|_| "not a cursor of this list".to_string())?;
+                    let row = table.get_index_pk().get(&(app, account)).ok_or_else(|| "that review is no longer there: start again".to_string())?;
+                    Excluded((app, row.time, account))
+                }
+            };
+            let mut page = ReviewPage::default();
+            let index = table.get_index_by_time();
+            let range = index.range((Included((app, 0, AccountNumber::new(0))), upper));
+            for row in range.rev() {
+                if page.reviews.len() == first {
+                    page.has_next_page = true;
+                    break;
+                }
+                page.end_cursor = row.account.to_string();
+                page.reviews.push(review_node(row));
+            }
+            Ok(page)
+        }
+
+        /// The asker's own review of `app`. None: it wrote none, or
+        /// nobody is signed in.
+        fn myReview(&self, app: String) -> Option<ReviewNode> {
+            review_of(AccountNumber::from_exact(&app).ok()?, self.user?)
         }
 
         /// The apps everybody has without adding them.
