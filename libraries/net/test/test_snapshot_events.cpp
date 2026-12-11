@@ -340,12 +340,17 @@ TEST_CASE("a snapshot between nodes carries the databases of index threads 1 to 
       auto       loader = loaderOf();
       const auto before = loader.revision;
       for (DbId db : {static_cast<DbId>(16), static_cast<DbId>(20), DbId::writeOnly, DbId::blockLog,
-                      DbId::blockProof, DbId::subjective, DbId::nativeSubjective})
+                      DbId::blockProof, DbId::subjective})
       {
          INFO("database " << static_cast<unsigned>(db));
          CHECK(refusal([&] { add(loader, Part{db, {}, {}, {{chars("key"), chars("value")}}}); }) ==
                "Wrong database in snapshot");
       }
+      // (the node's own database 65: said with the words of the loader of
+      // a snapshot file, of the part's first row)
+      CHECK(refusal([&] {
+               add(loader, Part{DbId::nativeSubjective, {}, {}, {{chars("key"), chars("value")}}});
+            }) == std::string(snapshotNotBlockData) + "6B6579");
       // and nothing was written for them
       CHECK(loader.revision == before);
    }

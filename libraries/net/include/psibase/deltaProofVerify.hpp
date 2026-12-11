@@ -208,6 +208,10 @@ namespace psibase::net
       }
       else
          refuse("the proof is not of the kind the producers' consensus gives");
+      // The proof holds: the node's own rows that its headers gave (the
+      // changes of the producers, the consensus data of their blocks) are
+      // written now, and not before.
+      chain.writePendingOwnRows(state.records);
       return delta_proof::Attested{
           .reveal   = record.reveal,
           .revealId = first.blockId,
