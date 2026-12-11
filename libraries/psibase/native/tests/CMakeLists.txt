@@ -239,7 +239,8 @@ if(vm_default_engine STREQUAL "WASMTIME")
     add_executable(IndexEventVectorsTests IndexEventVectorsTests.cpp)
     target_compile_definitions(IndexEventVectorsTests PRIVATE
         PSIBASE_INDEX_EVENT_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/index-event-vectors.txt"
-        PSIBASE_PSIZAM_INDEX_ROOT_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-index-root-service.wasm")
+        PSIBASE_PSIZAM_INDEX_ROOT_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-index-root-service.wasm"
+        PSIBASE_PSIZAM_INDEX_CALL_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-index-call-service.wasm")
     target_link_directories(IndexEventVectorsTests PRIVATE ${ICU_LIBRARY_DIR})
     target_link_libraries(IndexEventVectorsTests psibase Catch2::Catch2WithMain Threads::Threads)
     add_test(NAME IndexEventVectorsTests COMMAND IndexEventVectorsTests)
