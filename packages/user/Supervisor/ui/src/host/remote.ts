@@ -105,6 +105,8 @@ type Connected = { port: Port<ToHost, FromHost>; channels: Map<string, Channel> 
 const TOKEN_WAIT_MS = 3000;
 /** The frames are asked for the token again at most this often. */
 const ASK_AGAIN_MS = 5000;
+/** The token a host holds is checked with the node, when a frame joins it, at most this often. */
+const CHECK_AGAIN_MS = 5000;
 const SIGNED_OUT = "signed-out: the network no longer takes this sign-in; sign in again";
 
 /**
@@ -122,6 +124,22 @@ const SIGNED_OUT = "signed-out: the network no longer takes this sign-in; sign i
  * that later states another token (somebody signed in again, in any tab)
  * starts a new host, and every page still attached is served by it without
  * a reload.
+ *
+ * A TOKEN GIVEN UP ELSEWHERE IS NOT REFUSED BY THE NODE: a request that
+ * carries it is answered AS NOBODY (a query of the user's own then reads
+ * "permission denied: '<user>' must authorize your app to make this
+ * query"), so the host never hears `refused`. That is every switch of
+ * account on this device: the account switched away from gives its token up
+ * (`host:auth`), and its host lives on while any frame of that user does
+ * (the dock's tab stays; a second tab). Switched back to, the key store has
+ * a new token and this host the old one (the owner, 2026-12-10: Resources
+ * and the dock's fuel after switching back). So A FRAME THAT JOINS A HOST
+ * WHICH ALREADY HOLDS A TOKEN, AND A PAGE ATTACHED TO ONE, HAS IT CHECKED (`stillTaken`: the node is
+ * asked whose the token is; one small request, at most once in
+ * `CHECK_AGAIN_MS`): if the node no longer takes it for the user the frames
+ * are asked for the token as after a refusal, and what pages call
+ * meanwhile waits for the answer (a new token, or the session's end).
+ * Where the node could not be asked nothing changes.
  *
  * THE FLOOR A FRAME STATES (`hello.floor`: the block of the user's
  * transaction of a moment ago, written down by the frame that had it signed)
@@ -148,6 +166,11 @@ export const serveHost = (
         now: Date.now,
         setTimeout: (run, ms) => setTimeout(run, ms),
     },
+    /**
+     * Whether the node still takes `token` as `hello.user`'s: false, it is somebody else's or nobody's now (given
+     * up); undefined, the node could not be asked. Not given: never checked.
+     */
+    stillTaken?: (hello: Extract<ToHost, { t: "hello" }>, token: string) => Promise<boolean | undefined>,
 ) => {
     let host: Promise<ClientHost> | undefined;
     let first: Extract<ToHost, { t: "hello" }> | undefined;
@@ -159,6 +182,10 @@ export const serveHost = (
     let floor = 0;
     let askedAt = -Infinity;
     let waitingForToken = false;
+    let checkedAt = -Infinity;
+    /** While the token a joining frame found here is in doubt: ends with the node's word, a new token, or the session. */
+    let doubt: Promise<void> | undefined;
+    let endDoubt: (() => void) | undefined;
     const frames = new Set<Connected>();
     /** What pages asked before there was a host. */
     let held: (() => void)[] = [];
@@ -206,6 +233,7 @@ export const serveHost = (
         retired = token ?? retired;
         token = undefined;
         signedOut = true;
+        endDoubt?.();
         const drop = held;
         held = [];
         const tell = () => {
@@ -232,6 +260,66 @@ export const serveHost = (
             waitingForToken = false;
             if (token === before && (needToken() || host)) signOut();
         }, TOKEN_WAIT_MS);
+    };
+
+    /** A frame joined a host that holds a token already: the node is asked whether it still takes it (see the top). */
+    const check = () => {
+        const asked = token;
+        if (!stillTaken || !first || first.user === "" || asked === undefined || doubt || clock.now() - checkedAt < CHECK_AGAIN_MS) return;
+        checkedAt = clock.now();
+        doubt = new Promise<void>((resolve) => {
+            endDoubt = () => {
+                doubt = undefined;
+                endDoubt = undefined;
+                resolve();
+            };
+        });
+        const mine = endDoubt!;
+        const settled = () => void (endDoubt === mine && mine());
+        stillTaken(first, asked).then(
+            (taken) => {
+                if (taken !== false || token !== asked) return settled();
+                // Given up: the frames are asked as after a refusal, with a wait of this check's own. What is
+                // called meanwhile waits for a new token (`stated`) or, if none comes, the session's end.
+                askedAt = clock.now();
+                const again = () => {
+                    if (token === asked) for (const frame of frames) frame.port.post({ t: "renew" });
+                };
+                again();
+                // (Once more half-way: the switch that gave the old token up may be a moment from storing the new one.)
+                clock.setTimeout(again, TOKEN_WAIT_MS / 2);
+                clock.setTimeout(() => {
+                    if (token === asked && (needToken() || host)) signOut();
+                    settled();
+                }, TOKEN_WAIT_MS);
+            },
+            () => settled(),
+        );
+    };
+
+    /**
+     * A page is attached AFTER THE SESSION ENDED HERE (the node refused the token and the key store had no other:
+     * the account was switched away from, on a network that gates). The account may have been switched back to
+     * since, by a frame that never left this host and so says no hello: the frames are asked for the token once
+     * more (at most once in `CHECK_AGAIN_MS`), and what is attached or called meanwhile waits for the answer. A new
+     * token starts a new host (`stated`); none, and the page is told the session is over, as before.
+     */
+    const revive = (): boolean => {
+        if (!signedOut || !first || first.user === "") return false;
+        if (doubt) return true;
+        if (clock.now() - checkedAt < CHECK_AGAIN_MS) return false;
+        checkedAt = clock.now();
+        doubt = new Promise<void>((resolve) => {
+            endDoubt = () => {
+                doubt = undefined;
+                endDoubt = undefined;
+                resolve();
+            };
+        });
+        const mine = endDoubt!;
+        for (const frame of frames) frame.port.post({ t: "renew" });
+        clock.setTimeout(() => void (endDoubt === mine && mine()), TOKEN_WAIT_MS);
+        return true;
     };
 
     /** The pages the host of now has been given: each once. */
@@ -270,6 +358,7 @@ export const serveHost = (
     const stated = (value: string | undefined) => {
         if (!value || value === retired || value === token) return;
         token = value;
+        endDoubt?.();
         if (host) void host.then((h) => h.renewed());
         else start();
     };
@@ -310,7 +399,10 @@ export const serveHost = (
                         () => undefined,
                     );
                 }
+                const had = token !== undefined;
                 stated(message.token);
+                // (A token this hello itself brought is the frame's own word of now: nothing to doubt.)
+                if (had && message.token === undefined) check();
                 port.post({ t: "welcome", needToken: needToken() });
                 if (needToken()) awaitToken();
                 start();
@@ -345,7 +437,14 @@ export const serveHost = (
                     send: (payload) => port.post({ t: "payload", ch, payload }),
                 };
                 frame.channels.set(ch, channel);
-                if (signedOut) return tellSignedOut(channel);
+                if (signedOut) {
+                    if (!revive()) return tellSignedOut(channel);
+                    // (A host started meanwhile has the page already: `start` attaches every page there is.)
+                    return void doubt?.then(() => signedOut && frame.channels.get(ch) === channel && tellSignedOut(channel));
+                }
+                // (A frame that never left this host, the dock's in a tab that stayed, says no hello when its
+                // account is switched back to: its pages are attached anew, and the token is checked for that.)
+                check();
                 // With no host yet it is attached when there is one (`start`).
                 const now = host;
                 void now?.then(
@@ -368,9 +467,11 @@ export const serveHost = (
                         (e) => fail(`the host could not start: ${(e as Error)?.message ?? e}`),
                     );
                 };
-                // Before the token is known the call waits for the host, or for the session's end.
-                if (!host && !signedOut) held.push(run);
-                else run();
+                // Before the token is known the call waits for the host, or for the session's end; and while the
+                // token is in doubt, for the node's word of it.
+                const go = () => (!host && !signedOut ? void held.push(run) : run());
+                if (doubt) void doubt.then(go);
+                else go();
             } else if (message.t === "view-module" || message.t === "views") {
                 const channel = frame.channels.get(message.ch);
                 if (!channel || typeof message.id !== "number") return;

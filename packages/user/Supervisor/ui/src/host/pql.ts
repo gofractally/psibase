@@ -1,0 +1,281 @@
+// GraphQL text to pql, in the host: the one place in the browser where a
+// query's text is compiled, for every app.
+//
+// A plugin asks its own service in GraphQL text and reads a GraphQL answer
+// (JSON); neither it nor the plugin library knows of pql. A service that
+// publishes a pql schema (`GET /pql-schema`) parses no text: this host
+// compiles the text against that schema, POSTs the compiled query to the
+// service's `/pql`, and writes the pssz answer as the JSON a GraphQL answer
+// is. A service that publishes none is sent the text at `/graphql`, as it
+// always was.
+//
+// A PUBLISHED SCHEMA IS NOT A PROMISE THAT IT HOLDS EVERY FIELD. A service
+// on its way from text to pql answers both doors, and its pql schema may
+// lack fields its own `/graphql` has (Tokens, before it was pql only:
+// `history`, `tokenHistory` and `accepted` were text only). So a text that
+// does not compile against the schema the service publishes NOW is not
+// refused here: it is sent as text to `/graphql`, which is the service's own
+// door where it has one, and otherwise the node's (which compiles it and
+// says, in the compiler's words, why it does not). Only where there is no
+// text door at all is the refusal this host's. (Seen 2026-12-10: the
+// Wallet's Activity read "Your history could not be loaded" for every
+// account, with no request sent.)
+//
+// Which of the two a service is, is asked ONCE per service for as long as
+// the host lives: a service with a schema costs no failed request, one
+// without costs one GET that is answered "not found". The schema is kept,
+// and fetched again only when the service says a query was compiled for
+// other field definitions than it has, or a text does not compile against a
+// schema held from before; then the query is compiled and sent again, once.
+//
+// The compiler, the request's bytes and the reading of the answer are
+// psio's (external/psio/js: pql.ts); nothing of pql is written here. The
+// terminal's host does the same with psio's Rust (rust/clpsi/src/pql.rs),
+// and pql-fixture.json holds what that one sends and reads.
+import * as psio from "../../../../../../external/psio/js/src/index";
+import { accountName, accountNumber } from "../account-number";
+import { PQL } from "./door";
+import { failure } from "./events";
+import type { Stamped } from "./host";
+
+export const GRAPHQL = "application/graphql";
+
+/** The service's answer to a compiled query that was made for other field definitions than it has. */
+const otherSchema = (answer: Uint8Array) => answer.length === 1 && answer[0] === 2;
+const OTHER_DEFINITIONS = "the service refused the query as compiled for other field definitions than the ones it publishes";
+
+// The text forms of the chain's own leaf types (psibase::schema_handlers):
+// without them an account's name cannot be written as an argument. Each is
+// a record of one number on the wire.
+const numberOf = (value: unknown): bigint => (typeof value === "bigint" ? value : BigInt((value as { value: bigint | number }).value));
+const handlers: psio.PsszCustomHandlers = {
+    AccountNumber: {
+        toText: (value) => accountName(numberOf(value)),
+        fromText: (text) => {
+            const number = accountNumber(text);
+            if (number === 0n && text !== "") throw new Error(`"${text}" is not an account's name`);
+            return { value: number };
+        },
+    },
+    MethodNumber: {
+        toText: (value) => psio.numberToMethod(numberOf(value)),
+        fromText: (text) => ({ value: psio.methodToNumber(text) }),
+    },
+};
+
+/** How deps.ts tells a path the node does not have (`failure("refused", "the node refused the query (404)...")`). */
+const NO_DOOR = failure("refused", "the node refused the query (404)");
+
+const text = (json: string) => new TextEncoder().encode(json);
+const refused = (why: string) => text(psio.requestError(why));
+const notCompiled = (why: string) => refused(`the query does not meet the service's schema: ${why}`);
+
+/** A text compiled for a service that takes pql: what to send, and how its answer is read. */
+export type Compiled = {
+    body: Uint8Array;
+    /** The GraphQL answer (JSON) of the service's reply; undefined: it has other field definitions. Throws for a reply that cannot be read. */
+    read(reply: Uint8Array): Uint8Array | undefined;
+};
+
+export type PqlDeps = {
+    /** `body` to the door of `contentType` on the app's host (door.ts), as the user: deps.ts. */
+    post(app: string, contentType: string, body: Uint8Array, tellRefused: boolean, atLeast?: number): Promise<Stamped>;
+    /**
+     * The bytes of the service's `/pql-schema`; undefined: it has none (not found); "unasked": the node
+     * would not say (it refuses this caller the path), which decides nothing.
+     */
+    schema(app: string): Promise<Uint8Array | undefined | "unasked">;
+    /** The time, in milliseconds (for how soon a schema may be asked for again). Date.now where not given. */
+    now?(): number;
+};
+
+/**
+ * How long a service's schema is not asked for again after the `count`th fetch in a row that CHANGED
+ * NOTHING of what is known (it could not be had, the node would not say, or it is the one held): 1 s,
+ * 2 s, 4 s ... at most a minute. See `ask`.
+ */
+export const schemaHoldOff = (count: number) => Math.min(60_000, 1000 * 2 ** Math.min(Math.max(count, 1) - 1, 6));
+
+export type Pql = ReturnType<typeof createPql>;
+
+export const createPql = (deps: PqlDeps) => {
+    /** What is known of each service: its schema, or null: it takes text. */
+    const doors = new Map<string, psio.PqlSchema | null>();
+    const asking = new Map<string, Promise<psio.PqlSchema | null | "unasked">>();
+    /**
+     * The schema (its hash) of each service that was seen, fresh from the service, not to have some text:
+     * a service with a text door beside its pql one. While that schema is the one held, a text it does
+     * not have goes to the text door without the schema being asked for again each time. (A schema that
+     * replaces it is learnt as ever: by the service's "other field definitions" to a text that compiles.)
+     */
+    const lacking = new Map<string, number>();
+
+    // A SCHEMA IS NEVER ASKED FOR TWICE WITH NOTHING CHANGED IN BETWEEN, EXCEPT AFTER A WAIT.
+    //
+    // What is known of a service is one of: nothing; it takes text (asked for once, never again); a
+    // schema. A fetch that changes that is the only kind that may be followed by another at once.
+    // A fetch that changes nothing (it THREW; the node would not say; the service publishes the
+    // schema already held) is followed by a wait that doubles, 1 s to a minute (`schemaHoldOff`):
+    // within it nothing is fetched and the answer is what is held ("unasked" where nothing is).
+    //
+    // Seen 2026-12-10, about 600 requests a second from one open tab for as long as it stayed open:
+    // `vserver`'s "not found" for `/pql-schema` comes without `Access-Control-Allow-Origin`, so
+    // from the supervisor's origin the fetch does not answer 404, it THROWS. The rejection was
+    // passed on, nothing was remembered, and the resource plugin, whose subscription failed with
+    // it, subscribed again at once: each time one more fetch. A thrown fetch now decides nothing
+    // (the text goes to `/graphql`, which that service has), and is not repeated before the wait.
+    const now = deps.now ?? (() => Date.now());
+    const unchanged = new Map<string, { count: number; at: number }>();
+    const held = (app: string): psio.PqlSchema | null | "unasked" => {
+        const known = doors.get(app);
+        return known === undefined ? "unasked" : known;
+    };
+    const ask = (app: string): Promise<psio.PqlSchema | null | "unasked"> => {
+        const pending = asking.get(app);
+        if (pending) return pending;
+        const idle = unchanged.get(app);
+        if (idle && now() - idle.at < schemaHoldOff(idle.count)) return Promise.resolve(held(app));
+        const nothingNew = () => void unchanged.set(app, { count: (unchanged.get(app)?.count ?? 0) + 1, at: now() });
+        const asked = (async () => {
+            let bytes: Uint8Array | undefined | "unasked";
+            try {
+                bytes = await deps.schema(app);
+            } catch {
+                // It could not be asked (the network; an answer this origin may not read): not said.
+                bytes = "unasked";
+            }
+            if (bytes === "unasked") {
+                nothingNew();
+                return held(app);
+            }
+            let schema: psio.PqlSchema | null = null;
+            if (bytes)
+                try {
+                    schema = psio.loadSchema(bytes);
+                } catch {
+                    // A file of the service's site that is no schema: it takes text.
+                }
+            const before = doors.get(app);
+            doors.set(app, schema);
+            if (before !== undefined && (before === null) === (schema === null) && before?.hash === schema?.hash) nothingNew();
+            else unchanged.delete(app);
+            return schema;
+        })().finally(() => asking.delete(app));
+        asking.set(app, asked);
+        return asked;
+    };
+
+    const compiled = (schema: psio.PqlSchema, query: string): Compiled | { answered: Uint8Array } => {
+        // A question about the schema is answered from it: nothing is sent.
+        if (psio.isIntrospection(query)) return { answered: text(psio.introspect(schema, query, {})) };
+        const made = psio.compileQuery(schema, query, { handlers });
+        return {
+            body: made.request,
+            read: (reply) => {
+                if (otherSchema(reply)) return undefined;
+                // 64-bit integers as JSON numbers, as a text door writes them.
+                return text(psio.readAnswer(schema, made, reply, { handlers, plain: true }));
+            },
+        };
+    };
+    const why = (error: unknown) => {
+        if (error instanceof psio.PqlCompileError) return error.toString();
+        throw error;
+    };
+    const unread = (app: string, error: unknown) =>
+        new Error(failure("refused", `${app}: the service's answer cannot be read: ${error instanceof Error ? error.message : String(error)}`));
+
+    /** GraphQL text of `app`, answered as GraphQL: through `/pql` where the service has a schema. */
+    const graphql = async (app: string, body: Uint8Array, tellRefused: boolean, atLeast?: number): Promise<Stamped> => {
+        const asText = () => deps.post(app, GRAPHQL, body, tellRefused, atLeast);
+        let query: string;
+        try {
+            query = new TextDecoder("utf-8", { fatal: true }).decode(body);
+        } catch {
+            return asText();
+        }
+        let schema = doors.get(app);
+        let fresh = false;
+        if (schema === undefined) {
+            const asked = await ask(app);
+            if (asked === "unasked") return asText();
+            schema = asked;
+            fresh = true;
+        }
+        for (;;) {
+            if (!schema) return asText();
+            // The schema the service publishes now, once per query: when the text does not compile
+            // against one held from before, or the service says it has other definitions.
+            const again = async () => {
+                const held: number = schema!.hash;
+                const asked = await ask(app);
+                fresh = true;
+                schema = asked === "unasked" ? schema : asked;
+                return asked !== "unasked" && asked?.hash !== held;
+            };
+            let made: ReturnType<typeof compiled>;
+            try {
+                made = compiled(schema, query);
+            } catch (error) {
+                const reason = why(error);
+                if (!fresh && lacking.get(app) !== schema.hash && (await again())) continue;
+                if (schema) lacking.set(app, schema.hash);
+                // Not in the schema the service publishes now: its text door may have it (see the top).
+                try {
+                    return await asText();
+                } catch (unanswered) {
+                    // No text door at all (a pql service on a node without the virtual `/graphql`):
+                    // what the compiler said is the answer. Any other failure is told as it is.
+                    if (!(unanswered instanceof Error) || !unanswered.message.startsWith(NO_DOOR)) throw unanswered;
+                    return { body: notCompiled(reason), block: 0 };
+                }
+            }
+            if ("answered" in made) return { body: made.answered, block: 0 };
+            const reply = await deps.post(app, PQL, made.body, tellRefused, atLeast);
+            let answer: Uint8Array | undefined;
+            try {
+                answer = made.read(reply.body);
+            } catch (error) {
+                throw unread(app, error);
+            }
+            if (answer) return { ...reply, body: answer };
+            if (!fresh && (await again())) continue;
+            return { ...reply, body: refused(OTHER_DEFINITIONS) };
+        }
+    };
+
+    return {
+        /** A query of any content type: GraphQL text is compiled where the service takes pql; all else is carried as it is. */
+        post: (app: string, contentType: string, body: Uint8Array, tellRefused: boolean, atLeast?: number): Promise<Stamped> =>
+            contentType === GRAPHQL ? graphql(app, body, tellRefused, atLeast) : deps.post(app, contentType, body, tellRefused, atLeast),
+        /**
+         * `query` (GraphQL text) for a subscription: compiled, for a service that takes pql; undefined: it
+         * goes as text to `/graphql`: the service takes text, or the schema it publishes now does not have
+         * this text and its text door may (see the top; a schema held from before is asked for again first).
+         */
+        async compile(app: string, query: string): Promise<Compiled | undefined> {
+            let schema = doors.get(app);
+            let fresh = schema === undefined;
+            if (schema === undefined) {
+                const asked = await ask(app);
+                schema = asked === "unasked" ? null : asked;
+            }
+            for (;;) {
+                if (!schema) return undefined;
+                try {
+                    const made = compiled(schema, query);
+                    if ("answered" in made) throw new Error(failure("host", "a question about the schema is read, not subscribed to"));
+                    return made;
+                } catch (error) {
+                    if (!(error instanceof psio.PqlCompileError)) throw error;
+                    if (fresh || lacking.get(app) === schema.hash) return void lacking.set(app, schema.hash);
+                    const asked = await ask(app);
+                    fresh = true;
+                    if (asked !== "unasked") schema = asked;
+                }
+            }
+        },
+        /** The next query of `app` asks which door it has. */
+        forget: (app: string) => void doors.delete(app),
+    };
+};

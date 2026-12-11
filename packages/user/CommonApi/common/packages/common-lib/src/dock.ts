@@ -35,15 +35,17 @@
 // origin (2). An app that sets a looser `frame-ancestors` for itself still
 // gets (2). The content of a message never changes the mode; it carries
 // only what the dock shows (a route to go to) and who the dock is signed
-// in as (a name, which the page compares with what ITS OWN host answers
-// at `/common/whoami` and acts on only by asking the dock back).
+// in as (a name: the ONE account for every app's page there, which the
+// account module reports as the page's own and names in every call).
 //
 // WHAT THE PAGE TELLS THE DOCK is addressed to the dock's origin only (the
 // browser delivers it to no other), and is what the page shows anyway: how
 // tall it is, where in the app it is, its title. Nothing of the session.
 //
-// This file imports nothing, so that the account module (`account.ts`,
-// also served by itself) can carry it.
+// This file imports only preferences.ts (the user's preferences, which import
+// nothing), so that the account module (`account.ts`, also served by itself)
+// can carry it.
+import { type Scheme, type UserPreferences, dockSaidPreferences, preferences, readPreferences, startPreferences } from "./preferences.ts";
 
 /** The dock's account. ONE NAME, said here only for every page (the node's side: Sites.cpp's and the apps' content policies). */
 export const DOCK_APP = "home";
@@ -60,7 +62,16 @@ export interface DockHello {
      * to the dock instead of a frame of its own (client-plugin.ts). True whenever somebody is signed in there.
      */
     supervisor: boolean;
+    /** The preferences of the dock's account (preferences.ts), which this page has taken. A dock from before 2026-12-10 says none. */
+    preferences?: UserPreferences;
+    /** The scheme those come to on this device. */
+    scheme?: DockScheme;
+    /** What this dock carries to the supervisor's frame for a page beside calls (client-plugin.ts): `seal`. A dock from before says none. */
+    carries?: string[];
 }
+
+/** (The name this had while the dock had one look; it is `Scheme` of preferences.ts.) */
+export type DockScheme = Scheme;
 
 /** A round of the account's that an app's page cannot make inside a frame: the dock makes it, at the top. */
 export type DockRound = "sign-in" | "switch" | "manage" | "sign-out";
@@ -103,8 +114,8 @@ export const DOCK_RETURN = "dock-return";
 
 /**
  * WHETHER THIS PAGE MAY TAKE THE TAB SOMEWHERE WITHOUT A PRESS (to be entered again at the sign-in page, say): only
- * a page of its own. A framed page never does: in the dock the dock is told who the app's host says is signed in
- * (`dock.session`) and shows the one press for it; under any other parent the sign-in page refuses to be framed,
+ * a page of its own. A framed page never does: in the dock the account is the dock's and there is nothing to be
+ * entered for; under any other parent the sign-in page refuses to be framed,
  * and the frame would be left an empty box.
  */
 export const ownsTab = (w: { top?: unknown } = window): boolean => w.top === w;
@@ -222,6 +233,8 @@ const reportHeight = () => {
 const enter = () => {
     known().inDock = true;
     document.documentElement.dataset.dock = "1";
+    // (The look: the user's preferences, taken as preferences.ts was read; the dock's hello says its account's.)
+    startPreferences();
     // (b) What the dock provides is not shown twice. Made by script: a page's content policy need not allow an inline style.
     try {
         const sheet = new CSSStyleSheet();
@@ -273,6 +286,12 @@ const enter = () => {
             // A link that opens a tab of its own: the frame may open no window (its sandbox), so the dock is asked
             // to. It opens one only while the press that asked is fresh, as a browser does for any page.
             const ownTab = link.target === "_blank";
+            // A page of this app that is shown at the top of the tab and never in a frame (`target="_top"`): the
+            // frame may not move the tab (its sandbox), so the dock is asked to (`dock.leave`).
+            if (to.origin === window.location.origin && link.target === "_top") {
+                event.preventDefault();
+                return post({ type: "leave", href: to.href });
+            }
             if (to.origin === window.location.origin && !ownTab) return;
             if (to.protocol !== "https:" && to.protocol !== "http:") return;
             const root = window.location.host.slice(window.location.host.indexOf(".") + 1);
@@ -307,7 +326,7 @@ const start = (): Promise<DockHello | null> => {
         window.addEventListener("message", (event: MessageEvent) => {
             // The dock's window and the dock's origin, both as the browser reports them. Nothing else is heard.
             if (event.source !== window.parent || event.origin !== origin) return;
-            const said = event.data as { dock?: unknown; type?: unknown; account?: unknown; path?: unknown; supervisor?: unknown; id?: unknown; why?: unknown; data?: unknown } | null;
+            const said = event.data as { dock?: unknown; type?: unknown; account?: unknown; path?: unknown; supervisor?: unknown; scheme?: unknown; preferences?: unknown; carries?: unknown; id?: unknown; why?: unknown; data?: unknown } | null;
             if (!said || said.dock !== DOCK_PROTOCOL) return;
             // A page of another network this page asked for: the dock's word on what became of it, and its messages.
             if (typeof said.type === "string" && said.type.startsWith("window-") && typeof said.id === "number") {
@@ -326,9 +345,17 @@ const start = (): Promise<DockHello | null> => {
                 // (Where the browser listed no ancestors, this answer is what says the parent is the dock.)
                 if (!state.inDock) enter();
                 const account = typeof said.account === "string" && said.account ? said.account : null;
-                const told = { account, supervisor: said.supervisor === true };
+                // THE USER'S PREFERENCES, as the dock's Settings keep them for its account. (A dock from before them
+                // said only a scheme: that scheme is the appearance.)
+                const chosen = said.preferences && typeof said.preferences === "object" ? readPreferences(said.preferences) : said.scheme === "dark" || said.scheme === "light" ? readPreferences({ appearance: said.scheme }) : undefined;
+                if (chosen) dockSaidPreferences(chosen);
+                const carries = Array.isArray(said.carries) ? said.carries.filter((a): a is string => typeof a === "string").slice(0, 16) : undefined;
+                const told: DockHello = { account, supervisor: said.supervisor === true, ...(chosen ? { preferences: chosen, scheme: preferences.scheme } : {}), ...(carries ? { carries } : {}) };
                 if (over) state.hello = told;
                 end(told);
+            } else if (said.type === "preferences" && state.inDock && said.preferences && typeof said.preferences === "object") {
+                // The person chose in the dock's Settings: this page takes it now (preferences.ts tells its listeners).
+                dockSaidPreferences(said.preferences);
             } else if (said.type === "route" && state.inDock && typeof said.path === "string" && said.path.startsWith("/") && !said.path.startsWith("//")) {
                 if (said.path === here()) return;
                 // A page that moves within itself says how (`onRoute`); any other loads the address, in this frame.
@@ -402,6 +429,17 @@ const ownWindow = (href: string, origin: string): Promise<DockWindow> => {
     });
 };
 
+/**
+ * FOR A PAGE THE DOCK FRAMES THAT IS NOT AN APP'S PAGE (the network's sign-in page at its manage step, "Account &
+ * keys": Supervisor `sign-in/in-dock.ts`), which keeps its own few words with the dock and starts none of the rest
+ * of this file: what the dock said of the user's preferences in its hello (`preferences`) or since (a `preferences`
+ * message). The page itself decides that it is in the dock's frame and that the dock said it.
+ */
+export const takeDockPreferences = (said: unknown) => {
+    if (typeof window === "undefined" || !said || typeof said !== "object") return;
+    dockSaidPreferences(said);
+};
+
 export const dock = {
     /** The dock's account name. */
     app: DOCK_APP,
@@ -413,6 +451,10 @@ export const dock = {
     /** What the dock said to this page's hello; null: this page is not in the dock. */
     get ready(): Promise<DockHello | null> {
         return start();
+    },
+    /** The scheme this page is drawn in (`preferences.scheme`); undefined: this page is not in the dock. */
+    get scheme(): DockScheme | undefined {
+        return typeof window !== "undefined" && known().inDock ? preferences.scheme : undefined;
     },
     /** Who the dock is signed in as, as it last said. */
     get account(): string | null {
@@ -447,12 +489,28 @@ export const dock = {
             });
         });
     },
+    /**
+     * THE TAB GOES TO A PAGE OF THIS APP'S OWN that is shown at the top and never in a frame (an invite's accept
+     * page). At the top of its own tab that is a plain move. In the dock the frame may not move the tab (its
+     * sandbox): the dock is asked, and goes for the app in front, to an address of that app's own host and no
+     * other (Home `desk.ts` `appMayLeave`). A link with `target="_top"` to this app's own host does the same.
+     */
+    leave(href: string) {
+        const to = new URL(href, window.location.href);
+        if (to.origin !== window.location.origin) return;
+        if (window.parent === window) return void window.location.assign(to.href);
+        post({ type: "leave", href: to.href });
+    },
     /** Asks the dock for a round of the account's, which it makes at the top (`account.ts`). */
     round(want: DockRound) {
         post({ type: "account", want });
     },
-    /** Tells the dock who this app's host says is signed in, when it is not who the dock said. */
-    session(account: string | null) {
-        post({ type: "session", account });
+    /**
+     * NOTHING, since 2026-12-10. It told the dock who this app's own host says is signed in, and the dock asked for
+     * one round per app ("Open <App> as <you>") when that was not its account. The dock's account now serves every
+     * app in it and the dock acts on no such word; kept so that a page built against the older library still loads.
+     */
+    session(_account: string | null) {
+        // Not told: see above.
     },
 };

@@ -64,7 +64,7 @@ const request = (channel: Channel): SubmitRequest => ({
     channel,
 });
 
-const setup = () => {
+const setup = (stillTaken?: Parameters<typeof serveHost>[3]) => {
     const gone = new Map<string, () => void>();
     let made = 0;
     let fake!: ReturnType<typeof fakeHost>;
@@ -78,6 +78,7 @@ const setup = () => {
         },
         (lock, run) => void gone.set(lock, run),
         { now: () => clock, setTimeout: (run, ms) => void timers.push({ at: clock + ms, run }) },
+        stillTaken,
     );
     const frame = (
         greeting: Extract<ToHost, { t: "hello" }>,
@@ -359,6 +360,128 @@ describe("a shared host", () => {
         expect(last).toMatchObject({ kind: "network-name", id: 6, ok: false });
         expect((last as { message: string }).message).toMatch(/^signed-out:/);
     });
+    it("a frame that JOINS a host has the host's token checked with the node: one given up elsewhere (a switch of account and back) is replaced from the key store, and the call waits for it", async () => {
+        // (The node answers a request with a token that was given up AS NOBODY, not with a refusal: `refused` never comes.)
+        const checked: string[] = [];
+        let taken: boolean | undefined = true;
+        const s = setup(async (hello, token) => (checked.push(`${hello.user} ${token}`), taken));
+        let store = "first";
+        const read = async () => store;
+        const a = s.frame({ ...hello("alice", "lock-a"), token: undefined }, undefined, read);
+        const pa = s.page("vserver");
+        a.host.attach(pa.channel);
+        await turns();
+        // (The first frame brought the token itself: nothing to check.)
+        expect(checked).toEqual([]);
+        expect(s.fake().services.token()).toBe("first");
+        // Alice is switched away from and back to: her token was given up, the key store has a new one, her host lived on.
+        store = "second";
+        taken = false;
+        s.tick(60_000);
+        const b = s.frame({ ...hello("alice", "lock-b"), token: undefined }, undefined, read);
+        const pb = s.page("vserver");
+        b.host.attach(pb.channel);
+        b.host.call(pb.channel, 1, "fuel", "{}");
+        await turns();
+        expect(checked).toEqual(["alice first"]);
+        expect(s.fake().services.token()).toBe("second");
+        expect(s.fake().renewed()).toBe(1);
+        // The call was made after the token was replaced, by the same host, and answered.
+        expect(s.made()).toBe(1);
+        expect(s.fake().order.filter((o) => o.startsWith("call"))).toEqual(["call fuel"]);
+        expect(pb.got.filter((p) => p.kind === "reply").length).toBe(1);
+        // (And the session did not end when the wait for a token ran out.)
+        s.tick(3000);
+        await turns();
+        expect(pb.got.filter((p) => p.kind === "state" && p.state.user === "").length).toBe(0);
+    });
+
+    it("a token the node still takes, or a node that could not be asked, changes nothing; and it is asked at most once in five seconds", async () => {
+        for (const word of [true, undefined]) {
+            let asked = 0, read = 0;
+            const s = setup(async () => (++asked, word));
+            const renew = async () => (++read, "t1");
+            s.frame({ ...hello("alice", "l1"), token: undefined }, undefined, renew);
+            await turns();
+            const pages = [1, 2, 3].map((n) => {
+                const f = s.frame({ ...hello("alice", `l${n + 1}`), token: undefined }, undefined, renew);
+                const p = s.page("tokens");
+                f.host.attach(p.channel);
+                f.host.call(p.channel, n, "balances", "{}");
+                return p;
+            });
+            await turns();
+            expect(asked).toBe(1);
+            expect(read).toBe(1);
+            expect(s.fake().renewed()).toBe(0);
+            expect(pages.map((p) => p.got.filter((g) => g.kind === "reply").length)).toEqual([1, 1, 1]);
+            s.tick(5000);
+            s.frame({ ...hello("alice", "l9"), token: undefined }, undefined, renew);
+            await turns();
+            expect(asked).toBe(2);
+        }
+    });
+
+    it("a token given up with nothing else in the key store ends the session: the pages are told to sign in, and the call that waited is not made with it", async () => {
+        const s = setup(async () => false);
+        const read = async () => "only";
+        const a = s.frame({ ...hello("alice", "lock-a"), token: undefined }, undefined, read);
+        a.host.attach(s.page("tokens").channel);
+        await turns();
+        const b = s.frame({ ...hello("alice", "lock-b"), token: undefined }, undefined, read);
+        const pb = s.page("tokens");
+        b.host.attach(pb.channel);
+        b.host.call(pb.channel, 1, "balances", "{}");
+        await turns();
+        expect(pb.got.filter((p) => p.kind === "reply").length).toBe(0);
+        s.tick(3000);
+        await turns();
+        // (The call never reached the host with the token nobody takes.)
+        expect(s.fake().order.filter((o) => o.startsWith("call"))).toEqual([]);
+        expect(pb.got.some((p) => p.kind === "state" && p.state.user === "" && /^signed-out: /.test(p.state.reason ?? ""))).toBe(true);
+    });
+
+    it("a page attached after the session ended asks the frames once more: an account switched back to, by a frame that never left, is served again without a hello", async () => {
+        const s = setup();
+        let store: string | undefined = "old";
+        const a = s.frame({ ...hello("alice", "lock-a"), token: undefined }, undefined, async () => store);
+        const pa = s.page("tokens");
+        a.host.attach(pa.channel);
+        await turns();
+        s.tick(10_000);
+        // Switched away from, on a network that gates: the node refuses the token and the key store has no other.
+        store = undefined;
+        s.fake().services.refused();
+        await turns();
+        s.tick(3000);
+        await turns();
+        expect(pa.got.some((p) => p.kind === "state" && p.state.user === "")).toBe(true);
+        // Switched back to: the key store has a new token; the same frame attaches a page and calls.
+        store = "new";
+        s.tick(60_000);
+        const pb = s.page("vserver");
+        a.host.attach(pb.channel);
+        a.host.call(pb.channel, 1, "fuel", "{}");
+        await turns();
+        expect(s.made()).toBe(2);
+        expect(s.fake().services.token()).toBe("new");
+        expect(pb.got.filter((p) => p.kind === "reply").length).toBe(1);
+        expect(pb.got.some((p) => p.kind === "state" && p.state.user === "")).toBe(false);
+        // Still nobody: the page is told so, after the wait.
+        const t = setup();
+        const none = t.frame({ ...hello("alice", "lock-a"), token: undefined }, undefined, async () => undefined);
+        t.tick(3000);
+        await turns();
+        t.tick(60_000);
+        const pc = t.page("tokens");
+        none.host.attach(pc.channel);
+        await turns();
+        expect(pc.got.length).toBe(0);
+        t.tick(3000);
+        await turns();
+        expect(pc.got.some((p) => p.kind === "state" && p.state.user === "")).toBe(true);
+    });
+
     it("ends the session when no frame can state a token at all", async () => {
         const s = setup();
         const a = s.frame({ ...hello("alice", "lock-a"), token: undefined }, undefined, async () => undefined);

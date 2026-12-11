@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { type AutoFill, type AutoFillRead, type Claims, type ConsentStores, FUEL_MEMO, checkHostTransaction, checkSubmit, denied, readAutoFill, sameActions, wholeUnits } from "./consent";
 import { fromHex } from "./host";
 import fixture from "./transaction.fixture.json";
-import { NO_ARGUMENTS, type Transfer, accountNumber, actionsOf, packTransaction, packTransfer } from "./transaction";
+import { NO_ARGUMENTS, type Transfer, accountNumber, actionsOf, packSetAppPath, packTransaction, packTransfer, setAppPathOf } from "./transaction";
 import { memoryVouches } from "./vouches";
 
 const n = (name: string) => accountNumber(name)!;
@@ -156,6 +156,87 @@ describe("STANDING: under a permission the host saw the user give", () => {
             );
         }
         for (const service of ["tokens", "symbol", "authority", "vserver", "profiles"]) expect(denied(service)).toBe(false);
+    });
+});
+
+describe("AN APP'S FOLDER: a write into the page's own app's folder of the user's files, under the grant the CHAIN checks", () => {
+    const ID = "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku";
+    const put = (app = "shop", path = "settings.dat", id = ID) => act("ipfs", "setAppPath", packSetAppPath({ app: n(app), path, id }));
+    const chunk = act("ipfs", "putChunks", Uint8Array.of(9, 9, 9));
+    const under = { under: "ipfs", opener: "ipfs" };
+    it("is signed with no record of the host's: the file's bytes and setAppPath, or setAppPath alone (also a removal)", async () => {
+        expect(await check([chunk, put()], under)).toBe("app-folder");
+        expect(await check([put()], under)).toBe("app-folder");
+        expect(await check([put("shop", "drafts/one", "")], under)).toBe("app-folder");
+    });
+    it("no vouch is asked for a second time, and a standing permission of the file store's stays what it was", async () => {
+        const { stores, asked } = await world();
+        expect((await checkHostTransaction(packed([chunk, put()]), claims([], under), stores)).ok).toBe(true);
+        expect(asked).toEqual(["entered shop", "entered ipfs", "vouched ipfs shop"]);
+        expect(await check([act("ipfs", "setPath")], under, { vouches: [["alice", "ipfs", "shop"]] })).toBe("standing");
+    });
+    it("needs nothing of this device: Files was never entered as the user in this browser, and the write is still signed; any other action still is not", async () => {
+        const entered = { shop: "alice", ipfs: undefined };
+        expect(await check([chunk, put()], under, { entered })).toBe("app-folder");
+        expect(await check([act("ipfs", "setPath")], under, { entered })).toMatch(/not-signed-in: ipfs, which keeps the permission, is not entered as alice/);
+        expect(await check([put("home")], under, { entered })).toMatch(/not-signed-in: ipfs/);
+    });
+    it("refused: A PAGE NAMING ANOTHER APP's folder", async () => {
+        const rx = /ipfs holds no standing permission the host saw alice give shop/;
+        expect(await check([chunk, put("home")], under)).toMatch(rx);
+        expect(await check([put("ipfs")], under)).toMatch(rx);
+    });
+    it("refused: any other action of the file store (the user's own files are not an app's to change), in any place", async () => {
+        const rx = /ipfs holds no standing permission the host saw alice give shop/;
+        for (const method of ["setPath", "unpin", "grant", "revoke", "mkdir", "mv", "cp", "putFolder", "setDefault", "mkNode", "unhold"]) {
+            expect(await check([act("ipfs", method)], under), method).toMatch(rx);
+            expect(await check([act("ipfs", method), put()], under), method).toMatch(rx);
+            expect(await check([put(), act("ipfs", method)], under), method).toMatch(rx);
+        }
+        // More bytes than one write stores; two writes; nothing but bytes.
+        expect(await check([chunk, chunk, put()], under)).toMatch(rx);
+        expect(await check([put(), put()], under)).toMatch(rx);
+        expect(await check([chunk], under)).toMatch(rx);
+        // Arguments that are not exactly setAppPath's.
+        expect(await check([act("ipfs", "setAppPath", Uint8Array.of(1, 2, 3))], under)).toMatch(rx);
+        const good = packSetAppPath({ app: n("shop"), path: "a", id: ID });
+        expect(await check([act("ipfs", "setAppPath", good.slice(0, good.length - 60))], under)).toMatch(rx);
+        expect(await check([act("ipfs", "setAppPath", good.slice(0, 7))], under)).toMatch(rx);
+        expect(setAppPathOf(good)).toEqual({ app: n("shop"), path: "a", id: ID });
+    });
+    it("refused: an action of another service beside it, and the same shape under another service's name", async () => {
+        expect(await check([put(), act("tokens", "transfer")], under)).toMatch(/an action of another service is not signed under a standing permission of ipfs/);
+        expect(await check([act("shop", "act"), put()], under)).toMatch(/an action of another service is not signed under a standing permission of ipfs/);
+        expect(await check([act("tokens", "setAppPath", packSetAppPath({ app: n("shop"), path: "a", id: ID }))], { under: "tokens" })).toMatch(/tokens holds no standing permission/);
+    });
+    it("refused: not `under` the file store (the broker's word is still needed), to be confirmed, or from the file store's own page as another's", async () => {
+        expect(await check([put()], {})).toMatch(/an action of another service is not signed for a page of shop unasked/);
+        expect(await check([put()], { ...under, confirm: true })).toMatch(/not both/);
+        expect(await check([put("ipfs")], { ...under, page: "ipfs" })).toMatch(/a standing permission is another app's/);
+    });
+    it("refused: WRONG ACCOUNT. The page's app is entered as another account or as nobody; an action sent by another. (Who Files is entered as on this device is no part of it: the signer is the page's account.)", async () => {
+        expect(await check([put()], under, { entered: { shop: "alice", ipfs: "bob" } })).toBe("app-folder");
+        expect(await check([put()], under, { entered: { ipfs: "alice" } })).toMatch(/not-signed-in: shop/);
+        expect(await check([put()], under, { entered: { shop: "bob", ipfs: "alice" } })).toMatch(/not-signed-in: shop/);
+        const { stores } = await world();
+        const other = await checkHostTransaction(packed([put()], "bob"), claims([], under), stores);
+        expect(!other.ok && other.why).toMatch(/an action sent by another account/);
+    });
+    it("never from the terminal page; in the dock it is the app's page's, under the dock's session", async () => {
+        expect(await check([put()], { ...under, shell: "cli" })).toMatch(/a standing permission is not used from the terminal page/);
+        expect(await check([put()], { ...under, shell: "home", terminal: true })).toMatch(/a standing permission is not used from the terminal page/);
+        expect(await check([chunk, put()], { ...under, shell: "home" }, { entered: { home: "alice" } })).toBe("app-folder");
+        expect(await check([chunk, put("home")], { ...under, shell: "home" }, { entered: { home: "alice" } })).toMatch(/holds no standing permission/);
+    });
+    it("fuel leads it as it leads any transaction, and no evidence rides on it", async () => {
+        expect(await check([...fuel(), chunk, put()], { ...under, fuel: 2 })).toBe("app-folder");
+        expect(await check([chunk, put()], { ...under, evidence: [{ verifyService: "verify-eth", claim: Uint8Array.of(1), proof: Uint8Array.of(2), by: "shop" }] })).toMatch(/evidence/);
+    });
+    it("the service's action is named as this check names it (setAppPath, putChunks in the file store's source)", () => {
+        const source = readFileSync(new URL("../../../../Ipfs/service/src/lib.rs", import.meta.url), "utf8");
+        expect(source).toMatch(/fn setAppPath\(app: AccountNumber, path: String, id: String\)/);
+        expect(source).toMatch(/fn putChunks\(chunks: Vec<ChunkIn>, tier: u8\)/);
+        expect(source).toMatch(/#\[psibase::service\(name = "ipfs"/);
     });
 });
 

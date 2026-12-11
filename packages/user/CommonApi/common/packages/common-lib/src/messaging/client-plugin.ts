@@ -22,7 +22,11 @@ export type ClientPluginErrorCode =
     | "timeout"
     | "session-ended"
     | "another-account"
-    | "unavailable";
+    | "unavailable"
+    /** `seal` / `unseal`: the account's vault is locked in this browser (nobody is asked anything): keep the device's copy and try later. */
+    | "locked"
+    /** `seal` / `unseal`: not done, and trying again will not help (not this app's, account's or name's data, changed data, too much of it). */
+    | "refused";
 
 export const CLIENT_PLUGIN_REQUEST = "CLIENT_PLUGIN_REQUEST" as const;
 export const CLIENT_PLUGIN_MESSAGE = "CLIENT_PLUGIN_MESSAGE" as const;
@@ -43,7 +47,7 @@ export const CLIENT_HOST_PAGE = "/host.html" as const;
  * answers for it: "unavailable"), so a newer page works with an older
  * frame and the other way round.
  */
-export const CLIENT_HOST_ANSWERS = ["session", "network-name", "accounts", "sign-out", "switch-intent"] as const;
+export const CLIENT_HOST_ANSWERS = ["session", "network-name", "accounts", "sign-out", "switch-intent", "seal", "user-preferences"] as const;
 export type ClientHostAnswer = (typeof CLIENT_HOST_ANSWERS)[number];
 
 export const isClientHostReady = (
@@ -125,6 +129,16 @@ export type ClientPluginRequest = {
     | { action: "accounts"; id: number }
     | { action: "sign-out"; id: number }
     | { action: "switch-intent"; id: number; account: string; n: string }
+    /**
+     * THE VAULT SEALS (`seal`) OR OPENS (`unseal`) THIS APP'S DATA for the account `as`, under the name `name`
+     * (`data`: hex). WHICH APP is the supervisor's word, from the origin of the page that asked (in the dock: the
+     * dock's word for the frame it made); nothing here names one. `as`: the account the page means; the frame
+     * does it only if that is who its host runs as. Sent only to a frame that said it answers `seal`.
+     */
+    | { action: "seal"; id: number; name: string; data: string; as: string }
+    | { action: "unseal"; id: number; name: string; data: string; as: string }
+    /** The user's preferences as their account keeps them (the dock's file), for a page at its own address on a device where the dock never said them. */
+    | { action: "user-preferences"; id: number }
 );
 
 /** Supervisor to page. `json` is JSON text. */
@@ -166,6 +180,12 @@ export type ClientPluginPayload =
     | { kind: "sign-out"; id: number; done: boolean }
     /** The answer to `switch-intent`: whether the frame noted it. */
     | { kind: "switch-intent"; id: number; noted: boolean }
+    /** The answer to `seal` and `unseal`: the bytes (hex), or why not (`ClientPluginErrorCode`: "locked", "another-account", "refused", "unavailable"). No key, ever. */
+    | { kind: "seal"; id: number; ok: true; data: string }
+    | { kind: "seal"; id: number; ok: false; code: ClientPluginErrorCode; message: string }
+    /** The answer to `user-preferences`: what the account keeps (unknown keys left out by the reader), or that it cannot be said now. */
+    | { kind: "user-preferences"; id: number; ok: true; preferences: Record<string, unknown> }
+    | { kind: "user-preferences"; id: number; ok: false }
     /** The host asks the network's terminal page (the user's own files); answered by a `host-answer`. Sent to no other page. */
     | { kind: "host-ask"; id: number; method: string; json: string }
     /** For the terminal page: an app's terminal view file and its plugin's packed schema, or why not; and which apps have a view. */
@@ -191,8 +211,10 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
         ((data.action === "session" ||
             data.action === "network-name" ||
             data.action === "accounts" ||
+            data.action === "user-preferences" ||
             data.action === "sign-out") &&
             typeof data.id === "number") ||
+        ((data.action === "seal" || data.action === "unseal") && typeof data.id === "number" && typeof data.name === "string" && typeof data.data === "string" && typeof data.as === "string") ||
         (data.action === "switch-intent" && typeof data.id === "number" && typeof data.account === "string" && typeof data.n === "string") ||
         (data.action === "undecided" && typeof data.app === "string" && typeof data.request === "string") ||
         (data.action === "proceed" && typeof data.hop === "string" && data.hop.length <= 64) ||

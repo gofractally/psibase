@@ -178,6 +178,7 @@ import {
     isClientPluginMessage,
 } from "./messaging/client-plugin";
 import { dock, dockOrigin } from "./dock";
+import { lacksPreferences, learnPreferences } from "./preferences";
 import { siblingUrl } from "./rpc";
 import { getSupervisor, supervisorInUse } from "./supervisor";
 
@@ -335,6 +336,19 @@ export interface ClientPlugin<
      * The page's module for it is `account.switchTo(name)`.
      */
     switchIntent(account: string, n: string): Promise<boolean>;
+    /**
+     * THE VAULT SEALS THIS APP'S DATA for `account`, under `name`: bytes in, sealed bytes out. The key is this
+     * app's own for that account, made from the account's passkey, and STAYS IN THE VAULT: nothing here, and no
+     * app, is ever given it. WHICH APP is the supervisor's word, from this page's origin: there is no way to name
+     * another. What is sealed opens only for the same app, account and name, on any device that has the passkey.
+     * At most 262,144 bytes. NOBODY IS ASKED ANYTHING: where the account's vault is locked in this browser it
+     * rejects with code "locked" (keep the device's copy, try again later); "another-account": this page's host
+     * does not run as `account`; "refused"; "unavailable" (no vault to ask, or a supervisor that has no such
+     * call). `openSettings` (./settings.ts) is the helper built on this pair: use that for an app's settings.
+     */
+    seal(name: string, bytes: Uint8Array, account: string): Promise<Uint8Array>;
+    /** What `seal` sealed, opened. Rejects as `seal` does; "refused" where the bytes were not sealed for this app, account and name, or were changed. */
+    unseal(name: string, sealed: Uint8Array, account: string): Promise<Uint8Array>;
 }
 
 export type ClientPluginSession =
@@ -427,6 +441,7 @@ const connect = (): ClientPlugin => {
         if (payload.kind === "state") {
             const before = state;
             state = payload.state;
+            learn(state.user);
             // The session the page was talking to is over: its number
             // changed; OR the user the page was TOLD of changed while no
             // session was numbered yet (the page was attached and told
@@ -508,6 +523,8 @@ const connect = (): ClientPlugin => {
             payload.kind === "network-name" ||
             payload.kind === "accounts" ||
             payload.kind === "sign-out" ||
+            payload.kind === "seal" ||
+            payload.kind === "user-preferences" ||
             payload.kind === "switch-intent"
         ) {
             const a = asked.get(payload.id);
@@ -641,7 +658,8 @@ const connect = (): ClientPlugin => {
     // `sign-out` and `switch-intent` are the dock's own rounds.
     const dockTarget = async (): Promise<Target | undefined> => {
         const hello = await dock.ready;
-        return hello?.supervisor ? { frame: window.parent, origin: dockOrigin(), answers: ["session", "accounts", "network-name"] } : undefined;
+        // (`carries`: what else this dock carries to its frame for a page, said in its hello: `seal`. An older dock says none.)
+        return hello?.supervisor ? { frame: window.parent, origin: dockOrigin(), answers: ["session", "accounts", "network-name", ...(hello.carries ?? []).filter((a) => a === "seal")] } : undefined;
     };
     /** The host-only frame; for a page inside another (and only then: a page of its own waits for nothing), the dock's first. */
     const ownFrame = (): Promise<Target | undefined> => (window.parent === window ? hostOnlyFrame() : dockTarget().then((found) => found ?? hostOnlyFrame()));
@@ -675,6 +693,8 @@ const connect = (): ClientPlugin => {
             | { action: "accounts"; id: number }
             | { action: "sign-out"; id: number }
             | { action: "switch-intent"; id: number; account: string; n: string }
+            | { action: "seal" | "unseal"; id: number; name: string; data: string; as: string }
+            | { action: "user-preferences"; id: number }
             | { action: "proceed"; hop: string },
     ) =>
         target!.frame.postMessage(
@@ -715,7 +735,7 @@ const connect = (): ClientPlugin => {
      * One request to the frame itself, if it said it answers such; the
      * answer's payload, or undefined: it does not, or cannot be reached.
      */
-    const ask = <P>(action: ClientHostAnswer, more: { account: string; n: string } | undefined = undefined): Promise<P | undefined> =>
+    const ask = <P>(action: Exclude<ClientHostAnswer, "seal">, more: { account: string; n: string } | undefined = undefined): Promise<P | undefined> =>
         opened.then(
             () =>
                 new Promise<P | undefined>((resolve) => {
@@ -727,6 +747,59 @@ const connect = (): ClientPlugin => {
                     else post({ action, id });
                 }),
             () => undefined,
+        );
+
+    /**
+     * THE SIGNED-IN ACCOUNT'S PREFERENCES ON A DEVICE THAT HAS NONE OF THEM (preferences.ts): a page at its own
+     * address (under the dock, the dock says them) asks its supervisor's frame once for an account, and what comes
+     * is kept for every page of the network here. This page's first picture may be the device's own scheme; the
+     * pages after it are right from their first script. Nobody is asked anything.
+     */
+    const learnt = new Set<string>();
+    const learn = (user: string) => {
+        if (!user || learnt.has(user) || !lacksPreferences(user)) return;
+        learnt.add(user);
+        void ask<{ ok?: unknown; preferences?: unknown }>("user-preferences").then((answer) => {
+            if (answer?.ok === true && state.user === user) learnPreferences(user, answer.preferences);
+        });
+    };
+
+    const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    const fromHex = (hex: string) => {
+        if (hex.length % 2 || /[^0-9a-f]/.test(hex)) throw new ClientPluginError("host", "the vault's answer is not bytes", "unavailable");
+        const out = new Uint8Array(hex.length / 2);
+        for (let i = 0; i < out.length; ++i) out[i] = parseInt(hex.slice(2 * i, 2 * i + 2), 16);
+        return out;
+    };
+    /** How long the vault is waited for: it asks nobody, so an answer is quick or there is none. */
+    const SEAL_WAIT_MS = 45_000;
+    const sealing = (action: "seal" | "unseal", name: string, bytes: Uint8Array, account: string): Promise<Uint8Array> =>
+        opened.then(
+            () =>
+                new Promise<Uint8Array>((resolve, reject) => {
+                    if (!target!.answers.includes("seal")) return reject(new ClientPluginError("host", "this supervisor has no call that seals an app's data", "unavailable"));
+                    const id = ++lastId;
+                    const timer = setTimeout(() => {
+                        asked.delete(id);
+                        reject(new ClientPluginError("host", "the vault did not answer", "unavailable"));
+                    }, SEAL_WAIT_MS);
+                    asked.set(id, {
+                        of: "seal",
+                        answer: (payload: { ok?: unknown; data?: unknown; code?: ClientPluginErrorCode; message?: unknown } | undefined) => {
+                            clearTimeout(timer);
+                            try {
+                                if (payload?.ok === true && typeof payload.data === "string") resolve(fromHex(payload.data));
+                                else reject(new ClientPluginError("host", typeof payload?.message === "string" ? payload.message : "not done", payload?.code ?? "unavailable"));
+                            } catch (e) {
+                                reject(e as ClientPluginError);
+                            }
+                        },
+                    });
+                    post({ action, id, name, data: toHex(bytes), as: account });
+                }),
+            (e) => {
+                throw new ClientPluginError("host", `the supervisor could not be reached: ${e?.message ?? e}`, "unavailable");
+            },
         );
 
     const listen = <T>(set: Set<T>, handler: T) => {
@@ -783,6 +856,8 @@ const connect = (): ClientPlugin => {
             const answer = await ask<{ noted: unknown }>("switch-intent", { account, n });
             return answer?.noted === true;
         },
+        seal: (name, bytes, account) => sealing("seal", name, bytes, account),
+        unseal: (name, sealed, account) => sealing("unseal", name, sealed, account),
         networkName: async () => {
             const answer = await ask<
                 | { ok: true; name: string; block: number }

@@ -44,3 +44,41 @@ export const accountNumber = (name: string): bigint => {
     return result << 8n;
 };
 
+
+// ------------------------------------------------- number -> account name
+// As psibase's `account_number_to_string` (rust/psibase_names): the inverse
+// of the above, and `<name>+<n>` for a subaccount (the low byte).
+
+const CHARS = "-0123456789abcdefghijklmnopqrstuvwxyz";
+const MAX = REGULAR * tail[MAX_LEN - 1].withSep;
+
+/** The name of an account's binary number; "" for 0 and for a number no name has. */
+export const accountName = (number: bigint): string => {
+    const sub = number & 0xffn;
+    if (sub !== 0n) return `${accountName(number & ~0xffn)}+${sub}`;
+    let value = number >> 8n;
+    if (value === 0n || value > MAX) return "";
+    value -= 1n;
+    let name = "";
+    let allowsSep = false;
+    for (let maxlen = MAX_LEN; maxlen > 0; --maxlen) {
+        if (allowsSep) {
+            if (value === 0n) break;
+            value -= 1n;
+        }
+        const { withSep, withoutSep } = tail[maxlen - 1];
+        let idx = 0n;
+        // (The separator is the first character: nothing sorts below it.)
+        if (allowsSep) {
+            if (value >= withoutSep) {
+                value -= withoutSep;
+                idx += 1n;
+            }
+        } else idx += 1n;
+        idx += value / withSep;
+        value %= withSep;
+        allowsSep = idx !== 0n;
+        name += CHARS[Number(idx)];
+    }
+    return name;
+};

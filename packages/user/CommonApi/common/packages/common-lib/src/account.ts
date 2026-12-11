@@ -80,9 +80,17 @@
 //     top-level page and refuses to be framed; a frame that went there
 //     would show an empty box. The dock is asked instead (`dock.round`),
 //     and makes the round at the top, where the person sees whose page
-//     asks. This page still holds nothing and changes no session. Who THIS
-//     app's host says is signed in is told to the dock (a name the dock
-//     compares with its own account, to say "not open as you yet").
+//     asks. This page still holds nothing and changes no session;
+//   - THE ACCOUNT IS THE DOCK'S, and this app's own host is not asked
+//     (2026-12-10: "being signed in to Home is enough for every app in the
+//     dock"). `current` is who the dock said it is signed in as, from the
+//     dock's own origin; `call` names that account, and the dock's one
+//     supervisor makes the call only as it. Whether this app's host has a
+//     session of its own, and for whom, changes nothing here: a page in
+//     the dock asks its plugin, never its host as the user
+//     (Supervisor/DOCK-APPS.md, 2). Before that day the page told the
+//     dock who its own host said (`dock.session`) and the dock asked for
+//     one round per app; nothing is told now.
 //
 // This file imports nothing of the library as it loads, so that a static
 // page can have it without the rest (it is also served by itself, as
@@ -92,6 +100,9 @@
 import { DOCK_APP, type DockRound, dock, returnToDock } from "./dock";
 
 export { DOCK_APP, dock, type DockHello, withDockReturn } from "./dock";
+// The user's preferences, and an app's settings: for a page that carries this module and not the whole library (the dock).
+export { type Appearance, type Scheme, type UserPreferences, keepPreferences, preferences } from "./preferences.ts";
+export { type Settings, openSettings } from "./settings.ts";
 
 /** The account the host's session is for; null: nobody; undefined: the node could not be asked. */
 type Answer = string | null | undefined;
@@ -366,12 +377,17 @@ const tell = () => {
     }
 };
 
-/** In the dock: who this app's own host says is signed in, for the dock to compare with its account. */
-const tellDock = (answer: string | null) => {
-    if (typeof window === "undefined" || window.top === window) return;
-    void dock.ready.then((hello) => {
-        if (hello) dock.session(answer);
-    });
+/**
+ * WHO THE PAGE IS FOR. On a page of its own: who its host's session is for (`whoami`). IN THE DOCK: the dock's
+ * account, as the dock said it from its own origin (dock.ts hears nothing else), and this app's host is not asked:
+ * the page acts through the dock's one supervisor as that account, whatever session the app's own host has or lacks.
+ * Where the browser does not list the page's ancestors (Firefox) the host is asked meanwhile, so that a framed page
+ * that turns out not to be in the dock waits for nothing more than the dock's silence.
+ */
+const who = async (ahead?: Promise<Response>): Promise<Answer> => {
+    if (typeof window === "undefined" || window.top === window) return whoami(ahead);
+    const fromHost = dock.framed ? undefined : whoami(ahead);
+    return (await dock.ready) ? dock.account : (fromHost ?? whoami(ahead));
 };
 
 /** Whether this page is in the dock: known at once where the browser lists the page's ancestors, else when the dock has answered. */
@@ -388,7 +404,6 @@ const round = (want: DockRound, make: () => Promise<void>): Promise<void> => {
 
 const take = (answer: Answer): Answer => {
     if (answer === undefined) return answer;
-    tellDock(answer);
     const changed = !known || answer !== current;
     known = true;
     current = answer;
@@ -449,7 +464,7 @@ const list = (): Promise<void> => {
 
 /** One question at a time: whoever asks while one is out gets its answer. */
 const ask = (ahead?: Promise<Response>): Promise<Answer> =>
-    (asking ??= whoami(ahead).then((answer) => {
+    (asking ??= who(ahead).then((answer) => {
         asking = undefined;
         asked = Date.now();
         return take(answer);
@@ -857,7 +872,7 @@ export const account: Account = {
     manage: (to) => round("manage", () => leave(links.manage(to?.path), { request: false })),
     enterQuietly: () =>
         void start().then(async (answer) => {
-            // Only for a page the node says nobody is signed in to. In the dock the dock has been told (`tellDock`), and says so itself.
+            // Only for a page the node says nobody is signed in to, and never in the dock (the account there is the dock's).
             if (answer === null && !(await inDock())) enterIfSignedIn();
         }),
     call: async (service, method, args) => {

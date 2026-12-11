@@ -1,0 +1,497 @@
+// @vitest-environment node
+// GraphQL text is compiled in the host (pql.ts): a plugin sends text and
+// reads a GraphQL answer, and for a service that publishes a pql schema the
+// wire carries the compiled query to `/pql`. The service here is the one of
+// rust/clpsi/src/pql.rs's tests: pql-fixture.json holds its schemas, and for
+// each text the request THAT host sends and the answer it reads, so this
+// host is held to the same bytes and the same JSON.
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { accountName, accountNumber } from "../account-number";
+import type { HostCall } from "./broker";
+import { type Environment, makeDeps } from "./deps";
+import { PQL } from "./door";
+import { ClientHost, type HostDeps, type Stamped, fromHex, toHex } from "./host";
+import { GRAPHQL, type PqlDeps, createPql, schemaHoldOff } from "./pql";
+import fixture from "./pql-fixture.json";
+import { memorySubscribed } from "./subscribed";
+import { memoryVouches } from "./vouches";
+
+type Case = (typeof fixture.cases)[number];
+const bytes = (text: string) => new TextEncoder().encode(text);
+const text = (body: Uint8Array) => new TextDecoder().decode(body);
+const schemas = { root: fromHex(fixture.root), upgraded: fromHex(fixture.upgraded) };
+const ID = "ab".repeat(32);
+
+/**
+ * The fixture's service: it publishes `publishes` (undefined: no schema; "unasked": the node refuses the
+ * question) and answers a compiled query as `answers` does, for the user it is asked as.
+ */
+const service = (publishes: keyof typeof schemas | undefined | "unasked" | "a page", answers: Case["answeredBy"] = "root", user: string | null = null) => {
+    const sent: string[] = [];
+    // (`textDoor` false: the node has no `/graphql` for this service, and says "not found" as deps.ts tells it.)
+    // (`throws`: the schema's fetch rejects, as a fetch does whose answer this origin may not read. `now`: the host's clock.)
+    const state = { publishes, user, textDoor: true, throws: false, now: 1_000_000 };
+    const deps: PqlDeps = {
+        now: () => state.now,
+        schema: async (app) => {
+            sent.push(`GET ${app}/pql-schema`);
+            if (state.throws) throw new TypeError("Failed to fetch");
+            if (state.publishes === "unasked") return "unasked";
+            if (state.publishes === "a page") return bytes("<!doctype html>");
+            return state.publishes && schemas[state.publishes];
+        },
+        post: async (app, contentType, body, _tellRefused, atLeast): Promise<Stamped> => {
+            if (contentType === GRAPHQL) {
+                sent.push(`POST ${app}/graphql ${text(body)}`);
+                if (!state.textDoor) throw new Error("refused: the node refused the query (404): The resource '/graphql' was not found");
+                return { body: bytes('{"data":{"old":1}}'), block: 9, id: ID };
+            }
+            expect(contentType).toBe(PQL);
+            const found = fixture.cases.find((c) => c.request === toHex(body) && c.answeredBy === answers && c.user === state.user);
+            sent.push(`POST ${app}/pql ${found ? found.text : `?? ${toHex(body)}`}${atLeast ? ` at ${atLeast}` : ""}`);
+            if (!found) throw new Error("this host sent a request the terminal's host does not send for any text of the fixture");
+            return { body: fromHex(found.answer), block: 61, id: ID };
+        },
+    };
+    return { pql: createPql(deps), sent, state };
+};
+const ask = async (pql: ReturnType<typeof createPql>, query: string, atLeast?: number) => {
+    const answer = await pql.post("forum", GRAPHQL, bytes(query), true, atLeast);
+    return { json: text(answer.body), block: answer.block };
+};
+const jsonOf = (query: string, user: string | null = null, answeredBy = "root") => fixture.cases.find((c) => c.text === query && c.user === user && c.answeredBy === answeredBy && c.json !== null)!.json as string;
+
+describe("an account's name and its number", () => {
+    it("are each other's inverse, as the chain writes them", () => {
+        for (const name of ["a", "alice", "forum", "auth-sig", "x-http", "r-forum", "zzzzzzzzzz", "a1", "abc-def-gh"]) expect(accountName(accountNumber(name))).toBe(name);
+        expect(accountName(0n)).toBe("");
+        expect(accountName(accountNumber("http") + 1n)).toBe("http+1");
+    });
+});
+
+describe("GraphQL text for a service that publishes a pql schema", () => {
+    it("is compiled here and answered through `/pql`: the request and the answer are the terminal host's, the schema is fetched once", async () => {
+        const { pql, sent } = service("root");
+        const first = "{ thing(id: 7) { id big } mine }";
+        // The data, 64-bit integers as numbers, and the refusal (nobody is signed in) as a field error beside it.
+        const answer = await ask(pql, first, 60);
+        expect(answer).toEqual({ json: jsonOf(first), block: 61 });
+        expect(JSON.parse(answer.json).errors[0]).toMatchObject({ message: "sign in to read this", path: ["mine"] });
+        expect(answer.json).toContain('"big":18446744073709551615');
+        // One of the chain's own types as an argument and in the answer: an account by its name.
+        expect((await ask(pql, '{ owner(account: "alice") }')).json).toBe('{"data":{"owner":"alice"}}');
+        expect(sent).toEqual(["GET forum/pql-schema", `POST forum/pql ${first} at 60`, 'POST forum/pql { owner(account: "alice") }']);
+    });
+    it("a signed-in query is the same text; who asks is the session's, which goes with the request", async () => {
+        const { pql } = service("root", "root", "alice");
+        expect((await ask(pql, "{ mine }")).json).toBe('{"data":{"mine":"alice"}}');
+    });
+    // A service on its way from text to pql answers both doors, and its pql schema may lack fields its own
+    // `/graphql` has (the installed Tokens of 2026-12-10: `history`). The host does not refuse those itself.
+    it("a text the published schema does not have is sent as text to `/graphql`, where the service's own door (or the node's) answers it", async () => {
+        const { pql, sent } = service("root");
+        expect(await ask(pql, "{ nothing }", 60)).toEqual({ json: '{"data":{"old":1}}', block: 9 });
+        // (The schema is not asked for again for each such text. And a text it has still goes to `/pql`.)
+        expect((await ask(pql, '{ owner(account: "alice") }')).json).toBe('{"data":{"owner":"alice"}}');
+        expect(await ask(pql, "{ nothing }")).toEqual({ json: '{"data":{"old":1}}', block: 9 });
+        expect(sent).toEqual(["GET forum/pql-schema", "POST forum/graphql { nothing }", 'POST forum/pql { owner(account: "alice") }', "POST forum/graphql { nothing }"]);
+    });
+    it("where the node has no `/graphql` for the service at all, it is answered here in the compiler's words; any other failure of the text door is told as it is", async () => {
+        const { pql, sent, state } = service("root");
+        state.textDoor = false;
+        const answer = JSON.parse((await ask(pql, "{ nothing }")).json);
+        expect(answer.errors[0].message).toMatch(/^the query does not meet the service's schema: .*nothing/);
+        expect(answer.data).toBeUndefined();
+        expect(sent).toEqual(["GET forum/pql-schema", "POST forum/graphql { nothing }"]);
+        const signedOut = createPql({
+            schema: async () => schemas.root,
+            post: async () => {
+                throw new Error("not-signed-in: the network no longer takes this sign-in");
+            },
+        });
+        await expect(ask(signedOut, "{ nothing }")).rejects.toThrow(/^not-signed-in: /);
+    });
+    it("a question about the schema is answered from it, and nothing is sent", async () => {
+        const { pql, sent } = service("root");
+        expect(JSON.parse((await ask(pql, "{ __schema { queryType { name } } }")).json).data.__schema.queryType.name).toBeTypeOf("string");
+        expect(sent).toEqual(["GET forum/pql-schema"]);
+    });
+    it("queries of one service that start together ask for its schema once", async () => {
+        const { pql, sent } = service("root");
+        await Promise.all([ask(pql, "{ thing(id: 7) { id big } mine }"), ask(pql, '{ owner(account: "alice") }')]);
+        expect(sent.filter((s) => s.startsWith("GET")).length).toBe(1);
+    });
+});
+
+describe("a service that publishes no pql schema", () => {
+    it("is asked for one once, and is sent the text at `/graphql` as it always was", async () => {
+        for (const none of [undefined, "a page"] as const) {
+            const { pql, sent } = service(none);
+            for (let i = 0; i < 3; ++i) expect(await ask(pql, "{ old }")).toEqual({ json: '{"data":{"old":1}}', block: 9 });
+            expect(sent).toEqual(["GET forum/pql-schema", "POST forum/graphql { old }", "POST forum/graphql { old }", "POST forum/graphql { old }"]);
+        }
+    });
+    it("a node that refuses the question (a guest, who may ask `/graphql` only) decides nothing: text now, and asked again later", async () => {
+        const { pql, sent, state } = service("unasked");
+        expect((await ask(pql, "{ old }")).json).toBe('{"data":{"old":1}}');
+        state.publishes = "root";
+        // Not at once: a fetch that decided nothing is not repeated before a wait (below).
+        expect((await ask(pql, "{ old }")).json).toBe('{"data":{"old":1}}');
+        state.now += 1000;
+        expect((await ask(pql, '{ owner(account: "alice") }')).json).toBe('{"data":{"owner":"alice"}}');
+        expect(sent).toEqual(["GET forum/pql-schema", "POST forum/graphql { old }", "POST forum/graphql { old }", "GET forum/pql-schema", 'POST forum/pql { owner(account: "alice") }']);
+    });
+    // Seen 2026-12-10: `vserver`'s "not found" for `/pql-schema` has no Access-Control-Allow-Origin, so the
+    // fetch THROWS in the supervisor's origin. The rejection failed the resource plugin's subscription,
+    // nothing was remembered, the plugin subscribed again at once: about 600 fetches a second, for hours.
+    it("a schema's fetch that THROWS decides nothing and fails nothing: the text goes to `/graphql`, and the schema is asked for again only after a wait that doubles, to a minute", async () => {
+        const { pql, sent, state } = service(undefined);
+        state.throws = true;
+        const gets = () => sent.filter((s) => s.startsWith("GET")).length;
+        // However often it is asked, reads and subscriptions alike: one fetch, and every text is answered.
+        for (let i = 0; i < 200; ++i) expect((await ask(pql, "{ old }")).json).toBe('{"data":{"old":1}}');
+        for (let i = 0; i < 200; ++i) expect(await pql.compile("forum", "{ old }")).toBeUndefined();
+        expect(gets()).toBe(1);
+        expect(sent.filter((s) => s.startsWith("POST forum/graphql")).length).toBe(200);
+        // After 1 s once more, then 2 s, 4 s ... never sooner, and at most once a minute for ever.
+        const waits = [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000];
+        expect(waits.map((_, i) => schemaHoldOff(i + 1))).toEqual(waits);
+        for (const [n, wait] of waits.entries()) {
+            state.now += wait - 1;
+            for (let i = 0; i < 50; ++i) await ask(pql, "{ old }");
+            expect(gets()).toBe(n + 1);
+            state.now += 1;
+            for (let i = 0; i < 50; ++i) await ask(pql, "{ old }");
+            expect(gets()).toBe(n + 2);
+        }
+        // Over an hour of a plugin asking without pause: about one fetch a minute.
+        const before = gets();
+        for (let second = 0; second < 3600; ++second) {
+            state.now += 1000;
+            await ask(pql, "{ old }");
+        }
+        expect(gets() - before).toBeLessThanOrEqual(60);
+        // The day it answers ("not found": it takes text) is the last time it is asked.
+        state.throws = false;
+        state.now += 60_000;
+        await ask(pql, "{ old }");
+        const settled = gets();
+        state.now += 10 * 3600_000;
+        for (let i = 0; i < 50; ++i) await ask(pql, "{ old }");
+        expect(gets()).toBe(settled);
+    });
+    it("a fetch that throws while a schema is held changes nothing: the schema held is used", async () => {
+        const { pql, sent, state } = service("root");
+        expect((await ask(pql, '{ owner(account: "alice") }')).json).toBe('{"data":{"owner":"alice"}}');
+        state.throws = true;
+        // (A text the schema does not have asks whether it is still the one: that fetch throws.)
+        for (let i = 0; i < 20; ++i) expect((await ask(pql, "{ nothing }")).json).toBe('{"data":{"old":1}}');
+        expect((await ask(pql, '{ owner(account: "alice") }')).json).toBe('{"data":{"owner":"alice"}}');
+        expect(sent.filter((s) => s.startsWith("GET")).length).toBe(2);
+    });
+    it("anything that is not GraphQL text is carried as it is", async () => {
+        const { pql, sent } = service("root");
+        const compiled = fromHex(fixture.cases[2].request);
+        expect(toHex((await pql.post("forum", PQL, compiled, true)).body)).toBe(fixture.cases[2].answer);
+        expect(sent).toEqual(['POST forum/pql { owner(account: "alice") }']);
+    });
+});
+
+describe("a service that was upgraded", () => {
+    const query = "{ thing(id: 7) { id } }";
+    it("says the query was compiled for other field definitions: the schema is fetched again and the query compiled and sent again, once", async () => {
+        const { pql, sent, state } = service("root", "upgraded");
+        // (Held from before the upgrade: a text only the old schema is needed for.)
+        await ask(pql, "{ __schema { queryType { name } } }");
+        state.publishes = "upgraded";
+        expect((await ask(pql, query)).json).toBe(jsonOf(query, null, "upgraded"));
+        expect(sent).toEqual(["GET forum/pql-schema", `POST forum/pql ${query}`, "GET forum/pql-schema", `POST forum/pql ${query}`]);
+        // The new schema is the one held: nothing more is fetched.
+        await ask(pql, "{ thing(id: 7, more: 1) { id } }");
+        expect(sent.filter((s) => s.startsWith("GET")).length).toBe(2);
+    });
+    it("a text that only the new schema has is tried against the schema the service publishes now, once", async () => {
+        const { pql, sent, state } = service("root", "upgraded");
+        await ask(pql, "{ __schema { queryType { name } } }");
+        state.publishes = "upgraded";
+        expect((await ask(pql, "{ thing(id: 7, more: 1) { id } }")).json).toBe('{"data":{"thing":{"id":8}}}');
+        expect(sent).toEqual(["GET forum/pql-schema", "GET forum/pql-schema", "POST forum/pql { thing(id: 7, more: 1) { id } }"]);
+    });
+    it("one that publishes one schema and answers by another is not asked a third time", async () => {
+        const { pql, sent } = service("root", "upgraded");
+        await ask(pql, "{ __schema { queryType { name } } }");
+        const answer = JSON.parse((await ask(pql, query)).json);
+        expect(answer.errors[0].message).toMatch(/other field definitions/);
+        expect(sent).toEqual(["GET forum/pql-schema", `POST forum/pql ${query}`, "GET forum/pql-schema"]);
+        // Nor is its schema fetched again for each further query: it was the one held (the wait of `ask`).
+        for (let i = 0; i < 100; ++i) await ask(pql, query);
+        expect(sent.filter((s) => s.startsWith("GET")).length).toBe(2);
+    });
+});
+
+describe("over HTTP (deps.ts)", () => {
+    afterEach(() => vi.unstubAllGlobals());
+    it("a plugin's text reaches a pql service as a compiled query, as the user and with the floor; a text service as text", async () => {
+        const sent: { url: string; method: string; headers: Record<string, string> }[] = [];
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (url: string, init?: { method?: string; headers?: Record<string, string>; body?: Uint8Array }) => {
+                sent.push({ url, method: init?.method ?? "GET", headers: init?.headers ?? {} });
+                const reply = (status: number, body: Uint8Array) => ({
+                    ok: status === 200,
+                    status,
+                    headers: { get: (name: string) => ({ "Psibase-Block": "50", "Psibase-Block-Id": ID })[name] ?? null },
+                    arrayBuffer: async () => body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength),
+                    text: async () => "The resource was not found",
+                });
+                if (url === "https://forum.example/pql-schema") return reply(200, schemas.root);
+                if (url === "https://forum.example/pql") {
+                    const signedIn = init?.headers?.Authorization === "Bearer alices-token";
+                    const found = fixture.cases.find((c) => c.request === toHex(init!.body!) && c.answeredBy === "root" && c.user === (signedIn ? "alice" : null));
+                    return found ? reply(200, fromHex(found.answer)) : reply(500, new Uint8Array());
+                }
+                if (url.endsWith("/graphql")) return reply(200, bytes('{"data":{"old":1}}'));
+                return reply(404, new Uint8Array());
+            }),
+        );
+        const deps = await makeDeps({
+            user: "alice",
+            token: () => "alices-token",
+            chain: "c0ffee",
+            session: 1,
+            sibling: (app, path) => `https://${app}.example${path}`,
+            submit: async () => ({ id: "", block: 0, floor: 0 }),
+            outside: () => Promise.reject(new Error("no outside request in this test")),
+            log: () => undefined,
+        } as Environment);
+        expect(await deps.read("forum", GRAPHQL, bytes("{ mine }"), 49)).toEqual({ body: bytes('{"data":{"mine":"alice"}}'), block: 50, id: ID });
+        expect(text(await deps.query("tokens", GRAPHQL, bytes("{ old }")))).toBe('{"data":{"old":1}}');
+        expect(sent).toEqual([
+            { url: "https://forum.example/pql-schema", method: "GET", headers: { Authorization: "Bearer alices-token" } },
+            { url: "https://forum.example/pql", method: "POST", headers: { "Content-Type": "application/octet-stream", Authorization: "Bearer alices-token", "Psibase-At-Least-Block": "49" } },
+            { url: "https://tokens.example/pql-schema", method: "GET", headers: { Authorization: "Bearer alices-token" } },
+            { url: "https://tokens.example/graphql", method: "POST", headers: { "Content-Type": "application/graphql", Authorization: "Bearer alices-token" } },
+        ]);
+    });
+});
+
+describe("a plugin's subscription in GraphQL text (host.ts)", () => {
+    /** A host over the fixture's service, whose event socket keeps what it is sent and is told what arrives. */
+    const made = (publishes: "root" | undefined, answers: Case["answeredBy"] = "root") => {
+        const { pql, sent } = service(publishes, answers, "alice");
+        const replies: { id: number; method: string; json: string }[] = [];
+        const sockets: { onopen: ((e: unknown) => void) | null; onmessage: ((e: unknown) => void) | null; sent: any[] }[] = [];
+        const arriving: unknown[] = [];
+        const host = new ClientHost({
+            user: "alice",
+            chain: "c0ffee",
+            token: () => "the-token",
+            vouches: memoryVouches(),
+            subscribed: memorySubscribed(),
+            pql,
+            read: async () => {
+                throw new Error("nothing is read in this test");
+            },
+            socket: {
+                codec: { pack: (request: unknown) => request, unpack: () => arriving.shift(), blockEvent: () => undefined },
+                accountNumber: () => 1n,
+                connect: () => {
+                    const socket = { binaryType: "", onopen: null, onmessage: null, onclose: null, onerror: null, sent: [] as any[], send: (data: unknown) => void socket.sent.push(data), close: () => undefined };
+                    sockets.push(socket);
+                    return socket;
+                },
+            },
+            now: () => 0,
+            setTimeout: (run: () => void) => queueMicrotask(run),
+            clearTimeout: () => undefined,
+            log: () => undefined,
+        } as unknown as HostDeps);
+        const inner = host as unknown as { hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
+        inner.answer = (id, method, json) => void replies.push({ id, method, json });
+        const subscribe = async (query: string) => {
+            inner.hostCall({ id: 101, from: "forum", app: "forum", origin: "forum", root: 7, notification: false, confirm: false, method: "subscribe", json: JSON.stringify({ request: { content_type: GRAPHQL, body: toHex(bytes(query)) } }) } as unknown as HostCall);
+            for (let i = 0; i < 50 && sockets.length === 0 && replies.length === 0; ++i) await new Promise((r) => setTimeout(r, 2));
+            sockets[0]?.onopen!({});
+            return sockets[0]?.sent.filter((m) => m.query).map((m) => m.query);
+        };
+        const arrives = (message: unknown) => {
+            arriving.push(message);
+            sockets[0].onmessage!({ data: new ArrayBuffer(0) });
+        };
+        return { subscribe, arrives, replies, sent, sockets };
+    };
+    const query = "{ mine }";
+    const mine = fixture.cases.find((c) => c.text === query)!;
+
+    it("for a pql service: the socket is asked for `/pql` with the compiled query, and the answer reaches the plugin as a GraphQL answer", async () => {
+        const h = made("root");
+        expect(await h.subscribe(query)).toEqual([{ sub: 1, service: 1n, target: "/pql", body: fromHex(mine.request), contentType: "application/octet-stream" }]);
+        h.arrives({ type: "result", sub: 1, block: 44, status: 200, body: fromHex(mine.answer) });
+        expect(h.replies.map((r) => [r.method, JSON.parse(r.json)])).toEqual([["next", { block: 44, answer: toHex(bytes('{"data":{"mine":"alice"}}')), events: [] }]]);
+        // Events after it are the service's own bytes, as ever.
+        h.arrives({ type: "events", sub: 1, block: 45, bodies: [new Uint8Array([1, 2])] });
+        expect(JSON.parse(h.replies[1].json)).toEqual({ block: 45, answer: null, events: ["0102"] });
+    });
+    it("for a text service: the text, to `/graphql`, as it always was", async () => {
+        const h = made(undefined);
+        expect(await h.subscribe(query)).toEqual([{ sub: 1, service: 1n, target: "/graphql", body: query }]);
+        h.arrives({ type: "result", sub: 1, block: 44, status: 200, body: bytes('{"data":{"old":1}}') });
+        expect(JSON.parse(h.replies[0].json).answer).toBe(toHex(bytes('{"data":{"old":1}}')));
+    });
+    it("a service that answers it has other field definitions ends the subscription as refused, and its schema is asked for again", async () => {
+        const h = made("root");
+        await h.subscribe(query);
+        h.arrives({ type: "result", sub: 1, block: 44, status: 200, body: new Uint8Array([2]) });
+        expect(h.replies.map((r) => [r.method, JSON.parse(r.json)])).toEqual([["error", "refused: the service has other field definitions than the query was compiled for: subscribe again"]]);
+        expect(h.sent).toEqual(["GET forum/pql-schema"]);
+        await h.subscribe(query);
+        expect(h.sent).toEqual(["GET forum/pql-schema", "GET forum/pql-schema"]);
+    });
+    it("a text the published schema does not have is subscribed to as text at `/graphql` (the service's own door may have it); a text it has still goes to `/pql`", async () => {
+        const h = made("root");
+        expect(await h.subscribe("{ nothing }")).toEqual([{ sub: 1, service: 1n, target: "/graphql", body: "{ nothing }" }]);
+        expect(h.replies).toEqual([]);
+        expect(h.sent).toEqual(["GET forum/pql-schema"]);
+    });
+    it("a schema held from before is asked for again, once, before a text it does not have goes as text", async () => {
+        const { pql, sent, state } = service("root");
+        await ask(pql, "{ __schema { queryType { name } } }");
+        // Upgraded since: the text compiles against what the service publishes now.
+        state.publishes = "upgraded";
+        expect(await pql.compile("forum", "{ thing(id: 7, more: 1) { id } }")).toBeDefined();
+        // Not in that one either: text, and the schema is not asked for a third time for the next.
+        expect(await pql.compile("forum", "{ nothing }")).toBeUndefined();
+        expect(await pql.compile("forum", "{ nothing }")).toBeUndefined();
+        expect(sent).toEqual(["GET forum/pql-schema", "GET forum/pql-schema", "GET forum/pql-schema"]);
+    });
+});
+
+// A FAILING SUBSCRIPTION OR READ IS NOT REPEATED BY THE HOST AS FAST AS A PLUGIN ASKS (host.ts). A plugin
+// that keeps a subscription up subscribes again the moment one fails (vserver's `keep_statement`), and one
+// that failed before it reached the socket was failed at once: a loop with a request in it.
+describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
+    const made = (deps: Partial<HostDeps>) => {
+        const replies: { id: number; method: string; json: string }[] = [];
+        const timers: { run: () => void; after: number }[] = [];
+        const clock = { now: 0 };
+        const host = new ClientHost({
+            user: "alice",
+            chain: "c0ffee",
+            token: () => "the-token",
+            vouches: memoryVouches(),
+            subscribed: memorySubscribed(),
+            read: async () => {
+                throw new Error("nothing is read in this test");
+            },
+            socket: { codec: { pack: (r: unknown) => r, unpack: () => undefined, blockEvent: () => undefined }, accountNumber: () => 1n, connect: () => ({ send: () => undefined, close: () => undefined }) },
+            now: () => clock.now,
+            setTimeout: (run: () => void, after: number) => void timers.push({ run, after }),
+            clearTimeout: () => undefined,
+            log: () => undefined,
+            ...deps,
+        } as unknown as HostDeps);
+        const inner = host as unknown as { hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
+        inner.answer = (id, method, json) => void replies.push({ id, method, json });
+        let next = 100;
+        const call = (method: string) => {
+            const id = ++next;
+            inner.hostCall({ id, from: "vserver", app: "vserver", origin: "vserver", root: 7, notification: false, confirm: false, method, json: JSON.stringify({ request: { content_type: GRAPHQL, body: toHex(bytes("{ old }")) } }) } as unknown as HostCall);
+            return id;
+        };
+        const settle = async () => {
+            for (let i = 0; i < 20; ++i) await new Promise((r) => setTimeout(r, 0));
+        };
+        /** The timers the host set for waiting (not its own short housekeeping), run in order, the clock moved to each. */
+        const runWaits = (atLeast: number) => {
+            const due = timers.filter((t) => t.after >= atLeast);
+            for (const t of due) {
+                timers.splice(timers.indexOf(t), 1);
+                clock.now += t.after;
+                t.run();
+            }
+            return due.map((t) => t.after);
+        };
+        return { call, replies, timers, settle, runWaits, clock };
+    };
+
+    it("a subscription that fails before it reaches the socket: the plugin's next ones wait, longer each time, before anything is asked for them", async () => {
+        let compiles = 0;
+        const h = made({
+            pql: {
+                compile: async () => {
+                    ++compiles;
+                    throw new Error("refused: it cannot be made ready");
+                },
+                forget: () => undefined,
+            },
+        });
+        // The first is tried at once, and fails.
+        h.call("subscribe");
+        await h.settle();
+        expect([compiles, h.replies.length]).toEqual([1, 1]);
+        // The plugin subscribes again at once, a thousand times over: nothing is asked for any of them yet.
+        for (let i = 0; i < 1000; ++i) h.call("subscribe");
+        await h.settle();
+        expect(compiles).toBe(1);
+        expect(h.replies.length).toBe(1);
+        // Each is held for the wait of an app that failed once (2 s), then longer.
+        const waits = h.timers.filter((t) => t.after >= 1000).map((t) => t.after);
+        expect(waits.length).toBe(1000);
+        expect(Math.min(...waits)).toBeGreaterThanOrEqual(1900);
+        // One plugin, one subscription at a time, as vserver keeps its own: the waits double to a minute.
+        h.timers.length = 0;
+        const seen: number[] = [];
+        for (let round = 0; round < 8; ++round) {
+            h.call("subscribe");
+            await h.settle();
+            const before = compiles;
+            seen.push(...h.runWaits(1000));
+            await h.settle();
+            expect(compiles).toBe(before + 1);
+        }
+        expect(seen.length).toBe(8);
+        for (let i = 1; i < seen.length; ++i) expect(seen[i]).toBeGreaterThanOrEqual(seen[i - 1]);
+        expect(seen[seen.length - 1]).toBe(60_000);
+    });
+
+    it("reads that keep failing: after two in a row the next waits half a second, doubling to ten; one that is answered ends it", async () => {
+        let reads = 0;
+        let fails = true;
+        const h = made({
+            read: async () => {
+                ++reads;
+                if (fails) throw new Error("refused: the node refused the query (500)");
+                return { body: bytes('{"data":{"old":1}}'), block: 0, id: "" };
+            },
+        });
+        // Two failures are told at once.
+        h.call("read");
+        await h.settle();
+        h.call("read");
+        await h.settle();
+        expect([reads, h.replies.filter((r) => r.method === "error").length]).toEqual([2, 2]);
+        // From the third on, a read waits before it is sent; the plugin's call stays open meanwhile.
+        const waits: number[] = [];
+        for (let round = 0; round < 8; ++round) {
+            h.call("read");
+            await h.settle();
+            expect(reads).toBe(2 + round);
+            waits.push(...h.runWaits(500));
+            await h.settle();
+            expect(reads).toBe(3 + round);
+        }
+        expect(waits).toEqual([500, 1000, 2000, 4000, 8000, 10_000, 10_000, 10_000]);
+        // Answered: the next is sent at once again.
+        fails = false;
+        h.call("read");
+        await h.settle();
+        h.runWaits(500);
+        await h.settle();
+        const answered = reads;
+        h.call("read");
+        await h.settle();
+        expect(reads).toBe(answered + 1);
+        expect(h.replies.at(-1)!.method).toBe("ok");
+    });
+});

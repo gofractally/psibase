@@ -48,7 +48,7 @@
     ],
     "scripts": {
         "dev": "vite",
-        "build": "node ../../../../../if-build-needed.mjs 'tsc -b --noEmit && vite build && vite build --config vite.account.config.ts'",
+        "build": "node ../../../../../if-build-needed.mjs 'tsc -b --noEmit && vite build && vite build --config vite.account.config.ts && vite build --config vite.preferences.config.ts'",
         "preview": "vite preview",
         "test": "node --test test/*.test.mjs",
         "format": "prettier --write 'src/**/*.ts'"

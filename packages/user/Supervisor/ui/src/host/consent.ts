@@ -128,6 +128,34 @@
 // setting on the chain bounds; nobody else gains, and a user who has not
 // turned auto-fill on is never refilled.
 //
+// AN APP'S FOLDER IN THE USER'S FILES (`under` = the file store, and no
+// record of the host's is needed): the one other case where another
+// service's actions are signed unasked with nothing kept on this device.
+// THE GRANT IS ON THE CHAIN (the user's own `grant(app, quota)` to the file
+// store, or the network's small default for a bundled app, which the user
+// ends like any other; packages/user/Ipfs/service/src/apps.rs), and THE
+// CHAIN CHECKS IT in the very transaction: `setAppPath` is refused with no
+// grant and over the quota, and the transaction with it. So what is signed
+// is held to a PINNED SHAPE, from the bytes alone, as fuel is:
+//   every non-fuel action is the file store's;
+//   the LAST is `setAppPath(app, path, id)` with app = `p`, THE PAGE'S OWN
+//     APP (an app's page reaches its own folder and no other app's);
+//   before it at most `APP_FOLDER_CHUNK_ACTIONS` actions, each `putChunks`
+//     (the file's bytes, stored in the same transaction: if the write is
+//     refused nothing of it stays, and the quota bounds all an app can make
+//     the user store).
+// It is tried only where the host holds no standing permission of the file
+// store's for `p` (STANDING stays what it was), never from the terminal
+// page, and the file store must be entered as `u` like any service that
+// keeps a permission. That the file store's own plugin built the
+// transaction is the broker's word (`under`); the check does not rest on
+// it: whatever is signed this way is these actions, whoever made them, and
+// the worst they do is write `p`'s own folder within the user's quota.
+// WHY NOT A VOUCH: a vouch is this device's record of a grant it saw pass.
+// A grant of storage is the account's, on the chain, and holds on every
+// device the account signs in on; asking again on each would teach the
+// person to press yes.
+//
 // DENYLIST (policy, by service): the account-control services. Their
 // actions are sent only from their own apps' pages (OWN): never under a
 // standing permission, never as a joined service's, and never by
@@ -144,7 +172,7 @@
 import { failure } from "./failure";
 import { DOCK_APP } from "./origin";
 import { isShell } from "./shell";
-import { NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, signedOf, transferOf } from "./transaction";
+import { NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, setAppPathOf, signedOf, transferOf } from "./transaction";
 
 /**
  * One piece of evidence as the broker hands it on (`Submit.evidence`,
@@ -293,7 +321,7 @@ export type ConsentStores = {
 };
 
 export type Checked = {
-    branch: "own" | "standing" | "joined";
+    branch: "own" | "standing" | "joined" | "app-folder";
     /** Exactly what may be signed, in order. */
     actions: PackedAction[];
     /**
@@ -326,6 +354,27 @@ const KIND_FUEL = 31;
  * of the plugin's memo fails a test before it refuses every refill.
  */
 export const FUEL_MEMO = "Refilling resource buffer";
+
+/** The file store: the one service whose grant for an app is on the chain (AN APP'S FOLDER, above). */
+export const FILES_APP = "ipfs";
+/** The most `putChunks` actions before the `setAppPath` of a write into an app's folder. */
+export const APP_FOLDER_CHUNK_ACTIONS = 1;
+
+/** Why `rest` is not a write into `page`'s own folder in the pinned shape; undefined: it is. From the bytes alone. */
+const appFolderShape = (rest: PackedAction[], page: string): string | undefined => {
+    const files = number(FILES_APP);
+    const app = number(page);
+    if (files === undefined || app === undefined) return "the file store or the page's app is not an account";
+    if (rest.length < 1 || rest.length > APP_FOLDER_CHUNK_ACTIONS + 1) return `a write into an app's folder is at most ${APP_FOLDER_CHUNK_ACTIONS} putChunks and one setAppPath`;
+    if (rest.some((a) => a.service !== files)) return "an action of another service is not a write into an app's folder";
+    const last = rest[rest.length - 1];
+    if (last.method !== methodNumber("setAppPath")) return "a write into an app's folder ends in setAppPath";
+    if (rest.slice(0, -1).some((a) => a.method !== methodNumber("putChunks"))) return "before setAppPath a write into an app's folder only stores the file's bytes";
+    const write = setAppPathOf(last.data);
+    if (!write) return "setAppPath's arguments are not a write into an app's folder";
+    if (write.app !== app) return `a page of ${page} writes ${page}'s own folder, not another app's`;
+    return undefined;
+};
 
 /**
  * The account-control services: see DENYLIST above. `auth-` is matched at the
@@ -523,10 +572,16 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         if (under === page) return no("a standing permission is another app's");
         if (rest.some((a) => a.service !== number(under))) return no(`an action of another service is not signed under a standing permission of ${under}`);
         if (denied(under)) return no(`an action of ${under} is never signed under a standing permission`);
-        if ((await stores.enteredAs(sessionOf(under))) !== user) return no(`not-signed-in: ${under}, which keeps the permission, is not entered as ${user} in this browser`);
-        if (!(await stores.vouched(claims.chain, user, under, page)))
-            return no(`${under} holds no standing permission the host saw ${user} give ${page}`);
-        return { ok: true, checked: { branch: "standing", actions, evidence: [] } };
+        // AN APP'S FOLDER: the grant is on the chain and the chain checks it; the shape is the protection. (Nothing
+        // of it is kept on this device: neither a vouch, nor Files being entered as the user in this browser, which
+        // a standing permission needs because its keeper's own session gave it. Here the user's signature as
+        // themselves, for this app's own folder, is all there is, and a device that never opened Files writes too.)
+        const folder = under === FILES_APP && appFolderShape(rest, page) === undefined;
+        const entered = (await stores.enteredAs(sessionOf(under))) === user;
+        if (entered && (await stores.vouched(claims.chain, user, under, page))) return { ok: true, checked: { branch: "standing", actions, evidence: [] } };
+        if (folder) return { ok: true, checked: { branch: "app-folder", actions, evidence: [] } };
+        if (!entered) return no(`not-signed-in: ${under}, which keeps the permission, is not entered as ${user} in this browser`);
+        return no(`${under} holds no standing permission the host saw ${user} give ${page}`);
     } catch (e) {
         return no(`unexpected: ${(e as Error)?.message ?? e}`);
     }

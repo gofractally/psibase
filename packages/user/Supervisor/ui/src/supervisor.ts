@@ -64,6 +64,7 @@ import { aboutTo, progressFor, progressOver, waitingOn } from "./progress";
 import { namedApps, refused, warmApps, whyNot } from "./warm";
 import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
 import { signedButApart } from "./signed-mark";
+import { DOCK_APP, underDock } from "./host/origin";
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
@@ -882,6 +883,75 @@ export class Supervisor implements AppInterface {
     /** The pages this frame has already looked for a sign-in to take up for (`seedFromVault`). */
     private seedTried = new Set<string>();
 
+    /** The pages this frame has already entered as the dock's account, or found so (`seedFromDock`). */
+    private dockTried = new Set<string>();
+
+    /**
+     * UNDER THE DOCK THE APP IS ENTERED AS THE DOCK'S ACCOUNT, BY THIS FRAME, WITH NO ROUND (2026-12-10; the owner:
+     * "I shouldn't have to sign in to every app with a redirect").
+     *
+     * An app's page that uses this legacy frame (Favor; any page that asks `getSupervisor()`) is served here as
+     * whoever THE APP is entered as on this device: a record the sign-in page writes when the visitor chooses an
+     * account for the app ("Continue as"). In the dock that was one round per app, per account. The dock's rule is
+     * ONE ACCOUNT FOR EVERY APP IN IT, THE DOCK'S, and a page that uses `clientPlugin()` there already acts as it
+     * with no record of its own (the dock's one frame of this host; host/shell.ts). So, once for a page: when the
+     * browser says this frame's page is an app's page shown by the dock (`underDock`: exactly the app's page and,
+     * at the top, `home`'s; the browser's word, never a message's), and the plugins say the app is entered as
+     * somebody else than `home` is, or as nobody, the plugins are told that the app is entered as the dock's
+     * account, exactly as the sign-in page tells them (`login-for`: the vault signs the sign-in with the account's
+     * key, which it holds; no key leaves it), and the public device record follows (`rememberChoice`).
+     *
+     * WHAT IT RESTS ON. The dock is the network's own page (host/origin.ts says why it is admitted); it frames only
+     * the apps of the network's list, each at its own origin; and the person is signed in to it. "An app learns of
+     * an account only at the visitor's word" becomes "opening an app in the dock is that word". WHAT THE APP GAINS
+     * is what its page in the dock has through the dock's one frame already: its own plugin, as the dock's account,
+     * under every check this supervisor makes (its own actions signed unasked, anything else asked of the person:
+     * consent.ts and the plugins' permission prompts). It gains no token, no key and no other app's data.
+     *
+     * WHAT IT CHANGES OUTSIDE THE DOCK: the record is the device's, so the app's page at ITS OWN ADDRESS is from
+     * then on entered as that account too, here (and after a switch in the dock, as the new one). On a network
+     * that gates an app's pages (a session at the app's host), that address still takes the sign-in page's step for
+     * its cookie; it is then no question, the account being chosen already.
+     *
+     * NOT WHERE THE BROWSER LISTS NO ANCESTORS (Firefox): this frame then answers no page in the dock at all
+     * (`underDock` admits nothing), as before. If the vault holds no key for the account or is locked, nothing is
+     * entered and the page is served as it was (it shows its own "sign in").
+     *
+     * Called inside a turn of `entryQueue`, with no call in progress.
+     */
+    private async seedFromDock(callerOrigin: string): Promise<void> {
+        if (this.dockTried.has(callerOrigin) || !underDock()) return;
+        const above = window.location.ancestorOrigins;
+        if (above[0] !== callerOrigin) return;
+        this.dockTried.add(callerOrigin);
+        const enteredAs = async (origin: string): Promise<{ app: string | undefined; user: string | undefined }> => {
+            try {
+                await networkNamePromise;
+                this.setParentOrigination(origin);
+                const app = this.parentOrigination?.app;
+                await this.preload([pluginId("host", "auth")]);
+                const user: string | undefined =
+                    this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", [])) ?? undefined;
+                return { app, user };
+            } finally {
+                this.plugins.disposeAll();
+                this.cleanupSessionState();
+            }
+        };
+        const dock = await enteredAs(above[1]);
+        if (dock.app !== DOCK_APP || !dock.user) return;
+        const page = await enteredAs(callerOrigin);
+        if (!page.app || page.app === DOCK_APP || page.user === dock.user) return;
+        // As this origin's own page: only Supervisor may tell the plugins who an app is entered as.
+        await this.lockedEntry(
+            window.origin,
+            `${OWN_CALL}${window.crypto.randomUUID()}`,
+            getCallArgs("host", "accounts", "admin", "login-for", [page.app, dock.user]),
+            performance.now(),
+        );
+        if ((await enteredAs(callerOrigin)).user === dock.user) (await import("./sign-in/device")).rememberChoice(page.app, dock.user);
+    }
+
     /**
      * WHO THE PAGE'S APP IS ENTERED AS, WHERE THIS FRAME'S STORAGE IS ITS OWN
      * (gofractally/psibase#2376). In a browser that keeps a framed origin's
@@ -918,7 +988,9 @@ export class Supervisor implements AppInterface {
      * Called inside a turn of `entryQueue`, with no call in progress.
      */
     private async seedFromVault(callerOrigin: string): Promise<void> {
-        if (callerOrigin === window.origin || this.seedTried.has(callerOrigin)) return;
+        if (callerOrigin === window.origin) return;
+        await this.seedFromDock(callerOrigin).catch((e) => console.debug(`Supervisor: ${(e as Error)?.message ?? e}`));
+        if (this.seedTried.has(callerOrigin)) return;
         if (!signedButApart()) return;
         this.seedTried.add(callerOrigin);
         /** The page's app, and who the plugins here say it is entered as. */

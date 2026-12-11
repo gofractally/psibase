@@ -232,3 +232,25 @@ export const packTransfer = (t: Transfer): Uint8Array =>
         flags: t.flags,
         terms: t.terms,
     });
+
+/**
+ * The file store's `setAppPath(app, path, id)` (packages/user/Ipfs/service/src/lib.rs): a write into the folder
+ * `apps/<app>` of the sender's files, which the chain holds to the sender's grant for that app and its quota.
+ */
+const SetAppPathArgs = record("setAppPath", { app: account, path: utf8, id: utf8 });
+export type SetAppPath = { app: bigint; path: string; id: string };
+/** The file store's `setAppPath` arguments from their bytes; undefined: not exactly those. */
+export const setAppPathOf = (data: Uint8Array): SetAppPath | undefined => {
+    try {
+        if (!SetAppPathArgs.validate(data).ok) return undefined;
+        const a = SetAppPathArgs.decode(data);
+        // Canonical only, as for a transfer.
+        const again = SetAppPathArgs.encodeChecked(a);
+        if (again.length !== data.length || again.some((b: number, i: number) => b !== data[i])) return undefined;
+        return { app: a.app, path: a.path, id: a.id };
+    } catch {
+        return undefined;
+    }
+};
+/** The same arguments packed (what `setAppPathOf` reads). */
+export const packSetAppPath = (a: SetAppPath): Uint8Array => SetAppPathArgs.encodeChecked({ app: a.app, path: a.path, id: a.id });

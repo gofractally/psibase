@@ -68,7 +68,9 @@ describe("a query says the block it wants to be answered at or after (gofractall
         vi.stubGlobal(
             "fetch",
             vi.fn(async (url: string, init?: { headers?: Record<string, string> }) => {
-                sent.push({ url, headers: init?.headers ?? {} });
+                // (Not the question whether the service takes compiled queries, asked once of each: its
+                // answer here is no schema, so the text goes to `/graphql`. pql.test.ts.)
+                if (!url.endsWith("/pql-schema")) sent.push({ url, headers: init?.headers ?? {} });
                 return {
                     ok: true,
                     status: 200,

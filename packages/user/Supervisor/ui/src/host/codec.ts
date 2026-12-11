@@ -25,7 +25,9 @@ const EventQueryRequest = record("EventQueryRequest", {
     target: utf8,
     method: optional(utf8),
     contentType: optional(utf8),
-    body: optional(utf8),
+    // The request's body as it is: GraphQL text, or a pql request's bytes. (The node's record says a
+    // string, which it never reads as text; a string and bytes are packed alike: codec.test.ts.)
+    body: optional(bytes),
     mask: optional(u64),
     kinds: optional(u8),
 });
@@ -74,7 +76,11 @@ export type SocketRequest = {
     token?: string;
     unsubscribe?: bigint[];
     subscribe?: { service: bigint; mask: bigint; kinds: number }[];
-    query?: { sub: number; service: bigint; target: string; body: string };
+    /**
+     * `body` POSTed to `target` on the service's host: GraphQL text (a string) as `application/graphql`,
+     * the node's default, or bytes as `contentType` (a pql request to `/pql`: door.ts).
+     */
+    query?: { sub: number; service: bigint; target: string; body: string | Uint8Array; contentType?: string };
 };
 
 /** What arrives. Bodies and answers stay bytes: plugins read them. */
@@ -99,8 +105,8 @@ export const socketCodec = {
                       target: query.target,
                       // POST, as application/graphql: the node's defaults for a query with a body.
                       method: null,
-                      contentType: null,
-                      body: query.body,
+                      contentType: query.contentType ?? null,
+                      body: typeof query.body === "string" ? new TextEncoder().encode(query.body) : query.body,
                       mask: null,
                       kinds: null,
                   }

@@ -73,3 +73,4 @@ test("only a page of its own may take the tab somewhere without a press: a frame
     assert.equal(ownsTab(own), true);
     assert.equal(ownsTab({ top: {} }), false);
 });
+

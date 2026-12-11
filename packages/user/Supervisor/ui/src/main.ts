@@ -132,6 +132,8 @@ callHandlers.push({
                         const answer = await vaultRequest("host", "host", { op: "ks/held", app });
                         return answer.ok ? answer.value : undefined;
                     },
+                    // The vault's frame seals or opens an app's data (host/seal.ts decided whose), as the host-only frame has it done.
+                    seal: (op, account, app, name, data) => vaultRequest("host", "host", op === "ks/seal" ? { op, account, app, name, data } : { op, account, app, name, sealed: data }),
                     // The app's own "Log out" (host/sign-out.ts), as the host-only frame does it.
                     signOut: async (origin) => {
                         const [{ browserDoors, endSession, signOutOf }, { noteLeft }] = await Promise.all([import("./host/sign-out"), import("./left-list")]);
