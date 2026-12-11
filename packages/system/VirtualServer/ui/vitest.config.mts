@@ -8,6 +8,8 @@ export default defineConfig({
     resolve: {
         alias: [
             { find: /^@\//, replacement: `${path.resolve(__dirname, "src")}/` },
+            // (The page takes the library from the node, `/common/common-lib.js`; the tests take its source.)
+            { find: /^@psibase\/common-lib$/, replacement: path.resolve(__dirname, "../../../user/CommonApi/common/packages/common-lib/src/index.ts") },
             {
                 find: /^@shared\//,
                 replacement: `${path.resolve(__dirname, "../../../shared-ui")}/`,

@@ -129,42 +129,24 @@ impl Admin for VirtualServerPlugin {
     }
 }
 
-// Refills to the specified capacity, or if not specified, to the user's current
-// buffer capacity.
-// If `force` is true, the refill will occur regardless of the user's current balance.
-// If `force` is false, the refill will only occur if the user's current resource balance
-//   is less than the minimum threshold (a percentage of their total capacity).
+// Fills the user's fuel to `capacity`, or if not specified, to the buffer
+// capacity the resource service has for the account (its `conf_buffer` row,
+// or the standard buffer). Asked for: `fill_gas_tank` (the network's setup,
+// before billing is enabled) and `resize_and_fill_gas_tank`.
 //
-// `at_most` is what the user has to refill with, when the refill is one they
-// did not ask for: it then takes no more than that, and nothing at all if
-// there is nothing, so that an automatic refill the user cannot afford in
-// full never fails the action it travels with. The action runs on the fuel
-// there is.
-fn refill_to_capacity(capacity: Option<u64>, force: bool, at_most: Option<u64>) -> Result<(), Error> {
+// THIS PLUGIN REFILLS NOTHING BY ITSELF. Keeping the fuel up before a
+// transaction is signed is the client plugin's (`../client-plugin`,
+// `top_up`), by the user's own setting on the device; see
+// `auto_fill_gas_tank` below.
+fn refill_to_capacity(capacity: Option<u64>) -> Result<(), Error> {
     let token_id = get_token()?;
 
-    // Calculate amount to refill
     let user = HostAccounts::api::get_current_user()
         .ok_or_else(|| -> Error { ErrorType::NotLoggedIn.into() })?;
-    let (balance, current_capacity, auto_fill_threshold) = query::get_user_resources(&user)?;
+    let (balance, current_capacity) = query::get_user_resources(&user)?;
     let capacity = capacity.unwrap_or(current_capacity);
 
-    // If not forcing, only refill if the user's current balance is below minimum
-    if !force {
-        if auto_fill_threshold == 0 {
-            return Ok(());
-        }
-
-        let minimum = capacity * auto_fill_threshold / 100;
-        if balance >= minimum {
-            return Ok(());
-        }
-    }
-
-    let mut amount = capacity.saturating_sub(balance);
-    if let Some(at_most) = at_most {
-        amount = amount.min(at_most);
-    }
+    let amount = capacity.saturating_sub(balance);
     if amount == 0 {
         return Ok(());
     }
@@ -226,7 +208,7 @@ impl Billing for VirtualServerPlugin {
             "fill_gas_tank",
         );
 
-        refill_to_capacity(None, true, None) // Uses user's current capacity
+        refill_to_capacity(None) // Uses user's current capacity
     }
 
     fn resize_and_fill_gas_tank(new_capacity: String) -> Result<(), Error> {
@@ -242,7 +224,7 @@ impl Billing for VirtualServerPlugin {
             threshold_percent: DEFAULT_AUTO_FILL_THRESHOLD_PERCENT,
         }));
 
-        refill_to_capacity(Some(capacity), true, None)
+        refill_to_capacity(Some(capacity))
     }
 
     fn new_account_fuel() -> Result<Option<FuelQuote>, Error> {
@@ -316,20 +298,21 @@ impl VirtualServerPlugin {
 }
 
 impl TransactInterface for VirtualServerPlugin {
-    fn auto_fill_gas_tank(account: String) -> Result<(), Error> {
+    // ADDS NOTHING. Auto-fill is the user's own setting on the device, kept
+    // and acted on by the client plugin (`../client-plugin`: `AutoFill`,
+    // `top_up`), which the client's broker asks before it has a transaction
+    // signed. This plugin cannot read that setting, and the chain's
+    // `conf_buffer` row is no longer anybody's auto-fill setting, so a
+    // transaction built through the legacy `transact` plugin carries no
+    // refill: the next one any client plugin sends does.
+    // TO REMOVE: this function and its interface (`wit/impl.wit`,
+    // `transact`) go together with the one call of it, in
+    // `packages/system/Transact/plugin/admin/src/lib.rs` (`finish_tx`).
+    // They are kept only because that plugin is part of every legacy
+    // transaction on a running network and is replaced with it.
+    fn auto_fill_gas_tank(_account: String) -> Result<(), Error> {
         assert_caller(&["transact"], "auto_fill_gas_tank");
-
-        let user = HostAccounts::api::get_current_user();
-        if !query::billing_enabled()? || user.is_none() || user.unwrap() != account {
-            return Ok(());
-        }
-
-        let funds = query::refill_funds()?;
-        if funds == 0 {
-            return Ok(());
-        }
-
-        refill_to_capacity(None, false, Some(funds))
+        Ok(())
     }
 }
 

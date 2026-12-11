@@ -23,7 +23,6 @@ struct UserResourcesData {
 struct UserResources {
     balance: Decimal,
     buffer_capacity: Decimal,
-    auto_fill_threshold_percent: u64,
 }
 
 #[derive(Deserialize)]
@@ -68,13 +67,13 @@ pub fn get_fuel(account: &str) -> Result<Fuel, Error> {
     Ok(response.data.user_resources)
 }
 
-pub fn get_user_resources(account: &str) -> Result<(u64, u64, u64), Error> {
+/// The account's fuel and the buffer capacity the service has for it.
+pub fn get_user_resources(account: &str) -> Result<(u64, u64), Error> {
     let query = format!(
         r#"query {{
             userResources(account: "{}") {{
                 balance
                 bufferCapacity
-                autoFillThresholdPercent
             }}
         }}"#,
         account
@@ -88,9 +87,8 @@ pub fn get_user_resources(account: &str) -> Result<(u64, u64, u64), Error> {
 
     let balance = response.data.user_resources.balance.quantity.value;
     let buffer_capacity = response.data.user_resources.buffer_capacity.quantity.value;
-    let auto_fill_threshold = response.data.user_resources.auto_fill_threshold_percent;
 
-    Ok((balance, buffer_capacity, auto_fill_threshold))
+    Ok((balance, buffer_capacity))
 }
 
 #[derive(Deserialize)]
@@ -172,10 +170,6 @@ pub fn new_account_fuel() -> Result<Option<Decimal>, Error> {
             ErrorType::QueryError(format!("Failed to parse GraphQL response: {}", e)).into()
         })?;
     Ok(response.data.new_account_fuel)
-}
-
-pub fn billing_enabled() -> Result<bool, Error> {
-    Ok(get_billing_config()?.enabled)
 }
 
 /// How much of the billing token the signed-in user has to refill with.
