@@ -52,3 +52,10 @@ state = "needs work"
 reason = "no browser walk: the session model is changing (one signed-in user for all hosts, apps framed by the home page), so the page's walk waits for it; the money flow is walked from the command line"
 owner = "unassigned"
 needs = ["signing", "eth-relay"]
+
+[btc-relay]
+path = "apps/btc-relay"
+account = "btcrelay"
+tier = "optional"
+state = "live"
+owner = "unassigned"
