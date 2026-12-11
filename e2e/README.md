@@ -6,13 +6,11 @@ resolution). Fixtures and specs are added separately.
 
 ## Prerequisites
 
-Build psibase (or point the environment variables below at an unpacked psidk
-tree). Chromium and WebKit for the Playwright version pinned in `package.json`
-(`@playwright/test`) come from the environment — do not run `playwright install`:
-
-- **CI / Ubuntu builder images** ([image-builders](https://github.com/gofractally/image-builders)):
-  browsers under `PLAYWRIGHT_BROWSERS_PATH`
-- **Nix / NixOS:** `nix develop` sets the same (see `nix/README.md`)
+- A psibase build (or point the environment variables below at an unpacked
+  psidk tree)
+- Chromium and WebKit for the Playwright version pinned in `package.json`
+  (`@playwright/test`), provided by the environment — do not run
+  `playwright install`
 
 A browser that isn't available makes its CTest skip (exit code 77) rather than
 fail the build.
@@ -45,9 +43,9 @@ ctest -R e2e-webkit
 
 Each browser project is its own CTest entry, registered with
 `psibase_add_e2e_test(<name> <browser> [playwright args...])` in
-`CMakeLists.txt`; extra args can narrow a test to a spec folder. Excluded from
-CI container builds via `ctest -LE e2e`; the GitHub Actions `e2e` job runs the
-suite inside the Ubuntu 22.04 builder image (browsers already present).
+`CMakeLists.txt`; extra args can narrow a test to a spec folder. Default CI
+runs use `ctest -LE e2e`; on Ubuntu 22.04, `build.sh` is passed `RUN_E2E=true`
+so it also runs `ctest -L e2e` (browsers already present in the builder image).
 
 ## Running the suite
 
