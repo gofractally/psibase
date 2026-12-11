@@ -2499,6 +2499,51 @@ TEST_CASE("the loader of a snapshot file holds the headers of a change of consen
                        psio::to_pssz(BlockConfirm{start.blockNum, {},
                                                   std::vector<ProducerConfirm>{}})),
               "Not enough confirmations");
+      // The block the data of the end names is from the block the end
+      // commits to the end itself, as for a block that arrives. A block
+      // after it:
+      refused(dir.path, "data-end-after",
+              withData(bytes, endId,
+                       psio::to_pssz(BlockConfirm{end.blockNum + 1, {},
+                                                  std::vector<ProducerConfirm>{}})),
+              "blockNum out of range");
+      // The true confirm of the block that announces the change, as the
+      // data of the end: a confirm of a block of the change by both sets.
+      // If the end commits a later block it is of a block before the
+      // range; if the end commits that block, it is what proves the end.
+      INFO("the end commits block " << end.commitNum);
+      if (end.commitNum > start.blockNum)
+      {
+         refused(dir.path, "data-end-before", withData(bytes, endId, trueAux),
+                 "blockNum out of range");
+      }
+      else
+      {
+         const auto ran = loaded(dir.path, "data-end-before", withData(bytes, endId, trueAux));
+         INFO(ran.said);
+         CHECK(ran.status == 0);
+         CHECK(ownRow(dir.path / "data-end-before", keyOfData(endId)) ==
+               std::optional{psio::to_pssz(BlockDataRow{endId, trueAux})});
+      }
+      // The same confirm with a header that ends the change by committing
+      // the block AFTER the one that announces it: a true confirm of a
+      // block of the change, of a block before the one the end commits.
+      // (The header is of this test's making; nothing but the range
+      // tells the loader so: the end of a change under BFT is held to
+      // its data, and no block of the file follows it.)
+      if (start.blockNum + 1 <= end.blockNum)
+      {
+         auto later      = end;
+         later.commitNum = start.blockNum + 1;
+         refused(dir.path, "data-end-commits-later",
+                 withData(withHeader(bytes, end.blockNum,
+                                     [&](BlockHeader& header) { header.commitNum = later.commitNum; }),
+                          BlockInfo{later}.blockId, trueAux),
+                 "blockNum out of range");
+      }
+      std::cout << "MEASURE the four-chain: the second change is announced by block "
+                << start.blockNum << " and ended by block " << end.blockNum << ", which commits block "
+                << end.commitNum << std::endl;
    }
 
    // L5: the header announces the other order and another configuration
