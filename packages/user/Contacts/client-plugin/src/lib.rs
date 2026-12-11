@@ -11,11 +11,15 @@
 //! WHAT IT ASKS OF OTHERS.
 //! - Its own service, by query through the host: whether an account
 //!   exists ([`known`]). A client plugin can query no other service.
-//! - Profiles' client plugin, through the broker: an account's display
-//!   name and picture, only once the user turned that on
-//!   (`show_profiles`), and never while a list is being answered: the
-//!   list is answered from what is held, the profiles are read afterwards
-//!   and the views are told when something came.
+//! - Profiles' client plugin, through the broker: PEOPLE ARE SHOWN THROUGH
+//!   PROFILES (display name, picture, the few words an account says of
+//!   itself), unless the user turned that off (`show_profiles`). Asked a
+//!   list at a time (`profiles`: one call for the accounts a page shows),
+//!   and never while a list is being answered: the list is answered from
+//!   what is held, the profiles are read afterwards and the views are
+//!   told when something came. Whether Contacts may read is Profiles' to
+//!   decide and to ask the user (once; a no is kept there): once it said
+//!   no, it is left alone until the user says "Show them" again.
 //!
 //! WHAT OTHER APPS GET. One contact the user picks (`pick`), or the
 //! account a name stands for (`resolve`, once the user allowed that app).
@@ -69,6 +73,7 @@ pub struct Seen {
     pub display_name: String,
     pub avatar: String,
     pub read_at: u64,
+    pub bio: String,
 }
 table!(Seen as "Profile", transient, String, |row| row.account.clone());
 
@@ -145,6 +150,9 @@ struct State {
     /// Profiles did not let Contacts read (or could not be asked): it is
     /// not asked again until the user says so or the plugin starts again.
     profiles_refused: bool,
+    /// Profiles has answered Contacts since the plugin started: reading is
+    /// allowed, and one contact looked up alone may be asked about too.
+    profiles_answered: bool,
     /// The accounts whose profile is wanted; a task reads them while any are.
     wanted: BTreeSet<String>,
     reading: bool,
@@ -241,7 +249,10 @@ async fn load() -> Result<()> {
         }
         page = Page::after(pcp::page::MAX_PAGE, rows.page_info.end_cursor.clone());
     }
-    let on = Table::<Setting>::new().get(&SHOW_PROFILES.to_string()).await?.is_some_and(|s| s.on);
+    // PEOPLE ARE SHOWN THROUGH PROFILES unless the user turned that off
+    // here (2026-12-10; until then it was off until turned on). Whether
+    // Contacts may read is Profiles' to decide, and the user's there.
+    let on = Table::<Setting>::new().get(&SHOW_PROFILES.to_string()).await?.map_or(true, |s| s.on);
     state(|s| s.profiles_on = on);
     // A choice nobody came for is nothing.
     let now = pcp::now_ms();
@@ -404,14 +415,15 @@ fn profiles() -> profiles_client_api::api::Proxy<Remote> {
     profiles_client_api::api::Proxy(Remote::new(profiles_client_api::SERVICE))
 }
 
-/// A contact as a view shows it: with what is held of its profile, if the
-/// user asked for that. Nothing is awaited from anybody.
+/// A contact as a view shows it: with what is held of its profile, unless
+/// the user turned that off. Nothing is awaited from anybody.
 async fn shown(row: Kept) -> Result<Contact> {
     let mut contact = Contact { account: row.account, nickname: row.nickname, note: row.note, added_at: row.added_at, ..Contact::default() };
     if state(|s| s.profiles_on) {
         if let Some(seen) = Table::<Seen>::new().get(&contact.account).await? {
             contact.display_name = seen.display_name;
             contact.avatar = seen.avatar;
+            contact.bio = seen.bio;
         }
     }
     Ok(contact)
@@ -428,8 +440,8 @@ async fn shown_page(rows: Connection<Kept>) -> Result<Connection<Contact>> {
 
 /// The profiles of these accounts are wanted: they are read AFTER the
 /// caller has its answer, by a task of the plugin's own, and the views are
-/// told if something came. Nothing is read unless the user turned names
-/// and pictures on, and nothing more once Profiles said no.
+/// told if something came. Nothing is read once the user turned names
+/// and pictures off, and nothing more once Profiles said no.
 async fn want_profiles(accounts: Vec<String>) -> Result<()> {
     if !state(|s| s.profiles_on && !s.profiles_refused) {
         return Ok(());
@@ -451,23 +463,49 @@ async fn want_profiles(accounts: Vec<String>) -> Result<()> {
     Ok(())
 }
 
+/// What Profiles said of an account, into `Seen`. True: what is held of
+/// it changed.
+async fn keep_profile(profile: profiles_client_api::Profile) -> Result<bool> {
+    let table = Table::<Seen>::new();
+    let before = table.get(&profile.account).await?;
+    let changed = before.map_or(true, |b| b.display_name != profile.display_name || b.avatar != profile.avatar || b.bio != profile.bio);
+    table.put(&Seen { account: profile.account, display_name: profile.display_name, avatar: profile.avatar, bio: profile.bio, read_at: pcp::now_ms() }).await?;
+    Ok(changed)
+}
+
 /// One account's profile from Profiles' plugin, into `Seen`. True: what
 /// is held of it changed.
 async fn read_profile(account: &str) -> Result<bool> {
     let profile = profiles().profile(account.to_string()).await?;
-    let (display_name, avatar) = profile.map(|p| (p.display_name, p.avatar)).unwrap_or_default();
-    let table = Table::<Seen>::new();
-    let before = table.get(&account.to_string()).await?;
-    let changed = before.map_or(true, |b| b.display_name != display_name || b.avatar != avatar);
-    table.put(&Seen { account: account.to_string(), display_name, avatar, read_at: pcp::now_ms() }).await?;
-    Ok(changed)
+    keep_profile(profile.unwrap_or_else(|| profiles_client_api::Profile { account: account.to_string(), ..Default::default() })).await
 }
 
+/// The wanted profiles, read from Profiles' plugin A LIST AT A TIME
+/// (`profiles`: one call, and one decision of Profiles', for every account
+/// a page shows; never one call for each row).
 async fn read_profiles() -> Result<()> {
     let mut changed = false;
-    while let Some(account) = state(|s| s.wanted.pop_first()) {
-        match read_profile(&account).await {
-            Ok(different) => changed |= different,
+    loop {
+        let batch: Vec<String> = state(|s| {
+            let mut batch = Vec::new();
+            while batch.len() < profiles_client_api::MAX_PROFILES {
+                match s.wanted.pop_first() {
+                    Some(account) => batch.push(account),
+                    None => break,
+                }
+            }
+            batch
+        });
+        if batch.is_empty() {
+            break;
+        }
+        match profiles().profiles(batch).await {
+            Ok(read) => {
+                state(|s| s.profiles_answered = true);
+                for profile in read {
+                    changed |= keep_profile(profile).await?;
+                }
+            }
             Err(error) => {
                 // Profiles said no (the user decides that there), or it
                 // cannot be asked now: the list stays as it is, with
@@ -645,7 +683,13 @@ impl ApiHandler for Contacts {
         let Some(name) = account_name(&account) else { return Ok(None) };
         let Some(row) = Table::<Kept>::new().get(&name).await? else { return Ok(None) };
         let contact = shown(row).await?;
-        want_profiles(vec![contact.account.clone()]).await?;
+        // ONE CONTACT LOOKED UP ALONE RAISES NO QUESTION: Profiles is asked
+        // for it only once Profiles has answered a list (so a page that
+        // looks one account up, as the welcome's does, never has Profiles'
+        // question come up over it). The list's own read is what asks.
+        if state(|s| s.profiles_answered) {
+            want_profiles(vec![contact.account.clone()]).await?;
+        }
         Ok(Some(contact))
     }
 
@@ -801,6 +845,7 @@ impl ApiHandler for Contacts {
         // with its kind (`needs-user`: the user decides in Profiles).
         match read_profile(&user).await {
             Ok(_) => {
+                state(|s| s.profiles_answered = true);
                 emit().contacts_changed();
                 Ok(true)
             }

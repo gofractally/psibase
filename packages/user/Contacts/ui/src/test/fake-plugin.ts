@@ -40,7 +40,7 @@ export class FakePlugin implements ContactsPlugin {
     // ---- what a test puts there ----
 
     has(account: string, nickname = "", note = "", more: Partial<Contact> = {}) {
-        this.list.push({ account, nickname, note, added_at: 1796385600, display_name: "", avatar: "", ...more });
+        this.list.push({ account, nickname, note, added_at: 1796385600, display_name: "", avatar: "", bio: "", ...more });
         return this;
     }
     allows(app: string, since = 1796212800) {

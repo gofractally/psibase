@@ -1,20 +1,23 @@
 import type { Contact } from "@/lib/plugin";
 
-import { nameShown, profilesUrl } from "@/lib/words";
+import { nameShown } from "@/lib/words";
+
+import { Face } from "./face";
 
 /**
- * The rows, in the order the plugin gives them. First line: the nickname,
- * or the account where there is none. Second: the account, then what the
- * account says its name is, if known. Third: the note. Pressing a row
- * opens "Change a contact".
+ * The rows, in the order the plugin gives them. EACH PERSON IS SHOWN
+ * THROUGH THEIR PROFILE (as the Contacts plugin has it from Profiles'
+ * plugin): the picture, or the identicon of the account where there is
+ * none; first line the user's own nickname for them, else the name their
+ * profile gives, else the account; second the account, and the profile's
+ * name where the nickname stands above it; then the few words the profile
+ * says, and the user's own note. Pressing a row opens "Change a contact".
  */
 export const ContactList = ({
     contacts,
-    location,
     onOpen,
 }: {
     contacts: Contact[];
-    location: { protocol: string; host: string };
     onOpen: (account: string) => void;
 }) => (
     <ul className="divide-y" data-testid="contacts">
@@ -27,32 +30,26 @@ export const ContactList = ({
                         onClick={() => onOpen(contact.account)}
                         data-testid="contact-row"
                         data-account={contact.account}
-                        className="hover:bg-muted/50 flex w-full items-start gap-3 px-2 py-3 text-left"
+                        className="hover:bg-muted/50 flex min-h-11 w-full items-start gap-3 px-2 py-3 text-left"
                     >
-                        {contact.avatar ? (
-                            <img
-                                src={profilesUrl(location, contact.avatar)}
-                                alt=""
-                                data-testid="picture"
-                                className="size-10 shrink-0 rounded-md border object-cover"
-                            />
-                        ) : (
-                            <span
-                                aria-hidden
-                                data-testid="letter"
-                                className="bg-muted flex size-10 shrink-0 items-center justify-center rounded-md border font-medium"
-                            >
-                                {Array.from(name)[0]}
+                        <Face contact={contact} size={44} />
+                        <span className="min-w-0 flex-1">
+                            <span className="block truncate font-medium" data-testid="name">{name}</span>
+                            <span className="text-muted-foreground block truncate text-sm" data-testid="who">
+                                @{contact.account}
+                                {contact.nickname && contact.display_name ? ` · ${contact.display_name}` : ""}
                             </span>
-                        )}
-                        <span className="min-w-0 text-sm">
-                            <span className="block truncate font-medium">{name}</span>
-                            <span className="text-muted-foreground block truncate">
-                                {contact.display_name
-                                    ? `${contact.account} · ${contact.display_name}`
-                                    : contact.account}
-                            </span>
-                            {contact.note && <span className="block break-words">{contact.note}</span>}
+                            {contact.bio && (
+                                <span className="text-muted-foreground mt-0.5 line-clamp-2 block text-sm break-words" data-testid="bio">
+                                    {contact.bio}
+                                </span>
+                            )}
+                            {contact.note && (
+                                <span className="mt-0.5 block text-sm break-words" data-testid="note">
+                                    <span className="text-muted-foreground">Your note: </span>
+                                    {contact.note}
+                                </span>
+                            )}
                         </span>
                     </button>
                 </li>

@@ -10,20 +10,23 @@
 //! - a client plugin may query only its own service, and the plugin must
 //!   know whether an account exists before it takes it as a contact: so
 //!   this service answers that one question, by asking `accounts`.
+//!
+//! The question is one GraphQL field, served as pql and nothing else
+//! (`psibase::serve_pql`: `POST /pql`, `GET /pql-schema`). No query text is
+//! parsed here: the client's host compiles it against the published schema.
 
 #[psibase::service(name = "contacts")]
 #[allow(non_snake_case)]
 pub mod service {
-    use async_graphql::*;
     use psibase::services::accounts::Wrapper as Accounts;
     use psibase::*;
 
     struct Query;
 
-    #[Object]
+    #[psio::graphql_object]
     impl Query {
         /// Whether `account` is an account of this network.
-        async fn exists(&self, account: AccountNumber) -> bool {
+        fn exists(&self, account: AccountNumber) -> bool {
             Accounts::call().exists(account)
         }
     }
@@ -31,7 +34,7 @@ pub mod service {
     #[action]
     #[allow(unused_variables)]
     fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
-        None.or_else(|| serve_graphql(&request, Query))
+        serve_pql(&request, &Query)
     }
 }
 

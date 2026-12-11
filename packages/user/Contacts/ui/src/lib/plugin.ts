@@ -28,6 +28,8 @@ export type Contact = {
     display_name: string;
     /** A path of the profiles app's site; empty: not known. */
     avatar: string;
+    /** The few words the account says about itself (Profiles); empty: not known, or none. */
+    bio: string;
 };
 
 /** What became of `add`, `edit` or `remove`. */

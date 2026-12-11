@@ -7,9 +7,9 @@ import type { Contact, Imported } from "@/lib/plugin";
 export const countLine = (contacts: number): string =>
     `${contacts} ${contacts === 1 ? "contact" : "contacts"} · kept on this device only`;
 
-/** The first line of a row: the nickname, or the account where there is none. */
-export const nameShown = (contact: Pick<Contact, "account" | "nickname">) =>
-    contact.nickname || contact.account;
+/** The first line of a row: the user's own nickname for the person, else the name their profile gives, else the account. */
+export const nameShown = (contact: Pick<Contact, "account" | "nickname"> & { display_name?: string }) =>
+    contact.nickname || contact.display_name || contact.account;
 
 /** "4 December 2026", of seconds since 1970. */
 export const dayOf = (seconds: number | string): string =>
@@ -42,3 +42,10 @@ export const why = (error: unknown): string => {
     const text = ((error as { message?: string })?.message ?? String(error)).trim();
     return /[.!?]$/.test(text) ? text : `${text}.`;
 };
+
+/**
+ * Where a person's picture is asked for: `avatar` is a path of the profiles app's site, as Profiles' plugin gave
+ * it, and a page asks another app's file THROUGH ITS OWN HOST (`/proxy/<service>/...`): the node refuses a page
+ * that asks another app's host (an `<img>` there was answered 403 and the picture never showed).
+ */
+export const pictureUrl = (avatar: string): string => (avatar.startsWith("/") ? `/proxy/profiles${avatar}` : avatar);

@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import type { Contact } from "@/lib/plugin";
 
+import { Face } from "./face";
 import { dayOf } from "@/lib/words";
 import { Button } from "@shared/shadcn/ui/button";
 import { DialogFooter, DialogHeader, DialogTitle } from "@shared/shadcn/ui/dialog";
@@ -116,9 +117,16 @@ export const ChangeContact = ({
             <DialogHeader>
                 <DialogTitle>Change a contact</DialogTitle>
             </DialogHeader>
-            <div className="space-y-1.5 text-sm">
-                <p className="font-medium">Account</p>
-                <p data-testid="account">{contact.account}</p>
+            {/* The person, as their Profile shows them (through the Contacts plugin); the identicon where it has no picture. */}
+            <div className="flex items-start gap-3" data-testid="profile-card">
+                <Face contact={contact} size={56} />
+                <div className="min-w-0 text-sm">
+                    {contact.display_name && <p className="truncate text-base font-medium" data-testid="profile-name">{contact.display_name}</p>}
+                    <p className={contact.display_name ? "text-muted-foreground" : "text-base font-medium"}>
+                        @<span data-testid="account">{contact.account}</span>
+                    </p>
+                    {contact.bio && <p className="text-muted-foreground mt-1 break-words" data-testid="profile-bio">{contact.bio}</p>}
+                </div>
             </div>
             <Fields nickname={nickname} note={note} onNickname={setNickname} onNote={setNote} />
             <Sentence text={said} />

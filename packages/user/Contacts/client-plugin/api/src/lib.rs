@@ -93,6 +93,9 @@ pub struct Contact {
     /// Where its picture is served (a path of the profiles app's site);
     /// empty: not known.
     pub avatar: String,
+    /// The few words the account says about itself, from Profiles; empty:
+    /// not known, or it gave none.
+    pub bio: String,
 }
 
 /// What became of `add`, `edit` or `remove`.
