@@ -688,6 +688,231 @@ TEST_CASE("the headers of a snapshot that are neighbours are a chain", "[unasked
    db.sharedState->addSystemContext(std::move(system));
 }
 
+// The consensus data a header of a snapshot comes with is kept only if it
+// passes the check the data of the end of a change gets: under BFT, a
+// BlockConfirm of one of the blocks of the pending change by the producers
+// before and the producers after (gofractally/psibase#2503).
+//
+// - the header that ends a change: verified as it was; what does not pass
+//   refuses the header;
+// - a header of a change that is pending (the block that announces it,
+//   every block up to a snapshot taken inside the change): kept if it
+//   passes, dropped if not. A dropped row never refuses the header;
+// - any other header: dropped.
+//
+// A node that joins inside a change needs the second kind: the block it
+// makes next carries the data of the block it commits, which is then the
+// snapshot's block.
+//
+// The chain: four producers a, b, c, d under BFT. Block 3 announces a, b,
+// c, e. Blocks 4 and 5 are inside the change; block 6 ends it, carrying
+// what proves block 3; block 7 is under the new producers alone. (The
+// producers have no key: what proves a block is the names of three of the
+// four before and three of the four after.)
+TEST_CASE("the consensus data of a header of a snapshot is kept only if it is verified",
+          "[unasked-headers][data]")
+{
+   TEST_START(logger);
+   SingleNode<node_type> node({"a", "b", "c", "d"});
+   auto&                 chain   = node.nodes[0].chain();
+   auto*                 context = node.nodes.nodes[0]->system.get();
+   auto block3 = makeBlock(node.headState(), "b", 5, setProducers(bft("a", "b", "c", "e")));
+   node.send(makeViewChange("b", 5));
+   node.send(makeViewChange("c", 5));
+   node.send(block3);
+   REQUIRE(chain.get_head_state()->blockId() == block3.id());
+   REQUIRE(chain.get_head_state()->nextProducers != nullptr);
+   auto commitAll = [&](TestBlock& block)
+   {
+      for (auto p : {"b", "c", "d", "e"})
+         node.send(makeCommit(block, p));
+   };
+   commitAll(block3);
+   REQUIRE(chain.commit_index() == 3);
+   auto block4 = makeBlock(block3, "b", 5);
+   auto block5 = makeBlock(block4, "b", 5);
+   node.send(block4);
+   commitAll(block4);
+   node.send(block5);
+   commitAll(block5);
+   REQUIRE(chain.commit_index() == 5);
+   // The state of block 5, inside the change: what a snapshot of it is
+   const auto* at5 = chain.get_head_state();
+   REQUIRE(at5->blockId() == block5.id());
+   REQUIRE(at5->revision);
+   REQUIRE(at5->nextProducers != nullptr);
+   const auto id5      = at5->blockId();
+   const auto parts    = partsOf(context, at5->revision);
+   const auto checksum = BuildStateChecksum{at5->revision, context->sharedDatabase}();
+   std::vector<snapshot::StateSignature> signatures;
+   for (const auto& [name, claim] : at5->producers->activeProducers)
+      signatures.push_back({name, claim});
+   // What proves a block of the change
+   auto names = [](std::initializer_list<const char*> producers)
+   {
+      std::vector<ProducerConfirm> result;
+      for (auto p : producers)
+         result.push_back(ProducerConfirm{AccountNumber{p}, {}});
+      return result;
+   };
+   auto confirmOf = [&](BlockNum num)
+   { return psio::to_pssz(BlockConfirm{num, names({"b", "c", "d"}), names({"b", "c", "e"})}); };
+   // The block that ends the change, and one after it
+   auto block6 = makeBlock(block5, "b", 5,
+                           BlockConfirm{3, names({"b", "c", "d"}), names({"b", "c", "e"})});
+   node.send(block6);
+   REQUIRE(chain.get_head_state()->blockId() == block6.id());
+   auto block7 = makeBlock(block6, "b", 5);
+   node.send(block7);
+   REQUIRE(chain.get_head_state()->blockId() == block7.id());
+   REQUIRE(chain.get_head_state()->nextProducers == nullptr);
+
+   auto headerOf = [&](BlockNum num)
+   {
+      auto block = chain.get_block_by_num(num);
+      REQUIRE(block.has_value());
+      return (*block)->block().header().unpack();
+   };
+   const auto first = headerAsSent(chain, 2);
+   const auto h3 = headerOf(3), h4 = headerOf(4), h5 = headerOf(5), h6 = headerOf(6),
+              h7 = headerOf(7);
+   REQUIRE(h3.newConsensus.has_value());
+   REQUIRE(h4.commitNum < 3);
+   REQUIRE(h5.commitNum < 3);
+   REQUIRE(h6.commitNum == 3);
+   // A header with data, as the sender sends it
+   auto message = [](const BlockHeader& header, const std::vector<char>& data)
+   { return psio::shared_pssz<SignedBlock>(SignedBlock{Block{header}, {}, data}); };
+   using Held   = std::vector<std::pair<std::vector<char>, std::vector<char>>>;
+   auto dataRow = [](const BlockHeader& header, const std::vector<char>& data)
+   {
+      BlockDataRow row{BlockInfo{header}.blockId, data};
+      return std::pair{keyOf(row), psio::to_pssz(row)};
+   };
+   const auto true3 = confirmOf(3);
+   const auto true5 = confirmOf(5);
+
+   TempDatabase db;
+   auto         system = db.getSystemContext();
+   WasmMemoryCache::instance().init(*system);
+   {
+      ForkDb                joiner{system.get()};
+      LightVerifier<ForkDb> verifier{joiner};
+      auto                  fresh = [&]
+      { return std::make_unique<LightHeaderState>(joiner.light_validate()); };
+      auto push = [&](LightHeaderState& state, const psio::shared_pssz<SignedBlock>& block)
+      { return refusal([&] { joiner.push_light_header(state, block, verifier); }); };
+      // A validator that has the first block and block 3 with what proves
+      // it; what it holds then
+      Held afterThree;
+      auto withThree = [&]
+      {
+         auto validator = fresh();
+         REQUIRE(push(*validator, first) == taken);
+         const Held afterFirst = validator->records.ownRows;
+         // (the first block: the row of its change, and no data)
+         REQUIRE(afterFirst.size() == 1);
+         REQUIRE(push(*validator, message(h3, true3)) == taken);
+         afterThree = afterFirst;
+         afterThree.push_back(dataRow(h3, true3));
+         // block 3's data is kept: a confirm of block 3, a block of the
+         // change, by both sets
+         CHECK(validator->records.ownRows == afterThree);
+         return validator;
+      };
+
+      // --- a header of the pending change: data that does not pass is
+      // dropped, and the header is taken ---
+      const std::vector<std::pair<std::string, std::vector<char>>> dropped = {
+          {"bytes that are no BlockConfirm", chars("bytes of the peer's choosing")},
+          {"one producer of each set",
+           psio::to_pssz(BlockConfirm{4, names({"b"}), names({"b"})})},
+          {"the producers before alone",
+           psio::to_pssz(BlockConfirm{4, names({"b", "c", "d"}), std::nullopt})},
+          {"a producer that is not of the set after",
+           psio::to_pssz(BlockConfirm{4, names({"b", "c", "d"}), names({"b", "c", "d"})})},
+          {"a block that is not of the change",
+           psio::to_pssz(BlockConfirm{2, names({"b", "c", "d"}), names({"b", "c", "e"})})},
+      };
+      for (const auto& [what, data] : dropped)
+      {
+         INFO(what);
+         auto validator = withThree();
+         CHECK(push(*validator, message(h4, data)) == taken);
+         CHECK(validator->records.ownRows == afterThree);
+         CHECK(validator->prevBlockNum == 4);
+      }
+      // ... and data that passes is kept: of the block itself, or of an
+      // earlier block of the change
+      for (BlockNum of : {BlockNum{4}, BlockNum{3}})
+      {
+         INFO("a confirm of block " << of << " with block 4");
+         auto validator = withThree();
+         CHECK(push(*validator, message(h4, confirmOf(of))) == taken);
+         auto expected = afterThree;
+         expected.push_back(dataRow(h4, confirmOf(of)));
+         CHECK(validator->records.ownRows == expected);
+      }
+
+      // --- the header that ends the change ---
+      {
+         // data that does not pass refuses it, as it did
+         auto refused = withThree();
+         CHECK(push(*refused, message(h6, psio::to_pssz(BlockConfirm{3, names({"b"}),
+                                                                      names({"b"})})))
+                   .starts_with("Not enough confirmations"));
+         CHECK(refused->records.ownRows == afterThree);
+         // what proves block 3 is taken and kept, with the row of the change
+         auto       validator = withThree();
+         const auto end6      = confirmOf(3);
+         CHECK(push(*validator, message(h6, end6)) == taken);
+         auto               expected = afterThree;
+         ConsensusChangeRow change{3, 3, 6};
+         expected.emplace_back(keyOf(change), psio::to_pssz(change));
+         expected.push_back(dataRow(h6, end6));
+         CHECK(validator->records.ownRows == expected);
+         // --- a header that is of no change: dropped, whatever it is ---
+         CHECK(push(*validator,
+                    message(h7, psio::to_pssz(BlockConfirm{7, names({"b", "c", "e"}),
+                                                           std::nullopt}))) == taken);
+         CHECK(validator->records.ownRows == expected);
+         CHECK(validator->prevBlockNum == 7);
+      }
+      CHECK(everyOwnRow(system.get()).empty());
+
+      // --- a node that joins inside the change, at block 5: it has the
+      // data of the blocks of the change that came with what proves
+      // them, the snapshot's block among them, and not the other ---
+      {
+         auto validator = withThree();
+         CHECK(push(*validator,
+                    message(h4, psio::to_pssz(BlockConfirm{4, names({"b"}), names({"b"})}))) ==
+               taken);
+         CHECK(push(*validator, message(h5, true5)) == taken);
+         auto loader = joiner.start_snapshot(std::move(validator), id5);
+         for (const auto& part : parts)
+            joiner.add_to_snapshot(loader, part.db, part.low, part.high, part.rows);
+         CHECK(everyOwnRow(system.get()).empty());
+         BlockHeaderState* loaded = nullptr;
+         CHECK(refusal([&]
+                       { loaded = joiner.apply_snapshot(std::move(loader), checksum, signatures); }) ==
+               taken);
+         REQUIRE(loaded);
+         CHECK(loaded->blockId() == id5);
+         CHECK(loaded->nextProducers != nullptr);
+         CHECK(joiner.getBlockData(BlockInfo{h3}.blockId) == std::optional{true3});
+         CHECK(!joiner.getBlockData(BlockInfo{h4}.blockId).has_value());
+         CHECK(joiner.getBlockData(id5) == std::optional{true5});
+         // (the change is pending: the one row of a change is the first
+         // block's)
+         CHECK(consensusChangeRows(system.get()).size() == 1);
+         CHECK(blockDataRows(system.get()).size() == 2);
+      }
+   }
+   WasmMemoryCache::instance().cleanup(*system);
+   db.sharedState->addSystemContext(std::move(system));
+}
+
 TEST_CASE("the size and shape of the headers of a snapshot", "[unasked-headers][shape]")
 {
    TEST_START(logger);
