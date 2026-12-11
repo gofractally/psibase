@@ -623,12 +623,15 @@ TEST_CASE("Index requests are a transaction's", "[index-requests]")
       CHECK(contains(ran.error, "the gas of index requests is a transaction's"));
       CHECK(verifying.block->indexEventCount == 0);
    }
-   // Code on an index thread makes none either
+   // Code on an index thread makes none either: an index service may
+   // call neither function (psibase/indexGas.hpp)
    {
       auto ran = chain.runAs(DbMode::index(2), {event(1000, 2, service)});
-      CHECK(contains(ran.error, "index requests can only be made by a transaction"));
+      INFO(ran.error.value_or("(no error)"));
+      CHECK(contains(ran.error, "an index service cannot call indexEvent"));
       ran = chain.runAs(DbMode::index(2), {gasStated()});
-      CHECK(contains(ran.error, "the gas of index requests is a transaction's"));
+      INFO(ran.error.value_or("(no error)"));
+      CHECK(contains(ran.error, "an index service cannot call indexGasStated"));
    }
    // A transaction as a node tries it does
    {

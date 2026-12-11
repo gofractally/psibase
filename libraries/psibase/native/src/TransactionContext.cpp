@@ -480,6 +480,17 @@ namespace psibase
       throw TimeoutException{};
    }
 
+   void TransactionContext::execAgain(std::uint64_t gas, const Action& action)
+   {
+      transactionTrace = TransactionTrace{};
+      storageUsage     = {};
+      callDepth        = 0;
+      importedHandles.clear();
+      exportedHandles.clear();
+      fuel = gas;
+      execNonTrxAction(0, action, transactionTrace.actionTraces.emplace_back());
+   }
+
    void TransactionContext::execCalledAction(uint64_t      callerFlags,
                                              const Action& action,
                                              ActionTrace&  atrace)

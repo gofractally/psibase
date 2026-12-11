@@ -358,6 +358,19 @@ namespace psibase
       // other writer's rows must be this session's by then.
       void appendWritten(WriteLog&& records);
 
+      // Whether a read or a write of a row through this Database has
+      // ended in an exception of the store since the Database was made or
+      // clearStoreFailure was called: an I/O error, a damaged file, no
+      // room, a budget that ran out. Such an exception is never the
+      // caller's doing: what a caller may not ask for is refused before
+      // the store is asked. For whoever must tell a failure of the node
+      // from a failure of the code it ran (IndexThreads.hpp, isNodeFailure).
+      bool storeFailed() const;
+      void clearStoreFailure();
+      // For a test: the next kvPutRaw fails as the store would (an I/O
+      // error).
+      void failNextPut();
+
       // TODO: kvPutRaw, kvRemoveRaw: return deltas
       // TODO: getters: pass in input buffers instead of returning KVResult
 

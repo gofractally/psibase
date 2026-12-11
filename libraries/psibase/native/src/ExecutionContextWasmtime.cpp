@@ -829,7 +829,48 @@ namespace psibase::vm_wasmtime
             logFailureBacktrace();
             if (timedOut)
                throw TimeoutException{};
+            if (dbMode.indexThread)
+               rethrowForIndexThread();
             throw;
+         }
+      }
+
+      // The exception in flight, for an index thread, which must know the
+      // engine's own failure from the event's (EngineFailure). A trap, a
+      // pointer outside the service's memory and an export that is missing
+      // or is not the function the node calls are what the code is or
+      // did. An exception of a host function is neither: it goes on as it
+      // is. What is left of the engine's is the engine's own.
+      [[noreturn]] static void rethrowForIndexThread()
+      {
+         try
+         {
+            throw;
+         }
+         catch (const wt::trap&)
+         {
+            throw;
+         }
+         catch (const wt::host_memory_error&)
+         {
+            throw;
+         }
+         catch (const wt::instantiation_error& e)
+         {
+            throw EngineFailure(e.what());
+         }
+         catch (const wt::compile_cancelled& e)
+         {
+            throw EngineFailure(e.what());
+         }
+         catch (const wt::error& e)
+         {
+            // (the three texts of the wrapper for an export it cannot
+            // call: psizam/wasmtime_backend.hpp)
+            const std::string_view what = e.what();
+            if (what.starts_with("no callable export named ") || what.starts_with("export "))
+               throw;
+            throw EngineFailure(e.what());
          }
       }
 

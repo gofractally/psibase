@@ -130,6 +130,13 @@ namespace psibase
       void execTransaction();
 
       void execNonTrxAction(uint64_t callerFlags, const Action& act, ActionTrace& atrace);
+      // One more action of the node's own in a context that is kept, with
+      // the instance its service has from the actions before: the events
+      // of one block for an index service (IndexThreads.hpp). `gas`: what
+      // the action may use (`fuel`). The trace is this context's and holds
+      // this action only. If it throws, the caller drops the context: what
+      // the service did to its memory cannot be undone.
+      void execAgain(std::uint64_t gas, const Action& act);
       void execCalledAction(uint64_t callerFlags, const Action& act, ActionTrace& atrace);
       void execCalledAction(uint64_t      callerFlags,
                             const Action& act,
