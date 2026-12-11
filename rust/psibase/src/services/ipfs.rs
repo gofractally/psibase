@@ -18,10 +18,19 @@ pub struct EntryIn {
     pub id: String,
 }
 
+/// One code file of an app folder, as `deploy` takes it: the file `name`
+/// of the folder is the code of the sender (`sub` 0) or of its numbered
+/// sub-account `sub`.
+#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct CodeFile {
+    pub sub: u8,
+    pub name: String,
+}
+
 #[crate::service(name = "ipfs", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 pub mod service {
-    use super::{ChunkIn, EntryIn};
+    use super::{ChunkIn, CodeFile, EntryIn};
     use crate::Checksum256;
 
     /// Stores 1 or 2 chunks. `tier`: 0 objective, 1 replicated.
@@ -51,6 +60,16 @@ pub mod service {
     /// Puts the stored file or folder `id` at `path` in the sender's files.
     #[action]
     fn setPath(path: String, id: String) {
+        unimplemented!()
+    }
+
+    /// Deploys the folder at `folder` of the sender's files as its app:
+    /// sets the code of the sender and its sub-accounts from the named
+    /// code files where it changed (each consented to with
+    /// `setcode.authCode` in the same transaction), and with `site` makes
+    /// the folder itself the sender's `/site`. Answers the `sub`s set.
+    #[action]
+    fn deploy(folder: String, code: Vec<CodeFile>, site: bool) -> Vec<u8> {
         unimplemented!()
     }
 

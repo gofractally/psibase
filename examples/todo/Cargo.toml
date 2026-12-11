@@ -1,0 +1,73 @@
+# The to-do example: one Cargo workspace holding every piece of Rust the app
+# has. Copy this whole directory anywhere; it refers to nothing beside itself.
+#
+# This file is also the "package": `cargo psibase` reads the
+# [package.metadata.psibase] sections to learn which crates are services.
+
+[workspace]
+resolver = "2"
+members = ["service", "query", "client-plugin", "client-plugin/api", "cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.86"
+publish = false
+
+# The psibase crates, named as a project outside the psibase repository names
+# them. Today they are NOT taken from crates.io: `./build.sh` writes
+# `.cargo/config.toml`, which points each of them at a psibase checkout
+# ($PSIBASE_SRC). README.md, "What a project outside the repository needs",
+# says why and what changes when they are released.
+[workspace.dependencies]
+psibase = "0.29.0"
+psibase_macros = "0.29.0"
+psibase_service = "0.29.0"
+psibase_client_plugin = "0.29.0"
+psio = "0.1.0"
+async-graphql = "=7.0.17"
+serde = { version = "1.0.208", features = ["derive"] }
+serde_json = "1.0.120"
+ratatui = { version = "0.29", default-features = false }
+
+# Small code matters more than fast code here: a service's wasm is stored on
+# the chain and loaded for every action.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
+# ---------------------------------------------------------------------------
+# The package. `cargo psibase` builds the two services as one package; the
+# tests install it on their simulated chain. The app itself is deployed as a
+# folder (todo.app/, see README.md), not as this package.
+# ---------------------------------------------------------------------------
+[package]
+name = "todo-pkg"
+description = "To-do: a list of things to do, private to each account. The psibase tutorial app."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+package-name = "Todo"
+# The crates that are services. The ACCOUNT each runs as is said in its
+# `#[psibase::service(name = ...)]` line, not here.
+services = ["todo-service"]
+
+# What must already be installed on the chain. Compare `dependencies` in
+# psibase.json: the same services, by the packages they come in.
+[package.metadata.psibase.dependencies]
+Accounts = "0.29.0"
+HttpServer = "0.29.0"
+Ipfs = "0.29.0"
+Transact = "0.29.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+todo-service = { path = "service" }
+todo-query = { path = "query" }

@@ -1,0 +1,27 @@
+[package]
+name = "todo-service"
+description = "The to-do service: each account's items, on the chain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+# The crate that answers HTTP requests sent to this account's host: the query
+# service (../query). This matters for the package that the TESTS install on
+# their simulated chain; a real deploy says the same thing with "+1" in
+# psibase.json.
+server = "todo-query"
+
+[dependencies]
+psibase.workspace = true
+psibase_macros.workspace = true
+psibase_service.workspace = true
+psio.workspace = true
+async-graphql.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# The tests install the whole package on a simulated chain.
+todo-pkg = { path = ".." }

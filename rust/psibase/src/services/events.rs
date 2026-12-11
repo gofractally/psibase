@@ -99,6 +99,14 @@ mod service {
         unimplemented!()
     }
 
+    /// Whether a merkle event can be emitted now: false only in the
+    /// transactions of a boot that come before this service's `init` and
+    /// its first block.
+    #[action]
+    fn merkleOpen() -> bool {
+        unimplemented!()
+    }
+
     #[action]
     fn saveMerkle() -> Checksum256 {
         unimplemented!();

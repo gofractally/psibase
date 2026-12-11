@@ -24,7 +24,7 @@
 use crate::services::ipfs::{self, ChunkIn, EntryIn};
 use crate::{AccountNumber, Action, ServiceWrapper};
 use crate::files_format::{self as ipfs_core, Cid, Digest, FolderSpec, NodeSpec, CHUNK, MAX_CHUNKS_PER_ACTION};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// The folder of an app account's files that is its site.
 pub const SITE_PATH: &str = "/site";
@@ -57,6 +57,11 @@ pub struct SitePlan {
     pub bytes: u64,
     /// How many of the files are stored compressed.
     pub compressed: usize,
+    /// The chunks that must be in the objective tier (a transaction reads
+    /// them: service code). The rest go to `SITE_TIER`.
+    objective: HashSet<Digest>,
+    /// Every file: its path and its content id.
+    pub file_ids: Vec<(String, Cid)>,
 }
 
 /// What an upload sends, and what it leaves out because the chain has it.
@@ -75,12 +80,20 @@ impl SitePlan {
     /// `/index.html`, `/assets/app.js`; `/assets/app.js.br` is the file
     /// `/assets/app.js` whose bytes here are its Brotli stream.
     pub fn new(account: AccountNumber, files: Vec<(String, Vec<u8>)>) -> Result<SitePlan, anyhow::Error> {
+        SitePlan::with_tiers(account, files, |_| false)
+    }
+
+    /// As `new`, for any folder of an account's files: the files whose
+    /// path `objective` says yes to are stored where a transaction can
+    /// read them (an app folder's code files, gofractally/psibase#2482).
+    pub fn with_tiers(account: AccountNumber, files: Vec<(String, Vec<u8>)>, objective: impl Fn(&str) -> bool) -> Result<SitePlan, anyhow::Error> {
         let compressed = files.iter().filter(|(path, _)| path.ends_with(ipfs_core::BR_ENDING)).count();
         let mut seen_chunks = HashSet::new();
         let mut seen_nodes = HashSet::new();
         let mut chunks = Vec::new();
         let mut nodes = Vec::new();
         let mut links = Vec::new();
+        let mut needed = HashSet::new();
         let mut bytes = 0u64;
         let count = files.len();
         for (path, data) in files {
@@ -89,7 +102,11 @@ impl SitePlan {
             let list: Vec<(Digest, u32)> = parts.iter().map(|part| (ipfs_core::sha256(part), part.len() as u32)).collect();
             let (root, tree) = ipfs_core::build_tree(&list);
             let tsize = tree.last().map_or(list[0].1 as u64, |node| node.tsize);
+            let readable = objective(&path);
             for ((digest, _), part) in list.iter().zip(&parts) {
+                if readable {
+                    needed.insert(*digest);
+                }
                 if seen_chunks.insert(*digest) {
                     chunks.push((*digest, part.to_vec()));
                 }
@@ -104,7 +121,8 @@ impl SitePlan {
         let folders = ipfs_core::build_folders(&links, &[])
             .map_err(|fault| anyhow::anyhow!("the site of {account} cannot be stored in Files: {fault}"))?;
         let id = folders.last().expect("a tree has a top folder").cid;
-        Ok(SitePlan { account, id, chunks, nodes, folders, files: count, bytes, compressed })
+        let file_ids = links.iter().map(|(path, cid, _)| (path.clone(), *cid)).collect();
+        Ok(SitePlan { account, id, chunks, nodes, folders, files: count, bytes, compressed, objective: needed, file_ids })
     }
 
     /// Every content id the site is made of: what the chain is asked about.
@@ -120,12 +138,29 @@ impl SitePlan {
     /// They depend on nothing and on no order: they may be sent in any
     /// number of transactions at once.
     pub fn chunk_actions(&self, uploader: AccountNumber, have: &HashSet<Cid>) -> Vec<Action> {
-        let missing: Vec<&(Digest, Vec<u8>)> = self.chunks.iter().filter(|(digest, _)| !have.contains(&Cid::raw(*digest))).collect();
-        missing
-            .chunks(MAX_CHUNKS_PER_ACTION)
-            .map(|group| {
+        let mut out = Vec::new();
+        for tier in [ipfs_core::OBJECTIVE, SITE_TIER] {
+            let missing: Vec<&(Digest, Vec<u8>)> =
+                self.chunks.iter().filter(|(digest, _)| !have.contains(&Cid::raw(*digest)) && (self.objective.contains(digest) == (tier == ipfs_core::OBJECTIVE))).collect();
+            out.extend(missing.chunks(MAX_CHUNKS_PER_ACTION).map(|group| {
                 let chunks = group.iter().map(|(digest, data)| ChunkIn { hash: *digest, data: data.clone() }).collect();
-                ipfs::Wrapper::pack_from(uploader).putChunks(chunks, SITE_TIER)
+                ipfs::Wrapper::pack_from(uploader).putChunks(chunks, tier)
+            }));
+        }
+        out
+    }
+
+    /// What the chain has of this plan WHERE THE PLAN NEEDS IT, from the
+    /// tier it says each content id is in (`files_tiers`: 0 objective, 1
+    /// replicated, -1 not stored): a chunk that must be objective and is
+    /// only replicated is not had, and is put again as objective.
+    pub fn stored_in_tier(&self, tiers: &HashMap<Cid, i32>) -> HashSet<Cid> {
+        self.handles()
+            .into_iter()
+            .filter(|cid| match tiers.get(cid) {
+                Some(0) => true,
+                Some(1) => !(cid.is_raw() && self.objective.contains(&cid.digest)),
+                _ => false,
             })
             .collect()
     }
@@ -203,6 +238,26 @@ pub async fn files_stored(base_url: &reqwest::Url, client: &mut reqwest::Client,
             return Err(anyhow::anyhow!("the file store answered for {} of {} content ids", answer.have.len(), group.len()));
         }
         out.extend(group.iter().zip(answer.have).filter(|(_, stored)| *stored).map(|(cid, _)| *cid));
+    }
+    Ok(out)
+}
+
+/// Where the chain's file store has each of `handles`: 0 objective (a
+/// node or a folder always is), 1 replicated, -1 not stored.
+#[cfg(not(target_family = "wasm"))]
+pub async fn files_tiers(base_url: &reqwest::Url, client: &mut reqwest::Client, handles: &[Cid]) -> Result<HashMap<Cid, i32>, anyhow::Error> {
+    #[derive(serde::Deserialize)]
+    struct Tiers {
+        tiers: Vec<i32>,
+    }
+    let mut out = HashMap::new();
+    for group in handles.chunks(MAX_HAVE) {
+        let list: Vec<String> = group.iter().map(|cid| format!("\"{cid}\"")).collect();
+        let answer: Tiers = crate::gql_query(base_url, client, ipfs::SERVICE, format!("query {{ tiers(handles: [{}]) }}", list.join(","))).await?;
+        if answer.tiers.len() != group.len() {
+            return Err(anyhow::anyhow!("the file store answered for {} of {} content ids", answer.tiers.len(), group.len()));
+        }
+        out.extend(group.iter().copied().zip(answer.tiers));
     }
     Ok(out)
 }
@@ -399,6 +454,33 @@ mod tests {
         let changed = SitePlan::new(account!("app"), packaged(&[("/index.html", b"<p>one</p>"), ("/assets/app.js", &app2), ("/client-plugin.wasm", &plugin), ("/logo.png", &picture), ("/_spa", b"")])).unwrap();
         assert_eq!(chunk_hashes(&changed.chunk_actions(uploader, &have)), vec![ipfs_core::sha256(&compress::compress(&app2, compress::BEST))]);
         assert_eq!(changed.upload_size(&have).folders_sent, 2);
+    }
+
+    #[test]
+    fn code_files_go_to_the_objective_tier_and_a_replicated_copy_of_one_is_put_again() {
+        let code = pattern(CHUNK + 9, 4);
+        let files = || vec![("/app.json".to_string(), b"{}".to_vec()), ("/service.wasm".to_string(), code.clone()), ("/site/index.html".to_string(), b"<p>one</p>".to_vec())];
+        let plan = SitePlan::with_tiers(account!("app"), files(), |path| path == "/service.wasm").unwrap();
+        assert_eq!(plan.id, SitePlan::new(account!("app"), files()).unwrap().id, "where a file's bytes are kept is no part of its id");
+        let tier_of = |actions: &[Action]| -> Vec<(u8, usize)> {
+            actions.iter().map(|action| psio::from_pssz::<(Vec<ChunkIn>, u8)>(&action.rawData).unwrap()).map(|(chunks, tier)| (tier, chunks.len())).collect()
+        };
+        // The code's two chunks as objective, the two small files as replicated.
+        assert_eq!(tier_of(&plan.chunk_actions(account!("app"), &HashSet::new())), vec![(ipfs_core::OBJECTIVE, 2), (SITE_TIER, 2)]);
+        assert_eq!(plan.file_ids.iter().find(|(path, _)| path == "/service.wasm").unwrap().1, ipfs_core::handle_of(&code));
+
+        // A chain that has everything, the code's first chunk only as replicated: that chunk is sent again, as objective.
+        let first = Cid::raw(ipfs_core::sha256(&code[..CHUNK]));
+        let tiers: HashMap<Cid, i32> = plan.handles().into_iter().map(|cid| (cid, if cid == first { 1 } else if cid.is_raw() && !plan.objective.contains(&cid.digest) { 1 } else { 0 })).collect();
+        let have = plan.stored_in_tier(&tiers);
+        assert_eq!(tier_of(&plan.chunk_actions(account!("app"), &have)), vec![(ipfs_core::OBJECTIVE, 1)]);
+        assert!(plan.structure_actions(account!("app"), &have).is_empty());
+        // Objective everywhere: nothing is sent.
+        let tiers: HashMap<Cid, i32> = plan.handles().into_iter().map(|cid| (cid, 0)).collect();
+        assert!(plan.chunk_actions(account!("app"), &plan.stored_in_tier(&tiers)).is_empty());
+        // Not stored: everything is.
+        let tiers: HashMap<Cid, i32> = plan.handles().into_iter().map(|cid| (cid, -1)).collect();
+        assert_eq!(plan.stored_in_tier(&tiers).len(), 0);
     }
 
     #[test]

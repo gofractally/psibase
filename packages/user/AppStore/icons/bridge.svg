@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="Bridge">
+<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9a8cff"/><stop offset="1" stop-color="#5a3fe0"/></linearGradient></defs>
+<rect width="120" height="120" fill="url(#g)"/>
+<g fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round"><path d="M16 74Q30 70 40 34Q60 84 80 34Q90 70 104 74" stroke-width="6"/><path d="M40 34V84M80 34V84" stroke-width="8"/><path d="M14 84h92" stroke-width="9"/></g>
+</svg>

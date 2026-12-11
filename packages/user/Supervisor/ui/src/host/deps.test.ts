@@ -39,10 +39,38 @@ describe("an app's client plugin is asked for (`loadPlugin`)", () => {
         expect(asked).toEqual([{ url: "https://shop.example/client-plugin.wasm", authorization: "Bearer a-token" }]);
         expect(refused).not.toHaveBeenCalled();
     });
-    it("ONLY `404` says the app has none", async () => {
-        const { deps, refused } = await made(404);
+    it("ONLY `404` says the app has none: at its address in a package's site, and then at its place in an app folder", async () => {
+        const { deps, asked, refused } = await made(404);
         expect(await deps.loadPlugin("shop")).toBeUndefined();
+        expect(asked.map((one) => one.url)).toEqual(["https://shop.example/client-plugin.wasm", "https://shop.example/client/client-plugin.wasm"]);
         expect(refused).not.toHaveBeenCalled();
+    });
+    it("an app folder's plugin is found at `/client/client-plugin.wasm`, asked with the same token", async () => {
+        const asked: { url: string; authorization: string | undefined }[] = [];
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (url: string, init?: { headers?: Record<string, string> }) => {
+                asked.push({ url, authorization: init?.headers?.Authorization });
+                const status = url.endsWith("/client/client-plugin.wasm") ? 200 : 404;
+                return { ok: status === 200, status, text: async () => "" };
+            }),
+        );
+        const deps = await makeDeps({
+            user: "alice",
+            token: () => "a-token",
+            chain: "c0ffee",
+            session: 1,
+            sibling: (app: string, path: string) => `https://${app}.example${path}`,
+            submit: async () => ({ id: "", block: 0, floor: 0 }),
+            outside: () => Promise.reject(new Error("no outside request in this test")),
+            log: () => undefined,
+        } as Environment);
+        const answer = await deps.loadPlugin("todo");
+        expect((answer as unknown as { status: number }).status).toBe(200);
+        expect(asked).toEqual([
+            { url: "https://todo.example/client-plugin.wasm", authorization: "Bearer a-token" },
+            { url: "https://todo.example/client/client-plugin.wasm", authorization: "Bearer a-token" },
+        ]);
     });
     it("a token the node no longer takes is a refusal, not `no plugin`: the load fails (the next page that asks tries again) and the token is asked for again", async () => {
         for (const status of [401, 403]) {

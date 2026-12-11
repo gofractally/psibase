@@ -715,6 +715,13 @@ namespace
          result.push_back(ProducerConfirm{AccountNumber{name}});
       return result;
    }
+   std::vector<ProducerConfirm> confirmsOf(const std::vector<std::string_view>& names)
+   {
+      std::vector<ProducerConfirm> result;
+      for (auto name : names)
+         result.push_back(ProducerConfirm{AccountNumber{name}});
+      return result;
+   }
 }  // namespace
 
 // A relayed block can carry any auxConsensusData: it is not covered by the
@@ -769,6 +776,260 @@ TEST_CASE("irreversibility proof with distinct producers", "[bft][proof]")
        BlockConfirm{block1.info().header.blockNum, confirmsOf({"b", "c", "d"}), std::nullopt});
    node.send(block2);
    CHECK(node.nodes[0].chain().commit_index() == block1.info().header.blockNum);
+}
+
+// gofractally/psibase#2468. A node, not a producer, on a fork that the
+// producers left. Nobody is faulty except d, which only stops:
+//
+// - b leads view 4: block1, then block2, which changes the producers.
+//   b, c and d prepare block1, and only this node sees all three prepares.
+// - View 5 is c's. b, c and e have seen no block prepared and say so; that
+//   is a quorum, and c rightly builds on the root. b, c and e prepare and
+//   commit c's block.
+//
+// The node holds block1 as prepared and is on block2, where the new set is
+// pending. View 5 never becomes ready for it (it would need the new set as
+// well, which does not exist on the chain that won), c's blocks are outside
+// its tree, and it is sent no commit messages because it is not a producer.
+// The proof of irreversibility in c's next block is all it gets.
+namespace
+{
+   struct LeftFork
+   {
+      SingleNode<node_type> node{std::vector<std::string_view>{"b", "c", "d", "e"}};
+      std::optional<TestBlock> block1, block2, other1;
+      LeftFork()
+      {
+         auto root = node.headState();
+         for (auto producer : {"b", "c", "d"})
+            node.send(makeViewChange(producer, 4));
+         block1 = makeBlock(root, "b", 4);
+         node.send(*block1);
+         for (auto producer : {"b", "c", "d"})
+            node.send(makePrepare(*block1, producer));
+         block2 = makeBlock(*block1, "b", 4, setProducers(bft("a", "b", "c", "d", "e", "f", "g")));
+         node.send(*block2);
+         // the test's premise: the node is on the block that changes the producers
+         REQUIRE(node.head().blockId == block2->id());
+
+         for (auto producer : {"b", "c", "e"})
+            node.send(makeViewChange(producer, 5));
+         other1 = makeBlock(root, "c", 5);
+         node.send(*other1);
+         for (auto producer : {"b", "c", "e"})
+            node.send(makePrepare(*other1, producer));
+         // the test's premise: the view is not ready for the node, and c's block is kept
+         REQUIRE(node.head().blockId == block2->id());
+         REQUIRE(node.nodes[0].chain().get_state(other1->id()) != nullptr);
+      }
+   };
+}  // namespace
+
+TEST_CASE("a node on a fork the producers left follows the proof in a block", "[bft][proof]")
+{
+   TEST_START(logger);
+   LeftFork f;
+   auto&    chain  = f.node.nodes[0].chain();
+   auto     before = chain.commit_index();
+   // (the node is not sent the commits themselves)
+   auto other2 = makeBlock(
+       *f.other1, "c", 5,
+       BlockConfirm{f.other1->info().header.blockNum, confirmsOf({"b", "c", "e"}), std::nullopt});
+   f.node.send(other2);
+   CHECK(chain.commit_index() == f.other1->info().header.blockNum);
+   CHECK(chain.commit_index() > before);
+   CHECK(f.node.head().blockId == other2.id());
+   // The fork it left is dropped
+   CHECK(chain.get_state(f.block1->id()) == nullptr);
+   CHECK(chain.get_state(f.block2->id()) == nullptr);
+   // It goes on with the chain
+   auto other3 = makeBlock(other2, "c", 5);
+   f.node.send(other3);
+   CHECK(f.node.head().blockId == other3.id());
+   runFor(f.node.ctx, 60s);
+   CHECK(f.node.head().blockId == other3.id());
+}
+
+TEST_CASE("a node on a fork the producers left is not moved without a quorum's proof",
+          "[bft][proof]")
+{
+   TEST_START(logger);
+   LeftFork f;
+   auto&    chain  = f.node.nodes[0].chain();
+   auto     before = chain.commit_index();
+   auto     stays  = [&](const char* what)
+   {
+      INFO(what);
+      CHECK(f.node.head().blockId == f.block2->id());
+      CHECK(chain.commit_index() == before);
+   };
+   auto sendRefused = [&](TestBlock& block)
+   {
+      try
+      {
+         f.node.send(block);
+      }
+      catch (std::exception&)
+      {
+      }
+   };
+
+   // A block on the other fork with no proof
+   auto plain = makeBlock(*f.other1, "c", 5);
+   sendRefused(plain);
+   stays("a block without a proof");
+
+   auto num = f.other1->info().header.blockNum;
+   for (auto [signers, what] :
+        std::vector<std::pair<std::vector<std::string_view>, const char*>>{
+            {{"b", "c"}, "two commits"},
+            {{"c", "c", "c"}, "one producer three times"},
+            {{"b", "b", "c"}, "two producers, one twice"},
+            {{"a", "f", "g"}, "the producers that the node's fork proposes"},
+            {{"b", "c", "x"}, "an account that is no producer"}})
+   {
+      auto fake = makeSibling(makeBlock(*f.other1, "c", 5,
+                                        BlockConfirm{num, confirmsOf(signers), std::nullopt}));
+      sendRefused(fake);
+      stays(what);
+      INFO(what);
+      CHECK(chain.get_state(fake.id()) == nullptr);
+   }
+
+   // And then the real one moves it
+   auto real =
+       makeBlock(*f.other1, "c", 5, BlockConfirm{num, confirmsOf({"b", "c", "e"}), std::nullopt});
+   f.node.send(real);
+   CHECK(chain.commit_index() == num);
+   // The node left its fork for the chain that won
+   CHECK(chain.get_state(f.block2->id()) == nullptr);
+   CHECK(f.node.head().header.previous == f.other1->id());
+   // `plain` and `real` are two blocks, not two copies of one: commitNum
+   // is in the header, and `real` says that other1 is committed. Both are
+   // children of other1 in view 5 and the node holds both, so its head is
+   // the one with the greater id (BlockHeaderState::order()). Which that
+   // is depends on the ids, and so on the code in the boot block, which
+   // differs from one build of the services to another.
+   REQUIRE(plain.id() != real.id());
+   CHECK(chain.get_state(real.id()) != nullptr);
+   CHECK(f.node.head().blockId == std::max(plain.id(), real.id()));
+}
+
+// gofractally/psibase#2469. A block's id does not cover its proof of
+// irreversibility: the same block is sent with one and without. A node
+// that holds a block without takes the proof from a copy that has it,
+// verifies it and acts on it as if it had come with the block; a proof
+// that does not verify changes nothing; and a copy without a proof takes
+// nothing from a block that the node holds with one.
+TEST_CASE("a proof that comes with a later copy of a block is taken", "[bft][proof]")
+{
+   TEST_START(logger);
+   LeftFork f;
+   auto&    chain  = f.node.nodes[0].chain();
+   auto     before = chain.commit_index();
+   auto     num    = f.other1->info().header.blockNum;
+   // c's next block, which says that other1 is irreversible: without the
+   // proof, with a proof of two producers, with the proof.
+   auto with =
+       makeBlock(*f.other1, "c", 5, BlockConfirm{num, confirmsOf({"b", "c", "e"}), std::nullopt});
+   auto copyWith = [&](std::optional<std::vector<char>> aux)
+   {
+      SignedBlock copy      = with.block.block->unpack();
+      copy.auxConsensusData = std::move(aux);
+      return TestBlock{BlockMessage{copy}, with.state};
+   };
+   auto without = copyWith(std::nullopt);
+   auto forged  = copyWith(
+       psio::to_pssz(BlockConfirm{num, confirmsOf({"b", "c"}), std::nullopt}));
+   REQUIRE(without.id() == with.id());
+   REQUIRE(forged.id() == with.id());
+   auto id       = with.id();
+   auto hasProof = [&] { return !!(*chain.get(id))->auxConsensusData(); };
+   auto send     = [&](TestBlock& block)
+   {
+      try
+      {
+         f.node.send(block);
+      }
+      catch (std::exception&)
+      {
+      }
+   };
+
+   send(without);
+   REQUIRE(chain.get_state(id) != nullptr);
+   CHECK(!hasProof());
+   CHECK(f.node.head().blockId == f.block2->id());
+
+   send(forged);
+   REQUIRE(chain.get_state(id) != nullptr);
+   CHECK(!hasProof());
+   CHECK(f.node.head().blockId == f.block2->id());
+   CHECK(chain.commit_index() == before);
+
+   send(with);
+   CHECK(chain.commit_index() == num);
+   CHECK(f.node.head().blockId == id);
+   CHECK(hasProof());
+
+   // The reverse: the copy without, and the forged one, again.
+   send(without);
+   send(forged);
+   CHECK(hasProof());
+   CHECK(f.node.head().blockId == id);
+}
+
+// gofractally/psibase#2469. The block that ends a change of the producers
+// must carry the proof that the block that began it is irreversible; a
+// node that is sent it without refuses it ("Missing irreversibility
+// proof"). The proof is not part of the block, and it used to be written
+// only when the block itself became irreversible: a node stopped before
+// that held the block without its proof when it came back, and sent it so.
+TEST_CASE("a block that ends a producer change keeps its proof across a restart", "[bft][proof]")
+{
+   TEST_START(logger);
+   SingleNode<node_type> node(std::vector<std::string_view>{"b", "c", "d", "e"});
+   auto&                 ctx = node.ctx;
+
+   auto root = node.headState();
+   for (auto producer : {"b", "c", "d"})
+      node.send(makeViewChange(producer, 4));
+   // block1 begins the change, block2 ends it: it says that block1 is
+   // irreversible, and proves it.
+   auto block1 = makeBlock(root, "b", 4, setProducers(bft("b", "c", "d", "f")));
+   node.send(block1);
+   auto block2 = makeBlock(block1, "b", 4,
+                           makeBlockConfirm(block1, {"b", "c", "d"}, {"b", "c", "d"}));
+   node.send(block2);
+   auto id = block2.id();
+   {
+      auto& chain = node.nodes[0].chain();
+      REQUIRE(node.head().blockId == id);
+      // the test's premise: the block needs its proof and is not irreversible
+      REQUIRE(chain.get_state(id)->needsIrreversibleSignature());
+      REQUIRE(chain.commit_index() < block2.info().header.blockNum);
+      REQUIRE(!!(*chain.get(id))->auxConsensusData());
+   }
+
+   // Stop the node as a kill does, and start it on its database
+   node.nodes[0].async_shutdown(false);
+   node.nodes[0].consensus().cancel();
+   node.nodes[0]._record_timer.cancel();
+   NodeSet<node_type>::adjust_connection(node.nodes[0], node.nodes[1], false, {});
+   ctx.restart();
+   ctx.poll();
+   ctx.restart();
+   TempDatabase db = node.nodes.nodes[0]->db;
+   node.nodes.nodes[0].reset();
+   node.nodes.nodes[0] = std::make_unique<TestNode<node_type>>(
+       ctx, AccountNumber{"a"}, std::make_shared<CompoundProver>(), std::move(db));
+
+   auto& chain = node.nodes[0].chain();
+   REQUIRE(chain.get_head_state()->blockId() == id);
+   auto held = chain.get(id);
+   REQUIRE(!!held);
+   CHECK(!!(*held)->auxConsensusData());
+   CHECK(!chain.lacksProof(id));
 }
 
 // verifyMsig is what checks the commits of a block's proof, the commits

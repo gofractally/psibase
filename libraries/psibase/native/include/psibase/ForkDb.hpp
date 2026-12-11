@@ -1796,6 +1796,46 @@ namespace psibase
          return result;
       }
 
+      // A block that needs a proof of irreversibility (it ends a change of
+      // producers) is not passed on without one, and the proof is not part
+      // of the block. It used to be written only when the block became
+      // irreversible here (commit): a node stopped before that came back
+      // holding the block without its proof, sent it so, and was refused
+      // ("Missing irreversibility proof"). So the proof is written when
+      // the block is accepted or made. Only a proof this node verified, or
+      // made, is in the block it holds. The Rust node: keep_proof.
+      // (gofractally/psibase#2469)
+      void keepProof(const BlockHeaderState* state)
+      {
+         if (!state->needsIrreversibleSignature())
+            return;
+         auto pos = blocks.find(state->blockId());
+         if (pos == blocks.end() || !pos->second->auxConsensusData())
+            return;
+         if (!getBlockData(state->blockId()))
+            setBlockData(state->blockId(), *pos->second->auxConsensusData().unpack());
+      }
+
+      // Whether the node holds this block without a proof of
+      // irreversibility
+      bool lacksProof(const Checksum256& id) const
+      {
+         auto pos = blocks.find(id);
+         return pos != blocks.end() && !pos->second->auxConsensusData();
+      }
+
+      // The block is held without a proof, and `b` is the same block with
+      // one that the caller verified: the copy with the proof is the one
+      // kept. A copy without a proof never takes the place of one with.
+      void takeProof(const BlockHeaderState* state, const psio::shared_pssz<SignedBlock>& b)
+      {
+         auto pos = blocks.find(state->blockId());
+         if (pos == blocks.end() || pos->second->auxConsensusData() || !b->auxConsensusData())
+            return;
+         pos->second = b;
+         keepProof(state);
+      }
+
       void setBlockData(const Checksum256& id, std::vector<char>&& data)
       {
          BlockDataRow row{id, std::move(data)};
@@ -2725,6 +2765,7 @@ namespace psibase
             auto stored =
                 blocks.try_emplace(id, SignedBlock{blockContext->current, proof, makeData(head)})
                     .first;
+            keepProof(head);
             // Node-local statistics (gofractally/psibase#2396): this
             // thread's own block of counters, as in execute_block
             health::blockApplied(
@@ -2977,7 +3018,11 @@ namespace psibase
                {
                   proof.emplace();
                }
-               blocks.try_emplace(info.blockId, SignedBlock{*block, *proof});
+               // With the proof of irreversibility that was kept with it
+               // (keepProof), if it has one: a block that ends a change of
+               // producers is refused without (gofractally/psibase#2469)
+               blocks.try_emplace(info.blockId,
+                                  SignedBlock{*block, *proof, getBlockData(info.blockId)});
 
                // Find the previous block
                blockId  = info.header.previous;

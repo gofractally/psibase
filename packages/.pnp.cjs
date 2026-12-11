@@ -31,6 +31,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:system/VirtualServer/ui"\
     },\
     {\
+      "name": "@psibase/appstore-ui",\
+      "reference": "workspace:user/AppStore/ui"\
+    },\
+    {\
       "name": "@psibase/bridge-ui",\
       "reference": "workspace:user/Bridge/ui"\
     },\
@@ -127,6 +131,7 @@ const RAW_RUNTIME_STATE =
   "ignorePatternData": "(^(?:\\\\.yarn\\\\/sdks(?:\\\\/(?!\\\\.{1,2}(?:\\\\/|$))(?:(?:(?!(?:^|\\\\/)\\\\.{1,2}(?:\\\\/|$)).)*?)|$))$)",\
   "pnpZipBackend": "libzip",\
   "fallbackExclusionList": [\
+    ["@psibase/appstore-ui", ["workspace:user/AppStore/ui"]],\
     ["@psibase/bridge-ui", ["workspace:user/Bridge/ui"]],\
     ["@psibase/btcwallet-ui", ["workspace:user/BtcWallet/ui"]],\
     ["@psibase/cli-ui", ["workspace:user/Cli/ui"]],\
@@ -3004,6 +3009,28 @@ const RAW_RUNTIME_STATE =
           ["@oxc-project/types", "npm:0.76.0"]\
         ],\
         "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@psibase/appstore-ui", [\
+      ["workspace:user/AppStore/ui", {\
+        "packageLocation": "./user/AppStore/ui/",\
+        "packageDependencies": [\
+          ["@psibase/appstore-ui", "workspace:user/AppStore/ui"],\
+          ["@tanstack/react-query", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.101.0"],\
+          ["@types/node", "npm:22.19.21"],\
+          ["@types/react", "npm:19.2.17"],\
+          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
+          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
+          ["happy-dom", "npm:21.0.4"],\
+          ["lucide-react", "virtual:529da78ee9bbad35b13439475ca33f5401b9121f799d4c60e9de66600b411c43755e83652b7a77638cfb7619392b8f0665243a01d9aeed8d87cb42d3382284db#npm:0.475.0"],\
+          ["react", "npm:19.2.7"],\
+          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
+          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
+          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
+          ["vitest", "virtual:e58cc361906ef290d4668412b31e3386a523d2eca8533b002fa91ba84659f49eebc54bee379e6c86a89b1ba77e4402b1cd9d3c91a878d884e6161a5d99d2a6c9#npm:2.1.9"],\
+          ["zod", "npm:3.25.76"]\
+        ],\
+        "linkType": "SOFT"\
       }]\
     ]],\
     ["@psibase/bridge-ui", [\

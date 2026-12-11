@@ -179,6 +179,56 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a23eb6b1614318a8071c9b2521f36b424b2c83db5eb3a0fead4a6c0809af6e61"
 
 [[package]]
+name = "appstore"
+version = "0.29.0"
+dependencies = [
+ "appstore-pkg",
+ "async-graphql",
+ "ipfs",
+ "ipfs-core",
+ "profiles",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "r-appstore",
+ "r-ipfs",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "appstore-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "appstore-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "appstore",
+ "appstore-client-api",
+ "psibase",
+ "psibase_client_plugin",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "appstore-pkg"
+version = "0.29.0"
+dependencies = [
+ "appstore",
+ "psibase-user-workspace-hack",
+ "r-appstore",
+]
+
+[[package]]
 name = "arrayref"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2544,6 +2594,7 @@ dependencies = [
  "ipfs-core",
  "ipfs-pkg",
  "ipfs-site-test-pkg",
+ "merkle-pkg",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_macros",
@@ -3720,6 +3771,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce25767e7b499d1b604768e7cde645d14cc8584231ea6b295e9c9eb22c02e1d1"
 dependencies = [
  "proc-macro2",
+]
+
+[[package]]
+name = "r-appstore"
+version = "0.29.0"
+dependencies = [
+ "appstore",
+ "async-graphql",
+ "ipfs-core",
+ "profiles",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "r-ipfs",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,0 +1,19 @@
+[package]
+name = "todo-cli"
+description = "The to-do app on a terminal (/cli/cli.wasm): the same list, drawn as text"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+# Only the plugin's INTERFACE: a view cannot link the plugin, the service or
+# anything of the chain. All it can do is ask the plugin.
+todo-client-api = { path = "../client-plugin/api" }
+psibase_client_plugin = { workspace = true, features = ["view"] }
+psio.workspace = true
+ratatui.workspace = true
