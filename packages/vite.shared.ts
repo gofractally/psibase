@@ -232,7 +232,12 @@ export const getSharedUIPlugins = (
 ) => {
     return [
         uiFramework === "react" ? react() : undefined,
-        tsconfigPaths(),
+        // Without a root the plugin looks for tsconfig files from the
+        // yarn project's root down, which is the repository's: every
+        // build directory, and the package templates, whose tsconfig.json
+        // is a template and not JSON. The pages' tsconfig files are all
+        // under this directory.
+        tsconfigPaths({ root: servicesDir }),
         tailwindcss(),
     ];
 };

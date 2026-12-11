@@ -20,15 +20,45 @@ function(add_usr_cargo_psibase_test name)
     set_tests_properties(rs-test-${name} PROPERTIES RESOURCE_LOCK cargo-psibase-user-target)
 endfunction()
 
-function(downloadThirdParty depName depUrl)
+# The step's stamps, scripts and scratch are in the build directory. The
+# file itself is where the packages take it from, beside the sources, and
+# two build directories of one source tree share that place:
+#
+# - when the file is there and its hash is right, it is used as it is:
+#   nothing is fetched and nothing is written;
+# - when it is not, it is fetched into the build directory, checked, and
+#   then put there under another name and renamed, so no build ever reads
+#   half a file, whatever runs at the same moment.
+#
+# With the hash, what is shipped cannot change under a URL.
+function(downloadThirdParty depName depUrl depSha256)
+    get_filename_component(file ${depUrl} NAME)
+    set(shared ${CMAKE_CURRENT_SOURCE_DIR}/common/resources/thirdParty/src/${file})
+    set(present)
+    if(EXISTS ${shared})
+        file(SHA256 ${shared} present)
+    endif()
+    if(present STREQUAL depSha256)
+        set(source ${shared})
+        set(place "")
+    else()
+        set(source ${depUrl})
+        set(fetched ${CMAKE_CURRENT_BINARY_DIR}/thirdParty/src/${file})
+        string(MD5 build-id "${CMAKE_CURRENT_BINARY_DIR}")
+        get_filename_component(shared-dir ${shared} DIRECTORY)
+        set(place ${CMAKE_COMMAND} -E make_directory ${shared-dir}
+            COMMAND sh -c "cmp -s \"$0\" \"$1\" || ( cp \"$0\" \"$1.$2.tmp\" && mv \"$1.$2.tmp\" \"$1\" )"
+                ${fetched} ${shared} ${build-id})
+    endif()
     ExternalProject_Add(
         ${depName}
-        PREFIX ${CMAKE_CURRENT_SOURCE_DIR}/common/resources/thirdParty
-        URL ${depUrl}
+        PREFIX ${CMAKE_CURRENT_BINARY_DIR}/thirdParty
+        URL ${source}
+        URL_HASH SHA256=${depSha256}
         DOWNLOAD_NO_EXTRACT 1
         CONFIGURE_COMMAND ""
         BUILD_COMMAND ""
-        INSTALL_COMMAND ""
+        INSTALL_COMMAND "${place}"
         )
 endfunction(downloadThirdParty)
 
