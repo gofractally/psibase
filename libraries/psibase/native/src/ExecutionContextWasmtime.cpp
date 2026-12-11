@@ -601,6 +601,12 @@ namespace psibase::vm_wasmtime
                 pair, wt::detail::memory_view{reinterpret_cast<std::uint8_t*>(memory.data()),
                                               memory.size()});
          };
+         // An index service pays for its host calls with the gas of its
+         // instance (psibase/indexGas.hpp). Where no gas is counted (the
+         // thread of the services that cannot fail: an engine that counts
+         // none) nothing is taken.
+         takeGas = [](NativeFunctions& self, std::uint64_t gas)
+         { return static_cast<ExecutionContextImpl&>(self).instance->charge_fuel(gas); };
          auto [ca, db] = getCode(service);
 
          code   = std::move(ca);

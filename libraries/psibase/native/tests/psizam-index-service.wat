@@ -11,6 +11,16 @@
 ;;   'g'  indexGasStated. Its result is kept.
 ;;   'r'  pointer u32, length u32: indexSetRoot.
 ;;   'a'  abortMessage.
+;;   'k'  length u32, then that many bytes: the key the commands after it
+;;        use.
+;;   'o'  database u32, mode u32: kvOpen with the key as the prefix. The
+;;        commands after it read through the handle it returns.
+;;   'G'  match size u32: kvGreaterEqual of the key.
+;;   'L'  match size u32: kvLessThan of the key.
+;;   'M'  kvMax of the key.
+;;   'K'  kvGet of the key.
+;;        The result of each of the four is kept: the size of the value
+;;        found, or 0xffffffff.
 ;; The results kept, 8 bytes each in the order of the commands, are the
 ;; return value.
 (module
@@ -22,6 +32,11 @@
     (func $indexEvent (param i64 i32 i64 i32 i32 i32 i32 i32) (result i32)))
   (import "env" "indexSetRoot" (func $indexSetRoot (param i32 i32)))
   (import "env" "indexGasStated" (func $indexGasStated (result i64)))
+  (import "env" "kvOpen" (func $kvOpen (param i32 i32 i32 i32) (result i32)))
+  (import "env" "kvGet" (func $kvGet (param i32 i32 i32) (result i32)))
+  (import "env" "kvGreaterEqual" (func $kvGreaterEqual (param i32 i32 i32 i32) (result i32)))
+  (import "env" "kvLessThan" (func $kvLessThan (param i32 i32 i32 i32) (result i32)))
+  (import "env" "kvMax" (func $kvMax (param i32 i32 i32) (result i32)))
   (memory 1)
   (data (i32.const 64) "index fixture abort")
   ;; A key of 64 bytes and a value, for the tests to point at.
@@ -29,6 +44,11 @@
   (data (i32.const 256) "the value of an index request")
   ;; The results are kept from 2048, the transaction is copied to 4096.
   (global $results (mut i32) (i32.const 0))
+  ;; The key of command 'k' (where it is in the copy, and its length) and
+  ;; the handle of command 'o'.
+  (global $key (mut i32) (i32.const 0))
+  (global $keyLen (mut i32) (i32.const 0))
+  (global $handle (mut i32) (i32.const 0))
 
   (func $keep (param $value i64)
     global.get $results i32.const 8 i32.mul i32.const 2048 i32.add
@@ -63,7 +83,57 @@
       return
     end
     local.get $kind i32.const 0x61 i32.eq
-    if i32.const 64 i32.const 19 call $abortMessage end)
+    if i32.const 64 i32.const 19 call $abortMessage end
+    ;; 'k'
+    local.get $kind i32.const 0x6b i32.eq
+    if
+      local.get $p i32.const 4 i32.add global.set $key
+      local.get $p i32.load align=1 global.set $keyLen
+      return
+    end
+    ;; 'o'
+    local.get $kind i32.const 0x6f i32.eq
+    if
+      local.get $p i32.load align=1
+      global.get $key global.get $keyLen
+      local.get $p i32.const 4 i32.add i32.load align=1
+      call $kvOpen
+      global.set $handle
+      return
+    end
+    ;; 'G'
+    local.get $kind i32.const 0x47 i32.eq
+    if
+      global.get $handle global.get $key global.get $keyLen
+      local.get $p i32.load align=1
+      call $kvGreaterEqual
+      i64.extend_i32_u call $keep
+      return
+    end
+    ;; 'L'
+    local.get $kind i32.const 0x4c i32.eq
+    if
+      global.get $handle global.get $key global.get $keyLen
+      local.get $p i32.load align=1
+      call $kvLessThan
+      i64.extend_i32_u call $keep
+      return
+    end
+    ;; 'M'
+    local.get $kind i32.const 0x4d i32.eq
+    if
+      global.get $handle global.get $key global.get $keyLen
+      call $kvMax
+      i64.extend_i32_u call $keep
+      return
+    end
+    ;; 'K'
+    local.get $kind i32.const 0x4b i32.eq
+    if
+      global.get $handle global.get $key global.get $keyLen
+      call $kvGet
+      i64.extend_i32_u call $keep
+    end)
 
   (func $run (local $size i32) (local $at i32)
     i32.const 0 global.set $results
