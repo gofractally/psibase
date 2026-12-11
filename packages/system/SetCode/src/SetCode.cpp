@@ -148,8 +148,16 @@ namespace SystemService
       // The merkle event of a change of code. Called after the code row AND
       // the code itself are written: the change may be of `merkle`'s or
       // `events`' own code, which the call below then runs.
+      //
+      // NOT for the code of `merkle` and `events` themselves: the emit runs
+      // through both, so it would run the very code being set, and code
+      // that fails there could then never be replaced. Left out, a broken
+      // `merkle` stops every other change of code until it is set right,
+      // and can always be set right.
       void proveCode(const CodeRow& row)
       {
+         if (row.codeNum == AccountNumber{"merkle"} || row.codeNum == AccountNumber{"events"})
+            return;
          auto codeTable = Native::tables(KvMode::read).open<CodeTable>();
          auto installed = [&](AccountNumber service)
          {
