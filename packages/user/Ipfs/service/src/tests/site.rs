@@ -382,3 +382,48 @@ fn the_ids_of_named_plugin_files_of_sites_are_answered_in_one_request_and_nothin
     assert_eq!(post(&format!(r#"{{"files":[{}]}}"#, many.join(","))).status, 400, "at most 256 in one request");
     Ok(())
 }
+
+/// A file whose address names its content is kept by a browser without
+/// asking again: a bundler's hashed name under `assets`, or `?v=<its id>`.
+/// Everything else of a site is asked about each time, the page first.
+#[psibase::test_case(packages("Ipfs"))]
+fn a_file_whose_address_names_its_content_is_kept_without_asking_again(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, _bob) = people(&chain);
+    const KEEP: &str = "max-age=31536000, immutable";
+    let script: &[u8] = b"export const x = 1";
+    let files: Vec<(&str, &[u8])> = vec![
+        ("index.html", b"<!doctype html><script type=module src=/assets/index-B7hKq2Lx.js></script>"),
+        ("_spa", b""),
+        ("assets/index-B7hKq2Lx.js", script),
+        ("assets/style.DZ46Nki3.css", b"body{}"),
+        ("assets/logo.png", PNG),
+        ("assets/lowercase-abcdefgh.js", b"1"),
+        ("js/index-B7hKq2Lx.js", b"2"),
+        ("client-plugin.wasm", b"\0asm"),
+    ];
+    publish(&chain, alice, "/site", &files);
+    let cache = |target: &str| {
+        let reply = get(&chain, "alice", target);
+        assert_eq!(reply.status, 200, "{target}");
+        header(&reply, "Cache-Control")
+    };
+    // A hashed name under `assets`: kept.
+    assert_eq!(cache("/assets/index-B7hKq2Lx.js"), KEEP);
+    assert_eq!(cache("/assets/style.DZ46Nki3.css"), KEEP);
+    // Not a hashed name, or not under `assets`: asked about each time.
+    for target in ["/", "/index.html", "/assets/logo.png", "/assets/lowercase-abcdefgh.js", "/js/index-B7hKq2Lx.js", "/client-plugin.wasm"] {
+        assert_eq!(cache(target), "no-cache", "{target}");
+    }
+    // The page sent in place of a path that names nothing is never kept, whatever the path looks like.
+    assert_eq!(cache("/assets/gone-B7hKq2Lx"), "no-cache");
+    // `?v=<id>`: kept when it is the id of what is sent, in either case of letters; not for another id.
+    let id = core::handle_of(b"\0asm").to_string();
+    assert_eq!(cache(&format!("/client-plugin.wasm?v={id}")), KEEP);
+    assert_eq!(cache(&format!("/client-plugin.wasm?x=1&v={}", id.to_uppercase())), KEEP);
+    assert_eq!(cache("/client-plugin.wasm?v=bafkreinotthisone"), "no-cache");
+    // What is kept is still what its tag says, and a 304 says the same of it.
+    let tag = format!("\"{}\"", core::handle_of(script));
+    let again = ask(&chain, "alice", "GET", "/assets/index-B7hKq2Lx.js", &[("If-None-Match", &tag)]);
+    assert_eq!((again.status, header(&again, "Cache-Control").as_str(), header(&again, "ETag")), (304, KEEP, tag));
+    Ok(())
+}

@@ -23,6 +23,10 @@ postinstall = [
     # which a round of signing in begun from the account menu needs, and
     # the account menu's avatar. A policy is set whole.
     { sender = "ipfs", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}};frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';" } },
+    # THE DOCK'S FOLDER IN EVERY ACCOUNT'S FILES, BY DEFAULT (src/apps.rs, `AppDefault`): 64 KiB at
+    # `@<user>/apps/home/`, for the dock's one small settings file, without the user being asked. A user sees
+    # it in Files' Apps list and can end it. (A proposal, not yet the owner's decision: REVISIT.md.)
+    { sender = "ipfs", service = "ipfs", method = "setDefault", data = { app = "home", quota = 65536 } },
 ]
 
 [dependencies]

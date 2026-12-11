@@ -44,6 +44,8 @@ enum Dialog {
     /// Before an unpin: what comes back.
     Unpin { name: String, path: String, folder: bool, cost: api::Cost },
     Link { link: String, by_content: String },
+    /// The apps that keep files for the user (`ipfs.apps`), and which one the arrow is on.
+    Apps { folders: Vec<api::apps::AppFolder>, at: usize },
 }
 
 struct Kept {
@@ -91,11 +93,15 @@ fn plugin() -> api::api::Proxy<Remote> {
     api::api::Proxy(Remote::to(host::service()))
 }
 
+fn apps() -> api::apps::api::Proxy<Remote> {
+    api::apps::api::Proxy(Remote::to(host::service()))
+}
+
 fn device() -> local::api::Proxy<Remote> {
     local::api::Proxy(Remote::to(host::service()))
 }
 
-const HINT_MINE: &str = "↑↓ Enter open  ← up  n new folder  u upload  p publish a folder  d download  r rename  m move  c copy  x unpin  l link  g account  Tab uploads";
+const HINT_MINE: &str = "↑↓ Enter open  ← up  n new folder  u upload  p publish a folder  d download  r rename  m move  c copy  x unpin  l link  g account  a apps  Tab uploads";
 const HINT_THEIRS: &str = "↑↓ Enter open  ← up  d download  l link  g another account's files  Esc back";
 const HINT_LANDING: &str = "s sign in   g look at an account's files   Esc leave";
 const HINT_UNREAD: &str = "r read again   g look at an account's files   Esc leave";
@@ -103,6 +109,7 @@ const HINT_INPUT: &str = "Enter: do it   Esc: cancel";
 const HINT_COST: &str = "Enter upload   t keep them for pages and apps / for contracts   Esc cancel";
 const HINT_UNPIN: &str = "u unpin   Esc keep";
 const HINT_LINK: &str = "Esc close (select the link with the terminal to copy it)";
+const HINT_APPS: &str = "↑↓ an app   x stop it (its files stay)   a allow it again   Esc close";
 const HINT_STRIP: &str = "↑↓ an upload   Enter continue   x cancel   Tab or Esc back to the files";
 
 pub fn human(bytes: u64) -> String {
@@ -173,6 +180,7 @@ fn hint_now(b: &Book) -> &'static str {
         (Some(Dialog::Cost { .. }), _) => HINT_COST,
         (Some(Dialog::Unpin { .. }), _) => HINT_UNPIN,
         (Some(Dialog::Link { .. }), _) => HINT_LINK,
+        (Some(Dialog::Apps { .. }), _) => HINT_APPS,
         (None, Some(_)) => HINT_STRIP,
         (None, None) if b.landing => HINT_LANDING,
         (None, None) if b.opened.account.is_empty() => HINT_UNREAD,
@@ -451,6 +459,23 @@ fn draw_dialog(frame: &mut ratatui::Frame, b: &Book, area: Rect) {
             ];
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
         }
+        Some(Dialog::Apps { folders, at }) => {
+            let inner = popup(frame, area, 78, (folders.len() as u16).max(1) + 4, "Apps that keep files for you");
+            let mut lines = vec![Line::from("")];
+            if folders.is_empty() {
+                lines.push(Line::styled(" No app keeps files for you.", dim));
+            }
+            for (i, folder) in folders.iter().enumerate() {
+                let state = if folder.granted {
+                    format!("{} of {}{}", human(folder.used), human(folder.quota), if folder.by_default { "  (given by the network, for its settings)" } else { "" })
+                } else {
+                    format!("stopped; its folder holds {}", human(folder.used))
+                };
+                let line = format!(" {} @{:<14} {state}", if i == *at { "›" } else { " " }, folder.app);
+                lines.push(if i == *at { Line::styled(line, bold) } else { Line::from(line) });
+            }
+            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+        }
     }
 }
 
@@ -651,6 +676,9 @@ async fn dialog_key(key: &Key) {
         Cancel(Vec<String>),
         Tier(Vec<String>, u8),
         Unpin(String, String),
+        /// End an app's grant; or give it one again, of this many bytes.
+        AppEnd(String),
+        AppAllow(String, u64),
     }
     let act = with(|b| {
         let Some(dialog) = &mut b.dialog else { return Do::Nothing };
@@ -702,6 +730,23 @@ async fn dialog_key(key: &Key) {
                     b.dialog = None;
                 }
             }
+            Dialog::Apps { folders, at } => match code {
+                "Esc" | "q" => b.dialog = None,
+                "Up" => *at = at.saturating_sub(1),
+                "Down" => *at = (*at + 1).min(folders.len().saturating_sub(1)),
+                "x" => {
+                    if let Some(folder) = folders.get(*at).filter(|folder| folder.granted) {
+                        return Do::AppEnd(folder.app.clone());
+                    }
+                }
+                "a" => {
+                    // (As much as it holds, and not less than the dock's default: the web page's "Allow again".)
+                    if let Some(folder) = folders.get(*at).filter(|folder| !folder.granted) {
+                        return Do::AppAllow(folder.app.clone(), folder.used.max(64 * 1024));
+                    }
+                }
+                _ => {}
+            },
         }
         Do::Nothing
     });
@@ -731,7 +776,30 @@ async fn dialog_key(key: &Key) {
             load_uploads().await;
         }
         Do::Unpin(name, path) => change("Unpinning", format!("\"{name}\" left your files."), plugin().unpin(path)).await,
+        Do::AppEnd(app) => {
+            change("Stopping", format!("@{app} keeps no more files for you. What it kept is still in apps/{app}."), apps().app_end(app.clone(), false)).await;
+            show_apps().await;
+        }
+        Do::AppAllow(app, quota) => {
+            change("Allowing", format!("@{app} may keep up to {} of files for you.", human(quota)), apps().app_set_quota(app.clone(), quota)).await;
+            show_apps().await;
+        }
     }
+}
+
+/// The apps that keep files for the user, read now, in a dialog.
+async fn show_apps() {
+    match apps().app_folders().await {
+        Ok(folders) => with(|b| {
+            let at = match &b.dialog {
+                Some(Dialog::Apps { at, .. }) => (*at).min(folders.len().saturating_sub(1)),
+                _ => 0,
+            };
+            b.dialog = Some(Dialog::Apps { folders, at });
+        }),
+        Err(error) => say(Err(error)),
+    }
+    redraw();
 }
 
 /// The keys of the uploads strip.
@@ -889,6 +957,8 @@ impl ViewHandler for View {
             },
             "q" => term::client().quit(),
             "g" | "@" => with(|b| b.dialog = Some(Dialog::Input(Ask::Account, String::new()))),
+            // The apps that keep files for the user (their own files only).
+            "a" if mine => show_apps().await,
             "Tab" => with(|b| {
                 if !in_progress(b).is_empty() {
                     b.strip = Some(0);

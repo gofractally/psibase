@@ -504,6 +504,8 @@ pub fn content_type_of(name: &str) -> &'static str {
         "js" | "mjs" => "text/javascript",
         "css" => "text/css",
         "json" | "map" => "application/json",
+        // (A web app's manifest: a site in the file store can be installed as an app.)
+        "webmanifest" => "application/manifest+json",
         "wasm" => "application/wasm",
         "svg" => "image/svg+xml",
         "png" => "image/png",
@@ -1396,6 +1398,8 @@ mod tests {
         assert_eq!(content_type_of("index.html"), "text/html");
         assert_eq!(content_type_of("APP.JS"), "text/javascript");
         assert_eq!(content_type_of("client-plugin.wasm"), "application/wasm");
+        assert_eq!(content_type_of("manifest.webmanifest"), "application/manifest+json");
+        assert_eq!(content_type_of("sw.js"), "text/javascript");
         assert_eq!(content_type_of("a.tar.unknown"), "application/octet-stream");
         assert_eq!(content_type_of("README"), "application/octet-stream");
     }

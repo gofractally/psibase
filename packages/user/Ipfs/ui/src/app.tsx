@@ -5,6 +5,7 @@
 import { FolderPlus, FolderUp, Upload as UploadIcon } from "lucide-react";
 import { type DragEvent, useCallback, useEffect, useRef, useState } from "react";
 
+import { AppsSection } from "@/components/apps-section";
 import { FileList, type RowAction, type RowNote } from "@/components/file-list";
 import { FolderTree, topName } from "@/components/folder-tree";
 import { Landing, NothingThere } from "@/components/landing";
@@ -458,6 +459,9 @@ export const App = ({ plugin }: { plugin: FilesPlugin }) => {
                                 Drop files or folders here to add them to {quoted(path, true, account)}
                             </p>
                         )}
+                        {/* The apps that keep files for the user (`apps/<app>/` of these files): only for the one
+                            signed in, with their own files. */}
+                        {mine && user && <AppsSection plugin={plugin} user={user} />}
                     </section>
                 </div>
                 {mine && (
@@ -482,7 +486,11 @@ export const App = ({ plugin }: { plugin: FilesPlugin }) => {
 
     return (
         <div className="bg-background text-foreground flex min-h-svh flex-col">
-            <header className="flex h-14 shrink-0 items-center gap-3 border-b px-4">
+            {/* NO HEADER IN THE DOCK ("one bar": Supervisor/DOCK-APPS.md, 3). This strip holds the app's name (a press on
+                it goes to the top of the account's files, which the list's own "Your files" does too), the account
+                and its menu: the dock's bar shows all three, so the whole strip is hidden there (`data-dock-hide`,
+                the library's own rule) and kept at Files' own address. */}
+            <header data-dock-hide className="flex h-14 shrink-0 items-center gap-3 border-b px-4">
                 <h1 className="text-base font-semibold">
                     <button type="button" onClick={() => (user ? files.go(user, "/") : undefined)}>Files</button>
                 </h1>

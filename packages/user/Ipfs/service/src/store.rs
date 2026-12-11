@@ -629,6 +629,16 @@ pub fn set_path(sender: AccountNumber, path: &str, id: &str) {
     changed(sender, op::SET, path, "", id);
 }
 
+/// Makes an empty folder at `path` of the sender's files where nothing is
+/// there (the folder above it must be). A folder that is there is left as
+/// it is; a file of that name is refused. For an app's folder (`apps.rs`).
+pub fn ensure_folder(sender: AccountNumber, path: &str) {
+    match find(Wrapper::SERVICE, sender, &names_of(path)) {
+        Some(entry) => require(entry.kind == FOLDER, "a file is where the app's folder would be"),
+        None => mkdir(sender, path),
+    }
+}
+
 pub fn mkdir(sender: AccountNumber, path: &str) {
     let (above, name) = parent_and_name(path);
     let (empty, tsize) = core::folder_id(&[]);

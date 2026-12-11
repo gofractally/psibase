@@ -276,6 +276,36 @@ describe("your own files", () => {
     });
 });
 
+describe("the apps that keep files for you", () => {
+    const at = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    it("are listed with your own files, and stopped from there", async () => {
+        const plugin = alice().app("shop", { quota: 65536, used: 12288 }).app("home", { quota: 16384, by_default: true });
+        await show(plugin, "/@alice/");
+        expect(at("apps-section")).toBeTruthy();
+        expect(at("app-row-shop")?.textContent).toContain("12.0 KB of 64.0 KB used");
+        expect(at("app-row-home")?.textContent).toContain("Given by the network for its settings");
+        await press(at("app-stop-shop"));
+        expect(plugin.made("app_end")).toEqual([{ app: "shop", delete: false }]);
+        expect(at("app-allow-shop")).toBeTruthy();
+    });
+    it("are one short line when there are none", async () => {
+        await show(alice(), "/@alice/");
+        expect(at("apps-section")?.textContent).toContain("No app keeps files for you.");
+    });
+    it("are not shown with somebody else's files, nor to nobody", async () => {
+        const plugin = alice().app("shop");
+        await show(plugin, "/@bob/");
+        expect(at("apps-section")).toBeNull();
+        expect(plugin.made("app_folders")).toEqual([]);
+        await act(async () => root.unmount());
+        const nobody = new FakePlugin("").app("shop");
+        nobody.folder("bob", "/");
+        await show(nobody, "/@bob/");
+        expect(at("apps-section")).toBeNull();
+        expect(nobody.made("app_folders")).toEqual([]);
+    });
+});
+
 describe("somebody else's files", () => {
     it("is the same page with everything that changes files left out", async () => {
         const plugin = alice();

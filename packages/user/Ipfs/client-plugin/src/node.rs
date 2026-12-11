@@ -187,3 +187,38 @@ pub async fn unpin_estimate(account: &str, path: &str) -> Result<Option<Cost>> {
         complete: found.get("complete").and_then(Value::as_bool).unwrap_or(false),
     }))
 }
+
+// ---- an app's folder (the pql door: `query-service/src/apps.rs`) ----
+
+use crate::api::apps::{tier, AppFolder};
+
+const APP_FIELDS: &str = "app granted quota used byDefault ended";
+
+/// A number that may come as a number or, where it is 64 bits wide, as its digits.
+fn wide(value: &Value, name: &str) -> u64 {
+    match value.get(name) {
+        Some(Value::String(digits)) => digits.parse().unwrap_or_default(),
+        Some(other) => other.as_u64().unwrap_or_default(),
+        None => 0,
+    }
+}
+
+fn app_folder_of(row: &Value) -> AppFolder {
+    let flag = |name: &str| row.get(name).and_then(Value::as_bool).unwrap_or(false);
+    AppFolder { app: text(row, "app"), granted: flag("granted"), quota: wide(row, "quota"), used: wide(row, "used"), by_default: flag("byDefault"), ended: flag("ended"), tier: tier::FILES }
+}
+
+/// `app`'s folder in `user`'s files and its grant, as the chain has them now.
+pub async fn app_folder(user: &str, app: &str) -> Result<AppFolder> {
+    let (data, _) = ask(format!("query {{ appFolder(user: {}, app: {}) {{ {APP_FIELDS} }} }}", quoted(user), quoted(app)), None).await?;
+    match data.get("appFolder").filter(|row| !row.is_null()) {
+        Some(row) => Ok(app_folder_of(row)),
+        None => Err(Error::new("the file store did not say what that app may keep")),
+    }
+}
+
+/// Every app with a folder or a grant in `user`'s files.
+pub async fn app_folders(user: &str) -> Result<Vec<AppFolder>> {
+    let (data, _) = ask(format!("query {{ appFolders(user: {}) {{ {APP_FIELDS} }} }}", quoted(user)), None).await?;
+    Ok(data.get("appFolders").and_then(Value::as_array).map(|rows| rows.iter().map(app_folder_of).collect()).unwrap_or_default())
+}

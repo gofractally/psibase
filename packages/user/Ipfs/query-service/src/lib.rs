@@ -87,6 +87,7 @@ pub struct Resolved {
     pub root: String,
 }
 
+pub mod apps;
 pub mod site;
 
 /// The answer for a stored file of more than one chunk: an ordinary reply
@@ -958,6 +959,6 @@ mod service {
     #[action]
     #[allow(unused_variables)]
     fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
-        None.or_else(|| serve_files(&request)).or_else(|| serve_graphql(&request, Query)).or_else(|| serve_graphiql(&request))
+        None.or_else(|| serve_files(&request)).or_else(|| serve_pql(&request, &crate::apps::Apps)).or_else(|| serve_graphql(&request, Query)).or_else(|| serve_graphiql(&request))
     }
 }

@@ -146,6 +146,46 @@ fn has_extension(name: &str) -> bool {
     name.contains('.')
 }
 
+/// Kept by a browser and used again without asking (not "public": a site
+/// may be behind the sign-in gate). THE SAME WORDS as `keepForever` in
+/// `packages/user/Sites/src/Sites.cpp`.
+pub const KEEP_FOREVER: &str = "max-age=31536000, immutable";
+/// Kept, and asked about each time (304 where it is still that content).
+pub const REVALIDATE: &str = "no-cache";
+
+/// Whether a file's name says what it holds, as a bundler writes it: under
+/// an `assets` folder, and before its extension a `-` or `.` and eight
+/// characters of the base64url alphabet with a digit or a capital among
+/// them (`index-B7hKq2Lx.js`). THE SAME RULE as `hasHashedName` in
+/// `packages/user/Sites/src/Sites.cpp` (gofractally/psibase#2291): a site
+/// is answered alike from either store.
+pub fn has_hashed_name(path: &str) -> bool {
+    if !path.contains("/assets/") {
+        return false;
+    }
+    let name = path.rsplit('/').next().unwrap_or("");
+    let Some((stem, _)) = name.rsplit_once('.') else { return false };
+    let stem = stem.as_bytes();
+    if stem.len() < 10 {
+        return false;
+    }
+    let separator = stem[stem.len() - 9];
+    if separator != b'-' && separator != b'.' {
+        return false;
+    }
+    let hash = &stem[stem.len() - 8..];
+    hash.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-') && hash.iter().any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
+}
+
+/// Whether the address of a request names the content it is answered with,
+/// so that the answer can be kept without asking again: `?v=<the file's
+/// id>` (its ETag), or a hashed name, for the file stored under that very
+/// name (never for the page sent in place of a path that names nothing).
+fn names_content(query: Option<&str>, path: &str, id: &str, own_name: bool) -> bool {
+    let versioned = query.is_some_and(|query| query.split('&').any(|part| part.strip_prefix("v=").is_some_and(|v| v.eq_ignore_ascii_case(id))));
+    versioned || (own_name && has_hashed_name(path))
+}
+
 /// What `request` gets from `folder` of `account`'s files, as that
 /// account's site. None: the folder is not there, or it has nothing at
 /// that path and no `index.html` of its own (it is not a site): the
@@ -208,9 +248,14 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
     };
 
     let mut file: Option<(Entry, &str)> = None;
+    // The file stored under the very name the address says (not an index page, not the single page).
+    let mut own_name = false;
     if !missing {
         match found {
-            Some(entry) if entry.kind == FILE => file = Some((entry, names.last().copied().unwrap_or(INDEX))),
+            Some(entry) if entry.kind == FILE => {
+                own_name = true;
+                file = Some((entry, names.last().copied().unwrap_or(INDEX)));
+            }
             // A folder, or the site itself: its index page, at the address that ends in '/'.
             folder_entry => {
                 if !raw_path.ends_with('/') {
@@ -248,8 +293,12 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
     let mut headers = vec![
         HttpHeader::new("ETag", &format!("\"{}\"", entry.cid)),
         // The id changes when the content does: a browser keeps the file
-        // and asks each time whether it is still that one (304).
-        HttpHeader::new("Cache-Control", "no-cache"),
+        // and asks each time whether it is still that one (304). Where the
+        // address itself names the content (a bundler's hashed name under
+        // `assets`, or `?v=<id>`), it is kept and not asked about again:
+        // a page's scripts and styles then cost no request at all the
+        // second time, only the page that names them does.
+        HttpHeader::new("Cache-Control", if names_content(query, &path, &entry.cid.to_string(), own_name) { KEEP_FOREVER } else { REVALIDATE }),
         HttpHeader::new("Access-Control-Allow-Origin", "*"),
         HttpHeader::new("Access-Control-Allow-Methods", "GET, OPTIONS, HEAD"),
         HttpHeader::new("Access-Control-Allow-Headers", "*"),

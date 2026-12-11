@@ -49,6 +49,9 @@ pub const SERVICE: &str = "ipfs";
 /// Choosing files of the device through the host, and the app's commands.
 pub mod local;
 
+/// An app's folder in a user's files: what another app's plugin asks, and the file manager's Apps list.
+pub mod apps;
+
 /// An entry of the open folder.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Entry {

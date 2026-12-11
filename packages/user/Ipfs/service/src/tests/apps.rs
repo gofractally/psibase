@@ -1,0 +1,190 @@
+//! On a simulated chain: an app's folder in a user's files (`apps.rs`; the
+//! design book's IP-R15 to IP-R19). An app stores nothing without the
+//! user's grant; a write is held to the quota, in the chain; the user
+//! ends it; the user's own edits are not bound; the network's default
+//! grant is small, shown and ended like any other; and what was stored
+//! before any of this is untouched. The pql door answers what the file
+//! manager lists.
+
+use super::*;
+use serde_json::{json, Value};
+
+const HOME: AccountNumber = account!("home");
+const SHOP: AccountNumber = account!("shop");
+
+fn pql(chain: &Chain, query: &str) -> Value {
+    let handlers = psibase::schema_handlers();
+    let door = |post: psio::graphql::Post| -> Result<Vec<u8>, String> {
+        let (method, target, content_type, body) = match post {
+            psio::graphql::Post::Schema => ("GET", "/pql-schema", "", Vec::new()),
+            psio::graphql::Post::Query(body) => ("POST", "/pql", "application/octet-stream", body.to_vec()),
+        };
+        let reply = chain
+            .http(&HttpRequest { host: "ipfs.psibase.io".into(), method: method.into(), target: target.into(), contentType: content_type.into(), headers: vec![], body: body.into() })
+            .map_err(|error| error.to_string())?;
+        if reply.status != 200 {
+            return Err(format!("status {}: {}", reply.status, String::from_utf8_lossy(&reply.body)));
+        }
+        Ok(reply.body.to_vec())
+    };
+    match psio::graphql::Client::plain_json().graphql::<String>(query, &psio::graphql::Variables::new(), Some(&handlers), door) {
+        Ok(answer) => serde_json::from_str(&answer).unwrap(),
+        Err(error) => json!({ "errors": [{ "message": error.to_string() }] }),
+    }
+}
+
+const FIELDS: &str = "app granted quota used byDefault ended id";
+
+fn folder_of(chain: &Chain, user: &str, app: &str) -> Value {
+    let reply = pql(chain, &format!("{{ appFolder(user: \"{user}\", app: \"{app}\") {{ {FIELDS} }} }}"));
+    assert!(reply.get("errors").is_none(), "{reply}");
+    reply["data"]["appFolder"].clone()
+}
+
+fn number(value: &Value) -> u64 {
+    value.as_u64().or_else(|| value.as_str().and_then(|text| text.parse().ok())).unwrap_or_else(|| panic!("not a number: {value}"))
+}
+
+#[psibase::test_case(packages("Ipfs"))]
+fn an_app_stores_in_its_own_folder_only_with_the_users_grant_and_within_the_quota(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, bob) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    let small = store(&chain, alice, &[1u8; 100]);
+    let large = store(&chain, alice, &[2u8; 5000]);
+
+    // No grant: nothing is stored, and no folder is made.
+    assert!(refused(a.setAppPath(SHOP, "settings.dat".into(), small.to_string())).contains("has no grant"));
+    assert!(entry_at(&chain, alice, "/apps").is_none());
+    let seen = folder_of(&chain, "alice", "shop");
+    assert_eq!((seen["app"].as_str(), seen["granted"].as_bool(), number(&seen["quota"]), number(&seen["used"]), seen["id"].as_str()), (Some("shop"), Some(false), 0, 0, Some("")));
+
+    // Granted: the write makes `apps/shop` and puts the file there.
+    a.grant(SHOP, 2000).get()?;
+    a.setAppPath(SHOP, "settings.dat".into(), small.to_string()).get()?;
+    let at = entry_at(&chain, alice, "/apps/shop/settings.dat").unwrap();
+    assert_eq!((at.cid, at.kind), (small, FILE));
+    let used = entry_at(&chain, alice, "/apps/shop").unwrap().tsize;
+    assert!(used >= 100 && used < 2000);
+    let seen = folder_of(&chain, "alice", "shop");
+    assert_eq!((seen["granted"].as_bool(), number(&seen["quota"]), number(&seen["used"]), seen["byDefault"].as_bool()), (Some(true), 2000, used, Some(false)));
+    assert_eq!(seen["id"], entry_at(&chain, alice, "/apps/shop").unwrap().cid.to_string());
+
+    // A folder inside it is made on the way; a path cannot leave the app's folder.
+    a.setAppPath(SHOP, "drafts/one".into(), small.to_string()).get()?;
+    assert!(entry_at(&chain, alice, "/apps/shop/drafts/one").is_some());
+    assert!(refused(a.setAppPath(SHOP, "../other/x".into(), small.to_string())).len() > 0);
+    assert!(entry_at(&chain, alice, "/apps/other").is_none());
+    assert!(refused(a.setAppPath(SHOP, "/".into(), small.to_string())).contains("inside the app's folder"));
+
+    // Over the quota: refused whole, and what was there stays.
+    assert!(refused(a.setAppPath(SHOP, "big".into(), large.to_string())).contains("over the quota"));
+    assert!(entry_at(&chain, alice, "/apps/shop/big").is_none());
+    assert_eq!(entry_at(&chain, alice, "/apps/shop/settings.dat").unwrap().cid, small);
+
+    // The grant is the user's own: bob's files take nothing from alice's grant, and nobody grants for another.
+    let b = Wrapper::push_from(&chain, bob);
+    let bobs = store(&chain, bob, &[1u8; 100]);
+    assert!(refused(b.setAppPath(SHOP, "settings.dat".into(), bobs.to_string())).contains("has no grant"));
+
+    // A lowered quota stops growth and nothing else: the same size or smaller is still written.
+    a.grant(SHOP, 10).get()?;
+    let other = store(&chain, alice, &[3u8; 100]);
+    a.setAppPath(SHOP, "settings.dat".into(), other.to_string()).get()?;
+    assert_eq!(entry_at(&chain, alice, "/apps/shop/settings.dat").unwrap().cid, other);
+    assert!(refused(a.setAppPath(SHOP, "more".into(), small.to_string())).contains("over the quota"));
+    a.setAppPath(SHOP, "drafts/one".into(), String::new()).get()?;
+    assert!(entry_at(&chain, alice, "/apps/shop/drafts/one").is_none());
+
+    // The user's own edits are not bound by the quota.
+    a.setPath("/apps/shop/mine".into(), large.to_string()).get()?;
+    assert!(entry_at(&chain, alice, "/apps/shop/mine").is_some());
+
+    // Revoked: the app's writes end; the files stay until the user unpins them.
+    a.revoke(SHOP).get()?;
+    assert!(refused(a.setAppPath(SHOP, "settings.dat".into(), small.to_string())).contains("has no grant"));
+    assert!(refused(a.setAppPath(SHOP, "settings.dat".into(), String::new())).contains("has no grant"));
+    assert_eq!(entry_at(&chain, alice, "/apps/shop/settings.dat").unwrap().cid, other);
+    let seen = folder_of(&chain, "alice", "shop");
+    assert_eq!((seen["granted"].as_bool(), number(&seen["quota"])), (Some(false), 0));
+    assert!(number(&seen["used"]) > 5000);
+    a.unpin("/apps/shop".into()).get()?;
+    assert!(entry_at(&chain, alice, "/apps/shop").is_none());
+    every_count_is_exact(&chain, "after an app's folder came and went");
+    Ok(())
+}
+
+#[psibase::test_case(packages("Ipfs"))]
+fn the_networks_default_grant_is_small_shown_and_ended_by_the_user(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, bob) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    let b = Wrapper::push_from(&chain, bob);
+    let file = store(&chain, alice, &[1u8; 300]);
+    let bobs = store(&chain, bob, &[1u8; 300]);
+
+    // Only the file store's own account says a default, and only a small one.
+    assert!(refused(a.setDefault(SHOP, 1000)).contains("only the file store's own account"));
+    let own = Wrapper::push_from(&chain, IPFS);
+    assert!(refused(own.setDefault(SHOP, (1 << 20) + 1)).contains("at most 1,048,576"));
+    own.setDefault(SHOP, 1000).get()?;
+
+    // It holds for everybody who decided nothing: no grant of their own is needed.
+    a.setAppPath(SHOP, "s".into(), file.to_string()).get()?;
+    let seen = folder_of(&chain, "alice", "shop");
+    assert_eq!((seen["granted"].as_bool(), number(&seen["quota"]), seen["byDefault"].as_bool(), seen["ended"].as_bool()), (Some(true), 1000, Some(true), Some(false)));
+    // And is held to its quota like any grant.
+    let big = store(&chain, alice, &[5u8; 2000]);
+    assert!(refused(a.setAppPath(SHOP, "big".into(), big.to_string())).contains("over the quota"));
+
+    // The user ends it: it does not come back by itself; another user's still holds.
+    a.revoke(SHOP).get()?;
+    assert!(refused(a.setAppPath(SHOP, "s".into(), file.to_string())).contains("has no grant"));
+    let seen = folder_of(&chain, "alice", "shop");
+    assert_eq!((seen["granted"].as_bool(), seen["byDefault"].as_bool(), seen["ended"].as_bool()), (Some(false), Some(false), Some(true)));
+    b.setAppPath(SHOP, "s".into(), bobs.to_string()).get()?;
+
+    // The user's own grant takes the default's place, and the list says each.
+    a.grant(SHOP, 5000).get()?;
+    a.setAppPath(SHOP, "big".into(), big.to_string()).get()?;
+    a.grant(HOME, 77).get()?;
+    let reply = pql(&chain, &format!("{{ appFolders(user: \"alice\") {{ {FIELDS} }} }}"));
+    assert!(reply.get("errors").is_none(), "{reply}");
+    let list = reply["data"]["appFolders"].as_array().unwrap().clone();
+    let said: Vec<(String, bool, u64, bool)> = list.iter().map(|f| (f["app"].as_str().unwrap().to_string(), f["granted"].as_bool().unwrap(), number(&f["quota"]), f["byDefault"].as_bool().unwrap())).collect();
+    assert_eq!(said, vec![("home".to_string(), true, 77, false), ("shop".to_string(), true, 5000, false)]);
+    // Somebody with nothing sees the default, as what would hold.
+    let reply = pql(&chain, &format!("{{ appFolders(user: \"ipfs\") {{ {FIELDS} }} }}"));
+    // (Two: the one this test set, and the dock's, which the package's install sets: Cargo.toml `postinstall`.)
+    let defaults: Vec<(&str, u64, bool)> = reply["data"]["appFolders"].as_array().unwrap().iter().map(|f| (f["app"].as_str().unwrap(), number(&f["quota"]), f["byDefault"].as_bool().unwrap())).collect();
+    assert_eq!(defaults, vec![("home", 65536, true), ("shop", 1000, true)]);
+
+    // The default taken away: who relied on it has no grant; who granted keeps theirs.
+    own.setDefault(SHOP, 0).get()?;
+    assert!(refused(b.setAppPath(SHOP, "s2".into(), bobs.to_string())).contains("has no grant"));
+    a.setAppPath(SHOP, "s".into(), file.to_string()).get()?;
+    Ok(())
+}
+
+#[psibase::test_case(packages("Ipfs"))]
+fn files_stored_before_are_untouched_and_the_older_queries_still_answer(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, _) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    let cid = put(&chain, alice, "/notes.txt", b"words");
+    a.mkdir("/apps".into()).get()?;
+    put(&chain, alice, "/apps/own.txt", b"the user's own file under apps");
+    a.grant(SHOP, 4000).get()?;
+    let file = store(&chain, alice, &[9u8; 50]);
+    a.setAppPath(SHOP, "a".into(), file.to_string()).get()?;
+    assert_eq!(entry_at(&chain, alice, "/notes.txt").unwrap().cid, cid);
+    assert!(entry_at(&chain, alice, "/apps/own.txt").is_some());
+    // A FILE named like an app is not an app's folder, and is not written over.
+    put(&chain, alice, "/apps/home", b"a file");
+    a.grant(HOME, 4000).get()?;
+    assert!(refused(a.setAppPath(HOME, "x".into(), file.to_string())).contains("a file is where the app's folder would be"));
+    // The text door still answers what it did (a query that is not in the pql schema).
+    let reply = chain.http(&HttpRequest { host: "ipfs.psibase.io".into(), method: "POST".into(), target: "/graphql".into(), contentType: "application/graphql".into(), headers: vec![], body: b"{ folder(account: \"alice\", path: \"/apps\") { count } }".to_vec().into() })?;
+    assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+    let said: Value = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(said["data"]["folder"]["count"], 3, "{said}");
+    every_count_is_exact(&chain, "an app's folder beside the user's own files");
+    Ok(())
+}
