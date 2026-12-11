@@ -223,7 +223,12 @@ new action `merkleOpen`: true from its `init` or its first block on).
 code and the sites a boot sets** before that (the chain's first services
 and the packages of the boot: an emit there fails, so none is made), and
 code on a chain without `merkle`. What a chain starts with has to be
-attested some other way.
+attested some other way. **Nor the code of `merkle` and `events`
+themselves**: the emit runs through both, so it would run the code being
+set, and a faulty one could never be replaced
+(`Merkle/service/src/tests.rs` sets a `merkle` that fails every call). A
+`merkle` that fails stops every other change of code and of a site until
+it is set right.
 
 A UI event for each, so that a page and the dock can show that a new
 version is live:
