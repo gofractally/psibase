@@ -1372,9 +1372,18 @@ is inserted in catch-up (`settle_signatures`) is dropped without a mark,
 as one the store had no room for is: it comes again from a peer. For kind
 2 the node stops there too, and also when the store fails under the check
 of the signature of a block as it arrives (`insert`; `block N ID: its
-signature was not checked`). (Kinds 3 to 5 at arrival are as they were:
-the block is not taken, and the error goes to the caller as that of any
-block that is not taken does. Not classified here.)
+signature was not checked`). At arrival the other kinds are classified
+too (`insert`): where the engine could not run the check, or it timed
+out or was deferred, the block is taken on its hash link as a block of
+the past is, its peer is not dropped, and the signature is checked
+before the block is executed (by `settle_signatures`, or by
+`verify_path`, which leaves a block it cannot check untaken and tries
+again); where the store had no room the node is told so and stops as it
+does for a block it had no room to execute, and the block is not kept
+and not rejected. (Until this the block was not taken and the peer that
+sent it was dropped, for a failure that was the node's.) Test:
+`psinode/tests/arrival_fault.rs` (feature `crash-points`; the fault
+places `signature-arrival!engine` and `signature-arrival!full`).
 
 **What a C++ node takes from this:** the classification (a failure of
 its own while it executes a received block is never `invalid`), the two

@@ -1128,11 +1128,23 @@ pub mod store_fault {
             }
         }
     }
+    /// (`<where>!engine` and `<where>!full` arm the same place with
+    /// another failure of the node's own: the engine could not run, the
+    /// store had no room.)
     pub(super) fn take(place: &str) -> super::Result<()> {
         let mut armed = PLACE.lock().unwrap();
-        if armed.as_deref() == Some(place) && SEEN.fetch_add(1, Ordering::SeqCst) + 1 == AT.load(Ordering::SeqCst) {
+        let (at, kind) = match armed.as_deref() {
+            Some(text) => text.split_once('!').map_or((text, ""), |(at, kind)| (at, kind)),
+            None => return Ok(()),
+        };
+        if at == place && SEEN.fetch_add(1, Ordering::SeqCst) + 1 == AT.load(Ordering::SeqCst) {
+            let error = match kind {
+                "engine" => super::Error::Engine(format!("test fault: the engine fails at {place}")),
+                "full" => super::Error::StorageFull(format!("test fault: the store has no room at {place}")),
+                _ => super::Error::Storage(format!("test fault: the store fails at {place}")),
+            };
             *armed = None;
-            return Err(super::Error::Storage(format!("test fault: the store fails at {place}")));
+            return Err(error);
         }
         Ok(())
     }
@@ -1460,6 +1472,10 @@ pub struct ForkDb {
     /// they arrived (R7)
     pub bodies_checked: u64,
     pub signatures_by_link: u64,
+    /// Signatures of blocks that arrived which this node could not check
+    /// at that moment for a failure of its own (the engine, a time-out):
+    /// the block was taken on its hash link and the check made later.
+    pub signature_checks_put_off: u64,
     /// Blocks executed without their state being stored, for the status
     /// report and the tests.
     pub blocks_not_stored: u64,
@@ -1598,6 +1614,7 @@ impl ForkDb {
             signatures_verified: 0,
             bodies_checked: 0,
             signatures_by_link: 0,
+            signature_checks_put_off: 0,
             blocks_not_stored: 0,
             execute_time: std::time::Duration::ZERO,
             slice_end: None,
@@ -1833,17 +1850,42 @@ impl ForkDb {
             } else {
                 let checked = store_fault_at("signature-arrival")
                     .and_then(|()| validate_block_signature(&self.system_context, prev, &info, &block.signature));
-                if let Err(e) = checked {
-                    // The store failed under the check, and not for lack
-                    // of room: nothing is known of the signature; the
-                    // node stops (`ForkDb::store_failed`).
-                    if matches!(e, Error::Storage(_)) {
-                        self.store_failed = Some((format!("{text}: its signature was not checked"), e.to_string()));
+                // A failure of the node's own under the check says
+                // nothing of the signature, as under a block's execution
+                // (`execute_fork`):
+                match checked {
+                    Ok(_) => {
+                        self.signatures_verified += 1;
+                        self.signature_settled.insert(id);
                     }
-                    return Err(e);
+                    // The store failed, and not for lack of room: the
+                    // node stops (`ForkDb::store_failed`).
+                    Err(e @ Error::Storage(_)) => {
+                        self.store_failed = Some((format!("{text}: its signature was not checked"), e.to_string()));
+                        return Err(e);
+                    }
+                    // The store had no room: the node is told so and
+                    // stops as it does for a block it had no room to
+                    // execute (`ForkDb::refused_for_space`). The block is
+                    // not kept and not rejected.
+                    Err(e @ Error::StorageFull(_)) => {
+                        self.refused_for_space = Some((id, e.to_string()));
+                        return Err(e);
+                    }
+                    // This node could not run the check (the engine, a
+                    // time-out, a deferral): the block is taken on its
+                    // hash link, as a block of the past is, and its
+                    // signature is checked before it is executed
+                    // (`settle_signatures`, `verify_path`, which leave a
+                    // block they cannot check for the same cause untaken
+                    // or let it come again). Its peer is not dropped.
+                    Err(e @ (Error::Engine(_) | Error::Timeout | Error::Deferred(_))) => {
+                        log::warn!(target: "block", "{text}: the signature could not be checked as the block arrived ({e}); it is checked before the block is executed");
+                        self.signature_checks_put_off += 1;
+                    }
+                    // The signature is not the producer's.
+                    Err(e @ Error::Other(_)) => return Err(e),
                 }
-                self.signatures_verified += 1;
-                self.signature_settled.insert(id);
             }
         }
         // (C++: the block is in `blocks` from here on, also if making the
