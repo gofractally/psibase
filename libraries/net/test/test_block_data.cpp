@@ -15,6 +15,7 @@
 //   a_row_that_does_not_verify_is_removed_when_its_block_becomes_irreversible
 //   the_row_of_a_block_that_ends_a_change_is_kept
 //   verified_data_replaces_the_row_and_reports_only_a_row_that_does_not_verify
+//   a_row_the_node_verified_is_not_checked_again
 // and the check at start, which has no test there; and the node's own
 // count of a block's commits, which goes the way verified data goes.
 //
@@ -604,6 +605,41 @@ TEST_CASE("at start a stored row that does not verify is removed", "[block-data]
    CHECK(log.count(replacedLine) == 0);
    // (the row of the irreversible block is not looked at)
    CHECK(chain.getBlockData(id3) == confirm(3, {"b", "c", "d"}));
+}
+
+// In steady state (each block comes with the confirm of the block before
+// it) a row is written from data the node verified as it came, and is not
+// held to the check again: not when its block becomes irreversible, and
+// not at the commit after that one. The twin of
+// a_row_the_node_verified_is_not_checked_again.
+TEST_CASE("a row the node verified is not checked again", "[block-data]")
+{
+   TEST_START(logger);
+   Block4AtTheHead f;
+   auto&           node   = f.node;
+   auto&           chain  = node.nodes[0].chain();
+   const auto      before = chain.blockDataChecks();
+   auto            prev   = *f.block4;
+   for (BlockNum num = 5; num <= 12; ++num)
+   {
+      INFO("block " << num);
+      auto block =
+          makeBlock(prev, "b", 5, BlockConfirm{num - 1, by({"b", "c", "d"}), std::nullopt});
+      node.send(block);
+      REQUIRE(chain.get_head_state()->blockId() == block.id());
+      REQUIRE(chain.commit_index() == num - 1);
+      prev = block;
+   }
+   // (checks of a stored row over eight blocks)
+   CHECK(chain.blockDataChecks() - before == 0);
+   CHECK(chain.blockDataRemoved() == 0);
+   CHECK(chain.blockDataReplaced() == 0);
+   for (BlockNum num = 4; num <= 11; ++num)
+   {
+      INFO("block " << num);
+      CHECK(chain.lightRecord(DbId::blockConfirm, num) == confirm(num, {"b", "c", "d"}));
+   }
+   CHECK(chain.lightRecordErrors() == 0);
 }
 
 // ---- the consensus data a block arrives with (gofractally/psibase#2504) ----
