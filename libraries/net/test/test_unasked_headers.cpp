@@ -230,6 +230,19 @@ TEST_CASE("headers nobody asked for leave nothing in the node's own database",
       header.blockNum = commitBefore + 1000 + i;
       node.send(headerMessage(header, std::vector<char>(1000, static_cast<char>('a' + i % 26))));
    }
+   // (one whose block is more than its header is refused: here the next
+   // header with a proofs section that is there and empty)
+   {
+      auto next     = header;
+      next.previous = BlockInfo{header}.blockId;
+      next.blockNum = header.blockNum + 1;
+      Block block{next};
+      block.proofs.emplace();
+      CHECK(refusal([&] {
+               node.send(BlockHeaderMessage{
+                   psio::shared_pssz<SignedBlock>{SignedBlock{std::move(block), {}, data}}});
+            }) == std::string(snapshotHeaderCarriesBody));
+   }
    // (one that does not build on the one before is refused)
    {
       auto loose     = header;
@@ -908,6 +921,118 @@ TEST_CASE("the consensus data of a header of a snapshot is kept only if it is ve
          CHECK(consensusChangeRows(system.get()).size() == 1);
          CHECK(blockDataRows(system.get()).size() == 2);
       }
+   }
+   WasmMemoryCache::instance().cleanup(*system);
+   db.sharedState->addSystemContext(std::move(system));
+}
+
+// The block of a header a peer sends before the parts of a snapshot is its
+// header and nothing else (gofractally/psibase#2503): no transaction, no
+// subjective data, a proof hash of zero, and no proofs, failed events or
+// delta commits section (not one that is there and empty either). Packed,
+// such a block is its header and 48 bytes more, which is what both nodes
+// send. A header whose block is anything else is refused before anything of
+// it is used, whatever its number: nothing of a body is held or written.
+TEST_CASE("a header of a snapshot carries no body", "[unasked-headers][body]")
+{
+   TEST_START(logger);
+   SingleNode<node_type> node({"a"});
+   auto&                 chain = node.nodes[0].chain();
+   runFor(node.ctx, 6s);
+   REQUIRE(chain.get_head_state()->blockNum() >= 6);
+   const std::string text{snapshotHeaderCarriesBody};
+
+   // What the node sends: the block's bytes are its header's and
+   // headerOnlyBlockBytes more
+   for (BlockNum n = 2; n <= 5; ++n)
+   {
+      const auto                  sent  = headerAsSent(chain, n);
+      const std::span<const char> whole = psio::bytes(sent);
+      const auto                  block = packedSignedBlockBlockBytes(whole);
+      CHECK(block.size() == packedBlockHeaderBytes(block).size() + headerOnlyBlockBytes);
+   }
+   // The header of block `n` of the chain as it is sent, with something
+   // more in its block
+   auto with = [&](BlockNum n, const std::function<void(Block&)>& change)
+   {
+      auto  blockptr = *chain.get_block_by_num(n);
+      Block block{blockptr->block().header().unpack()};
+      change(block);
+      return psio::shared_pssz<SignedBlock>(SignedBlock{std::move(block),
+                                                        blockptr->signature().unpack(),
+                                                        blockptr->auxConsensusData().unpack()});
+   };
+   const std::vector<std::pair<std::string, std::function<void(Block&)>>> bodies = {
+       {"a transaction",
+        [](Block& block) { block.transactions.push_back(psio::shared_pssz<Transaction>{Transaction{}}); }},
+       {"subjective data", [](Block& block) { block.subjectiveData.emplace_back(); }},
+       // (the one that is no larger than a header's block)
+       {"a proof hash", [](Block& block) { block.proofHash = sha256("proofs", 6); }},
+       {"a proofs section that is empty", [](Block& block) { block.proofs.emplace(); }},
+       {"failed events that are empty", [](Block& block) { block.failedEvents.emplace(); }},
+       {"delta commits that are empty", [](Block& block) { block.deltaCommits.emplace(); }},
+   };
+   {
+      const auto                  sent  = with(3, bodies[2].second);
+      const std::span<const char> whole = psio::bytes(sent);
+      const auto                  block = packedSignedBlockBlockBytes(whole);
+      REQUIRE(block.size() == packedBlockHeaderBytes(block).size() + headerOnlyBlockBytes);
+   }
+
+   TempDatabase db;
+   auto         system = db.getSystemContext();
+   WasmMemoryCache::instance().init(*system);
+   {
+      ForkDb                joiner{system.get()};
+      LightVerifier<ForkDb> verifier{joiner};
+      auto                  fresh = [&]
+      { return std::make_unique<LightHeaderState>(joiner.light_validate()); };
+      auto push = [&](LightHeaderState& state, const psio::shared_pssz<SignedBlock>& block)
+      { return refusal([&] { joiner.push_light_header(state, block, verifier); }); };
+      // What the validator's own revision has of the block log
+      auto logged = [&](const LightHeaderState& state, BlockNum n)
+      {
+         Database database{system->sharedDatabase, state.revision};
+         auto     session = database.startRead();
+         return database.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, n)).has_value();
+      };
+
+      for (const auto& [name, change] : bodies)
+      {
+         INFO("the block has " << name);
+         // --- the first header ---
+         {
+            auto validator = fresh();
+            CHECK(push(*validator, with(2, change)) == text);
+            CHECK(validator->prevBlockNum == 1);
+            CHECK(validator->records.ownRows.empty());
+            CHECK(!validator->records.firstBlock.has_value());
+            CHECK(!logged(*validator, 2));
+         }
+         // --- a header after others; the validator is as it was, and the
+         // header as the node sends it is taken ---
+         {
+            auto validator = fresh();
+            REQUIRE(push(*validator, headerAsSent(chain, 2)) == taken);
+            REQUIRE(push(*validator, headerAsSent(chain, 3)) == taken);
+            CHECK(push(*validator, with(4, change)) == text);
+            CHECK(validator->prevBlockNum == 3);
+            CHECK(!logged(*validator, 4));
+            // --- a header of a block the validator is past ---
+            CHECK(push(*validator, with(2, change)) == text);
+            CHECK(push(*validator, headerAsSent(chain, 2)) == taken);
+            CHECK(push(*validator, headerAsSent(chain, 4)) == taken);
+            CHECK(logged(*validator, 4));
+         }
+      }
+      // --- the block itself, as the node holds it ---
+      {
+         auto validator = fresh();
+         CHECK(push(*validator, *chain.get_block_by_num(2)) == text);
+         CHECK(validator->prevBlockNum == 1);
+         CHECK(!logged(*validator, 2));
+      }
+      CHECK(everyOwnRow(system.get()).empty());
    }
    WasmMemoryCache::instance().cleanup(*system);
    db.sharedState->addSystemContext(std::move(system));
