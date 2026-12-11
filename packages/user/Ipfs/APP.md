@@ -280,13 +280,29 @@ psibase files upload ./todo-1 -S todo -a <node> [-s <key>]
 # Deploy it: ONE transaction (authCode for each code file that changed,
 # then ipfs.deploy). Prints what was set and what was skipped.
 psibase files deploy ./todo-1 -S todo -a <node> [-s <key>]
+
+
+# The releases in the account's files; which one's site is live
+psibase files ls -S todo -a <node>
+
+# Roll back: deploy a folder that is ALREADY in the account's files, by its
+# path. app.json and the code files' hashes are read from the chain: no
+# directory, and no old build, is needed.
+psibase files deploy --stored /todo-1 -S todo -a <node> [-s <key>]
 ```
 
 - `--to /name` says where the folder is in the account's files; left out,
   it is the directory's own name (`./todo-1` is `/todo-1`). A new release
-  is uploaded under another name (`--to /todo-2`) and deployed; `files
-  deploy ./todo-1` again is the roll-back (from a checkout of that
-  release, or any directory with the same files).
+  is uploaded under another name (`--to /todo-2`) and deployed.
+- **The account needs fuel** before it can store files or set code: an
+  account that was just made has none, and both commands then say so in
+  one sentence. Giving an account its first fuel is gofractally/psibase#2483.
+- An upload prints its plan first and "Uploaded." last. If it fails it
+  says so last, with what was stored; the folder is put in the account's
+  files only by the upload's last step, so a `deploy` after a failed
+  upload finds no folder and says that.
+- After a deploy the app's address on the node is printed. A node that
+  asks who is asking answers `401` to a fetch with no session.
 - `files deploy` reads `app.json` of the directory and refuses unless the
   account's folder at that path has the same id as the directory: what is
   deployed is what is on disk.

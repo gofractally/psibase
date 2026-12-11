@@ -116,7 +116,7 @@ impl AppManifest {
             return Err(anyhow::anyhow!("{APP_MANIFEST}: the app has no name"));
         }
         if let Some(account) = &manifest.account {
-            let number = AccountNumber::from_exact(account).map_err(|_| anyhow::anyhow!("{APP_MANIFEST}: {account:?} is not an account"))?;
+            let number = AccountNumber::from_exact(account).map_err(|_| anyhow::anyhow!("{APP_MANIFEST}: account: {account:?} is not an account name"))?;
             if number.is_subaccount() {
                 return Err(anyhow::anyhow!("{APP_MANIFEST}: the app's account is a primary account, not {account}"));
             }
@@ -162,7 +162,7 @@ impl AppManifest {
             }
         }
         for (account, dependency) in &manifest.dependencies {
-            AccountNumber::from_exact(account).map_err(|_| anyhow::anyhow!("{APP_MANIFEST}: {account:?} is not an account"))?;
+            AccountNumber::from_exact(account).map_err(|_| anyhow::anyhow!("{APP_MANIFEST}: dependencies: {account:?} is not an account name"))?;
             if dependency.schema.as_ref().is_some_and(|schema| crate::files_format::digest_of_hex(schema).is_none()) {
                 return Err(anyhow::anyhow!("{APP_MANIFEST}: the schema of {account} is a sha-256 in hex"));
             }
@@ -184,10 +184,8 @@ impl AppManifest {
         self.site.as_ref().map(|site| site.folder.as_str())
     }
 
-    /// Holds what `app.json` says to the folder it is in (`files`: path
-    /// within the folder, as `/site/index.html`, and bytes) and to the
-    /// account that deploys it. The fault, in words.
-    pub fn check_folder(&self, account: AccountNumber, files: &[(String, Vec<u8>)]) -> Result<(), anyhow::Error> {
+    /// The app is deployed by the account it was built for.
+    pub fn check_account(&self, account: AccountNumber) -> Result<(), anyhow::Error> {
         if let Some(built_for) = &self.account {
             if *built_for != account.to_string() {
                 return Err(anyhow::anyhow!(
@@ -195,6 +193,14 @@ impl AppManifest {
                 ));
             }
         }
+        Ok(())
+    }
+
+    /// Holds what `app.json` says to the folder it is in (`files`: path
+    /// within the folder, as `/site/index.html`, and bytes) and to the
+    /// account that deploys it. The fault, in words.
+    pub fn check_folder(&self, account: AccountNumber, files: &[(String, Vec<u8>)]) -> Result<(), anyhow::Error> {
+        self.check_account(account)?;
         let file = |path: &str| files.iter().find(|(name, _)| name.strip_prefix('/') == Some(path)).map(|(_, bytes)| bytes);
         for (_, name) in self.code_files() {
             match file(&name) {
@@ -341,7 +347,8 @@ mod tests {
         assert!(fault(r#"{"name":"A","site":"site"}"#).starts_with("app.json: "));
         assert!(fault(r#"{"name":"A","site":{"folder":"site"},"cli":"cli.wasm"}"#).contains("it is the file site/cli.view.wasm of the folder, not cli.wasm"));
         assert!(fault(r#"{"name":"A","site":{"folder":"site"},"client-plugin":"client-plugin.wasm"}"#).contains("it is the file site/client-plugin.wasm"));
-        assert!(fault(r#"{"name":"A","dependencies":{"Not An Account":{}}}"#).contains("is not an account"));
+        assert_eq!(fault(r#"{"name":"A","dependencies":{"http-server":{}}}"#), "app.json: dependencies: \"http-server\" is not an account name");
+        assert_eq!(fault(r#"{"name":"A","account":"To Do"}"#), "app.json: account: \"To Do\" is not an account name");
         assert!(fault(r#"{"name":"A","dependencies":{"tokens":"it moves tokens"}}"#).starts_with("app.json: "));
         assert!(fault(r#"{"name":"A","dependencies":{"tokens":{"schema":"xyz"}}}"#).contains("sha-256 in hex"));
     }
