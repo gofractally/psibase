@@ -8,6 +8,7 @@
 #include <psibase/finally.hpp>
 #include <psibase/BlockContext.hpp>
 #include <psibase/HealthCounters.hpp>
+#include <psibase/IndexThreads.hpp>
 #include <psibase/KvMerkle.hpp>
 #include <psibase/Prover.hpp>
 #include <psibase/Socket.hpp>
@@ -21,6 +22,7 @@
 #include <psibase/serviceEntry.hpp>
 #include <psibase/stateDelta.hpp>
 #include <psibase/stateDeltaMerger.hpp>
+#include <exception>
 #include <fstream>
 #include <limits>
 #include <psio/to_hex.hpp>
@@ -2311,6 +2313,8 @@ namespace psibase
          auto result         = newCommitIndex != commitIndex;
          if (result)
             PSIBASE_LOG(logger, debug) << "Committing block " << newCommitIndex;
+         if (result)
+            settleBlockDataLeft();
          for (auto i = commitIndex; i < newCommitIndex; ++i)
          {
             auto id    = get_block_id(i);
@@ -2394,7 +2398,7 @@ namespace psibase
             verifiedBlockData.insert(id);
          // Another row: left if it passes the check, replaced if not.
          else if (!verifiedBlockData.contains(id) &&
-                  blockDataHolds(state, *row) == std::optional<bool>{false})
+                  checkBlockData(state, *row) == RowCheck::fails)
             setVerifiedBlockData(id, std::move(aux));
       }
 
@@ -2449,24 +2453,83 @@ namespace psibase
           std::function<BlockNum(const BlockHeaderState*, std::span<const char>)>;
       void onBlockDataVerify(BlockDataVerifyFn fn) { blockDataVerifyFn = std::move(fn); }
 
-      // Whether `data`, as the row of the block of `state`, passes the
-      // check. Nothing: no check is installed (a fork database without a
-      // node), and rows are left as they are.
-      std::optional<bool> blockDataHolds(const BlockHeaderState* state,
-                                         std::span<const char>   data) const
+      // What the check of a row of consensus data answered (checkBlockData)
+      enum class RowCheck
+      {
+         holds,
+         // The check answered no.
+         fails,
+         // This node could not run the check: nothing is known of the row.
+         notRun,
+      };
+
+      // Holds `data`, as the row of the block of `state`, to the check.
+      // Nothing: no check is installed (a fork database without a node),
+      // and rows are left as they are. A row FAILS only where the check
+      // answers no; where this node could not run the check (a failure of
+      // its own: blockDataNotChecked) the answer is notRun. The Rust
+      // node: check_block_data.
+      std::optional<RowCheck> checkBlockData(const BlockHeaderState* state,
+                                             std::span<const char>   data)
       {
          if (!blockDataVerifyFn)
             return {};
          ++blockDataCheckCount;
          try
          {
+            takeBlockDataFault();
             blockDataVerifyFn(state, data);
-            return true;
+            return RowCheck::holds;
          }
          catch (std::exception&)
          {
-            return false;
+            if (blockDataNotChecked(state, "its stored consensus data was not checked",
+                                    std::current_exception()))
+               return RowCheck::notRun;
+            return RowCheck::fails;
          }
+      }
+
+      // Whether what a check of the consensus data of the block of `state`
+      // ended with is a failure of this node's own and so no answer about
+      // the data: the engine, a timeout, work put off, memory, the store
+      // (IndexThreads.hpp, isNodeFailure: the closed list). Such a failure
+      // is logged and counted here, and the caller leaves the data as not
+      // checked. The Rust node: block_data_not_checked. There a failure
+      // of the store stops the node, as it does anywhere. This node has
+      // no such stop yet (gofractally/psibase#2500): for it too the data
+      // is left as not checked, and the line is an error.
+      bool blockDataNotChecked(const BlockHeaderState*   state,
+                               std::string_view          what,
+                               const std::exception_ptr& error)
+      {
+         if (!isNodeFailure(error))
+            return false;
+         bool        store = false;
+         std::string why;
+         try
+         {
+            std::rethrow_exception(error);
+         }
+         catch (const StoreFailure& e)
+         {
+            store = true;
+            why   = e.what();
+         }
+         catch (const std::exception& e)
+         {
+            why = e.what();
+         }
+         const std::string line = "block " + std::to_string(state->blockNum()) + " " +
+                                  loggers::to_string(state->blockId()) + ": " +
+                                  std::string(what) +
+                                  ", this node could not run the check: " + why;
+         if (store)
+            PSIBASE_LOG(logger, error) << line;
+         else
+            PSIBASE_LOG(logger, warning) << line;
+         ++blockDataChecksPutOffCount;
+         return true;
       }
 
       // Rows that did not pass the check and were replaced by data the
@@ -2476,6 +2539,53 @@ namespace psibase
       // How often a row of consensus data stored under a block's id was
       // held to the check (onBlockDataVerify).
       std::uint64_t blockDataChecks() const { return blockDataCheckCount; }
+      // How often the node could not run a check of a block's consensus
+      // data (a failure of its own): the row, or the data a block came
+      // with, was left as it was.
+      std::uint64_t blockDataChecksPutOff() const { return blockDataChecksPutOffCount; }
+
+      // For a test: the `n`th check of a block's consensus data from now
+      // on (of a stored row: checkBlockData; of the data a block arrives
+      // with: bft.hpp, validate_aux_consensus_data) ends in a failure of
+      // the node's own, of this kind. The Rust node:
+      // fork_db::block_data_fault.
+      struct BlockDataFault
+      {
+         enum Kind
+         {
+            engine,
+            timeout,
+            deferred,
+            store,
+         };
+         Kind          kind;
+         std::uint64_t n = 1;
+      };
+      std::optional<BlockDataFault> blockDataFault;
+      void                          takeBlockDataFault()
+      {
+         if (!blockDataFault) [[likely]]
+            return;
+         if (blockDataFault->n > 1)
+         {
+            --blockDataFault->n;
+            return;
+         }
+         const auto kind = blockDataFault->kind;
+         blockDataFault.reset();
+         switch (kind)
+         {
+            case BlockDataFault::engine:
+               throw EngineFailure(
+                   "test fault: the engine fails under the check of a block's data");
+            case BlockDataFault::timeout:
+               throw TimeoutException{};
+            case BlockDataFault::deferred:
+               throw TransactionDeferred("test fault: put off under the check of a block's data");
+            case BlockDataFault::store:
+               throw StoreFailure("test fault: the store fails under the check of a block's data");
+         }
+      }
 
       void removeBlockData(const Checksum256& id)
       {
@@ -2496,7 +2606,7 @@ namespace psibase
             auto old   = getBlockData(id);
             auto state = get_state(id);
             if (old && state && *old != data &&
-                blockDataHolds(state, *old) == std::optional<bool>{false})
+                checkBlockData(state, *old) == RowCheck::fails)
             {
                PSIBASE_LOG(logger, warning)
                    << "the stored consensus data of block " << state->blockNum()
@@ -2515,13 +2625,16 @@ namespace psibase
       // under its id from data it verified in this run, the row stands
       // and is not checked. Any other row (one from before a restart, one
       // that anything else put there) is held to the check: if it passes
-      // it is from then on a row the node verified, if not it is removed.
-      // Then, for a block that ends a change of the producers and has no
-      // row, the data the block came with is stored if it passes.
+      // it is from then on a row the node verified; if the check answers
+      // no it is removed; if the node could not run the check it is left
+      // as it is, not as a row the node verified, and is checked again at
+      // the next commit (settleBlockDataLeft). Then, for a block that
+      // ends a change of the producers and has no row, the data the block
+      // came with is stored if it passes.
       //
-      // Called for a block more than once (commit looks again at the
-      // block that was irreversible already): a row that stands is not
-      // checked again.
+      // Called for a block more than once (when it becomes irreversible,
+      // before its light record is written; and at the commit after): a
+      // row that stands is not checked again.
       void settleBlockData(const BlockHeaderState* state)
       {
          const Checksum256 id = state->blockId();
@@ -2529,13 +2642,21 @@ namespace psibase
          {
             if (auto row = getBlockData(id))
             {
-               if (blockDataHolds(state, *row) == std::optional<bool>{false})
+               const auto answer = checkBlockData(state, *row);
+               if (answer == RowCheck::fails)
                {
                   PSIBASE_LOG(logger, warning)
                       << "the stored consensus data of block " << state->blockNum()
                       << " does not verify; removed";
                   ++blockDataRemovedCount;
                   removeBlockData(id);
+               }
+               else if (answer == RowCheck::notRun)
+               {
+                  if (!std::ranges::any_of(blockDataUnsettled,
+                                           [&](const BlockHeaderState& waiting)
+                                           { return waiting.blockId() == id; }))
+                     blockDataUnsettled.push_back(*state);
                }
                else
                {
@@ -2550,12 +2671,31 @@ namespace psibase
             auto pos = blocks.find(id);
             if (pos != blocks.end() && pos->second->auxConsensusData())
             {
-               std::vector<char> aux = *pos->second->auxConsensusData().unpack();
-               if (blockDataHolds(state, aux) != std::optional<bool>{false})
+               std::vector<char> aux    = *pos->second->auxConsensusData().unpack();
+               const auto        answer = checkBlockData(state, aux);
+               if (!answer || answer == RowCheck::holds)
                {
                   setBlockData(id, std::move(aux));
                   verifiedBlockData.insert(id);
                }
+            }
+         }
+      }
+
+      // The rows the node could not check when their blocks became
+      // irreversible are checked now (settleBlockData); one that passes
+      // gives its block's light record its confirm. The Rust node:
+      // settle_block_data_left.
+      void settleBlockDataLeft()
+      {
+         for (const BlockHeaderState& state : std::exchange(blockDataUnsettled, {}))
+         {
+            const Checksum256 id = state.blockId();
+            settleBlockData(&state);
+            if (verifiedBlockData.contains(id))
+            {
+               if (auto row = getBlockData(id))
+                  recordLateConfirm(id, *row);
             }
          }
       }
@@ -2574,7 +2714,9 @@ namespace psibase
          {
             const Checksum256 id  = state->blockId();
             auto              row = getBlockData(id);
-            if (!row || blockDataHolds(state, *row) != std::optional<bool>{false})
+            // (a row the node could not check now stays, and is checked
+            // when its block becomes irreversible)
+            if (!row || checkBlockData(state, *row) != RowCheck::fails)
                continue;
             PSIBASE_LOG(logger, warning) << "the stored consensus data of block "
                                          << state->blockNum() << " does not verify; removed";
@@ -2582,13 +2724,11 @@ namespace psibase
             removeBlockData(id);
             if (auto pos = blocks.find(id); pos != blocks.end())
             {
+               // (the block's and the signature's bytes stay as they
+               // are: dropBlockData)
                if (auto aux = pos->second->auxConsensusData();
                    aux && std::ranges::equal(std::span<const char>{*aux}, *row))
-               {
-                  SignedBlock block = pos->second->unpack();
-                  block.auxConsensusData.reset();
-                  pos->second = psio::shared_pssz<SignedBlock>{block};
-               }
+                  dropBlockData(id);
             }
          }
       }
@@ -2600,6 +2740,9 @@ namespace psibase
       // became irreversible. In memory only: after a restart every row is
       // checked again when its block becomes irreversible.
       std::set<Checksum256> verifiedBlockData;
+      // Blocks that became irreversible with a row the node could not
+      // check then; checked again at the next commit.
+      std::vector<BlockHeaderState> blockDataUnsettled;
 
       void setBlockData(const Checksum256& id, std::vector<char>&& data)
       {
@@ -3265,7 +3408,8 @@ namespace psibase
       BlockDataVerifyFn                           blockDataVerifyFn;
       std::uint64_t                               blockDataReplacedCount = 0;
       std::uint64_t                               blockDataRemovedCount  = 0;
-      mutable std::uint64_t                       blockDataCheckCount    = 0;
+      std::uint64_t                               blockDataCheckCount    = 0;
+      std::uint64_t                               blockDataChecksPutOffCount = 0;
       std::optional<std::map<BlockNum, BlockNum>> awaitingFinalityMap;
       std::optional<std::set<BlockNum>>           awaitingRevealSet;
       std::uint64_t                               deltaRevealsRecordedCount = 0;
@@ -4429,6 +4573,18 @@ namespace psibase
          verify(head->getAuthRevision(producer, claim), data, claim, signature);
       }
 
+      // For a test: under the next call of a verify service (verify,
+      // below) the engine fails (TransactionContext::engineFailsNext), or
+      // the store fails under the first row the call reads
+      // (Database::failNextStoreCall).
+      enum class VerifyFault
+      {
+         none,
+         engine,
+         store,
+      };
+      VerifyFault verifyFault = VerifyFault::none;
+
       void verify(ConstRevisionPtr         revision,
                   std::span<const char>    data,
                   const Claim&             claim,
@@ -4436,7 +4592,44 @@ namespace psibase
       {
          BlockContext verifyBc(*systemContext, std::move(revision));
          VerifyProver prover{verifyBc, signature};
-         prover.prove(data, claim);
+         if (verifyFault != VerifyFault::none) [[unlikely]]
+         {
+            if (verifyFault == VerifyFault::engine)
+               prover.engineFailsNext = true;
+            else
+               verifyBc.db.failNextStoreCall();
+            verifyFault = VerifyFault::none;
+         }
+         try
+         {
+            prover.prove(data, claim);
+         }
+         catch (...)
+         {
+            // What the call ended with, as a caller sees it that must
+            // tell a failure of this node from the verify service's
+            // answer (blockDataNotChecked): a failure of the store as
+            // StoreFailure, the engine's own failure as EngineFailure,
+            // everything else (the service's refusal, a trap, a service
+            // that is not there) as it is.
+            if (verifyBc.db.storeFailed())
+            {
+               std::string what = "the store failed";
+               try
+               {
+                  throw;
+               }
+               catch (const std::exception& e)
+               {
+                  what = e.what();
+               }
+               catch (...)
+               {
+               }
+               throw StoreFailure(what);
+            }
+            rethrowForIndexThread();
+         }
       }
 
       BlockInfo readHead(ConstRevisionPtr revision)

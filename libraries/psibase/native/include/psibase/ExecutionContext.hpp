@@ -329,13 +329,24 @@ namespace psibase
    {
       using std::runtime_error::runtime_error;
    };
+   // The store failed under a read or a write of a row that a check made
+   // (Database::storeFailed): the store's own exception, whatever its
+   // type, with its text. Thrown where the node has to tell a failure of
+   // its own from a check's answer and the Database the check ran on is
+   // gone by then: ForkDb::verify.
+   struct StoreFailure : std::runtime_error
+   {
+      using std::runtime_error::runtime_error;
+   };
    // The exception in flight (call it in a handler), as an index thread
    // must see what a call into a service ended with: the engine's own
    // failure as EngineFailure, everything else as it is. A trap, a pointer
    // outside the service's memory and an export that is missing or is not
    // the function the node calls are what the code is or did; an exception
    // of a host function is neither the engine's nor changed here. (Of the
-   // wasmtime engine: no other runs an index service.)
+   // wasmtime engine: no other runs an index service.) ForkDb::verify
+   // calls it too, for a verify service: there the node tells its own
+   // failure from the service's answer.
    [[noreturn]] void rethrowForIndexThread();
 
    struct DbMode

@@ -278,8 +278,10 @@ namespace psibase::net
       {
          // Verified, and used: stored, and what it proves irreversible is.
          used,
-         // The node does not hold the state of the block it names: not
-         // looked at further, not used, not stored.
+         // The node does not hold the state of the block it names, or it
+         // could not run a check (a failure of its own, which says
+         // nothing of the data): not looked at further, not used, not
+         // stored.
          notChecked,
          // It is not data that holds, and `why`.
          failed,
@@ -2751,7 +2753,8 @@ namespace psibase::net
 
       // The irreversibility proof a block carries for the block named by
       // its commitNum. What became of the data: used, not checked (the
-      // block it names is irreversible here and its state is gone), or
+      // block it names is irreversible here and its state is gone, or
+      // this node could not run a check: a failure of its own), or
       // failed. What it throws is the node's own (the store), not the
       // data's. The Rust node: validate_aux_consensus_data
       // (gofractally/psibase#2504).
@@ -2761,8 +2764,14 @@ namespace psibase::net
          const std::span<const char> bytes{aux};
          const auto&                 header = state->info.header;
          auto failed = [](std::string why) { return BlockData{BlockData::failed, std::move(why)}; };
-         // Whether a step of the check holds: why not, if not
-         auto refused = [](auto&& step) -> std::optional<std::string>
+         // Whether a step of the check holds: what became of the data, if
+         // not. Data fails only where a check ANSWERS no. A failure of
+         // the node's own under a check (the engine, a timeout, work put
+         // off, the store: ForkDb::blockDataNotChecked) says nothing of
+         // the data or of the peer: the data is not checked, so not used
+         // and not kept, the block is taken as it came, and nothing is
+         // counted against the connection.
+         auto refused = [&](auto&& step) -> std::optional<BlockData>
          {
             try
             {
@@ -2771,7 +2780,11 @@ namespace psibase::net
             }
             catch (std::exception& e)
             {
-               return std::string(e.what());
+               if (chain().blockDataNotChecked(state,
+                                               "the consensus data it came with was not checked",
+                                               std::current_exception()))
+                  return BlockData{BlockData::notChecked, {}};
+               return BlockData{BlockData::failed, e.what()};
             }
          };
          // L1: the block that ends a change (and is not a one-producer
@@ -2784,8 +2797,13 @@ namespace psibase::net
          const bool end = state->needsIrreversibleSignature() && !state->singleProducer();
          if (end)
          {
-            if (auto why = refused([&] { verifyBlockDataOf(chain(), state, bytes); }))
-               return failed(std::move(*why));
+            if (auto answer = refused(
+                    [&]
+                    {
+                       chain().takeBlockDataFault();
+                       verifyBlockDataOf(chain(), state, bytes);
+                    }))
+               return std::move(*answer);
          }
          // L2, the part that needs no state. First of all, before anything
          // is unpacked: the data of a block that does not need it is no
@@ -2798,8 +2816,8 @@ namespace psibase::net
          // Then: exactly a BlockConfirm, of a block from the carrier's
          // commitNum to the carrier.
          ConfirmCounts counts;
-         if (auto why = refused([&] { counts = confirmCounts(bytes); }))
-            return failed(std::move(*why));
+         if (auto answer = refused([&] { counts = confirmCounts(bytes); }))
+            return std::move(*answer);
          if (!(counts.blockNum >= header.commitNum && counts.blockNum <= header.blockNum))
             return failed("blockNum out of range");
          auto committed = state;
@@ -2828,12 +2846,17 @@ namespace psibase::net
          // doc/consensus/header-v2.md. The bytes are stored and sent on
          // as they came.)
          BlockConfirm data;
-         if (auto why = refused([&] { data = exactPssz<BlockConfirm>(bytes); }))
-            return failed(std::move(*why));
+         if (auto answer = refused([&] { data = exactPssz<BlockConfirm>(bytes); }))
+            return std::move(*answer);
          if (!end)
          {
-            if (auto why = refused([&] { verifyIrreversibleSignature(data, committed); }))
-               return failed(std::move(*why));
+            if (auto answer = refused(
+                    [&]
+                    {
+                       chain().takeBlockDataFault();
+                       verifyIrreversibleSignature(data, committed);
+                    }))
+               return std::move(*answer);
          }
          addBlockConfirm(data, committed);
          if (committed->producers->algorithm == ConsensusAlgorithm::bft)

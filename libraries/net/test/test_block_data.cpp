@@ -17,6 +17,8 @@
 //   verified_data_replaces_the_row_and_reports_only_a_row_that_does_not_verify
 //   a_row_the_node_verified_is_not_checked_again
 //   the_row_of_the_block_that_becomes_irreversible_now_is_settled_before_its_record
+//   a_row_the_node_could_not_check_is_left_and_checked_again
+//   data_the_node_could_not_check_as_its_block_arrives_is_not_bad_data
 // and the check at start, which has no test there; and the node's own
 // count of a block's commits, which goes the way verified data goes.
 //
@@ -165,6 +167,32 @@ namespace
    std::string       dataOf(BlockNum num)
    {
       return "the consensus data of block " + std::to_string(num);
+   }
+
+   // A check the node could not run (a failure of its own): of the row
+   // under a block, and of the data a block came with
+   const std::string rowNotChecked =
+       ": its stored consensus data was not checked, this node could not run the check: ";
+   const std::string dataNotChecked =
+       ": the consensus data it came with was not checked, this node could not run the check: ";
+   std::string blockText(BlockNum num, const Checksum256& id)
+   {
+      return "block " + std::to_string(num) + " " + loggers::to_string(id);
+   }
+   const char* name(ForkDb::BlockDataFault::Kind kind)
+   {
+      switch (kind)
+      {
+         case ForkDb::BlockDataFault::engine:
+            return "engine";
+         case ForkDb::BlockDataFault::timeout:
+            return "timeout";
+         case ForkDb::BlockDataFault::deferred:
+            return "deferred";
+         case ForkDb::BlockDataFault::store:
+            return "store";
+      }
+      return "?";
    }
 
    const std::string removedLine  = " does not verify; removed";
@@ -699,6 +727,150 @@ TEST_CASE("the row of the block that becomes irreversible now is settled before 
       CHECK(chain.blockDataRemoved() == 0);
       CHECK(chain.blockDataReplaced() == 0);
       CHECK(chain.lightRecordErrors() == 0);
+   }
+}
+
+// A row is removed only when the check ANSWERS no. Where the node could
+// not run the check (the engine, a timeout, work put off, the store: a
+// failure of the node's own) the row stays as it is, not as one the node
+// verified: no light record is made of it, and it is checked again at the
+// next commit. The twin of
+// a_row_the_node_could_not_check_is_left_and_checked_again. (There a
+// failure of the store under the check stops the node; this node has no
+// such stop yet, gofractally/psibase#2500, and leaves the row as for the
+// other kinds.)
+TEST_CASE("a row the node could not check is left and checked again", "[block-data]")
+{
+   TEST_START(logger);
+   using Fault     = ForkDb::BlockDataFault;
+   const auto kind = GENERATE(Fault::engine, Fault::timeout, Fault::deferred, Fault::store);
+   INFO("the failure: " << name(kind));
+   Logged          log;
+   Block4AtTheHead f;
+   auto&           node   = f.node;
+   auto&           chain  = node.nodes[0].chain();
+   auto            block5 = makeBlock(*f.block4, "b", 5);
+   node.send(block5);
+   REQUIRE(chain.get_head_state()->blockId() == block5.id());
+   REQUIRE(chain.commit_index() == 3);
+   const auto id4 = f.block4->id();
+   const auto row = confirm(4, {"b", "c", "d"});
+   // (not data the node verified in this run: as a row from before a
+   // restart)
+   chain.setBlockData(id4, std::vector<char>{row});
+   const auto before = chain.blockDataChecks();
+   chain.blockDataFault = Fault{kind, 1};
+   REQUIRE(chain.commit(5));
+   {
+      const auto left = chain.getBlockData(id4);
+      INFO("the row is there: " << left.has_value());
+      CHECK(left == row);
+   }
+   CHECK(chain.blockDataRemoved() == 0);
+   CHECK(chain.blockDataReplaced() == 0);
+   CHECK(chain.blockDataChecksPutOff() == 1);
+   // (no record from a row that was not checked)
+   CHECK(!chain.lightRecord(DbId::blockConfirm, 4).has_value());
+   CHECK(!chain.verifiedBlockData.contains(id4));
+   CHECK(log.count(blockText(4, id4) + rowNotChecked) == 1);
+   CHECK(log.count(removedLine) == 0);
+
+   // The next commit: the row is checked, passes, and its record is made.
+   auto block6 =
+       makeBlock(block5, "b", 5, BlockConfirm{5, by({"b", "c", "d"}), std::nullopt});
+   node.send(block6);
+   auto block7 =
+       makeBlock(block6, "b", 5, BlockConfirm{6, by({"b", "c", "d"}), std::nullopt});
+   node.send(block7);
+   REQUIRE(chain.get_head_state()->blockId() == block7.id());
+   CHECK(chain.commit_index() == 6);
+   CHECK(chain.getBlockData(id4) == row);
+   CHECK(chain.lightRecord(DbId::blockConfirm, 4) == row);
+   // (checks of the row of block 4)
+   CHECK(chain.blockDataChecks() - before == 2);
+   CHECK(chain.blockDataChecksPutOff() == 1);
+   CHECK(chain.blockDataRemoved() == 0);
+   CHECK(chain.blockDataReplaced() == 0);
+   CHECK(chain.lightRecordErrors() == 0);
+   CHECK(log.count(rowNotChecked) == 1);
+}
+
+// The same where a block arrives: data the node could not check is not
+// data that does not hold. The block is taken as it came, nothing is
+// stored or used from its data, the peer is not counted against and
+// stays; for the block that ends a change too. The twin of
+// data_the_node_could_not_check_as_its_block_arrives_is_not_bad_data.
+TEST_CASE("data the node could not check as its block arrives is not bad data",
+          "[block-data]")
+{
+   TEST_START(logger);
+   using Fault     = ForkDb::BlockDataFault;
+   const auto kind = GENERATE(Fault::engine, Fault::timeout, Fault::deferred, Fault::store);
+   INFO("the failure: " << name(kind));
+   // a block that does not end a change
+   {
+      Logged          log;
+      Block4AtTheHead f;
+      auto&           node  = f.node;
+      auto&           chain = node.nodes[0].chain();
+      const auto      id4   = f.block4->id();
+      auto            block5 =
+          makeBlock(*f.block4, "b", 5, BlockConfirm{4, by({"b", "c", "d"}), std::nullopt});
+      chain.blockDataFault = Fault{kind, 1};
+      CHECK_NOTHROW(node.send(block5));
+      REQUIRE(chain.get_head_state()->blockId() == block5.id());
+      {
+         // the block as the node holds it: as it came, with its data
+         const auto held = chain.get(block5.id());
+         REQUIRE(held.has_value());
+         CHECK(bytesOf(*held) == bytesOf(block5));
+      }
+      CHECK(failures(node.nodes[0]) == 0);
+      // (no row from data that was not checked)
+      CHECK(!chain.getBlockData(id4).has_value());
+      CHECK(chain.commit_index() == 3);
+      CHECK(chain.blockDataChecksPutOff() == 1);
+      CHECK(log.count(blockText(5, block5.id()) + dataNotChecked) == 1);
+      CHECK(log.count(notUsedLine) == 0);
+   }
+   // the block that ends a change
+   {
+      Logged                log;
+      SingleNode<node_type> node(std::vector<std::string_view>{"a", "b", "c", "d"});
+      auto&                 chain = node.nodes[0].chain();
+      REQUIRE(chain.get_head_state()->blockNum() == 2);
+      auto block3 =
+          makeBlock(node.headState(), "b", 5, setProducers(bft("a", "b", "c", "e")));
+      node.send(makeViewChange("b", 5));
+      node.send(makeViewChange("c", 5));
+      node.send(block3);
+      REQUIRE(chain.get_head_state()->blockId() == block3.id());
+      auto block4 = makeBlock(block3, "b", 5);
+      node.send(block4);
+      REQUIRE(chain.get_head_state()->blockId() == block4.id());
+      const BlockConfirm of4{4, by({"b", "c", "d"}), by({"b", "c", "e"})};
+      auto               end = makeBlock(block4, "b", 5, of4);
+      const auto         id5 = end.id();
+      chain.blockDataFault   = Fault{kind, 1};
+      {
+         const auto threw = refusal([&] { node.send(end); });
+         INFO("the end of a change, sent: " << threw);
+         CHECK(threw == "taken");
+      }
+      {
+         const auto state = chain.get_state(id5);
+         INFO("the end of a change is held: " << (state != nullptr));
+         REQUIRE(state != nullptr);
+         CHECK(state->needsIrreversibleSignature());
+      }
+      CHECK(failures(node.nodes[0]) == 0);
+      // (no row from data that was not checked)
+      CHECK(!chain.getBlockData(id5).has_value());
+      CHECK(!chain.getBlockData(block4.id()).has_value());
+      CHECK(!chain.verifiedBlockData.contains(id5));
+      CHECK(chain.blockDataChecksPutOff() == 1);
+      CHECK(log.count(blockText(5, id5) + dataNotChecked) == 1);
+      CHECK(log.count(notUsedLine) == 0);
    }
 }
 
@@ -1399,5 +1571,89 @@ TEST_CASE("the consensus data a block arrives with is held to its signatures",
    CHECK(chain.commit_index() == 6);
    CHECK(chain.get_block_id(6) == six.id());
    CHECK(failures(node) == 2);
+   CHECK(chain.lightRecordErrors() == 0);
+}
+
+// The failure where it happens on a node: under the verify service that a
+// signature of the confirm is given to. The engine fails under the call,
+// or the store fails under a row the call reads. ForkDb::verify hands
+// either on as what it is, a failure of the node's own, and the data is
+// not bad data: the block is taken as it came, nothing is stored or used
+// from its data, and nothing is counted against the peer. (No twin: the
+// Rust node's calls of a verify service return the kind of a failure.)
+TEST_CASE("a verify service the node could not run says nothing of the data",
+          "[block-data][keys]")
+{
+   TEST_START(logger);
+   const auto fault = GENERATE(ForkDb::VerifyFault::engine, ForkDb::VerifyFault::store);
+   const std::string reason = fault == ForkDb::VerifyFault::engine
+                                  ? "the engine failed (as a test asked)"
+                                  : "the store failed (as a test asked)";
+   INFO(reason);
+   Logged                  log;
+   const Keyed             keyed{"b", "c", "d", "e"};
+   boost::asio::io_context ctx;
+   NodeSet<node_type>      nodes{ctx};
+   nodes.add(makeAccounts({"a", "main"}));
+   nodes.partition(NetworkPartition::all());
+   boot(nodes[0], keyed.set({"b", "c", "d", "e"}), true);
+   runFor(ctx, 1s);
+   auto& node  = nodes[0];
+   auto& chain = node.chain();
+   REQUIRE(chain.get_head_state()->blockNum() == 2);
+   const TermNum     view    = chain.get_head_state()->info.header.term;
+   const char* const order[] = {"b", "c", "d", "e"};
+   const std::string leader  = order[view % 4];
+   auto              send    = [&](const TestBlock& block)
+   {
+      return refusal(
+          [&]
+          {
+             nodes[1].sendto(node.producer_name(), block.block);
+             ctx.restart();
+             ctx.poll();
+          });
+   };
+   auto block3 = keyed.sign(makeBlock(nodes.nodes[0]->head(), leader, view));
+   REQUIRE(send(block3) == "taken");
+   REQUIRE(chain.get_head_state()->blockId() == block3.id());
+   const auto before = chain.commit_index();
+   REQUIRE(before < 3);
+
+   const BlockConfirm of3{3, keyed.commits(block3.id(), {"b", "c", "d"}), std::nullopt};
+   const auto         block4 = keyed.sign(makeBlock(block3, leader, view, of3));
+   chain.verifyFault         = fault;
+   {
+      const auto said = send(block4);
+      CHECK(said == "taken");
+   }
+   // (the fault was under a signature of the confirm)
+   CHECK(chain.verifyFault == ForkDb::VerifyFault::none);
+   REQUIRE(chain.get_head_state()->blockId() == block4.id());
+   {
+      const auto held = chain.get(block4.id());
+      REQUIRE(held.has_value());
+      CHECK(bytesOf(*held) == bytesOf(block4));
+   }
+   CHECK(chain.commit_index() == before);
+   CHECK(!chain.getBlockData(block3.id()).has_value());
+   CHECK(failures(node) == 0);
+   CHECK(chain.blockDataChecksPutOff() == 1);
+   CHECK(log.count(blockText(4, block4.id()) + dataNotChecked) == 1);
+   CHECK(log.count(blockText(4, block4.id()) + dataNotChecked + reason) == 1);
+   CHECK(log.count(notUsedLine) == 0);
+
+   // The node goes on: the next block's confirm is checked and used.
+   const BlockConfirm of4{4, keyed.commits(block4.id(), {"b", "c", "d"}), std::nullopt};
+   const auto         block5 = keyed.sign(makeBlock(block4, leader, view, of4));
+   {
+      const auto said = send(block5);
+      CHECK(said == "taken");
+   }
+   CHECK(chain.get_head_state()->blockId() == block5.id());
+   CHECK(chain.commit_index() == 4);
+   CHECK(chain.getBlockData(block4.id()) == psio::to_pssz(of4));
+   CHECK(failures(node) == 0);
+   CHECK(chain.blockDataChecksPutOff() == 1);
    CHECK(chain.lightRecordErrors() == 0);
 }
