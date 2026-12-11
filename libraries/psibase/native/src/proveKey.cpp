@@ -32,6 +32,11 @@ namespace psibase
               psio::ijson{}, std::string_view{json.data(), json.size()}, asked);
           !status.ok())
          return refuse(400, status.error().what);
+      // An account has a name. The empty text is none (the decoder reads
+      // it as the number 0, which no account has): not a request, for a
+      // key this node holds either.
+      if (asked.account == AccountNumber{})
+         return refuse(400, "AccountNumber: not an account name");
       try
       {
          auto proved = proveCandidateKey(prover, asked.account, asked.claim);
