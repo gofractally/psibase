@@ -142,6 +142,17 @@ fn names_tag(request: &HttpRequest, id: &str) -> bool {
     })
 }
 
+/// What lets a page of any origin read a reply of a site: on a file that
+/// is there, and on the site's own "not found".
+fn cross_origin() -> Vec<HttpHeader> {
+    vec![
+        HttpHeader::new("Access-Control-Allow-Origin", "*"),
+        HttpHeader::new("Access-Control-Allow-Methods", "GET, OPTIONS, HEAD"),
+        HttpHeader::new("Access-Control-Allow-Headers", "*"),
+        HttpHeader::new("Access-Control-Expose-Headers", &format!("ETag, {VERSION_HEADER}")),
+    ]
+}
+
 fn has_extension(name: &str) -> bool {
     name.contains('.')
 }
@@ -308,7 +319,14 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         if !app {
             index.as_ref()?;
         }
+        // "Not there" is an answer a page of another origin must be able
+        // to READ, as it may read a file that is there (the supervisor
+        // asks an app's site for its client plugin from its own origin: a
+        // 404 it cannot read is a failed fetch, not "it has none"). The
+        // same headers as a found file's, so whoever may read the one may
+        // read the other, and nobody else.
         let mut headers = vec![HttpHeader::new("Cache-Control", "no-cache")];
+        headers.extend(cross_origin());
         common(&mut headers);
         return Some(HttpReply { status: 404, contentType: "text/plain".into(), body: b"Not found".to_vec().into(), headers });
     };
@@ -323,11 +341,8 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         // a page's scripts and styles then cost no request at all the
         // second time, only the page that names them does.
         HttpHeader::new("Cache-Control", if names_content(query, &path, &entry.cid.to_string(), own_name) { KEEP_FOREVER } else { REVALIDATE }),
-        HttpHeader::new("Access-Control-Allow-Origin", "*"),
-        HttpHeader::new("Access-Control-Allow-Methods", "GET, OPTIONS, HEAD"),
-        HttpHeader::new("Access-Control-Allow-Headers", "*"),
-        HttpHeader::new("Access-Control-Expose-Headers", &format!("ETag, {VERSION_HEADER}")),
     ];
+    headers.extend(cross_origin());
     common(&mut headers);
     // A file stored compressed is sent as it is stored, and says so; a
     // request that does not take Brotli is told so (406), with the site's

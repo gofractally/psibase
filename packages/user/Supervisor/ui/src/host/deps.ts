@@ -118,6 +118,25 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         },
     });
     const post = pql.post;
+    // AN APP'S MODULE HAS TWO ADDRESSES (gofractally/psibase#2482): its place in an app folder
+    // (`/client/client-plugin.wasm`, `/cli/cli.wasm`) and where a package's site has it
+    // (`/client-plugin.wasm`, `/cli.view.wasm`). The host cannot know which kind of site an app has
+    // without asking, so BOTH ARE ASKED AT ONCE: no load waits for one answer before the other is
+    // asked, at the price of one more request for each module (asked once for as long as the host
+    // lives). The app folder's is taken where it is there (in an app folder the other address is a
+    // page's). An address the browser could not READ (the fetch throws: no connection, or an answer
+    // from another origin without the header that lets a page read it) is not fatal while the other
+    // answers; with neither there, what is said is the clearer of the two answers.
+    const either = async (app: string, folder: string, site: string): Promise<Response> => {
+        const [inFolder, onSite] = await Promise.allSettled([site, folder].map((path) => fetch(env.sibling(app, path), { headers: authorized() }))).then(([s, f]) => [f, s]);
+        if (inFolder.status === "fulfilled" && inFolder.value.ok) return inFolder.value;
+        if (onSite.status === "fulfilled" && onSite.value.ok) return onSite.value;
+        const answers = [onSite, inFolder].flatMap((one) => (one.status === "fulfilled" ? [one.value] : []));
+        // A refusal, then any other answer that is not "not there", then "not there".
+        const said = answers.find((res) => res.status === 401 || res.status === 403) ?? answers.find((res) => res.status !== 404) ?? answers[0];
+        if (said) return said;
+        throw onSite.status === "rejected" ? onSite.reason : new Error("the app's site could not be asked");
+    };
     return {
         user,
         chain,
@@ -128,12 +147,7 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         loadPlugin: async (app) => {
             // A network that lets nobody in unidentified asks who this is
             // for an app's files too.
-            // TWO ADDRESSES (gofractally/psibase#2482): `/client-plugin.wasm`, where a package's site
-            // has it, and `/client/client-plugin.wasm`, its place in an app folder, asked only when the
-            // first is not there. The first is asked first because every app of the network's own
-            // packages is there today: they pay one request, an app folder two.
-            let res = await fetch(env.sibling(app, "/client-plugin.wasm"), { headers: authorized() });
-            if (res.status === 404) res = await fetch(env.sibling(app, "/client/client-plugin.wasm"), { headers: authorized() });
+            const res = await either(app, "/client/client-plugin.wasm", "/client-plugin.wasm");
             if (res.ok) return res;
             // ONLY "not there" says the app has no client plugin (the host keeps that answer for as
             // long as it lives). A token the node no longer takes (the user signed out of an app a
@@ -151,9 +165,7 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         loadView: async (app) => {
             // The app's terminal view, for the network's terminal page: the app's own site's file, asked
             // for as the user, as its client plugin is above. "Not there" is the only "it has none".
-            // (Two addresses, as for the plugin: `/cli.view.wasm`, then an app folder's `/cli/cli.wasm`.)
-            let res = await fetch(env.sibling(app, "/cli.view.wasm"), { headers: authorized() });
-            if (res.status === 404) res = await fetch(env.sibling(app, "/cli/cli.wasm"), { headers: authorized() });
+            const res = await either(app, "/cli/cli.wasm", "/cli.view.wasm");
             if (res.ok) return new Uint8Array(await res.arrayBuffer());
             if (res.status === 404) return undefined;
             throw new Error(failure("refused", `the node did not give ${app}'s terminal view (${res.status})`));
