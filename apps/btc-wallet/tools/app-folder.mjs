@@ -1,7 +1,7 @@
 // Puts the folder to deploy together: node tools/app-folder.mjs <folder>
 //
 //   psibase.json           the manifest: the account, the site, what it depends on
-//   profile.json           name, one line, category, links
+//   profile.json           name, summary, category, links
 //   terms-of-service.md
 //   appstore/listing.md    the description the store shows
 //   appstore/img/          the icon and the screenshots
