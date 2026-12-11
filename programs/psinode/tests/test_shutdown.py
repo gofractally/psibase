@@ -152,7 +152,10 @@ class TestBlockCannotStart(TestShutdown):
     node finishes the block that holds the change and can start none after
     it. It logs that and tries again at each block time: it stays up, its
     head does not move, it still answers its administrator, and when it is
-    asked to stop it ends with code 0 as any node does.
+    asked to stop it ends with code 0 as any node does. Its status says so
+    while it lasts (doc/consensus/state-deltas.md, section 1, rule 6):
+    blockStartFailure, null on a node that starts its blocks, holds the
+    error, when the first attempt failed and how many have.
 
     (This class was TestExceptionExit. Until the node took an error of the
     start of a block that way, the exception left the handler of the block
@@ -165,14 +168,24 @@ class TestBlockCannotStart(TestShutdown):
     # Seconds over which the head must then not move, and the node not end
     QUIET = 3
 
-    def head(self, node):
+    def status(self, node):
         # Answered by the node itself, once its admin service has let the
         # request through: the transact service is not asked
         with node.get('/native/admin/rs/status', service='x-admin') as reply:
             reply.raise_for_status()
-            return reply.json()['head']['blockNum']
+            return reply.json()
+
+    def head(self, node):
+        return self.status(node)['head']['blockNum']
+
+    def start_failure(self, node):
+        status = self.status(node)
+        self.assertIn('blockStartFailure', status)
+        return status['blockStartFailure']
 
     def do_shutdown(self, node):
+        self.assertIsNone(self.start_failure(node), 'the node starts its blocks')
+        pushed = time.time()
         # Break the chain: replace transact with code that cannot process a
         # transaction. Code is checked when it is stored and must export
         # start: (i64) -> () and called: (i64, i64) -> (), so this is the
@@ -196,11 +209,30 @@ class TestBlockCannotStart(TestShutdown):
 
         time.sleep(self.SETTLE)
         stopped = self.head(node)
+        # The status has the failure: the error, when the first attempt
+        # failed (seconds since 1970, by the clock of this machine) and
+        # how many attempts have failed
+        first = self.start_failure(node)
+        self.assertIsNotNone(first, 'the status does not say that no block starts')
+        self.assertEqual(sorted(first), ['attempts', 'error', 'since'])
+        self.assertIsInstance(first['error'], str)
+        self.assertNotEqual(first['error'], '')
+        self.assertGreaterEqual(first['attempts'], 1)
+        self.assertGreaterEqual(first['since'], int(pushed) - 1)
+        self.assertLessEqual(first['since'], int(time.time()) + 1)
+        last = first
         deadline = time.monotonic() + self.QUIET
         while time.monotonic() < deadline:
             time.sleep(0.5)
             self.assertIsNone(node.child.poll(), 'the node ended')
             self.assertEqual(self.head(node), stopped, 'the node made a block')
+            failure = self.start_failure(node)
+            self.assertIsNotNone(failure, 'the status no longer says that no block starts')
+            self.assertEqual(failure['since'], first['since'])
+            self.assertGreaterEqual(failure['attempts'], last['attempts'])
+            last = failure
+        # an attempt at each block time: the count grew while the head stood
+        self.assertGreater(last['attempts'], first['attempts'])
         # It still answers its administrator
         with node.get('/native/admin/status', service='x-admin') as reply:
             self.assertEqual(reply.status_code, 200)

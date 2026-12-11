@@ -164,7 +164,8 @@ namespace
       return "{\"implementation\":\"psinode\",\"head\":" +
              block(head->blockNum(), head->blockId()) +
              ",\"irreversible\":" + block(irreversible, node.chain().get_block_id(irreversible)) +
-             ",\"term\":" + number(node.consensus().current_term) + ",\"termAhead\":null" +
+             ",\"term\":" + number(node.consensus().current_term) +
+             ",\"termAhead\":null,\"blockStartFailure\":null" +
              ",\"algorithm\":\"cft\",\"producers\":\"" + set + "]\",\"peers\":" + number(peers) +
              ",\"readyPeers\":" + number(peers) +
              ",\"envelopesForwarded\":" + number(net.forwarded(index)) +

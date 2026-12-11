@@ -490,21 +490,33 @@ TEST_CASE("state deltas: a producer without the reference of its head's delta do
                       loggers::to_string(stuck);
    // no block is left open, and none is made on that head
    CHECK(chain.getBlockContext() == nullptr);
-   const auto before = logged.count(text);
-   CHECK(before >= 1);
-   CHECK_NOTHROW(runFor(ctx, 10s));
+   // It says so at the first failure and 1 and 3 s after it (rule 6:
+   // each wait twice the one before), not each time it tries
+   CHECK(logged.count(text) == 3);
+   REQUIRE(nodes[0].start_failure);
+   const auto since = nodes[0].start_failure->since;
+   CHECK(nodes[0].start_failure->error ==
+         std::string_view{text}.substr(std::string_view{"Failed to start a block: "}.size()));
+   CHECK_NOTHROW(runFor(ctx, 15s));
    CHECK(head() == stuck);
    CHECK(chain.getBlockContext() == nullptr);
-   // it says so each time it tries, once a block time
-   const auto tries = logged.count(text) - before;
-   CHECK(tries >= 9);
-   CHECK(tries <= 11);
+   // it tries once a block time, and has said so at 7 and 15 s too
+   REQUIRE(nodes[0].start_failure);
+   CHECK(nodes[0].start_failure->since == since);
+   CHECK(nodes[0].start_failure->attempts >= 18);
+   CHECK(nodes[0].start_failure->attempts <= 21);
+   CHECK(nodes[0].start_failure->logged == 5);
+   CHECK(logged.count(text) == 5);
+   CHECK(logged.count("A block starts again") == 0);
    // It is still the producer and still trying: when a block can be
    // opened again (here: a chain that names no deltas), it produces
    chain.stateDeltas = false;
    CHECK_NOTHROW(runFor(ctx, 5s));
    CHECK(chain.get_head_state()->blockNum() >= getBlockNum(stuck) + 3);
-   CHECK(logged.count(text) == before + tries);
+   CHECK(logged.count(text) == 5);
+   CHECK(!nodes[0].start_failure);
+   CHECK(logged.count("A block starts again (block " + std::to_string(getBlockNum(stuck) + 1) +
+                      "), after ") == 1);
 }
 
 // The merge thread of a node (doc/consensus/state-deltas.md, section 12)

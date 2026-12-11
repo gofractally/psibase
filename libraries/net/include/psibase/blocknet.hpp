@@ -474,6 +474,74 @@ namespace psibase::net
                                         ConnectionStateReceiveSnapshot,
                                         ConnectionStateReady>;
 
+   // The leader could not start a block. It makes no block, stays up and
+   // tries again at the next block time (blocknet::start_leader); this is
+   // what it remembers of the failures, for its log and its status
+   // (doc/consensus/state-deltas.md, section 1, rule 6). The Rust node's
+   // twin is StartFailure in rust/node/psinode/src/producer.rs.
+   //
+   // Clock: the clock of the node's timers, which is the clock the block
+   // times are read from (seconds since 1970) and the one a test moves.
+   template <typename Clock>
+   struct StartFailure
+   {
+      using time_point = typename Clock::time_point;
+      using duration   = typename Clock::duration;
+      // The first line is logged at the first failure, the next no
+      // sooner than this after it; each wait is twice the one before, up
+      // to longestWait.
+      static constexpr std::chrono::seconds firstWait{1};
+      static constexpr std::chrono::seconds longestWait{60};
+
+      // The error of the last attempt.
+      std::string error;
+      // When the first attempt failed: seconds since 1970.
+      std::uint64_t since = 0;
+      // Attempts that failed, one after another.
+      std::uint64_t attempts = 0;
+      // Lines logged for them.
+      std::uint64_t logged = 0;
+      time_point    first;
+      time_point    lastLogged;
+      // The time from the last line to the next.
+      duration wait;
+
+      // Counts a failed attempt. Whether it is to be logged.
+      static bool note(std::optional<StartFailure>& failure, std::string error, time_point now)
+      {
+         if (!failure)
+         {
+            const auto since =
+                std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
+            failure = StartFailure{.error      = std::move(error),
+                                   .since      = since < 0 ? 0 : static_cast<std::uint64_t>(since),
+                                   .attempts   = 1,
+                                   .logged     = 1,
+                                   .first      = now,
+                                   .lastLogged = now,
+                                   .wait       = firstWait};
+            return true;
+         }
+         failure->error = std::move(error);
+         ++failure->attempts;
+         // (a clock that was set back counts as no time gone by)
+         if (now < failure->lastLogged || now - failure->lastLogged < failure->wait)
+            return false;
+         ++failure->logged;
+         failure->lastLogged = now;
+         failure->wait       = std::min<duration>(failure->wait * 2, longestWait);
+         return true;
+      }
+
+      // How long the failures have lasted, in whole seconds.
+      std::int64_t lasted(time_point now) const
+      {
+         if (now < first)
+            return 0;
+         return std::chrono::duration_cast<std::chrono::seconds>(now - first).count();
+      }
+   };
+
    // This class manages production and distribution of blocks
    // The consensus algorithm is provided by the derived class
    template <typename Derived, typename Timer>
@@ -870,6 +938,9 @@ namespace psibase::net
       // This is used to allow the timer callback to know when the block
       // that it is trying to produce has been aborted.
       std::uint64_t _leader_cancel = 0;
+
+      // Set while the leader cannot start a block (start_leader).
+      std::optional<StartFailure<typename Timer::clock_type>> start_failure;
 
       boost::asio::io_context&  _ioctx;
       Timer                     _block_timer;
@@ -1862,13 +1933,39 @@ namespace psibase::net
             // (producer.rs, start_leader): nothing is left open, it is
             // logged, the node stays the leader with no block open, and
             // the timer tries again one block time later.
+            //
+            // Whatever the error: no block, the node stays up, and the
+            // next block time tries again. Logged at the first failure
+            // and then at lengthening intervals, and in the status
+            // (node_status.hpp, blockStartFailure).
             if (chain().getBlockContext())
                chain().abort_block();
-            PSIBASE_LOG(consensus().logger, error) << "Failed to start a block: " << e.what();
+            const auto now = Timer::clock_type::now();
+            if (StartFailure<typename Timer::clock_type>::note(start_failure, e.what(), now))
+            {
+               const auto& failure = *start_failure;
+               if (failure.attempts == 1)
+                  PSIBASE_LOG(consensus().logger, error)
+                      << "Failed to start a block: " << e.what()
+                      << ". No block is made; the node tries again at each block time";
+               else
+                  PSIBASE_LOG(consensus().logger, error)
+                      << "Failed to start a block: " << e.what() << " (" << failure.attempts
+                      << " attempts failed in " << failure.lasted(now)
+                      << " s; the node tries again at each block time)";
+            }
          }
-         // A new block: what was deferred in the last one is offered again.
          if (started)
+         {
+            if (auto failure = std::exchange(start_failure, std::nullopt))
+               PSIBASE_LOG(consensus().logger, info)
+                   << "A block starts again (block " << head->blockNum + 1 << "), after "
+                   << failure->attempts << " attempts failed in "
+                   << failure->lasted(Timer::clock_type::now())
+                   << " s. The last error was: " << failure->error;
+            // A new block: what was deferred in the last one is offered again.
             retry_deferred_transactions();
+         }
          _block_timer.async_wait(
              [this, saved_leader_cancel = _leader_cancel](const std::error_code& ec)
              {
