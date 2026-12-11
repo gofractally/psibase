@@ -2315,17 +2315,9 @@ namespace psibase
          {
             auto id    = get_block_id(i);
             auto state = get_state(id);
-            // A block that needs proof of irreversibility is not necessarily
-            // committed itself.
-            if (state->needsIrreversibleSignature() && !getBlockData(id))
-            {
-               auto pos = blocks.find(id);
-               assert(pos != blocks.end());
-               if (pos->second->auxConsensusData())
-               {
-                  setBlockData(id, *pos->second->auxConsensusData().unpack());
-               }
-            }
+            // The block's stored consensus data is settled before its
+            // records are written from it.
+            settleBlockData(state);
             // C8: the set a block reveals is attested when the block is
             // irreversible
             if (state->info.header.deltaSet)
@@ -2340,7 +2332,12 @@ namespace psibase
                recordIrreversible(state);
          }
          if (newCommitIndex != commitIndex)
+         {
             pruneConfirms(newCommitIndex);
+            // (blocks of forks that were left behind)
+            std::erase_if(verifiedBlockData, [&](const Checksum256& id)
+                          { return getBlockNum(id) <= newCommitIndex; });
+         }
          // ensure that only descendants of the committed block
          // are considered when searching for the best block.
          // The subtree should not be changed if it is already ahead
@@ -2373,8 +2370,19 @@ namespace psibase
          auto pos = blocks.find(state->blockId());
          if (pos == blocks.end() || !pos->second->auxConsensusData())
             return;
-         if (!getBlockData(state->blockId()))
-            setBlockData(state->blockId(), *pos->second->auxConsensusData().unpack());
+         // (the data the block came with was verified as it came: this is
+         // called for nothing else)
+         const Checksum256 id  = state->blockId();
+         std::vector<char> aux = *pos->second->auxConsensusData().unpack();
+         auto              row = getBlockData(id);
+         if (!row)
+            setVerifiedBlockData(id, std::move(aux));
+         else if (*row == aux)
+            verifiedBlockData.insert(id);
+         // Another row: left if it passes the check, replaced if not.
+         else if (!verifiedBlockData.contains(id) &&
+                  blockDataHolds(state, *row) == std::optional<bool>{false})
+            setVerifiedBlockData(id, std::move(aux));
       }
 
       // Whether the node holds this block without a proof of
@@ -2396,6 +2404,156 @@ namespace psibase
          pos->second = b;
          keepProof(state);
       }
+
+      // ── The consensus data the node stores for its blocks ────────────────
+      // (gofractally/psibase#2503; the Rust node: fork_db.rs,
+      // set_block_data_verify to check_block_data_at_start, and
+      // rust/node/psinode/SNAPSHOT-AND-BLOCKLOG.md, which has the table.)
+
+      // The check a row of consensus data stored under a block's id is
+      // held to (bft.hpp, verifyBlockDataOf): exactly a BlockConfirm; of a
+      // block from the row's block's commitNum to the row's block; signed
+      // by the producers, and the next producers, of the row's block's own
+      // state, over the id the node's chain has at the number the confirm
+      // names. Under CFT no data passes. It throws if the data does not
+      // pass, and returns the number of the block the data confirms.
+      using BlockDataVerifyFn =
+          std::function<BlockNum(const BlockHeaderState*, std::span<const char>)>;
+      void onBlockDataVerify(BlockDataVerifyFn fn) { blockDataVerifyFn = std::move(fn); }
+
+      // Whether `data`, as the row of the block of `state`, passes the
+      // check. Nothing: no check is installed (a fork database without a
+      // node), and rows are left as they are.
+      std::optional<bool> blockDataHolds(const BlockHeaderState* state,
+                                         std::span<const char>   data) const
+      {
+         if (!blockDataVerifyFn)
+            return {};
+         try
+         {
+            blockDataVerifyFn(state, data);
+            return true;
+         }
+         catch (std::exception&)
+         {
+            return false;
+         }
+      }
+
+      // Rows that did not pass the check and were replaced by data the
+      // node verified, and rows that did not pass and were removed.
+      std::uint64_t blockDataReplaced() const { return blockDataReplacedCount; }
+      std::uint64_t blockDataRemoved() const { return blockDataRemovedCount; }
+
+      void removeBlockData(const Checksum256& id)
+      {
+         systemContext->sharedDatabase.kvRemoveSubjective(*writer, BlockDataRow::db,
+                                                          psio::to_key(blockDataKey(id)));
+      }
+
+      // Stores, under the id of a block, consensus data this node has
+      // verified for it: its own count of the block's commits, or data a
+      // block carried that passed the check as it came. It replaces any
+      // row. Two verified confirms of one block are rarely the same bytes
+      // (each holds the commits its maker counted), so a row that differs
+      // is nothing to report; one that does not pass the check is.
+      void setVerifiedBlockData(const Checksum256& id, std::vector<char>&& data)
+      {
+         if (!verifiedBlockData.contains(id) && in_best_chain(id))
+         {
+            auto old   = getBlockData(id);
+            auto state = get_state(id);
+            if (old && state && *old != data &&
+                blockDataHolds(state, *old) == std::optional<bool>{false})
+            {
+               PSIBASE_LOG(logger, warning)
+                   << "the stored consensus data of block " << state->blockNum()
+                   << " was not what this node verified; replaced";
+               ++blockDataReplacedCount;
+            }
+         }
+         setBlockData(id, std::move(data));
+         if (getBlockNum(id) > commitIndex)
+            verifiedBlockData.insert(id);
+      }
+
+      // A block becomes irreversible (commit). If the node wrote the row
+      // under its id from data it verified, the row stands. Any other row
+      // (one from before a restart, one that anything else put there) is
+      // held to the check again: kept if it passes, removed if not. Then,
+      // for a block that ends a change of the producers and has no row,
+      // the data the block came with is stored if it passes.
+      void settleBlockData(const BlockHeaderState* state)
+      {
+         const Checksum256 id       = state->blockId();
+         const bool        verified = verifiedBlockData.erase(id) != 0;
+         if (!verified)
+         {
+            if (auto row = getBlockData(id))
+            {
+               if (blockDataHolds(state, *row) == std::optional<bool>{false})
+               {
+                  PSIBASE_LOG(logger, warning)
+                      << "the stored consensus data of block " << state->blockNum()
+                      << " does not verify; removed";
+                  ++blockDataRemovedCount;
+                  removeBlockData(id);
+               }
+            }
+         }
+         // A block that needs proof of irreversibility is not necessarily
+         // committed itself.
+         if (state->needsIrreversibleSignature() && !getBlockData(id))
+         {
+            auto pos = blocks.find(id);
+            if (pos != blocks.end() && pos->second->auxConsensusData())
+            {
+               std::vector<char> aux = *pos->second->auxConsensusData().unpack();
+               if (blockDataHolds(state, aux) != std::optional<bool>{false})
+                  setBlockData(id, std::move(aux));
+            }
+         }
+      }
+
+      // At start, once the check is installed: the blocks after the
+      // irreversible one were read with the row under their id as their
+      // data, and are sent from that copy. A row that does not pass the
+      // check is removed and the block is held without it.
+      void checkBlockDataAtStart()
+      {
+         std::vector<const BlockHeaderState*> above;
+         for (const auto& [id, state] : states)
+            if (state.blockNum() > commitIndex)
+               above.push_back(&state);
+         for (const BlockHeaderState* state : above)
+         {
+            const Checksum256 id  = state->blockId();
+            auto              row = getBlockData(id);
+            if (!row || blockDataHolds(state, *row) != std::optional<bool>{false})
+               continue;
+            PSIBASE_LOG(logger, warning) << "the stored consensus data of block "
+                                         << state->blockNum() << " does not verify; removed";
+            ++blockDataRemovedCount;
+            removeBlockData(id);
+            if (auto pos = blocks.find(id); pos != blocks.end())
+            {
+               if (auto aux = pos->second->auxConsensusData();
+                   aux && std::ranges::equal(std::span<const char>{*aux}, *row))
+               {
+                  SignedBlock block = pos->second->unpack();
+                  block.auxConsensusData.reset();
+                  pos->second = psio::shared_pssz<SignedBlock>{block};
+               }
+            }
+         }
+      }
+
+      // The blocks above the irreversible one whose row was written, in
+      // this run, from data this node verified (its own count of the
+      // block's commits; data a block carried that passed the check as it
+      // came). In memory only: after a restart every row is checked again
+      // when its block becomes irreversible.
+      std::set<Checksum256> verifiedBlockData;
 
       void setBlockData(const Checksum256& id, std::vector<char>&& data)
       {
@@ -3051,6 +3209,9 @@ namespace psibase
 
       LightVerifyFn                               lightVerifyFn;
       ConfirmVerifyFn                             confirmVerifyFn;
+      BlockDataVerifyFn                           blockDataVerifyFn;
+      std::uint64_t                               blockDataReplacedCount = 0;
+      std::uint64_t                               blockDataRemovedCount  = 0;
       std::optional<std::map<BlockNum, BlockNum>> awaitingFinalityMap;
       std::optional<std::set<BlockNum>>           awaitingRevealSet;
       std::uint64_t                               deltaRevealsRecordedCount = 0;
