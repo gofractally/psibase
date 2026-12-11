@@ -727,11 +727,18 @@ TEST_CASE("a test writes no events database")
 TEST_CASE("a state that comes from a snapshot is given its events rows by two calls of their own")
 {
    using Catch::Matchers::ContainsSubstring;
+   REQUIRE(registered);
+   const auto recorded = readVectors();
+   const auto blocks   = blocksOf(recorded);
+   REQUIRE(blocks.size() == 5);
+   // (the chain's first block is the recorded one: it makes no index
+   // request, and no later block here has a transaction)
+   const auto&             genesis = blocks[0];
+   const auto              time    = blocks[1].header.time;
    TempDirectory           dir;
    const std::vector<char> key{'k'}, other{'k', 0, 'l'}, value{'v'}, none;
    const std::vector<char> large(3000, 'x');
    const DbId              three[] = {DbId::events1, DbId::events2, DbId::events3};
-   const auto              time    = BlockTime{std::chrono::seconds{1'700'000'000}};
    // The rows written are the state's: read between blocks, kept by
    // commitState, there after the next block, and read from the directory
    // when the chain is closed. clearEvents leaves the three without a row
@@ -744,8 +751,11 @@ TEST_CASE("a state that comes from a snapshot is given its events rows by two ca
          INFO("clears: " << clears);
          Module module;
          module.open(clears ? more : chain);
-         module.start(time);
+         module.start(genesis.header.time);
+         for (const auto& t : genesis.transactions)
+            module.push(t);
          module.finish();
+         module.events();
          module.putEvents(DbId::events1, key, value);
          module.putEvents(DbId::events1, other, none);
          module.putEvents(DbId::events3, key, large);
@@ -761,7 +771,7 @@ TEST_CASE("a state that comes from a snapshot is given its events rows by two ca
             module.get(DbId::writeOnly, key);
             module.commit();
          }
-         module.start(time + std::chrono::seconds{1});
+         module.start(time);
          module.finish();
          module.events();
          auto [status, said, output] =
@@ -771,6 +781,9 @@ TEST_CASE("a state that comes from a snapshot is given its events rows by two ca
          const std::array<Node::Rows, 3> written{
              Node::Rows{{key, value}, {other, none}}, Node::Rows{}, Node::Rows{{key, value}}};
          const std::array<Node::Rows, 3> empty;
+         for (std::size_t i = 0; i < genesis.transactions.size(); ++i)
+            CHECK(output.error() == std::nullopt);
+         CHECK(output.events() == empty);
          CHECK(output.events() == written);
          if (clears)
          {
