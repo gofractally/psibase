@@ -157,10 +157,62 @@ if(DEFINED WASI_SDK_PREFIX)
         list(JOIN CMAKE_C_COMPILER_LAUNCHER " " wasm_c_launcher)
         set(wasm_cc "${wasm_c_launcher} ${wasm_cc}")
     endif()
+    # See wasm/CMakeLists.txt
+    set(PSIBASE_WASM_DEPS_DIR "" CACHE PATH
+        "A directory outside the build directory where zlib, gmp and OpenSSL for wasm are built and Boost is unpacked once, and the archives of the other wasm libraries are kept, for every build directory configured with it")
+
+    # wasm_archive(<variable> <url> <file name> <sha256>)
+    #
+    # The archive one of the projects below is made from, as its URL.
+    # Without a shared directory (PSIBASE_WASM_DEPS_DIR) that is the url:
+    # each build directory downloads the archive when it is built, as before.
+    # With one the archive is fetched into it here, when CMake runs, unless
+    # it is there with this hash, and <variable> is that file: every build
+    # directory unpacks its own sources from the one copy, and a new build
+    # directory downloads nothing.
+    #
+    # Two build directories that are configured at once are safe. An archive
+    # is fetched under a lock, under another name, and gets its name when it
+    # is whole and has the hash; a file with the name is never written to, so
+    # a build that unpacks it at that moment reads a whole file.
+    function(wasm_archive variable url name sha256)
+        if(NOT PSIBASE_WASM_DEPS_DIR)
+            set(${variable} ${url} PARENT_SCOPE)
+            return()
+        endif()
+        set(path ${PSIBASE_WASM_DEPS_DIR}/${name})
+        file(MAKE_DIRECTORY ${PSIBASE_WASM_DEPS_DIR})
+        file(LOCK ${PSIBASE_WASM_DEPS_DIR}/archives.lock GUARD FUNCTION)
+        set(have)
+        if(EXISTS ${path})
+            file(SHA256 ${path} have)
+        endif()
+        if(NOT have STREQUAL sha256)
+            message(STATUS "Downloading ${url}")
+            file(DOWNLOAD ${url} ${path}.part
+                STATUS status
+                EXPECTED_HASH SHA256=${sha256}
+                TIMEOUT 600
+                TLS_VERIFY ON)
+            list(GET status 0 code)
+            if(NOT code EQUAL 0)
+                list(GET status 1 why)
+                file(REMOVE ${path}.part)
+                message(FATAL_ERROR "Download ${url} failed. ${why}")
+            endif()
+            file(RENAME ${path}.part ${path})
+        endif()
+        set(${variable} ${path} PARENT_SCOPE)
+    endfunction()
+
     set(WASM_BOTAN_VERSION 3.14.1)
+    set(WASM_BOTAN_SHA256 5b85cba0f014d344eb8e9919aee0a3bdc31e16acb05816410025be9bee1e0930)
+    wasm_archive(wasm_botan_archive
+        https://botan.randombit.net/releases/Botan-${WASM_BOTAN_VERSION}.tar.xz
+        Botan-${WASM_BOTAN_VERSION}.tar.xz ${WASM_BOTAN_SHA256})
     ExternalProject_Add(wasm-botan
-        URL https://botan.randombit.net/releases/Botan-${WASM_BOTAN_VERSION}.tar.xz
-        URL_HASH SHA256=5b85cba0f014d344eb8e9919aee0a3bdc31e16acb05816410025be9bee1e0930
+        URL ${wasm_botan_archive}
+        URL_HASH SHA256=${WASM_BOTAN_SHA256}
         DEPENDS ${wasm-deps}
         PREFIX ${CMAKE_CURRENT_BINARY_DIR}/wasm/botan-${WASM_BOTAN_VERSION}
         INSTALL_DIR ${CMAKE_CURRENT_BINARY_DIR}/wasm/deps
@@ -192,9 +244,13 @@ if(DEFINED WASI_SDK_PREFIX)
 
     # The verification table is 2^(window-1) * 64 bytes. A window of 8 (8 KiB)
     # is within 10% of the fastest setting and keeps the service in one page.
+    set(WASM_SECP256K1_SHA256 785bb98e7d6705c51c8dfa8ac3af6aa2ccfa3774714d51c0b9e28fac1146e9f1)
+    wasm_archive(wasm_secp256k1_archive
+        https://github.com/bitcoin-core/secp256k1/archive/refs/tags/v0.6.0.tar.gz
+        secp256k1-0.6.0.tar.gz ${WASM_SECP256K1_SHA256})
     ExternalProject_Add(wasm-secp256k1
-        URL https://github.com/bitcoin-core/secp256k1/archive/refs/tags/v0.6.0.tar.gz
-        URL_HASH SHA256=785bb98e7d6705c51c8dfa8ac3af6aa2ccfa3774714d51c0b9e28fac1146e9f1
+        URL ${wasm_secp256k1_archive}
+        URL_HASH SHA256=${WASM_SECP256K1_SHA256}
         DOWNLOAD_NAME secp256k1-0.6.0.tar.gz
         DEPENDS ${wasm-deps}
         PREFIX ${CMAKE_CURRENT_BINARY_DIR}/wasm/secp256k1
@@ -247,9 +303,13 @@ if(DEFINED WASI_SDK_PREFIX)
             bearssl_rsa bearssl_ssl bearssl_x509)
         list(APPEND wasm_bearssl_headers <SOURCE_DIR>/inc/${header}.h)
     endforeach()
+    set(WASM_BEARSSL_SHA256 8f02ff853b88477a760df9c963a3feea8fa057328f50ebdb94a7be6886b862cd)
+    wasm_archive(wasm_bearssl_archive
+        https://github.com/gofractally/BearSSL/archive/${WASM_BEARSSL_COMMIT}.tar.gz
+        BearSSL-${WASM_BEARSSL_COMMIT}.tar.gz ${WASM_BEARSSL_SHA256})
     ExternalProject_Add(wasm-bearssl
-        URL https://github.com/gofractally/BearSSL/archive/${WASM_BEARSSL_COMMIT}.tar.gz
-        URL_HASH SHA256=8f02ff853b88477a760df9c963a3feea8fa057328f50ebdb94a7be6886b862cd
+        URL ${wasm_bearssl_archive}
+        URL_HASH SHA256=${WASM_BEARSSL_SHA256}
         DOWNLOAD_NAME BearSSL-${WASM_BEARSSL_COMMIT}.tar.gz
         DEPENDS ${wasm-deps}
         PREFIX ${CMAKE_CURRENT_BINARY_DIR}/wasm/bearssl
@@ -278,9 +338,13 @@ if(DEFINED WASI_SDK_PREFIX)
     # configuration blst has for a 32-bit target. Forcing them compiles, and
     # the G2 scalar multiplication then traps, so it is not done.
     set(WASM_BLST_VERSION 0.3.17)
+    set(WASM_BLST_SHA256 c3fef37b566b67419703b2bbb648e15176276af9a880c22aa8f5f2e8cecc2e4d)
+    wasm_archive(wasm_blst_archive
+        https://github.com/supranational/blst/archive/refs/tags/v${WASM_BLST_VERSION}.tar.gz
+        blst-${WASM_BLST_VERSION}.tar.gz ${WASM_BLST_SHA256})
     ExternalProject_Add(wasm-blst
-        URL https://github.com/supranational/blst/archive/refs/tags/v${WASM_BLST_VERSION}.tar.gz
-        URL_HASH SHA256=c3fef37b566b67419703b2bbb648e15176276af9a880c22aa8f5f2e8cecc2e4d
+        URL ${wasm_blst_archive}
+        URL_HASH SHA256=${WASM_BLST_SHA256}
         DOWNLOAD_NAME blst-${WASM_BLST_VERSION}.tar.gz
         DEPENDS ${wasm-deps}
         PREFIX ${CMAKE_CURRENT_BINARY_DIR}/wasm/blst-${WASM_BLST_VERSION}
@@ -356,9 +420,6 @@ if(DEFINED WASI_SDK_PREFIX)
         list(APPEND WASM_BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/${s}.wasm ${CMAKE_CURRENT_BINARY_DIR}/${s}-schema.json)
     endforeach()
 
-    # See wasm/CMakeLists.txt
-    set(PSIBASE_WASM_DEPS_DIR "" CACHE PATH
-        "A directory outside the build directory where zlib, gmp and OpenSSL for wasm are built and Boost is unpacked once, for every build directory configured with it")
     ExternalProject_Add(wasm
         SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/wasm
         DEPENDS ${wasm-deps} wasm-botan wasm-secp256k1 wasm-bearssl wasm-blst wasm-catch2 psitest
