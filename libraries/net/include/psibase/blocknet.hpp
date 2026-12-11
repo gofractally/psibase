@@ -2460,6 +2460,7 @@ namespace psibase::net
 
       void do_gc()
       {
+         consensus().note_term_ahead();
          delta_attest_tick();
          chain().gc([this](const auto& b) { consensus().on_erase_block(b); });
       }
@@ -3251,18 +3252,22 @@ namespace psibase::net
             return;
          if (_state != producer_state::follower || !active_producers[0] || !is_producer())
             return;
-         PSIBASE_LOG(logger, info) << "The leader is leaving: " << msg.to_string();
-         consensus().on_leave();
+         // (what it does about it, and what it says: cft.hpp, bft.hpp)
+         consensus().on_leave(msg);
       }
 
       // What a leader that stops sends when its head is a block that it
       // produced in its current term: one message for each of its keys,
-      // to every producer it has a route to, behind that block.
+      // to every producer it has a route to, behind that block. Under BFT
+      // only while the producers it has a route to are enough for the
+      // view change the leave asks for (bft.hpp, can_send_leave).
       // \pre _state == leader
       void send_leave()
       {
          auto* head = chain().get_head();
          if (head->producer != self || head->term != current_term)
+            return;
+         if (!consensus().can_send_leave())
             return;
          auto id = chain().get_head_state()->blockId();
          for_each_key(
@@ -3283,7 +3288,9 @@ namespace psibase::net
       }
 
       // Default implementations
-      void                             on_leave() {}
+      void                             on_leave(const LeaveMessage&) {}
+      bool                             can_send_leave() { return true; }
+      void                             note_term_ahead() {}
       std::optional<std::vector<char>> makeBlockData(const BlockHeaderState*) { return {}; }
       void                             on_accept_block_header(const BlockHeaderState*) {}
       void                             on_produce_block(const BlockHeaderState*) {}

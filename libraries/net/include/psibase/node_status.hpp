@@ -11,6 +11,22 @@
 
 namespace psibase::net
 {
+   // The member `termAhead` of the status below: set while this node is a
+   // BFT producer whose term is above the term the network commits in,
+   // so that it signs nothing (basic_bft_consensus::TermAhead,
+   // gofractally/psibase#2479), and null otherwise.
+   template <typename Consensus>
+   std::string rsTermAhead(const Consensus& consensus)
+   {
+      if (const auto& ahead = consensus.term_ahead)
+      {
+         return "{\"term\":" + std::to_string(ahead->term) +
+                ",\"committedTerm\":" + std::to_string(ahead->committedTerm) +
+                ",\"since\":" + std::to_string(ahead->since) + "}";
+      }
+      return "null";
+   }
+
    // What the node answers GET /native/admin/rs/status with: the members
    // of the Rust node's status read (Status::json in
    // rust/node/psinode/src/status.rs) that this node has, with the Rust
@@ -69,8 +85,9 @@ namespace psibase::net
       return "{\"implementation\":\"psinode\",\"head\":" +
              block(head->blockNum(), head->blockId()) +
              ",\"irreversible\":" + block(irreversible, chain.get_block_id(irreversible)) +
-             ",\"term\":" + std::to_string(consensus.current_term) + ",\"algorithm\":\"" +
-             algorithm + "\",\"producers\":\"" + producers +
+             ",\"term\":" + std::to_string(consensus.current_term) +
+             ",\"termAhead\":" + rsTermAhead(consensus) + ",\"algorithm\":\"" + algorithm +
+             "\",\"producers\":\"" + producers +
              "\",\"peers\":" + std::to_string(consensus._peers.size()) +
              ",\"readyPeers\":" + std::to_string(ready) +
              ",\"envelopesForwarded\":" + std::to_string(network.envelopesForwarded) +
