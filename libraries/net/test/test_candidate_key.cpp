@@ -240,6 +240,18 @@ TEST_CASE("the proof of a candidate key is as the vector says and VerifyK1 takes
             "\"rawData\":\"" +
                 hex(v.rawData) + "\"},\"digest\":\"" + hex(v.digest) + "\",\"proof\":\"" +
                 hex(reply.proof) + "\"}");
+      // digest, proof and the claim's rawData are hex with upper-case
+      // letters, two digits a byte (http-endpoints.md, keys/prove): the
+      // text above is made of these three
+      for (const auto& part : {hex(v.rawData), hex(v.digest), hex(reply.proof)})
+      {
+         INFO(part);
+         CHECK(std::ranges::all_of(
+             part, [](char c) { return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'); }));
+         // (a letter to tell the case by)
+         CHECK(std::ranges::any_of(part, [](char c) { return c >= 'A' && c <= 'F'; }));
+      }
+      CHECK(hex(v.digest).size() == 64);
    }
    // Its refusals
    {
