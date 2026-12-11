@@ -1,0 +1,69 @@
+#!/bin/sh
+# Builds the Ethereum bridge and puts together the folder to deploy.
+#
+#   ./build.sh          build the service, the query service, the client
+#                       plugin and the terminal view; the result is eth-bridge.app/
+#   ./build.sh test     run every test (no node needed)
+#
+# It needs, on PATH: cargo (with the targets wasm32-wasip1 and wasm32-unknown-unknown), node 22, unzip,
+# and psibase's own tools `cargo-psibase` and `psitest`. Two settings, both
+# optional inside the psibase repository:
+#
+#   PSIBASE_SRC     a psibase checkout that CMake has configured
+#   PSIBASE_BUILD   its build tree (cargo-psibase and psitest are in there)
+#   WASI_SDK_PREFIX a wasi-sdk (default: the one the build tree was configured with)
+set -eu
+cd "$(dirname "$0")"
+PSIBASE_BUILD=${PSIBASE_BUILD:-$(cd ../.. && pwd)-build}
+PATH="$PSIBASE_BUILD/rust/release:$PSIBASE_BUILD:$PATH"
+export PATH
+if [ -z "${WASI_SDK_PREFIX:-}" ] && [ -f "$PSIBASE_BUILD/CMakeCache.txt" ]; then
+    WASI_SDK_PREFIX=$(sed -n 's/^WASI_SDK_PREFIX:[A-Z]*=//p' "$PSIBASE_BUILD/CMakeCache.txt")
+fi
+
+need() { command -v "$1" > /dev/null 2>&1 || { echo "build.sh: '$1' was not found on PATH. $2" >&2; exit 1; }; }
+need node "Install Node.js 22."
+need cargo "Install Rust: https://rustup.rs"
+need cargo-psibase "Set PSIBASE_BUILD to a psibase build tree."
+node tools/configure.mjs
+# The service links secp256k1 (C): the wasm build needs a C compiler for
+# wasm32-wasip1, which is the wasi-sdk's.
+if [ -n "${WASI_SDK_PREFIX:-}" ]; then
+    CC_wasm32_wasip1=${CC_wasm32_wasip1:-$WASI_SDK_PREFIX/bin/clang}
+    AR_wasm32_wasip1=${AR_wasm32_wasip1:-$WASI_SDK_PREFIX/bin/llvm-ar}
+    export CC_wasm32_wasip1 AR_wasm32_wasip1
+fi
+
+case "${1:-}" in
+test)
+    need psitest "Set PSIBASE_BUILD to a psibase build tree."
+    # The rules that need no chain (amounts, the EIP-712 digest, calldata).
+    cargo test -p ethbridge-core
+    # The client plugin against a scripted host, and the terminal view's screen.
+    (cd client-plugin && cargo test)
+    (cd cli && cargo test)
+    # The service and the query service on a simulated chain, with the
+    # relay's and the signing app's packages beside them (service/src/tests.rs).
+    cargo psibase test -p ethbridge
+    exit 0
+    ;;
+esac
+
+# The client plugin and the terminal view: plain wasm, no crate of the chain's.
+(cd client-plugin && cargo build --release --target wasm32-unknown-unknown)
+(cd cli && cargo build --release --target wasm32-unknown-unknown)
+
+# The service and the query service, as the package the tests install.
+cargo psibase package -p ethbridge-pkg
+package=target/wasm32-wasip1/release/packages/EthBridge.psi
+[ -f "$package" ] || { echo "build.sh: $package was not made" >&2; exit 1; }
+
+rm -rf eth-bridge.app.new
+mkdir -p eth-bridge.app.new
+node tools/app-folder.mjs "$package" eth-bridge.app.new
+rm -rf eth-bridge.app
+mv eth-bridge.app.new eth-bridge.app
+
+echo
+echo "Built for the account 'ethbridge':"
+(cd eth-bridge.app && find . -type f | sort | sed 's|^\./|  eth-bridge.app/|')

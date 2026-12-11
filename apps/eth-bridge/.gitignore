@@ -1,0 +1,9 @@
+# Everything a build makes.
+/target/
+/client-plugin/target/
+/cli/target/
+/client-plugin/dist/
+/eth-bridge.app/
+/eth-bridge.app.new/
+# Written by tools/configure.mjs: it holds a path of this computer.
+/.cargo/config.toml

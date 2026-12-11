@@ -229,6 +229,12 @@ pub mod service {
             .get(&key)
             .expect("Unknown signing key")
     }
+    /// A request, or none. For another app's query service, which cannot
+    /// open this service's tables: it asks.
+    #[action]
+    fn findRequest(request: u64) -> Option<HashRequest> {
+        HashRequestTable::read().get_index_pk().get(&request)
+    }
     #[action]
     fn getRequest(request: u64) -> HashRequest {
         HashRequestTable::read()

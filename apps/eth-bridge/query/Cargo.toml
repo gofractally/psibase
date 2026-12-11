@@ -1,0 +1,19 @@
+[package]
+name = "ethbridge-query"
+description = "ethbridge+1: the bridge's state, an account's own deposits and withdrawals, the batches"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_macros.workspace = true
+psibase_service.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+async-graphql.workspace = true
+ethbridge = { path = "../service" }
+ethrelay = { path = "../../eth-relay/service" }
+signing = { path = "../../signing/service" }
