@@ -91,6 +91,55 @@ what covers each:
 | 65 `nativeSubjective` | the same headers | by construction, never a row the peer chose the key of: the `BlockDataRow` of a header that came with consensus data, under the key of that header's id (the rule above, with the headers as the block log), and the `ConsensusChangeRow` of a change the signatures verified. Its `auxConsensusData` is verified only for the header that ends a change. These rows are kept with the validator and **written only when the snapshot is verified**; a transfer that is refused leaves none (until gofractally/psibase#2284 they were written as each header came). After that: the `SnapshotRow` and the `LogTruncateRow` the node makes itself |
 | 96 to 99, the light records | derived from the same headers | written only when the snapshot is verified, as before |
 
+**Headers that are neighbours are a chain**
+([issue 2502](https://github.com/gofractally/psibase/issues/2502)). The
+block log and the block proofs are not under the checksum. What is given
+with a snapshot is not every block: a file made with `--blocks` has every
+block from the start of its log to the head; a file made without, and a
+transfer from a peer, have the blocks that start, commit and end each
+change of the producers and every block from the start of a change that
+is still pending (the capture's file: 2, 50, 52, 64, 66, 96, 98, with the
+head at 114); the proof of a join by deltas has those change headers and
+then every header from the revealing block to the one that proves it. A
+header names the block before it and nothing further back, so:
+
+- wherever two blocks that are given are neighbours (N and N + 1), the
+  id of N is the `previous` of N + 1;
+- a block given at the number just after one the receiver already has
+  (its block log, or the block the validator starts from) builds on
+  that one;
+- a block given at the number of the snapshot's block is that block, and
+  one given just before it is the block the snapshot's block builds on.
+
+A break refuses the file, or ends the transfer and the peer's
+connection, with
+
+`a header of the snapshot does not link to the block after it: block <N>`
+
+(N: the block the next one does not build on), and nothing is kept. No
+signature is checked for this. It holds a whole `--blocks` file and the
+run of a pending change to the snapshot's block, which the signed
+checksum covers (the head's id is in the state).
+
+What binds each header that is given, and what is **still open**:
+
+| Header | Bound by |
+|---|---|
+| a block with a neighbour given, up to the snapshot's block | the chain of ids above, if the run reaches the snapshot's block; otherwise only to its neighbours |
+| the end of a change, CFT | its id is signed by a producer of the outgoing set (verified) |
+| the block a BFT `BlockConfirm` names | its id is signed by both sets (verified) |
+| the end of a change, BFT | **not its id**: only that it carries the consensus state the headers lead to |
+| the start of a change | **not its id**: its `newConsensus` and its number, through the consensus state of the headers after it. Its other fields are free |
+| any other header of a sparse set (the commit block under CFT) | **not its id**: only its consensus state |
+
+So a made-up header at the start of a completed change, in a file made
+without `--blocks` or in a transfer from a peer, is still written to the
+block log if it announces the true producers at the true number; and
+under BFT so is a made-up end header. Closing that needs the sparse
+headers out of the block log or a proof of each (a question for both
+nodes; not built). The `auxConsensusData` of a header that does not end
+a change is stored without being verified (also open).
+
 **State deltas from a peer** (`psinode-native/src/state_delta.rs`,
 `state_deltas.rs`): a delta names a database by one of six numbers,
 `native`, `service` and `events0` to `events3`; a reader refuses any

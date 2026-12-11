@@ -673,6 +673,7 @@ impl ForkDb {
                 consensus_change_ready: false,
                 revision: revision.clone(),
                 records: PendingLightRecords::default(),
+                last_header: None,
             })
         };
         let signed = |aux: Option<Vec<u8>>| SignedBlock {

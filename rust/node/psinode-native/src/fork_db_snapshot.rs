@@ -55,6 +55,18 @@ pub fn is_block_data_of(log_ids: &BTreeSet<Checksum256>, key: &[u8], value: &[u8
         && psio::to_pssz(&row).as_slice() == value
 }
 
+/// What a node says of a header given with a snapshot (a file's block
+/// log, the headers a peer sends before the parts, the headers of the
+/// proof a join by deltas comes with) that is the neighbour of another
+/// block it was given, or of one the node holds, or of the snapshot's
+/// block, and is not the block before it: the text is followed by the
+/// number of the block that the next one does not build on.
+///
+/// Only neighbours can be held to this: a header carries the id of the
+/// block before it and nothing of the blocks further back, and the
+/// headers given are not every block (gofractally/psibase#2502).
+pub const HEADER_DOES_NOT_LINK: &str = "a header of the snapshot does not link to the block after it: block ";
+
 /// C++ `LightHeaderState`: what a node that has only headers knows about
 /// the producers: enough to follow consensus changes up to a snapshot.
 pub struct LightHeaderState {
@@ -74,6 +86,25 @@ pub struct LightHeaderState {
     /// Rust only: the node's light records as the headers accepted so far
     /// give them (`LIGHT-RECORDS.md`). Written if the snapshot is applied.
     pub records: PendingLightRecords,
+
+    /// Rust only: the last block the validator knows the id of (the block
+    /// it started from, then the last header pushed): the header of the
+    /// next number must build on it ([`HEADER_DOES_NOT_LINK`]). `None`:
+    /// nothing is known (a validator made for one record).
+    pub last_header: Option<(BlockNum, Checksum256)>,
+}
+
+impl LightHeaderState {
+    /// Holds the header of block `num` whose `previous` is `previous` to
+    /// the last block known, if it is the next number.
+    pub fn check_link(&self, num: BlockNum, previous: &Checksum256) -> Result<()> {
+        match &self.last_header {
+            Some((last, id)) if last.checked_add(1) == Some(num) && id != previous => {
+                Err(Error::msg(format!("{HEADER_DOES_NOT_LINK}{last}")))
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 /// C++ `sha256(JointConsensus)`: what a header's `consensusState` commits to.
@@ -110,6 +141,7 @@ impl LightHeaderState {
                 .clone()
                 .ok_or_else(|| Error::msg("the state of the block is not known"))?,
             records: PendingLightRecords::default(),
+            last_header: Some((base.block_num(), *base.block_id())),
         })
     }
 
@@ -457,6 +489,7 @@ impl ForkDb {
         if info.header.blockNum <= state.prev_block_num {
             return Ok(());
         }
+        state.check_link(info.header.blockNum, &info.header.previous)?;
         state.maybe_advance();
         if let Some(new_consensus) = &info.header.newConsensus {
             check(state.next_producers.is_none(), crate::header_validation::CHANGE_PENDING)?;
@@ -514,6 +547,7 @@ impl ForkDb {
             }
         }
         state.prev_block_num = info.header.blockNum;
+        state.last_header = Some((info.header.blockNum, info.blockId));
         let block_num_key = psio::to_key(&info.header.blockNum);
         let database = Database::new(self.system_context.shared_database.clone(), state.revision.clone());
         let _session = database.start_write(self.writer.clone())?;
@@ -788,7 +822,18 @@ impl ForkDb {
         // gave must be the chain's, and a node must not end without it.
         let records = validator.records.clone();
         {
-            let chain_id = self.get_status(Some(revision.clone()))?.chainId;
+            let status = self.get_status(Some(revision.clone()))?;
+            // The last header given, if it is the snapshot's block or the
+            // one before it, is that block or the one it builds on.
+            if let (Some((last, last_id)), Some(head)) = (&validator.last_header, &status.head) {
+                let linked = if *last == head.header.blockNum {
+                    *last_id == head.blockId
+                } else {
+                    validator.check_link(head.header.blockNum, &head.header.previous).is_ok()
+                };
+                check(linked, &format!("{HEADER_DOES_NOT_LINK}{last}"))?;
+            }
+            let chain_id = status.chainId;
             match &records.first_block {
                 Some(first) => check(
                     read_light_header(first)?.blockId == chain_id,

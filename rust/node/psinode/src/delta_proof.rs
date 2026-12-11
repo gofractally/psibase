@@ -306,6 +306,9 @@ pub fn verify(chain: &ForkDb, genesis: &Checksum256, proof: &DeltaSetProof) -> R
                         record.reveal, state.prev_block_num
                     ));
                 }
+                // (the revealing block, if it is the next block after
+                // the last header of a change, builds on that header)
+                state.check_link(info.header.blockNum, &info.header.previous).map_err(text)?;
                 let named = DeltaSetRef { through: record.through, id: record.id };
                 if info.header.deltaSet.as_ref() != Some(&named) {
                     return Err(format!("the header of block {} does not name the delta set the proof is for", record.reveal));

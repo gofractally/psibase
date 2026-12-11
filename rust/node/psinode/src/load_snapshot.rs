@@ -493,7 +493,47 @@ fn read_footer_row(footer: &mut SnapshotFooter, key: &[u8], value: &[u8]) -> Res
     Ok(())
 }
 
-pub use psinode_native::fork_db::{is_block_data_of, NOT_BLOCK_DATA};
+pub use psinode_native::fork_db::{is_block_data_of, HEADER_DOES_NOT_LINK, NOT_BLOCK_DATA};
+
+/// The blocks the file gives are a chain wherever they are neighbours:
+/// each builds on the block before it if the log has that block (one the
+/// file gave or one the node had), and a block at the number of the
+/// state's head, or just before it, is that block or the one it builds
+/// on ([`HEADER_DOES_NOT_LINK`]). Blocks that are not neighbours cannot
+/// be held to one another: a header names only the block before it.
+fn verify_links(database: &Database, blocks: &[BlockNum], status: &StatusRow) -> Result<()> {
+    let header_of = |num: BlockNum| -> Result<Option<BlockInfo>> {
+        match native(database.kv_get_raw(DbId::BlockLog, &psio::to_key(&num)))? {
+            Some(row) => Ok(Some(BlockInfo::new(
+                psibase::stored_header(&row).map_err(|e| Refused(format!("block {num}: {e}")))?,
+            ))),
+            None => Ok(None),
+        }
+    };
+    for &num in blocks {
+        let Some(info) = header_of(num)? else {
+            return refuse(format!("Missing block {num}"));
+        };
+        if let Some(before) = num.checked_sub(1).map(header_of).transpose()?.flatten() {
+            if before.blockId != info.header.previous {
+                return refuse(format!("{HEADER_DOES_NOT_LINK}{}", num - 1));
+            }
+        }
+        if let Some(head) = &status.head {
+            let linked = if num == head.header.blockNum {
+                info.blockId == head.blockId
+            } else if num.checked_add(1) == Some(head.header.blockNum) {
+                info.blockId == head.header.previous
+            } else {
+                true
+            };
+            if !linked {
+                return refuse(format!("{HEADER_DOES_NOT_LINK}{num}"));
+            }
+        }
+    }
+    Ok(())
+}
 
 /// C++ `read`: every row of the file, into the database.
 fn read_rows(
@@ -927,6 +967,7 @@ pub fn load_snapshot(system_context: &Rc<SystemContext>, bytes: &[u8], notes: &m
         }
         None => verify_chain_id(&database, &blocks, &new_status)?,
     }
+    verify_links(&database, &blocks, &new_status)?;
     verify_state(&database, &new_status)?;
     verify_headers(&database, &mut subjective, &mut validator, &blocks, &new_status)?;
     if validator.state.current != new_status.consensus.current {

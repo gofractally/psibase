@@ -598,6 +598,52 @@ fn a_file_takes_into_the_nodes_own_database_only_the_data_of_its_blocks() {
     assert!(accepted.is_empty(), "files that were accepted: {accepted:#?}");
 }
 
+fn does_not_link(num: u32) -> String {
+    format!("a header of the snapshot does not link to the block after it: block {num}")
+}
+
+/// The blocks a file gives that are neighbours are a chain, up to the
+/// block the file's state is the state of: a block between two changes of
+/// the producers that is replaced by a made-up one (the right number, the
+/// right consensus state, no signature anybody checks) refuses the file
+/// (gofractally/psibase#2502).
+#[test]
+fn a_file_with_a_block_that_does_not_link_to_the_next_is_refused() {
+    let Some(corpus) = corpus() else { return };
+    record_log();
+    let original = SnapshotFile::read(&corpus.join("single/a.snapshot")).unwrap();
+    let head = file_head(&original);
+    let nums: Vec<u32> = rows_of(&original, BLOCK_LOG).iter().map(|(key, _)| u32::from_be_bytes(key[..].try_into().unwrap())).collect();
+    assert!(nums.windows(2).all(|pair| pair[1] == pair[0] + 1), "the file has every block");
+    // a block in the middle that changes nothing, and the last one
+    let quiet = |num: u32| {
+        let (_, value) = &rows_of(&original, BLOCK_LOG)[(num - nums[0]) as usize];
+        psibase::exact_pssz::<psibase::Block>(value).unwrap().header.newConsensus.is_none()
+    };
+    let middle = (70..90).find(|&num| (num - 1..=num + 1).all(quiet)).expect("a quiet block");
+    let last = *nums.last().unwrap();
+    assert!(last == head.header.blockNum || last + 1 == head.header.blockNum);
+    for num in [middle, last] {
+        let mut file = original.clone();
+        let row = file
+            .rows
+            .iter_mut()
+            .find(|row| row.db == BLOCK_LOG && row.key == num.to_be_bytes())
+            .expect("the block");
+        let mut block: psibase::Block = psibase::exact_pssz(&row.value).unwrap();
+        block.header.eventMerkleRoot[0] ^= 1;
+        row.value = psio::to_pssz(&block);
+        let dir = tempfile::tempdir().unwrap();
+        let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
+        let refused = match load_bytes(&system_context, &file.to_bytes()) {
+            Ok(_) => panic!("block {num} made up: the file was accepted"),
+            Err(refused) => refused,
+        };
+        assert_eq!(refused.0, does_not_link(num), "block {num} made up");
+        assert_empty(dir.path(), system_context, &shared, "a made-up block");
+    }
+}
+
 /// With the stored fixtures alone: a reduced snapshot file has lost rows,
 /// so its rows do not hash to its signed checksum.
 #[test]
@@ -946,6 +992,32 @@ fn own_block_data_row() -> (Vec<u8>, Vec<u8>) {
     (psio::to_key(&psibase::block_data_key(&id)), psio::to_pssz(&row))
 }
 
+/// Puts a made-up header after the first header (above block 2) that
+/// announces a change of the producers: the next number, the consensus
+/// state a header there has, a `previous` that is no block's. Returns
+/// the number of the header it follows.
+fn made_up_header(messages: &mut Vec<Message>) -> u32 {
+    for at in 0..messages.len() {
+        let Message::BlockHeader(given) = &messages[at] else { continue };
+        let block: psibase::SignedBlock = given.block.decode().unwrap();
+        let header = &block.block.header;
+        if header.blockNum <= 2 || header.newConsensus.is_none() {
+            continue;
+        }
+        let num = header.blockNum;
+        let mut made_up = header.clone();
+        made_up.blockNum = num + 1;
+        made_up.previous = [9; 32];
+        made_up.newConsensus = None;
+        made_up.authCode = None;
+        let signed = psibase::SignedBlock { block: psibase::Block::header_only(made_up), signature: Vec::new(), auxConsensusData: None };
+        let message = Message::BlockHeader(psinode_net::BlockHeaderMessage { block: psio::pssz::Nested::unchecked(psio::to_pssz(&signed)) });
+        messages.insert(at + 1, message);
+        return num;
+    }
+    panic!("no header that announces a change");
+}
+
 /// A part of the node's own database with one row, after the first part
 /// of the transfer.
 fn own_part(messages: &mut Vec<Message>, (key, value): (Vec<u8>, Vec<u8>)) {
@@ -1152,6 +1224,21 @@ fn a_changed_transfer_is_refused() {
     for (name, change, row) in own_rows {
         cases.push((name, change, not_block_data(&row().0)));
     }
+    // Headers that are neighbours are a chain (gofractally/psibase#2502):
+    // a made-up header after the one that announces a change, with the
+    // consensus state a header there has.
+    {
+        let mut messages: Vec<Message> = recording
+            .from_sender
+            .iter()
+            .filter_map(|frame| match psinode_net::decode_frame(frame) {
+                Ok(Frame::Native(message)) => Some(message),
+                _ => None,
+            })
+            .collect();
+        let after = made_up_header(&mut messages);
+        cases.push(("a made-up header after one that was given", |m| drop(made_up_header(m)), does_not_link(after)));
+    }
     for (name, change, reason) in cases {
         let reason = reason.as_str();
         let mut messages: Vec<Message> = recording
@@ -1205,6 +1292,15 @@ fn a_changed_transfer_is_refused() {
 /// they announce is committed to by the `consensusState` of the header
 /// that ends the change); a changed signature there is stored in the block
 /// log. See NOTES.md, "In the C++".
+///
+/// What holds the headers themselves, without a signature: headers that
+/// are neighbours are a chain, to the block the validator starts from and
+/// to the snapshot's block (gofractally/psibase#2502;
+/// `a_changed_transfer_is_refused`, "a made-up header after one that was
+/// given"). A signature is no part of a header's id, so the changes this
+/// test makes break no link. Still open: a header with no neighbour among
+/// those given (SNAPSHOT-AND-BLOCKLOG.md, the table of what binds each
+/// header).
 #[test]
 fn which_header_signatures_the_light_validator_checks() {
     let Some(corpus) = corpus() else { return };
