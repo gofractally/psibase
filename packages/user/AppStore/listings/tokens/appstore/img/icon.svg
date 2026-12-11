@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="Wallet">
+<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#46dd9c"/><stop offset="1" stop-color="#0f9f68"/></linearGradient></defs>
+<rect width="120" height="120" fill="url(#g)"/>
+<rect x="33" y="30" width="54" height="20" rx="8" fill="#fff" opacity=".55"/><rect x="24" y="40" width="72" height="50" rx="12" fill="#fff"/><rect x="68" y="56" width="28" height="18" rx="9" fill="#12a56c"/><circle cx="79" cy="65" r="4" fill="#fff"/>
+</svg>

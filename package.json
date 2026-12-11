@@ -21,6 +21,7 @@
             "packages/user/Tokens/ui",
             "packages/user/Escrow/ui",
             "packages/user/Ipfs/ui",
+            "packages/user/AppStore/ui",
             "packages/user/Bridge/ui",
             "packages/user/Contacts/ui",
             "packages/user/Profiles/ui",

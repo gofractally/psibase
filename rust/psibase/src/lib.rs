@@ -1,5 +1,6 @@
 mod account_number;
 pub mod app_folder;
+pub mod app_profile;
 mod action_template;
 mod actions;
 mod auth;

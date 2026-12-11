@@ -439,3 +439,11 @@ The Deploy button in Files; compressed code (#2480); the dependency check;
 the removal of `stageCode`/`setCodeStaged` (the package installer still
 uses them); what Packages becomes; deploying without signing in as the
 app's account (#2481).
+
+## The app's listing in the store
+
+A folder may also hold what the app store shows of the app: `profile.json`
+(name, one line, category, links) and `appstore/` (`listing.md`,
+`img/icon.svg`, `img/screenshot-1.png` …). The format, and how an app gets
+listed after a deploy (`psibase files list`), are in
+`../AppStore/STORE.md`. Deploy does nothing with these files.
