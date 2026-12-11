@@ -64,6 +64,27 @@ namespace psibase
       WasmCache(uint32_t cacheSize, std::shared_ptr<NativeAotCache> artifacts);
       /// Tests only: the node's rule over an engine cache the caller made.
       WasmCache(const vm::Engine& engine, std::shared_ptr<vm::Cache> cache);
+      /// A cache whose modules count gas, for what runs services under a
+      /// gas limit (index threads 1 to 3). Gas is the engine's count of the
+      /// wasm operators that run (wasmtime's fuel: one for each operator
+      /// but nop, drop, block and loop, and one for each byte of a bulk
+      /// memory operator), looked at where the engine looks at it (the head
+      /// of a loop, the entry of a function): the vectors both nodes are
+      /// held to are rust/node/psizam/tests/engine-data/gas-vectors.txt. A
+      /// service entered through this cache has the gas its
+      /// TransactionContext holds (TransactionContext::fuel) and stops
+      /// when that is used up.
+      ///
+      /// Such a module is other code than any other cache makes of the
+      /// same service: it is compiled by engines of its own and stored
+      /// under a key of its own. Every other execution (transactions,
+      /// proofs, queries) runs the code it always ran.
+      ///
+      /// Throws if the selected engine cannot count gas (only wasmtime can).
+      static WasmCache metered(uint32_t                        cacheSize,
+                               std::shared_ptr<NativeAotCache> artifacts = nullptr);
+      /// Whether the modules of this cache count gas (WasmCache::metered).
+      bool isMetered() const;
       WasmCache(const WasmCache&);
       WasmCache(WasmCache&&);
       ~WasmCache();
