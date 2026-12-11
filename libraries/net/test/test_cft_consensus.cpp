@@ -206,6 +206,52 @@ TEST_CASE("cft a leader that leaves is replaced at once", "[cft]")
    CHECK(after.blockNum > head.blockNum);
 }
 
+// A node that is told to stop waits for nothing: its consensus leaves no
+// timer waiting. psinode's context ends when it has nothing left to wait
+// for, so a timer that is left holds the process until it expires. (Noah's
+// gate, part 4: a node took 7.6 to 10 seconds to exit after it was told to
+// stop while blocks were moving.) The blocks of the leader still arrive at
+// the nodes that stopped first, and start no wait again.
+TEST_CASE("cft a node that is told to stop leaves no timer waiting", "[cft][leave]")
+{
+   TEST_START(logger);
+
+   boost::asio::io_context ctx;
+   NodeSet<node_type>      nodes(ctx);
+
+   setup<CftConsensus>(nodes, {"a", "b", "c"});
+   runFor(ctx, 30s);
+
+   auto        head    = nodes[0].chain().get_head_state()->info.header;
+   auto        leader  = head.producer;
+   std::size_t leading = 0;
+   for (std::size_t i = 0; i < 3; ++i)
+      if (nodes[i].consensus().producer_name() == leader)
+         leading = i;
+   REQUIRE(nodes[leading].consensus().producer_name() == leader);
+   // (every node has something to wait for while it runs)
+   ctx.poll();
+   REQUIRE(!ctx.stopped());
+   ctx.restart();
+
+   for (std::size_t i = 0; i < 3; ++i)
+      if (i != leading)
+         nodes[i].async_shutdown();
+   runFor(ctx, 2s);
+   CHECK(nodes[leading].chain().get_head_state()->info.header.blockNum > head.blockNum);
+   nodes[leading].async_shutdown();
+   ctx.poll();
+   CHECK(ctx.stopped());
+   ctx.restart();
+   // Nor does what looks at the election timer again start a wait in a
+   // node that is stopping (a change of the producers that arrives while
+   // its connections are still open does).
+   for (std::size_t i = 0; i < 3; ++i)
+      nodes[i].consensus().randomize_timer();
+   ctx.poll();
+   CHECK(ctx.stopped());
+}
+
 // doc/consensus/state-deltas.md, section 1, rule 6: a leader that cannot
 // start a block makes none, stays up and tries again at each block time,
 // whatever the error. It says so at the first failure and then after 1,
