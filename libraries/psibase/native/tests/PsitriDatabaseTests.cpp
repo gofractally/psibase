@@ -3322,6 +3322,64 @@ TEST_CASE("the databases of index threads 1 to 3 are parts of a block's state",
    }
 }
 
+// A database of an index thread that had rows and lost them all: what the
+// entry of the block holds of it. No consensus byte hangs on it (the
+// database reads empty either way, and both nodes decide by the same test
+// of the tree); this says what is stored.
+TEST_CASE("the part of an events database that lost all its rows", "[storage][psitri][events]")
+{
+   namespace layout = psibase::storage::layout;
+   auto       path  = directory("events-emptied");
+   const auto first = blockId(1), second = blockId(2), third = blockId(3);
+   auto       idBytes = [](const Checksum256& id)
+   {
+      layout::BlockIdBytes result;
+      std::memcpy(result.data(), id.data(), result.size());
+      return result;
+   };
+   {
+      SharedDatabase shared(path, config, psibase::storage::open_mode::create_new);
+      auto           writer = shared.createWriter();
+      auto           one    = revision(shared, writer, first, blockId(0), "block-1");
+      shared.setHead(*writer, one);
+      // Block 2 has a row in events1, block 3 removes it
+      ConstRevisionPtr two;
+      {
+         Database db(shared, one);
+         auto     session = db.startWrite(writer);
+         put(db, DbId::events1, "thread-1");
+         two = session.writeRevision(second);
+      }
+      {
+         Database db(shared, two);
+         auto     session = db.startWrite(writer);
+         db.kvRemoveRaw(DbId::events1, span("contract"));
+         CHECK(value(db, DbId::events1) == "<missing>");
+         shared.setHead(*writer, session.writeRevision(third));
+      }
+      Database db(shared, shared.getHead());
+      auto     reading = db.startRead();
+      CHECK(value(db, DbId::events1) == "<missing>");
+      CHECK(!db.kvGreaterEqualRaw(DbId::events1, span(""), 0));
+   }
+   psibase::storage::database raw(path / "state", config, psibase::storage::open_mode::read_write);
+   auto                       s   = raw.start_write_session();
+   auto                       top = s->get_top_root();
+   // Whether the block's entry has the key of the part at all
+   auto stored = [&](const Checksum256& id)
+   {
+      const auto        part = layout::blockPartKey(idBytes(id), layout::eventIndex(1));
+      std::vector<char> key{part.begin(), part.end()}, found;
+      return s->get_greater_equal(top, key, &found, nullptr) && found == key;
+   };
+   CHECK(!stored(first));
+   CHECK(stored(second));
+   // The tree of a database whose last row was removed is the null tree:
+   // the entry of that block has no key of the part, as the entry of a
+   // block whose database never had a row.
+   CHECK(!stored(third));
+}
+
 TEST_CASE("the signed state checksum has the roots of the events databases when one has a row",
           "[storage][psitri][events]")
 {
