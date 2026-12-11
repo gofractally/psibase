@@ -17,6 +17,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -36,6 +37,166 @@ namespace psibase
    inline constexpr std::uint32_t maxCannotFailEventValue = 1024;
    /// `flags` of indexEvent: the request is a tombstone and has no value.
    inline constexpr std::uint32_t indexTombstone = 1;
+
+   /// The database of index thread `thread` (1 to 3).
+   constexpr DbId eventsDb(std::uint32_t thread)
+   {
+      return static_cast<DbId>(static_cast<std::uint32_t>(DbId::events1) + thread - 1);
+   }
+   /// The index thread (1 to 3) whose database `db` is; none for any other
+   /// database.
+   constexpr std::optional<std::uint32_t> eventsThread(DbId db)
+   {
+      const auto first = static_cast<std::uint32_t>(DbId::events1);
+      const auto n     = static_cast<std::uint32_t>(db);
+      if (n >= first && n < first + numIndexThreads - 1)
+         return n - first + 1;
+      return std::nullopt;
+   }
+
+   /// One index request, as the block that holds it numbers it: what a
+   /// transaction's indexEvent call made.
+   struct IndexRequest
+   {
+      /// The request's number in its block, from 0.
+      std::uint32_t eventNum = 0;
+      /// The service that made it.
+      AccountNumber emitter;
+      /// The index service it is for.
+      AccountNumber service;
+      /// The gas it states: what its event may use. 0 on the thread of the
+      /// services that cannot fail.
+      std::uint64_t     gas = 0;
+      std::vector<char> key;
+      /// Absent for a tombstone.
+      std::optional<std::vector<char>> value;
+      friend bool operator==(const IndexRequest&, const IndexRequest&) = default;
+   };
+
+   /// What an indexEvent call must be whatever the block holds: the first
+   /// of the two parts of the rule of which calls are refused (the second,
+   /// which needs the block, is BlockContext::emitIndexEvent). The lengths
+   /// are those of the call's arguments; the value's is held to its limit
+   /// for a tombstone too. Why the call is refused; none if it is not. The
+   /// Rust node's twin is index_threads::check_index_request; both are held
+   /// to rust/node/psinode-native/tests/data/index-refusal-vectors.txt,
+   /// where the set of refused calls is consensus and the texts are not.
+   std::optional<std::string> indexRequestRefusal(std::uint32_t thread,
+                                                  std::uint64_t gas,
+                                                  std::uint32_t keyLen,
+                                                  std::uint32_t valueLen,
+                                                  std::uint32_t flags);
+
+   /// What a host function costs an index service, in gas, and which host
+   /// functions an index service may call at all
+   /// (rust/node/psinode-native/INDEX-THREADS.md, "Host calls"; the Rust
+   /// node's twin is src/index_gas.rs). The engine counts one gas for a
+   /// call to a host function, whatever the host then does. So that an
+   /// event's stated gas bounds its time, the node takes more: a fixed
+   /// amount for the call and an amount for each byte the call reads or
+   /// writes. The amounts decide which events fail: they are consensus,
+   /// and they are all here. On the thread of the services that cannot
+   /// fail nothing is counted, and the same functions are refused.
+   namespace index_gas
+   {
+      /// For any host function an index service may call: what the call
+      /// costs besides its bytes.
+      inline constexpr std::uint64_t hostCall = 500;
+      /// For a call that reads or writes the database (kvPut, kvRemove,
+      /// kvGet, kvGreaterEqual, kvLessThan, kvMax): in place of hostCall.
+      inline constexpr std::uint64_t databaseCall = 5'000;
+      /// For each byte of a key or a value that a database call is given
+      /// or finds, and for each byte any other call copies in or out.
+      inline constexpr std::uint64_t hostByte = 1;
+      /// For each byte sha256 is given, in place of hostByte.
+      inline constexpr std::uint64_t sha256Byte = 20;
+
+      /// What an index service's call of a host function is held to.
+      struct Rule
+      {
+         /// The call fails, and with it the event.
+         bool refused = true;
+         /// Otherwise: this much gas, and its bytes.
+         std::uint64_t gas = 0;
+         friend bool   operator==(const Rule&, const Rule&) = default;
+      };
+      struct NamedRule
+      {
+         std::string_view name;
+         Rule             rule;
+      };
+      inline constexpr Rule charged(std::uint64_t gas)
+      {
+         return {false, gas};
+      }
+      /// The rule for every host function, by the name a module imports
+      /// it by.
+      inline constexpr NamedRule rules[] = {
+          // What the event was given, and what it leaves
+          {"getCurrentAction", charged(hostCall)},
+          {"getResult", charged(hostCall)},
+          {"getKey", charged(hostCall)},
+          {"setRetval", charged(hostCall)},
+          {"writeConsole", charged(hostCall)},
+          {"abortMessage", charged(0)},
+          // Its own database: the standard database of a service, opened
+          // as every service's library opens it (a call to db::open, which
+          // the node answers itself, then importHandles). No other call is
+          // answered.
+          {"call", charged(hostCall)},
+          {"importHandles", charged(hostCall)},
+          {"kvOpenAt", charged(hostCall)},
+          {"kvClose", charged(hostCall)},
+          {"kvPut", charged(databaseCall)},
+          {"kvRemove", charged(databaseCall)},
+          {"kvGet", charged(databaseCall)},
+          {"kvGreaterEqual", charged(databaseCall)},
+          {"kvLessThan", charged(databaseCall)},
+          {"kvMax", charged(databaseCall)},
+          // The root, for a service that cannot fail (nothing is counted
+          // there)
+          {"indexSetRoot", charged(hostCall)},
+          // A hash: sha256Byte for each byte of its input, not hostByte,
+          // and nothing for the 32 bytes it writes
+          {"sha256", charged(hostCall)},
+          // Everything else: other services, the clock, chance, this
+          // node's own limits and stores, the network, and the events a
+          // transaction makes (no database by its number, whatever the
+          // service's flags)
+          {"kvOpen", {}},
+          {"exportHandles", {}},
+          {"kvGetStorageUsage", {}},
+          {"clockTimeGet", {}},
+          {"getRandom", {}},
+          {"setMaxCpuTime", {}},
+          {"checkoutSubjective", {}},
+          {"commitSubjective", {}},
+          {"abortSubjective", {}},
+          {"socketOpen", {}},
+          {"socketSend", {}},
+          {"socketSetFlags", {}},
+          {"socketSubscribe", {}},
+          {"readFile", {}},
+          {"fileAppend", {}},
+          {"fileCommit", {}},
+          {"fileRemove", {}},
+          {"fileSize", {}},
+          {"fileRead", {}},
+          {"emitEvent", {}},
+          {"indexEvent", {}},
+          {"indexGasStated", {}},
+          {"eventsRegion", {}},
+          {"eventsWait", {}},
+      };
+      /// A name that is not in the list is refused.
+      constexpr Rule rule(std::string_view name)
+      {
+         for (const auto& known : rules)
+            if (known.name == name)
+               return known.rule;
+         return {};
+      }
+   }  // namespace index_gas
 
    /// What a chain sets for its index threads: one row of the native
    /// database, table indexConfigTable. Absent: the defaults below. Its form

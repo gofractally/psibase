@@ -1,5 +1,7 @@
 #include <psibase/indexRequests.hpp>
 
+#include <psibase/UiEvent.hpp>
+
 #include <psio/key.hpp>
 #include <psio/pssz.hpp>
 
@@ -29,6 +31,36 @@ namespace psibase
          return "IndexConfigRow has incorrect key";
       if (row.maxCannotFailEventsPerBlock > maxBlockIndexEvents)
          return "maxCannotFailEventsPerBlock is more than the index requests a block may hold";
+      return std::nullopt;
+   }
+
+   std::optional<std::string> indexRequestRefusal(std::uint32_t thread,
+                                                  std::uint64_t gas,
+                                                  std::uint32_t keyLen,
+                                                  std::uint32_t valueLen,
+                                                  std::uint32_t flags)
+   {
+      if (flags > indexTombstone)
+         return "unknown index request flags";
+      if (thread >= numIndexThreads)
+         return "no such index thread";
+      // (the database of thread 0 is the history index's)
+      if (thread == 0)
+         return "index thread 0 takes no index requests";
+      if (keyLen > maxIndexKey)
+         return "index request key too long";
+      if (valueLen > maxUiEventSize)
+         return "index request value too large";
+      // The work of a service that cannot fail is bounded by the number
+      // of its events and by their size: the same on every node.
+      if (thread == cannotFailIndexThread && valueLen > maxCannotFailEventValue)
+         return "index request value exceeds MAX_CANNOT_FAIL_EVENT_VALUE (" +
+                std::to_string(maxCannotFailEventValue) +
+                "): the value of an index request to the services that cannot fail";
+      // The thread of the services that cannot fail takes no gas: its
+      // events are limited by their number.
+      if (thread == cannotFailIndexThread && gas != 0)
+         return "an index request to the thread of the services that cannot fail states no gas";
       return std::nullopt;
    }
 
