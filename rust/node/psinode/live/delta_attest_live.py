@@ -215,7 +215,12 @@ class Live(delta_join_live.Live):
         self.check(status == 200, 'keys: b proves its own: %s' % status)
 
     def set_keyed(self, node, producers, signed_by):
-        """setConsensus (BFT) signed with the keys of the claims `signed_by`."""
+        """setConsensus (BFT) signed with the keys of the claims `signed_by`.
+        First each producer registers its key as a candidate, with the
+        proof of the node that holds it (psinode.py, register_candidates):
+        the Producers service takes no key into a set without one."""
+        node.api().register_candidates(producers, provers=[n.api() for n in self.nodes if n.running()],
+                                       keys=[self.signers[c['rawData']] for c in signed_by])
         return node.api().push_action('producers', 'producers', 'setConsensus',
                                       {'consensus': {'BftConsensus': {'producers': producers}}},
                                       keys=[self.signers[c['rawData']] for c in signed_by])

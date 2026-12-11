@@ -1173,6 +1173,8 @@ class Live(cc.Capture):
                             extra_args=argv, start=start,
                             started_producers=cluster.started_producers)
         cluster.nodes[name] = node
+        # (set_producers asks the nodes of the cluster to prove their keys)
+        node.cluster = cluster
         node.psibase = self.psibase
         node.is_rust = True
         self.record_pushes(node)

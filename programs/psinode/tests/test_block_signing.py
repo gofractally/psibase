@@ -1,6 +1,6 @@
 #!/usr/bin/python
 
-from psinode import Cluster, verifier_for
+from psinode import Cluster, TransactionError, verifier_for
 from predicates import *
 import testutil
 import unittest
@@ -20,23 +20,18 @@ class TestBlockSigning(unittest.TestCase):
         print("booting chain")
         prods[0].boot(packages=['Minimal', 'Explorer', 'AuthSig'])
 
-        print("Setting up automatic reconnection")
-        with prods[3].get('/config', service='x-admin') as reply:
-            reply.raise_for_status()
-            cfgd = reply.json()
-        print(cfgd)
-        cfgd["peers"] = [prods[0].socketpath, prods[1].socketpath, prods[2].socketpath]
-        print(cfgd)
-        with prods[3].put('/config', service='x-admin', headers={'Content-Type': 'application/json'}, json=cfgd) as reply:
-            reply.raise_for_status()
-
         print("setting producers")
-        # A key that no node holds
+        # A key that no node holds: nobody can prove it, so its producer
+        # cannot register it as a candidate's key, and the Producers
+        # service takes no key into a set that its holder has not proven
+        # (regCandidate).
         unowned_key = "3059301306072a8648ce3d020106082a8648ce3d0301070342000457ba94147759d2ec5691a669da54ccb7e6a2852fad0cbcc31814b20cdf3e995966e680f22c3f57ee7386ffe7d14fead13757d52db02a95b563ae0932f17fbe27"
-        prods[0].set_producers([prods[0], prods[1], prods[2], {"name":prods[3].producer,"auth":{"service":verifier_for(bytes.fromhex(unowned_key)), "rawData":unowned_key}}], 'bft')
-
-        prods[3].wait(producers_are(prods))
-        prods[3].wait(new_block(), timeout=20)
+        with self.assertRaises(TransactionError) as refused:
+            prods[0].set_producers([prods[0], prods[1], prods[2], {"name":prods[3].producer,"auth":{"service":verifier_for(bytes.fromhex(unowned_key)), "rawData":unowned_key}}], 'bft')
+        self.assertIn('The key of %s is not one it registered with a proof' % prods[3].producer, str(refused.exception))
+        # The producers are as they were, and the chain goes on
+        self.assertEqual(prods[0].get_producers(), ([prods[0].producer], []))
+        prods[0].wait(new_block(), timeout=20)
 
     @testutil.psinode_test
     def test_verify_wasm_config_pass(self, cluster):
