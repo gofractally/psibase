@@ -159,6 +159,14 @@ approves (a staged transaction the producers accept).
   account; `add` deletes that row. Nothing else is written.
 - The package's list: `tokens`, `ipfs`, `appstore`, `profiles`, `vserver`,
   `contacts`.
+- A pre-added app does not have to be listed: the dock draws it by its account (and a name of its
+  own, if it has one) until its listing is true.
+
+## The store's own site
+
+Kept in Files (`site-store = "files"`), not in Sites: `site-settings/_spa` and `_csp` (framed by the
+dock only; frames the supervisor and the vault). The page draws no header of its own, takes the
+account from the dock, and follows the person's appearance (`/common/preferences.js`).
 
 ### Featured apps
 
@@ -186,11 +194,15 @@ The (i) beside the mark on the app's page says it in a sentence.
 At `appstore.<network>`, to a session of that host or to a visitor where
 the network lets visitors in:
 
-- GraphQL: `categories`, `featured`, `apps(category, search, first, after)` (by name;
+- Queries, served as pql (`serve_pql`; the service holds no GraphQL server. GraphQL text POSTed to
+  `/graphql` is compiled to pql by the network's proxy, which is how the page and the plugin ask):
+  `categories`, `featured`, `apps(category, search, first, after)` (by name;
   `search` is the start of a name; at most 48 at a time), `app(account)`
   (the card, the developer's Profile name, control, the description, the
   screenshots there are, works-with, the source link, the terms' text, and whether the asker has the
-  app), `myApps` (the asker's own apps: only to the asker), `preAdded`.
+  app), `myApps` (the asker's own apps: only to the asker), `myCards` (the same apps as cards, in the
+  account's order, for a dock to draw; an app that is added but not listed is a card with an empty
+  name; the client plugin's `my_apps`), `preAdded`. An account is text in every answer.
 - `GET /listing/<app>/icon`, `/listing/<app>/banner` and `/listing/<app>/shot/<n>`: the pictures of
   a listing that is true, from the listed folder, by the fixed names above
   only. Sent as the picture the name says, with `nosniff` and a sandbox

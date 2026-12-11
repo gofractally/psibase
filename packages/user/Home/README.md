@@ -684,6 +684,45 @@ Each with the alternative that was not taken.
     `unseal` go to the one supervisor on that page's channel (the dock's
     hello says `carries: ["seal"]`).
 
+36. **Which apps are in a dock is the app store's answer, and the landing
+    page is the store's front** (2026-12-11; the owner: "the app store is
+    what puts an app in a dock"). `ui/src/store.ts` (the rules, tested
+    apart) and the "store" part of `main.ts`. THE DOCK'S LIST is
+    `appstore`'s `my_apps` for the account: the apps the network pre-adds
+    plus the ones the account added, in the account's order, each with the
+    name and picture of its listing. It is asked on the store's own
+    channel (`carry.ask("appstore", "my_apps")`, decision 17: the dock
+    opens a channel as that app's view), so "signed in to Home" is enough
+    and no app is opened to learn it. The last answer is kept on the
+    device per account (`home.dock.v1`) and is the first picture of the
+    next load; the store's answer replaces it. FAVOURITES are chosen only
+    among those apps; a favourite that is no longer in the dock is not
+    drawn (and not forgotten: adding the app again brings it back).
+    THE LANDING PAGE under the account's own apps is discovery: the
+    store's categories, its featured apps and its list, each row with
+    "Add" (one call, `add`, on the same channel; the dock redraws on the
+    store's `changed`) or "Open". A row's name opens the store's page of
+    that app in the frame. "All apps" in the panel is the account's apps
+    and one row, "Get more apps", which opens the store. PICTURES are the
+    store's own door for a listing's picture, asked through the dock
+    (`/proxy/appstore/listing/<app>/icon`): the dock's session serves it,
+    so a gated network needs no exception. A picture that fails is the
+    app's letter. AN APP THAT IS PRE-ADDED BUT NOT LISTED (today: the apps
+    whose site is still in Sites) is in the dock by its account, named
+    from the network's `apps.txt`. WITH THE STORE ON A NETWORK THE STORE
+    ALONE DECIDES: `apps.txt` then only names things, it puts nothing in
+    a dock. The branch that draws the dock from `apps.txt` when the store
+    is NOT installed is temporary and marked so in `main.ts`; it goes when
+    every network this dock is installed on has the store.
+    The worker (decision 29) keeps none of this: `/proxy/...` and the
+    store's queries are never cached.
+    ALTERNATIVES NOT TAKEN: (a) the dock reading the store's query
+    service itself through `/proxy`: answered as nobody, so it cannot say
+    whose apps; (b) "All apps" opening the store's page instead of a list:
+    one more load to reach an app the person already has; (c) an
+    exception in the gate for the store's pictures: the dock's own session
+    already serves them.
+
 ## Installed as an app: what a person meets
 
 - **Chromium (Android, desktop).** After the welcome, once: "Install
