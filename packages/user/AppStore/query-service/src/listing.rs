@@ -297,7 +297,7 @@ pub fn serve(request: &HttpRequest) -> Option<HttpReply> {
             }
             return Some(HttpReply { status: 200, contentType: "image/svg+xml".into(), body: text.into_bytes().into(), headers: headers(&tag) });
         }
-        ("shot", Some(n)) => match n.parse::<u32>().ok().filter(|number| (1..=MAX_SHOTS).contains(number) && number.to_string() == n).and_then(|n| shot(&row, n)) {
+        ("shot", Some(n)) => match n.parse::<u32>().ok().filter(|number| number.to_string() == n && shots(&row).contains(number)).and_then(|n| shot(&row, n)) {
             Some(found) => found,
             None => return Some(not_found()),
         },

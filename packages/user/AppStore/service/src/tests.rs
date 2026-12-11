@@ -315,7 +315,7 @@ fn the_queries_give_cards_a_page_and_pictures_and_say_how_each_account_is_contro
     assert_eq!(app["mine"], false);
     assert_eq!(ask(&chain, Some(alice), &query("todo"))["data"]["app"]["mine"], true);
     assert_eq!(ask(&chain, Some(tally), &query("todo"))["data"]["app"]["mine"], false);
-    assert_eq!(ask(&chain, None, &query("owned"))["data"]["app"]["control"], serde_json::json!({ "kind": "other", "owner": "alice", "service": "auth-delegate" }));
+    assert_eq!(ask(&chain, None, &query("owned"))["data"]["app"]["control"], serde_json::json!({ "kind": "other", "owner": "alice", "service": "auth-delg" }));
 
     // An app with no listing files shows what its row has.
     let app = &ask(&chain, None, &query("bare"))["data"]["app"];

@@ -10,9 +10,9 @@ const SIZES = { card: "size-16 text-2xl", banner: "size-20 text-3xl", page: "siz
  * (an <img>): an icon's file is never put into the page.
  */
 export const AppIcon = ({ name, icon, size }: { name: string; icon: string; size: keyof typeof SIZES }) => (
-    <span className="store-icon-wrap">
+    <span className="store-icon-wrap leading-none">
         {icon ? (
-            <img src={icon} alt="" decoding="async" className={`store-icon bg-muted ${SIZES[size]}`} />
+            <img src={icon} alt="" decoding="async" className={`store-icon bg-muted block ${SIZES[size]}`} />
         ) : (
             <span aria-hidden className={`store-icon bg-muted text-muted-foreground flex items-center justify-center font-semibold ${SIZES[size]}`}>
                 {(name.trim()[0] ?? "?").toUpperCase()}

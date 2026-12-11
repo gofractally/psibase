@@ -176,7 +176,7 @@ service from the chain, never taken from the developer:
 | uses `auth-sig`, and its owner key and its active key are the same key | nothing |
 | uses `auth-none` (a check that always fails: nobody can sign as it) | a robot |
 | uses `auth-sig`, and its owner key and its active key differ | a lock |
-| uses `auth-delegate` | "other": the page names the account that owns it |
+| uses `auth-delg` (the auth-delegate service) | "other": the page names the account that owns it |
 | anything else (`auth-any`, `auth-dyn`, `auth-recover`, an auth service of somebody's own, `auth-sig` with no keys stored) | "other": the page names the auth service |
 
 The (i) beside the mark on the app's page says it in a sentence.
