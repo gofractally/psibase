@@ -115,13 +115,13 @@ export type Legacy = {
      * `account`'s own preferences as its files keep them (the dock's sealed file, opened by the vault's frame), for
      * a page at its own address (./user-preferences.ts). Undefined: not to be had now. Optional.
      */
-    preferences?(account: string): Promise<Record<string, unknown> | undefined>;
+    preferences?(account: string, token: () => Promise<string | undefined>): Promise<Record<string, unknown> | undefined>;
     /**
      * A page at its own address (not under the dock, not the terminal) is `account`'s from now: where this device
      * keeps nothing of the account's preferences the frame's own page learns them (host-entry.ts), so that every
      * page of the network is drawn right from its first frame, WHATEVER LIBRARY THE APP WAS BUILT WITH. Optional.
      */
-    learn?(account: string): void;
+    learn?(account: string, token: () => Promise<string | undefined>): void;
 };
 
 type Page = {
@@ -402,7 +402,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         page.host = host;
         page.user = as;
         host.attach(page.channel);
-        if (as && page.channel.shell === undefined) legacy.learn?.(as);
+        if (as && page.channel.shell === undefined) legacy.learn?.(as, tokenOf(page.origin, as));
     };
     const couldNotStart = (page: Page) => (e: unknown) =>
         page.channel.send({
@@ -561,7 +561,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             // (common-lib preferences.ts). Only what every page is told anyway (the dock's hello says the same), and
             // only of the account this page's host runs as. Not for the terminal page.
             const user = page.host && page.channel.shell === undefined ? page.user : undefined;
-            const found = user && legacy.preferences ? await legacy.preferences(user).catch(() => undefined) : undefined;
+            const found = user && legacy.preferences ? await legacy.preferences(user, tokenOf(page.origin, user)).catch(() => undefined) : undefined;
             if (page.closed || page.user !== user) return;
             return post(found ? { kind: "user-preferences", id: request.id, ok: true, preferences: found } : { kind: "user-preferences", id: request.id, ok: false });
         }

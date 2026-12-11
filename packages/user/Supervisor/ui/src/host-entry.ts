@@ -83,10 +83,11 @@ const seal = async (op: "ks/seal" | "ks/open", account: string, app: string, nam
 };
 
 /** The account's preferences from its own files (host/user-preferences.ts): the file fetched, opened by the vault's frame. */
-const preferencesOfAccount = async (account: string) => {
+const preferencesOfAccount = async (account: string, token: () => Promise<string | undefined>) => {
     const [{ readPreferences }, { filesDoor }] = await Promise.all([import("./host/user-preferences"), import("./host/files-door")]);
     return readPreferences(account, {
-        file: filesDoor,
+        // (The signed-in user's token goes with the read: a gated node asks who reads.)
+        file: async (of, path, most) => filesDoor(of, path, most, await token().catch(() => undefined)),
         open: async (of, app, name, sealed) => {
             const said = await seal("ks/open", of, app, name, sealed);
             const data = said.ok ? (said.value as { data?: unknown } | undefined)?.data : undefined;
@@ -101,13 +102,13 @@ const preferencesOfAccount = async (account: string) => {
  * over what the device already has. A locked vault, no file: nothing is learnt and the next page tries again.
  */
 const learning = new Set<string>();
-const learn = (account: string) => {
+const learn = (account: string, token: () => Promise<string | undefined>) => {
     if (learning.has(account)) return;
     learning.add(account);
     void (async () => {
         const { lacksPreferences, learnPreferences } = await import("@psibase/common-lib");
         if (!lacksPreferences(account)) return;
-        const found = await preferencesOfAccount(account);
+        const found = await preferencesOfAccount(account, token);
         if (found) learnPreferences(account, found);
     })()
         .catch(() => undefined)

@@ -855,6 +855,12 @@ const takeSettings = () => {
     if (!who) return void keepPreferences(null);
     const as = who;
     const key = settingsKeyOf(who);
+    /** A change could not be put in the account's file now: the panel says the settings are on this device (till a later try succeeds). */
+    const notWritten = () => {
+        if (settings !== mine || !synced) return;
+        synced = false;
+        drawPanels();
+    };
     const mine = (settings = openSettings<HomeSettings>({
         account: who,
         app: DOCK_APP,
@@ -865,7 +871,15 @@ const takeSettings = () => {
         // THE VAULT'S TWO CALLS, through the one supervisor on the dock's own channel (carry.ts `seal`): the app is the
         // supervisor's word (the dock's origin), the account is this one, and no key comes here.
         seal: {
-            seal: async (plain) => fromHex(await carrying().seal("seal", SETTINGS_NAME, toHex(plain), as)),
+            seal: async (plain) => {
+                try {
+                    return fromHex(await carrying().seal("seal", SETTINGS_NAME, toHex(plain), as));
+                } catch (e) {
+                    // NOT SEALED (the vault is locked, or has no settings key until the passkey next opens it): as below.
+                    notWritten();
+                    throw e;
+                }
+            },
             open: async (sealed) => fromHex(await carrying().seal("unseal", SETTINGS_NAME, toHex(sealed), as)),
         },
         // THE FILE, `@<account>/apps/home/preferences` of the account's own files: the dock's client plugin asks the
@@ -881,15 +895,14 @@ const takeSettings = () => {
                 } catch (e) {
                     // NOT WRITTEN (the folder was ended in Files, no fuel, the node is away): the device's copy holds
                     // the change, the panel says where the settings are kept now, and nobody is asked anything.
-                    if (settings === mine && synced) {
-                        synced = false;
-                        drawPanels();
-                    }
+                    notWritten();
                     throw e;
                 }
                 // (Written: what the panel says of where the settings are kept is right the next time it is drawn.)
                 setTimeout(() => {
-                    if (settings === mine) synced = !mine.unwritten;
+                    if (settings !== mine || synced === !mine.unwritten) return;
+                    synced = !mine.unwritten;
+                    drawPanels();
                 }, 0);
             },
         },
