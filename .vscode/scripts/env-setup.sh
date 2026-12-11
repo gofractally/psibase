@@ -14,7 +14,7 @@ done
 [ ! -L "$WORKSPACE_ROOT/.envrc" ] && ln -sr "$WORKSPACE_ROOT/.vscode/.envrc" "$WORKSPACE_ROOT/.envrc"
 
 # Install dependencies and configure VSCode SDKs
-cd "$WORKSPACE_ROOT/packages"
+cd "$WORKSPACE_ROOT"
 yarn
 yarn dlx @yarnpkg/sdks vscode || echo "warning: yarn sdks generation failed; skipping"
 
