@@ -60,7 +60,7 @@ set(UI_PROJECTS
     user/Cli/ui:Cli_js
     user/Home/ui:Home_js
     user/Vault/ui:Vault_js
-    user/BtcWallet/ui:BtcWallet_js
+    ../apps/btc-wallet/site:BtcWallet_js
     user/CommonApi/common/packages/plugin-tester/ui:PluginTester_js
     user/Explorer/ui:Explorer_js
     user/Identity/ui:Identity_js

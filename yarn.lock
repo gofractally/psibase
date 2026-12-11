@@ -2033,9 +2033,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/btcwallet-ui@workspace:packages/user/BtcWallet/ui":
+"@psibase/btcwallet-ui@workspace:apps/btc-wallet/site":
   version: 0.0.0-use.local
-  resolution: "@psibase/btcwallet-ui@workspace:packages/user/BtcWallet/ui"
+  resolution: "@psibase/btcwallet-ui@workspace:apps/btc-wallet/site"
   dependencies:
     "@bitcoindevkit/bdk-wallet-web": "npm:0.4.0"
     "@noble/curves": "npm:^1.9.0"

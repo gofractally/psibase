@@ -1,0 +1,11 @@
+{
+    "name": "Bitcoin wallet",
+    "tagline": "Bitcoin wallet: your keys stay in your vault.",
+    "category": "financial",
+    "icon": "appstore/img/icon.svg",
+    "screenshots": [],
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/apps/btc-wallet",
+        "terms": "terms-of-service.md"
+    }
+}

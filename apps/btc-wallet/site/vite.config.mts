@@ -7,7 +7,7 @@ import {
     getSharedUIPlugins,
     verifyViteCache,
     warmList,
-} from "../../../vite.shared";
+} from "../../../packages/vite.shared";
 
 const appDirectory = path.resolve(__dirname);
 verifyViteCache(appDirectory);
