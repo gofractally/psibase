@@ -54,6 +54,14 @@ extern "C" {
     /// the head's state delta.
     pub fn commitStateWithDelta(chain_handle: u32, reference: *const u8, len: u32);
 
+    /// Called before a chain is opened at `path`: if the program does
+    /// not end with success (its start function returning, or
+    /// `proc_exit(0)`), then once every chain is closed a path that was
+    /// not there is removed with all in it, and from one that was there
+    /// every entry that was not in it is removed. Several paths may be
+    /// asked for.
+    pub fn removeOnFailure(path: *const u8, path_len: u32);
+
     /// The events (gofractally/psibase#2311) of the blocks finished since
     /// the last call: a packed `Vec<EmittedEvent>`, read with `getResult`.
     pub fn takeEvents(chain_handle: u32) -> u32;

@@ -687,6 +687,29 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
         },
     )?;
 
+    // Called before a chain is opened at `path`: if the program does not
+    // end with success, what it made at the path is removed once the
+    // chains are closed (main.rs). Noted here: whether there is anything
+    // at the path, and the names in it.
+    linker.func_wrap(
+        M,
+        "removeOnFailure",
+        |mut caller: Caller<'_, State>, path: u32, path_len: u32| -> HostResult<()> {
+            let span = check_span(memory_size(&mut caller), path, path_len)?;
+            let (memory, state) = memory_and_state(&mut caller);
+            let path = String::from_utf8_lossy(slice(memory, span)).into_owned();
+            let path = std::path::PathBuf::from(path);
+            // (Kept as an absolute path: the program may change nothing
+            // about where it runs, but what is removed is what was asked.)
+            let path = std::path::absolute(&path).unwrap_or(path);
+            let found = std::fs::symlink_metadata(&path)
+                .is_ok()
+                .then(|| crate::state::entries_of(&path));
+            state.remove_on_failure.push((path, found));
+            Ok(())
+        },
+    )?;
+
     linker.func_wrap(
         M,
         "cloneChain",

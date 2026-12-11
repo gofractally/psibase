@@ -41,6 +41,15 @@ pub fn execute(command: &str) -> i32 {
     unsafe { tester_raw::testerExecute(command.as_ptr(), command.len()) }
 }
 
+/// Asks the tester to remove what the program makes at `path` if the
+/// program does not end with success: called before a chain is opened
+/// there. A path that was not there is removed with all in it; from one
+/// that was there, every entry that was not in it. Several paths may be
+/// asked for.
+pub fn remove_on_failure(path: &str) {
+    unsafe { tester_raw::removeOnFailure(path.as_ptr(), path.len() as u32) }
+}
+
 /// Block chain under test
 #[derive(Debug)]
 pub struct Chain {
