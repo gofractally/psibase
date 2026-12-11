@@ -727,7 +727,24 @@ fn changed_code(entry: &Entry, current: &Checksum256) -> Option<(Vec<u8>, Checks
     Some((bytes, hash))
 }
 
-pub fn deploy(sender: AccountNumber, folder: &str, code: Vec<crate::CodeFile>, site: Option<&str>) -> Vec<u8> {
+/// What `names` name under the stored folder `top`: one read for each name.
+fn entry_under(top: &Checksum256, names: &[&str]) -> Option<Entry> {
+    let mut folder = *top;
+    let mut found = None;
+    for (i, name) in names.iter().enumerate() {
+        let entry = entry_in(Wrapper::SERVICE, &folder, name)?;
+        if i + 1 < names.len() {
+            if entry.kind != FOLDER {
+                return None;
+            }
+            folder = entry.cid.digest;
+        }
+        found = Some(entry);
+    }
+    found
+}
+
+pub fn deploy(sender: AccountNumber, folder: &str, code: Vec<crate::CodeFile>, site: bool) -> Vec<u8> {
     let names = names_of(folder);
     let top = if names.is_empty() {
         root_of(Wrapper::SERVICE, sender)
@@ -740,10 +757,10 @@ pub fn deploy(sender: AccountNumber, folder: &str, code: Vec<crate::CodeFile>, s
     for (i, file) in code.iter().enumerate() {
         require(!code[..i].iter().any(|other| other.sub == file.sub), "an account is given one code file");
         require(file.sub == 0 || !sender.is_subaccount(), "a sub-account has no sub-accounts");
-        if let Some(fault) = core::name_fault(&file.name) {
-            fail(fault);
-        }
-        let Some(entry) = entry_in(Wrapper::SERVICE, &top, &file.name) else { fail(&format!("there is no file {} in the folder {folder}", file.name)) };
+        let inside = names_of(&file.name);
+        let Some(mut entry) = entry_under(&top, &inside) else { fail(&format!("there is no file {} in the folder {folder}", file.name)) };
+        // (As it is said in what is refused: by its path in the folder.)
+        entry.name = file.name.clone();
         let account = if file.sub == 0 { sender } else { sender.with_subaccount(psibase::Subaccount(file.sub)) };
         if let Some((bytes, _)) = changed_code(&entry, &code_hash_of(account)) {
             psibase::services::setcode::Wrapper::call().setCode(account, 0, 0, bytes.into());
@@ -751,20 +768,17 @@ pub fn deploy(sender: AccountNumber, folder: &str, code: Vec<crate::CodeFile>, s
         }
     }
 
-    if let Some(site) = site {
-        let inside = names_of(site);
-        require(!inside.is_empty(), "the site is a folder inside the app's folder");
-        let mut at = top;
-        for name in &inside {
-            match entry_in(Wrapper::SERVICE, &at, name) {
-                Some(entry) if entry.kind == FOLDER => at = entry.cid.digest,
-                _ => fail(&format!("there is no folder {site} in the folder {folder}")),
-            }
-        }
+    if site {
+        // THE WHOLE FOLDER IS THE SITE: `/site` names it (the same id under
+        // one more name). Its pages are its sub-folder `site`, and its
+        // other parts are served from their own places (`ipfs+1`,
+        // `site.rs`).
+        require(!names.is_empty(), "an app's folder is a folder of the account's files, not the whole of them");
+        require(names != ["site"], "the folder /site is where the app's folder is put: deploy it from another name");
         // (Already the site: nothing is written, and nothing is said.)
         let now = find(Wrapper::SERVICE, sender, &["site"]).filter(|entry| entry.kind == FOLDER).map(|entry| entry.cid.digest);
-        if now != Some(at) {
-            set_path(sender, "/site", &Cid::node(at).to_string());
+        if now != Some(top) {
+            set_path(sender, "/site", &Cid::node(top).to_string());
         }
     }
     set

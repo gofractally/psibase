@@ -66,10 +66,10 @@ pub mod service {
     /// Deploys the folder at `folder` of the sender's files as its app:
     /// sets the code of the sender and its sub-accounts from the named
     /// code files where it changed (each consented to with
-    /// `setcode.authCode` in the same transaction), and makes the
-    /// sub-folder `site` the sender's `/site`. Answers the `sub`s set.
+    /// `setcode.authCode` in the same transaction), and with `site` makes
+    /// the folder itself the sender's `/site`. Answers the `sub`s set.
     #[action]
-    fn deploy(folder: String, code: Vec<CodeFile>, site: Option<String>) -> Vec<u8> {
+    fn deploy(folder: String, code: Vec<CodeFile>, site: bool) -> Vec<u8> {
         unimplemented!()
     }
 
