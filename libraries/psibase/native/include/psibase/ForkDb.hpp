@@ -798,10 +798,37 @@ namespace psibase
             pendingBlocks.push_back({info.blockId, info.header.blockNum});
             records.headers[info.header.blockNum] = headerWithoutAuthCode(receivedHeader);
          }
+         // Whether the header's consensus data has passed the check the
+         // data of the end of a change gets: under BFT, a BlockConfirm of
+         // one of the blocks of the pending change by the producers
+         // before and the producers after. Only such data is kept
+         // (below).
+         const bool bft       = producers->algorithm == ConsensusAlgorithm::bft;
+         bool       dataHolds = false;
+         if (state.next && info.header.commitNum < state.next->blockNum)
+         {
+            // A header of a change that is pending and that does not end
+            // it (the block that announces it, the block that is
+            // committed, every block up to a snapshot taken inside the
+            // change): its data is held to the same check, and dropped
+            // if it does not pass. It never refuses the header.
+            if (bft && block->auxConsensusData())
+            {
+               try
+               {
+                  consensus.light_verify(*this, info, block);
+                  dataHolds = true;
+               }
+               catch (std::exception&)
+               {
+               }
+            }
+         }
          if (state.next && info.header.commitNum >= state.next->blockNum)
          {
             auto start           = state.next->blockNum;
             auto commit          = consensus.light_verify(*this, info, block);
+            dataHolds            = bft;
             consensusChangeReady = true;
             // The record of the change, from the headers that were sent
             // and the proof this one came with. (A change whose start or
@@ -853,7 +880,18 @@ namespace psibase
             database.kvPutRaw(DbId::blockProof, blockNumKey,
                               psio::to_pssz(block->signature().unpack()));
          }
-         if (block->auxConsensusData())
+         // The consensus data of a header is kept only if it passed that
+         // check: the end of a change (verified above, as always), and a
+         // header of a pending change whose data is a confirm of one of
+         // its blocks. A joiner needs the second kind: the block it makes
+         // next carries the data of the block it commits, which after a
+         // snapshot inside a change is the snapshot's block, and a block
+         // that ends the change without it is refused by every node.
+         // Every other header's data is dropped here, when the header is
+         // pushed: nothing a peer sends is held unverified, and what is
+         // held does not grow with the headers it sends
+         // (gofractally/psibase#2502, #2503).
+         if (block->auxConsensusData() && dataHolds)
          {
             // The data of this header's block, under its key, and no
             // other row of the node's own database. Kept with the
