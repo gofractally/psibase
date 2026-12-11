@@ -553,6 +553,27 @@ impl Chain {
         get_result_bytes(size).try_into().expect("the id of a block is 32 bytes")
     }
 
+    /// What names the state delta of the block `id` (what the header of
+    /// the block after it carries as `previousDelta`), from the block's
+    /// entry in the chain's fork database. `None` if the entry names
+    /// none.
+    pub fn delta_ref(&self, id: &Checksum256) -> Option<crate::StateDeltaRef> {
+        let size = unsafe { tester_raw::getDeltaRef(self.chain_handle, id.as_ptr()) };
+        if size == u32::MAX {
+            return None;
+        }
+        Some(psio::from_pssz(&get_result_bytes(size)).expect("a packed StateDeltaRef"))
+    }
+
+    /// Writes what the test changed in the chain's state outside a block
+    /// (`commitState`), and `reference` to the head's entry as what names
+    /// the head's state delta: for a state the chain did not run a block
+    /// to (a snapshot's).
+    pub fn commit_state_with_delta(&self, reference: &crate::StateDeltaRef) {
+        let packed = psio::to_pssz(reference);
+        unsafe { tester_raw::commitStateWithDelta(self.chain_handle, packed.as_ptr(), packed.len() as u32) }
+    }
+
     /// By default, the TestChain will automatically advance blocks.
     /// When disabled, the the chain will only advance blocks manually.
     /// To manually advance a block, call start_block.

@@ -295,3 +295,107 @@ fn the_head_of_a_chain_a_test_wrote_names_its_state_delta() {
     assert!(deltas.has(&id).unwrap(), "the delta of the head is in its file");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A module that pushes the rows to a new chain and then: reads what
+/// names the delta of the last block (`getDeltaRef`) and holds it to
+/// `expected`; asks for a block the chain does not have; commits the
+/// state with `other` as the head's reference (`commitStateWithDelta`,
+/// `len` bytes of it) and reads that back. Exits 0, or with the number of
+/// the step that failed.
+fn delta_ref_module(rows: &[Vec<u8>], expected: &[u8], other: &[u8], len: usize) -> String {
+    let mut wat = String::from(
+        r#"(module
+  (import "psibase" "createChain" (func $create (param i64 i64 i64 i64) (result i32)))
+  (import "psibase" "pushStoredBlock" (func $push (param i32 i32 i32) (result i32)))
+  (import "psibase" "getDeltaRef" (func $ref (param i32 i32) (result i32)))
+  (import "psibase" "commitStateWithDelta" (func $commit (param i32 i32 i32)))
+  (import "psibase" "getResult" (func $result (param i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+  (memory (export "memory") 4)
+  ;; 128: the id of the last block; 192: what getResult gave; 256: the
+  ;; expected reference; 320: the other one; 384: 32 bytes of nothing
+"#,
+    );
+    wat.push_str(&format!("  (data (i32.const 256) \"{}\")\n", data(expected)));
+    wat.push_str(&format!("  (data (i32.const 320) \"{}\")\n", data(other)));
+    let mut at = 1024usize;
+    let mut places = Vec::new();
+    for row in rows {
+        wat.push_str(&format!("  (data (i32.const {at}) \"{}\")\n", data(row)));
+        places.push((at, row.len()));
+        at += row.len() + 16;
+    }
+    assert!(at < 4 * 65536);
+    wat.push_str(
+        r#"  ;; whether the 40 bytes at 192 are the 40 bytes at $p
+  (func $same (param $p i32) (result i32) (local $i i32)
+    (block $no
+      (loop $next
+        (br_if $no (i64.ne (i64.load (i32.add (i32.const 192) (local.get $i)))
+                           (i64.load (i32.add (local.get $p) (local.get $i)))))
+        (local.set $i (i32.add (local.get $i) (i32.const 8)))
+        (br_if $next (i32.lt_u (local.get $i) (i32.const 40))))
+      (return (i32.const 1)))
+    (i32.const 0))
+  (func (export "_start") (local $c i32)
+    (local.set $c (call $create (i64.const 134217728) (i64.const 134217728)
+                                (i64.const 134217728) (i64.const 134217728)))
+"#,
+    );
+    for (i, (at, len)) in places.iter().enumerate() {
+        wat.push_str(&format!(
+            "    (if (i32.ne (call $push (local.get $c) (i32.const {at}) (i32.const {len})) (i32.const 32)) (then (call $exit (i32.const {}))))\n",
+            10 + i
+        ));
+    }
+    wat.push_str(&format!(
+        r#"    (drop (call $result (i32.const 128) (i32.const 32) (i32.const 0)))
+    ;; the head's reference: 40 bytes, the ones the chain that made the block has
+    (if (i32.ne (call $ref (local.get $c) (i32.const 128)) (i32.const 40)) (then (call $exit (i32.const 20))))
+    (if (i32.ne (call $result (i32.const 192) (i32.const 40) (i32.const 0)) (i32.const 40)) (then (call $exit (i32.const 21))))
+    (if (i32.eqz (call $same (i32.const 256))) (then (call $exit (i32.const 22))))
+    ;; a block the chain does not have: no reference, and nothing to read
+    (if (i32.ne (call $ref (local.get $c) (i32.const 384)) (i32.const -1)) (then (call $exit (i32.const 30))))
+    (if (i32.ne (call $result (i32.const 192) (i32.const 40) (i32.const 0)) (i32.const 0)) (then (call $exit (i32.const 31))))
+    ;; the state is committed with another reference for the head
+    (call $commit (local.get $c) (i32.const 320) (i32.const {len}))
+    (if (i32.ne (call $ref (local.get $c) (i32.const 128)) (i32.const 40)) (then (call $exit (i32.const 40))))
+    (drop (call $result (i32.const 192) (i32.const 40) (i32.const 0)))
+    (if (i32.eqz (call $same (i32.const 320))) (then (call $exit (i32.const 41))))
+    (call $exit (i32.const 0))))
+"#
+    ));
+    wat
+}
+
+/// `getDeltaRef` and `commitStateWithDelta`: a test reads what names the
+/// state delta of a block from the chain's fork database, and commits a
+/// state with a reference for the head (what a tool that loads a
+/// snapshot does: doc/consensus/state-deltas.md, section 6a).
+#[test]
+fn a_test_reads_and_writes_the_reference_of_a_blocks_state_delta() {
+    let dir = std::env::temp_dir().join(format!("psitest-delta-ref-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (rows, _, reference) = rows_and_last(&dir);
+    // The packed reference: the id, then the size (40 bytes)
+    let packed = psio::to_pssz(&reference);
+    let mut expected = reference.id.to_vec();
+    expected.extend_from_slice(&reference.size.to_le_bytes());
+    assert_eq!(packed, expected);
+    let other = psio::to_pssz(&psibase::StateDeltaRef { id: [0xab; 32], size: 0x0102_0304 });
+    let run = |name: &str, len: usize| {
+        let path = dir.join(name);
+        std::fs::write(&path, delta_ref_module(&rows, &packed, &other, len)).unwrap();
+        psitest(&path)
+    };
+    let (status, stderr) = run("delta-ref.wat", 40);
+    assert_eq!((status, stderr.as_str()), (0, ""));
+    // A reference is exactly 40 bytes
+    for len in [39, 41, 0] {
+        let (status, stderr) = run("delta-ref-length.wat", len);
+        assert_eq!(status, 1, "{len}: {stderr}");
+        assert!(stderr.contains("commitStateWithDelta: a state delta reference is 40 bytes"), "{len}: {stderr}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

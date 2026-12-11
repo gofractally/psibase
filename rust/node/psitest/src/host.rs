@@ -838,6 +838,55 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
         },
     )?;
 
+    // State deltas (doc/consensus/state-deltas.md, sections 6 and 6a):
+    // what names the state delta of the block `id` (32 bytes), from the
+    // block's entry in the chain's fork database: the packed
+    // StateDeltaRef, 40 bytes (the id, the size as a u64), for getResult;
+    // returns its size. 0xffffffff, and nothing for getResult, if the
+    // entry names none.
+    linker.func_wrap(
+        M,
+        "getDeltaRef",
+        |mut caller: Caller<'_, State>, chain: u32, id: u32| -> HostResult<u32> {
+            let span = check_span(memory_size(&mut caller), id, 32)?;
+            let (memory, state) = memory_and_state(&mut caller);
+            let id: Checksum256 = slice(memory, span).try_into().expect("32 bytes");
+            let reference = native(chain_of(state, chain)?.delta_reference(&id))?;
+            state.result_key.clear();
+            match reference {
+                Some(reference) => {
+                    state.result_value = psio::to_pssz(&reference);
+                    Ok(state.result_value.len() as u32)
+                }
+                None => {
+                    state.result_value.clear();
+                    Ok(u32::MAX)
+                }
+            }
+        },
+    )?;
+
+    // commitState, and the packed StateDeltaRef at `reference` (exactly
+    // 40 bytes) is written to the head's entry as what names the head's
+    // state delta, in the same publication.
+    linker.func_wrap(
+        M,
+        "commitStateWithDelta",
+        |mut caller: Caller<'_, State>, chain: u32, reference: u32, len: u32| -> HostResult<()> {
+            let span = check_span(memory_size(&mut caller), reference, len)?;
+            let (memory, state) = memory_and_state(&mut caller);
+            let bytes = slice(memory, span);
+            if bytes.len() != 40 {
+                return std_fail("commitStateWithDelta: a state delta reference is 40 bytes");
+            }
+            let reference = psibase::StateDeltaRef {
+                id: bytes[..32].try_into().expect("32 bytes"),
+                size: u64::from_le_bytes(bytes[32..].try_into().expect("8 bytes")),
+            };
+            native(chain_of(state, chain)?.write_revision_with_delta(&reference))
+        },
+    )?;
+
     linker.func_wrap(
         M,
         "runAction",

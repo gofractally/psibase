@@ -715,6 +715,25 @@ impl TestChain {
 
     /// `writeRevision` (the tester's `commitState`)
     pub fn write_revision(&mut self) -> Result<()> {
+        self.write_revision_naming(None)
+    }
+
+    /// `commitStateWithDelta`: `commitState`, and `delta` is written to
+    /// the head's entry in the fork database as what names the head's
+    /// state delta, in the same publication. For a tool that gives a
+    /// chain a state it did not run a block to (a snapshot's): the next
+    /// block names that delta.
+    pub fn write_revision_with_delta(&mut self, delta: &psibase::StateDeltaRef) -> Result<()> {
+        self.write_revision_naming(Some(delta))
+    }
+
+    /// What names the state delta of the block `id`, from the block's
+    /// entry in the fork database.
+    pub fn delta_reference(&self, id: &Checksum256) -> Result<Option<psibase::StateDeltaRef>> {
+        Ok(self.db.get_delta_reference(&self.writer, id)?)
+    }
+
+    fn write_revision_naming(&mut self, delta: Option<&psibase::StateDeltaRef>) -> Result<()> {
         check(
             self.block_context.is_none(),
             "may not call writeRevision while building a block",
@@ -730,7 +749,15 @@ impl TestChain {
             let revision = alt.write_session_revision(&head.blockId)?;
             self.alt_block_context = None;
             self.head = revision.clone();
-            self.db.set_head(&self.writer, revision)?;
+            match delta {
+                Some(delta) => self.db.set_head_with_delta(&self.writer, revision, delta)?,
+                None => self.db.set_head(&self.writer, revision)?,
+            }
+        } else if let Some(delta) = delta {
+            // Nothing was written since the head was published: the
+            // head again, with the reference.
+            check(self.head.block_id().is_some(), "the chain has no head to name the state delta of")?;
+            self.db.set_head_with_delta(&self.writer, self.head.clone(), delta)?;
         }
         Ok(())
     }

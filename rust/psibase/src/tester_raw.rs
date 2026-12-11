@@ -43,6 +43,17 @@ extern "C" {
     /// id, 32 bytes, is read with `getResult`; returns its size.
     pub fn pushStoredBlock(chain_handle: u32, row: *const u8, row_len: u32) -> u32;
 
+    /// What names the state delta of the block `id` (32 bytes), from the
+    /// block's entry in the chain's fork database: the packed
+    /// `StateDeltaRef`, 40 bytes, read with `getResult`; returns its
+    /// size, or `0xffffffff` if the entry names none.
+    pub fn getDeltaRef(chain_handle: u32, id: *const u8) -> u32;
+
+    /// `commitState`, and the packed `StateDeltaRef` at `reference`
+    /// (`len` exactly 40) is written to the head's entry as what names
+    /// the head's state delta.
+    pub fn commitStateWithDelta(chain_handle: u32, reference: *const u8, len: u32);
+
     /// The events (gofractally/psibase#2311) of the blocks finished since
     /// the last call: a packed `Vec<EmittedEvent>`, read with `getResult`.
     pub fn takeEvents(chain_handle: u32) -> u32;
