@@ -8,7 +8,8 @@
 #            as a first-time user, against a chain with the app deployed).
 #   account  the account it is deployed as
 #   tier     pre-added | optional | example
-#   state    live | needs work | frozen   (frozen needs `since` and `reason`)
+#   state    live | needs work | frozen   (needs work says why in `reason`;
+#            frozen needs `since` and `reason`)
 #   owner    who answers for it
 #   needs    other apps of this list that must be deployed first
 #
@@ -48,5 +49,6 @@ path = "apps/eth-bridge"
 account = "ethbridge"
 tier = "optional"
 state = "needs work"
+reason = "no browser walk: the session model is changing (one signed-in user for all hosts, apps framed by the home page), so the page's walk waits for it; the money flow is walked from the command line"
 owner = "unassigned"
 needs = ["signing", "eth-relay"]
