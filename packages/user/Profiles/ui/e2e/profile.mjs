@@ -1,7 +1,7 @@
 // Profiles' page (profiles.<root>), a view of the profiles service's client
 // plugin, end to end in Chromium with a virtual passkey against a running
 // node whose Supervisor has the host of client plugins, with this page and
-// profiles' /client-plugin.wasm on the profiles site.
+// profiles' /client/client-plugin.wasm on the profiles site.
 //
 //   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> node profile.mjs [port]
 //

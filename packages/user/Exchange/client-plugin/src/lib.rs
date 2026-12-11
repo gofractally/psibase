@@ -1,4 +1,4 @@
-//! The exchange's client plugin: `exchange`'s `/client-plugin.wasm`.
+//! The exchange's client plugin: `exchange`'s `/client/client-plugin.wasm`.
 //!
 //! What it holds: the markets it has read (table `Held`) and the book of
 //! ONE market, the one a view opened (`BookLevel`, `BookSide`), each as of

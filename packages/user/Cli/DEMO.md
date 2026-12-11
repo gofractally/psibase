@@ -92,7 +92,7 @@ the key refused and says "<account>'s key was replaced: sign in again"
 | `cli-host.wasm` (the shell) | 517,085 | 188,555 |
 | **all** | **927,991** | **293,333** |
 
-Each app's `/cli.view.wasm` is its own app's file and is fetched when the
+Each app's `/cli/cli.wasm` is its own app's file and is fetched when the
 app is first opened (the wallet's: 832,386 bytes; the others 280 to 410 KB).
 
 ## The node
@@ -149,8 +149,8 @@ packages/user/Cli/live/both-hosts.sh <build> 8771 /tmp/cli-web/chain2 <clpsi>
 |---|---|---|
 | the page | `ui/` | xterm.js with its WebGL renderer; keys, pointer, paste; the browser's file chooser; the supervisor's frame |
 | the shell | `host/` → `/cli-host.wasm` | clpsi's own `screen.rs` (included by path: the frame, the bars, the reserved colour cannot drift), and a port of clpsi's navigation (`tui.rs`) and view routing (`views.rs`) |
-| each app's screen | the app's own `/cli.view.wasm` | THE SAME FILE clpsi loads from the app's site, byte for byte; run as a wasm module in the page with three imports (`psi.send`, `psi.log`, `psi.now_ms`) and nothing else |
-| each app's logic | the app's `/client-plugin.wasm` | runs in the supervisor's host, as for every page; the broker (`supervisor.wasm`) is the one every host shares |
+| each app's screen | the app's own `/cli/cli.wasm` | THE SAME FILE clpsi loads from the app's site, byte for byte; run as a wasm module in the page with three imports (`psi.send`, `psi.log`, `psi.now_ms`) and nothing else |
+| each app's logic | the app's `/client/client-plugin.wasm` | runs in the supervisor's host, as for every page; the broker (`supervisor.wasm`) is the one every host shares |
 
 A view's request goes: view → shell (refused there unless it is for the
 view's own app's plugin) → the supervisor's frame, on a channel the page
@@ -194,7 +194,7 @@ drift is that file; what cannot is everything drawn around a view.
   `auth-*`, `setcode`, `staged-tx`, `packages`, `transact`). The same mark
   is checked in three places a transaction passes: the host, the frame
   that signs, the key store's side.
-- ALSO GIVEN TO THAT PAGE ONLY: the app's `/cli.view.wasm` and its plugin's
+- ALSO GIVEN TO THAT PAGE ONLY: the app's `/cli/cli.wasm` and its plugin's
   schema (fetched by the host as the user; both are what the app
   publishes), and the user's own files for a plugin that asks
   (`pick_files` and the calls that go with it).

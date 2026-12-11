@@ -1,6 +1,6 @@
 // The exchange's page and its files as they are SERVED, in Chromium with a
 // virtual passkey against a running node (gofractally/psibase#2443): the
-// page, its script and style, and `/client-plugin.wasm` come from the
+// page, its script and style, and `/client/client-plugin.wasm` come from the
 // folder `site` of the `exchange` account's files in Files, through the
 // exchange's own server. Needs no market: on a chain that has none the
 // page says so, which it learns through the client plugin it loaded.
@@ -49,18 +49,18 @@ await step(p, "the page read the markets through its client plugin, which it loa
     // (The supervisor's host loads it in a worker, whose requests this page is not told of: the file is asked for
     // here as the host asks for it, at the same address, and its answer joins the others.)
     const plugin = await page.evaluate(async () => {
-        const r = await fetch("/client-plugin.wasm");
+        const r = await fetch("/client/client-plugin.wasm");
         const bytes = new Uint8Array(await r.arrayBuffer());
         return { status: r.status, type: r.headers.get("content-type") ?? "", etag: r.headers.get("etag") ?? "", version: r.headers.get("psibase-site-version") ?? "", policy: r.headers.get("content-security-policy") ?? "", length: bytes.length, magic: [...bytes.slice(0, 4)].join(",") };
     });
     check(plugin.status === 200 && plugin.type === "application/wasm", `its answer: ${plugin.status} ${plugin.type}`);
     check(plugin.magic === "0,97,115,109" && plugin.length > 1 << 20, `not a module of more than one chunk, whole: ${plugin.length} bytes, begins ${plugin.magic}`);
-    answers.push({ path: "/client-plugin.wasm", ...plugin });
-    return `${(await page.locator("#market-select option").first().innerText()).trim()}; client-plugin.wasm ${plugin.length} bytes ${plugin.etag}`;
+    answers.push({ path: "/client/client-plugin.wasm", ...plugin });
+    return `${(await page.locator("#market-select option").first().innerText()).trim()}; client/client-plugin.wasm ${plugin.length} bytes ${plugin.etag}`;
 });
 
 await step(p, "every file of the page is the site folder's: one version, each named by its content id, under the default policy", async () => {
-    const files = ["/", "/style.css", "/src/app.js", "/client-plugin.wasm"].map((path) => [path, of(path)]);
+    const files = ["/", "/style.css", "/src/app.js", "/client/client-plugin.wasm"].map((path) => [path, of(path)]);
     for (const [path, a] of files) {
         check(a, `no answer for ${path}`);
         check(ID.test(a.etag), `${path}: its ETag is not a content id: ${a.etag}`);

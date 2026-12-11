@@ -2,15 +2,15 @@
 # Builds clpsi and the modules it is tried with, and puts the modules where
 # `--dev` finds them:
 #
-#   <out>/tokens/client-plugin.wasm   packages/user/Tokens/client-plugin  (wasm32-wasip1)
-#   <out>/tokens/cli.view.wasm        packages/user/Tokens/cli-view       (wasm32-unknown-unknown)
-#   <out>/echo/client-plugin.wasm      rust/clpsi/tests/echo-plugin         (wasm32-unknown-unknown)
-#   <out>/shop/client-plugin.wasm      the echo plugin once more, as another app: a shop
-#   <out>/shop/cli.view.wasm           rust/clpsi/tests/echo-view           (wasm32-unknown-unknown)
-#   <out>/symbol|nft|sites|profiles|contacts/client-plugin.wasm   packages/user/<App>/client-plugin   (wasm32-wasip1)
-#   <out>/symbol|profiles|contacts/cli.view.wasm   packages/user/<App>/cli-view      (wasm32-unknown-unknown)
-#   <out>/www/client-plugin.wasm, cli.view.wasm   packages/user/Www/client-plugin, cli-view   (wasm32-unknown-unknown)
-#   <out>/ipfs/client-plugin.wasm, cli.view.wasm   packages/user/Ipfs/client-plugin (wasm32-wasip1), cli-view (wasm32-unknown-unknown)
+#   <out>/tokens/client/client-plugin.wasm   packages/user/Tokens/client-plugin  (wasm32-wasip1)
+#   <out>/tokens/cli/cli.wasm        packages/user/Tokens/cli-view       (wasm32-unknown-unknown)
+#   <out>/echo/client/client-plugin.wasm      rust/clpsi/tests/echo-plugin         (wasm32-unknown-unknown)
+#   <out>/shop/client/client-plugin.wasm      the echo plugin once more, as another app: a shop
+#   <out>/shop/cli/cli.wasm           rust/clpsi/tests/echo-view           (wasm32-unknown-unknown)
+#   <out>/symbol|nft|sites|profiles|contacts/client/client-plugin.wasm   packages/user/<App>/client-plugin   (wasm32-wasip1)
+#   <out>/symbol|profiles|contacts/cli/cli.wasm   packages/user/<App>/cli-view      (wasm32-unknown-unknown)
+#   <out>/www/client/client-plugin.wasm, cli/cli.wasm   packages/user/Www/client-plugin, cli-view   (wasm32-unknown-unknown)
+#   <out>/ipfs/client/client-plugin.wasm, cli/cli.wasm   packages/user/Ipfs/client-plugin (wasm32-wasip1), cli-view (wasm32-unknown-unknown)
 #   <out>/supervisor.wasm              rust/psibase_broker                  (wasm32-unknown-unknown)
 #   <out>/vault.wasm                   rust/psibase_vault                   (wasm32-unknown-unknown; also beside clpsi)
 #
@@ -55,23 +55,25 @@ cp "$TARGET/rust/wasm32-unknown-unknown/release/psibase_vault.wasm" "$TARGET/rus
 (cd "$HERE/tests/echo-view" && PSIBASE_CLIENT_CONTRACT=99 CARGO_TARGET_DIR="$TARGET/echo-future" \
     cargo build --release --target wasm32-unknown-unknown)
 mkdir -p "$OUT/future"
-cp "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/future/client-plugin.wasm"
-cp "$TARGET/echo-future/wasm32-unknown-unknown/release/echo_view.wasm" "$OUT/future/cli.view.wasm"
+# A module is put at its place in the app's site: client/client-plugin.wasm, cli/cli.wasm.
+put() { mkdir -p "$(dirname "$2")"; cp "$1" "$2"; }
+put "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/future/client/client-plugin.wasm"
+put "$TARGET/echo-future/wasm32-unknown-unknown/release/echo_view.wasm" "$OUT/future/cli/cli.wasm"
 mkdir -p "$OUT/tokens" "$OUT/echo" "$OUT/shop" "$OUT/www" "$OUT/symbol" "$OUT/nft" "$OUT/sites" "$OUT/profiles" "$OUT/contacts"
 for app in symbol nft sites profiles contacts; do
-    cp "$TARGET/user/wasm32-wasip1/release/${app}_client_plugin.wasm" "$OUT/$app/client-plugin.wasm"
+    put "$TARGET/user/wasm32-wasip1/release/${app}_client_plugin.wasm" "$OUT/$app/client/client-plugin.wasm"
 done
-cp "$TARGET/user/wasm32-wasip1/release/tokens_client_plugin.wasm" "$OUT/tokens/client-plugin.wasm"
-cp "$TARGET/user/wasm32-unknown-unknown/release/tokens_cli_view.wasm" "$OUT/tokens/cli.view.wasm"
+put "$TARGET/user/wasm32-wasip1/release/tokens_client_plugin.wasm" "$OUT/tokens/client/client-plugin.wasm"
+put "$TARGET/user/wasm32-unknown-unknown/release/tokens_cli_view.wasm" "$OUT/tokens/cli/cli.wasm"
 mkdir -p "$OUT/ipfs"
-cp "$TARGET/user/wasm32-wasip1/release/ipfs_client_plugin.wasm" "$OUT/ipfs/client-plugin.wasm"
-cp "$TARGET/user/wasm32-unknown-unknown/release/ipfs_cli_view.wasm" "$OUT/ipfs/cli.view.wasm"
-cp "$TARGET/user/wasm32-unknown-unknown/release/symbol_cli_view.wasm" "$OUT/symbol/cli.view.wasm"
-cp "$TARGET/user/wasm32-unknown-unknown/release/profiles_cli_view.wasm" "$OUT/profiles/cli.view.wasm"
-cp "$TARGET/user/wasm32-unknown-unknown/release/contacts_cli_view.wasm" "$OUT/contacts/cli.view.wasm"
-cp "$TARGET/user/wasm32-unknown-unknown/release/www_client_plugin.wasm" "$OUT/www/client-plugin.wasm"
-cp "$TARGET/user/wasm32-unknown-unknown/release/www_cli_view.wasm" "$OUT/www/cli.view.wasm"
-cp "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/echo/client-plugin.wasm"
+put "$TARGET/user/wasm32-wasip1/release/ipfs_client_plugin.wasm" "$OUT/ipfs/client/client-plugin.wasm"
+put "$TARGET/user/wasm32-unknown-unknown/release/ipfs_cli_view.wasm" "$OUT/ipfs/cli/cli.wasm"
+put "$TARGET/user/wasm32-unknown-unknown/release/symbol_cli_view.wasm" "$OUT/symbol/cli/cli.wasm"
+put "$TARGET/user/wasm32-unknown-unknown/release/profiles_cli_view.wasm" "$OUT/profiles/cli/cli.wasm"
+put "$TARGET/user/wasm32-unknown-unknown/release/contacts_cli_view.wasm" "$OUT/contacts/cli/cli.wasm"
+put "$TARGET/user/wasm32-unknown-unknown/release/www_client_plugin.wasm" "$OUT/www/client/client-plugin.wasm"
+put "$TARGET/user/wasm32-unknown-unknown/release/www_cli_view.wasm" "$OUT/www/cli/cli.wasm"
+put "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/echo/client/client-plugin.wasm"
 (cd "$ROOT/packages/system/VirtualServer/cli-view" && CARGO_TARGET_DIR="$TARGET/vserver" \
     cargo build --release --target wasm32-unknown-unknown)
 mkdir -p "$OUT/vserver"
@@ -81,12 +83,12 @@ mkdir -p "$OUT/vserver"
 (cd "$ROOT/packages/user/Exchange/cli-view" && CARGO_TARGET_DIR="$TARGET/exchange" \
     cargo build --release --target wasm32-unknown-unknown)
 mkdir -p "$OUT/exchange"
-cp "$TARGET/exchange/wasm32-unknown-unknown/release/exchange_client_plugin.wasm" "$OUT/exchange/client-plugin.wasm"
-cp "$TARGET/exchange/wasm32-unknown-unknown/release/exchange_cli_view.wasm" "$OUT/exchange/cli.view.wasm"
-cp "$TARGET/vserver/wasm32-unknown-unknown/release/vserver_cli_view.wasm" "$OUT/vserver/cli.view.wasm"
-cp "$TARGET/vserver/wasm32-unknown-unknown/release/vserver_client_plugin.wasm" "$OUT/vserver/client-plugin.wasm"
-cp "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/shop/client-plugin.wasm"
-cp "$TARGET/echo/wasm32-unknown-unknown/release/echo_view.wasm" "$OUT/shop/cli.view.wasm"
+put "$TARGET/exchange/wasm32-unknown-unknown/release/exchange_client_plugin.wasm" "$OUT/exchange/client/client-plugin.wasm"
+put "$TARGET/exchange/wasm32-unknown-unknown/release/exchange_cli_view.wasm" "$OUT/exchange/cli/cli.wasm"
+put "$TARGET/vserver/wasm32-unknown-unknown/release/vserver_cli_view.wasm" "$OUT/vserver/cli/cli.wasm"
+put "$TARGET/vserver/wasm32-unknown-unknown/release/vserver_client_plugin.wasm" "$OUT/vserver/client/client-plugin.wasm"
+put "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/shop/client/client-plugin.wasm"
+put "$TARGET/echo/wasm32-unknown-unknown/release/echo_view.wasm" "$OUT/shop/cli/cli.wasm"
 cp "$TARGET/rust/wasm32-unknown-unknown/release/psibase_broker.wasm" "$OUT/supervisor.wasm"
 cp "$TARGET/rust/wasm32-unknown-unknown/release/psibase_vault.wasm" "$OUT/vault.wasm"
 ls -l "$OUT"/*/*.wasm "$OUT"/*.wasm

@@ -1,5 +1,5 @@
 //! The interface of the nft service's client plugin (`nft`'s
-//! `/client-plugin.wasm`).
+//! `/client/client-plugin.wasm`).
 //!
 //! An NFT changes hands in two steps: its owner offers it to an account
 //! (`credit`), and that account accepts it (`debit`). Whoever holds a

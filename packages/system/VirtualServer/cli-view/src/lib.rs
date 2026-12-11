@@ -1,4 +1,4 @@
-//! Resources on a terminal: `vserver`'s `/cli.view.wasm`.
+//! Resources on a terminal: `vserver`'s `/cli/cli.wasm`.
 //!
 //! The user's fuel (what the network bills every transaction from): how
 //! much there is, of how much, whether the client refills it, and the two

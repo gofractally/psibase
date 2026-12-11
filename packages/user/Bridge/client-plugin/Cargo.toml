@@ -1,6 +1,6 @@
 [package]
 name = "bridge-client-plugin"
-description = "The bridge app's client plugin (/client-plugin.wasm): sends a token to another chain in one transaction, follows it on its way, receives what waits, and shows what is wrapped and locked here"
+description = "The bridge app's client plugin (/client/client-plugin.wasm): sends a token to another chain in one transaction, follows it on its way, receives what waits, and shows what is wrapped and locked here"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

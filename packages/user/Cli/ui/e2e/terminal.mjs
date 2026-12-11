@@ -5,7 +5,7 @@
 //
 //   nobody signed in: the landing screen, as clpsi shows it
 //   Sign in from the terminal: the browser's own round, and back
-//   the wallet: the SAME cli.view.wasm clpsi loads (its hash against the
+//   the wallet: the SAME cli/cli.wasm clpsi loads (its hash against the
 //   file on the wallet's site), the welcome claimed, a transfer signed
 //   Resources (vserver), Profile, Files (upload from the browser's own
 //   chooser, list, unpin)
@@ -132,7 +132,7 @@ await step(p, "Sign in, from the terminal: the browser's own round, with a passk
 await step(p, "the wallet opens from its card, and its view is the file on the wallet's site, byte for byte", async () => {
     const text = await open("tokens", (t) => /PSI/.test(t) && /Balances/i.test(t));
     const ran = await page.evaluate(() => window.__cli.views.tokens);
-    const site = sha(onSite("tokens", "cli.view.wasm"));
+    const site = sha(onSite("tokens", "cli/cli.wasm"));
     check(ran === site, `the terminal ran ${ran}, the site serves ${site}`);
     check((await last()).includes("Esc back  F1 or ^G home  Ctrl-C leaves"), `the status bar: ${await last()}`);
     await snap(p, "wallet");
@@ -181,7 +181,7 @@ await step(p, "Resources (vserver): the account's fuel, what the network charges
     const text = await open("vserver", (t) => t.includes("Your resources") && /Fuel\s+\S+ of \S+/.test(t) && t.includes("What the network charges now"));
     check(/Network\s+\S+ per /.test(text) && /CPU\s+\S+ per /.test(text) && /Storage\s+\S+ per 1\.0 KiB/.test(text), `the prices:\n${text}`);
     const charged = await until((t) => t.includes("Your last transactions"), "the statement");
-    check(sha(onSite("vserver", "cli.view.wasm")) === (await page.evaluate(() => window.__cli.views.vserver)), "the view is not the site's file");
+    check(sha(onSite("vserver", "cli/cli.wasm")) === (await page.evaluate(() => window.__cli.views.vserver)), "the view is not the site's file");
     // One real action of the resource service's own: what the fuel is kept at, saved as it is (a signed transaction).
     await key("t");
     await until("Refill when below", "the form");
@@ -197,7 +197,7 @@ await step(p, "Resources (vserver): the account's fuel, what the network charges
 
 await step(p, "Profile: the account's profile, and a display name saved from the terminal (a signed transaction)", async () => {
     await open("profiles", (t) => t.includes("Your profile") && t.includes(`Account        ${NAME}`));
-    check(sha(onSite("profiles", "cli.view.wasm")) === (await page.evaluate(() => window.__cli.views.profiles)), "the view is not the site's file");
+    check(sha(onSite("profiles", "cli/cli.wasm")) === (await page.evaluate(() => window.__cli.views.profiles)), "the view is not the site's file");
     await key("e");
     await until("Tab the other field", "the form's keys on the status bar");
     await type("Web Terminal");
@@ -209,7 +209,7 @@ await step(p, "Profile: the account's profile, and a display name saved from the
 
 await step(p, "Files (ipfs): a file from the browser's own chooser is uploaded, listed, and unpinned", async () => {
     await open("ipfs", (t) => /no files yet|Your files|↑↓ Enter open/i.test(t));
-    check(sha(onSite("ipfs", "cli.view.wasm")) === (await page.evaluate(() => window.__cli.views.ipfs)), "the view is not the site's file");
+    check(sha(onSite("ipfs", "cli/cli.wasm")) === (await page.evaluate(() => window.__cli.views.ipfs)), "the view is not the site's file");
     await until((t) => t.split("\n").at(-1).includes("u upload") || /u upload/.test(t), "the view's keys on the status bar");
     // The terminal's own question, in its own colour, before any chooser: who asks is said.
     const asked = await pressUntil("u", "ipfs asks for files of yours", "the terminal's own question");

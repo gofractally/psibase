@@ -1,5 +1,5 @@
 //! The interface of the relay app's client plugin (`relay`'s
-//! `/client-plugin.wasm`; gofractally/psibase#2448): THE CARRYING
+//! `/client/client-plugin.wasm`; gofractally/psibase#2448): THE CARRYING
 //! INTERFACE, `relay.carrier`, which another app's plugin (the bridge's)
 //! asks through the broker.
 //!

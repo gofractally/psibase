@@ -1,4 +1,4 @@
-//! The exchange on a terminal: `exchange`'s `/cli.view.wasm`.
+//! The exchange on a terminal: `exchange`'s `/cli/cli.wasm`.
 //!
 //! Five screens: the markets; one market's book with its last executions;
 //! its bars as a chart of characters; what is the user's own (orders,

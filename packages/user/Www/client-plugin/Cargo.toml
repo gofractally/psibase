@@ -1,6 +1,6 @@
 [package]
 name = "www-client-plugin"
-description = "The landing page's client plugin (/client-plugin.wasm): the chain's head, live, and the user's apps as cards"
+description = "The landing page's client plugin (/client/client-plugin.wasm): the chain's head, live, and the user's apps as cards"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

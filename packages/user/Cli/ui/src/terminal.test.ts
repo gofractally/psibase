@@ -1,5 +1,5 @@
 // The shell (cli-host.wasm) with a REAL terminal view: the landing page's
-// own `/cli.view.wasm`, the file the Www package puts on `www`'s site and
+// own `/cli/cli.wasm`, the file the Www package puts on `www`'s site and
 // clpsi loads from there, started by this page's loader of modules and
 // driven as the page drives it. What is asserted is what the terminal is
 // written: the text a person would see.
@@ -92,8 +92,8 @@ const landing = async (user: string, apps: string[], cards: unknown[] = []) => {
     const t = await terminal(user, apps);
     expect(t.next("load").app).toBe("www");
     expect(t.screen.text()).toContain("starting…");
-    const view = await startModule("www/view", file("Www/client-plugin/dist/cli.view.wasm"), (line) => void t.logged.push(line));
-    const plugin = await startModule("www", file("Www/client-plugin/dist/client-plugin.wasm"), () => undefined);
+    const view = await startModule("www/view", file("Www/client-plugin/dist/cli/cli.wasm"), (line) => void t.logged.push(line));
+    const plugin = await startModule("www", file("Www/client-plugin/dist/client/client-plugin.wasm"), () => undefined);
     t.take(t.shell.input({ t: "loaded", app: "www", member: t.shell.add(view), text: toHex(plugin.schema()) }));
     // What the view asks of its plugin, in its order, each answered as JSON.
     expect(t.answer("network", { user, chain: "c0ffee", block: 1234, live: true }).args).toBe("{}");
@@ -170,7 +170,7 @@ describe("the landing page's own terminal view in the web terminal", () => {
 
 describe("the loader of modules", () => {
     it("the file it runs is the file the package serves: the bytes are not touched", async () => {
-        const bytes = file("Www/client-plugin/dist/cli.view.wasm");
+        const bytes = file("Www/client-plugin/dist/cli/cli.wasm");
         const before = createHash("sha256").update(bytes).digest("hex");
         await startModule("www/view", bytes, () => undefined);
         expect(createHash("sha256").update(bytes).digest("hex")).toBe(before);

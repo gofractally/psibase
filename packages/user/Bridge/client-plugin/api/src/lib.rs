@@ -1,5 +1,5 @@
 //! The interface of the bridge app's client plugin (`bridge`'s
-//! `/client-plugin.wasm`); gofractally/psibase#2449, the design book's
+//! `/client/client-plugin.wasm`); gofractally/psibase#2449, the design book's
 //! `services/bridge.md`, and `../../MOCK.md` for the words.
 //!
 //! A token lives on its home chain. Sent to another chain it is LOCKED

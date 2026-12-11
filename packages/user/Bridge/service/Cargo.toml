@@ -13,7 +13,7 @@ server = "r-bridge"
 # token stands for which token of another chain, and what is locked for a
 # chain: nothing of any account.
 # The site: the page (a view of the client plugin, ../ui), and the client
-# plugin (`/client-plugin.wasm`) and the terminal view (`/cli.view.wasm`),
+# plugin (`/client/client-plugin.wasm`) and the terminal view (`/cli/cli.wasm`),
 # which the build puts in ../client-plugin/dist.
 data = [
     { src = "../ui/dist", dst = "/" },

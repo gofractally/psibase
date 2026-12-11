@@ -1,6 +1,6 @@
 [package]
 name = "ipfs-cli-view"
-description = "Files on a terminal (cli.view.wasm): what clpsi shows of the ipfs client plugin; a file manager"
+description = "Files on a terminal (cli/cli.wasm): what clpsi shows of the ipfs client plugin; a file manager"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

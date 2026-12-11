@@ -1,6 +1,6 @@
 [package]
 name = "www-cli-view"
-description = "The landing page on a terminal (cli.view.wasm): the network, its head ticking, signing in, and the user's apps as cards"
+description = "The landing page on a terminal (cli/cli.wasm): the network, its head ticking, signing in, and the user's apps as cards"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

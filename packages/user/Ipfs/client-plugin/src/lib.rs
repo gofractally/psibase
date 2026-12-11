@@ -1,4 +1,4 @@
-//! The file store's client plugin: `ipfs`'s `/client-plugin.wasm`.
+//! The file store's client plugin: `ipfs`'s `/client/client-plugin.wasm`.
 //! `api` (the interface crate) says what it does; this is how.
 //!
 //! What it holds: the open folder's entries (a transient table, read

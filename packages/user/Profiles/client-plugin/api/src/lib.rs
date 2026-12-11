@@ -1,5 +1,5 @@
 //! The interface of the profiles service's client plugin (`profiles`'s
-//! `/client-plugin.wasm`).
+//! `/client/client-plugin.wasm`).
 //!
 //! Profiles owns what an account says of itself: a display name, a few
 //! words, a picture. ANOTHER APP READS IT THROUGH THIS PLUGIN, and this

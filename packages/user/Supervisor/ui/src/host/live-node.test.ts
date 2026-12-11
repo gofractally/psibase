@@ -1,7 +1,7 @@
 // The host against a RUNNING node, with the real supervisor.wasm and a real
 // client plugin. Skipped unless HOST_LIVE is set:
 //
-//   HOST_LIVE=https://psibase.localhost:8703 HOST_MODULES=<dir with supervisor.wasm and <app>/client-plugin.wasm> \
+//   HOST_LIVE=https://psibase.localhost:8703 HOST_MODULES=<dir with supervisor.wasm and <app>/client/client-plugin.wasm> \
 //   HOST_USER=alice HOST_TOKEN=<token> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem yarn vitest run src/host/live-node.test.ts
 // @vitest-environment node
 import { readFileSync } from "node:fs";
@@ -37,7 +37,7 @@ describe.skipIf(!live)("the host against a node", () => {
             broker: () => WebAssembly.compile(readFileSync(`${dir}/supervisor.wasm`)),
             loadPlugin: async (app) => {
                 try {
-                    return await WebAssembly.compile(readFileSync(`${dir}/${app}/client-plugin.wasm`));
+                    return await WebAssembly.compile(readFileSync(`${dir}/${app}/client/client-plugin.wasm`));
                 } catch {
                     return undefined;
                 }

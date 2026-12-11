@@ -1,6 +1,6 @@
 [package]
 name = "symbol-cli-view"
-description = "The symbol market's terminal view (cli.view.wasm): a name's price, and buying it for a token"
+description = "The symbol market's terminal view (cli/cli.wasm): a name's price, and buying it for a token"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true
