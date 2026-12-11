@@ -8,7 +8,7 @@
 # a line that breaks two rules is refused either way. (For such a line column 15 is what the Rust node's order
 # gives; a producer with another order may postpone where this one refuses, or the reverse.)
 #
-# Lines are tab-separated. Three kinds ("span" is described where its lines are).
+# Lines are tab-separated. Five kinds ("span", "stated" and "trx" are described where their lines are).
 #
 # call  One indexEvent(gas, thread, service, key, value, flags) made by a transaction. Fields:
 #    1  "call"
@@ -222,6 +222,28 @@ span	65536	32	2	65536	1	0	refuse	# host span is outside linear memory
 span	65536	32	2	70000	0	0	accept
 span	65536	32	2	65536	1	1	refuse	# host span is outside linear memory
 span	65536	32	2	70000	0	1	accept
+#
+# What indexGasStated says: the sum of the gas the transaction's index requests have stated so far, and the
+# sum stops at 18446744073709551615 (the top of 64 bits); it does not wrap. CONSENSUS: the transaction's
+# service reads it. Fields after "stated": the gas of two requests of one transaction (thread 3), what
+# indexGasStated says after them. (No rule holds the gas of one request below 64 bits.)
+stated	1000	2000	3000
+stated	18446744073709551615	0	18446744073709551615
+stated	18446744073709551615	1	18446744073709551615
+stated	9223372036854775808	9223372036854775808	18446744073709551615
+stated	18446744073709551615	18446744073709551615	18446744073709551615
+#
+# The transaction number a request carries in the node (IndexRequest::trx_num): the count of transactions the
+# block has applied before the one that makes the request, and the node's start-of-block call (the action
+# startBlock of transact, run as a transaction that is not in the block) COUNTS. So a request of the start
+# call carries 0 and the block's first transaction carries 1. Block 2 has no start call (transact is not there
+# until the block's first transaction, the boot, has run), so there the block's first transaction carries 0.
+# NOT consensus and not given to an index service: the Rust node uses it to measure what waits for a thread.
+# Fields after "trx": the block, the numbers of the block's requests in order. The test's transact makes one
+# request for every transaction it runs, the start call too, and none for the boot. Block 3: the start call
+# and two transactions. Block 2: no start call; the boot (number 0, no request) and two transactions.
+trx	3	0,1,2
+trx	2	1,2
 #
 # The flag in the row, in the running code, and its name
 code	row	16	32005bdffa16777408100000000000000001010101010101010101010101010101010101010101010101010101010101010000
