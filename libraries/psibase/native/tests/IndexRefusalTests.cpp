@@ -526,7 +526,7 @@ TEST_CASE("A transaction's index requests are numbered and kept for their thread
 
    // Two requests and what the transaction is billed for them
    auto ran = chain.push({event(1000, 2, first),
-                          event(2000, 3, second, keyAt, 5, memoryBytes + 100, 7, indexTombstone),
+                          event(2000, 3, second, keyAt, 5, valueAt, 7, indexTombstone),
                           gasStated()});
    INFO(ran.error.value_or(""));
    REQUIRE(!ran.error);
@@ -542,8 +542,9 @@ TEST_CASE("A transaction's index requests are numbered and kept for their thread
                                                 .gas      = 1000,
                                                 .key      = chars(fixtureKey),
                                                 .value    = chars(fixtureValue)});
-   // A tombstone has no value: its value argument is not read, wherever it
-   // points (the Rust node at rs-sync 1fa8d2712 does the same).
+   // A tombstone has no value: what its value argument points at is not
+   // read. (The argument is held to the caller's memory all the same: see
+   // the case of the spans.)
    REQUIRE(bc.indexRequests[3].size() == 1);
    CHECK(bc.indexRequests[3][0] == IndexRequest{.eventNum = 1,
                                                 .trxNum   = 1,
@@ -621,8 +622,7 @@ TEST_CASE("A refused index request fails its transaction", "[index-requests]")
                   "the services that cannot fail"));
 
    // The key and the value are the caller's memory. A key that is not in
-   // it, or a value: the call traps. (A zero length is not tried here: see
-   // from-selah/0057.)
+   // it, or a value: the call traps.
    const auto before = bc.indexEventCount;
    ran               = chain.push({event(1000, 2, service, memoryBytes - 2, 4, valueAt, 4, 0)});
    CHECK(ran.error.has_value());
@@ -630,12 +630,33 @@ TEST_CASE("A refused index request fails its transaction", "[index-requests]")
    CHECK(ran.error.has_value());
    ran = chain.push({event(1000, 2, service, keyAt, 4, 0xffff'fff0u, 0x20, 0)});
    CHECK(ran.error.has_value());
+   // One byte past the end, and the same for a tombstone, whose value is
+   // not read: the Rust node holds every span argument of a call to the
+   // memory as the arguments are loaded (to-selah/0141; the `span` lines
+   // rust-d9 adds to index-refusal-vectors.txt say these four).
+   ran = chain.push({event(1000, 2, service, keyAt, 4, memoryBytes, 1, 0)});
+   CHECK(ran.error.has_value());
+   ran = chain.push({event(1000, 2, service, keyAt, 4, memoryBytes, 1, indexTombstone)});
+   CHECK(ran.error.has_value());
+   ran = chain.push({event(1000, 2, service, keyAt, 4, memoryBytes + 100, 7, indexTombstone)});
+   CHECK(ran.error.has_value());
    CHECK(bc.indexEventCount == before);
-   // The numbers are checked before the key is read, and the key before
-   // the value: with a thread that takes no requests the call is refused
-   // for the thread although neither span is in memory.
+   // An empty span is in the memory wherever it points
+   ran = chain.push({event(1000, 2, service, keyAt, 4, 70000, 0, 0)});
+   CHECK(!ran.error);
+   REQUIRE(!bc.indexRequests[2].empty());
+   CHECK(bc.indexRequests[2].back().value == std::optional{std::vector<char>{}});
+   ran = chain.push({event(1000, 2, service, keyAt, 4, 70000, 0, indexTombstone)});
+   CHECK(!ran.error);
+   CHECK(bc.indexRequests[2].back().value == std::nullopt);
+   CHECK(bc.indexEventCount == before + 2);
+   // The spans are held to the memory before the numbers are looked at,
+   // as in the Rust node: with a thread that takes no requests and spans
+   // outside the memory the call is refused, and not for the thread. (The
+   // order is not consensus; that the call is refused is.)
    ran = chain.push({event(1000, 0, service, memoryBytes, 4, memoryBytes, 4, 0)});
-   CHECK(contains(ran.error, "index thread 0 takes no index requests"));
+   CHECK(ran.error.has_value());
+   CHECK(!contains(ran.error, "index thread 0 takes no index requests"));
    // The whole key and the whole value at the end of memory are taken
    ran = chain.push({event(1000, 2, service, memoryBytes - 4, 4, memoryBytes - 8, 8, 0)});
    CHECK(!ran.error);
