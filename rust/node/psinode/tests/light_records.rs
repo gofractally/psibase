@@ -1942,3 +1942,228 @@ fn a_joiner_is_given_the_reveal_before_a_change_until_one_after_it_is_proven() {
     // The record of block 19 never gets one.
     assert_eq!(reveal_record(&s, 19).proofKind, psibase::DeltaRevealRecord::NONE);
 }
+
+/// The chain of the other tests up to block 6, where the change of the
+/// producers that block 5 announced is still pending (block 6 commits
+/// block 4).
+fn bft_chain_with_a_change_pending() -> Script {
+    let mut s = Script::new();
+    let old = ["a", "b", "c"];
+    s.block(Next { new_consensus: Some(consensus(true, &["a", "b", "c", "d"])), ..commit(2) });
+    s.block(commit(2));
+    s.block(Next { aux: Some(confirm(3, &old, None)), ..commit(3) });
+    s.block(Next {
+        aux: Some(confirm(4, &old, None)),
+        new_consensus: Some(consensus(true, &["a", "b", "c", "e"])),
+        ..commit(4)
+    });
+    s.block(commit(4));
+    assert_eq!(s.chain().commit_index(), 4);
+    s.no_errors();
+    s
+}
+
+/// A node joins from a snapshot of block 6 of that chain, given
+/// `headers`. Returns the node and how it ended.
+fn join_inside_a_change(source: &Script, headers: &[SignedBlock]) -> (tempfile::TempDir, ForkDb, Result<(), String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
+    let mut chain = ForkDb::new(system_context.clone()).unwrap();
+    let result = (|| -> Result<(), String> {
+        let mut validator = Box::new(chain.light_validate().map_err(|e| e.to_string())?);
+        for header in headers {
+            chain
+                .push_light_header(&mut validator, header, &psio::to_pssz(header), &mut |c, s, i, b| {
+                    psinode::snapshot::light_verify(c, s, i, b)
+                })
+                .map_err(|e| e.to_string())?;
+        }
+        let info = BlockInfo::new(source.header(6).clone());
+        let status = StatusRow {
+            chainId: psibase::block_id(source.header(2)),
+            current: BlockHeader::default(),
+            head: Some(info.clone()),
+            consensus: JointConsensus {
+                current: consensus(true, &["a", "b", "c", "d"]),
+                next: Some(PendingConsensus { consensus: consensus(true, &["a", "b", "c", "e"]), blockNum: 5 }),
+            },
+        };
+        let mut loader = chain.start_snapshot(validator, &info.blockId);
+        let key = psio::to_key(&psibase::status_key());
+        let value = psio::to_pssz(&status);
+        chain
+            .add_to_snapshot(&mut loader, DbId::Service as u32, Vec::new(), Vec::new(), std::iter::empty())
+            .map_err(|e| e.to_string())?;
+        chain
+            .add_to_snapshot(&mut loader, DbId::Native as u32, Vec::new(), Vec::new(), [(key.as_slice(), value.as_slice())].into_iter())
+            .map_err(|e| e.to_string())?;
+        let hash = build_state_checksum(&system_context, &loader.revision)
+            .map_err(|e| e.to_string())?
+            .with_head_delta(Some(psibase::StateDeltaRef { id: [0xd1; 32].into(), size: 1 }));
+        let signatures: Vec<StateSignature> = ["a", "b"]
+            .iter()
+            .map(|name| StateSignature { account: account(name), claim: Claim::default(), rawData: Vec::new() })
+            .collect();
+        let applied = chain.apply_snapshot(loader, &hash, &signatures).map_err(|e| e.to_string())?;
+        assert_eq!(applied, Some(info.blockId));
+        Ok(())
+    })();
+    (dir, chain, result)
+}
+
+/// A snapshot taken while a change of the producers is pending comes with
+/// every header from the one that announces the change to the snapshot's
+/// block, each with the consensus data its sender holds of it. The node
+/// that joins keeps the data that is a `BlockConfirm` of one of those
+/// blocks by the producers before and the producers after, and no other:
+/// it needs the confirm of the snapshot's block, which is the block its
+/// own next block commits, for that block to carry (a block that ends
+/// the change without it is refused by every node: "Missing
+/// irreversibility proof"). gofractally/psibase#2502.
+#[test]
+fn a_joiner_inside_a_change_keeps_the_confirm_its_next_block_needs() {
+    let old = ["a", "b", "c"];
+    let new = ["a", "b", "e"];
+    let source = bft_chain_with_a_change_pending();
+    let id = |num: u32| psibase::block_id(source.header(num));
+    let headers = |aux5: Option<Vec<u8>>, aux6: Option<Vec<u8>>| {
+        let mut headers = headers_of(&source, &[2, 5, 6]);
+        headers[0].auxConsensusData = None;
+        headers[1].auxConsensusData = aux5;
+        headers[2].auxConsensusData = aux6;
+        headers
+    };
+    // What a producer that counted the commits of block 6 holds of it.
+    let of_6 = confirm(6, &old, Some(&new));
+    let (_dir, chain, result) = join_inside_a_change(&source, &headers(Some(confirm(5, &old, Some(&new))), Some(of_6.clone())));
+    result.unwrap();
+    assert_eq!(chain.commit_index(), 6);
+    // The data of the block the joiner's next block commits:
+    assert_eq!(chain.get_block_data(&id(6)).unwrap(), Some(of_6.clone()), "the confirm of the snapshot's block");
+    assert!(chain.get_block_data(&id(5)).unwrap().is_some());
+    // The next block of the chain, as the joiner makes it (it commits
+    // block 6, which ends the change, and carries the data of block 6):
+    // a node of the chain takes it with the data and not without.
+    let carried = chain.get_block_data(&id(6)).unwrap();
+    let mut with = bft_chain_with_a_change_pending();
+    with.block(Next { aux: carried, ..commit(6) });
+    let mut without = bft_chain_with_a_change_pending();
+    let refused = without.try_block(commit(6)).expect_err("a block that ends the change without its proof");
+    assert!(refused.contains("Missing irreversibility proof"), "{refused}");
+
+    // Data that is no confirm of a pending block by both sets is not kept
+    // (and does not refuse the transfer): bytes that are no BlockConfirm,
+    // a confirm without a quorum of the producers before, one without the
+    // producers after, one of a block that is not pending.
+    for (what, aux) in [
+        ("bytes", vec![1u8; 64]),
+        ("no quorum before", confirm(6, &["a", "b"], Some(&new))),
+        ("no producers after", confirm(6, &old, None)),
+        ("no quorum after", confirm(6, &old, Some(&["a", "e"]))),
+        ("of a block that is not pending", confirm(4, &old, Some(&new))),
+    ] {
+        let (_dir, chain, result) = join_inside_a_change(&source, &headers(None, Some(aux)));
+        result.unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(chain.get_block_data(&id(6)).unwrap(), None, "{what}: kept");
+    }
+    // The data of a header outside a change (block 2 announces the first
+    // producers; the change it starts has no end among these headers
+    // either, and its data is held to the same check).
+    let mut outside = headers(None, Some(of_6));
+    outside[0].auxConsensusData = Some(vec![7; 32]);
+    let (_dir, chain, result) = join_inside_a_change(&source, &outside);
+    result.unwrap();
+    assert_eq!(chain.get_block_data(&id(2)).unwrap(), None);
+}
+
+/// A snapshot file of block 6 of the chain with a change pending, made
+/// without `--blocks`: the state (a status row), the headers of blocks 2,
+/// 5 and 6, the block data rows given, the checksum and two signatures.
+fn file_inside_a_change(source: &Script, data: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    let info = BlockInfo::new(source.header(6).clone());
+    let status = StatusRow {
+        chainId: psibase::block_id(source.header(2)),
+        current: BlockHeader::default(),
+        head: Some(info),
+        consensus: JointConsensus {
+            current: consensus(true, &["a", "b", "c", "d"]),
+            next: Some(PendingConsensus { consensus: consensus(true, &["a", "b", "c", "e"]), blockNum: 5 }),
+        },
+    };
+    let mut rows: Vec<(u32, Vec<u8>, Vec<u8>)> = Vec::new();
+    let (key, value) = (psio::to_key(&psibase::status_key()), psio::to_pssz(&status));
+    let mut native = psibase::KvMerkle::new();
+    native.push(&key, &value).unwrap();
+    rows.push((DbId::Native as u32, key, value));
+    for num in [2u32, 5, 6] {
+        rows.push((DbId::BlockLog as u32, psio::to_key(&num), psio::to_pssz(&Block::header_only(source.header(num).clone()))));
+    }
+    for (num, aux) in data {
+        let id = psibase::block_id(source.header(*num));
+        let row = psibase::BlockDataRow { blockId: id, auxConsensusData: Some(aux.clone()) };
+        rows.push((DbId::NativeSubjective as u32, psio::to_key(&psibase::block_data_key(&id)), psio::to_pssz(&row)));
+    }
+    let empty = || psibase::KvMerkle::new().root();
+    // (what the producers sign names the state delta of the head too:
+    // a name the test makes up, as `join_with` does)
+    let checksum = StateChecksum::with_events(Checksum256::default(), native.root(), [empty(), empty(), empty()], [0; 3])
+        .with_head_delta(Some(psibase::StateDeltaRef { id: [0xd1; 32].into(), size: 1 }));
+    let footer = psibase::snapshot::SNAPSHOT_FOOTER_ID;
+    rows.push((footer, vec![0, StateChecksum::TABLE as u8, 0], psio::to_pssz(&checksum)));
+    for name in ["a", "b"] {
+        let signature = StateSignature { account: account(name), claim: Claim::default(), rawData: Vec::new() };
+        let mut key = vec![0, StateSignature::TABLE as u8, 0];
+        key.extend_from_slice(&account(name).value.to_be_bytes());
+        rows.push((footer, key, psio::to_pssz(&signature)));
+    }
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&psibase::snapshot::SnapshotHeader::MAGIC.to_le_bytes());
+    bytes.extend_from_slice(&psibase::snapshot::SnapshotHeader::VERSION.to_le_bytes());
+    for (db, key, value) in rows {
+        bytes.extend_from_slice(&db.to_le_bytes());
+        bytes.extend_from_slice(&(key.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&key);
+        bytes.extend_from_slice(&(value.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&value);
+    }
+    bytes
+}
+
+/// The same through the loader of a snapshot file: of the block data
+/// rows a file gives, those of a pending change that are a confirm of one
+/// of its blocks by both sets of producers are kept (the row of the
+/// snapshot's block with them), and no other; a row that is not kept
+/// does not refuse the file.
+#[test]
+fn a_file_made_inside_a_change_gives_the_confirms_that_hold_and_no_other_data() {
+    let old = ["a", "b", "c"];
+    let new = ["a", "b", "e"];
+    let source = bft_chain_with_a_change_pending();
+    let id = |num: u32| psibase::block_id(source.header(num));
+    let load = |data: &[(u32, Vec<u8>)]| {
+        let dir = tempfile::tempdir().unwrap();
+        let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
+        let mut notes = Vec::new();
+        psinode::load_snapshot::load_snapshot(&system_context, &file_inside_a_change(&source, data), &mut notes)
+            .unwrap_or_else(|e| panic!("{}: {notes:?}", e.0));
+        (dir, ForkDb::new(system_context).unwrap())
+    };
+    let of_5 = confirm(5, &old, Some(&new));
+    let of_6 = confirm(6, &old, Some(&new));
+    let (_dir, chain) = load(&[(5, of_5.clone()), (6, of_6.clone())]);
+    assert_eq!(chain.get_head().blockNum, 6);
+    assert_eq!(chain.get_block_data(&id(6)).unwrap(), Some(of_6.clone()), "the confirm of the snapshot's block");
+    assert_eq!(chain.get_block_data(&id(5)).unwrap(), Some(of_5));
+    drop(chain);
+    for (what, num, aux) in [
+        ("bytes", 6, vec![1u8; 64]),
+        ("no quorum before", 6, confirm(6, &["a", "b"], Some(&new))),
+        ("no producers after", 6, confirm(6, &old, None)),
+        ("of a block that is not pending", 6, confirm(4, &old, Some(&new))),
+        ("bytes, at the block that announces the change", 5, vec![1u8; 64]),
+        ("the data of a block outside a change", 2, of_6.clone()),
+    ] {
+        let (_dir, chain) = load(&[(num, aux)]);
+        assert_eq!(chain.get_block_data(&id(num)).unwrap(), None, "{what}: kept");
+    }
+}

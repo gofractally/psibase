@@ -67,13 +67,12 @@ file's block log holds" is the block the log has at that number once the
 file's row is handled: the file's, or the one the node already had (the
 loader keeps the node's).
 
-What is done with a row that is taken: it is stored as it is, if the node
-has none at that key. During the load it is read only in step 5 below:
-the `auxConsensusData` of a header that ends a consensus change is taken
-from it and verified as a `BlockConfirm` there (signatures of both
-producer sets), and a failure refuses the file. A row of a block the
-validator does not ask for is only stored; after the load the node treats
-it as it treats a row it wrote itself.
+What is done with a row that passes: it is stored, if the node has none
+at that key, only if its data is verified in step 5 below: as the
+`BlockConfirm` of the header that ends a consensus change (a failure
+refuses the file), or as a confirm of a block of a change that is
+pending. A row whose data is not verified is dropped (see "The consensus
+data of a header" below); it does not refuse the file.
 
 `psinode-rs-create-snapshot` writes only such rows (it always did: one
 per change, of a header it copied), and now fails rather than write a
@@ -88,7 +87,7 @@ what covers each:
 | 0 `service`, 2 `native`, 17 to 19 `events1` to `events3` | the parts of the snapshot | the state checksum, which the producers signed; verified before the state becomes the head |
 | any other number in a part | | refused: `Wrong database in snapshot`. A part of 65 is refused with the text above and the key of its first row. Nothing of the transfer is kept and the peer is disconnected |
 | 3 `blockLog`, 4 `blockProof` | the headers that come before the parts: one row each | not the checksum. A header must carry the `consensusState` the headers before it lead to; the header that ends a change is verified by the producers' signatures (CFT: its signature; BFT: its `BlockConfirm`). The other headers, their signatures and whether they link to one another are not checked (as in the C++: `which_header_signatures_the_light_validator_checks`). The rows are written on the snapshot's state and are kept only if the snapshot is |
-| 65 `nativeSubjective` | the same headers | by construction, never a row the peer chose the key of: the `BlockDataRow` of a header that came with consensus data, under the key of that header's id (the rule above, with the headers as the block log), and the `ConsensusChangeRow` of a change the signatures verified. Its `auxConsensusData` is verified only for the header that ends a change. These rows are kept with the validator and **written only when the snapshot is verified**; a transfer that is refused leaves none (until gofractally/psibase#2284 they were written as each header came). After that: the `SnapshotRow` and the `LogTruncateRow` the node makes itself |
+| 65 `nativeSubjective` | the same headers | by construction, never a row the peer chose the key of: the `BlockDataRow` of a header that came with consensus data, under the key of that header's id (the rule above, with the headers as the block log), and the `ConsensusChangeRow` of a change the signatures verified. The data is kept only if it was verified (below). These rows are kept with the validator and **written only when the snapshot is verified**; a transfer that is refused leaves none (until gofractally/psibase#2284 they were written as each header came). After that: the `SnapshotRow` and the `LogTruncateRow` the node makes itself |
 | 96 to 99, the light records | derived from the same headers | written only when the snapshot is verified, as before |
 
 **Headers that are neighbours are a chain**
@@ -137,8 +136,34 @@ without `--blocks` or in a transfer from a peer, is still written to the
 block log if it announces the true producers at the true number; and
 under BFT so is a made-up end header. Closing that needs the sparse
 headers out of the block log or a proof of each (a question for both
-nodes; not built). The `auxConsensusData` of a header that does not end
-a change is stored without being verified (also open).
+nodes; not built).
+
+**The consensus data of a header (its `BlockDataRow`) is kept only if it
+was verified** (both doors; decided for both nodes):
+
+| Header | Its data |
+|---|---|
+| the end of a change | verified as always (under BFT: a `BlockConfirm` of one of the blocks of the change, by the producers before and the producers after); if it fails, the file or the transfer is refused. Kept |
+| a header of a change that is pending when it is pushed and that does not end it: the block that announces the change, the block that is committed, and every block up to the snapshot's block of a snapshot taken inside the change (in a file: the snapshot's block too, whose header is the state's) | held to the same check; kept if it passes, dropped if not. A failure refuses nothing |
+| any other header | dropped |
+
+Under CFT no data is kept (the end of a change is proven by its
+signature). The second row is needed: a block a BFT producer makes
+carries the data of the block it commits, which after a snapshot is the
+snapshot's block; a node that joins inside the change that makes it a
+producer makes the block that ends the change, and without the confirm
+that block is refused by every node (`Missing irreversibility proof`).
+The row of the commit block of an ended change is kept under the same
+rule (it was a header of a pending change when it was pushed), whether
+or not its bytes are those the end carries: a node that counted the
+commits itself holds its own valid set. Data is dropped when its header
+is pushed, so nothing a peer sends is held unverified and what is held
+does not grow with the headers it sends. Tests:
+`tests/light_records.rs`,
+`a_joiner_inside_a_change_keeps_the_confirm_its_next_block_needs` (a
+peer) and
+`a_file_made_inside_a_change_gives_the_confirms_that_hold_and_no_other_data`
+(a file).
 
 **State deltas from a peer** (`psinode-native/src/state_delta.rs`,
 `state_deltas.rs`): a delta names a database by one of six numbers,

@@ -170,6 +170,7 @@ fn consensus_state_hash(state: &JointConsensus) -> Checksum256 {
 /// the producer sets through headers, keeping the verify services in a
 /// database of its own (C++ a temporary chain; here a revision that is
 /// never stored).
+#[derive(Clone)]
 struct LightValidator<'a> {
     system_context: &'a Rc<SystemContext>,
     state: JointConsensus,
@@ -261,6 +262,19 @@ impl<'a> LightValidator<'a> {
             }
         }
         Ok(None)
+    }
+
+    /// Whether the consensus data of `block` passes the check the data of
+    /// the end of a change gets, while a change is pending: under BFT, a
+    /// `BlockConfirm` of one of the blocks of the change by the producers
+    /// before and the producers after. Changes nothing of the validator
+    /// (the check runs on a copy: verifying the producers after loads
+    /// their verify services).
+    fn data_holds(&self, block: &SignedBlock) -> bool {
+        matches!(self.state.current.data, ConsensusData::BftConsensus(_))
+            && self.state.next.is_some()
+            && block.auxConsensusData.is_some()
+            && self.clone().verify_irreversible(block).is_ok()
     }
 
     fn get_producer_key(producers: &[Producer], prod: AccountNumber) -> Result<Claim> {
@@ -743,6 +757,14 @@ fn verify_headers(
         return refuse("Missing head");
     };
     let max_num = head.header.blockNum;
+    // The rows of block data the file gave that are kept: those whose
+    // data passed the check of the end of a change (the row of an end,
+    // which `push` verifies; the row of a block of a change that is
+    // pending when it is pushed, or at the snapshot's block). The others
+    // are dropped below: nothing of a file is stored unverified. A node
+    // that joins inside a change needs the second kind (the block it
+    // makes next carries the data of the snapshot's block).
+    let mut kept: std::collections::BTreeSet<Vec<u8>> = std::collections::BTreeSet::new();
     for &num in blocks {
         // Skip blocks that are already known
         if num <= validator.current.blockNum {
@@ -767,8 +789,11 @@ fn verify_headers(
                 .map_err(|e| Refused(format!("BlockDataRow: {e}")))?
                 .auxConsensusData)
         };
+        let own_key = psio::to_key(&nt::block_data_key(&info.blockId));
+        let own = subjective.get(&own_key)?.is_some();
+        let bft = matches!(validator.state.current.data, ConsensusData::BftConsensus(_));
         let aux_consensus_data =
-            if let Some(bytes) = subjective.get(&psio::to_key(&nt::block_data_key(&info.blockId)))? {
+            if let Some(bytes) = subjective.get(&own_key)? {
                 block_data(bytes)?
             } else {
                 // (C++: the first block data row of a block numbered
@@ -790,8 +815,37 @@ fn verify_headers(
                 psio::to_key(&consensus_change.key()),
                 psio::to_pssz(&consensus_change),
             );
+            // (the end of a change: its own row, if that is what was
+            // verified)
+            if own && bft {
+                kept.insert(own_key);
+            }
+        } else if own && validator.data_holds(&signed) {
+            kept.insert(own_key);
         }
     }
+    // The snapshot's block, inside a change that is pending: its header
+    // is the state's, and its data is held to the same check.
+    if validator.state.next.is_some() && head.header.blockNum > validator.current.blockNum {
+        let own_key = psio::to_key(&nt::block_data_key(&head.blockId));
+        if let Some(bytes) = subjective.pending.get(&own_key).cloned() {
+            let aux = psio::from_pssz::<nt::BlockDataRow>(&bytes).ok().and_then(|row| row.auxConsensusData);
+            let mut at_head = validator.clone();
+            if !at_head.pending_blocks.iter().any(|(_, id)| *id == head.blockId) {
+                at_head.pending_blocks.push((head.header.blockNum, head.blockId));
+            }
+            let signed = SignedBlock {
+                block: Block::header_only(head.header.clone()),
+                signature: Vec::new(),
+                auxConsensusData: aux,
+            };
+            if at_head.data_holds(&signed) {
+                kept.insert(own_key);
+            }
+        }
+    }
+    let prefix = psio::to_key(&nt::block_data_prefix());
+    subjective.pending.retain(|key, _| !key.starts_with(&prefix) || kept.contains(key));
     Ok(())
 }
 

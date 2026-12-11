@@ -531,9 +531,25 @@ impl ForkDb {
             });
             state.records.headers.insert(info.header.blockNum, header_bytes);
         }
+        // Whether the header's consensus data has passed the check the
+        // data of the end of a change gets: under BFT, a `BlockConfirm`
+        // of one of the blocks of the pending change by the producers
+        // before and the producers after. Only such data is kept (below).
+        let bft = state.producers.algorithm == ConsensusAlgorithm::Bft;
+        let mut data_holds = false;
         if let Some(start) = state.state.next.as_ref().map(|next| next.blockNum) {
+            if info.header.commitNum < start {
+                // A header of a change that is pending and that does not
+                // end it (the block that announces it, the block that is
+                // committed, every block up to a snapshot taken inside
+                // the change): its data is held to the same check, and
+                // dropped if it does not pass. It never refuses the
+                // header.
+                data_holds = bft && block.auxConsensusData.is_some() && light_verify(self, state, &info, block).is_ok();
+            }
             if info.header.commitNum >= start {
                 let commit = light_verify(self, state, &info, block)?;
+                data_holds = bft;
                 self.derive_producer_change(state, start, commit, &info, block)?;
                 state.consensus_change_ready = true;
                 let change_row = nt::ConsensusChangeRow {
@@ -558,7 +574,18 @@ impl ForkDb {
         if !block.signature.is_empty() {
             database.kv_put_raw(DbId::BlockProof, &block_num_key, &psio::to_pssz(&block.signature))?;
         }
-        if let Some(aux) = &block.auxConsensusData {
+        // The consensus data of a header is kept only if it passed that
+        // check: the end of a change (verified above, as always), and a
+        // header of a pending change whose data is a confirm of one of
+        // its blocks. A joiner needs the second kind: the block it makes
+        // next carries the data of the block it commits, which after a
+        // snapshot inside a change is the snapshot's block, and a block
+        // that ends the change without it is refused by every node.
+        // Every other header's data is dropped here, when the header is
+        // pushed: nothing a peer sends is held unverified, and what is
+        // held does not grow with the headers it sends
+        // (gofractally/psibase#2502, #2503).
+        if let Some(aux) = block.auxConsensusData.as_ref().filter(|_| data_holds) {
             let row = nt::BlockDataRow {
                 blockId: info.blockId,
                 auxConsensusData: Some(aux.clone()),
