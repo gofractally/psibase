@@ -316,6 +316,11 @@ namespace
          nodes.connect_all();
          boot(nodes[0], ConsensusData{CftConsensus{first}}, true);
          runFor(ctx, 12s);
+         // (The first election starts when a random timer ends. When that
+         // is near the end of its range the chain has seven irreversible
+         // blocks by now and not eight: seen with the seed 2649661838.)
+         for (int i = 0; i < 20 && irreversibleOnAll(nodes) < 8; ++i)
+            runFor(ctx, 1s);
          REQUIRE(irreversibleOnAll(nodes) >= 8);
       }
       static AccountNumber name(std::size_t i) { return AccountNumber{names[i]}; }
