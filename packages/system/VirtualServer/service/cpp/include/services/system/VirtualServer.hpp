@@ -169,6 +169,10 @@ namespace SystemService
       static constexpr std::uint8_t kindReserve = UserService::Tokens::Kind::firstFree + 16;
       /// The escrow type in which the fees collected for the fee receiver are held.
       static constexpr std::uint8_t kindFees = UserService::Tokens::Kind::firstFree + 17;
+      /// The escrow type in which the spendable half of an inviter's commission
+      /// is held where its balance would not take the payment at once. Only
+      /// this service pays in; the inviter withdraws, any part, when it likes.
+      static constexpr std::uint8_t kindCommission = UserService::Tokens::Kind::firstFree + 18;
 
       /// Where an account's fuel is: `vserver.<account>.fuel`, or, with a
       /// `subAccount`, the named reserve `vserver.<account>.<kindReserve>.<tag>`,
@@ -195,6 +199,13 @@ namespace SystemService
       static UserService::TokensAddress feesAddress(psibase::AccountNumber feeReceiver)
       {
          return UserService::TokensAddress::held(service, feeReceiver, kindFees);
+      }
+
+      /// Where the spendable half of the commission of `inviter` is held when
+      /// its balance would not take it at once.
+      static UserService::TokensAddress commissionAddress(psibase::AccountNumber inviter)
+      {
+         return UserService::TokensAddress::held(service, inviter, kindCommission);
       }
 
       /// Set the virtual server specs
@@ -619,6 +630,22 @@ namespace SystemService
       /// per million (`quiet_discount_ppm`). The service itself sends this.
       void set_billing_params(UserService::Quantity history_price, uint32_t quiet_discount_ppm);
 
+      /// The commission rate: the part of the fees a payer pays that is for
+      /// the payer's inviter, in parts per million (100,000 until set). The
+      /// service itself sends this.
+      void set_commission(uint32_t rate_ppm);
+
+      /// Records the inviter of a new account. From `invite` alone, and only
+      /// for an account that has no inviter: it is set once. A tenth (the
+      /// commission rate) of the fees `account` pays from then on is
+      /// commission, paid each time `account`'s fuel is refilled: a tenth of
+      /// it to the inviter's own inviter, if it has one, and the rest to
+      /// `inviter`; each share half as fuel and half as billing tokens.
+      void set_inviter(psibase::AccountNumber account, psibase::AccountNumber inviter);
+
+      /// The inviter of `account`, if it has one. For anyone.
+      std::optional<psibase::AccountNumber> get_inviter(psibase::AccountNumber account);
+
       /// The sender's choice of billing events: 0, a UI event for each
       /// transaction and nothing kept (the default); `billingHistory`, a
       /// history event as well, which the sender pays for; `billingQuiet`, no
@@ -734,6 +761,9 @@ namespace SystemService
                 method(prestartTx, actor),
                 method(setBillableAcc, account),
                 method(set_billing_params, history_price, quiet_discount_ppm),
+                method(set_commission, rate_ppm),
+                method(set_inviter, account, inviter),
+                method(get_inviter, account),
                 method(set_billing_events, events),
                 method(serveSys, request, socket, user))
 

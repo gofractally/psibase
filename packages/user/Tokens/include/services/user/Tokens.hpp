@@ -330,6 +330,17 @@ namespace UserService
       std::optional<std::uint8_t> getOffer(std::uint32_t          token_id,
                                            psibase::AccountNumber account,
                                            std::uint8_t           kind);
+      /// What a transfer of the token from `from` to `to` would do on
+      /// arriving, as sent by the trustee of `from`: 0 fail, 1 land, 2 wait
+      /// (`Receive`). It says nothing of whether the funds may leave `from`.
+      /// It changes nothing and never fails; anyone may ask.
+      std::uint8_t canReceive(std::uint32_t token_id, TokensAddress from, TokensAddress to);
+      struct Receive
+      {
+         static constexpr std::uint8_t fails = 0;
+         static constexpr std::uint8_t lands = 1;
+         static constexpr std::uint8_t waits = 2;
+      };
 
       // clang-format off
       struct Events
@@ -404,6 +415,7 @@ namespace UserService
       method(getEscrow, token_id, address),
       method(readAs, token_id, asker, address),
       method(getOffer, token_id, account, kind),
+      method(canReceive, token_id, from, to),
    );
    PSIBASE_REFLECT_HISTORY_EVENTS(Tokens,
       method(transferred, token_id, a, b, c, d, from_kind, to_kind, attr(from_tag, utf8), attr(to_tag, utf8), amount, flags, attr(memo, utf8), data, by),

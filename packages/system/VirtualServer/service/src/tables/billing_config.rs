@@ -12,6 +12,9 @@ thread_local! {
     static READ: std::cell::RefCell<Option<Option<BillingConfig>>> = const { std::cell::RefCell::new(None) };
 }
 
+/// The commission rate a network starts with: a tenth.
+pub const DEFAULT_COMMISSION_PPM: u32 = 100_000;
+
 fn remember(config: &BillingConfig) {
     READ.with_borrow_mut(|read| *read = Some(Some(config.clone())));
 }
@@ -24,7 +27,14 @@ impl BillingConfig {
             "Billing already initialized",
         );
 
-        let config = BillingConfig { token, fee_receiver, enabled: false, history_price: 0, quiet_discount_ppm: 0 };
+        let config = BillingConfig {
+            token,
+            fee_receiver,
+            enabled: false,
+            history_price: 0,
+            quiet_discount_ppm: 0,
+            commission_ppm: DEFAULT_COMMISSION_PPM,
+        };
         table.put(&config).unwrap();
         remember(&config);
     }
@@ -42,6 +52,22 @@ impl BillingConfig {
             .expect("Billing not yet initialized");
         config.history_price = history_price;
         config.quiet_discount_ppm = quiet_discount_ppm;
+        table.put(&config).unwrap();
+        remember(&config);
+    }
+
+    /// The commission rate.
+    pub fn set_commission(commission_ppm: u32) {
+        assert!(
+            commission_ppm <= 1_000_000,
+            "the commission rate is in parts per million: at most 1000000",
+        );
+        let table = crate::db::write::<BillingConfigTable, _>();
+        let mut config = table
+            .get_index_pk()
+            .get(&())
+            .expect("Billing not yet initialized");
+        config.commission_ppm = commission_ppm;
         table.put(&config).unwrap();
         remember(&config);
     }

@@ -574,14 +574,84 @@ fn arrive<L: Ledger>(
     flags: u8,
     expect: u8,
 ) -> Result<Dest> {
-    let wait = flags & flag::WAIT != 0;
+    if let Some(dest) = arrive_at(w, sender, from, to, flags & flag::WAIT != 0, expect)? {
+        return Ok(dest);
+    }
+    // It waits: the sender holds it for the receiver, in a temporary
+    // escrow of its own.
+    let account = to.trustee;
+    let mut about = Vec::with_capacity(96 + memo.len() + data.len());
+    for a in [from, to] {
+        about.extend_from_slice(&a.trustee.to_le_bytes());
+        about.extend_from_slice(&a.beneficiary.to_le_bytes());
+        about.push(a.kind);
+        about.extend_from_slice(&a.tag.to_le_bytes());
+    }
+    about.extend_from_slice(&w.token.to_le_bytes());
+    // The amount too: two transfers in one transaction that differ
+    // only in it are two transfers, each to be taken or sent back by
+    // itself.
+    about.extend_from_slice(&amount.to_le_bytes());
+    about.push(memo.len() as u8);
+    about.extend_from_slice(memo.as_bytes());
+    about.extend_from_slice(data);
+    let tag = w.l.pending_tag(&about);
+    let waiting = Addr::tagged(sender, account, kind::PENDING, tag);
+    let j = w.slot(&waiting);
+    // (One alike in everything in this transaction, frozen since.)
+    if w.rows[j].now.is_some_and(|r| r.orders & orders::FROZEN != 0) {
+        require(!w.freeze_binds(sender), Error::Frozen)?;
+    }
+    Ok(Dest::Row(j, waiting, terms::WAITING))
+}
+
+/// WHAT `canReceive` ANSWERS.
+pub mod receive {
+    pub const FAILS: u8 = 0;
+    pub const LANDS: u8 = 1;
+    pub const WAITS: u8 = 2;
+}
+
+/// WHAT A TRANSFER FROM `from` TO `to` WOULD DO ON ARRIVING, as sent by
+/// the trustee of `from`: land, wait or fail ([`receive`]). The second
+/// half of the rule and nothing of the first: it says nothing of whether
+/// the funds may leave `from`. Reads; changes nothing; never refuses.
+/// The built-in rule's answer: a token that routes transfers to its
+/// issuer's service is not asked.
+pub fn can_receive<L: Ledger>(l: &mut L, token: Tid, from: &Addr, to: &Addr) -> u8 {
+    let shape = check_addr(from).is_ok()
+        && check_addr(to).is_ok()
+        && from != to
+        && !to.is_pending()
+        && to.kind != kind::UNISSUED;
+    let Some(record) = get_token(l, token).ok().filter(|_| shape) else {
+        return receive::FAILS;
+    };
+    let mut w = Work::new(l, token, Some(record));
+    match arrive_at(&mut w, from.trustee, from, to, false, 0) {
+        Ok(Some(_)) => receive::LANDS,
+        Ok(None) => receive::WAITS,
+        Err(_) => receive::FAILS,
+    }
+}
+
+/// The decision of [`arrive`]: `Some` where the funds land, `None` where
+/// they wait at an account's balance. Reads only.
+fn arrive_at<L: Ledger>(
+    w: &mut Work<L>,
+    sender: Account,
+    from: &Addr,
+    to: &Addr,
+    wait: bool,
+    expect: u8,
+) -> Result<Option<Dest>> {
     if to.kind == kind::RETIRED {
         // Retired: lands, from anyone who could take the funds. The
         // address must name the issuer.
         require(!wait, Error::NoAckHere)?;
         let t = w.tok()?;
         require(to.trustee == t.issuer, Error::BadAddress)?;
-        return Ok(Dest::Retired);
+        return Ok(Some(Dest::Retired));
     }
     let i = w.slot(to);
     let row = w.rows[i].now;
@@ -599,39 +669,15 @@ fn arrive<L: Ledger>(
             // AN ACCOUNT HOLDS A TOKEN ONLY IF IT ACCEPTED IT: its balance
             // row is there. A claim does not accept by itself.
             require(row.is_some(), Error::NotAccepted)?;
-            return Ok(Dest::Row(i, *to, terms::OWN));
+            return Ok(Some(Dest::Row(i, *to, terms::OWN)));
         }
         require(row.is_some() || w.l.account_exists(account), Error::NoSuchAccount)?;
         let arrival = row.map_or(0, |r| r.terms);
         require(arrival & terms::REFUSES == 0, Error::Rejected)?;
         if arrival & terms::ANYONE_DEPOSITS != 0 && !wait {
-            return Ok(Dest::Row(i, *to, terms::OWN));
+            return Ok(Some(Dest::Row(i, *to, terms::OWN)));
         }
-        // It waits: the sender holds it for the receiver, in a temporary
-        // escrow of its own.
-        let mut about = Vec::with_capacity(96 + memo.len() + data.len());
-        for a in [from, to] {
-            about.extend_from_slice(&a.trustee.to_le_bytes());
-            about.extend_from_slice(&a.beneficiary.to_le_bytes());
-            about.push(a.kind);
-            about.extend_from_slice(&a.tag.to_le_bytes());
-        }
-        about.extend_from_slice(&w.token.to_le_bytes());
-        // The amount too: two transfers in one transaction that differ
-        // only in it are two transfers, each to be taken or sent back by
-        // itself.
-        about.extend_from_slice(&amount.to_le_bytes());
-        about.push(memo.len() as u8);
-        about.extend_from_slice(memo.as_bytes());
-        about.extend_from_slice(data);
-        let tag = w.l.pending_tag(&about);
-        let waiting = Addr::tagged(sender, account, kind::PENDING, tag);
-        let j = w.slot(&waiting);
-        // (One alike in everything in this transaction, frozen since.)
-        if w.rows[j].now.is_some_and(|r| r.orders & orders::FROZEN != 0) {
-            require(!w.freeze_binds(sender), Error::Frozen)?;
-        }
-        return Ok(Dest::Row(j, waiting, terms::WAITING));
+        return Ok(None);
     }
     // An escrow cannot acknowledge by hand, and nothing waits forever.
     require(!wait, Error::NoAckHere)?;
@@ -692,7 +738,7 @@ fn arrive<L: Ledger>(
             require(w.right(sender), Error::NoDeposits)?;
         }
     }
-    Ok(Dest::Row(i, *to, opens_with))
+    Ok(Some(Dest::Row(i, *to, opens_with)))
 }
 
 /// THE RULE. Every movement of funds is this function and nothing else.
