@@ -463,6 +463,14 @@ namespace psibase::net
    inline constexpr std::string_view     snapshotTransferStopped =
        "the snapshot transfer of this peer stopped";
 
+   // How many times a connection may send consensus data that does not
+   // verify (with a block that is taken without it) before it is dropped
+   // (gofractally/psibase#2504). The twins of MAX_DATA_FAILURES and
+   // TOO_MANY_DATA_FAILURES in rust/node/psinode/src/bft.rs.
+   inline constexpr std::uint32_t    maxDataFailures = 16;
+   inline constexpr std::string_view tooManyDataFailures =
+       "this peer sent consensus data that does not verify too many times";
+
    struct ConnectionStateReceiveFastForward
    {
       std::unique_ptr<LightHeaderState> state;
@@ -603,6 +611,9 @@ namespace psibase::net
          // it has: blocks whole, as BlockMessage.
          bool hasProofs  = true;
          bool wantsParts = false;
+         // How many times this connection sent consensus data that did
+         // not verify (maxDataFailures)
+         std::uint32_t dataFailures = 0;
 
          ConnectionState state;
 
@@ -2666,9 +2677,33 @@ namespace psibase::net
          recv_block(origin, request.block, nullptr);
       }
 
-      void recv_block(peer_id                                   origin,
-                      const psio::shared_pssz<SignedBlock>&     block,
-                      std::shared_ptr<const std::vector<char>>  row)
+      void recv_block(peer_id                                  origin,
+                      const psio::shared_pssz<SignedBlock>&    block,
+                      std::shared_ptr<const std::vector<char>> row)
+      {
+         try
+         {
+            recv_block_now(origin, block, std::move(row));
+         }
+         catch (...)
+         {
+            consensus().take_data_failures();
+            throw;
+         }
+         // Data that did not verify, with blocks that were taken without
+         // it, is counted against the connection that brought this block.
+         if (auto failures = consensus().take_data_failures())
+         {
+            auto& connection = get_connection(origin);
+            connection.dataFailures += failures;
+            if (connection.dataFailures > maxDataFailures)
+               throw std::runtime_error(std::string(tooManyDataFailures));
+         }
+      }
+
+      void recv_block_now(peer_id                                  origin,
+                          const psio::shared_pssz<SignedBlock>&    block,
+                          std::shared_ptr<const std::vector<char>> row)
       {
          if (auto [state, inserted] = chain().insert(block, std::move(row)); inserted)
          {
@@ -3586,6 +3621,9 @@ namespace psibase::net
       void                             on_accept_block_header(const BlockHeaderState*) {}
       void                             on_produce_block(const BlockHeaderState*) {}
       void on_block_proof(const BlockHeaderState*, const psio::shared_pssz<SignedBlock>&) {}
+      // Checks of a block's consensus data that failed since the last call
+      // (bft.hpp). Without BFT none is made.
+      std::uint32_t take_data_failures() { return 0; }
       void                             on_accept_block(const BlockHeaderState*) {}
       void                             post_send_block(peer_id peer, const Checksum256& id)
       {
