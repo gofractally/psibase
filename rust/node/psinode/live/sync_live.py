@@ -613,10 +613,59 @@ class RustNode:
         return r.stdout.strip()
 
 
+# The nodes this script names "C++" (ca, cb, the "C++ producer", ...) run
+# the executable of --cpp-psinode. Without that option they run psinode-rs
+# like every other node (cc.Capture: the node of a run with --psinode-rs is
+# the Rust node), and what the script prints and records says so: a run of
+# Rust nodes alone is not a run against a C++ node.
+CPP_ROLE = 'Rust-as-C++'
+CPP_LABELS = [
+    # (not what is C++ whatever the nodes are: the tools, the tester, the build)
+    (re.compile(r'C\+\+(?= (?!tools?\b|psitest|tests?\b|tester|build|reference|load\b|programs?\b|psinode|binary|executable)\w)'), CPP_ROLE),
+    (re.compile(r'\(C\+\+(?=[,):])'), '(' + CPP_ROLE),
+    (re.compile(r'-> C\+\+'), '-> ' + CPP_ROLE),
+    (re.compile(r'C\+\+ ->'), CPP_ROLE + ' ->'),
+    (re.compile(r'\bC\+\+(?=:)'), CPP_ROLE),
+]
+
+
+def cpp_role(text):
+    """`text` with a node called C++ named as what it is in a run without
+    a C++ node."""
+    for pattern, label in CPP_LABELS:
+        text = pattern.sub(label, text)
+    return text
+
+
+class RoleNamingOutput:
+    """What is printed, with `cpp_role` applied to every line."""
+    def __init__(self, out):
+        self.out = out
+
+    def write(self, text):
+        return self.out.write(cpp_role(text))
+
+    def __getattr__(self, name):
+        return getattr(self.out, name)
+
+
 class Live(cc.Capture):
     def __init__(self, args):
         super().__init__(args)
         self.psinode_rs = os.path.abspath(args.psinode_rs)
+        # What the nodes the script calls C++ run
+        self.cpp_is_rust = not args.cpp_psinode
+        if args.cpp_psinode:
+            self.psinode = os.path.abspath(args.cpp_psinode)
+            if not (os.path.isfile(self.psinode) and os.access(self.psinode, os.X_OK)):
+                sys.exit('--cpp-psinode %s: there is no such executable; a C++ node was asked for and none is run in its place'
+                         % args.cpp_psinode)
+            print('the nodes called C++ run %s' % self.psinode, flush=True)
+        else:
+            print('NO C++ NODE IN THIS RUN: --cpp-psinode was not given, so every node runs %s. The nodes the script '
+                  'names as the C++ side (ca, cb, ..., "the C++ producer") are printed and recorded as "%s".'
+                  % (self.psinode_rs, CPP_ROLE), flush=True)
+            sys.stdout = RoleNamingOutput(sys.stdout)
         self.rs_artifacts = os.path.join(self.work, 'rs-artifacts')
         self.checks = []
         self.report = {}
@@ -628,6 +677,8 @@ class Live(cc.Capture):
         print(text, flush=True)
 
     def check(self, ok, text):
+        if self.cpp_is_rust:
+            text = cpp_role(text)
         self.checks.append((bool(ok), text))
         self.say('  %s %s' % ('PASS ' if ok else 'FAIL ', text))
         return bool(ok)
@@ -7899,6 +7950,9 @@ def main():
     parser.add_argument('--peers-blocks', type=int, default=60, help='peers: blocks before the nodes start')
     parser.add_argument('--no-through', action='store_true', help='single: without the C++ node that syncs through a Rust node')
     parser.add_argument('--no-aux', action='store_true', help='cluster: without the pair of followers behind proof-rewriting relays')
+    parser.add_argument('--cpp-psinode',
+                        help='the C++ psinode that runs the nodes this script calls C++. Without it those nodes run psinode-rs too, '
+                             'and the output names them "%s"' % CPP_ROLE.replace('%', '%%'))
     parser.add_argument('--cpp-kill', action='store_true',
                         help='produce-bft: also SIGKILL a C++ producer mid-round and compare its consensus record with what the others saw it sign (needs a C++ node that keeps the record)')
     parser.add_argument('--no-crash-points', action='store_true',
@@ -7981,6 +8035,7 @@ def main():
         print('  FAILED: ' + text[:400], flush=True)
     if failed:
         status = 1
+    live.report['cpp_nodes_run'] = live.psinode
     print('report: %s' % json.dumps(live.report, sort_keys=True, default=str)[:3000], flush=True)
     if not args.keep and status == 0:
         # Logs and reports are kept; the databases are not.
