@@ -1425,6 +1425,23 @@ namespace psibase::net
          chain().onConfirmVerify(
              [this](const BlockHeaderState* state, std::span<const char> confirm)
              { consensus().verify_block_confirm(state, confirm); });
+         // The consensus data stored under a block's id is held to one
+         // check (gofractally/psibase#2503).
+         chain().onBlockDataVerify(
+             [this](const BlockHeaderState* state, std::span<const char> data)
+             { return consensus().verify_block_data(state, data); });
+         // (the blocks after the irreversible one were read with their
+         // rows before the check was installed)
+         try
+         {
+            chain().checkBlockDataAtStart();
+         }
+         catch (std::exception& e)
+         {
+            PSIBASE_LOG(logger, error)
+                << "the stored consensus data of the blocks read at start was not checked: "
+                << e.what();
+         }
          chain().onCommit(
              [this](BlockHeaderState* state)
              {
@@ -3590,6 +3607,12 @@ namespace psibase::net
       void verify_block_confirm(const BlockHeaderState* state, std::span<const char> confirm)
       {
          throw std::runtime_error("BlockConfirm: Unknown consensus algorithm");
+      }
+      // The check a row of consensus data stored under a block's id is
+      // held to (bft.hpp, verifyBlockDataOf). Without BFT no data passes.
+      BlockNum verify_block_data(const BlockHeaderState* state, std::span<const char> data)
+      {
+         throw std::runtime_error("a BlockConfirm of a block that is not under BFT");
       }
       BlockNum light_verify(const LightHeaderState&                   state,
                             const BlockInfo&                          info,
