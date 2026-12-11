@@ -75,6 +75,18 @@ Each key ID selects a hardened branch of the provider's independent master
 seed. Public derivation below an application key cannot cross into another
 application's hardened branch. No private key is published on chain.
 
+## Public interface: actions
+
+| Action | Who | What |
+|---|---|---|
+| `init(deployment, providers)` | the service's own account, once | names the providers |
+| `newKey(provider) -> u32` | an app | asks a provider for a key the app owns |
+| `publishKey(key, public_root)` | that provider, once the request is final | the key's public half; it cannot be replaced |
+| `requestHash(key, path, hash) -> u64` | the key's owner | asks for a signature of a 32-byte digest |
+| `publishSig(request, signature)` | anyone relaying it | stored only if it verifies |
+| `getKey(key) -> Key`, `getRequest(request) -> HashRequest` | anyone | the row; fails if there is none |
+| `findRequest(request) -> Option<HashRequest>` | anyone | the row, or none. For another app's query service, which cannot open this service's tables |
+
 ## Security boundary
 
 The application contract is the spending/attestation authority. The daemon does
