@@ -17,6 +17,10 @@
 //     approval page on top of another app) never share one.
 //   supervisor → page: `state`, `reply`, `event`, `network-name`, to the
 //     window the channel was opened by, at that app's origin.
+//   ALSO CARRIED, both ways, for every page but the terminal page's: `seal` and `unseal` (the vault seals or opens
+//     THAT APP'S data for the dock's account: Supervisor host/seal.ts). The app is the dock's word as for every
+//     channel; the bytes are carried as they are and the dock keeps none. The dock says in its hello that it
+//     carries them (`CARRIES`), so that a page under a dock from before does not wait for an answer.
 // WHAT THE DOCK ANSWERS ITSELF: `session` and `accounts` (who the dock is
 // signed in as: the one account for every app here).
 // WHAT THE SUPERVISOR TELLS THE DOCK, on the channel of the page that
@@ -24,6 +28,26 @@
 // put that app's approval page on top) and `dock-dismiss` (it is decided:
 // take the page away). The dock tells it `undecided` when the person
 // closed that page without deciding.
+//
+// WHO THE DOCK IS ENTERED AS ON THIS DEVICE. The dock's account is the
+// node's word (the session cookie at the dock's host). What an app's page
+// can DO as that account is the supervisor's: its frame holds the
+// account's records, token and key in ITS OWN ORIGIN'S storage. The two
+// are kept by different things and can part: a cookie has no port and
+// outlives what a browser clears of a site's storage; the storage belongs
+// to one scheme, host AND port. (Seen 2026-12-10: signed in at port 8080,
+// then the same network opened at port 8180. The node answered the
+// account at 8180, the supervisor's frame there held nothing, and every
+// app's page in the dock was told "nobody" and drew its own Sign in under
+// a dock that showed the account.) So:
+//   - every `state` the supervisor's frame sends says who its host runs
+//     as, and on the dock's channels that is who the DOCK is entered as
+//     on this device. The dock is told each time (`device`);
+//   - A PAGE IS NEVER TOLD A STATE OF ANYBODY BUT THE DOCK'S ACCOUNT: not
+//     another account's and not nobody's. It stays as it was ("starting")
+//     and the dock puts it right (main.ts `onDevice`);
+//   - the dock also asks, on its own channel, before any app says
+//     anything (`askDevice`: the frame's own `session` answer, read fresh).
 //
 // THE TERMINAL PAGE (`cli`) IN THE DOCK. The network's terminal page runs
 // every app's text screen inside itself, and so it names the app each of
@@ -37,6 +61,18 @@
 // which apps have one; `host-answer`: what the person chose in a file
 // chooser) and hands back their answers and the host's questions.
 //
+// WHAT THE DOCK ASKS FOR ITSELF, FOR ITS BAR (the "one bar": the account's
+// fuel under its name, and in the account's panel its balance of the
+// system token). Both are the account's own figures, which a service
+// answers only to the account itself; the dock's page holds no token and
+// asks no host for them. It asks THE APP THAT OWNS THE FIGURE, through the
+// one supervisor, as that app's own view would: on a channel of the dock's
+// own that it opens as the view of that app (`ask`), a READ method of the
+// app's client plugin, and nothing else. No page's channel is used and no
+// page can reach these: they are named `dock/<app>`, which no page's
+// channel can be (`<app>:<number>:<name>`). A state the supervisor sends
+// on one is who the dock is entered as, like on the others.
+//
 // Nothing here touches the document: `post` sends to the supervisor's
 // frame, `tell` to a page's window, so that this is tested without a
 // browser.
@@ -48,8 +84,20 @@ export const PROTOCOL = 1;
 /** The id the page library gives its frame of the supervisor's host, and looks for (common-lib client-plugin.ts `HOST_FRAME`). */
 export const HOST_FRAME_ID = "iframe-client-host";
 
-const CARRIED: ReadonlySet<string> = new Set(["open", "call", "close", "network-name"]);
-const BACK: ReadonlySet<string> = new Set(["state", "reply", "event", "network-name"]);
+const CARRIED: ReadonlySet<string> = new Set(["open", "call", "close", "network-name", "seal", "unseal"]);
+const BACK: ReadonlySet<string> = new Set(["state", "reply", "event", "network-name", "seal"]);
+/** What the dock carries for a page beside calls, as its hello says it (common-lib dock.ts `DockHello.carries`). */
+export const CARRIES: readonly string[] = ["seal"];
+/** The most hex a `seal` / `unseal` carries: what the supervisor takes (host/seal.ts `SEALED_CAP`), as hex. */
+const SEAL_HEX = 2 * (2 * 262_144 + 256);
+/** Not done by the vault: `code` is the supervisor's word for why ("locked", "another-account", "refused", "unavailable"). */
+export class SealError extends Error {
+    constructor(readonly code: string, message: string) {
+        super(message);
+    }
+}
+/** The dock's own account (common-lib `DOCK_APP`): a question of the dock's OWN plugin is the dock's page asking as any app's page does, and names no view. */
+export const DOCK = "home";
 /** The network's terminal page: the one app whose frame may name the app a channel speaks for. */
 export const TERMINAL_APP = "cli";
 const CARRIED_FOR_TERMINAL: ReadonlySet<string> = new Set(["view-module", "views", "host-answer"]);
@@ -73,7 +121,40 @@ export interface Carrier {
     /** The person closed the approval page for `asked` without deciding. */
     undecided(asked: Asked): void;
     /** The network's name, as the supervisor says it (its own question of the network, on a channel of the dock's own); undefined: it has none, or could not say. */
-    networkName(): Promise<string | undefined>;}
+    networkName(): Promise<string | undefined>;
+    /** Asks the supervisor's frame who the dock is entered as on this device, now. The answer comes to `device`; none comes where the frame cannot say. */
+    askDevice(): void;
+    /**
+     * THE DOCK'S OWN QUESTION of `app`'s client plugin, for its bar: a read method and its arguments by name. Resolves
+     * with the plugin's answer; rejects with its words, when the session ended, or when no answer came in time.
+     */
+    ask(app: string, method: string, args?: object): Promise<unknown>;
+    /** `app`'s plugin said `event` on the dock's own channel to it (opened by the first `ask`): the dock asks again. */
+    on(app: string, event: string, handler: () => void): void;
+    /** The dock's account changed: what was asked for the last one is void, and its channels are closed. */
+    forgetOwn(): void;
+    /**
+     * THE DOCK'S OWN DATA, sealed or opened by the vault for `as` (its settings: common-lib settings.ts), on the dock's
+     * own channel: the supervisor takes the app from the dock's origin, as for any page. Hex in, hex out; rejects
+     * with a `SealError`.
+     */
+    seal(action: "seal" | "unseal", name: string, data: string, as: string): Promise<string>;
+}
+
+/** How long the dock waits for an answer to a question of its own. */
+export const ASK_WAIT_MS = 20_000;
+
+/**
+ * Who a `state` of the supervisor's says its host runs as ("": nobody); undefined: it says nothing of that. The one
+ * state that names nobody without meaning it is the frame's "the host could not start" (Supervisor host/frame.ts
+ * `couldNotStart`): a failure, not a sign-out.
+ */
+export const userOfState = (payload: unknown): string | undefined => {
+    const state = (payload as { kind?: unknown; state?: { user?: unknown; status?: unknown; reason?: unknown } } | null)?.state;
+    if ((payload as { kind?: unknown } | null)?.kind !== "state" || !state || typeof state.user !== "string") return undefined;
+    if (state.user === "" && state.status === "stale" && typeof state.reason === "string" && state.reason.startsWith("the host could not start")) return undefined;
+    return state.user;
+};
 
 export const carrier = (deps: {
     /** To the supervisor's frame. */
@@ -88,8 +169,11 @@ export const carrier = (deps: {
     dismiss(app: string, request: string): void;
     /** Whether the dock speaks for `app`: it is one of the dock's apps. For any other page nothing is answered and nothing is carried. */
     serves(app: string): boolean;
-    /** The supervisor's frame says somebody else is signed in than the dock shows: the dock is to start again. */
-    changed(): void;
+    /**
+     * The supervisor's frame says who the dock is entered as ON THIS DEVICE ("": nobody), each time it says so. Where
+     * that is not the dock's account the page whose channel said it is not told, and the dock puts it right.
+     */
+    device(user: string): void;
 }): Carrier => {
     /** The channel as the supervisor's frame knows it → the page it was opened by and the page's own name for it. */
     const channels = new Map<string, { page: PageId; app: string; own: string; terminal: boolean }>();
@@ -109,13 +193,77 @@ export const carrier = (deps: {
         if (!ownOpen) deps.post({ type: REQUEST, channel: OWN, action: "open" });
         ownOpen = true;
     };
+    /** The dock's own channels to apps' plugins: `dock/<app>` → what waits on it and who listens. */
+    const asks = new Map<string, { app: string; waiting: Map<number, { resolve(value: unknown): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>; session: number | undefined }>();
+    const listeners = new Map<string, Map<string, Set<() => void>>>();
+    let askId = 0;
+    const endAsks = (of: { waiting: Map<number, { reject(why: Error): void; timer: ReturnType<typeof setTimeout> }> }, why: string) => {
+        for (const w of of.waiting.values()) {
+            clearTimeout(w.timer);
+            w.reject(new Error(why));
+        }
+        of.waiting.clear();
+    };
+    const sealing = new Map<number, { resolve(data: string): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
+    let sealId = 100;
     return {
+        seal(action, name, data, as) {
+            return new Promise((resolve, reject) => {
+                own();
+                const id = ++sealId;
+                const timer = setTimeout(() => {
+                    sealing.delete(id);
+                    reject(new SealError("unavailable", "no answer"));
+                }, ASK_WAIT_MS * 2);
+                sealing.set(id, { resolve, reject, timer });
+                deps.post({ type: REQUEST, channel: OWN, action, id, name, data, as });
+            });
+        },
+        ask(app, method, args) {
+            return new Promise((resolve, reject) => {
+                if (!APP.test(app) || !deps.who() || !deps.serves(app)) return reject(new Error("not asked"));
+                const channel = `dock/${app}`;
+                let of = asks.get(channel);
+                if (!of) {
+                    asks.set(channel, (of = { app, waiting: new Map(), session: undefined }));
+                    // (The dock's own plugin: this page IS that app's page, by its origin. A channel that named `home` as a
+                    // view would be the dock speaking for an app, and the dock has no app's page to speak for there.)
+                    deps.post({ type: REQUEST, channel, action: "open", ...(app === DOCK ? {} : { view: app }) });
+                }
+                const id = ++askId;
+                const mine = of;
+                const timer = setTimeout(() => {
+                    mine.waiting.delete(id);
+                    reject(new Error("no answer"));
+                }, ASK_WAIT_MS);
+                of.waiting.set(id, { resolve, reject, timer });
+                deps.post({ type: REQUEST, channel, action: "call", id, method, args: JSON.stringify(args ?? {}) });
+            });
+        },
+        on(app, event, handler) {
+            let of = listeners.get(app);
+            if (!of) listeners.set(app, (of = new Map()));
+            let set = of.get(event);
+            if (!set) of.set(event, (set = new Set()));
+            set.add(handler);
+        },
+        forgetOwn() {
+            for (const [channel, of] of [...asks]) {
+                endAsks(of, "the account changed");
+                asks.delete(channel);
+                deps.post({ type: REQUEST, channel, action: "close" });
+            }
+        },
         networkName() {
             return (naming ??= new Promise<string | undefined>((resolve) => {
                 named = resolve;
                 own();
                 deps.post({ type: REQUEST, channel: OWN, action: "network-name", id: 1 });
             }));
+        },
+        askDevice() {
+            own();
+            deps.post({ type: REQUEST, channel: OWN, action: "session", id: 2 });
         },
         from(page, app, data) {
             const m = data as { type?: unknown; channel?: unknown; action?: unknown; id?: unknown; method?: unknown; args?: unknown; as?: unknown; view?: unknown; apps?: unknown; ok?: unknown; json?: unknown } | null;
@@ -156,6 +304,11 @@ export const carrier = (deps: {
                 deps.post({ type: REQUEST, channel, action: "call", id: m.id, method: m.method, args: m.args, ...(typeof m.as === "string" ? { as: m.as } : {}) });
             } else if (m.action === "network-name") {
                 if (typeof m.id === "number") deps.post({ type: REQUEST, channel, action: "network-name", id: m.id });
+            } else if (m.action === "seal" || m.action === "unseal") {
+                // (Not the terminal page's: no app's data is sealed or opened for it. The supervisor refuses it too.)
+                const s = data as { name?: unknown; data?: unknown };
+                if (terminal || typeof m.id !== "number" || typeof s.name !== "string" || s.name.length > 64 || typeof s.data !== "string" || s.data.length > SEAL_HEX || typeof m.as !== "string") return true;
+                deps.post({ type: REQUEST, channel, action: m.action, id: m.id, name: s.name, data: s.data, as: m.as });
             } else {
                 channels.delete(channel);
                 deps.post({ type: REQUEST, channel, action: "close" });
@@ -171,17 +324,61 @@ export const carrier = (deps: {
                     named?.(said.ok === true && typeof said.name === "string" && said.name.trim() ? said.name.trim().slice(0, 60) : undefined);
                     named = undefined;
                 }
+                // WHO THE DOCK IS ENTERED AS ON THIS DEVICE: the frame's own answer to `askDevice` (read from its
+                // records as it answers; `unavailable`: it cannot say, and nothing is concluded), and the state of
+                // the host the dock's own channel is attached to.
+                const answer = m.payload as { kind?: unknown; user?: unknown; unavailable?: unknown };
+                if (answer.kind === "session" && answer.unavailable !== true && (typeof answer.user === "string" || answer.user === null)) deps.device(answer.user ?? "");
+                const runsAs = userOfState(m.payload);
+                if (runsAs !== undefined) deps.device(runsAs);
+                const sealed = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; data?: unknown; code?: unknown; message?: unknown };
+                if (sealed.kind === "seal" && typeof sealed.id === "number") {
+                    const waits = sealing.get(sealed.id);
+                    if (!waits) return;
+                    sealing.delete(sealed.id);
+                    clearTimeout(waits.timer);
+                    if (sealed.ok === true && typeof sealed.data === "string") waits.resolve(sealed.data);
+                    else waits.reject(new SealError(typeof sealed.code === "string" ? sealed.code : "unavailable", typeof sealed.message === "string" ? sealed.message.slice(0, 200) : "not done"));
+                }
+                return;
+            }
+            const mine = asks.get(m.channel);
+            if (mine) {
+                const said = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; json?: unknown; message?: unknown; name?: unknown; state?: { session?: unknown } };
+                const runsAs = userOfState(m.payload);
+                if (runsAs !== undefined) {
+                    deps.device(runsAs);
+                    // (Another session of the host: what was asked of the last one is not answered any more.)
+                    const session = typeof said.state?.session === "number" ? said.state.session : undefined;
+                    if (mine.session !== undefined && session !== undefined && session !== mine.session) endAsks(mine, "the session ended");
+                    if (session) mine.session = session;
+                } else if (said.kind === "reply" && typeof said.id === "number") {
+                    const waits = mine.waiting.get(said.id);
+                    if (!waits) return;
+                    mine.waiting.delete(said.id);
+                    clearTimeout(waits.timer);
+                    try {
+                        if (said.ok === true && typeof said.json === "string") waits.resolve(JSON.parse(said.json));
+                        else waits.reject(new Error(typeof said.message === "string" ? said.message.slice(0, 200) : "refused"));
+                    } catch {
+                        waits.reject(new Error("the answer could not be read"));
+                    }
+                } else if (said.kind === "event" && typeof said.name === "string") listeners.get(mine.app)?.get(said.name)?.forEach((handler) => handler());
                 return;
             }
             const channel = channels.get(m.channel);
             if (!channel) return;
             const { kind, app, request } = m.payload;
-            // SOMEBODY ELSE IS SIGNED IN than the dock shows (the account was switched in another tab, and the
-            // supervisor's frame follows at once): the page is NOT told, so that it never acts or draws as the new
-            // account inside the old one's dock; the dock starts again as whoever is signed in now.
-            if (kind === "state") {
-                const user = (m.payload as { state?: { user?: unknown } }).state?.user;
-                if (typeof user === "string" && user !== "" && user !== deps.who()) return deps.changed();
+            // THE SUPERVISOR'S HOST RUNS AS SOMEBODY ELSE THAN THE DOCK SHOWS, OR AS NOBODY (the account was switched
+            // or signed out in another tab and the supervisor's frame followed at once; or this device's supervisor
+            // never held the account the node's session names: see the top of this file). The page is NOT told: it
+            // never acts or draws as another account, or as a visitor with its own "Sign in", inside this account's
+            // dock. The dock is told, and puts it right.
+            const runsAs = userOfState(m.payload);
+            if (runsAs !== undefined) {
+                const shown = deps.who();
+                deps.device(runsAs);
+                if (runsAs !== shown) return;
             }
             if (kind === "dock-present" || kind === "dock-dismiss") {
                 // Whose page: the supervisor's word (its broker's stamp). Which request: that app's own id, in the form of one.

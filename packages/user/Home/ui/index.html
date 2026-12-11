@@ -1,8 +1,10 @@
 <!doctype html>
 <!--
-    The dock (gofractally/psibase#2444), served at
-    home.<root>: the account, the apps and the open apps around a stage on
-    which each app's page runs in a frame. `/` is the desktop;
+    The dock (gofractally/psibase#2444), served at home.<root>: ONE BAR
+    across the top (the network, which app is open, the account) and under
+    it the stage, on which each app's page runs in a frame. What the bar's
+    two buttons open drops down from under it. `/` is the dock's own page
+    (the network's name, a search field, the apps);
     `/@<app>/<the app's part of the address>` is an app.
 -->
 <html lang="en">
@@ -11,31 +13,60 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
         <!-- An app's host is told, by the browser, that the dock asks for its page (the origin only, never the address): the node lets a frame's document through for this host and no other. -->
         <meta name="referrer" content="strict-origin-when-cross-origin" />
-        <meta name="color-scheme" content="light dark" />
+        <meta name="color-scheme" content="dark light" />
+        <!-- THE PERSON'S SCHEME BEFORE THE FIRST PICTURE (common-lib `preferences.ts`): a script here is read before the page is drawn. -->
+        <script src="/common/preferences.js"></script>
         <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='9'%20fill='%2314181d'/%3E%3Cpath%20d='M7%2016l9-8%209%208'%20fill='none'%20stroke='%23fff'%20stroke-width='3'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3Cpath%20d='M10%2015v9h12v-9'%20fill='none'%20stroke='%23fff'%20stroke-width='3'%20stroke-linejoin='round'/%3E%3C/svg%3E" />
+        <!--
+            INSTALLED AS AN APP (src/pwa.ts; README, "Installed as an app"). The manifest names the dock's whole origin
+            as one app; the dock's worker sends it with the network's own name. An iPhone reads the three lines after
+            it instead. The colour around the window is the bar's: one for each scheme of the device until the script
+            has run, then the scheme in use.
+        -->
+        <link rel="manifest" href="/manifest.webmanifest" />
+        <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+        <meta name="mobile-web-app-capable" content="yes" />
+        <meta name="apple-mobile-web-app-title" content="Home" />
+        <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+        <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#151923" />
+        <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
         <title>Home</title>
     </head>
     <body>
-        <nav id="dock" aria-label="Apps"></nav>
-        <div id="shade"></div>
+        <!-- THE ONE BAR. Only what the dock and the supervisor know is in it: no app puts anything here. -->
         <header id="top">
-            <span id="brand"></span>
-            <button class="info" type="button" aria-label="About this page" data-tip="Your apps open here, side by side. You sign in once, for all of them. Each app runs on its own and cannot see the others."></button>
+            <div class="l">
+                <button id="net" class="btn" type="button" data-do="net" aria-haspopup="true" aria-expanded="false" aria-controls="panel-net"></button>
+            </div>
+            <span class="slash" aria-hidden="true">/</span>
+            <div id="here"></div>
             <span class="grow"></span>
-            <!-- While a window of another network is open for an app: said here, never over an app's page. -->
-            <span id="win" hidden></span>
-            <button id="me" type="button" data-do="account"></button>
+            <div class="r">
+                <!-- While a window of another network is open for an app: said here, never over an app's page. -->
+                <span id="win" hidden></span>
+                <button id="me" class="btn" type="button" data-do="account" aria-haspopup="true" aria-expanded="false" aria-controls="panel-me"></button>
+            </div>
         </header>
+        <!-- What the bar opens: each drops down from under the bar, on a phone too. -->
+        <div id="scrim" data-do="close-panel"></div>
+        <section id="panel-net" class="panel" aria-label="Apps of this network"></section>
+        <section id="panel-me" class="panel" aria-label="Your account"></section>
         <main id="stage">
             <section id="welcome" hidden>
                 <h1>Welcome</h1>
                 <p>Sign in to open your apps. You sign in once, for all of them.</p>
                 <button class="press" data-do="sign-in">Sign in</button>
             </section>
+            <!-- THE LANDING PAGE: the dock's own page, not a frame (main.ts, "the landing page"). -->
             <section id="desktop" hidden>
                 <h1 id="hello"></h1>
                 <p id="lead"></p>
+                <label id="find-row" hidden>
+                    <span aria-hidden="true">⌕</span>
+                    <input id="find" type="search" placeholder="Search apps" aria-label="Search apps" autocomplete="off" spellcheck="false" />
+                </label>
                 <div id="tiles"></div>
+                <p id="none" hidden></p>
             </section>
             <div id="note" hidden></div>
             <!-- Another app's own page, put on top of the app that asked (main.ts, "asking"). The dock draws the frame around it and nothing inside it. -->
@@ -56,8 +87,6 @@
         <div id="bar" hidden></div>
         <!-- The frame of the dock's own that opens that window (src/opener.ts). -->
         <iframe id="opener" src="/opener.html" title="" hidden></iframe>
-        <nav id="foot" aria-label="Apps"></nav>
-        <div class="veil" id="veil"><div class="sheet" id="sheet"></div></div>
         <noscript>The desktop needs scripts to run.</noscript>
         <script type="module" src="/src/main.ts"></script>
     </body>

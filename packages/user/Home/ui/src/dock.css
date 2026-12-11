@@ -1,184 +1,271 @@
-/* The dock (gofractally/psibase#2444). One variable says how thick it is;
-   `data-side` on <body> says where it is; `data-width` how wide the screen. */
+/* The dock (gofractally/psibase#2444): ONE BAR across the top, the stage under it, and what the bar opens dropping
+   down from under it. `data-width` on <body> says which of the two layouts (desk.ts `widthClass`): "wide", names
+   beside the icons and a panel as a menu under its button; "narrow", a phone, in Apple's sizes: 17 pt text, a 44 pt
+   bar, every control at least 44 x 44 pt, rows at least 44 pt, the safe areas left clear. */
 :root {
-    color-scheme: light dark;
-    --thick: 76px;
-    --ink: #e9edf2;
-    --dim: #9aa4b2;
-    --bg: #14181d;
-    --bg2: #232a33;
-    --page: #f6f7f9;
-    --text: #15181c;
-    --soft: #5d6773;
-    --line: #e1e5ea;
-    --card: #fff;
-    --go: #1f6feb;
+    /* TWO PALETTES, and the person's choice between them (their Settings here: dark, light, or the device's). The
+       dark one is the approved design's; it is what stands, and the light one is the rule under this one. The
+       question is put the ordinary way, to the device: the shared library answers it with the person's choice
+       (common-lib `preferences.ts`), for this page as for every app's page under the bar, so the bar and the page
+       under it are always one shell. */
+    --bg: #0b0d12;
+    --bar: #151923;
+    --line: #262c3a;
+    --text: #e8eaf0;
+    --dim: #8b93a7;
+    --hi: #1e2433;
+    --acc: #7c8cff;
+    --on-acc: #0b0d12;
+    --ok: #57c98a;
+    --warn: #e9b44c;
+    --track: #2a3142;
+    --shadow: 0 18px 50px rgba(0, 0, 0, .66);
+    /* (Names the stage's own pages were written with.) */
+    --page: var(--bg);
+    --soft: var(--dim);
+    --card: var(--bar);
+    --go: var(--acc);
+    /* The bar: 44 pt, under whatever the device keeps at the top. */
+    --bar-h: 44px;
+    --top: calc(var(--bar-h) + env(safe-area-inset-top, 0px));
 }
-@media (prefers-color-scheme: dark) {
-    :root { --page: #0e1116; --text: #e9edf2; --soft: #9aa4b2; --line: #2a313b; --card: #171c23; }
+@media (prefers-color-scheme: light) {
+    :root {
+        --bg: #f4f5f8;
+        --bar: #ffffff;
+        --line: #d5d9e3;
+        --text: #14171f;
+        --dim: #566074;
+        --hi: #e8ebf3;
+        --acc: #3a4bd1;
+        --on-acc: #ffffff;
+        --ok: #17713f;
+        --warn: #855600;
+        --track: #d3d8e2;
+        --shadow: 0 18px 50px rgba(20, 26, 40, .22);
+    }
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; }
-body { font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--page); color: var(--text); }
+html, body { margin: 0; height: 100%; overflow: hidden; }
+/* (The strip under the stage, where a phone keeps its home indicator, is the bar's colour.) */
+body { font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Inter, sans-serif; background: var(--bar); color: var(--text); -webkit-text-size-adjust: 100%; }
+body[data-width="narrow"] { font-size: 17px; line-height: 1.3; }
 button { font: inherit; cursor: pointer; color: inherit; }
 [hidden] { display: none !important; }
+.grow { flex: 1; min-width: 8px; }
+.dim { color: var(--dim); }
 
-/* ---- the dock ---- */
-#dock { position: fixed; z-index: 30; background: var(--bg); color: var(--ink); display: flex; gap: 6px; align-items: center; }
-#dock button { border: 0; background: none; color: var(--dim); }
-.mark, .avatar { flex: none; width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center; font-size: 18px; font-weight: 700; color: #fff; background: hsl(var(--h, 210) 55% 42%); }
+/* ---- marks: an app's icon or letter, an account's letter ---- */
+.mark, .avatar { flex: none; width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; font-size: 12px; font-weight: 700; line-height: 1; color: #fff; background: hsl(var(--h, 210) 55% 42%); }
 .avatar { border-radius: 50%; }
-.mark.plain, .avatar.plain { background: #39424e; font-weight: 400; }
-.item, .me { position: relative; display: flex; align-items: center; gap: 4px; border-radius: 12px; padding: 6px; font-size: 11px; }
-.item.on { background: var(--bg2); color: #fff !important; }
-.item:hover { color: #fff !important; }
-/* An app that is loaded: a small dot beside its icon. */
-.item.open::after { content: ""; position: absolute; left: 2px; top: 50%; width: 4px; height: 4px; margin-top: -2px; border-radius: 50%; background: #7fb2ff; }
-.label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
-.sep { background: #2b333d; flex: none; }
-.grow { flex: 1; }
+.mark.plain, .avatar.plain { background: var(--track); color: var(--text); font-weight: 400; }
+img.mark.icon { background: none; object-fit: cover; padding: 0; }
+.big { width: 34px; height: 34px; font-size: 16px; border-radius: 9px; }
+.avatar.big { border-radius: 50%; }
+/* An account's name, wherever the dock says one: the mark in front, one weight, never broken. */
+.acct { white-space: nowrap; }
 
-/* left and right: a rail */
-body[data-side="left"] #dock, body[data-side="right"] #dock { top: 0; bottom: 0; width: var(--thick); flex-direction: column; padding: 10px 0; overflow-y: auto; }
-body[data-side="left"] #dock { left: 0; }
-body[data-side="right"] #dock { right: 0; }
-body[data-side="left"] .item, body[data-side="right"] .item, body[data-side="left"] .me, body[data-side="right"] .me { flex-direction: column; width: 64px; }
-body[data-side="left"] .sep, body[data-side="right"] .sep { width: 36px; height: 1px; margin: 4px 0; }
-/* medium: an icon with its name under it */
-body[data-width="medium"] { --thick: 84px; }
-body[data-width="medium"] #dock .item { width: 76px; }
-/* wide: icons with names */
-body[data-width="wide"][data-side="left"], body[data-width="wide"][data-side="right"] { --thick: 208px; }
-body[data-width="wide"][data-side="left"] #dock, body[data-width="wide"][data-side="right"] #dock { align-items: stretch; padding: 12px; }
-body[data-width="wide"][data-side="left"] .item, body[data-width="wide"][data-side="right"] .item,
-body[data-width="wide"][data-side="left"] .me, body[data-width="wide"][data-side="right"] .me { flex-direction: row; width: auto; gap: 12px; font-size: 14px; text-align: left; }
-body[data-width="wide"][data-side="left"] .sep, body[data-width="wide"][data-side="right"] .sep { width: auto; }
-body[data-width="wide"] #dock .mark, body[data-width="wide"] #dock .avatar { width: 34px; height: 34px; font-size: 16px; }
-body[data-width="wide"] .item .x { top: 12px; right: 8px; }
+/* ---- THE BAR ---- */
+#top { position: fixed; z-index: 30; top: 0; left: 0; right: 0; height: var(--top); padding: env(safe-area-inset-top, 0px) calc(10px + env(safe-area-inset-right, 0px)) 0 calc(10px + env(safe-area-inset-left, 0px));
+    display: flex; align-items: center; gap: 6px; background: var(--bar); border-bottom: 1px solid var(--line); }
+#top .l, #top .r, #here { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.btn { display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 9px; border-radius: 8px; border: 0; background: none; color: var(--text); white-space: nowrap; min-width: 0; }
+.btn:hover, .btn[aria-expanded="true"] { background: var(--hi); }
+.btn:focus-visible, .item:focus-visible, .star:focus-visible, .cell:focus-visible, .link:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+.btn b, #here b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.caret { color: var(--dim); font-size: 14px; }
+.slash { color: var(--dim); }
+#here { padding: 0 9px; white-space: nowrap; }
+/* The account's name with its fuel as a thin underline; on a phone the same line under the picture. */
+.who, .ava { position: relative; display: inline-grid; padding-bottom: 5px; line-height: 1.2; }
+.fuel { display: block; height: 5px; border-radius: 3px; background: var(--track); overflow: hidden; }
+.fuel i { display: block; height: 100%; background: var(--ok); border-radius: inherit; }
+.fuel.low i { background: var(--warn); }
+.who .fuel, .ava .fuel { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; border-radius: 2px; }
+#me .ava { display: none; }
 
-/* top and bottom: a bar */
-body[data-side="top"], body[data-side="bottom"] { --thick: 60px; }
-body[data-side="top"] #dock, body[data-side="bottom"] #dock { left: 0; right: 0; height: var(--thick); flex-direction: row; padding: 0 10px; overflow-x: auto; }
-body[data-side="top"] #dock { top: 0; }
-body[data-side="bottom"] #dock { bottom: 0; }
-body[data-side="top"] .sep, body[data-side="bottom"] .sep { width: 1px; height: 30px; margin: 0 4px; }
-body[data-width="wide"][data-side="top"] .item, body[data-width="wide"][data-side="bottom"] .item,
-body[data-width="wide"][data-side="top"] .me, body[data-width="wide"][data-side="bottom"] .me { gap: 8px; font-size: 14px; padding: 6px 12px 6px 6px; }
+body[data-signed="out"] #net .caret, body[data-signed="out"] .slash, body[data-signed="out"] #here { display: none; }
 
-/* narrow: a bar along the bottom, and the dock as a drawer */
-#foot, #shade { display: none; }
-body[data-width="narrow"] { --thick: 62px; }
-body[data-width="narrow"] #dock { left: auto; right: 0; top: 0; bottom: 0; width: 250px; height: auto; flex-direction: column; align-items: stretch; padding: 14px; overflow-y: auto;
-    transform: translateX(100%); transition: transform .2s; z-index: 40; }
-body[data-width="narrow"].drawer #dock { transform: none; box-shadow: -10px 0 40px rgba(0, 0, 0, .35); }
-body[data-width="narrow"] #dock .item, body[data-width="narrow"] #dock .me { flex-direction: row; gap: 12px; font-size: 15px; text-align: left; }
-body[data-width="narrow"] #dock .sep { height: 1px; width: auto; margin: 4px 0; }
-body[data-width="narrow"] #dock .item .x { display: block; top: 14px; right: 8px; }
-body[data-width="narrow"].drawer #shade { display: block; position: fixed; inset: 0; z-index: 35; background: rgba(0, 0, 0, .4); }
-body[data-width="narrow"] #foot { display: flex; position: fixed; z-index: 30; left: 0; right: 0; bottom: 0; height: calc(var(--thick) + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom);
-    background: var(--bg); justify-content: space-around; align-items: center; }
-body[data-width="narrow"] #foot .item { flex-direction: column; width: 68px; border: 0; background: none; color: var(--dim); }
-body[data-width="narrow"] #foot .item .mark { width: 34px; height: 34px; font-size: 16px; }
-body[data-width="narrow"] #foot .item .x { display: none; }
-body[data-signed="out"] #foot { display: none; }
+/* A phone: the network's icon, the open app CENTRED on the screen, the account's picture. */
+body[data-width="narrow"] #top { display: grid; grid-template-columns: 1fr auto 1fr; gap: 0; padding-left: calc(4px + env(safe-area-inset-left, 0px)); padding-right: calc(4px + env(safe-area-inset-right, 0px)); }
+body[data-width="narrow"] #top .r { justify-content: flex-end; }
+body[data-width="narrow"] .slash, body[data-width="narrow"] #top > .grow { display: none; }
+body[data-width="narrow"] .caret { font-size: 16px; }
+body[data-width="narrow"] .btn { height: 44px; min-width: 44px; justify-content: center; padding: 0 6px; }
+body[data-width="narrow"] #top .mark, body[data-width="narrow"] #top .avatar { width: 28px; height: 28px; border-radius: 8px; font-size: 14px; }
+body[data-width="narrow"] #top .avatar { border-radius: 50%; }
+body[data-width="narrow"] #here { gap: 7px; padding: 0 4px; }
+body[data-width="narrow"] #here b { font-size: 17px; }
+body[data-width="narrow"][data-signed="in"] #net b { display: none; }
+body[data-width="narrow"][data-signed="in"] #me .who, body[data-width="narrow"][data-signed="in"] #me .caret, body[data-width="narrow"][data-signed="in"] #me > .avatar { display: none; }
+body[data-width="narrow"][data-signed="in"] #me .ava { display: inline-grid; }
+
+/* ---- WHAT THE BAR OPENS: it drops down from under the bar ---- */
+#scrim { position: fixed; z-index: 24; inset: var(--top) 0 0 0; display: none; }
+body[data-panel] #scrim { display: block; }
+body[data-width="narrow"] #scrim { background: rgba(0, 0, 0, .5); }
+.panel { position: fixed; z-index: 26; top: calc(var(--top) + 4px); width: 270px; max-width: calc(100vw - 16px); max-height: calc(100% - var(--top) - 12px); overflow: auto; overscroll-behavior: contain; padding: 6px;
+    background: var(--bar); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow);
+    transform: translateY(-10px); opacity: 0; visibility: hidden; transition: transform .16s ease-out, opacity .16s ease-out, visibility 0s .16s; }
+.panel.open { transform: none; opacity: 1; visibility: visible; transition: transform .16s ease-out, opacity .16s ease-out; }
+#panel-net { left: calc(8px + env(safe-area-inset-left, 0px)); }
+#panel-me { right: calc(8px + env(safe-area-inset-right, 0px)); width: 290px; }
+body[data-width="narrow"] #panel-net, body[data-width="narrow"] #panel-me { top: var(--top); left: 0; right: 0; width: auto; max-width: none; max-height: calc(100% - var(--top) - env(safe-area-inset-bottom, 0px)); padding: 8px calc(8px + env(safe-area-inset-right, 0px)) 8px calc(8px + env(safe-area-inset-left, 0px));
+    border: 0; border-bottom: 1px solid var(--line); border-radius: 0 0 16px 16px; transform: translateY(-105%); opacity: 1; transition: transform .18s ease-out, visibility 0s .18s; }
+body[data-width="narrow"] #panel-net.open, body[data-width="narrow"] #panel-me.open { transform: none; transition: transform .18s ease-out; }
+@media (prefers-reduced-motion: reduce) { .panel, .panel.open, #note, #ask > header, #ask-body, #bar { transition: none !important; animation: none !important; } }
+
+/* (One height for every row of both panels on a wide screen, 36: a row with a mark in it was 36 and one of text alone 34. A phone's rows are 44, below.) */
+.item { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 7px 9px; border: 0; border-radius: 8px; background: none; color: var(--text); text-align: left; text-decoration: none; min-width: 0; }
+button.item:hover, a.item:hover { background: var(--hi); }
+.item.on { background: var(--hi); }
+.item small { display: block; color: var(--dim); font-size: 12px; }
+.item .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item.dim { color: var(--dim); }
+.head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 4px 2px 9px; font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: .06em; min-height: 28px; }
+.link { border: 0; background: none; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; padding: 4px 6px; border-radius: 6px; }
+.link:hover { color: var(--text); background: var(--hi); }
+.rule { height: 1px; background: var(--line); margin: 6px 0; }
+.said { padding: 4px 9px 8px; margin: 0; color: var(--dim); }
+.said b { color: var(--text); }
+/* A CHOICE OF A FEW (Settings: the appearance): the choices side by side, the one that holds marked. */
+.choice { padding: 6px 9px 8px; }
+.choice > span { display: block; margin-bottom: 6px; }
+.choice small { display: block; margin-top: 6px; color: var(--dim); }
+.seg { display: flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+.seg button { flex: 1; min-height: 32px; padding: 4px 10px; border: 0; border-left: 1px solid var(--line); background: transparent; }
+.seg button:first-child { border-left: 0; }
+.seg button:hover { background: var(--hi); }
+.seg button[aria-checked="true"] { background: var(--acc); color: var(--on-acc); font-weight: 600; }
+body[data-width="narrow"] .choice { padding: 6px 10px 10px; }
+body[data-width="narrow"] .seg button { min-height: 44px; }
+body[data-width="narrow"] .choice small { font-size: 15px; }
+/* One row of an app with its star (the list of every app). */
+.starred { display: flex; align-items: center; }
+.starred .item { flex: 1; }
+.star { flex: none; width: 32px; height: 32px; border: 0; border-radius: 8px; background: none; color: var(--dim); font-size: 16px; line-height: 1; }
+.star[aria-pressed="true"] { color: var(--warn); }
+.star:hover { background: var(--hi); }
+/* The fuel section: one link. */
+.fuel-row { display: block; }
+.fuel-row .line { display: flex; justify-content: space-between; gap: 8px; }
+.fuel-row .fuel { margin-top: 6px; }
+/* The favourites as a grid (a phone). */
+.grid { display: none; }
+
+body[data-width="narrow"] .item { min-height: 44px; padding: 6px 10px; }
+body[data-width="narrow"] .item small { font-size: 13px; }
+body[data-width="narrow"] .panel .mark, body[data-width="narrow"] .panel .avatar { width: 28px; height: 28px; font-size: 14px; border-radius: 8px; }
+body[data-width="narrow"] .panel .avatar { border-radius: 50%; }
+body[data-width="narrow"] .panel .big { width: 38px; height: 38px; font-size: 17px; }
+body[data-width="narrow"] .head { font-size: 13px; min-height: 44px; padding-left: 10px; }
+body[data-width="narrow"] .link { font-size: 15px; text-transform: none; letter-spacing: 0; color: var(--acc); min-height: 44px; min-width: 44px; padding: 0 10px; }
+body[data-width="narrow"] .star { width: 44px; height: 44px; font-size: 20px; }
+body[data-width="narrow"] .said { padding: 4px 10px 10px; font-size: 15px; }
+body[data-width="narrow"] .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px 4px; padding: 4px; }
+body[data-width="narrow"] .cell { display: grid; justify-items: center; align-content: start; gap: 5px; min-height: 84px; min-width: 44px; padding: 6px 2px; border: 0; border-radius: 12px; background: none; color: var(--dim); font-size: 12px; line-height: 1.2; text-decoration: none; }
+body[data-width="narrow"] .cell.on { color: var(--text); }
+body[data-width="narrow"] .cell .mark { width: 56px; height: 56px; border-radius: 14px; font-size: 22px; }
+body[data-width="narrow"] .cell span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body[data-width="narrow"] .rows { display: none; }
 
 /* ---- the stage ----
-   As large as the window less the dock. An app's frame fills it and the app scrolls inside its frame, as it does
+   As large as the window less the bar (and, on a phone, less the strip the device keeps at the bottom: an app's
+   frame ends above the home indicator). An app's frame fills it and the app scrolls inside its frame, as it does
    in a tab of its own (main.ts, "height", says why the frame is not made as tall as the app's page). */
-html, body { height: 100%; overflow: hidden; }
-#stage { position: fixed; inset: 0; overflow: auto; }
-body[data-side="left"] #stage { left: var(--thick); }
-body[data-side="right"] #stage { right: var(--thick); }
-body[data-side="top"] #stage { top: var(--thick); }
-body[data-side="bottom"] #stage { bottom: var(--thick); }
-body[data-width="narrow"] #stage { bottom: calc(var(--thick) + env(safe-area-inset-bottom)); }
-body[data-signed="out"] #stage { left: 0; right: 0; top: 0; bottom: 0; }
+#stage { position: fixed; inset: var(--top) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); overflow: auto; background: var(--bg); }
 body[data-view="app"] #stage { overflow: hidden; }
-#stage iframe { display: none; width: 100%; height: 100%; border: 0; background: var(--page); }
+#stage iframe { display: none; width: 100%; height: 100%; border: 0; background: var(--bg); }
+/* A frame whose page has not said hello yet: the dock's own ground shows, not the page before it took the dock's scheme (main.ts `frameFor`). */
+#stage > iframe[data-waiting] { visibility: hidden; }
 #stage iframe.on { display: block; }
 #welcome, #desktop { max-width: 1040px; margin: 0 auto; padding: 40px 24px; }
-#welcome { text-align: center; padding-top: 18vh; }
+body[data-width="narrow"] #welcome, body[data-width="narrow"] #desktop { padding: 20px 16px; }
+#welcome { text-align: center; padding-top: 18vh !important; }
 h1 { font-size: 26px; margin: 0 0 18px; }
-#tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; }
-.tile { position: relative; display: block; padding: 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--card); color: inherit; text-decoration: none; }
-.tile:hover { border-color: var(--go); }
-.tile-head { display: flex; gap: 12px; align-items: center; }
-.tile h3 { margin: 0; font-size: 16px; }
-.sub, .about, .hint, small { color: var(--soft); }
+/* ---- the landing page: the dock's own page, when no app is in front ---- */
+#desktop { max-width: 640px; }
+#desktop h1 { margin-bottom: 6px; }
+#find-row { display: flex; align-items: center; gap: 8px; min-height: 40px; margin: 0 0 18px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bar); color: var(--dim); }
+#find-row:focus-within { border-color: var(--acc); }
+#find { flex: 1; min-width: 0; height: 38px; border: 0; outline: 0; background: none; color: var(--text); font: inherit; }
+#find::placeholder { color: var(--dim); }
+#tiles { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow: hidden; }
+#tiles:empty { display: none; }
+.app-row { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 8px 12px; color: inherit; text-decoration: none; border-top: 1px solid var(--line); }
+.app-row:first-child { border-top: 0; }
+.app-row:hover { background: var(--hi); }
+.app-row:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+.app-row .mark { width: 40px; height: 40px; border-radius: 11px; font-size: 18px; }
+.app-words { flex: 1; min-width: 0; display: grid; }
+.app-words b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-words small { color: var(--dim); font-size: 12.5px; }
+.app-open { flex: none; padding: 5px 14px; border-radius: 999px; background: var(--hi); color: var(--acc); font-weight: 600; }
+.app-row:hover .app-open { background: var(--track); }
+#none { color: var(--dim); margin: 14px 2px; }
+body[data-width="narrow"] #find-row { min-height: 44px; }
+body[data-width="narrow"] #find { height: 44px; font-size: 17px; }
+body[data-width="narrow"] .app-row { min-height: 64px; }
+body[data-width="narrow"] .app-words small { font-size: 14px; }
+/* (The whole row is the link, 64 pt high. Its "Open" marks where to press, itself 44 pt.) */
+body[data-width="narrow"] .app-open { min-width: 64px; min-height: 44px; display: grid; place-items: center; padding: 0 14px; }
+.sub, .hint, small { color: var(--soft); }
 .sub { margin: 0; font-size: 12px; }
-.about { margin: 12px 0 0; }
-.tile-state { position: absolute; right: 14px; top: 12px; font-size: 11px; color: var(--go); font-weight: 600; }
-#note { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 5; width: min(520px, 92%); padding: 14px 16px; border-radius: 14px; background: var(--card); border: 1px solid var(--line);
-    box-shadow: 0 10px 40px rgba(0, 0, 0, .25); display: flex; flex-direction: column; gap: 8px; }
+#lead { margin: 0 0 18px; color: var(--soft); max-width: 60ch; }
+#lead:empty { display: none; }
+
+.press { display: inline-block; padding: 9px 16px; border-radius: 10px; border: 1px solid transparent; background: var(--go); color: var(--on-acc); font-weight: 600; text-decoration: none; text-align: center; }
+.press.quiet { background: none; border-color: var(--line); color: inherit; font-weight: 400; }
+body[data-width="narrow"] .press { min-height: 44px; padding: 10px 16px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.hint { font-size: 12.5px; margin: 12px 0 0; }
+body[data-width="narrow"] .hint { font-size: 14px; }
+
+/* ---- the dock's notes over the stage: each hangs from under the bar ---- */
+@keyframes drop { from { transform: translateY(-100%); } to { transform: none; } }
+#note { position: absolute; left: 50%; top: 0; z-index: 5; width: min(520px, 100%); margin-left: max(-260px, -50%); padding: 14px 16px; border-radius: 0 0 14px 14px; background: var(--card); border: 1px solid var(--line); border-top: 0;
+    box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 8px; animation: drop .18s ease-out; }
 #note p { margin: 0; font-weight: 600; }
 #note p.hint { font-weight: 400; }
-
-/* ---- sheets the dock draws over everything ---- */
-.veil { position: fixed; inset: 0; z-index: 50; background: rgba(10, 14, 20, .55); display: none; align-items: center; justify-content: center; }
-.veil.on { display: flex; }
-.sheet { background: var(--card); border-radius: 16px; width: min(420px, 92vw); padding: 20px; box-shadow: 0 20px 60px rgba(0, 0, 0, .4); }
-.sheet h2 { margin: 0 0 12px; font-size: 17px; }
-.pick { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: none; margin: 6px 0; text-align: left; }
-.pick small { display: block; }
-.pick.cur { border-color: var(--go); }
-.press { display: inline-block; padding: 9px 16px; border-radius: 10px; border: 1px solid transparent; background: var(--go); color: #fff; text-decoration: none; text-align: center; }
-.press.quiet { background: none; border-color: var(--line); color: inherit; }
-.press.cur { outline: 2px solid var(--go); outline-offset: 2px; }
-.row, .sides { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
-.sides .press { background: none; border-color: var(--line); color: inherit; }
-.sides .press.cur { background: var(--go); color: #fff; }
-.lead { margin: 0; font-weight: 600; }
-.hint { font-size: 12.5px; margin: 12px 0 0; }
-body[data-signed="out"] #dock { display: none; }
-
-/* ---- the header: where this is, and who is signed in ---- */
-:root { --top: 48px; }
-#top { position: fixed; z-index: 20; top: 0; right: 0; left: 0; height: var(--top); display: flex; align-items: center; gap: 8px; padding: 0 14px; background: var(--card); border-bottom: 1px solid var(--line); }
-body[data-side="left"] #top { left: var(--thick); }
-body[data-signed="out"] #top { left: 0; }
-#brand { font-weight: 600; font-size: 15px; }
-#me { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); background: none; border-radius: 999px; padding: 3px 12px 3px 3px; }
-#me .avatar { width: 30px; height: 30px; font-size: 14px; }
-#me:hover { border-color: var(--go); }
-#stage { top: var(--top) !important; }
+#note .row { margin-top: 0; }
 
 /* ---- a small (i): a plain sentence on hover or focus ---- */
 .info { position: relative; flex: none; width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 1px solid var(--line); background: none; color: var(--soft); font-size: 12px; line-height: 18px; text-align: center; }
 .info::before { content: "i"; font-style: italic; font-weight: 600; font-family: Georgia, "Times New Roman", serif; }
-.info::after { content: attr(data-tip); display: none; position: absolute; z-index: 60; top: 26px; left: 50%; transform: translateX(-50%); width: 260px; padding: 10px 12px; border-radius: 10px;
+.info::after { content: attr(data-tip); display: none; position: absolute; z-index: 60; top: 26px; right: 0; width: 260px; max-width: 70vw; padding: 10px 12px; border-radius: 10px;
     background: #1c232c; color: #e9edf2; font-size: 12.5px; line-height: 1.4; font-style: normal; text-align: left; box-shadow: 0 8px 30px rgba(0, 0, 0, .35); }
 .info:hover::after, .info:focus::after { display: block; }
-#ask .info::after, #bar .info::after { left: auto; right: 0; transform: none; }
+/* (On a phone the (i) is as large as a finger; the letter stays small.) */
+body[data-width="narrow"] .info { width: 44px; height: 44px; border: 0; line-height: 44px; }
+body[data-width="narrow"] .info::after { top: 44px; }
 
-/* ---- another app's own page, on top of the app that asked ---- */
-#ask { position: absolute; z-index: 8; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding: 28px 16px; background: rgba(10, 14, 20, .55); }
-#ask > header { width: min(560px, 100%); display: flex; align-items: center; gap: 10px; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-bottom: 0; border-radius: 16px 16px 0 0; }
+/* ---- another app's own page, on top of the app that asked: it hangs from under the bar ---- */
+#ask { position: absolute; z-index: 8; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding: 0 16px 28px; background: rgba(10, 14, 20, .55); overflow: hidden; }
+#ask > header { position: relative; z-index: 1; width: min(560px, 100%); display: flex; align-items: center; gap: 10px; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-top: 0; border-bottom: 0; animation: drop .18s ease-out; }
 #ask > header small { display: block; color: var(--soft); }
-#ask .mark { width: 34px; height: 34px; font-size: 16px; }
-#ask-body { position: relative; width: min(560px, 100%); flex: 1; min-height: 0; max-height: 620px; background: var(--card); border: 1px solid var(--line); border-radius: 0 0 16px 16px; overflow: hidden; box-shadow: 0 20px 60px rgba(0, 0, 0, .4); }
+#ask .mark { width: 34px; height: 34px; font-size: 16px; border-radius: 9px; }
+#ask-body { position: relative; width: min(560px, 100%); flex: 1; min-height: 0; max-height: 620px; background: var(--card); border: 1px solid var(--line); border-radius: 0 0 16px 16px; overflow: hidden; box-shadow: var(--shadow); animation: drop .18s ease-out; }
 #ask-body iframe { display: block; width: 100%; height: 100%; border: 0; background: var(--card); }
+body[data-width="narrow"] #ask { padding: 0 0 12px; }
 .waiting { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; padding: 20px; background: var(--card); }
 .waiting p { margin: 0; font-weight: 600; }
 .waiting p.hint { font-weight: 400; }
+/* The approval page that was just put on top takes no press for a moment (main.ts ASK_HOLD_MS). */
+#ask.hold iframe { pointer-events: none; }
+#ask.hold #ask-body { cursor: progress; }
 
-/* ---- the dock's own question before a page of another network is opened ---- */
-#bar { position: fixed; z-index: 25; top: calc(var(--top) + 10px); left: 50%; transform: translateX(-50%); width: min(620px, 92vw); display: flex; align-items: center; gap: 10px; padding: 10px 14px;
-    background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 10px 40px rgba(0, 0, 0, .25); }
+/* ---- the dock's own question before a page of another network is opened: under the bar ---- */
+#bar { position: fixed; z-index: 22; top: var(--top); left: 50%; width: min(620px, 100vw); margin-left: max(-310px, -50vw); display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px;
+    background: var(--card); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 14px 14px; box-shadow: var(--shadow); animation: drop .18s ease-out; }
 
-/* ---- an app's own icon, where its page told one ---- */
-img.mark.icon { background: none; object-fit: cover; padding: 0; }
-
-/* ---- "a window of another network is open": in the header, for as long as it is ---- */
-#win { display: flex; align-items: center; gap: 4px; max-width: 46%; padding: 3px 4px 3px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: 12.5px; color: var(--soft); }
+/* ---- "a window of another network is open": in the bar, for as long as it is ---- */
+#win { display: flex; align-items: center; gap: 4px; max-width: 46vw; padding: 3px 4px 3px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: 12.5px; color: var(--soft); }
 #win .win-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #win b { color: var(--text); font-weight: 600; }
 #win .win-close { flex: none; width: 22px; height: 22px; border: 0; border-radius: 50%; background: none; color: var(--soft); font-size: 15px; line-height: 20px; }
 #win .win-close:hover { background: var(--line); color: var(--text); }
-
-/* ---- the page in the middle ---- */
-#lead { margin: -8px 0 22px; color: var(--soft); max-width: 60ch; }
-#lead:empty { display: none; }
-
-/* The approval page that was just put on top takes no press for a moment (main.ts ASK_HOLD_MS). */
-#ask.hold iframe { pointer-events: none; }
-#ask.hold #ask-body { cursor: progress; }
+/* (A phone's bar has no room for it: a line of its own under the bar, the stage moved down by it.) */
+body[data-width="narrow"] #win { position: fixed; z-index: 21; top: var(--top); left: 0; right: 0; max-width: none; min-height: 44px; padding: 0 0 0 14px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: var(--bar); font-size: 15px; }
+body[data-width="narrow"] #win .win-text { flex: 1; }
+body[data-width="narrow"] #win .win-close { width: 44px; height: 44px; font-size: 22px; }
+body[data-width="narrow"][data-win] #stage { top: calc(var(--top) + 44px); }

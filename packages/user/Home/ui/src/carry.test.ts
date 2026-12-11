@@ -2,7 +2,7 @@
 // the app, and what the supervisor tells the dock itself.
 import { describe, expect, it } from "vitest";
 
-import { type Asked, MESSAGE, REQUEST, carrier } from "./carry";
+import { type Asked, MESSAGE, REQUEST, carrier, userOfState } from "./carry";
 
 const made = (who: string | null = "alice") => {
     const posted: Record<string, unknown>[] = [];
@@ -10,7 +10,7 @@ const made = (who: string | null = "alice") => {
     const presented: Asked[] = [];
     const dismissed: string[] = [];
     const unserved = new Set<string>();
-    const changes: number[] = [];
+    const devices: string[] = [];
     const carry = carrier({
         post: (m) => void posted.push(m as Record<string, unknown>),
         tell: (page, message) => void told.push({ page, message: message as Record<string, unknown> }),
@@ -18,9 +18,9 @@ const made = (who: string | null = "alice") => {
         present: (asked) => void presented.push(asked),
         dismiss: (app, request) => void dismissed.push(`${app} ${request}`),
         serves: (app) => !unserved.has(app),
-        changed: () => void changes.push(1),
+        device: (user) => void devices.push(user),
     });
-    return { carry, posted, told, presented, dismissed, unserved, changes };
+    return { carry, posted, told, presented, dismissed, unserved, devices };
 };
 const ask = (action: string, more: object = {}, channel = "c1") => ({ type: REQUEST, channel, action, ...more });
 const back = (channel: string, payload: object) => ({ type: MESSAGE, channel, payload });
@@ -224,18 +224,190 @@ describe("CONTAINMENT: the dock speaks only for an app in its list", () => {
     });
 });
 
-describe("A CHANGE OF ACCOUNT under the frames", () => {
-    it("the supervisor says somebody else than the dock shows: the page is not told, and the dock is told to start again", () => {
+describe("WHO THE DOCK IS ENTERED AS ON THIS DEVICE: the supervisor's word, beside the node's", () => {
+    const state = (user: string, more: object = {}) => ({ kind: "state", state: { status: "live", reason: "", user, service: "tokens", session: 2, ...more } });
+    const opened = () => {
         const d = made();
         d.carry.from(1, "tokens", ask("open"));
-        const channel = d.posted.find((m) => m.action === "open")!.channel as string;
-        d.carry.back(back(channel, { kind: "state", state: { status: "live", reason: "", user: "bob", service: "tokens", session: 2 } }));
+        return { ...d, channel: d.posted.find((m) => m.action === "open")!.channel as string };
+    };
+    it("the supervisor says somebody else than the dock shows: the page is not told, and the dock is told who", () => {
+        const d = opened();
+        d.carry.back(back(d.channel, state("bob")));
         expect(d.told).toEqual([]);
-        expect(d.changes).toEqual([1]);
-        // The same account, or nobody yet (starting): passed on as ever.
-        d.carry.back(back(channel, { kind: "state", state: { status: "live", reason: "", user: "alice", service: "tokens", session: 2 } }));
-        d.carry.back(back(channel, { kind: "state", state: { status: "starting", reason: "", user: "", service: "tokens", session: 0 } }));
-        expect(d.told.length).toBe(2);
-        expect(d.changes).toEqual([1]);
+        expect(d.devices).toEqual(["bob"]);
+    });
+    it("the dock's own account: passed on to the page, and the dock is told it too", () => {
+        const d = opened();
+        d.carry.back(back(d.channel, state("alice")));
+        expect(d.told.map((t) => (t.message.payload as { state: { user: string } }).state.user)).toEqual(["alice"]);
+        expect(d.devices).toEqual(["alice"]);
+    });
+    it("THE SUPERVISOR SAYS NOBODY while the dock shows an account (this device's supervisor never held it: another port of the network, cleared storage): the page is NOT told it is a visitor, and the dock is told", () => {
+        const d = opened();
+        d.carry.back(back(d.channel, state("")));
+        d.carry.back(back(d.channel, state("", { status: "starting", session: 0 })));
+        expect(d.told).toEqual([]);
+        expect(d.devices).toEqual(["", ""]);
+    });
+    it("a host that could not start names nobody without meaning it: the page hears the failure, and nothing is concluded of who is signed in", () => {
+        const d = opened();
+        d.carry.back(back(d.channel, state("", { status: "stale", session: 0, reason: "the host could not start: no worker" })));
+        expect(d.told).toHaveLength(1);
+        expect(d.devices).toEqual([]);
+        // (Any other stale state is the host's own, and says who it runs as.)
+        d.carry.back(back(d.channel, state("", { status: "stale", reason: "the connection dropped" })));
+        expect(d.told).toHaveLength(1);
+        expect(d.devices).toEqual([""]);
+    });
+    it("the dock asks on a channel of its own, before any app's page says anything, and takes the frame's answer", () => {
+        const d = made();
+        d.carry.askDevice();
+        expect(d.posted).toEqual([
+            { type: REQUEST, channel: "dock", action: "open" },
+            { type: REQUEST, channel: "dock", action: "session", id: 2 },
+        ]);
+        d.carry.back(back("dock", { kind: "session", id: 2, user: null, accounts: [] }));
+        d.carry.back(back("dock", { kind: "session", id: 2, user: "alice", accounts: ["alice"] }));
+        // The frame cannot say (a browser whose records it does not read): nothing is concluded.
+        d.carry.back(back("dock", { kind: "session", id: 2, unavailable: true }));
+        expect(d.devices).toEqual(["", "alice"]);
+        // The state of the host the dock's own channel is attached to says it as well, at every change.
+        d.carry.back(back("dock", state("bob", { status: "stale", reason: "home has no client plugin" })));
+        expect(d.devices).toEqual(["", "alice", "bob"]);
+        expect(d.told).toEqual([]);
+        // (One channel of the dock's own, opened once, also for the network's name.)
+        void d.carry.networkName();
+        expect(d.posted.filter((m) => m.action === "open")).toHaveLength(1);
+    });
+    it("a page's own `session` answer is not the dock's: only the dock's channel is believed", () => {
+        const d = opened();
+        d.carry.back(back(d.channel, { kind: "session", id: 2, user: "mallory", accounts: [] }));
+        expect(d.devices).toEqual([]);
+        expect(d.told).toEqual([]);
+    });
+});
+
+describe("userOfState", () => {
+    it("who a state says the host runs as; nothing for what is not a state", () => {
+        expect(userOfState({ kind: "state", state: { user: "alice", status: "live" } })).toBe("alice");
+        expect(userOfState({ kind: "state", state: { user: "", status: "live" } })).toBe("");
+        expect(userOfState({ kind: "reply", state: { user: "alice" } })).toBeUndefined();
+        expect(userOfState({ kind: "state", state: { user: 7 } })).toBeUndefined();
+        expect(userOfState({ kind: "state" })).toBeUndefined();
+        expect(userOfState(null)).toBeUndefined();
+    });
+});
+
+describe("THE DOCK'S OWN QUESTION of an app's plugin, for its bar (fuel, the system token's balance)", () => {
+    it("opens a channel of its own as that app's view, once, and asks a method by name; the answer is the plugin's", async () => {
+        const { carry, posted } = made();
+        const fuel = carry.ask("vserver", "fuel");
+        const again = carry.ask("vserver", "fuel");
+        expect(posted[0]).toEqual({ type: REQUEST, channel: "dock/vserver", action: "open", view: "vserver" });
+        expect(posted.filter((m) => m.action === "open")).toHaveLength(1);
+        const calls = posted.filter((m) => m.action === "call");
+        expect(calls.map((m) => [m.channel, m.method, m.args])).toEqual([["dock/vserver", "fuel", "{}"], ["dock/vserver", "fuel", "{}"]]);
+        carry.back(back("dock/vserver", { kind: "reply", id: calls[0].id, ok: true, json: '{"enabled":true,"balance":"72","capacity":"100"}' }));
+        carry.back(back("dock/vserver", { kind: "reply", id: calls[1].id, ok: false, source: "plugin", message: "an account's fuel is its own to see" }));
+        await expect(fuel).resolves.toEqual({ enabled: true, balance: "72", capacity: "100" });
+        await expect(again).rejects.toThrow("its own to see");
+    });
+    it("no page can speak on such a channel or be told what comes back on it: a page's channel is never named so", async () => {
+        const { carry, posted, told } = made();
+        const asked = carry.ask("tokens", "balances", { page: { first: 50 } });
+        carry.from(1, "tokens", ask("open", {}, "dock/tokens"));
+        expect(posted.filter((m) => m.action === "open").map((m) => m.channel)).toEqual(["dock/tokens", "tokens:1:dock/tokens"]);
+        const call = posted.find((m) => m.action === "call")!;
+        expect(call.args).toBe('{"page":{"first":50}}');
+        carry.back(back("dock/tokens", { kind: "reply", id: call.id, ok: true, json: "{}" }));
+        await asked;
+        expect(told).toEqual([]);
+    });
+    it("asks nothing for nobody, or of an app the dock does not speak for", async () => {
+        const nobody = made(null);
+        await expect(nobody.carry.ask("vserver", "fuel")).rejects.toThrow();
+        const { carry, posted, unserved } = made();
+        unserved.add("vserver");
+        await expect(carry.ask("vserver", "fuel")).rejects.toThrow();
+        await expect(carry.ask("NOT AN APP", "fuel")).rejects.toThrow();
+        expect(posted).toEqual([]);
+        expect(nobody.posted).toEqual([]);
+    });
+    it("a state on such a channel says who the dock is entered as; another session, or another account, ends what was asked", async () => {
+        const { carry, posted, devices } = made();
+        const first = carry.ask("vserver", "fuel");
+        carry.back(back("dock/vserver", { kind: "state", state: { user: "alice", status: "live", session: 4 } }));
+        expect(devices).toEqual(["alice"]);
+        carry.back(back("dock/vserver", { kind: "state", state: { user: "alice", status: "live", session: 5 } }));
+        await expect(first).rejects.toThrow("the session ended");
+        const second = carry.ask("vserver", "fuel");
+        carry.forgetOwn();
+        await expect(second).rejects.toThrow("the account changed");
+        expect(posted[posted.length - 1]).toEqual({ type: REQUEST, channel: "dock/vserver", action: "close" });
+        // (Asked again afterwards: the channel is opened again.)
+        void carry.ask("vserver", "fuel").catch(() => undefined);
+        expect(posted.filter((m) => m.action === "open")).toHaveLength(2);
+        carry.forgetOwn();
+    });
+    it("an event of that app's plugin on the dock's channel tells the dock to ask again, and carries nothing", () => {
+        const { carry } = made();
+        let heard = 0;
+        carry.on("vserver", "billed", () => void heard++);
+        void carry.ask("vserver", "fuel").catch(() => undefined);
+        carry.back(back("dock/vserver", { kind: "event", name: "billed", json: "{}", session: 1 }));
+        carry.back(back("dock/vserver", { kind: "event", name: "network", json: "{}", session: 1 }));
+        carry.back(back("vserver:1:c1", { kind: "event", name: "billed", json: "{}", session: 1 }));
+        expect(heard).toBe(1);
+        carry.forgetOwn();
+    });
+});
+
+describe("THE VAULT SEALS AND OPENS AN APP'S DATA: carried for a page, and asked for the dock itself", () => {
+    it("a page's `seal` and `unseal` go on ITS channel (the app is the dock's word), and the answer comes back to it", () => {
+        const { carry, posted, told } = made();
+        carry.from(1, "tokens", ask("open"));
+        carry.from(1, "tokens", ask("seal", { id: 4, name: "settings", data: "00ff", as: "alice", app: "home", view: "home" }));
+        carry.from(1, "tokens", ask("unseal", { id: 5, name: "settings", data: "aa", as: "alice" }));
+        expect(posted.slice(1)).toEqual([
+            { type: REQUEST, channel: "tokens:1:c1", action: "seal", id: 4, name: "settings", data: "00ff", as: "alice" },
+            { type: REQUEST, channel: "tokens:1:c1", action: "unseal", id: 5, name: "settings", data: "aa", as: "alice" },
+        ]);
+        carry.back(back("tokens:1:c1", { kind: "seal", id: 4, ok: true, data: "c1" }));
+        expect(told.at(-1)).toEqual({ page: 1, message: { type: MESSAGE, channel: "c1", payload: { kind: "seal", id: 4, ok: true, data: "c1" } } });
+    });
+    it("nothing that is not well made, nothing on a channel that is not open, and nothing for the terminal page", () => {
+        const { carry, posted } = made();
+        carry.from(1, "tokens", ask("seal", { id: 4, name: "settings", data: "00", as: "alice" }));
+        carry.from(1, "tokens", ask("open"));
+        for (const more of [{ name: "settings", data: "00", as: "alice" }, { id: 1, data: "00", as: "alice" }, { id: 1, name: "settings", as: "alice" }, { id: 1, name: "settings", data: "00" }, { id: 1, name: "n".repeat(65), data: "00", as: "alice" }])
+            carry.from(1, "tokens", ask("seal", more));
+        carry.from(2, "cli", ask("open", { view: "tokens" }));
+        carry.from(2, "cli", ask("seal", { id: 4, name: "settings", data: "00", as: "alice" }));
+        expect(posted.map((m) => m.action)).toEqual(["open", "open"]);
+    });
+    it("the dock's own: on its own channel, which names no app; the vault's refusal is told with its code", async () => {
+        const { carry, posted } = made();
+        const sealed = carry.seal("seal", "preferences", "00ff", "alice");
+        expect(posted).toEqual([
+            { type: REQUEST, channel: "dock", action: "open" },
+            { type: REQUEST, channel: "dock", action: "seal", id: 101, name: "preferences", data: "00ff", as: "alice" },
+        ]);
+        carry.back(back("dock", { kind: "seal", id: 101, ok: true, data: "c1c2" }));
+        expect(await sealed).toBe("c1c2");
+        const locked = carry.seal("unseal", "preferences", "c1c2", "alice");
+        carry.back(back("dock", { kind: "seal", id: 102, ok: false, code: "locked", message: "the account's vault is locked in this browser" }));
+        await expect(locked).rejects.toMatchObject({ code: "locked" });
+    });
+});
+
+describe("THE DOCK'S OWN PLUGIN (its settings file)", () => {
+    it("is asked on a channel that names no view: the dock's page is that app's page by its origin", async () => {
+        const { carry, posted } = made();
+        void carry.ask("home", "settings_read").catch(() => undefined);
+        expect(posted).toEqual([
+            { type: REQUEST, channel: "dock/home", action: "open" },
+            { type: REQUEST, channel: "dock/home", action: "call", id: 1, method: "settings_read", args: "{}" },
+        ]);
     });
 });
