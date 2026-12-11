@@ -3,7 +3,9 @@
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -299,6 +301,15 @@ int verifySignatures(std::uint32_t                  authServices,
    return result;
 }
 
+// The id of the block the log holds at this key
+psibase::Checksum256 loggedBlockId(std::uint32_t chain, std::span<const char> key)
+{
+   auto size = raw::kvGet(chain, DbId::blockLog, key.data(), key.size());
+   psibase::check(size != -1, "blockLog: the block is not there");
+   auto row = psibase::getResult(size);
+   return psibase::BlockInfo{psibase::storedHeader(row)}.blockId;
+}
+
 int read(std::uint32_t          chain,
          auto&                  stream,
          SnapshotFooter&        footer,
@@ -309,6 +320,12 @@ int read(std::uint32_t          chain,
    KvMerkle::Item item;
    std::uint32_t  current_db = 0;
    KvMerkle       merkle;
+   // The rows of the node's own database (65) a file may bring: the data
+   // of the blocks the log holds, once the file's rows of the block log
+   // are handled, at the numbers the file names. The key of each, and the
+   // id of its block. (The databases come in rising numbers, so the block
+   // log is whole when the first row of 65 is read.)
+   std::map<std::vector<char>, psibase::Checksum256> blockData;
    // The events databases of index threads 1 to 3 (17, 18, 19): the roots
    // of the rows the file has, and whether it has any
    // (rust/node/psinode-native/INDEX-THREADS.md, "Snapshots and the signed
@@ -385,6 +402,11 @@ int read(std::uint32_t          chain,
             raw::kvPut(chain, static_cast<DbId>(db), key.data(), key.size(), row.data(),
                        row.size());
          }
+         // The block that counts is the one the log now holds there: the
+         // directory's own, if it had one.
+         const auto id      = loggedBlockId(chain, key);
+         const auto dataKey = psio::to_key(psibase::blockDataKey(id));
+         blockData[std::vector<char>{dataKey.begin(), dataKey.end()}] = id;
       }
       else if (db == static_cast<std::uint32_t>(DbId::blockProof))
       {
@@ -397,7 +419,29 @@ int read(std::uint32_t          chain,
       }
       else if (db == static_cast<std::uint32_t>(DbId::nativeSubjective))
       {
-         // TODO: validation
+         // The node's own database is under no signature and no checksum.
+         // It also holds the code of the node's local services, what the
+         // node is to run, and its settings: a file that could put a row
+         // there could give the node a program. So a file brings one kind
+         // of row and no other: the data of a block (BlockDataRow), under
+         // the key of a block the log holds at a number the file names,
+         // with a value that is exactly the packing of a row of that
+         // block's id. Any other row refuses the whole file. What such a
+         // row carries (what was committed of a block of a change of
+         // consensus) is read by verifyHeaders alone, through the checks
+         // the light validator has for it; a row those refuse refuses the
+         // file too.
+         auto known = blockData.find(std::vector<char>{key.begin(), key.end()});
+         if (known == blockData.end() || !psibase::isExactPssz<psibase::BlockDataRow>(value) ||
+             psio::from_pssz<psibase::BlockDataRow>(psio::trusted{value}).blockId != known->second)
+         {
+            std::cerr << "the snapshot holds a row of the node's own database that is not the "
+                         "data of one of its blocks: key "
+                      << psio::to_hex(key.begin(), key.end()) << std::endl;
+            return 1;
+         }
+         // A row the directory has under the key is the node's own and is
+         // kept: the file's is checked all the same, above.
          if (raw::kvGet(chain, static_cast<DbId>(db), key.data(), key.size()) == -1)
          {
             raw::kvPut(chain, static_cast<DbId>(db), key.data(), key.size(), value.data(),
