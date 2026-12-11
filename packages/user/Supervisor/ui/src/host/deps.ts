@@ -102,7 +102,12 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         loadPlugin: async (app) => {
             // A network that lets nobody in unidentified asks who this is
             // for an app's files too.
-            const res = await fetch(env.sibling(app, "/client-plugin.wasm"), { headers: authorized() });
+            // TWO ADDRESSES (gofractally/psibase#2482): `/client-plugin.wasm`, where a package's site
+            // has it, and `/client/client-plugin.wasm`, its place in an app folder, asked only when the
+            // first is not there. The first is asked first because every app of the network's own
+            // packages is there today: they pay one request, an app folder two.
+            let res = await fetch(env.sibling(app, "/client-plugin.wasm"), { headers: authorized() });
+            if (res.status === 404) res = await fetch(env.sibling(app, "/client/client-plugin.wasm"), { headers: authorized() });
             if (res.ok) return res;
             // ONLY "not there" says the app has no client plugin (the host keeps that answer for as
             // long as it lives). A token the node no longer takes (the user signed out of an app a
@@ -120,7 +125,9 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         loadView: async (app) => {
             // The app's terminal view, for the network's terminal page: the app's own site's file, asked
             // for as the user, as its client plugin is above. "Not there" is the only "it has none".
-            const res = await fetch(env.sibling(app, "/cli.view.wasm"), { headers: authorized() });
+            // (Two addresses, as for the plugin: `/cli.view.wasm`, then an app folder's `/cli/cli.wasm`.)
+            let res = await fetch(env.sibling(app, "/cli.view.wasm"), { headers: authorized() });
+            if (res.status === 404) res = await fetch(env.sibling(app, "/cli/cli.wasm"), { headers: authorized() });
             if (res.ok) return new Uint8Array(await res.arrayBuffer());
             if (res.status === 404) return undefined;
             throw new Error(failure("refused", `the node did not give ${app}'s terminal view (${res.status})`));
