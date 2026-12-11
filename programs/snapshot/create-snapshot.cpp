@@ -120,10 +120,17 @@ void write_block_log(std::uint32_t chain, auto& stream)
 // - blockProof
 // - BlockData
 // - ConsensusChange(?) can be reconstructed
+//
+// With `copy` false nothing is written and no signature is asked for: the
+// walk is made for `commit_required` alone, the blocks whose data a loader
+// needs, where the whole block log and every block proof are in the file
+// anyway (--blocks; gofractally/psibase#2505). The twin of
+// write_consensus_change_blocks in rust/node/psinode/src/create_snapshot.rs.
 void write_consensus_change_blocks(std::uint32_t             chain,
                                    const psibase::StatusRow& status,
                                    BlockNum                  start,
                                    BlockNum                  end,
+                                   bool                      copy,
                                    auto&                     stream,
                                    std::vector<BlockNum>&    signatures_required,
                                    std::vector<Checksum256>& commit_required)
@@ -149,11 +156,12 @@ void write_consensus_change_blocks(std::uint32_t             chain,
       // read: nothing is inflated.
       auto header = psibase::storedHeader(block);
       lastId      = psibase::BlockInfo{header}.blockId;
-      // Drop transactions. We don't need them
+      if (copy)
       {
+         // Drop transactions. We don't need them
          block = psio::to_pssz(psibase::Block{header});
+         write_row(static_cast<std::uint32_t>(DbId::blockLog), blockKey, block, stream);
       }
-      write_row(static_cast<std::uint32_t>(DbId::blockLog), blockKey, block, stream);
       last = num;
    };
    auto prefix_size = psio::key_size(psibase::consensusChangePrefix());
@@ -181,7 +189,8 @@ void write_consensus_change_blocks(std::uint32_t             chain,
          copy_block(item->commit);
          copy_block(item->end);
          commit_required.push_back(lastId);
-         signatures_required.push_back(item->end);
+         if (copy)
+            signatures_required.push_back(item->end);
       }
       else
       {
@@ -189,7 +198,8 @@ void write_consensus_change_blocks(std::uint32_t             chain,
          {
             copy_block(i);
             commit_required.push_back(lastId);
-            signatures_required.push_back(i);
+            if (copy)
+               signatures_required.push_back(i);
          }
       }
    }
@@ -199,7 +209,8 @@ void write_consensus_change_blocks(std::uint32_t             chain,
       {
          copy_block(i);
          commit_required.push_back(lastId);
-         signatures_required.push_back(i);
+         if (copy)
+            signatures_required.push_back(i);
       }
    }
 }
@@ -447,11 +458,15 @@ int main(int argc, const char* const* argv)
    footer.hash->nativeRoot = std::move(merkle).root();
    std::vector<BlockNum>             need_signatures;
    std::vector<psibase::Checksum256> need_commit;
-   if (!blocks)
-   {
-      write_consensus_change_blocks(handle, *status, 0, status->head->header.blockNum + 1, out,
-                                    need_signatures, need_commit);
-   }
+   // The walk over the changes of producers gives the blocks whose data
+   // the file has (write_block_data). It is made with --blocks too, where
+   // it writes nothing: a file with the whole block log has the same rows
+   // of data, in the same order, as the file without. It used to have
+   // none, and the loader refuses the block that ends a change of BFT
+   // producers without what proves it (gofractally/psibase#2505). A file
+   // without --blocks is the file it was, byte for byte.
+   write_consensus_change_blocks(handle, *status, 0, status->head->header.blockNum + 1, !blocks,
+                                 out, need_signatures, need_commit);
    if (blocks)
    {
       write_block_log(handle, out);
