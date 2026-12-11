@@ -1164,14 +1164,20 @@ namespace psibase
       transactionContext.failIfAborting();
       check(!dbMode.isSubjective && dbMode.isSync && !dbMode.indexThread,
             "index requests can only be made by a transaction");
+      // The key and the value are spans of the caller's memory, and both
+      // are held to it before the numbers of the call are looked at: the
+      // value's too when the request is a tombstone, whose value is not
+      // read. (The Rust node checks every span argument as a call's
+      // arguments are loaded, before the function is entered. That such a
+      // call is refused is consensus; which of two broken rules it is
+      // refused for is not.)
+      const auto key        = callerBytes(*this, keyPtr, keyLen);
+      const auto valueBytes = callerBytes(*this, valuePtr, valueLen);
       if (auto refusal = indexRequestRefusal(thread, gas, keyLen, valueLen, flags))
          throw std::runtime_error(*refusal);
-      const auto                           key = callerBytes(*this, keyPtr, keyLen);
       std::optional<std::span<const char>> value;
-      // (the value of a tombstone is not read, and so its pair is not held
-      // to the caller's memory)
       if (!(flags & indexTombstone))
-         value = callerBytes(*this, valuePtr, valueLen);
+         value = valueBytes;
       return transactionContext.blockContext.emitIndexEvent(code.codeNum, gas, thread,
                                                             AccountNumber{service}, key, value);
    }
