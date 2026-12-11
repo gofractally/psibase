@@ -709,3 +709,49 @@ TEST_CASE("a test writes no events database")
       CHECK_THAT(said, ContainsSubstring("may not read this db, or must use another intrinsic"));
    }
 }
+
+// A test's own calls after commitState. What it wrote is the head's state,
+// and its next call reads and writes there: a row written and committed is
+// read, written again and committed again without a block between, and is
+// there after the next block and in the directory. (The tester kept the
+// contexts its calls went through, whose session commitState had ended:
+// the next call failed with "no database sessions active".)
+TEST_CASE("a test reads and writes after commitState")
+{
+   REQUIRE(registered);
+   const auto blocks = blocksOf(readVectors());
+   REQUIRE(blocks.size() == 5);
+   const auto&             genesis = blocks[0];
+   TempDirectory           dir;
+   const std::vector<char> key{'k'}, first{'1'}, second{'2', '2'};
+   Module                  module;
+   module.open(dir.path / "chain");
+   module.start(genesis.header.time);
+   for (const auto& t : genesis.transactions)
+      module.push(t);
+   module.finish();
+   module.put(DbId::service, key, first);
+   module.commit();
+   module.get(DbId::service, key);
+   module.put(DbId::service, key, second);
+   module.get(DbId::service, key);
+   module.commit();
+   // (and with nothing written since: nothing to do)
+   module.commit();
+   module.get(DbId::service, key);
+   module.start(blocks[1].header.time);
+   module.finish();
+   module.get(DbId::service, key);
+   auto [status, said, output] = psitest(dir.path / "after-commit.wat", module);
+   INFO(said);
+   REQUIRE(status == 0);
+   for (std::size_t i = 0; i < genesis.transactions.size(); ++i)
+      CHECK(output.error() == std::nullopt);
+   CHECK(output.next() == first);
+   CHECK(output.next() == second);
+   CHECK(output.next() == second);
+   CHECK(output.next() == second);
+   CHECK(output.done());
+   Stopped stopped{dir.path / "chain"};
+   CHECK(stopped.rows(DbId::service)[key] == second);
+}

@@ -929,7 +929,16 @@ struct test_chain
                                                                      psibase::statusKey());
          psibase::check(status.has_value(), "missing status record");
          auto revision = altBlockContext->session.writeRevision(status->head->blockId, deltaRef);
-         head          = revision;
+         // The session the test's own calls went through has ended with
+         // that. The contexts over it go, and the next call gets new ones
+         // at the head just written, as on the Rust tester: kept, a call
+         // after commitState and before the next block failed with "no
+         // database sessions active".
+         nativeFunctions.reset();
+         nativeFunctionsActionContext.reset();
+         nativeFunctionsTransactionContext.reset();
+         altBlockContext.reset();
+         head = revision;
          db.setHead(*writer, revision);
       }
       else
