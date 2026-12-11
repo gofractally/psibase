@@ -198,6 +198,13 @@ namespace psibase::state_delta
       // so far, the file being written
       struct Taking
       {
+         // Declared, not implicit. With the implicit one, whether a
+         // Taking can be made from nothing depends on the default member
+         // initializer of `entry`, which cannot be used before Join is
+         // complete: std::is_constructible<Taking>, asked before that, is
+         // false and stays false, and libstdc++'s optional then has no
+         // emplace() for it.
+         Taking() {}
          Schedule                                           schedule;
          Bytes                                              directory;
          std::size_t                                        entry = 0;
