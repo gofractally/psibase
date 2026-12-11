@@ -49,6 +49,7 @@ static char** host_environment()
 #include <bitset>
 #include <chrono>
 #include <condition_variable>
+#include <filesystem>
 #include <mutex>
 #include <optional>
 #include <random>
@@ -347,6 +348,60 @@ struct WasmMemoryCache
    }
 };
 
+// What a program asked to be undone if it does not end with success
+// (psibase.removeOnFailure): the places of databases, each with the entries
+// that were in it when the program asked, or nothing where there was no
+// directory. This runs when everything of the program is gone, its chains
+// closed: a place that was not there is removed, and from a place that was
+// there, every entry that was not in it.
+struct RemoveOnFailure
+{
+   struct Place
+   {
+      std::filesystem::path                             path;
+      std::optional<std::vector<std::filesystem::path>> found;
+   };
+   std::vector<Place> places;
+   bool               succeeded = false;
+
+   static std::vector<std::filesystem::path> entriesOf(const std::filesystem::path& directory)
+   {
+      std::vector<std::filesystem::path> result;
+      std::error_code                    ec;
+      for (std::filesystem::directory_iterator it{directory, ec}, end; !ec && it != end;
+           it.increment(ec))
+         result.push_back(it->path().filename());
+      return result;
+   }
+
+   void add(std::filesystem::path path)
+   {
+      std::error_code ec;
+      Place           place{std::move(path), {}};
+      if (std::filesystem::exists(place.path, ec))
+         place.found = entriesOf(place.path);
+      places.push_back(std::move(place));
+   }
+
+   ~RemoveOnFailure()
+   {
+      if (succeeded)
+         return;
+      for (const auto& place : places)
+      {
+         std::error_code ec;
+         if (!place.found)
+         {
+            std::filesystem::remove_all(place.path, ec);
+            continue;
+         }
+         for (const auto& name : entriesOf(place.path))
+            if (std::find(place.found->begin(), place.found->end(), name) == place.found->end())
+               std::filesystem::remove_all(place.path / name, ec);
+      }
+   }
+};
+
 struct state
 {
    const char*                              wasm;
@@ -362,6 +417,8 @@ struct state
    std::shared_ptr<WatchdogManager>         watchdogManager = std::make_shared<WatchdogManager>();
    std::vector<char>                        result_key;
    std::vector<char>                        result_value;
+   // Outlives this object, and so every chain of the program
+   RemoveOnFailure* removeOnFailure = nullptr;
 };
 
 template <typename T>
@@ -2200,6 +2257,15 @@ struct callbacks
           .writeRevision(psibase::exactPssz<psibase::StateDeltaRef>({ref.data(), ref.size()}));
    }
 
+   // A program that does not end with success leaves nothing of its own at
+   // `path`, the place of a database (RemoveOnFailure). Asked before the
+   // chain is opened there.
+   void testerRemoveOnFailure(span<const char> path)
+   {
+      psibase::check(state.removeOnFailure != nullptr, "removeOnFailure: not in a program's run");
+      state.removeOnFailure->add(std::filesystem::path{std::string{path.data(), path.size()}});
+   }
+
    uint32_t kvGetStorageUsage(std::uint32_t chain_index)
    {
       auto& n      = native(chain_index);
@@ -2249,6 +2315,7 @@ void register_callbacks(wt::runtime<callbacks>& rt)
    rt.add<&callbacks::commitState>("psibase", "commitState");
    rt.add<&callbacks::getDeltaRef>("psibase", "getDeltaRef");
    rt.add<&callbacks::commitStateWithDelta>("psibase", "commitStateWithDelta");
+   rt.add<&callbacks::testerRemoveOnFailure>("psibase", "removeOnFailure");
    rt.add<&callbacks::testerRunAction>("psibase", "runAction");
    rt.add<&callbacks::testerPushTransaction>("psibase", "pushTransaction");
    rt.add<&callbacks::testerHttpRequest>("psibase", "httpRequest");
@@ -2370,7 +2437,9 @@ static void run(const char*                               wasm,
                 const std::map<std::string, std::string>& substitutions,
                 const RunOptions&                         options)
 {
-   auto code = psizam::read_wasm(wasm);
+   // (first, so that it runs last: when the chains of `state` are closed)
+   RemoveOnFailure removeOnFailure;
+   auto            code = psizam::read_wasm(wasm);
 
    const auto             engineOptions = test_module::engineOptions(options.debugger);
    wt::runtime<callbacks> runtime{engineOptions};
@@ -2378,6 +2447,7 @@ static void run(const char*                               wasm,
    auto module = test_module::obtain(runtime, code, engineOptions);
 
    ::state state{wasm, nullptr, args, options.additional_args};
+   state.removeOnFailure = &removeOnFailure;
    fill_substitutions(state, substitutions);
    callbacks cb{state};
    state.files.emplace_back(stdin, false);
@@ -2392,6 +2462,13 @@ static void run(const char*                               wasm,
    try
    {
       instance.call<void>("_start");
+      removeOnFailure.succeeded = true;
+   }
+   catch (const ::exit_exception& e)
+   {
+      // (a program that ends itself with 0 has ended with success)
+      removeOnFailure.succeeded = e.code == 0;
+      throw;
    }
    catch (const wt::trap& e)
    {
