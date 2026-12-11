@@ -359,6 +359,27 @@ export const appMayLeave = (app: string, href: unknown, where: { protocol: strin
     }
 };
 
+/**
+ * The app of THIS network an address names, and the place in it: `https://forum.<network>/c/x` is Forum at `/c/x`.
+ * Undefined for anything else (another site, another scheme or port, a host below an app's, the network's own host).
+ * For a link a framed page hands to the dock: one that names an app the dock shows is shown IN THE DOCK, whatever
+ * window the link asked for (main.ts, "open-link").
+ */
+export const appAt = (href: unknown, where: { protocol: string; host: string }): { app: string; path: string } | undefined => {
+    if (typeof href !== "string" || href.length > MAX_ROUTE) return undefined;
+    let to: URL;
+    try {
+        to = new URL(href);
+    } catch {
+        return undefined;
+    }
+    const root = where.host.slice(where.host.indexOf(".") + 1);
+    if (to.protocol !== where.protocol || !to.host.endsWith(`.${root}`)) return undefined;
+    const app = to.host.slice(0, to.host.length - root.length - 1);
+    const path = `${to.pathname}${to.search}${to.hash}`;
+    return isApp(app) && isRoute(path) ? { app, path } : undefined;
+};
+
 export const keysMayGo = (href: unknown, where: { protocol: string; host: string }): href is string => {
     if (typeof href !== "string" || href.length > 4096) return false;
     let to: URL;

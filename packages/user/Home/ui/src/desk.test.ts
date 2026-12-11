@@ -305,6 +305,19 @@ describe("the app in front asks for the tab (`appMayLeave`)", async () => {
     });
 });
 
+describe("a link a framed page hands over names an app of this network, or it does not (`appAt`)", async () => {
+    const { appAt } = await import("./desk");
+    const where = { protocol: "https:", host: "home.example.net:8443" };
+    it("an app's own host is that app, with the place in it", () => {
+        expect(appAt("https://forum.example.net:8443/", where)).toEqual({ app: "forum", path: "/" });
+        expect(appAt("https://forum.example.net:8443/c/meta?sort=new#top", where)).toEqual({ app: "forum", path: "/c/meta?sort=new#top" });
+    });
+    it("anything else is not: another site, port or scheme, a host below an app's, the network itself, no address", () => {
+        for (const no of ["https://example.org/", "https://forum.example.net/", "http://forum.example.net:8443/", "https://a.forum.example.net:8443/", "https://example.net:8443/", "https://forum.example.net:8443.evil.example/", "javascript:alert(1)", "/c/meta", "", 7, undefined, `https://forum.example.net:8443/${"a".repeat(5000)}`])
+            expect(appAt(no, where)).toBeUndefined();
+    });
+});
+
 describe("the look is the person's choice", () => {
     it("the dock's own page has both palettes, asks the device the ordinary way, and reads the choice before it is drawn", () => {
         const palette = readFileSync(new URL("./dock.css", import.meta.url), "utf8");

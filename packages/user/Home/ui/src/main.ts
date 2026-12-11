@@ -51,7 +51,7 @@ import { type Asked, type Carrier, type PageId, CARRIES, startCarrier } from "./
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
-import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass } from "./desk";
+import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass } from "./desk";
 import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
@@ -177,6 +177,28 @@ const ownTab = (href: string) => {
     } catch {
         // Not an address.
     }
+};
+
+/**
+ * THE APP IN FRONT ASKS FOR ANOTHER APP (a plain link to it, `dock.open`): it is shown IN THE DOCK. One the account
+ * has in its dock, and one the store lists whether or not the account added it ("try before adding": it is in no
+ * list until it is added; README, decision 36). An app the dock has not heard of yet is asked of the store, once;
+ * what the store does not list is not an app of this network's dock: it gets a tab of its own while the press that
+ * asked is fresh, and the dock's line with a link where the press was spent on asking the store.
+ */
+const openFor = (asker: string, app: string, path: string | undefined) => {
+    if (isListed(app)) return show(app, path, true);
+    if (storeOn === true && carry && !storeAskedOf.has(app)) {
+        storeAskedOf.add(app);
+        const as = who;
+        const then = () => void (who === as && active === asker && show(app, path, true));
+        return void carry.ask(STORE_APP, "app", { account: app }).then((answer) => {
+            const card = cardOf((answer as { card?: unknown } | null)?.card);
+            if (card) noteCards([card]);
+            then();
+        }, then);
+    }
+    ownTab(`${originOf(app, here)}${path ?? "/"}`);
 };
 
 const appOf = (name: string): Named | undefined =>
@@ -1409,9 +1431,7 @@ window.addEventListener("message", (event: MessageEvent) => {
             if (app !== active || !isApp(m.app)) return;
             // THE DOCK ITSELF: Home. (For the app a welcome stands at: that step is done. "The welcome", above.)
             if (m.app === DOCK_APP) return homeAsked(app);
-            if (apps.some((a) => a.app === m.app)) show(m.app, isRoute(m.path) ? m.path : undefined, true);
-            else ownTab(`${originOf(m.app, here)}${isRoute(m.path) ? m.path : "/"}`);
-            return;
+            return openFor(app, m.app, isRoute(m.path) ? m.path : undefined);
         case "leave":
             // The app in front shows a page of its own at the top of the tab (desk.ts `appMayLeave`).
             if (app === active && appMayLeave(app, m.href, here)) location.assign(m.href);
@@ -1419,8 +1439,15 @@ window.addEventListener("message", (event: MessageEvent) => {
         case "open-link":
             // A link in the app in front that opens a tab of its own: the frame may open no window, so the dock
             // does, for an ordinary web address, and the browser allows it only while the person's press is fresh.
-            if (app === active && typeof m.href === "string" && m.href.length <= MAX_ROUTE) ownTab(m.href);
-            return;
+            // ONE THAT NAMES ANOTHER APP THE DOCK SHOWS IS SHOWN HERE, whatever window the link asked for: a window
+            // of its own is, for an installed dock, the person handed to their browser (the owner met exactly that
+            // at the store's "Open", 2026-12-11). Only an address the dock cannot show gets a tab.
+            if (app !== active || typeof m.href !== "string" || m.href.length > MAX_ROUTE) return;
+            {
+                const at = appAt(m.href, here);
+                if (at && at.app !== app && isListed(at.app)) return show(at.app, at.path, true);
+            }
+            return ownTab(m.href);
         case "account":
             // The person pressed, in the app in front, for a round only a top-level page can make.
             if (app !== active) return;

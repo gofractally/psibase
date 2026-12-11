@@ -79,8 +79,14 @@ when nothing in it is needed. Forum is the example
 
 ## 4. Never navigate to another app — there
 
-- A plain link to another app, or one with `target="_blank"`, needs nothing:
-  the library hands it to the dock, which shows that app or opens the tab.
+- A plain link to another app needs nothing: the library hands it to the
+  dock, which shows that app in its frame. Write links to apps this way.
+- A link with `target="_blank"` is for an address OUTSIDE the network's
+  apps (a developer's site, an account's own site): the dock opens the tab,
+  and an installed dock hands that to the person's browser. If such a link
+  names an app the dock shows, the dock shows it in the frame all the same
+  (2026-12-11: the store's "Open" sent an installed person to the browser;
+  Home's README, decision 37). Do not use it to open an app.
 - `dock.open(app, path)` asks for another app by code.
 - Do not build another app's address and do not call `location.assign` with
   one, framed or not.
@@ -121,7 +127,9 @@ request the dock could show.
 ## 6. Being asked (the owning side) — there
 
 - Serve `/approve.html?request=<id>&user=<account>`. It reads the request
-  through your own plugin by its id and shows only the record.
+  through your own plugin by its id and shows only the record. (The Wallet
+  and Profiles have one; Contacts' answers an app's suggestion of a contact:
+  `Contacts/ui/approve.html`, the smallest example.)
 - It must work in a frame of the dock (sections 1 to 3). Keep it small: no app
   chrome, the question, the two buttons.
 - WHO IT IS FOR, in the dock, is the dock's account: ask the library

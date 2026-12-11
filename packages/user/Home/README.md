@@ -728,6 +728,48 @@ Each with the alternative that was not taken.
     exception in the gate for the store's pictures: the dock's own session
     already serves them.
 
+37. **An app's link to another app of the dock is shown IN THE DOCK,
+    whatever window the link asked for** (2026-12-11; the owner, in the
+    installed app: "App Store / Forum [Open] opened it in my browser at
+    forum.psibase, when it should have kept me in the PWA"). The store's
+    "Open" was a link with `target="_blank"`. The library hands such a link
+    to the dock as "a tab of its own, please" (`open-link`), and the dock
+    opened one: in a browser a second tab at the app's own host, outside
+    the dock; in an installed app, whose scope is the dock's host, the
+    system's browser. Two changes, one behaviour in a tab and installed:
+    - *The store's Open is a plain link* (`AppStore/ui`, `app-view.tsx`):
+      the library says `open-app` and the dock shows the app in its frame.
+    - *The dock decides by the address, not by the window asked for*
+      (`main.ts`, "open-link"; `desk.ts appAt`): a link that names another
+      app the dock shows (in the account's dock, or listed by the store)
+      is shown in the frame at that place, `target="_blank"` or not. Only
+      an address the dock cannot show (another site, an account that is no
+      app, the same app's own second tab) still gets a tab: leaving is the
+      point there, and an installed app hands that to the browser.
+    - *An app that is listed but not added opens all the same* (`openFor`:
+      `dock.open`, a plain link): "try before adding", as an address
+      already did (decision 36). It is in no list until it is added. An
+      app the dock has not heard of is asked of the store once; what the
+      store does not list gets its own tab while the press is fresh, and
+      the dock's line with a link where the press was spent asking.
+    WHAT STILL LEAVES THE DOCK'S HOST, on purpose: the sign-in round and
+    the passkey (the supervisor's and the vault's pages, at the top:
+    "The rules it keeps"); an invite's accept page (`leave`, decision 25:
+    "Create" and "Use it on this device" in Invite; the page comes back to
+    the dock by itself when the account is made); "Open <app> in its own
+    tab" on the dock's two notes (an app that cannot be framed, an account
+    that is no app); a window of another network (decision 10). Installed,
+    the first two stay inside the app's window under the system's thin bar
+    (the tab itself goes there); the last two are windows, so the browser
+    takes them. NOT RUN ON A DEVICE: `demo/README.md`, "By hand".
+    Alternatives not taken: (a) fixing the store's link alone: every other
+    `target="_blank"` link to an app of the network (a post in Forum, a
+    token's terms at its issuer, a site's banner in Files) would still
+    hand an installed person to the browser; (b) a branch for "installed"
+    (`display-mode: standalone`): two behaviours to keep right, and a
+    second tab outside the dock is no better in a browser; (c) letting
+    frames open windows (`allow-popups`): the escape itself.
+
 ## Installed as an app: what a person meets
 
 - **Chromium (Android, desktop).** After the welcome, once: "Install

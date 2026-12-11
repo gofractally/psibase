@@ -127,6 +127,11 @@ describe("an app's page", () => {
         const markup = view(page({ mine: true }));
         expect(words(markup)).toContain("In your dock Open Remove");
         expect(markup).toContain('href="https://todo.net.example/"');
+        // (Open is a plain link: the dock shows the app in its frame. It never asks for a window of its own, which
+        // an installed dock could only give by handing the person to the browser.)
+        const open = /<a [^>]*data-testid="open-app"[^>]*>/.exec(markup)?.[0] ?? "";
+        expect(open).toContain('href="https://todo.net.example/"');
+        expect(open).not.toContain("target=");
         expect(markup).not.toContain('data-testid="add-app"');
     });
 
