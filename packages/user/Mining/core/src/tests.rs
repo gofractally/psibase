@@ -357,7 +357,14 @@ fn windows_and_freshness() {
     for bad in [Rules { freshness: 11, ..r.clone() }, Rules { freshness: 0, ..r.clone() }, Rules { window_blocks: 0, ..r.clone() }, Rules { proof_blocks: 0, ..r.clone() }, Rules { easiest: [0; 32], ..r.clone() }] {
         assert!(!bad.valid());
     }
-    assert!(!Rules { window_blocks: 1000, freshness: MAX_FRESHNESS + 1, ..r.clone() }.valid());
+    assert_eq!((r.note_step(), r.note_due()), (1, 2));
+    let book = Rules { window_blocks: 600, freshness: 300, proof_blocks: 60, easiest: MAX_TARGET };
+    assert!(book.valid());
+    assert_eq!((book.note_step(), book.note_due()), (38, 150));
+    for freshness in 1..=700 {
+        let r = Rules { window_blocks: 700, freshness, ..book.clone() };
+        assert!(r.freshness / r.note_step() < NOTED_MOST as u32, "{freshness}");
+    }
 }
 
 #[test]

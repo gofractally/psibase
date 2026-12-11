@@ -1,0 +1,11 @@
+[package]
+name = "mining-client-api"
+description = "The interface of the mining app's client plugin"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }

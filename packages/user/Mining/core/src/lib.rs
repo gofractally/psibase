@@ -26,6 +26,7 @@
 //!   spends nothing, and is never 64 bytes long (see [`check`]);
 //! * the parent header's version is not read: this chain has no version
 //!   bits to tell apart from (psi.md PS-R7).
+#![allow(non_snake_case)]
 
 pub mod testing;
 #[cfg(test)]
@@ -54,10 +55,10 @@ pub const MAX_TX_PATH: usize = 32;
 /// The most levels of the tree of auxiliary chains: Namecoin's own limit
 /// (`vChainMerkleBranch.size() > 30`), which keeps `size` in a u32.
 pub const MAX_AUX_PATH: usize = 30;
-/// How many blocks back a block id can be checked against chain state:
-/// what the transaction service keeps for TAPOS (see the service's
-/// `recent_block`). The freshness limit cannot exceed it.
-pub const MAX_FRESHNESS: u32 = 128;
+/// The most block ids the service keeps to check commitments against
+/// (see the service's `chain::recent_block`): at most one each
+/// [`Rules::note_step`] blocks, so these cover the freshness limit.
+pub const NOTED_MOST: usize = 9;
 
 /// Why a proof is refused. Short fixed texts: they are a service's
 /// constants.
@@ -361,8 +362,7 @@ pub fn mul_div(t: &Target, mul: u64, div: u64) -> Target {
 pub struct Rules {
     /// Blocks in a window.
     pub window_blocks: u32,
-    /// The freshness limit, in blocks: at most [`MAX_FRESHNESS`] and at
-    /// most a window.
+    /// The freshness limit, in blocks: at most a window.
     pub freshness: u32,
     /// The blocks one proof is wanted in (60, at a block a second, is
     /// the book's one proof a minute).
@@ -373,7 +373,7 @@ pub struct Rules {
 
 impl Rules {
     pub fn valid(&self) -> bool {
-        self.window_blocks > 0 && self.proof_blocks > 0 && self.freshness > 0 && self.freshness <= MAX_FRESHNESS && self.freshness <= self.window_blocks && self.easiest != [0u8; 32]
+        self.window_blocks > 0 && self.proof_blocks > 0 && self.freshness > 0 && self.freshness <= self.window_blocks && self.easiest != [0u8; 32]
     }
     pub fn window_of(&self, block: u32) -> u32 {
         block / self.window_blocks
@@ -381,6 +381,18 @@ impl Rules {
     /// The last block of a window.
     pub fn last_block(&self, window: u32) -> u64 {
         (u64::from(window) + 1) * u64::from(self.window_blocks) - 1
+    }
+    /// The fewest blocks between two block ids the service notes: an
+    /// eighth of the freshness limit (rounded up), so that the ids of the whole limit
+    /// are at most [`NOTED_MOST`] however often noting is asked for.
+    pub fn note_step(&self) -> u32 {
+        self.freshness.div_ceil(8).max(1)
+    }
+    /// How old the newest noted block may get before whoever wants work
+    /// should have another noted: half the freshness limit (and never
+    /// sooner than the service would note one).
+    pub fn note_due(&self) -> u32 {
+        (self.freshness / 2).max(self.note_step())
     }
     /// Whether a block is within the freshness limit in the block now
     /// being made.

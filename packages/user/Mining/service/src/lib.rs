@@ -1,0 +1,302 @@
+//! The mining service (gofractally/psibase#2506; the design book's
+//! psi.md, "Merged mining"). The rules of a proof, the target and the
+//! windows are in `mining-core`; this is their binding to the chain: the
+//! tables, the recent blocks, the payment through the token service.
+//!
+//! INTERIM FUNDING. The service that would issue a window's pot (`psi`)
+//! does not exist. A pot is paid FROM THIS SERVICE'S OWN BALANCE of the
+//! token it was told (`setPot`); nothing is minted. A payment the balance
+//! does not cover fails in the token service and changes nothing: the
+//! proof stays, and is paid by the same action once the balance is there.
+//!
+//! WHAT IS STORED. One row of rules and of where the windows have got
+//! to; a row a window while its target is still needed or a proof of it
+//! is unpaid; a row a proof until it is paid. Paying a proof deletes its
+//! row. Nothing is kept of a window that had no proof beyond the two
+//! newest. History is the events.
+#![allow(non_snake_case)]
+
+pub mod chain;
+#[cfg(test)]
+mod tests;
+
+pub use mining_core as core;
+
+#[psibase::service_tables]
+pub mod tables {
+    use mining_core::{Hash, Target};
+    use psibase::AccountNumber;
+
+    /// THE RULES, set once (`start`), with the pot (`setPot`) and the
+    /// newest window that has a row.
+    #[table(name = "StateTable", index = 0)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct State {
+        /// Blocks in a window.
+        pub windowBlocks: u32,
+        /// The freshness limit, in blocks.
+        pub freshness: u32,
+        /// The blocks one proof is wanted in.
+        pub proofBlocks: u32,
+        /// The easiest the target ever is.
+        pub easiest: Target,
+        /// The number that gives this chain's place in a pool's tree of
+        /// auxiliary chains.
+        pub chainNumber: u32,
+        /// The token a window opened from now on is paid in, and how much
+        /// of it the window's proofs share.
+        pub token: u32,
+        pub pot: u64,
+        /// The window mining started in.
+        pub first: u32,
+        /// How many windows behind the newest keep their row, for
+        /// `hashRate`.
+        pub keep: u32,
+        /// The newest window that has a row. The one before it has one
+        /// too, unless mining started in this one.
+        pub window: u32,
+        /// Every window below this has no row, or one that only waits
+        /// for a proof of it to be paid.
+        pub pruned: u32,
+    }
+    impl State {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
+    /// A WINDOW: its target and its proofs, which is all that is kept of
+    /// the hash rate (psi.md PS-R10). Written when the window opens and at
+    /// each of its proofs (the count: no other counter is kept). Deleted
+    /// when it is more than `keep` windows behind the newest and no proof
+    /// of it is unpaid. A window that no action was sent in never has a
+    /// row: it had no proof.
+    #[table(name = "WindowTable", index = 1)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Window {
+        #[primary_key]
+        pub window: u32,
+        pub target: Target,
+        /// Fixed when the window opened.
+        pub token: u32,
+        pub pot: u64,
+        /// The proofs accepted.
+        pub count: u32,
+        /// Of them, paid.
+        pub paid: u32,
+    }
+
+    /// THE BLOCK IDS A PROOF MAY COMMIT TO: ids this service saw as the
+    /// chain's newest block, oldest first, at most 9 (288 bytes), none
+    /// older than the freshness limit. See `chain::recent_block` for why
+    /// the service keeps them itself.
+    #[table(name = "NotedTable", index = 3)]
+    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Noted {
+        pub ids: Vec<Hash>,
+    }
+    impl Noted {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
+    /// A PROOF NOT YET PAID: the header's hash (as the hash function
+    /// gives it), which is what is paid for once.
+    #[table(name = "ProofTable", index = 2)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct ProofRow {
+        #[primary_key]
+        pub header: Hash,
+        pub window: u32,
+        pub account: AccountNumber,
+    }
+}
+
+#[psibase::service(name = "mining", tables = "tables")]
+pub mod service {
+    use crate::chain;
+    use crate::tables::*;
+    use mining_core::{check as check_proof, commitment, Hash, Proof, Rules, Target};
+    use psibase::services::tokens::{Address, Wrapper as Tokens};
+    use psibase::*;
+
+    fn require(holds: bool, otherwise: &str) {
+        if !holds {
+            abort_message(otherwise);
+        }
+    }
+
+    fn state() -> State {
+        match StateTable::read().get_index_pk().get(&()) {
+            Some(state) => state,
+            None => abort_message("mining has not been started"),
+        }
+    }
+
+    /// The service's own authority starts mining, in the window of the
+    /// block being made, at `target`. THE RULES ARE SET ONCE: windows
+    /// are counted in `windowBlocks` from block 0, and a proof's hash is
+    /// forgotten when its window is paid, which is safe only while the
+    /// freshness limit does not grow.
+    ///
+    /// `freshness`: at most a window. `proofBlocks`: the blocks one
+    /// proof is wanted in. `easiest`: the target is never above it.
+    /// `chainNumber`: this chain's number among a pool's auxiliary chains.
+    /// `keep`: how many windows behind the newest stay readable by
+    /// `hashRate`, 2 to 4096.
+    #[action]
+    fn start(windowBlocks: u32, freshness: u32, proofBlocks: u32, target: Target, easiest: Target, chainNumber: u32, keep: u32) {
+        require(get_sender() == get_service(), "only the service's own account starts mining");
+        let table = StateTable::new();
+        require(table.get_index_pk().get(&()).is_none(), "mining has been started");
+        let rules = Rules { window_blocks: windowBlocks, freshness, proof_blocks: proofBlocks, easiest };
+        require(rules.valid() && target != [0u8; 32] && target <= easiest && (2..=mining_core::MAX_KEEP).contains(&keep), "rules that cannot be kept");
+        let window = rules.window_of(chain::now().block);
+        table.put(&State { windowBlocks, freshness, proofBlocks, easiest, chainNumber, token: 0, pot: 0, first: window, keep, window, pruned: window }).unwrap();
+        WindowTable::new().put(&Window { window, target, token: 0, pot: 0, count: 0, paid: 0 }).unwrap();
+        Wrapper::emit().history().opened(window, target, 0, 0);
+    }
+
+    /// The service's own authority sets what a window opened from now on
+    /// pays: `pot` of `token`, shared by the window's proofs. A pot of 0
+    /// pays nothing. Windows already open keep theirs.
+    #[action]
+    fn setPot(token: u32, pot: u64) {
+        require(get_sender() == get_service(), "only the service's own account sets the pot");
+        let mut state = state();
+        state.token = token;
+        state.pot = pot;
+        StateTable::new().put(&state).unwrap();
+        Wrapper::emit().history().potSet(token, pot);
+    }
+
+    /// A PROOF: work on a header that commits to `blockId`, a recent
+    /// block of this chain, for `account`. Anyone sends it; `account` is
+    /// credited. The proof joins the window of the committed block.
+    ///
+    /// Checked, in this order: the sizes (`mining_core`'s bounds); that
+    /// `blockId` is a block of this chain within the freshness limit
+    /// (`chain::recent_block`: one this service noted, see `note`); that `account` exists; that the header
+    /// carries `sha256(chain id ‖ blockId ‖ account)` in the way the
+    /// proof's form says, and that its double SHA-256 is at most the
+    /// target of that window (`mining_core::check`); that the header has
+    /// not been paid for.
+    ///
+    /// Answers the header's hash.
+    #[action]
+    fn submit(proof: Proof, blockId: Hash, account: AccountNumber) -> Hash {
+        let state = state();
+        let rules = chain::rules(&state);
+        let now = chain::now();
+        chain::note(&now, &rules);
+        let block = match chain::recent_block(&now, &blockId) {
+            Some(block) if rules.fresh(block, now.block) => block,
+            _ => abort_message("the block id is not a block of this chain within the freshness limit"),
+        };
+        require(psibase::services::accounts::Wrapper::call().exists(account), "the account does not exist");
+        let state = chain::advance(state, &rules, now.block);
+        let table = WindowTable::new();
+        let Some(mut window) = table.get_index_pk().get(&rules.window_of(block)) else {
+            abort_message("mining had not started in that block's window");
+        };
+        let header = match check_proof(&proof, &commitment(&now.chain_id, &blockId, account.value), state.chainNumber, &window.target) {
+            Ok(hash) => hash,
+            Err(refusal) => abort_message(refusal.message()),
+        };
+        let proofs = ProofTable::new();
+        require(proofs.get_index_pk().get(&header).is_none(), "that header has been paid for");
+        proofs.put(&ProofRow { header, window: window.window, account }).unwrap();
+        window.count += 1;
+        table.put(&window).unwrap();
+        Wrapper::emit().history().proved(window.window, blockId, header, account);
+        header
+    }
+
+    /// NOTES THE CHAIN'S NEWEST BLOCK as one a proof may commit to, if
+    /// the newest noted is at least an eighth of the freshness limit
+    /// older; else does nothing. Anyone sends it: whoever wants work to
+    /// commit to and finds the newest noted block getting old (the
+    /// query's `noteDue`). `submit` notes too, so while proofs arrive
+    /// nobody needs to.
+    #[action]
+    fn note() {
+        let state = state();
+        chain::note(&chain::now(), &chain::rules(&state));
+    }
+
+    /// PAYS ONE PROOF its share of its window's pot: the pot divided by
+    /// the window's proofs, rounded down (what the division leaves stays
+    /// in the service's balance). Anyone sends it, once the window can
+    /// receive no more proofs. The proof's row is deleted, and the
+    /// window's when it was the last.
+    ///
+    /// One action a proof, so that an account the token service will not
+    /// pay (it rejects the token) holds up nobody's share but its own. An
+    /// account that has not accepted the token finds its share waiting
+    /// for it in the token service.
+    #[action]
+    fn pay(header: Hash) {
+        let state = state();
+        let rules = chain::rules(&state);
+        let now = chain::now();
+        let proofs = ProofTable::new();
+        let Some(proof) = proofs.get_index_pk().get(&header) else {
+            abort_message("no such proof waits to be paid");
+        };
+        require(rules.closed(proof.window, now.block), "the window can still receive proofs");
+        let state = chain::advance(state, &rules, now.block);
+        let table = WindowTable::new();
+        let mut window = table.get_index_pk().get(&proof.window).unwrap();
+        let share = window.pot / u64::from(window.count);
+        if share > 0 {
+            let me = get_service();
+            Tokens::call().transfer(window.token, Address::own(me), Address::own(proof.account), share.into(), Memo::new("mining".into()).unwrap(), Vec::new(), 0, 0);
+        }
+        proofs.remove(&proof);
+        window.paid += 1;
+        if window.paid == window.count {
+            // The record of the window, for when its row is gone.
+            Wrapper::emit().history().settled(window.window, window.target, window.count, window.token, window.pot);
+        }
+        if window.paid == window.count && window.window < state.pruned {
+            table.remove(&window);
+        } else {
+            table.put(&window).unwrap();
+        }
+        Wrapper::emit().history().paid(proof.window, header, proof.account, window.token, share);
+    }
+
+    /// THE HASH RATE THAT MINED A WINDOW (psi.md PS-R10), for any service
+    /// or anyone: see `mining_core::hash_rate` for the figure, its unit
+    /// (hashes per block of this chain) and its rounding. `closed` false:
+    /// the window can still receive proofs, and the figure is of those so
+    /// far.
+    ///
+    /// NOTHING, never a zero, for a window that is not kept: one before
+    /// mining started, one more than `keep` windows behind the window of
+    /// the block being made, or one that has not begun.
+    #[action]
+    fn hashRate(window: u32) -> Option<chain::Rate> {
+        let state = state();
+        chain::hash_rate(&chain::Rows::own(), &state, chain::now().block, window)
+    }
+
+    /// A window opened: its target and what it pays.
+    #[event(history)]
+    pub fn opened(window: u32, target: Target, token: u32, pot: u64) {}
+
+    #[event(history)]
+    pub fn potSet(token: u32, pot: u64) {}
+
+    /// A proof was accepted: the record of the work bound to `blockId`.
+    #[event(history)]
+    pub fn proved(window: u32, blockId: Hash, header: Hash, account: AccountNumber) {}
+
+    /// Every proof of a window has been paid: what the window was.
+    #[event(history)]
+    pub fn settled(window: u32, target: Target, proofs: u32, token: u32, pot: u64) {}
+
+    /// A proof was paid `amount` of `token` (0: the pot was nothing, or
+    /// less than one unit a proof), and its row deleted.
+    #[event(history)]
+    pub fn paid(window: u32, header: Hash, account: AccountNumber, token: u32, amount: u64) {}
+}

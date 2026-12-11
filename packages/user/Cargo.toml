@@ -40,6 +40,13 @@ members = [
     "Merkle/core",
     "Merkle/service",
     "Merkle/query-service",
+    "Mining",
+    "Mining/core",
+    "Mining/service",
+    "Mining/query-service",
+    "Mining/miner",
+    "Mining/client-plugin",
+    "Mining/client-plugin/api",
     "Relay",
     "Relay/core",
     "Relay/service",
@@ -196,3 +203,7 @@ opt-level = "s"
 debug = false
 strip = true
 lto = true
+
+# The page's miner is a loop of hashing and nothing else: built for speed.
+[profile.release.package.mining-miner]
+opt-level = 3

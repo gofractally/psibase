@@ -1,0 +1,15 @@
+[package]
+name = "mining-miner"
+description = "The page's miner: double SHA-256 over a header's nonces, for a Web Worker"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A wasm module of its own, loaded by the page's background threads. It
+# imports nothing: no psibase, no WASI, no allocator.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dev-dependencies]
+mining-core = { path = "../core", version = "0.29.0" }
