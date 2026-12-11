@@ -1,0 +1,8 @@
+{
+    "name": "Signing",
+    "summary": "Keys held by named providers for the apps that own them; they sign what the app's own rules ask.",
+    "category": "network",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/apps/signing"
+    }
+}

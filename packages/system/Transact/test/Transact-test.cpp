@@ -1,6 +1,8 @@
 #include <catch2/catch_all.hpp>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
+#include <set>
 #include <psibase/DefaultTestChain.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/testerApi.hpp>
@@ -1850,4 +1852,319 @@ TEST_CASE("push_transaction: the largest transactions a chain accepts")
       t.finishBlock();
       CHECK(firstReply.get<PushReply>().outcome == "ok");
    }
+}
+
+// A TRANSACTION THAT COMES FROM ANOTHER PRODUCER (gofractally/psibase#2478).
+// On seven producers every transaction arrived six more times at every
+// node, and each copy was validated in wasm (transact, accounts and the
+// auth service) before the node noticed that it had it.
+namespace
+{
+   bool callsIn(const ActionTrace& at, AccountNumber service, MethodNumber method)
+   {
+      if (at.action.service == service && at.action.method == method)
+         return true;
+      for (const auto& inner : at.innerTraces)
+         if (auto* action = std::get_if<ActionTrace>(&inner.inner))
+            if (callsIn(*action, service, method))
+               return true;
+      return false;
+   }
+   bool calls(const TransactionTrace& trace, AccountNumber service, std::string_view method)
+   {
+      for (const auto& at : trace.actionTraces)
+         if (callsIn(at, service, MethodNumber{method}))
+            return true;
+      return false;
+   }
+   // As the node hands a producer's message to the service: `recv`, sent
+   // by the HTTP service, outside any block.
+   TransactionTrace recvFromProducer(TestChain& t, const SignedTransaction& trx)
+   {
+      auto                    packed = psio::to_pssz(trx);
+      transactor<RTransact>   rtransact{HttpServer::service, RTransact::service};
+      Action act = rtransact.recv(psio::pssz_view<SignedTransaction>{packed});
+      return psibase::tester::runAction(t.nativeHandle(), RunMode::rpc, true, act);
+   }
+}  // namespace
+
+TEST_CASE("RTransact: a producer's transaction that is known already is not validated again")
+{
+   DefaultTestChain t;
+   auto             alice = t.addAccount("alice");
+   // (A producer's message is looked at in the state of the head block.)
+   t.startBlock();
+   Action nop{.sender = alice, .service = AccountNumber{"nop"}};
+   auto   trx = t.signTransaction(t.makeTransaction({nop}, 30));
+
+   // The first time it is validated, as any transaction is.
+   auto first = recvFromProducer(t, trx);
+   INFO(first.error.value_or(""));
+   REQUIRE(!first.error);
+   CHECK(calls(first, Transact::service, "checkFirstAuth"));
+
+   // The same one again, from another producer: known, and nothing is run for it.
+   auto again = recvFromProducer(t, trx);
+   REQUIRE(!again.error);
+   CHECK(!calls(again, Transact::service, "checkFirstAuth"));
+
+   // A NODE THAT WAS SENT A TRANSACTION BY A PRODUCER DOES NOT SEND IT TO
+   // THE PRODUCERS: whoever a client gave it to has sent it to all of them.
+   CHECK(!calls(first, HttpServer::service, "sendProds"));
+   CHECK(!calls(again, HttpServer::service, "sendProds"));
+}
+
+// THE RECORDS OF APPLIED TRANSACTIONS DO NOT PILE UP (gofractally/psibase#2475).
+// A transaction's id is kept until the transaction has expired, so that it
+// cannot be applied twice; after that the record is of no use. A chain that
+// applies well over 20 transactions a block, for longer than they live, must
+// hold no row for a second that has passed, and no more rows than there are
+// seconds of expiration still to come.
+namespace
+{
+   // The rows of transact's table of included transactions (table 3, its
+   // primary index), read by their keys: a key is the table's prefix, the
+   // index (0), then the expiration (8 bytes, in the order of time).
+   struct IncludedRows
+   {
+      std::uint32_t                    rows    = 0;
+      std::uint32_t                    passed  = 0;  // rows whose second is not after `now`
+      std::set<std::vector<char>>      seconds;      // the expirations there are rows for
+      std::size_t                      bytes = 0;    // keys and values together
+   };
+   IncludedRows includedRows(TestChain& t, TimePointSec now)
+   {
+      auto prefix = psibase::tablePrefix(Transact::service, 3);
+      prefix.push_back(0);
+      auto bound = prefix;
+      psio::to_key(std::tuple{now}, bound);
+      auto         key = prefix;
+      IncludedRows result;
+      while (auto value = t.kvGreaterEqualRaw(DbId::service, key, prefix.size()))
+      {
+         key.resize(psibase::tester::raw::getKey(nullptr, 0));
+         psibase::tester::raw::getKey(key.data(), key.size());
+         REQUIRE(key.size() >= bound.size());
+         ++result.rows;
+         result.bytes += key.size() + value->size();
+         if (std::memcmp(key.data(), bound.data(), bound.size()) <= 0)
+            ++result.passed;
+         result.seconds.insert(std::vector<char>(key.begin() + prefix.size(), key.begin() + bound.size()));
+         key.push_back(0);
+      }
+      return result;
+   }
+   TimePointSec nowOf(TestChain& t)
+   {
+      return std::chrono::time_point_cast<Seconds>(
+          t.kvGet<StatusRow>(StatusRow::db, statusKey()).value().current.time);
+   }
+}  // namespace
+
+TEST_CASE("Transact: the records of applied transactions keep pace with the load")
+{
+   DefaultTestChain t;
+   t.setAutoBlockStart(false);
+   t.startBlock();
+   auto alice = t.addAccount("alice");
+
+   constexpr int           perBlock = 60;
+   constexpr int           blocks   = 12;
+   constexpr std::uint32_t lifetime = 2;  // seconds; a block is one second
+   for (int block = 0; block < blocks; ++block)
+   {
+      t.startBlock();
+      for (int i = 0; i < perBlock; ++i)
+      {
+         // (Each its own transaction: the number makes the id.)
+         Action nop{.sender  = alice,
+                    .service = AccountNumber{"nop"},
+                    .rawData = psio::to_pssz(std::uint32_t(block * 1000 + i))};
+         REQUIRE(Result<void>{t.pushTransaction(t.makeTransaction({nop}, lifetime))}.succeeded());
+      }
+   }
+   auto found = includedRows(t, nowOf(t));
+   INFO("rows: " << found.rows << ", for seconds that have passed: " << found.passed
+                 << ", seconds of expiration there are rows for: " << found.seconds.size());
+   // No row is left for a second that has passed,
+   CHECK(found.passed == 0);
+   // and what stands is no more than the seconds still to come.
+   CHECK(found.rows <= found.seconds.size());
+   CHECK(found.rows >= 1);
+}
+
+// THE FORM OF THE RECORD (gofractally/psibase#2475): one row for each
+// second of expiration, holding the first 48 bits of the id of every
+// transaction applied with that expiration, in order.
+namespace
+{
+   std::vector<char> includedKey(TimePointSec expiration)
+   {
+      auto key = psibase::tablePrefix(Transact::service, 3);
+      key.push_back(0);
+      psio::to_key(std::tuple{expiration}, key);
+      return key;
+   }
+   // The row of a second, as it is stored
+   std::optional<std::vector<char>> includedRaw(TestChain& t, TimePointSec expiration)
+   {
+      return t.kvGetRaw(DbId::service, includedKey(expiration));
+   }
+   Checksum256 includedIdOf(const SignedTransaction& trx)
+   {
+      return sha256(trx.transaction.data(), trx.transaction.size());
+   }
+}  // namespace
+
+TEST_CASE("Transact: a transaction is applied once; others of its second are applied too")
+{
+   DefaultTestChain t;
+   t.setAutoBlockStart(false);
+   t.startBlock();
+   auto alice = t.addAccount("alice");
+   auto nop   = [&](std::uint32_t n)
+   {
+      return Action{.sender = alice, .service = AccountNumber{"nop"}, .rawData = psio::to_pssz(n)};
+   };
+   t.startBlock();
+   auto first  = t.signTransaction(t.makeTransaction({nop(1)}, 30));
+   auto second = t.signTransaction(t.makeTransaction({nop(2)}, 30));
+   REQUIRE(first.transaction->tapos().expiration().unpack() ==
+           second.transaction->tapos().expiration().unpack());
+   REQUIRE(includedIdOf(first) != includedIdOf(second));
+   // Two different transactions with the same expiration are both applied,
+   CHECK(Result<void>{t.pushTransaction(first)}.succeeded());
+   CHECK(Result<void>{t.pushTransaction(second)}.succeeded());
+   // and each of them only once: in the same block, and in a later one.
+   CHECK(Result<void>{t.pushTransaction(first)}.failed("duplicate transaction"));
+   t.startBlock();
+   CHECK(Result<void>{t.pushTransaction(first)}.failed("duplicate transaction"));
+   CHECK(Result<void>{t.pushTransaction(second)}.failed("duplicate transaction"));
+   // (A refused one left no entry: the second's row lists the two.)
+   auto expiration = first.transaction->tapos().expiration().unpack();
+   auto row        = psio::from_pssz<IncludedTrx>(includedRaw(t, expiration).value());
+   CHECK(row.ids.size() == 2);
+}
+
+TEST_CASE("Transact: a second's row is the sorted list of its transactions' first 48 bits")
+{
+   DefaultTestChain t;
+   t.setAutoBlockStart(false);
+   t.startBlock();
+   auto alice = t.addAccount("alice");
+   t.startBlock();
+   constexpr int            count = 200;
+   std::vector<Checksum256> ids;
+   TimePointSec             expiration;
+   for (int i = 0; i < count; ++i)
+   {
+      Action nop{.sender  = alice,
+                 .service = AccountNumber{"nop"},
+                 .rawData = psio::to_pssz(std::uint32_t(i))};
+      auto   trx = t.signTransaction(t.makeTransaction({nop}, 40));
+      expiration = trx.transaction->tapos().expiration().unpack();
+      ids.push_back(includedIdOf(trx));
+      REQUIRE(Result<void>{t.pushTransaction(trx)}.succeeded());
+   }
+   auto raw = includedRaw(t, expiration).value();
+   // THE BYTES: 16 of the packed record (the length of its fixed part, 4;
+   // the expiration, 8; the place of the list, 4), and 6 bytes for each
+   // transaction, with nothing between them.
+   CHECK(IncludedTrx::idBytes == 6);
+   CHECK(raw.size() == 16 + 6 * count);
+   auto row = psio::from_pssz<IncludedTrx>(raw);
+   CHECK(row.expiration == expiration);
+   REQUIRE(row.ids.size() == count);
+   CHECK(std::ranges::is_sorted(row.ids));
+   CHECK(std::ranges::adjacent_find(row.ids) == row.ids.end());
+   // (As the bytes lie: each entry its 6 bytes, one after another.)
+   for (int i = 0; i < count; ++i)
+      REQUIRE(std::memcmp(raw.data() + 16 + 6 * i, row.ids[i].data(), 6) == 0);
+   for (const auto& id : ids)
+   {
+      // An entry is the id's first 6 bytes.
+      CHECK(std::memcmp(IncludedTrx::entry(id).data(), id.data(), 6) == 0);
+      CHECK(row.contains(id));
+   }
+   // One row for the second, however many its transactions.
+   auto found = includedRows(t, nowOf(t));
+   auto key   = includedKey(expiration);
+   CHECK(found.seconds.count(std::vector<char>(key.end() - 8, key.end())) == 1);
+   CHECK(found.rows == found.seconds.size());
+}
+
+// TWO IDS THAT BEGIN WITH THE SAME 48 BITS ARE ONE ENTRY. Such a pair cannot
+// be found by trying, and the tester does not keep a row written straight
+// into a chain's state across a block's start, so this is shown on the row
+// itself, with the two functions the chain's check and record are
+// (`contains` before a transaction runs: "duplicate transaction"; `insert`
+// after it). That a `contains` refuses on the chain is the test of the same
+// transaction twice, above.
+TEST_CASE("Transact: a transaction whose id begins as an applied one's of its second is refused")
+{
+   DefaultTestChain t;
+   auto             alice = t.addAccount("alice");
+   Action           nop{.sender = alice, .service = AccountNumber{"nop"}};
+   auto             trx   = t.signTransaction(t.makeTransaction({nop}, 30));
+   auto             id    = includedIdOf(trx);
+   auto             other = id;
+   other[IncludedTrx::idBytes] ^= 1;  // (the first byte past the 48 bits)
+   REQUIRE(other != id);
+   IncludedTrx row{trx.transaction->tapos().expiration().unpack(), {}};
+   CHECK(!row.contains(id));
+   REQUIRE(row.insert(other));
+   // The other one was applied: this one is found, and has no entry of its own.
+   CHECK(row.contains(id));
+   CHECK(!row.insert(id));
+   CHECK(row.ids.size() == 1);
+   // One that differs within the 48 bits is another entry.
+   auto third = id;
+   third[IncludedTrx::idBytes - 1] ^= 1;
+   CHECK(!row.contains(third));
+   CHECK(row.insert(third));
+   CHECK(row.ids.size() == 2);
+   CHECK(std::ranges::is_sorted(row.ids));
+   // On the chain, the transaction itself is applied (nothing of the other is there),
+   CHECK(Result<void>{t.pushTransaction(trx)}.succeeded());
+   // and with the same expiration it is refused from then on.
+   CHECK(Result<void>{t.pushTransaction(trx)}.failed("duplicate transaction"));
+}
+
+// WHAT THIS TABLE COSTS THE STATE FOR A TRANSACTION (gofractally/psibase#2475):
+// measured over a busy block and a quiet one.
+TEST_CASE("Transact: what a transaction's record costs the state")
+{
+   DefaultTestChain t;
+   t.setAutoBlockStart(false);
+   t.startBlock();
+   auto alice = t.addAccount("alice");
+   // (Past the boot's own transactions: every row of them has gone.)
+   for (int i = 0; i < 8; ++i)
+      t.startBlock();
+   auto push = [&](int n, std::uint32_t tag)
+   {
+      for (int i = 0; i < n; ++i)
+      {
+         Action nop{.sender  = alice,
+                    .service = AccountNumber{"nop"},
+                    .rawData = psio::to_pssz(std::uint32_t(tag + i))};
+         REQUIRE(Result<void>{t.pushTransaction(t.makeTransaction({nop}, 30))}.succeeded());
+      }
+   };
+   auto bytes = [&] { return includedRows(t, nowOf(t)).bytes; };
+   t.startBlock();
+   auto before = bytes();
+   push(1, 1000);
+   auto quiet = bytes() - before;
+   t.startBlock();
+   before = bytes();
+   push(400, 2000);
+   auto busy = bytes() - before;
+   INFO("a quiet block's one transaction: " << quiet << " bytes of key and value; a busy block's 400: "
+                                           << busy << " bytes, " << busy / 400.0 << " each");
+   // One second's key and 16 bytes, and 6 bytes for each transaction.
+   CHECK(quiet == includedKey(TimePointSec{}).size() + 16 + 6);
+   CHECK(busy == includedKey(TimePointSec{}).size() + 16 + 6 * 400);
+   WARN("included transactions, bytes of state: a quiet block's one transaction " << quiet
+        << "; a busy block's 400 transactions " << busy << " (" << busy / 400.0 << " each)");
 }

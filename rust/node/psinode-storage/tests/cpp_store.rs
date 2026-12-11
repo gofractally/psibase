@@ -88,6 +88,17 @@ fn check(capture: &Path, node: &str, mode: OpenMode) {
             1 => rows_of(&session, &events),
             // prevAuthServices: the outgoing auth services of the light tree
             5 => under(&light, layout::LightPart::AuthPrevious as u8),
+            // The block log: the dump of a row is the PSSZ of its block
+            // (psinode-difftest/state-dump), not the row, which is the
+            // node's stored form (block-sections.md, S4 and S7).
+            3 => under(&objective, 3)
+                .into_iter()
+                .map(|(key, row)| {
+                    let block = psibase::from_stored(&row)
+                        .unwrap_or_else(|e| panic!("node {node} db 3: key {key:02x?} is not a stored block: {e}"));
+                    (key, psio::to_pssz(&block))
+                })
+                .collect(),
             _ => under(&objective, index as u8),
         };
         assert_eq!(

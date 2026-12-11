@@ -147,7 +147,11 @@ impl Out<'_> {
 fn write_db(database: &Database, db: DbId, out: &mut Out, mut merkle: Option<&mut KvMerkle>) -> Result<()> {
     let mut key = Vec::new();
     while let Some(row) = native(database.kv_greater_equal_raw(db, &key, 0))? {
-        out.row(db as u32, &row.key, &row.value)?;
+        if db == DbId::BlockLog {
+            out.row(db as u32, &row.key, &block_for_file(&row.key, &row.value)?)?;
+        } else {
+            out.row(db as u32, &row.key, &row.value)?;
+        }
         if let Some(merkle) = merkle.as_deref_mut() {
             merkle
                 .push(&row.key, &row.value)
@@ -236,15 +240,22 @@ pub fn consensus_changes(shared: &SharedDatabase) -> Result<Vec<ConsensusChangeR
 
 /// A block of the log without its transactions, as the C++ writes it
 /// (`block = psio::to_pssz(psibase::Block{header})`), and its id.
-pub fn header_only(num: BlockNum, bytes: &[u8]) -> Result<(Vec<u8>, Checksum256)> {
-    let block: Block = psio::from_pssz(bytes).map_err(|e| Failed(format!("block {num}: {e}")))?;
-    let id = BlockInfo::new(block.header.clone()).blockId;
+pub fn header_only(num: BlockNum, row: &[u8]) -> Result<(Block, Checksum256)> {
+    // (A row of the block log, in the stored form. Only the header is
+    // read: nothing is decompressed.)
+    let header = psibase::stored_header(row).map_err(|e| Failed(format!("block {num}: {e}")))?;
+    let id = BlockInfo::new(header.clone()).blockId;
     // Drop transactions. We don't need them
-    let bytes = psio::to_pssz(&Block {
-        header: block.header,
-        transactions: Vec::new(),
-    });
-    Ok((bytes, id))
+    Ok((Block::header_only(header), id))
+}
+
+/// A row of the block log as a snapshot file carries it: the PSSZ of the
+/// block, not the form it is stored in. The stored form is each node's
+/// own (two nodes need not compress alike), and a file one node writes is
+/// read, and compared byte for byte, by another.
+fn block_for_file(key: &[u8], row: &[u8]) -> Result<Vec<u8>> {
+    let block = psibase::from_stored(row).map_err(|e| Failed(format!("block log row {key:02x?}: {e}")))?;
+    Ok(psio::to_pssz(&block))
 }
 
 /// C++ `write_consensus_change_blocks` with `start = 0`.
@@ -269,7 +280,7 @@ fn write_consensus_change_blocks(
                 };
                 let (block, id) = header_only(num, &bytes)?;
                 last_id = id;
-                out.row(DbId::BlockLog as u32, &block_key, &block)?;
+                out.row(DbId::BlockLog as u32, &block_key, &psio::to_pssz(&block))?;
             }
             ChangeStep::Proof(num) => {
                 commit_required.push(last_id);
@@ -311,6 +322,9 @@ struct Chosen {
     status: StatusRow,
     footer: SnapshotFooter,
     threshold: usize,
+    /// What names the state delta of the block, from its entry in the
+    /// fork database: a member of the checksum the producers signed.
+    head_delta: Option<psibase::StateDeltaRef>,
 }
 
 fn choose(shared: &SharedDatabase) -> Result<Chosen> {
@@ -338,8 +352,32 @@ fn choose(shared: &SharedDatabase) -> Result<Chosen> {
         };
         let threshold = create_threshold(&status.consensus.current.data);
         if let Some(state) = snapshot.state {
-            if state.signatures.len() >= threshold {
+            // The producers that signed, each once, as whoever loads the
+            // file counts them: the row holds the signatures as they
+            // came, and a producer's can be there twice.
+            let signers = crate::load_snapshot::producer_signers(&status.consensus.current, &state.signatures);
+            if signers.len() >= threshold {
+                // A state does not hold what names the delta of its
+                // block; the store does, and the file carries it
+                // (doc/consensus/state-deltas.md, section 6a). A file
+                // without it is refused by every node, so none is made:
+                // not of block 1 either, the state before the chain's
+                // first block, of which there is no delta.
+                let head_delta = native(shared.get_delta_reference(&writer, &snapshot.id))?;
+                if head_delta.is_none() {
+                    if psibase::get_block_num(&snapshot.id) < 2 {
+                        return fail(format!(
+                            "No snapshot is made of block {}: it is before the chain's first block, so there is no state delta for the file to name, and a node takes no snapshot that names none",
+                            psibase::get_block_num(&snapshot.id)
+                        ));
+                    }
+                    return fail(format!(
+                        "This database has no reference of the state delta of block {}",
+                        psio::hex::to_hex(&snapshot.id)
+                    ));
+                }
                 return Ok(Chosen {
+                    head_delta,
                     revision,
                     status,
                     footer: SnapshotFooter {
@@ -365,6 +403,7 @@ pub fn create_snapshot(shared: &SharedDatabase, options: Options, out: &mut dyn 
         status,
         mut footer,
         threshold,
+        head_delta,
     } = choose(shared)?;
     let head = status.head.clone().expect("checked by choose");
     let database = Database::new(shared.clone(), revision);
@@ -382,10 +421,6 @@ pub fn create_snapshot(shared: &SharedDatabase, options: Options, out: &mut dyn 
     let service_root = merkle.root();
     write_db(&database, DbId::Native, &mut out, Some(&mut merkle))?;
     let native_root = merkle.root();
-    let state = StateChecksum {
-        serviceRoot: service_root,
-        nativeRoot: native_root,
-    };
     let mut need_signatures = Vec::new();
     let mut need_commit = Vec::new();
     if options.blocks {
@@ -405,6 +440,30 @@ pub fn create_snapshot(shared: &SharedDatabase, options: Options, out: &mut dyn 
     if options.blocks {
         write_db(&database, DbId::BlockProof, &mut out, None)?;
     }
+    // Rust only: the `events` databases of index threads 1 to 3, after the
+    // databases with lower numbers: every row the state holds. An empty
+    // database writes nothing, so a chain without index requests has the
+    // file it had.
+    let mut events_roots = [Checksum256::default(); 3];
+    let mut events_rows = [0u64; 3];
+    for (i, db) in psinode_native::fork_db::SNAPSHOT_EVENTS_DBS.into_iter().enumerate() {
+        let mut merkle = KvMerkle::new();
+        let mut failed = None;
+        native(psinode_native::fork_db::events_rows(&database, db, &[], &mut |key, value| {
+            if let Err(e) = out.row(db as u32, key, value) {
+                failed = Some(e);
+                return Ok(false);
+            }
+            merkle.push(key, value).map_err(|e| psinode_native::error::Error::msg(e.to_string()))?;
+            events_rows[i] += 1;
+            Ok(true)
+        }))?;
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        events_roots[i] = merkle.root();
+    }
+    let state = StateChecksum::with_events(service_root, native_root, events_roots, events_rows).with_head_delta(head_delta);
     write_block_data(shared, &need_commit, &mut out)?;
     // write_footer
     out.row(SNAPSHOT_FOOTER_ID, &state.key(), &psio::to_pssz(&state))?;
@@ -565,6 +624,71 @@ mod tests {
         assert_eq!(create_threshold(&bft(7)), 3);
     }
 
+    /// A store with the state of block `num` under BFT producers a to d,
+    /// and a snapshot row of it with `signers`' signatures. What
+    /// `choose` says of it.
+    fn chosen(num: BlockNum, signers: &[&str], reference: bool) -> std::result::Result<usize, String> {
+        use psinode_storage::{DatabaseConfig, OpenMode};
+        let dir = tempfile::tempdir().unwrap();
+        let shared = SharedDatabase::open(dir.path(), &DatabaseConfig::with_sizes(1 << 26), OpenMode::CreateNew).unwrap();
+        let writer = shared.create_writer();
+        let producer = |name: &str| Producer { name: name.parse().unwrap(), auth: Default::default(), finality: None };
+        let mut head = BlockInfo::default();
+        head.header.blockNum = num;
+        head.blockId[..4].copy_from_slice(&num.to_be_bytes());
+        let id = head.blockId;
+        let mut status = status(None);
+        status.head = Some(head);
+        status.consensus.current.data = ConsensusData::BftConsensus(BftConsensus { producers: ["a", "b", "c", "d"].map(producer).to_vec() });
+        let database = Database::new(shared.clone(), shared.empty_revision());
+        let session = database.start_write(writer.clone()).unwrap();
+        database.kv_put(StatusRow::DB, &nt::status_key(), &status).unwrap();
+        let revision = session.write_revision(&id).unwrap();
+        shared.set_head(&writer, revision).unwrap();
+        if reference {
+            assert!(shared.set_delta_reference(&writer, &id, &psibase::StateDeltaRef { id: [7; 32], size: 9 }).unwrap());
+        }
+        let row = SnapshotRow {
+            id,
+            state: Some(psibase::SnapshotStateItem {
+                state: StateChecksum { serviceRoot: [1; 32], nativeRoot: [2; 32], eventsRoots: None, headDelta: None },
+                signatures: signers
+                    .iter()
+                    .map(|name| psibase::StateSignature { account: name.parse().unwrap(), claim: Default::default(), rawData: Vec::new() })
+                    .collect(),
+            }),
+            other: Vec::new(),
+        };
+        shared
+            .kv_put_subjective(&writer, SnapshotRow::DB, &psio::to_key(&nt::snapshot_key(&id)), &psio::to_pssz(&row))
+            .unwrap();
+        choose(&shared).map(|chosen| chosen.footer.signatures.len()).map_err(|failed| failed.0)
+    }
+
+    /// The threshold is a number of producers (four under BFT: two), as
+    /// for whoever loads the file: one producer's signature twice, or the
+    /// signature of an account that is no producer, is not two.
+    #[test]
+    fn a_snapshot_is_made_when_enough_producers_signed() {
+        assert_eq!(chosen(5, &["a", "b"], true), Ok(2));
+        assert_eq!(chosen(5, &["a", "a", "b"], true), Ok(3));
+        let none = Err("No verified snapshot available".to_string());
+        assert_eq!(chosen(5, &["a", "a"], true), none);
+        assert_eq!(chosen(5, &["a", "a", "a"], true), none);
+        assert_eq!(chosen(5, &["a", "mallory"], true), none);
+        assert_eq!(chosen(5, &["a"], true), none);
+    }
+
+    /// No file is made that would not name the state delta of its block
+    /// (section 6a of doc/consensus/state-deltas.md): no node takes one.
+    #[test]
+    fn no_snapshot_is_made_that_names_no_state_delta() {
+        let error = chosen(5, &["a", "b"], false).unwrap_err();
+        assert!(error.starts_with("This database has no reference of the state delta of block 00000005"), "{error}");
+        let error = chosen(1, &["a", "b"], false).unwrap_err();
+        assert!(error.starts_with("No snapshot is made of block 1: it is before the chain's first block"), "{error}");
+    }
+
     fn status(next: Option<BlockNum>) -> StatusRow {
         let mut status = StatusRow {
             chainId: Checksum256::default(),
@@ -631,15 +755,17 @@ mod tests {
     fn a_header_only_block_keeps_its_id() {
         let mut block = Block::default();
         block.header.blockNum = 7;
-        block.transactions.push(psibase::SignedTransaction::default());
+        block.proofs = Some(Vec::new());
+        block.push(psibase::SignedTransaction::default());
         let id = BlockInfo::new(block.header.clone()).blockId;
-        let (bytes, header_id) = header_only(7, &psio::to_pssz(&block)).unwrap();
+        let (read, header_id) = header_only(7, &psibase::to_stored(&block)).unwrap();
         assert_eq!(header_id, id);
-        let read: Block = psio::from_pssz(&bytes).unwrap();
         assert_eq!(read.header, block.header);
         assert!(read.transactions.is_empty());
         // and again: nothing changes
-        assert_eq!(header_only(7, &bytes).unwrap().0, bytes);
+        assert_eq!(header_only(7, &psibase::to_stored(&read)).unwrap().0, read);
+        // (a block as it was stored before is no row of the log)
+        assert!(header_only(7, &psio::to_pssz(&block)).is_err());
         assert!(header_only(7, &[1, 2, 3]).is_err());
     }
 
@@ -657,6 +783,8 @@ mod tests {
         let state = StateChecksum {
             serviceRoot: [1; 32],
             nativeRoot: [2; 32],
+            eventsRoots: None,
+            headDelta: None,
         };
         let packed = psio::to_pssz(&state);
         out.row(SNAPSHOT_FOOTER_ID, &state.key(), &packed).unwrap();

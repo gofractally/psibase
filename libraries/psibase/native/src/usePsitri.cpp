@@ -10,6 +10,7 @@
 #include <psibase/Socket.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/headerValidation.hpp>
+#include <psibase/stateDelta.hpp>
 #include <psibase/storage.hpp>
 #include <psibase/storageLayout.hpp>
 
@@ -44,6 +45,7 @@ namespace psibase
    static_assert(static_cast<int>(DbId::blockConfirm) == 0x60);
    static_assert(static_cast<int>(DbId::producerChange) == 0x61);
    static_assert(static_cast<int>(DbId::firstBlock) == 0x62);
+   static_assert(static_cast<int>(DbId::deltaReveal) == 0x63);
 
    static layout::BlockIdBytes idBytes(const Checksum256& blockId)
    {
@@ -188,6 +190,8 @@ namespace psibase
    struct SharedDatabaseImpl
    {
       std::shared_ptr<storage::database> trie;
+      // The directory the database was opened at (SharedDatabase::root)
+      std::filesystem::path root;
 
       DatabaseCallbacks* callbacks = nullptr;
 
@@ -294,6 +298,7 @@ namespace psibase
             nativeDirectory /= "state";
          }
          trie = std::make_shared<storage::database>(nativeDirectory, config, targetMode);
+         root = targetMode == storage::open_mode::temporary ? trie->directory() : dir;
          auto s  = trie->start_write_session();
          topRoot = s->get_top_root();
          // The head is a key of the fork database: the id of the head block,
@@ -325,6 +330,7 @@ namespace psibase
       {
          std::scoped_lock lock(other.topMutex, other.headMutex, other.subjectiveMutex);
          trie       = other.trie->clone();
+         root       = other.root;
          topRoot    = other.topRoot;
          head       = other.head;
          subjective = other.subjective;
@@ -383,11 +389,12 @@ namespace psibase
       }
 
       // Appends a block to the fork database: its entry is the trees of its
-      // state, each linked whole. Committed without a flush; the head has
-      // not moved.
-      void writeRevision(storage::write_session& session,
-                         const Checksum256&      blockId,
-                         const Revision&         r)
+      // state, each linked whole, and what names its state delta where
+      // there is one. Committed without a flush; the head has not moved.
+      void writeRevision(storage::write_session&             session,
+                         const Checksum256&                  blockId,
+                         const Revision&                     r,
+                         const std::optional<StateDeltaRef>& deltaRef)
       {
          check(trie->owns(session), "writer belongs to another database view");
          const auto      id = idBytes(blockId);
@@ -399,6 +406,12 @@ namespace psibase
                              r.roots[objectiveTree]);
          session.upsert_tree(proposed, layout::blockPartKey(id, layout::eventIndex(0)),
                              r.roots[eventTree]);
+         if (deltaRef)
+         {
+            const auto value = layout::deltaRefValue(idBytes(deltaRef->id), deltaRef->size);
+            session.upsert(proposed, layout::blockPartKey(id, layout::BlockPart::deltaRef),
+                           std::span<const char>{value});
+         }
          accounting::Publication publication;
          session.set_top_root(proposed, false);
          topRoot = std::move(proposed);
@@ -420,9 +433,39 @@ namespace psibase
       std::span<DbPtr> session() { return std::span{subjective}.subspan(numPersistentDatabases); }
    };  // SharedDatabaseImpl
 
+   namespace
+   {
+      // A database that holds a join by deltas that did not finish is
+      // opened by the join alone (state_delta::joinMark). A temporary
+      // database is made new, in a directory of its own below `dir`:
+      // there is nothing of it to look at yet.
+      void refuseUnfinishedJoinAt(const std::filesystem::path& dir, storage::open_mode mode)
+      {
+         if (mode == storage::open_mode::temporary)
+            return;
+         try
+         {
+            state_delta::refuseUnfinishedJoin(dir);
+         }
+         catch (state_delta::Fault& e)
+         {
+            throw std::runtime_error(e.what());
+         }
+      }
+   }  // namespace
+
    SharedDatabase::SharedDatabase(const std::filesystem::path&    dir,
                                   const storage::database_config& config,
                                   storage::open_mode              mode)
+       : impl{(refuseUnfinishedJoinAt(dir, mode),
+               std::make_shared<SharedDatabaseImpl>(dir, config, mode))}
+   {
+   }
+
+   SharedDatabase::SharedDatabase(const std::filesystem::path&    dir,
+                                  const storage::database_config& config,
+                                  storage::open_mode              mode,
+                                  ToJoin)
        : impl{std::make_shared<SharedDatabaseImpl>(dir, config, mode)}
    {
    }
@@ -485,6 +528,25 @@ namespace psibase
    {
       check(impl->trie->owns(writer), "writer belongs to another database view");
       return loadRevision(writer, impl->getTopRoot(), blockId);
+   }
+
+   std::optional<StateDeltaRef> SharedDatabase::getDeltaRef(Writer&            writer,
+                                                           const Checksum256& blockId)
+   {
+      check(impl->trie->owns(writer), "writer belongs to another database view");
+      std::vector<char> value;
+      if (!writer.get(impl->getTopRoot(),
+                      layout::blockPartKey(idBytes(blockId), layout::BlockPart::deltaRef), &value,
+                      nullptr))
+         return std::nullopt;
+      check(value.size() == layout::deltaRefSize,
+            "wrong size of the reference of a state delta in the fork database");
+      layout::DeltaRefValue bytes;
+      std::memcpy(bytes.data(), value.data(), bytes.size());
+      StateDeltaRef result;
+      std::memcpy(result.id.data(), bytes.data(), result.id.size());
+      result.size = layout::deltaRefSizeOf(bytes);
+      return result;
    }
 
    void SharedDatabase::removeRevisions(Writer& writer, const Checksum256& irreversible)
@@ -790,6 +852,11 @@ namespace psibase
       return impl->trie->directory();
    }
 
+   std::filesystem::path SharedDatabase::root() const
+   {
+      return impl->root;
+   }
+
    void SharedDatabase::setCallbacks(DatabaseCallbacks* callbacks)
    {
       impl->callbacks = callbacks;
@@ -833,7 +900,15 @@ namespace psibase
       {
          storage::shared_root  roots[numTrees];
          storage::delta::mark  marks[numTrees];
+         std::size_t           written = 0;
       };
+      // The keys the open write session wrote or removed in the databases
+      // a state delta covers, in the order of the writes, when the
+      // session keeps them (Database::logWrites): what a block's state
+      // delta is made from (doc/consensus/state-deltas.md, section 2). A
+      // nested session that is abandoned takes its keys with it.
+      bool                                           logWrites = false;
+      std::vector<std::pair<DbId, std::vector<char>>> written;
       bool                                           writing = false;
       Revision                                       work;
       // One set of changes per tree; a database's keys are in it as they
@@ -1048,6 +1123,7 @@ namespace psibase
          writing  = false;
          deferred = {};
          frames.clear();
+         written.clear();
          for (auto& changes : pending)
             changes.clear();
          for (auto& root : work.roots)
@@ -1119,6 +1195,7 @@ namespace psibase
                frame.roots[i] = work.roots[i];
                frame.marks[i] = pending[i].save();
             }
+            frame.written = written.size();
          }
       }
 
@@ -1134,7 +1211,8 @@ namespace psibase
             throw std::runtime_error("mismatched commit");
       }
 
-      ConstRevisionPtr writeRevision(const Checksum256& blockId)
+      ConstRevisionPtr writeRevision(const Checksum256&                  blockId,
+                                     const std::optional<StateDeltaRef>& deltaRef)
       {
          check((bool)writeSession, "writeSession is missing");
          check(writing && frames.empty(), "not final commit");
@@ -1142,7 +1220,7 @@ namespace psibase
          writeLight();
          auto rev     = work.clone();
          rev->blockId = blockId;
-         shared.impl->writeRevision(*writeSession, blockId, *rev);
+         shared.impl->writeRevision(*writeSession, blockId, *rev, deltaRef);
          baseRevision = std::move(rev);
          endWrite();
          return baseRevision;
@@ -1215,6 +1293,7 @@ namespace psibase
                work.roots[i] = std::move(frame.roots[i]);
                pending[i].restore(frame.marks[i]);
             }
+            written.resize(frame.written);
             frames.pop_back();
          }
       }
@@ -1448,9 +1527,11 @@ namespace psibase
       impl->commit();
    }
 
-   ConstRevisionPtr Database::writeRevision(Database::Session& session, const Checksum256& blockId)
+   ConstRevisionPtr Database::writeRevision(Database::Session&                  session,
+                                            const Checksum256&                  blockId,
+                                            const std::optional<StateDeltaRef>& deltaRef)
    {
-      return impl->writeRevision(blockId);
+      return impl->writeRevision(blockId, deltaRef);
    }
 
    void Database::abort(Database::Session&)
@@ -1532,6 +1613,25 @@ namespace psibase
    {
       return impl->commitSubjective(sockets, closing);
    }
+   void Database::logWrites(bool on)
+   {
+      impl->logWrites = on;
+   }
+   Database::WriteLog Database::takeWritten()
+   {
+      return std::exchange(impl->written, {});
+   }
+   void Database::appendWritten(WriteLog&& records)
+   {
+      for (const auto& record : records)
+         check(state_delta::isCovered(record.first),
+               "the write log holds writes to the databases of a state delta only");
+      if (!impl->logWrites)
+         return;
+      impl->written.insert(impl->written.end(), std::make_move_iterator(records.begin()),
+                           std::make_move_iterator(records.end()));
+   }
+
    void Database::abortSubjective()
    {
       impl->abortSubjective();
@@ -1611,6 +1711,8 @@ namespace psibase
           {
              check(!isNodeRecord(db),
                    "the node's records are not written through a database session");
+             if (impl->logWrites && state_delta::isCovered(db))
+                impl->written.emplace_back(db, std::vector<char>(key.begin(), key.end()));
              if (isIndependent(db))
                 impl->subjectiveWrite();
              const auto k = impl->key(revision, db, key);
@@ -1630,6 +1732,8 @@ namespace psibase
           {
              check(!isNodeRecord(db),
                    "the node's records are not written through a database session");
+             if (impl->logWrites && state_delta::isCovered(db))
+                impl->written.emplace_back(db, std::vector<char>(key.begin(), key.end()));
              if (isIndependent(db))
                 impl->subjectiveWrite();
              const auto k = impl->key(revision, db, key);

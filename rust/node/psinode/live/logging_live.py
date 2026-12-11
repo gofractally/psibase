@@ -53,6 +53,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import socket_paths  # noqa: E402
+
 CONFIG = '''# psinode config
 [logger.size]
 type         = file
@@ -165,7 +168,7 @@ class Node:
     def __init__(self, args):
         self.args = args
         self.dir = os.path.join(args.work, 'node')
-        self.socketpath = os.path.join(self.dir, 'socket')
+        self.socketpath = socket_paths.socket_path(os.path.join(self.dir, 'socket'))
         self.child = None
         os.makedirs(self.dir, exist_ok=True)
         with open(os.path.join(self.dir, 'config'), 'w') as f:
@@ -424,6 +427,7 @@ def main():
     parser.add_argument('--psinode-rs', required=True)
     parser.add_argument('--build', required=True, help='the C++ build tree, for its node-local services')
     parser.add_argument('--work', required=True, help='a scratch directory (short: it holds a unix socket)')
+    parser.add_argument('--keep', action='store_true', help='keep the node directories after a run that passed')
     parser.add_argument('--time-limit', type=int, default=300, help='seconds for the rotations to be seen')
     parser.add_argument('--start-limit', type=int, default=600, help='seconds for the node to answer (a first start installs its services)')
     args = parser.parse_args()
@@ -438,7 +442,9 @@ def main():
             path = os.path.join(args.work, name)
             if os.path.exists(path):
                 print('---- %s\n%s' % (name, read(path)[-4000:]), flush=True)
+        socket_paths.finish(args.work, False, args.keep)
         sys.exit(1)
+    socket_paths.finish(args.work, True, args.keep)
     print('logging_live: passed', flush=True)
 
 

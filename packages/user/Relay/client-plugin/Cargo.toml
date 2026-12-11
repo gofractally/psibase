@@ -11,10 +11,12 @@ crate-type = ["cdylib", "rlib"]
 doctest = false
 
 [dependencies]
-psio.workspace = true
+psio = { workspace = true, features = ["pjson"] }
 psibase.workspace = true
 psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
 relay-client-api = { path = "api", version = "0.29.0" }
 relay-core = { path = "../core", version = "0.29.0" }
+# A content id's text form (the address a profile or an icon is fetched at).
+ipfs-core = { path = "../../Ipfs/core", version = "0.29.0" }
 serde.workspace = true
 serde_json.workspace = true

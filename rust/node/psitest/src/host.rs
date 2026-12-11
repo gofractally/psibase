@@ -70,7 +70,13 @@ fn db_read(db: u32) -> HostResult<Access> {
             | DbId::WriteOnly
             | DbId::BlockLog
             | DbId::BlockProof
-            | DbId::PrevAuthServices),
+            | DbId::PrevAuthServices
+            // The `events` databases of index threads 1 to 3, by their
+            // numbers (16 and the thread). A test reads them; only an
+            // index service writes them.
+            | DbId::Events1
+            | DbId::Events2
+            | DbId::Events3),
         ) => Ok(Access::Plain(id)),
         Some(
             id @ (DbId::Subjective | DbId::NativeSubjective | DbId::Session | DbId::NativeSession),
@@ -681,6 +687,29 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
         },
     )?;
 
+    // Called before a chain is opened at `path`: if the program does not
+    // end with success, what it made at the path is removed once the
+    // chains are closed (main.rs). Noted here: whether there is anything
+    // at the path, and the names in it.
+    linker.func_wrap(
+        M,
+        "removeOnFailure",
+        |mut caller: Caller<'_, State>, path: u32, path_len: u32| -> HostResult<()> {
+            let span = check_span(memory_size(&mut caller), path, path_len)?;
+            let (memory, state) = memory_and_state(&mut caller);
+            let path = String::from_utf8_lossy(slice(memory, span)).into_owned();
+            let path = std::path::PathBuf::from(path);
+            // (Kept as an absolute path: the program may change nothing
+            // about where it runs, but what is removed is what was asked.)
+            let path = std::path::absolute(&path).unwrap_or(path);
+            let found = std::fs::symlink_metadata(&path)
+                .is_ok()
+                .then(|| crate::state::entries_of(&path));
+            state.remove_on_failure.push((path, found));
+            Ok(())
+        },
+    )?;
+
     linker.func_wrap(
         M,
         "cloneChain",
@@ -754,6 +783,25 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
         },
     )?;
 
+    // A block given as its stored row (a block log's row): run on the
+    // chain's head and made the head. The row is refused unless it is
+    // exactly a stored block and the block is the head's next; then the
+    // test process ends, as for any call a chain cannot do. The block's
+    // id (32 bytes) is left for getResult; returns 32.
+    linker.func_wrap(
+        M,
+        "pushStoredBlock",
+        |mut caller: Caller<'_, State>, chain: u32, row: u32, row_len: u32| -> HostResult<u32> {
+            let span = check_span(memory_size(&mut caller), row, row_len)?;
+            let (memory, state) = memory_and_state(&mut caller);
+            let row = slice(memory, span).to_vec();
+            let id = native(chain_of(state, chain)?.push_stored_block(&row))?;
+            state.result_key.clear();
+            state.result_value = id.to_vec();
+            Ok(state.result_value.len() as u32)
+        },
+    )?;
+
     // The events of the blocks finished since the last call, in the order
     // emitted: a packed list of EmittedEvent, for getResult.
     linker.func_wrap(
@@ -810,6 +858,55 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
         |mut caller: Caller<'_, State>, chain: u32| -> HostResult<()> {
             let state = caller.data_mut();
             native(chain_of(state, chain)?.write_revision())
+        },
+    )?;
+
+    // State deltas (doc/consensus/state-deltas.md, sections 6 and 6a):
+    // what names the state delta of the block `id` (32 bytes), from the
+    // block's entry in the chain's fork database: the packed
+    // StateDeltaRef, 40 bytes (the id, the size as a u64), for getResult;
+    // returns its size. 0xffffffff, and nothing for getResult, if the
+    // entry names none.
+    linker.func_wrap(
+        M,
+        "getDeltaRef",
+        |mut caller: Caller<'_, State>, chain: u32, id: u32| -> HostResult<u32> {
+            let span = check_span(memory_size(&mut caller), id, 32)?;
+            let (memory, state) = memory_and_state(&mut caller);
+            let id: Checksum256 = slice(memory, span).try_into().expect("32 bytes");
+            let reference = native(chain_of(state, chain)?.delta_reference(&id))?;
+            state.result_key.clear();
+            match reference {
+                Some(reference) => {
+                    state.result_value = psio::to_pssz(&reference);
+                    Ok(state.result_value.len() as u32)
+                }
+                None => {
+                    state.result_value.clear();
+                    Ok(u32::MAX)
+                }
+            }
+        },
+    )?;
+
+    // commitState, and the packed StateDeltaRef at `reference` (exactly
+    // 40 bytes) is written to the head's entry as what names the head's
+    // state delta, in the same publication.
+    linker.func_wrap(
+        M,
+        "commitStateWithDelta",
+        |mut caller: Caller<'_, State>, chain: u32, reference: u32, len: u32| -> HostResult<()> {
+            let span = check_span(memory_size(&mut caller), reference, len)?;
+            let (memory, state) = memory_and_state(&mut caller);
+            let bytes = slice(memory, span);
+            if bytes.len() != 40 {
+                return std_fail("commitStateWithDelta: a state delta reference is 40 bytes");
+            }
+            let reference = psibase::StateDeltaRef {
+                id: bytes[..32].try_into().expect("32 bytes"),
+                size: u64::from_le_bytes(bytes[32..].try_into().expect("8 bytes")),
+            };
+            native(chain_of(state, chain)?.write_revision_with_delta(&reference))
         },
     )?;
 

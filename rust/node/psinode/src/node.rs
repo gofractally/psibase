@@ -53,6 +53,17 @@ pub struct Stats {
     pub state_checksums_rebroadcast: u64,
     pub peers_disconnected_for_error: u64,
     pub last_peer_error: Option<String>,
+    /// Messages of a service for the producers (`WasmProducerMessage`)
+    /// that came for this node and had a signature that verified.
+    pub producer_messages_received: u64,
+    /// Such messages this node sent, one for each producer it went to.
+    pub producer_messages_sent: u64,
+    /// Producers such a message of this node did not go to: there was
+    /// no route to them.
+    pub producer_messages_unrouted: u64,
+    /// Envelopes with such a message that were not forwarded because the
+    /// next hop is the peer they came from.
+    pub producer_messages_not_returned: u64,
 }
 
 pub struct Node {
@@ -105,6 +116,34 @@ pub struct Node {
     /// producer's name, a key or a producer's state. Always false in
     /// `psinode` (it is set under the feature `embedding` only).
     pub(crate) embedded_follower: bool,
+    /// Attesting delta sets (`delta_attest.rs`).
+    pub delta_attest: crate::delta_attest::DeltaAttestState,
+    /// What each peer's `InitMessage` said of the proofs sections of
+    /// blocks (doc/consensus/block-sections.md, section 4).
+    pub(crate) peer_proofs: std::collections::BTreeMap<PeerId, bool>,
+    /// Whether this node has the proofs sections: false in a node that
+    /// asked for blocks without them (`without_proofs`).
+    pub(crate) proofs: bool,
+    /// What each peer's `InitMessage` said of compressed blocks (section
+    /// 12): true, it is sent `BlockPartsMessage`.
+    pub(crate) peer_compressed: std::collections::BTreeMap<PeerId, bool>,
+    /// What this node's `InitMessage` says of compressed blocks
+    /// (`block-compression`).
+    pub(crate) compressed: bool,
+    /// Since when each peer that asked for compressed blocks has waited
+    /// for the next block's compressed parts (`blocknet`, the send loop).
+    pub(crate) awaiting_row: std::collections::BTreeMap<PeerId, std::time::Instant>,
+    /// Blocks sent and received in compressed parts, how many sends waited
+    /// for the worker, and for how long in all and at the longest.
+    pub block_parts_sent: u64,
+    pub block_parts_received: u64,
+    pub row_waits: u64,
+    pub row_wait_time: std::time::Duration,
+    pub row_wait_longest: std::time::Duration,
+    /// Bytes of block messages sent, as they went on the wire.
+    pub block_bytes_sent: u64,
+    /// Bytes of block messages received.
+    pub block_bytes_received: u64,
     /// T23: a consensus failure where no result reaches the loop.
     pub(crate) production_failure: bool,
 }
@@ -188,6 +227,19 @@ impl Node {
             snapshot: Default::default(),
             production: Default::default(),
             embedded_follower: false,
+            delta_attest: Default::default(),
+            peer_proofs: Default::default(),
+            proofs: true,
+            peer_compressed: Default::default(),
+            compressed: true,
+            awaiting_row: Default::default(),
+            block_parts_sent: 0,
+            block_parts_received: 0,
+            row_waits: 0,
+            row_wait_time: Default::default(),
+            row_wait_longest: Default::default(),
+            block_bytes_sent: 0,
+            block_bytes_received: 0,
             production_failure: false,
         }
     }
@@ -256,9 +308,27 @@ impl Node {
         }
     }
 
+    /// [`Node::connect`] for a link that has the peer's `InitMessage`
+    /// already (it is the first frame of a connection), and for tests
+    /// that stand for a link: `proofs` is what that message said.
+    /// A peer that asked for blocks as they are (`compressed = false`).
+    pub fn connect_peer(&mut self, peer: PeerId, proofs: bool) -> ForkResult<()> {
+        self.connect_peer_as(peer, proofs, false)
+    }
+
+    /// `proofs`, `compressed`: what the peer's `InitMessage` said.
+    pub fn connect_peer_as(&mut self, peer: PeerId, proofs: bool, compressed: bool) -> ForkResult<()> {
+        self.peer_proofs.insert(peer, proofs);
+        self.peer_compressed.insert(peer, compressed);
+        self.connect(peer)
+    }
+
     /// The link lost or closed the connection (C++ `async_recv` with an
     /// error → `disconnect(id)`).
     pub fn disconnect(&mut self, peer: PeerId) {
+        self.peer_proofs.remove(&peer);
+        self.peer_compressed.remove(&peer);
+        self.awaiting_row.remove(&peer);
         if let Some(pos) = self.connected.iter().position(|p| *p == peer) {
             self.connected.remove(pos);
             self.routing_disconnect(peer);
@@ -321,7 +391,7 @@ impl Node {
         // while yet (`ForkDb::commit_what_the_run_asked_for`), and the
         // commit point this message then sees is an older one, which is a
         // true one.
-        if !matches!(message, Message::Block(_)) && (self.catch_up_waiting.is_some() || !self.catch_up_unsettled.is_empty()) {
+        if !matches!(message, Message::Block(_) | Message::BlockParts(_)) && (self.catch_up_waiting.is_some() || !self.catch_up_unsettled.is_empty()) {
             loop {
                 self.execute_what_waits()?;
                 if !self.chain.more_to_execute {
@@ -334,6 +404,9 @@ impl Node {
             Message::Init(init) => {
                 if init.version != psinode_net::PROTOCOL_VERSION {
                     self.disconnect_peer(peer);
+                } else {
+                    self.peer_proofs.insert(peer, init.proofs);
+                    self.peer_compressed.insert(peer, init.compressed);
                 }
                 Ok(())
             }
@@ -348,27 +421,28 @@ impl Node {
             // blocknet
             Message::Hello(msg) => self.recv_hello(peer, &msg),
             Message::Block(msg) => self.recv_block(peer, &msg),
+            Message::BlockParts(msg) => self.recv_block_parts(peer, msg),
             Message::StateChecksum(msg) => self.recv_state_checksum(peer, &msg),
             Message::BlockHeader(msg) => self.recv_block_header(peer, &msg),
             Message::SnapshotPart(msg) => self.recv_snapshot_part(peer, &msg),
             Message::SnapshotVerify(msg) => self.recv_snapshot_verify(peer, &msg),
             // cft
             Message::Confirm(msg) => {
-                if self.verify_signature(peer, &msg, None) {
+                if self.verify_signature_at_head(peer, &msg) {
                     let data = msg.unpack().map_err(|e| other(e.to_string()))?;
                     self.recv_confirm(peer, &data)?;
                 }
                 Ok(())
             }
             Message::RequestVoteRequest(msg) => {
-                if self.verify_signature(peer, &msg, None) {
+                if self.verify_signature_at_head(peer, &msg) {
                     let data = msg.unpack().map_err(|e| other(e.to_string()))?;
                     self.recv_request_vote_request(peer, &data)?;
                 }
                 Ok(())
             }
             Message::RequestVoteResponse(msg) => {
-                if self.verify_signature(peer, &msg, None) {
+                if self.verify_signature_at_head(peer, &msg) {
                     let data = msg.unpack().map_err(|e| other(e.to_string()))?;
                     self.recv_request_vote_response(peer, &data)?;
                 }
@@ -377,20 +451,20 @@ impl Node {
             // bft
             Message::Prepare(msg) => {
                 let data = msg.unpack().map_err(|e| other(e.to_string()))?;
-                if self.verify_signature(peer, &msg, Some((data.block_id, data.producer))) {
+                if self.verify_signature(peer, &msg, (data.block_id, data.producer)) {
                     self.recv_prepare(peer, &msg, &data)?;
                 }
                 Ok(())
             }
             Message::Commit(msg) => {
                 let data = msg.unpack().map_err(|e| other(e.to_string()))?;
-                if self.verify_signature(peer, &msg, Some((data.block_id, data.producer))) {
+                if self.verify_signature(peer, &msg, (data.block_id, data.producer)) {
                     self.recv_commit(peer, &msg, &data)?;
                 }
                 Ok(())
             }
             Message::ViewChange(msg) => {
-                if self.verify_signature(peer, &msg, None) {
+                if self.verify_signature_at_head(peer, &msg) {
                     let data = msg.unpack().map_err(|e| other(e.to_string()))?;
                     self.recv_view_change(peer, &msg, &data)?;
                 }
@@ -400,22 +474,45 @@ impl Node {
                 self.send_all_view_changes(peer);
                 Ok(())
             }
+            // attesting delta sets
+            Message::DeltaCommit(msg) => {
+                self.recv_delta_commit(msg.commit);
+                Ok(())
+            }
+            Message::DeltaReveal(msg) => {
+                self.recv_delta_reveal(psibase::DeltaSetRef {
+                    through: msg.through,
+                    id: msg.id,
+                });
+                Ok(())
+            }
             // leaving
             Message::Leave(msg) => {
                 let data = msg.unpack().map_err(|e| other(e.to_string()))?;
-                if self.verify_signature(peer, &msg, Some((data.head, data.producer))) {
+                if self.verify_signature(peer, &msg, (data.head, data.producer)) {
                     self.recv_leave(peer, &data)?;
                 }
                 Ok(())
             }
             Message::WasmProducer(msg) => {
-                if self.verify_signature(peer, &msg, None) {
+                // (bare from a neighbour, or out of an envelope for this
+                // node: both come here)
+                let checked = self.check_producer_message(&msg);
+                match &checked {
+                    Ok(()) => self.stats.signed_verified += 1,
+                    Err(e) => {
+                        self.stats.signed_dropped += 1;
+                        log::debug!(target: "p2p", "[peer {peer}] A service's message for the producers dropped: {e}");
+                    }
+                }
+                if checked.is_ok() {
                     // T23. C++ `blocknet::recv(WasmProducerMessage)` hands
                     // the data to the `x-http` service on the producer
                     // socket. A node without local services has nobody to
                     // give it to.
                     let data = msg.unpack().map_err(|e| other(e.to_string()))?;
                     let usage = self.production.recv_usage.clone();
+                    self.stats.producer_messages_received += 1;
                     self.recv_wasm_producer(&data, usage);
                 }
                 Ok(())
@@ -433,9 +530,20 @@ impl Node {
         &mut self,
         peer: PeerId,
         msg: &SignedMessage<T>,
-        block: Option<(Checksum256, AccountNumber)>,
+        block: (Checksum256, AccountNumber),
     ) -> bool {
-        match self.check_signature(msg, block) {
+        let checked = self.check_signature(msg, block);
+        self.count_signature(peer, checked)
+    }
+
+    /// The same for a message that names no block ([`Self::check_signature_at_head`]).
+    pub(crate) fn verify_signature_at_head<T: NeedsSignature + NamesProducer>(&mut self, peer: PeerId, msg: &SignedMessage<T>) -> bool {
+        let checked = self.check_signature_at_head(msg);
+        self.count_signature(peer, checked)
+    }
+
+    fn count_signature(&mut self, peer: PeerId, checked: Result<(), Error>) -> bool {
+        match checked {
             Ok(()) => {
                 self.stats.signed_verified += 1;
                 true
@@ -451,17 +559,144 @@ impl Node {
     pub(crate) fn check_signature<T: NeedsSignature>(
         &self,
         msg: &SignedMessage<T>,
-        block: Option<(Checksum256, AccountNumber)>,
+        (block_id, producer): (Checksum256, AccountNumber),
     ) -> Result<(), Error> {
         let raw = msg.signed_bytes();
         let claim: Claim = signer_of(msg)?;
-        match block {
-            Some((block_id, producer)) => {
-                self.chain
-                    .verify_block(&block_id, &raw, producer, &claim, &msg.signature)
-            }
-            None => self.chain.verify_head(&raw, &claim, &msg.signature),
-        }
+        self.chain.verify_block(&block_id, &raw, producer, &claim, &msg.signature)
+    }
+
+    /// The signature of a message that names no block: verified at the
+    /// head, in the auth state of the producer set in which the message's
+    /// producer has the message's claim, the current one or the one that
+    /// is coming (as a message with a block is at its block). While a
+    /// change is pending, a claim of the next set can need a verify
+    /// service that only the next set's auth state has: verified in the
+    /// current set's alone, every such message was dropped, and a chain
+    /// whose change installed the service of its own new claims stopped.
+    pub(crate) fn check_signature_at_head<T: NeedsSignature + NamesProducer>(&self, msg: &SignedMessage<T>) -> Result<(), Error> {
+        let raw = msg.signed_bytes();
+        let data = msg.unpack().map_err(|e| Error::msg(e.to_string()))?;
+        self.chain.verify_at_head(&raw, data.named_producer(), data.signer(), &msg.signature)
+    }
+}
+
+impl Node {
+    /// A service's message for the producers is taken, and carried on, only
+    /// from a producer of the head's schedule or of the one that is coming,
+    /// under the claim that schedule has for it. The signature alone says
+    /// nothing: the claim is the message's own, and a claim that names no
+    /// service needs no signature at all. The cheap check is first.
+    pub(crate) fn check_producer_message(&self, msg: &SignedMessage<psinode_net::WasmProducerMessage>) -> Result<(), Error> {
+        let data = msg.unpack().map_err(|e| Error::msg(e.to_string()))?;
+        producer_claim_check(
+            self.active_producers[0].as_deref(),
+            self.active_producers[1].as_deref(),
+            data.producer,
+            &data.signer,
+        )
+        .map_err(Error::msg)?;
+        self.check_signature_at_head(msg)
+    }
+}
+
+/// Whether `claim` is the claim `producer` has in the current schedule or
+/// in the next one. The error says which of the two things failed.
+pub(crate) fn producer_claim_check(
+    current: Option<&ProducerSet>,
+    next: Option<&ProducerSet>,
+    producer: AccountNumber,
+    claim: &Claim,
+) -> Result<(), String> {
+    let theirs: Vec<Claim> = [current, next].into_iter().flatten().filter_map(|set| set.get_claim(producer)).collect();
+    if theirs.is_empty() {
+        return Err(format!("{producer} is not a producer of the head's schedule nor of the next"));
+    }
+    if !theirs.contains(claim) {
+        return Err(format!("the claim it names is not the one the schedule has for {producer}"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod producer_claim_tests {
+    use super::*;
+    use psibase::{CftConsensus, ConsensusData, Producer};
+
+    fn key(tag: u8) -> Claim {
+        Claim { service: "verify-sig".parse().unwrap(), rawData: vec![tag; 33].into() }
+    }
+
+    fn set(producers: &[(&str, Claim)]) -> ProducerSet {
+        ProducerSet::new(&ConsensusData::CftConsensus(CftConsensus {
+            producers: producers
+                .iter()
+                .map(|(name, auth)| Producer { name: name.parse().unwrap(), auth: auth.clone(), finality: None })
+                .collect(),
+        }))
+    }
+
+    #[test]
+    fn a_producer_message_is_taken_under_the_schedules_claim_alone() {
+        let name = |text: &str| -> AccountNumber { text.parse().unwrap() };
+        let current = set(&[("a", key(1)), ("b", key(2))]);
+        // The change that is coming: b has a new key, c is new.
+        let next = set(&[("a", key(1)), ("b", key(7)), ("c", key(3))]);
+        let check = |next: Option<&ProducerSet>, producer: &str, claim: &Claim| producer_claim_check(Some(&current), next, name(producer), claim);
+        // The producer's own claim, in the current set or the next.
+        assert_eq!(check(None, "a", &key(1)), Ok(()));
+        assert_eq!(check(Some(&next), "b", &key(2)), Ok(()));
+        assert_eq!(check(Some(&next), "b", &key(7)), Ok(()));
+        assert_eq!(check(Some(&next), "c", &key(3)), Ok(()));
+        // Not a producer: whatever the claim, its own valid key too.
+        let not_one = "mallory is not a producer of the head's schedule nor of the next".to_string();
+        assert_eq!(check(Some(&next), "mallory", &key(9)), Err(not_one.clone()));
+        assert_eq!(check(Some(&next), "mallory", &Claim::default()), Err(not_one));
+        assert_eq!(check(None, "c", &key(3)), Err("c is not a producer of the head's schedule nor of the next".to_string()));
+        // A producer's name with another key, or with the key b has only after the change.
+        let wrong = |who: &str| Err(format!("the claim it names is not the one the schedule has for {who}"));
+        assert_eq!(check(Some(&next), "a", &key(9)), wrong("a"));
+        assert_eq!(check(None, "b", &key(7)), wrong("b"));
+        // A producer's name with the claim that names no service (which
+        // needs no signature): not the schedule's claim.
+        assert_eq!(check(Some(&next), "a", &Claim::default()), wrong("a"));
+        // Nothing is known of the schedule yet: nothing is taken.
+        assert!(producer_claim_check(None, None, name("a"), &key(1)).is_err());
+    }
+}
+
+/// The producer a signed message that names no block says it is from.
+pub(crate) trait NamesProducer {
+    fn named_producer(&self) -> AccountNumber;
+}
+
+impl NamesProducer for psinode_net::ConfirmMessage {
+    fn named_producer(&self) -> AccountNumber {
+        self.follower_id
+    }
+}
+
+impl NamesProducer for psinode_net::RequestVoteRequest {
+    fn named_producer(&self) -> AccountNumber {
+        self.candidate_id
+    }
+}
+
+impl NamesProducer for psinode_net::RequestVoteResponse {
+    fn named_producer(&self) -> AccountNumber {
+        self.voter_id
+    }
+}
+
+impl NamesProducer for psinode_net::ViewChangeMessage {
+    fn named_producer(&self) -> AccountNumber {
+        self.producer
+    }
+}
+
+impl NamesProducer for psinode_net::WasmProducerMessage {
+    fn named_producer(&self) -> AccountNumber {
+        self.producer
     }
 }
 

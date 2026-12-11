@@ -53,16 +53,35 @@ impl<T: 'static> Runtimes<T> {
         pool_instances: u32,
         imports: &[Import<T>],
     ) -> Result<Runtimes<T>, String> {
+        Runtimes::make(debug, pool_instances, false, imports)
+    }
+
+    /// Engines whose code counts fuel ([`EngineOptions::fuel`]).
+    pub fn metered(
+        debug: bool,
+        pool_instances: u32,
+        imports: &[Import<T>],
+    ) -> Result<Runtimes<T>, String> {
+        Runtimes::make(debug, pool_instances, true, imports)
+    }
+
+    fn make(
+        debug: bool,
+        pool_instances: u32,
+        fuel: bool,
+        imports: &[Import<T>],
+    ) -> Result<Runtimes<T>, String> {
+        let with = |options: EngineOptions| if fuel { options.metered() } else { options };
         let pooled = |profile| {
             // The pool reserves address space for every slot up front. Where
             // the system refuses that, instances are created one at a time
             // (`pooledRuntime`).
-            match EngineHandle::new(EngineOptions::pooled(profile, debug, pool_instances)) {
+            match EngineHandle::new(with(EngineOptions::pooled(profile, debug, pool_instances))) {
                 Ok(handle) => Runtime::with_engine(handle, imports),
-                Err(_) => Runtime::new(EngineOptions::unpooled(profile, debug), imports),
+                Err(_) => Runtime::new(with(EngineOptions::unpooled(profile, debug)), imports),
             }
         };
-        let unpooled = |profile| Runtime::new(EngineOptions::unpooled(profile, debug), imports);
+        let unpooled = |profile| Runtime::new(with(EngineOptions::unpooled(profile, debug)), imports);
         Ok(Runtimes {
             pooled: [
                 pooled(FloatProfile::Strict)?,
@@ -521,6 +540,10 @@ pub fn artifact_key(key: &CodeKey, options: &EngineOptions) -> [u8; 32] {
     field(&[profile_index(options.profile) as u8]);
     // backtrace_details and debug_info: both follow service debugging.
     field(&[u8::from(options.debug), u8::from(options.debug)]);
+    if options.fuel {
+        // (only then: the keys of every other engine are as they were)
+        field(b"fuel");
+    }
     field(build_identity().as_bytes());
     hash.finalize().into()
 }

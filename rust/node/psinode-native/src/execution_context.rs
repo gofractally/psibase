@@ -170,6 +170,10 @@ impl ExecutionContext {
             result_key: Vec::new(),
             result_value: Vec::new(),
             buckets: Default::default(),
+            index_service: self
+                .transaction_context
+                .upgrade()
+                .is_some_and(|tc| tc.db_mode.get().index.is_some()),
         }
     }
 
@@ -228,7 +232,13 @@ impl ExecutionContext {
             match guard.as_mut() {
                 Some(instance) => {
                     instance.host_mut().act_stack.push(ac);
+                    if let Some(fuel) = tc.fuel.get() {
+                        instance.set_fuel(fuel);
+                    }
                     let outcome = instance.run(stack, enter_instance);
+                    if tc.fuel.get().is_some() {
+                        tc.fuel.set(instance.fuel());
+                    }
                     let ac = instance.host_mut().act_stack.pop().expect("pushed above");
                     (ac, outcome.map_err(Error::from))
                 }
@@ -246,18 +256,30 @@ impl ExecutionContext {
                         || self.host(),
                         InstanceLimits::of(&self.vm_options),
                     );
-                    tc.block_context.system_context.shared_database.note_instantiation(instantiate_began.elapsed());
+                    let instantiated = instantiate_began.elapsed();
+                    tc.instantiate_time.set(tc.instantiate_time.get() + instantiated);
+                    tc.block_context.system_context.shared_database.note_instantiation(instantiated);
                     match created {
                         Err(e) => (ac, Err(Error::from(e))),
                         Ok(mut instance) => {
                             tc.watch_instance(&mut instance);
+                            if let Some(fuel) = tc.fuel.get() {
+                                // (the module's start function and its
+                                // `start` export are the action's too)
+                                instance.set_fuel(fuel);
+                            }
                             instance.host_mut().act_stack.push(ac);
                             self.initializing.set(true);
+                            let init_began = std::time::Instant::now();
                             let mut outcome = instance.init(stack, a);
+                            tc.start_time.set(tc.start_time.get() + init_began.elapsed());
                             self.initializing.set(false);
                             let initialized = outcome.is_ok();
                             if initialized {
                                 outcome = enter_instance(&mut instance);
+                            }
+                            if tc.fuel.get().is_some() {
+                                tc.fuel.set(instance.fuel());
                             }
                             let ac = instance.host_mut().act_stack.pop().expect("pushed above");
                             if initialized {

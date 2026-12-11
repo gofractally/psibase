@@ -125,6 +125,8 @@ pub struct Node {
     pub moved: Vec<(Tid, Addr, Addr, Amount, String)>,
     pub symbols: BTreeMap<Tid, String>,
     pub vaults: BTreeMap<u128, ChainId>,
+    /// What crossed, by (the other chain, the local token).
+    pub totals: BTreeMap<(ChainId, Tid), crate::Totals>,
     pub events: Vec<Event>,
     // The relay.
     /// Each channel, the chain it is a registration of, and whether endorsed.
@@ -212,6 +214,15 @@ impl Chain for Node {
         assert!(!self.name_taken(group, name), "the issuer has a token of this name");
         self.names.insert(token, (group.to_string(), name.to_string()));
         Ok(())
+    }
+    fn totals(&self, chain: &ChainId, token: Tid) -> crate::Totals {
+        self.totals.get(&(*chain, token)).copied().unwrap_or_default()
+    }
+    fn put_totals(&mut self, chain: &ChainId, token: Tid, totals: &crate::Totals) {
+        self.totals.insert((*chain, token), *totals);
+    }
+    fn day(&mut self) -> u32 {
+        (self.now / DAY) as u32
     }
     fn vault_chain(&self, tag: u128) -> Option<ChainId> {
         self.vaults.get(&tag).copied()
@@ -352,6 +363,7 @@ impl Node {
             moved: Vec::new(),
             symbols: BTreeMap::new(),
             vaults: BTreeMap::new(),
+            totals: BTreeMap::new(),
             events: Vec::new(),
             channels: BTreeMap::new(),
             next_seq: BTreeMap::new(),

@@ -15,9 +15,13 @@
 #include <psibase/VerifyProver.hpp>
 #include <psibase/block.hpp>
 #include <psibase/db.hpp>
+#include <psibase/deltaAttest.hpp>
 #include <psibase/headerValidation.hpp>
 #include <psibase/log.hpp>
 #include <psibase/serviceEntry.hpp>
+#include <psibase/stateDelta.hpp>
+#include <psibase/stateDeltaMerger.hpp>
+#include <fstream>
 #include <psio/to_hex.hpp>
 
 #include <ranges>
@@ -76,8 +80,12 @@ namespace psibase
       // Holds the services that can be used to verify producer
       // signatures.
       std::shared_ptr<BlockAuthState> authState;
+      // The consensus the set is of (of a set made of producers alone:
+      // those, with no verify service). What a header's change is held
+      // against (header-v2.md, L5).
+      Consensus consensus;
       ProducerSet() = default;
-      ProducerSet(const ConsensusData& c)
+      ProducerSet(const ConsensusData& c) : consensus{.data = c}
       {
          const auto& [alg, prods] = std::visit([](auto& c) { return split(c); }, c);
          algorithm                = alg;
@@ -91,7 +99,7 @@ namespace psibase
          }
          activeProducers.adopt_sequence(std::move(result));
       }
-      ProducerSet(const Consensus& c) : ProducerSet(c.data) {}
+      ProducerSet(const Consensus& c) : ProducerSet(c.data) { consensus = c; }
       bool isProducer(AccountNumber producer) const
       {
          return activeProducers.find(producer) != activeProducers.end();
@@ -133,7 +141,13 @@ namespace psibase
          }
       }
       std::size_t size() const { return activeProducers.size(); }
-      friend bool operator==(const ProducerSet&, const ProducerSet&) = default;
+      // (The producers and what verifies their signatures: what two
+      // sets were equal by before `consensus` was kept.)
+      friend bool operator==(const ProducerSet& lhs, const ProducerSet& rhs)
+      {
+         return lhs.algorithm == rhs.algorithm && lhs.activeProducers == rhs.activeProducers &&
+                lhs.authState == rhs.authState;
+      }
       std::size_t threshold() const
       {
          if (algorithm == ConsensusAlgorithm::cft)
@@ -284,6 +298,10 @@ namespace psibase
          auto                    session = db.startRead();
          snapshot::StateChecksum result{.serviceRoot = hash(db, DbId::service),
                                         .nativeRoot  = hash(db, DbId::native)};
+         // eventsRoots is absent: the databases of the index threads have
+         // no row on this node (it runs no index thread), and that is the
+         // form of a state without one
+         result.headDelta = headDelta;
          return result;
       }
       Checksum256 hash(Database& database, DbId db)
@@ -303,6 +321,10 @@ namespace psibase
       }
       ConstRevisionPtr revision;
       SharedDatabase   sharedDatabase;
+      // What names the state delta of the block this is the state of
+      // (doc/consensus/state-deltas.md, section 6a). The state does not
+      // hold it, so whoever asks for the checksum gives it.
+      std::optional<StateDeltaRef> headDelta = {};
    };
 
    class SnapshotLoader;
@@ -369,15 +391,15 @@ namespace psibase
          }
          if (info.header.newConsensus)
          {
-            // The auth services the header's change is against: those of
-            // the change that is pending, if one is (this header then
-            // replaces it), else the current producers'. It is what the
-            // producer listed authCode against (updateAuthServices in
-            // BlockContext.cpp) and what initAuthState below uses for a
-            // block read from the database. Against the current set a
-            // replaced change whose first announcement brought in a verify
-            // service was refused: "Missing required code".
-            auto base     = (nextProducers ? nextProducers : producers)->authState;
+            // One change at a time (doc/consensus/header-v2.md, L6), and
+            // it changes one thing (L5).
+            check(!nextProducers, consensusChange::changePending);
+            checkConsensusChange(producers->consensus, *info.header.newConsensus);
+            // The auth services the header's change is against are the
+            // current producers': what the producer listed authCode
+            // against (updateAuthServices in BlockContext.cpp) and what
+            // initAuthState below uses for a block read from the database.
+            auto base     = producers->authState;
             nextProducers = std::make_shared<ProducerSet>(*info.header.newConsensus);
             if (base)
             {
@@ -503,7 +525,11 @@ namespace psibase
             return getProdsAuthRevision();
          }
       }
-      ConstRevisionPtr getAuthRevision(AccountNumber producer, const Claim& claim)
+      // The auth state a signature of `producer` under `claim` is
+      // verified in at this block: that of the producer set in which the
+      // producer has the claim, the current one or the one that is
+      // coming. A producer or a claim that is in neither set is refused.
+      ConstRevisionPtr getAuthRevision(AccountNumber producer, const Claim& claim) const
       {
          if (producers->getIndex(producer, claim))
          {
@@ -511,6 +537,7 @@ namespace psibase
          }
          else if (nextProducers && nextProducers->getIndex(producer, claim))
          {
+            check(!!nextProducers->authState, "Auth services not loaded");
             return nextProducers->authState->revision;
          }
          else
@@ -578,10 +605,45 @@ namespace psibase
    // A header as the node's light records hold it: without authCode. The
    // SHA-256 of these bytes, with the block number over its first four
    // bytes, is the block's id.
+   //
+   // This packs the header: for a header this node made, or holds only
+   // as a value. A block the node holds has lightHeaderOf (P of
+   // doc/consensus/header-v2.md: the bytes received).
    inline std::vector<char> lightHeaderBytes(BlockHeader header)
    {
       header.authCode.reset();
       return psio::to_pssz(header);
+   }
+
+   // P: the header of a block the node holds, as the records hold it,
+   // from the bytes the block is held as (`signedBlock`: the signed
+   // block as it came): headerWithoutAuthCode of the header as it lies in
+   // them, not of the header packed again. `num`: the block's number, as
+   // the caller knows it.
+   //
+   // L2: where those bytes do not give a header, nothing is packed in
+   // their place and the caller has an error. (After L3 at insert this
+   // does not happen: a block is held only as bytes that were read as
+   // exactly a signed block.) The twin of light_header_of.
+   inline std::vector<char> lightHeaderOfHeld(std::span<const char> signedBlock, BlockNum num)
+   {
+      std::string why;
+      try
+      {
+         return headerWithoutAuthCode(packedSignedBlockHeaderBytes(signedBlock));
+      }
+      catch (std::exception& e)
+      {
+         why = e.what();
+      }
+      throw std::runtime_error("block " + std::to_string(num) +
+                               ": the bytes this node holds for it do not give its header (" +
+                               why + "); a header is not packed again in their place");
+   }
+   inline std::vector<char> lightHeaderOf(const psio::shared_pssz<SignedBlock>& block,
+                                          BlockNum                              num)
+   {
+      return lightHeaderOfHeld(psio::bytes(block), num);
    }
 
    // The light records that headers which passed the light check give
@@ -632,7 +694,14 @@ namespace psibase
                 const psio::shared_pssz<SignedBlock>& block,
                 Consensus&                                consensus)
       {
-         BlockInfo info{block->block().header().unpack()};
+         // P (doc/consensus/header-v2.md, L2): `block` is the signed
+         // block as it came, held to its packing by whoever took it in.
+         // The id, the light record's header and the block log's row are
+         // of those bytes, not of the block packed again.
+         const auto receivedHeader = packedSignedBlockHeaderBytes(psio::bytes(block));
+         BlockInfo  info;
+         info.blockId = packedHeaderBlockId(receivedHeader);
+         info.header  = block->block().header().unpack();
          // The initial state used to contruct the light validator
          // might be ahead of the point that the peer starts sending.
          if (info.header.blockNum <= prevBlockNum)
@@ -640,7 +709,9 @@ namespace psibase
          maybeAdvance();
          if (info.header.newConsensus)
          {
-            check(!nextProducers, "Already in joint consensus");
+            // header-v2.md, L6 and L5, as where a header's state is made
+            check(!nextProducers, consensusChange::changePending);
+            checkConsensusChange(state.current, *info.header.newConsensus);
             nextProducers = std::make_shared<ProducerSet>(*info.header.newConsensus);
             nextProducers->authState =
                 BlockAuthState::next(systemContext, writer, producers->authState, info.header);
@@ -650,8 +721,8 @@ namespace psibase
          check(stateHash == info.header.consensusState, "consensus state does not match");
          if (state.next)
          {
-            pendingBlocks.push_back({BlockInfo{info.header}.blockId, info.header.blockNum});
-            records.headers[info.header.blockNum] = lightHeaderBytes(info.header);
+            pendingBlocks.push_back({info.blockId, info.header.blockNum});
+            records.headers[info.header.blockNum] = headerWithoutAuthCode(receivedHeader);
          }
          if (state.next && info.header.commitNum >= state.next->blockNum)
          {
@@ -674,7 +745,8 @@ namespace psibase
                                               .end          = info.header.blockNum,
                                               .startHeader  = startHeader->second,
                                               .commitHeader = commitHeader->second,
-                                              .endHeader    = lightHeaderBytes(info.header)};
+                                              .endHeader =
+                                                  headerWithoutAuthCode(receivedHeader)};
                   if (bft)
                   {
                      record.proofKind = ProducerChangeRecord::blockConfirm;
@@ -699,7 +771,8 @@ namespace psibase
          auto     blockNumKey = psio::encode(psio::key{}, info.header.blockNum);
          Database database(systemContext->sharedDatabase, revision);
          auto     session = database.startWrite(writer);
-         database.kvPutRaw(DbId::blockLog, blockNumKey, psio::to_pssz(block->block().unpack()));
+         database.kvPutRaw(DbId::blockLog, blockNumKey,
+                           storedFromPacked(packedSignedBlockBlockBytes(psio::bytes(block))));
          if (!block->signature().empty())
          {
             database.kvPutRaw(DbId::blockProof, blockNumKey,
@@ -924,9 +997,28 @@ namespace psibase
       // \return a pointer to the header state for the block and a bool indicating
       // whether a new block was inserted.
       // \post if the block was successfully inserted, a fork switch is required.
-      std::pair<const BlockHeaderState*, bool> insert(const psio::shared_pssz<SignedBlock>& b)
+      using StoredRow = std::shared_ptr<const std::vector<char>>;
+      // `row`: the block's stored form as a peer sent it. It is kept
+      // beside the block, written to the block log as it is and sent on
+      // as it is (doc/consensus/block-sections.md, W4). The caller made
+      // `b` from it.
+      std::pair<const BlockHeaderState*, bool> insert(const psio::shared_pssz<SignedBlock>& b,
+                                                      StoredRow row = nullptr)
       {
-         BlockInfo info(b->block().header().unpack());
+         // L3 of doc/consensus/header-v2.md: the block's bytes are
+         // exactly the packing of the block they hold, or it is not a
+         // block: refused before any hash is taken, any signature is
+         // checked or anything is kept. They are the bytes this node
+         // stores and sends on. (Walked where they lie; nothing is
+         // unpacked for it.)
+         if (!isExactPssz(b))
+            throw std::runtime_error("block: " + std::string(notExactPssz));
+         // L2: the id is the hash of the header's bytes as they lie in
+         // the block's bytes (received, or packed once by this node), not
+         // of the header packed again. Before the block is looked up.
+         BlockInfo info;
+         info.blockId = packedHeaderBlockId(packedSignedBlockHeaderBytes(psio::bytes(b)));
+         info.header  = b->block().header().unpack();
          PSIBASE_LOG_CONTEXT_BLOCK(blockLogger, info.header, info.blockId);
          if (info.header.blockNum <= commitIndex)
          {
@@ -943,6 +1035,21 @@ namespace psibase
          {
             try
             {
+               // The body is held to the header when the block arrives,
+               // before the signature: it costs less and needs nothing
+               // but the block (doc/consensus/block-sections.md, R7). A
+               // block that fails is not kept, so the same id with its
+               // right body is still taken.
+               //
+               // The block is read where its bytes lie: it is not
+               // unpacked for this check, and the check allocates
+               // nothing.
+               {
+                  auto body = b->block();
+                  // This node verifies proofs
+                  check(!!body.proofs(), "block has no proofs section");
+                  check(Block::bodyMatchesHeader(body), "block body does not match trxHash");
+               }
                validateBlockSignature(prev, info, b->signature());
             }
             catch (...)
@@ -966,6 +1073,8 @@ namespace psibase
             {
                PSIBASE_LOG(blockLogger, debug) << "Block is outside current tree";
             }
+            if (row)
+               storedRows[info.blockId] = std::move(row);
             return {&pos->second, true};
          }
          else
@@ -987,7 +1096,88 @@ namespace psibase
          assert(!in_best_chain(state->xid()));
          byOrderIndex.erase(state->order());
          blocks.erase(state->blockId());
+         storedRows.erase(state->blockId());
          states.erase(state->blockId());
+      }
+      // ---- state deltas (doc/consensus/state-deltas.md) ----
+      //
+      // A block's delta is a file, `state-deltas/<block id>.delta` beside
+      // the database, as in the Rust node. It is made on the thread that
+      // runs the block and written before the block can be head.
+      // Whether this node makes, names and checks state deltas. A node
+      // does (psinode turns it on before it runs a block). Off, a header
+      // carries the member it is given and a produced block has none:
+      // tests that build blocks by hand, which cannot know a delta.
+      bool                  stateDeltas = false;
+      std::filesystem::path deltaFile(const id_type& id) const
+      {
+         return state_delta::blockDeltaFile(
+             state_delta::deltasDirectory(systemContext->sharedDatabase.directory()), id);
+      }
+      void keepDelta(const id_type& id, const BlockContext& ctx)
+      {
+         // (a block that was opened before deltas were turned on made none)
+         if (!ctx.makeDelta)
+            return;
+         state_delta::keepBlockDelta(
+             state_delta::deltasDirectory(systemContext->sharedDatabase.directory()), id,
+             ctx.delta);
+         deltaRefs[id] = ctx.deltaRef;
+      }
+      // What names the delta of `block`: what the header of the next block
+      // carries. None for a state with no block (the first block's header
+      // has none).
+      //
+      // It is the reference in the block's entry in the fork database
+      // (doc/consensus/state-deltas.md, section 6), whatever the state
+      // came from: a block this node ran or produced, or a snapshot. The
+      // delta's file is not asked: it may be gone, and a state from a
+      // snapshot never had one. A node without the reference neither runs
+      // nor produces the next block (section 1, rule 6).
+      std::optional<StateDeltaRef> deltaOf(const BlockHeaderState* block)
+      {
+         if (block->blockNum() < 2)
+            return std::nullopt;
+         auto id = block->blockId();
+         if (auto pos = deltaRefs.find(id); pos != deltaRefs.end())
+            return pos->second;
+         // After a stop: the store
+         auto stored = systemContext->sharedDatabase.getDeltaRef(*writer, id);
+         if (!stored)
+            throw std::runtime_error("this node has no reference of the state delta of block " +
+                                     loggers::to_string(id));
+         deltaRefs[id] = *stored;
+         return stored;
+      }
+
+      // The block in its stored form (doc/consensus/block-sections.md,
+      // section 11), for a peer that asked for blocks in parts: the row
+      // it came in, else the row this node wrote or would write for it.
+      // The parts are deflated once for a block, here or when it is
+      // written, whichever is first.
+      // \pre A fork switch is not required
+      StoredRow getStored(const id_type& id)
+      {
+         if (auto pos = storedRows.find(id); pos != storedRows.end())
+            return pos->second;
+         if (auto pos = blocks.find(id); pos != blocks.end())
+         {
+            // (P: of the bytes the block came as, not of the block packed
+            // again)
+            auto row = std::make_shared<const std::vector<char>>(
+                storedFromPacked(packedSignedBlockBlockBytes(psio::bytes(pos->second))));
+            storedRows[id] = row;
+            return row;
+         }
+         Database db{systemContext->sharedDatabase, head->revision};
+         auto     session = db.startRead();
+         if (auto row = db.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, getBlockNum(id))))
+         {
+            // (the id of the header's bytes as they lie in the row)
+            if (storedBlockId(*row) == id)
+               return std::make_shared<const std::vector<char>>(row->begin(), row->end());
+         }
+         return nullptr;
       }
       // \pre A fork switch is not required
       BlockHeader* get_head() const { return &head->info.header; }
@@ -1005,14 +1195,20 @@ namespace psibase
             Database db{systemContext->sharedDatabase, head->revision};
             auto     session  = db.startRead();
             auto     blockNum = getBlockNum(id);
-            if (auto block = db.kvGet<Block>(DbId::blockLog, blockNum))
+            // The id of the row's header, from its bytes as they lie
+            // there; the row is inflated only if it is the block asked
+            // for
+            std::optional<Block> block;
+            if (auto row = db.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, blockNum)))
             {
-               if (BlockInfo{*block}.blockId == id)
-               {
-                  auto proof = db.kvGet<std::vector<char>>(DbId::blockProof, blockNum);
-                  return psio::shared_pssz<SignedBlock>(
-                      SignedBlock{*block, proof ? *proof : std::vector<char>(), getBlockData(id)});
-               }
+               if (storedBlockId(*row) == id)
+                  block = fromStored(*row);
+            }
+            if (block)
+            {
+               auto proof = db.kvGet<std::vector<char>>(DbId::blockProof, blockNum);
+               return psio::shared_pssz<SignedBlock>(
+                   SignedBlock{*block, proof ? *proof : std::vector<char>(), getBlockData(id)});
             }
             return std::nullopt;
          }
@@ -1029,13 +1225,14 @@ namespace psibase
          {
             Database db{systemContext->sharedDatabase, head->revision};
             auto     session = db.startRead();
-            if (auto next = db.kvGet<Block>(DbId::blockLog, num + 1))
+            // The headers only: nothing of a row is inflated
+            if (auto next = db.getBlockHeader(num + 1))
             {
-               return next->header.previous;
+               return next->previous;
             }
-            else if (auto block = db.kvGet<Block>(DbId::blockLog, num))
+            else if (auto id = db.storedBlockId(num))
             {
-               return BlockInfo{*block}.blockId;
+               return *id;
             }
             else
             {
@@ -1055,10 +1252,18 @@ namespace psibase
          {
             Database db{systemContext->sharedDatabase, head->revision};
             auto     session = db.startRead();
-            if (auto block = db.kvGet<Block>(DbId::blockLog, num))
+            // (the block and its id from one read of the row: the id
+            // from the header's bytes as they lie there)
+            std::optional<Block> block;
+            Checksum256          id;
+            if (auto row = db.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, num)))
+            {
+               id    = storedBlockId(*row);
+               block = fromStored(*row);
+            }
+            if (block)
             {
                auto proof = db.kvGet<std::vector<char>>(DbId::blockProof, num);
-               auto id    = BlockInfo{*block}.blockId;
                return psio::shared_pssz<SignedBlock>(
                    SignedBlock{*block, proof ? *proof : std::vector<char>(), getBlockData(id)});
             }
@@ -1289,6 +1494,46 @@ namespace psibase
          prover.prove(BlockSignatureInfo(info), *claim);
          return std::move(*claim);
       }
+      // The key a commit to a delta set is signed with, in a block that
+      // follows `prev` (doc/consensus/delta-set-attestation.md, C1): the
+      // producer's key in the set the block is made under, and in the
+      // next set if it is in that one only. The twin of
+      // delta_commit_claim in rust/node/psinode-native/src/fork_db.rs.
+      static std::optional<Claim> deltaCommitClaim(const BlockHeaderState& prev,
+                                                   AccountNumber           producer)
+      {
+         std::optional<Claim> next;
+         if (prev.nextProducers)
+            next = prev.nextProducers->getClaim(producer);
+         if (prev.endsJointConsensus())
+            return next;
+         if (auto claim = prev.producers->getClaim(producer))
+            return claim;
+         return next;
+      }
+      // C1: the signature of a commit to a delta set, by the verify
+      // service of the producer's claim, in the auth revision of the
+      // block before
+      void validateDeltaCommitSignature(BlockHeaderState* prev, const DeltaCommit& commit)
+      {
+         auto claim = deltaCommitClaim(*prev, commit.producer);
+         if (!claim)
+            throw std::runtime_error("delta commit of " + commit.producer.str() +
+                                     ": not a producer of this block");
+         BlockContext verifyBc(*systemContext, prev->getNextAuthRevision());
+         VerifyProver prover{verifyBc, commit.proof};
+         try
+         {
+            prover.prove(deltaCommitSigned(commit.producer, commit.through, commit.commit),
+                         *claim);
+         }
+         catch (std::exception& e)
+         {
+            throw std::runtime_error("delta commit of " + commit.producer.str() + " for block " +
+                                     std::to_string(commit.through) +
+                                     ": its signature does not verify: " + e.what());
+         }
+      }
       // TODO: this can run concurrently.
       void validateTransactionSignatures(BlockContext&           bc,
                                          const Block&            b,
@@ -1296,8 +1541,12 @@ namespace psibase
       {
          BlockContext verifyBc(*systemContext, revision);
          verifyBc.start(b.header.time);
-         for (const auto& trx : b.transactions)
+         // A node that verifies proofs needs the section
+         // (doc/consensus/block-sections.md, R7)
+         check(!!b.proofs, "block has no proofs section");
+         for (std::size_t i = 0; i < b.transactions.size(); ++i)
          {
+            const auto trx = b.signedTransaction(i);
             check(trx.proofs.size() == trx.transaction->claims().size(),
                   "proofs and claims must have same size");
             if (!trx.proofs.empty())
@@ -1326,7 +1575,32 @@ namespace psibase
                using clock    = std::chrono::steady_clock;
                const auto t0  = clock::now();
                auto claim = validateBlockSignature(prev, state->info, blockPtr->signature());
-               ctx.start(blockPtr->block().unpack());
+               // The header must name this node's delta of the block before
+               // (doc/consensus/state-deltas.md, section 1, rule 5)
+               if (stateDeltas)
+               {
+                  ctx.makeDelta     = true;
+                  ctx.previousDelta = deltaOf(prev);
+               }
+               auto block = blockPtr->block().unpack();
+               // C1 (doc/consensus/delta-set-attestation.md, section 9),
+               // by every node that runs the block: the block's own
+               // signature does not cover how its commits are signed.
+               // They are few: at most one a producer.
+               if (block.deltaCommits)
+                  for (const auto& commit : *block.deltaCommits)
+                     validateDeltaCommitSignature(prev, commit);
+               ctx.start(std::move(block));
+               // A block that came in parts is written in those parts
+               if (auto row = storedRows.find(state->blockId()); row != storedRows.end())
+                  ctx.storedRow = row->second;
+               // P: a block that came whole is written as the bytes that
+               // came: the row's header and parts are those of the block's
+               // bytes, none is packed again. (A block read back from the
+               // block log to be run again was packed by this node.)
+               if (!ctx.storedRow)
+                  ctx.storedRow = std::make_shared<const std::vector<char>>(
+                      storedFromPacked(packedSignedBlockBlockBytes(psio::bytes(blockPtr))));
                const auto t1 = clock::now();
                validateTransactionSignatures(ctx, ctx.current, prev->revision);
                const auto t2 = clock::now();
@@ -1334,6 +1608,11 @@ namespace psibase
                const auto t3 = clock::now();
                auto [newRevision, id] = ctx.writeRevision(FixedProver(blockPtr->signature().unpack()), claim,
                                                           state->getProdsAuthRevision());
+               // The row that was written is the one that is sent
+               storedRows[state->blockId()] = ctx.storedRow;
+               // The delta's file is written before the block can be head
+               if (stateDeltas)
+                  keepDelta(id, ctx);
                // Where validating a block spends its time. Checking the
                // transactions' signatures and executing them are separate
                // passes; a node that trusts a block's signatures already
@@ -1577,8 +1856,18 @@ namespace psibase
          verifySnapshotSignatures(*loader.validator->producers, hash, signatures);
          // verify hash
          auto revision   = loader.revision;
-         auto actualHash = BuildStateChecksum{revision, systemContext->sharedDatabase}();
+         check(hash.isCanonical(), "State checksum is not in its one form");
+         // A state does not hold what names the delta of its head: the
+         // checksum's word for it is under the signatures verified above
+         // (doc/consensus/state-deltas.md, section 6a, 9)
+         auto actualHash =
+             BuildStateChecksum{revision, systemContext->sharedDatabase, hash.headDelta}();
          check(actualHash == hash, "State checksum does not match");
+         // A node that has state deltas holds the header of the next block
+         // to this, and names it in the next block it produces: without
+         // it the snapshot is refused
+         if (stateDeltas && !hash.headDelta && getBlockNum(loader.blockId) >= 2)
+            throw std::runtime_error("The snapshot does not name the state delta of its head");
          // The node's light records, made from the headers the snapshot
          // came with (each passed the light check). The first block that
          // was sent must be this chain's, and a node must not end up
@@ -1587,8 +1876,7 @@ namespace psibase
             auto& records = loader.validator->records;
             if (records.firstBlock)
             {
-               auto first = psio::from_pssz<BlockHeader>(*records.firstBlock);
-               check(BlockInfo{first}.blockId == getStatus(revision).chainId,
+               check(readLightHeader(*records.firstBlock).blockId == getStatus(revision).chainId,
                      "The first block that came with the snapshot is not the first block of "
                      "the chain");
             }
@@ -1608,6 +1896,7 @@ namespace psibase
                   keptConfirms().insert(record.commit);
                }
             }
+            awaitingRevealSet.reset();
             records = {};
          }
          // Load state
@@ -1640,12 +1929,19 @@ namespace psibase
          }
          currentTerm = std::max(currentTerm, pos->second.info.header.term);
          set_subtree(&pos->second, "received snapshot");
+         // The reference of the head's delta is what the snapshot's
+         // checksum says. A peer has the bytes; this node names them.
+         std::optional<StateDeltaRef> headDelta;
+         if (stateDeltas && hash.headDelta)
+            headDelta = deltaRefs[id] = *hash.headDelta;
          {
             Database database{systemContext->sharedDatabase, revision};
             auto     session = database.startWrite(writer);
             // The stored revision is the block's entry in the fork database:
-            // the loaded state and the light tree made from it.
-            revision             = database.writeRevision(session, id);
+            // the loaded state, the light tree made from it, and the
+            // reference of the head's delta (section 6a, rule 9: written
+            // with the entry, before the head moves to it).
+            revision             = database.writeRevision(session, id, headDelta);
             pos->second.revision = revision;
          }
          systemContext->sharedDatabase.setHead(*writer, revision);
@@ -1769,6 +2065,10 @@ namespace psibase
                   setBlockData(id, *pos->second->auxConsensusData().unpack());
                }
             }
+            // C8: the set a block reveals is attested when the block is
+            // irreversible
+            if (state->info.header.deltaSet)
+               deltaSetsAttested.emplace_back(state->blockNum(), *state->info.header.deltaSet);
             onCommitFn(state);
          }
          // The node's records for a light client: one pass over the blocks
@@ -1882,6 +2182,26 @@ namespace psibase
       {
          return psibase::lightHeaderBytes(std::move(header));
       }
+      // lightHeaderOf the block of a state, where the fork database
+      // holds the block (P: of the bytes it came as); of the header
+      // packed otherwise (a state made from a snapshot or by a join).
+      std::vector<char> lightHeaderOfState(const BlockHeaderState* state) const
+      {
+         if (auto pos = blocks.find(state->blockId()); pos != blocks.end())
+            return lightHeaderOf(pos->second, state->blockNum());
+         return lightHeaderBytes(state->info.header);
+      }
+      // The header and id of a header a record holds (L1 and L2 of
+      // doc/consensus/header-v2.md): the id is the hash of the bytes the
+      // record holds, which are exactly a packed header or are refused,
+      // and a header with authCode is not a record's. The twin of
+      // read_light_header.
+      static BlockInfo readLightHeader(std::span<const char> bytes)
+      {
+         auto info = BlockInfo::fromPacked(bytes);
+         check(!info.header.authCode, "a header of a light record has authCode");
+         return info;
+      }
 
       std::optional<std::vector<char>> lightRecord(DbId db, BlockNum num) const
       {
@@ -1907,6 +2227,9 @@ namespace psibase
       }
 
       std::uint64_t lightRecordErrors() const { return lightRecordErrorCount; }
+      // How many revealing blocks this node has recorded with their proof
+      // since it started (rule L1)
+      std::uint64_t deltaRevealsRecorded() const { return deltaRevealsRecordedCount; }
 
       // How long a row of blockConfirm is kept, by block time, behind the
       // newest irreversible block (`confirm-retention`). Nothing: for good.
@@ -1938,7 +2261,7 @@ namespace psibase
          {
             auto num = state->blockNum();
             if (num == 2)
-               putLightRecord(DbId::firstBlock, num, lightHeaderBytes(state->info.header));
+               putLightRecord(DbId::firstBlock, num, lightHeaderOfState(state));
             if (state->producers->algorithm == ConsensusAlgorithm::bft)
             {
                if (auto confirm = getBlockData(state->blockId()))
@@ -1970,6 +2293,15 @@ namespace psibase
                failed(e);
             }
          }
+         // (rule L1 of delta-set-attestation.md)
+         try
+         {
+            recordDeltaReveal(state, ownConfirm);
+         }
+         catch (std::exception& e)
+         {
+            failed(e);
+         }
          if (!state->endsJointConsensus())
             return;
          try
@@ -1999,6 +2331,151 @@ namespace psibase
          {
             failed(e);
          }
+      }
+
+      // The revealing blocks from `from` on whose record has no proof.
+      // Read once, then kept up to date.
+      std::set<BlockNum>& awaitingReveal(BlockNum from)
+      {
+         if (!awaitingRevealSet)
+         {
+            awaitingRevealSet.emplace();
+            for (BlockNum at = from;;)
+            {
+               auto row = systemContext->sharedDatabase.kvGreaterEqualSubjective(
+                   *writer, DbId::deltaReveal, psio::to_key(at));
+               if (!row || row->first.size() != 4)
+                  break;
+               const auto& key = row->first;
+               const auto  num = BlockNum{static_cast<unsigned char>(key[0])} << 24 |
+                                 BlockNum{static_cast<unsigned char>(key[1])} << 16 |
+                                 BlockNum{static_cast<unsigned char>(key[2])} << 8 |
+                                 BlockNum{static_cast<unsigned char>(key[3])};
+               if (psio::validate_strict<DeltaRevealRecord>(psio::pssz{}, row->second).ok() &&
+                   psio::from_pssz<DeltaRevealRecord>(row->second).proofKind ==
+                       DeltaRevealRecord::none)
+                  awaitingRevealSet->insert(num);
+               if (num == std::numeric_limits<BlockNum>::max())
+                  break;
+               at = num + 1;
+            }
+         }
+         return *awaitingRevealSet;
+      }
+
+      // Rule L1 (doc/consensus/delta-set-attestation.md): the block of
+      // `state` is irreversible. If its header reveals a delta set it gets
+      // a record; and every revealing block that has no proof yet gets
+      // this block's, if this block proves it: no change of the producers
+      // is pending from the revealing block to this one, and the node
+      // holds a BlockConfirm of this block that passes the check (BFT;
+      // `ownConfirm`), or this block's header commits the revealing block
+      // (CFT: the proof is this block's signature). The twin of
+      // record_delta_reveal.
+      void recordDeltaReveal(const BlockHeaderState*                 state,
+                             const std::optional<std::vector<char>>& ownConfirm)
+      {
+         const auto num = state->blockNum();
+         // (key 0 is not a record: the headers a node that joined was
+         // given)
+         const BlockNum distance = ProducerChangeRecord::maxFinalityDistance;
+         const BlockNum from     = std::max<BlockNum>(num > distance ? num - distance : 0, 1);
+         if (const auto& set = state->info.header.deltaSet)
+         {
+            DeltaRevealRecord record{.reveal = num, .through = set->through, .id = set->id};
+            putLightRecord(DbId::deltaReveal, num, psio::to_pssz(record));
+            awaitingReveal(from).insert(num);
+         }
+         const std::vector<BlockNum> due(awaitingReveal(from).begin(), awaitingReveal(from).end());
+         std::exception_ptr          failure;
+         for (auto reveal : due)
+         {
+            if (reveal > num)
+               continue;
+            if (num - reveal > distance)
+            {
+               // (a reveal inside a change of the producers, or a node
+               // that never held a confirm: no proof is kept for it)
+               awaitingReveal(from).erase(reveal);
+               continue;
+            }
+            try
+            {
+               if (auto record = deltaRevealProof(reveal, state, ownConfirm))
+               {
+                  putLightRecord(DbId::deltaReveal, reveal, psio::to_pssz(*record));
+                  awaitingReveal(from).erase(reveal);
+                  ++deltaRevealsRecordedCount;
+               }
+            }
+            catch (...)
+            {
+               failure = std::current_exception();
+            }
+         }
+         if (failure)
+            std::rethrow_exception(failure);
+      }
+
+      // The record of the revealing block `reveal` with the proof the
+      // irreversible block of `state` gives, if it gives one.
+      std::optional<DeltaRevealRecord> deltaRevealProof(
+          BlockNum                                reveal,
+          const BlockHeaderState*                 state,
+          const std::optional<std::vector<char>>& ownConfirm)
+      {
+         const auto num = state->blockNum();
+         if (state->nextProducers)
+            return {};
+         auto bytes = lightRecord(DbId::deltaReveal, reveal);
+         if (!bytes)
+            return {};
+         check(psio::validate_strict<DeltaRevealRecord>(psio::pssz{}, *bytes).ok(),
+               "DeltaRevealRecord: the record of a revealing block is not one");
+         auto record = psio::from_pssz<DeltaRevealRecord>(*bytes);
+         if (record.proofKind != DeltaRevealRecord::none)
+            return {};
+         std::vector<std::vector<char>> headers;
+         std::optional<Checksum256>     previous;
+         for (BlockNum between = reveal; between <= num; ++between)
+         {
+            // (P: the headers of the record are of the bytes the blocks
+            // came as, and each id is of the bytes the record holds)
+            std::vector<char> header;
+            if (between == num)
+               header = lightHeaderOfState(state);
+            else if (auto block = get_block_by_num(between))
+               header = lightHeaderOf(*block, between);
+            else
+               return {};
+            auto info = readLightHeader(header);
+            // (a change of the producers between the two: no proof)
+            if (info.header.consensusState != state->info.header.consensusState ||
+                (previous && *previous != info.header.previous))
+               return {};
+            previous = info.blockId;
+            headers.push_back(std::move(header));
+         }
+         if (state->producers->algorithm == ConsensusAlgorithm::bft)
+         {
+            if (!ownConfirm || !confirmVerifyFn)
+               return {};
+            confirmVerifyFn(state, *ownConfirm);
+            record.proofKind = DeltaRevealRecord::blockConfirm;
+            record.proof     = *ownConfirm;
+         }
+         else
+         {
+            if (state->info.header.commitNum < reveal)
+               return {};
+            auto block = get(state->blockId());
+            if (!block)
+               return {};
+            record.proofKind = DeltaRevealRecord::endSignature;
+            record.proof     = (*block)->signature().unpack();
+         }
+         record.headers = std::move(headers);
+         return record;
       }
 
       // The changes whose record has no finality part yet: end -> start.
@@ -2073,21 +2550,23 @@ namespace psibase
             return {};
          ProducerChangeFinality finality{.blockNum = num,
                                          .confirm  = {confirm.begin(), confirm.end()}};
-         Checksum256 previous = BlockInfo{psio::from_pssz<BlockHeader>(record.endHeader)}.blockId;
+         Checksum256 previous = readLightHeader(record.endHeader).blockId;
          for (BlockNum between = end + 1; between <= num; ++between)
          {
-            BlockHeader header;
+            // (P: the headers of the record are of the bytes the blocks
+            // came as, and each id is of the bytes the record holds)
+            std::vector<char> header;
             if (between == num)
-               header = state->info.header;
+               header = lightHeaderOfState(state);
             else if (auto block = get_block_by_num(between))
-               header = (*block)->block().header().unpack();
+               header = lightHeaderOf(*block, between);
             else
                return {};
-            check(header.previous == previous,
+            auto info = readLightHeader(header);
+            check(info.header.previous == previous,
                   "the headers after the end of a producer change are not a chain from its end");
-            header.authCode.reset();
-            previous = BlockInfo{header}.blockId;
-            finality.headers.push_back(psio::to_pssz(header));
+            previous = info.blockId;
+            finality.headers.push_back(std::move(header));
          }
          check(previous == state->blockId(),
                "the headers after the end of a producer change do not lead to the confirmed "
@@ -2140,12 +2619,14 @@ namespace psibase
                                       std::to_string(end) + ": block " + std::to_string(num) +
                                       " is missing");
          };
-         auto headerOf = [&](BlockNum num) -> BlockHeader
+         // (P: the headers of the record are of the bytes the blocks came
+         // as)
+         auto headerOf = [&](BlockNum num) -> std::vector<char>
          {
             if (num == end)
-               return state->info.header;
+               return lightHeaderOfState(state);
             if (auto block = get_block_by_num(num))
-               return (*block)->block().header().unpack();
+               return lightHeaderOf(*block, num);
             throw missing(num);
          };
          auto xidOf = [&](BlockNum num)
@@ -2224,9 +2705,9 @@ namespace psibase
          }
          check(record.commit >= start && record.commit <= end,
                "the block a producer change commits is outside the change");
-         record.startHeader  = lightHeaderBytes(headerOf(start));
-         record.commitHeader = lightHeaderBytes(headerOf(record.commit));
-         record.endHeader    = lightHeaderBytes(state->info.header);
+         record.startHeader  = headerOf(start);
+         record.commitHeader = record.commit == start ? record.startHeader : headerOf(record.commit);
+         record.endHeader    = lightHeaderOfState(state);
          return record;
       }
 
@@ -2309,6 +2790,8 @@ namespace psibase
       LightVerifyFn                               lightVerifyFn;
       ConfirmVerifyFn                             confirmVerifyFn;
       std::optional<std::map<BlockNum, BlockNum>> awaitingFinalityMap;
+      std::optional<std::set<BlockNum>>           awaitingRevealSet;
+      std::uint64_t                               deltaRevealsRecordedCount = 0;
       std::uint64_t lightRecordErrorCount = 0;
 
      public:
@@ -2350,6 +2833,8 @@ namespace psibase
                PSIBASE_LOG_CONTEXT_BLOCK(blockLogger, iter->second->block().header().unpack(), iter->first);
                PSIBASE_LOG(blockLogger, debug) << "GC " << msg;
                f(iter->first);
+               storedRows.erase(iter->first);
+               deltaRefs.erase(iter->first);
                auto state_iter = states.find(iter->first);
                if (state_iter != states.end())
                {
@@ -2480,8 +2965,26 @@ namespace psibase
       void start_block(A&&... a)
       {
          assert(!blockContext);
+         if (startBlockFails)
+            throw std::runtime_error(*startBlockFails);
+         // The header names this node's delta of the block it builds on.
+         // Read before the block is opened: a node without the reference
+         // does not produce (doc/consensus/state-deltas.md, section 1,
+         // rule 6), and no block is left open.
+         std::optional<StateDeltaRef> previousDelta;
+         if (stateDeltas)
+            previousDelta = deltaOf(head);
          blockContext.emplace(*systemContext, head->revision, writer, true);
          blockContext->keepUiEvents = true;
+         if (stateDeltas)
+         {
+            blockContext->makeDelta     = true;
+            blockContext->previousDelta = previousDelta;
+         }
+         // The commits to delta sets this node holds and the sets it
+         // knows the id of: the block takes those its state takes
+         if (auto offered = deltaAttestForBlock(*blockContext))
+            blockContext->attestDeltaSets(std::move(offered->commits), std::move(offered->known));
          blockContext->start(std::forward<A>(a)...);
          blockContext->callStartBlock();
       }
@@ -2495,7 +2998,11 @@ namespace psibase
       {
          PSIBASE_LOG_CONTEXT_BLOCK(logger, state->info.header, state->info.blockId);
          PSIBASE_LOG(logger, info) << "Calculating state checksum";
-         return BuildStateChecksum{state->revision, systemContext->sharedDatabase};
+         // A producer takes headDelta from the reference it keeps of the
+         // block (section 6a, 6). A chain whose headers carry no
+         // previousDelta (blocks built by hand in tests) has none.
+         return BuildStateChecksum{state->revision, systemContext->sharedDatabase,
+                                   stateDeltas ? deltaOf(state) : std::nullopt};
       }
       bool should_make_snapshot(const BlockHeaderState* state)
       {
@@ -2741,6 +3248,11 @@ namespace psibase
             assert(blockContext->current.header.previous == head->blockId());
             auto [revision, id] =
                 blockContext->writeRevision(prover, *claim, head->getNextAuthRevision());
+            // The delta's file is written before the head moves, so the
+            // node can name its head's delta after any stop
+            // (doc/consensus/state-deltas.md, section 6)
+            if (stateDeltas)
+               keepDelta(id, *blockContext);
             systemContext->sharedDatabase.setHead(*writer, revision);
             releaseHeldSends(blockContext->current.header.blockNum, id);
             assert(head->blockId() == blockContext->current.header.previous);
@@ -2766,6 +3278,7 @@ namespace psibase
                 blocks.try_emplace(id, SignedBlock{blockContext->current, proof, makeData(head)})
                     .first;
             keepProof(head);
+            storedRows[id] = blockContext->storedRow;
             // Node-local statistics (gofractally/psibase#2396): this
             // thread's own block of counters, as in execute_block
             health::blockApplied(
@@ -3008,7 +3521,7 @@ namespace psibase
                }
 
                // load block
-               auto block = db.kvGet<Block>(DbId::blockLog, info.header.blockNum);
+               auto block = db.getBlock(info.header.blockNum);
                if (!block)
                {
                   break;
@@ -3084,6 +3597,332 @@ namespace psibase
          return prover.prove(data, claim);
       }
 
+      // Attesting delta sets (doc/consensus/delta-set-attestation.md,
+      // sections 2 and 3): what this node holds for the blocks it makes,
+      // and what its head says of the sets. The twins of
+      // hold_delta_commit to delta_attest_for_block in
+      // rust/node/psinode-native/src/fork_db.rs.
+
+      // A commit for the blocks this node makes (its own, or one that
+      // came from a peer: message 48 is not signed and any peer sends
+      // it).
+      //
+      // It is held only if it verifies now as C1 asks of a block that
+      // follows the head: the producer has a key there and the signature
+      // over the 60 bytes verifies with it. So what is held of a
+      // (producer, checkpoint) is that producer's own word, and a commit
+      // anybody made up cannot take the place of the real one. (A block
+      // checks C1 again when it takes the commit.) What does not verify
+      // now is not held, also when it would verify later (the producer's
+      // new key is not at this node's head yet): the producer offers its
+      // commit again until it is in an irreversible block (blocknet,
+      // offer_own_delta_commits_again), so nothing has to be kept on
+      // trust.
+      //
+      // A producer signs a commit again when its key changes before the
+      // commit is in the chain. So one held for the producer and the
+      // checkpoint gives way to another only when the held one was
+      // verified under a claim that is not the producer's at the head any
+      // more (it can enter no block now) and the new one verifies. A held
+      // commit that is still good is never replaced, whatever comes.
+      //
+      // True: held. False: one of this producer for this checkpoint is
+      // held already and is still good, or this is the one held (this
+      // one is not looked at). Throws: refused, and why.
+      bool holdDeltaCommit(DeltaCommit commit)
+      {
+         bool replaces = false;
+         auto same     = [&](const auto& of)
+         { return of.producer == commit.producer && of.through == commit.through; };
+         if (auto held = std::ranges::find_if(deltaCommitsHeld, same);
+             held != deltaCommitsHeld.end())
+         {
+            if (*held == commit)
+               return false;
+            const auto under = std::ranges::find_if(deltaCommitsHeldUnder, same);
+            const auto now   = deltaCommitClaim(*head, commit.producer);
+            if (under == deltaCommitsHeldUnder.end() || !now || under->claim == *now)
+               return false;
+            replaces = true;
+         }
+         // The checks that cost nothing first. What a reveal has closed is
+         // of no use to any block; a checkpoint is a block that is
+         // irreversible (C2), so one above this node's head is not one
+         // yet (its producer offers the commit again).
+         const auto of = "delta commit of " + commit.producer.str() + ": ";
+         if (deltaRevealedAtHead() >= commit.through)
+            throw std::runtime_error(of + "a set at or after block " +
+                                     std::to_string(commit.through) + " is revealed");
+         if (commit.through > head->blockNum())
+            throw std::runtime_error(of + "block " + std::to_string(commit.through) +
+                                     " is above this node's head");
+         if (!deltaCommitClaim(*head, commit.producer))
+            throw std::runtime_error(of + "not a producer at this node's head");
+         auto unverified = std::ranges::find_if(
+             deltaCommitsUnverified, [&](const auto& entry) { return entry.first == commit.producer; });
+         if (unverified != deltaCommitsUnverified.end() &&
+             unverified->second >= deltaAttest::maxUnverifiedABlock)
+            throw std::runtime_error(of + std::to_string(unverified->second) +
+                                     " in its name did not verify since the last block; no more "
+                                     "are looked at until the next");
+         try
+         {
+            validateDeltaCommitSignature(head, commit);
+         }
+         catch (std::exception& e)
+         {
+            if (unverified != deltaCommitsUnverified.end())
+               ++unverified->second;
+            else
+            {
+               // (said once a producer a block)
+               PSIBASE_LOG(logger, warning)
+                   << "A delta commit of " << commit.producer.str() << " for block "
+                   << commit.through << " is dropped: " << e.what();
+               deltaCommitsUnverified.emplace_back(commit.producer, 1);
+            }
+            throw;
+         }
+         // What a node holds of a producer is bounded as the rows are: the
+         // commits to its newest checkpoints. (While nothing is revealed
+         // every checkpoint adds one of each producer.)
+         const auto producer = commit.producer;
+         if (replaces)
+         {
+            PSIBASE_LOG(logger, info)
+                << "The delta commit of " << producer.str() << " for block " << commit.through
+                << " held under the key it had is replaced by one under the key it has";
+            std::erase_if(deltaCommitsHeld, same);
+         }
+         std::erase_if(deltaCommitsHeldUnder, same);
+         if (auto claim = deltaCommitClaim(*head, producer))
+            deltaCommitsHeldUnder.push_back({producer, commit.through, std::move(*claim)});
+         deltaCommitsHeld.push_back(std::move(commit));
+         std::size_t count  = 0;
+         BlockNum    lowest = std::numeric_limits<BlockNum>::max();
+         for (const auto& held : deltaCommitsHeld)
+         {
+            if (held.producer == producer)
+            {
+               ++count;
+               lowest = std::min(lowest, held.through);
+            }
+         }
+         if (count > deltaAttest::maxOpenCommits)
+            std::erase_if(deltaCommitsHeld, [&](const DeltaCommit& held)
+                          { return held.producer == producer && held.through == lowest; });
+         return true;
+      }
+
+      // Whether the commit of `producer` for `through` needs no more
+      // offering: the state of the chain's irreversible block has it, or
+      // a reveal there has closed the checkpoint.
+      bool deltaCommitIsSettled(AccountNumber producer, BlockNum through)
+      {
+         auto state = get_state(get_block_id(commitIndex));
+         if (!state || !state->revision)
+            return false;
+         const auto held = deltaAttestAt(state->revision);
+         if (held.revealed && held.revealed->through >= through)
+            return true;
+         return std::ranges::any_of(held.commits, [&](const DeltaCommitRow& row)
+                                    { return row.producer == producer && row.through == through; });
+      }
+
+      // The checkpoint of the set revealed last in the state at the head
+      // (0: none)
+      BlockNum deltaRevealedAtHead()
+      {
+         const auto& revealed = deltaAttestOfHead().revealed;
+         return revealed ? revealed->through : 0;
+      }
+
+      // A set this node made: it knows the id. Nothing is checked (it is
+      // this node's own merge). False if it knew it already.
+      bool knowDeltaSet(const DeltaSetRef& set)
+      {
+         if (std::ranges::find(deltaSetsKnown, set) != deltaSetsKnown.end())
+            return false;
+         deltaSetsKnown.push_back(set);
+         boundDeltaSetsKnown();
+         return std::ranges::find(deltaSetsKnown, set) != deltaSetsKnown.end();
+      }
+
+      // The id of a set a peer says a block can reveal (message 49: not
+      // signed, from any peer). It is kept only if a producer's commit
+      // vouches for it: the checkpoint is above the revealed one, and a
+      // commit for it, in the state at the head or held here (so
+      // verified, C1), is the hash of this id with its producer and the
+      // checkpoint. A made-up checkpoint or id has no such commit and is
+      // not stored. Several ids for one checkpoint may be known (no more
+      // than it has commits): a wrong one does not take the place of the
+      // right one, and a block reveals the one C5 allows.
+      //
+      // True: kept. False: known already. Throws: refused, and why.
+      bool learnDeltaSet(const DeltaSetRef& set)
+      {
+         if (std::ranges::find(deltaSetsKnown, set) != deltaSetsKnown.end())
+            return false;
+         const auto& atHead = deltaAttestOfHead();
+         const auto  of     = "the id of the delta set at block " + std::to_string(set.through) + ": ";
+         if (atHead.revealed && atHead.revealed->through >= set.through)
+            throw std::runtime_error(of + "a set at or after it is revealed");
+         auto vouches = [&](AccountNumber producer, const Checksum256& commit)
+         { return deltaCommitHash(set.id, producer, set.through) == commit; };
+         const bool vouched =
+             std::ranges::any_of(*atHead.commits,
+                                 [&](const DeltaCommitRow& row) {
+                                    return row.through == set.through &&
+                                           vouches(row.producer, row.commit);
+                                 }) ||
+             std::ranges::any_of(deltaCommitsHeld, [&](const DeltaCommit& held) {
+                return held.through == set.through && vouches(held.producer, held.commit);
+             });
+         if (!vouched)
+            throw std::runtime_error(of + "no commit this node has is to it");
+         deltaSetsKnown.push_back(set);
+         boundDeltaSetsKnown();
+         return std::ranges::find(deltaSetsKnown, set) != deltaSetsKnown.end();
+      }
+
+      // Forgets what is of no use to any block any more: commits and ids
+      // at or below the checkpoint revealed in the state at the head, and
+      // commits of an account that has no key to commit with at the head.
+      // Every node does this after each block, whether it makes blocks or
+      // not; what it holds is then at most 16 commits a producer and the
+      // ids of 16 checkpoints.
+      void forgetClosedDeltaAttest()
+      {
+         deltaCommitsUnverified.clear();
+         if (deltaCommitsHeld.empty() && deltaSetsKnown.empty())
+            return;
+         const auto revealed = deltaRevealedAtHead();
+         std::erase_if(deltaCommitsHeld,
+                       [&](const DeltaCommit& held) { return held.through <= revealed; });
+         std::erase_if(deltaSetsKnown,
+                       [&](const DeltaSetRef& known) { return known.through <= revealed; });
+         std::erase_if(deltaCommitsHeld, [&](const DeltaCommit& held)
+                       { return !deltaCommitClaim(*head, held.producer); });
+         std::erase_if(
+             deltaCommitsHeldUnder,
+             [&](const DeltaCommitHeldUnder& under)
+             {
+                return std::ranges::none_of(
+                    deltaCommitsHeld, [&](const DeltaCommit& held)
+                    { return held.producer == under.producer && held.through == under.through; });
+             });
+         std::erase_if(deltaWithinChangeSaid,
+                       [&](BlockNum through) { return through <= revealed; });
+      }
+
+      // This node's commit to the set `id` at `through`, as `producer`,
+      // signed with its key for `claim`. Throws if it has no such key.
+      DeltaCommit makeDeltaCommit(AccountNumber      producer,
+                                  const Claim&       claim,
+                                  BlockNum           through,
+                                  const Checksum256& id)
+      {
+         const auto commit = deltaCommitHash(id, producer, through);
+         const auto data   = deltaCommitSigned(producer, through, commit);
+         return deltaAttest::makeCommit(producer, through, id, prover.prove(data, claim));
+      }
+
+      // The row of attested delta sets in the state at the head: the set
+      // revealed last, the set attested last, and the blocks that
+      // revealed them
+      DeltaAttestRow deltaAttestRowAtHead()
+      {
+         Database                  db{systemContext->sharedDatabase, head->revision};
+         auto                      session = db.startRead();
+         deltaAttest::DatabaseRows rows{db};
+         return deltaAttest::state(rows);
+      }
+
+      // What the state at a revision holds of attesting delta sets: the
+      // set revealed last, and the commits
+      struct DeltaAttestHeld
+      {
+         std::optional<DeltaSetRef>  revealed;
+         std::vector<DeltaCommitRow> commits;
+      };
+      DeltaAttestHeld deltaAttestAt(ConstRevisionPtr revision)
+      {
+         Database                  db{systemContext->sharedDatabase, std::move(revision)};
+         auto                      session = db.startRead();
+         deltaAttest::DatabaseRows rows{db};
+         return {deltaAttest::state(rows).revealed, deltaAttest::commits(rows)};
+      }
+      DeltaAttestHeld deltaAttestAtHead() { return deltaAttestAt(head->revision); }
+
+      // What C9 goes by, at the head: whether the state after the head
+      // block has a change of the producers pending (the status row as
+      // the block left it, before a block that follows promotes), and the
+      // ranges of blocks within a change that the state records.
+      std::pair<bool, std::vector<ProducerChangeBlocks>> deltaAttestChangesAtHead()
+      {
+         Database                  db{systemContext->sharedDatabase, head->revision};
+         auto                      session = db.startRead();
+         auto                      status  = db.kvGet<StatusRow>(StatusRow::db, statusKey());
+         deltaAttest::DatabaseRows rows{db};
+         return {status && status->consensus.next.has_value(), deltaAttest::state(rows).changes};
+      }
+
+      // deltaCommitClaim for a block that follows the head
+      std::optional<Claim> deltaCommitClaimAtHead(AccountNumber producer)
+      {
+         return deltaCommitClaim(*head, producer);
+      }
+
+      // Whether the commits in the state at the head let a block reveal
+      // `set` (C5)
+      bool deltaSetRevealable(const DeltaSetRef& set)
+      {
+         Database                  db{systemContext->sharedDatabase, head->revision};
+         auto                      session = db.startRead();
+         deltaAttest::DatabaseRows rows{db};
+         auto                      names = [](const ProducerSet& set)
+         {
+            std::vector<AccountNumber> result;
+            for (const auto& [name, claim] : set.activeProducers)
+               result.push_back(name);
+            return result;
+         };
+         const auto                                current = names(*head->producers);
+         std::optional<std::vector<AccountNumber>> next;
+         if (head->nextProducers)
+            next = names(*head->nextProducers);
+         deltaAttest::Producers producers{.current = current};
+         if (next)
+            producers.next = std::span<const AccountNumber>{*next};
+         try
+         {
+            deltaAttest::checkReveal(rows, producers, set);
+            return true;
+         }
+         catch (std::exception&)
+         {
+            return false;
+         }
+      }
+
+      // The commits this node holds, the sets it knows the id of, and the
+      // sets that became attested (the block that reveals them became
+      // irreversible) with that block's number, which the node takes
+      const std::vector<DeltaCommit>& getDeltaCommitsHeld() const { return deltaCommitsHeld; }
+      // For tests: a leader that leaves out of its blocks what it holds
+      // (no commit, no reveal), and a node that loses the commits it
+      // holds
+      bool deltaAttestLeftOut = false;
+      void loseDeltaCommitsHeld() { deltaCommitsHeld.clear(); }
+      // For tests: starting a block fails with this error.
+      std::optional<std::string> startBlockFails;
+
+      const std::vector<DeltaSetRef>& getDeltaSetsKnown() const { return deltaSetsKnown; }
+      std::vector<std::pair<BlockNum, DeltaSetRef>> takeDeltaSetsAttested()
+      {
+         return std::exchange(deltaSetsAttested, {});
+      }
+
       // Verifies a signature on a message associated with a block.
       void verify(const Checksum256&       blockId,
                   std::span<char>          data,
@@ -3098,11 +3937,19 @@ namespace psibase
          verify(stateIter->second.getAuthRevision(producer, claim), data, claim, signature);
       }
 
-      void verify(std::span<const char>    data,
-                  const Claim&             claim,
-                  const std::vector<char>& signature)
+      // Verifies a signature of a message that names no block: at the
+      // head, in the auth state of the producer set in which `producer`
+      // has `claim` (the current set, or the next while a change is
+      // pending), as the function above does at a block. While a change
+      // is pending, a claim of the next set can need a verify service
+      // that only the next set's auth state has. A producer or a claim
+      // that is in neither set is refused.
+      void verifyAtHead(std::span<const char>    data,
+                        AccountNumber            producer,
+                        const Claim&             claim,
+                        const std::vector<char>& signature)
       {
-         verify(head->getProdsAuthRevision(), data, claim, signature);
+         verify(head->getAuthRevision(producer, claim), data, claim, signature);
       }
 
       void verify(ConstRevisionPtr         revision,
@@ -3127,6 +3974,149 @@ namespace psibase
       BlockNum getLogStart() const { return logStart; }
 
      private:
+      // What the block this node is about to make is offered: the held
+      // commits whose signature verifies with the producer's key as the
+      // head has it (C1), and the known sets. What a reveal has closed is
+      // forgotten here, and what is held for a checkpoint within a change
+      // of the producers is left out (and stays held). Nothing held and
+      // nothing known: nothing.
+      std::optional<BlockContext::OfferedForAttest> deltaAttestForBlock(BlockContext& bc)
+      {
+         if (deltaAttestLeftOut || (deltaCommitsHeld.empty() && deltaSetsKnown.empty()))
+            return std::nullopt;
+         deltaAttest::DatabaseRows rows{bc.db};
+         if (auto revealed = deltaAttest::state(rows).revealed)
+         {
+            std::erase_if(deltaCommitsHeld, [&](const DeltaCommit& held)
+                          { return held.through <= revealed->through; });
+            std::erase_if(deltaSetsKnown,
+                          [&](const DeltaSetRef& known) { return known.through <= revealed->through; });
+         }
+         // C9: a checkpoint within a change of the producers is not
+         // attested. The block would refuse a commit for it, so it is
+         // left out; said once a checkpoint.
+         std::vector<std::pair<BlockNum, ProducerChangeBlocks>> within;
+         auto                                                   isWithin = [&](BlockNum through)
+         {
+            return std::ranges::any_of(within,
+                                       [&](const auto& found) { return found.first == through; });
+         };
+         for (const auto& held : deltaCommitsHeld)
+         {
+            if (isWithin(held.through))
+               continue;
+            if (auto change = deltaAttest::changeAround(rows, held.through))
+               within.emplace_back(held.through, *change);
+         }
+         for (const auto& [through, change] : within)
+         {
+            if (std::ranges::find(deltaWithinChangeSaid, through) == deltaWithinChangeSaid.end())
+            {
+               const auto held = std::ranges::count_if(deltaCommitsHeld,
+                                                       [&, through = through](const DeltaCommit& c)
+                                                       { return c.through == through; });
+               PSIBASE_LOG(logger, info)
+                   << "Delta commits for block " << through
+                   << " are left out of this node's blocks (" << held
+                   << " held): the block is within a change of the producers that began at block "
+                   << change.first << ", so its set is not attested";
+               deltaWithinChangeSaid.push_back(through);
+            }
+         }
+         BlockContext::OfferedForAttest offered;
+         std::erase_if(deltaCommitsHeld,
+                       [&](const DeltaCommit& held)
+                       {
+                          if (isWithin(held.through))
+                             return false;
+                          // (one the chain has already: kept until a reveal
+                          // closes it, for another fork, and not verified
+                          // again for this block)
+                          if (deltaAttest::hasCommit(rows, held.through, held.producer))
+                             return false;
+                          try
+                          {
+                             validateDeltaCommitSignature(head, held);
+                          }
+                          catch (std::exception& e)
+                          {
+                             PSIBASE_LOG(logger, warning)
+                                 << "A delta commit of " << held.producer.str() << " for block "
+                                 << held.through << " is dropped: " << e.what();
+                             return true;
+                          }
+                          offered.commits.push_back(held);
+                          return false;
+                       });
+         offered.known = deltaSetsKnown;
+         return offered;
+      }
+
+      // Attesting delta sets. The commits this node holds for the blocks
+      // it makes: its own and those other producers sent it, until a set
+      // at or after their checkpoint is revealed.
+      std::vector<DeltaCommit> deltaCommitsHeld;
+      // The claim each held commit verified with when it was taken. A
+      // producer whose key changes signs its commits again: the one held
+      // under the claim it had gives way to one that verifies under the
+      // claim it has (holdDeltaCommit).
+      struct DeltaCommitHeldUnder
+      {
+         AccountNumber producer;
+         BlockNum      through;
+         Claim         claim;
+      };
+      std::vector<DeltaCommitHeldUnder> deltaCommitsHeldUnder;
+      // The checkpoints within a change of the producers whose held
+      // commits this node has said it leaves out of its blocks
+      std::vector<BlockNum> deltaWithinChangeSaid;
+      // Commits in a producer's name that came and did not verify since
+      // the last block (deltaAttest::maxUnverifiedABlock)
+      std::vector<std::pair<AccountNumber, std::uint32_t>> deltaCommitsUnverified;
+      // What the state at a head says of attesting (the head's id, the
+      // set revealed, the commits): read once a head for the checks of
+      // what arrives
+      struct DeltaAttestOfHead
+      {
+         Checksum256                                        head;
+         std::optional<DeltaSetRef>                         revealed;
+         std::shared_ptr<const std::vector<DeltaCommitRow>> commits;
+      };
+      std::optional<DeltaAttestOfHead> deltaAttestOfHeadRead;
+      const DeltaAttestOfHead&         deltaAttestOfHead()
+      {
+         if (!deltaAttestOfHeadRead || deltaAttestOfHeadRead->head != head->blockId())
+         {
+            auto held = deltaAttestAtHead();
+            deltaAttestOfHeadRead.emplace(DeltaAttestOfHead{
+                head->blockId(), held.revealed,
+                std::make_shared<const std::vector<DeltaCommitRow>>(std::move(held.commits))});
+         }
+         return *deltaAttestOfHeadRead;
+      }
+      // The known sets are those of the newest maxKnownCheckpoints
+      // checkpoints
+      void boundDeltaSetsKnown()
+      {
+         std::vector<BlockNum> checkpoints;
+         for (const auto& known : deltaSetsKnown)
+            checkpoints.push_back(known.through);
+         std::ranges::sort(checkpoints);
+         checkpoints.erase(std::unique(checkpoints.begin(), checkpoints.end()), checkpoints.end());
+         if (checkpoints.size() > deltaAttest::maxKnownCheckpoints)
+         {
+            const auto lowestKept = checkpoints[checkpoints.size() - deltaAttest::maxKnownCheckpoints];
+            std::erase_if(deltaSetsKnown,
+                          [&](const DeltaSetRef& known) { return known.through < lowestKept; });
+         }
+      }
+      // The sets this node knows the id of: those its merge thread made,
+      // and those a producer told it (DeltaReveal; held to the commits in
+      // the state by hashing before it is used).
+      std::vector<DeltaSetRef> deltaSetsKnown;
+      // Sets that became attested, with the number of the block that
+      // revealed them, for the node to report
+      std::vector<std::pair<BlockNum, DeltaSetRef>> deltaSetsAttested;
       // TODO: Use command line argument (read from database?, rearrange so services can set it explicitly?)
       std::chrono::microseconds                                 proofWatchdogLimit{200000};
       std::optional<BlockContext>                               blockContext;
@@ -3138,6 +4128,12 @@ namespace psibase
       TermNum                                                   currentTerm = 1;
       BlockHeaderState*                                         head        = nullptr;
       std::map<Checksum256, psio::shared_pssz<SignedBlock>> blocks;
+      // The stored form of some of `blocks`: of those that came in parts,
+      // were written or were sent in parts
+      std::map<Checksum256, StoredRow> storedRows;
+      // What names the state delta of some of `blocks`; the rest are in
+      // their files
+      std::map<Checksum256, StateDeltaRef> deltaRefs;
       std::map<Checksum256, BlockHeaderState>                   states;
 
       std::map<decltype(std::declval<BlockHeaderState>().order()), Checksum256> byOrderIndex;

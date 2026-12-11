@@ -19,7 +19,7 @@ pub const NOT_IMPLEMENTED: &str = "not implemented in psinode-rs yet";
 
 /// The options of the C++ `psinode` that `psinode-rs` acts on. Everything
 /// else that is given is reported.
-pub const IMPLEMENTED: [&str; 20] = [
+pub const IMPLEMENTED: [&str; 23] = [
     // The node's light records (`psinode_native::fork_db`,
     // `LIGHT-RECORDS.md`): how long a BlockConfirm is kept.
     "confirm-retention",
@@ -47,11 +47,25 @@ pub const IMPLEMENTED: [&str; 20] = [
     "vm-engine",
     // Per value: see `Settings::new`.
     "listen",
+    // The consensus record (`consensus_record.rs`): the wait of a producer
+    // that has none, and the operator's word that ends it.
+    "skip-consensus-record-wait",
+    "consensus-record-wait-min",
+    "consensus-record-wait-max",
 ];
 
 /// The options of `psinode-rs` only (`options::rust_only_options`).
-const RUST_ONLY: [&str; 6] = [
+const RUST_ONLY: [&str; 14] = [
     "artifacts",
+    "block-compression",
+    "block-log-compression",
+    "block-proofs",
+    // A node that joins by state deltas itself (`delta_join.rs`).
+    "delta-sync-from",
+    "delta-sync-host",
+    "delta-sync-threshold",
+    "trusted-head",
+    "trusted-genesis",
     "dump-dbs",
     "dump-state",
     "reconnect-seconds",
@@ -98,6 +112,13 @@ pub struct Settings {
     pub status_interval: u64,
     pub reconnect_seconds: u64,
     pub stop_at_block: Option<u32>,
+    /// `--block-proofs none`: the node asks for blocks without their
+    /// proofs sections and only follows.
+    pub without_proofs: bool,
+    /// `block-log-compression = off`
+    pub block_log_plain: bool,
+    /// `block-compression = off`
+    pub blocks_uncompressed: bool,
     /// T23: `producer` (a name that is no account name is no producer, as
     /// in the C++: the null account)
     pub producer: psibase::AccountNumber,
@@ -297,6 +318,9 @@ impl Settings {
             status_interval: options.rust.status_interval,
             reconnect_seconds: options.rust.reconnect_seconds,
             stop_at_block: options.rust.stop_at_block,
+            without_proofs: options.rust.without_proofs,
+            block_log_plain: options.rust.block_log_plain,
+            blocks_uncompressed: options.rust.blocks_uncompressed,
             producer: startup.config.host.producer,
             proof_timeout_ms: options.proof_timeout_ms,
             confirm_retention: (options.rust.confirm_retention != 0)

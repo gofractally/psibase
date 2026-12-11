@@ -1,0 +1,156 @@
+# Signing
+
+`signhash`: keys held by named providers for the apps that own them
+(the bridges), and signatures of exact 32-byte digests. A service other
+apps depend on; it has no page.
+
+Owner: unassigned. State: live. Not installed by default.
+
+```
+apps/signing/
+  psibase.json  profile.json  terms-of-service.md  appstore/
+  service/            signhash: keys, requests, signatures      -> server/service.wasm
+    src/tests.rs        tests on a simulated chain
+  query/              signhash+1: what a provider's daemon reads -> server/query.wasm
+  core/               key derivation and signing, shared by the service and the daemon
+  offchain/daemon/    the provider's program (see "Daemon"); NOT deployed
+  tests/walk.sh       the first-time walk on a real chain, from the command line
+  build.sh            ./build.sh makes signing.app/; ./build.sh test; ./build.sh daemon
+```
+
+```sh
+./build.sh                       # the two services, then signing.app/
+./build.sh test                  # core's test and 4 tests on a simulated chain
+../../tools/check-app signing    # the four checks, on a fresh chain
+```
+
+## What does not fit the shape yet
+
+- **The query service answers REST** (`GET /snapshot?provider=`), which is
+  what the daemon polls, not GraphQL with connections.
+- **A deploy registers no schema**, so `psibase push` with JSON arguments
+  (which is how the daemon publishes) works only after the account has
+  sent `packages.setSchema` itself; `tests/walk.sh` does that as a step.
+- **The daemon reads with no session.** On a network that asks who is
+  asking, `/snapshot` is answered only if `signhash` has made its host
+  public (`http.setPublic`), which shows every provider's pending requests
+  (digests and public keys) to anyone. `tests/walk.sh` does that on its
+  throw-away development chain ONLY; it is not what the app does when it is
+  deployed, and whether the host is ever public is the owner's decision.
+  See "A daemon that signs in" below for the alternative.
+- **The daemon is an outside program** run by each provider; nothing in
+  the folder installs or starts it.
+- **The icon is a placeholder mark** (the store has drawn none for it).
+
+# The service
+
+`signhash` is a Psibase service for owner-authorized cryptographic operations.
+It has no dependency on the Bitcoin bridge. Its separate Rust daemon depends on
+`signing-core`, HTTP, local file locking, and the Psibase CLI. It does not import
+the Bitcoin library and does not contact Bitcoin nodes or explorers.
+
+## Contract interface
+
+1. An application calls `newKey(provider)`. The service records the calling
+   account as the immutable owner and allocates a key ID.
+2. After the request is irreversible, the selected provider publishes an
+   extended public key with `publishKey`. Publication requires that provider's
+   Psibase authority. A published key cannot be replaced.
+3. Only the owner can call `requestHash(key, path, hash)`. The digest is exactly
+   32 bytes. `path` optionally identifies public, non-hardened descendants.
+4. The provider waits for the request to become irreversible, derives the
+   requested private key, signs exactly that digest, and calls `publishSig`.
+5. The service verifies the ECDSA signature against the derived public key and
+   requested digest before storing it. Any participant can relay a valid result.
+
+Version 1 supports **secp256k1 ECDSA prehash signing**, canonical low-S signatures
+encoded as 64-byte `r || s`. The application supplies protocol-specific hash
+construction and signature encoding. For example, BTC Bridge computes BIP143
+sighashes and converts responses to DER with a SIGHASH_ALL suffix. Attestation
+applications must put their own chain, domain, nonce and message commitments
+inside the digest where their protocol requires them. The generic service must
+not change the digest because that would invalidate external protocol signatures.
+
+Each key ID selects a hardened branch of the provider's independent master
+seed. Public derivation below an application key cannot cross into another
+application's hardened branch. No private key is published on chain.
+
+## Public interface: actions
+
+| Action | Who | What |
+|---|---|---|
+| `init(deployment, providers)` | the service's own account, once | names the providers |
+| `newKey(provider) -> u32` | an app | asks a provider for a key the app owns |
+| `publishKey(key, public_root)` | that provider, once the request is final | the key's public half; it cannot be replaced |
+| `requestHash(key, path, hash) -> u64` | the key's owner | asks for a signature of a 32-byte digest |
+| `publishSig(request, signature)` | anyone relaying it | stored only if it verifies |
+| `getKey(key) -> Key`, `getRequest(request) -> HashRequest` | anyone | the row; fails if there is none |
+| `findRequest(request) -> Option<HashRequest>` | anyone | the row, or none. For another app's query service, which cannot open this service's tables |
+
+## Security boundary
+
+The application contract is the spending/attestation authority. The daemon does
+not second-guess its transaction policy. A bug or malicious upgrade in that
+contract can authorize an unwanted digest; a valid finalized request will be
+signed. Requests whose signatures may have escaped cannot safely be revoked.
+
+Each production provider must validate Psibase consensus/finality using its own
+trusted node, pin the signing deployment identity, and protect its own secret.
+A remote endpoint's JSON claim about finality is not a cryptographic finality
+proof. The daemon rejects stale chain timestamps, mismatched deployment/key
+identities, and mutation of previously observed finalized requests. Its journal
+is flushed before signature publication, and an OS lock prevents concurrent use
+of the same journal. Provider queues use separate pending indexes and bounded
+read pages. Provider resource pricing/admission and hardware key backends remain
+production integration work; do not expose an unfunded daemon to arbitrary
+request volume.
+
+The included file-based backend is for the isolated regtest demonstration.
+Keys and journals are mode 0600 under a mode 0700 directory. All three demo
+providers run on one machine; genuine 2-of-3 independence requires separate
+operators and machines.
+
+## Daemon
+
+`offchain/daemon` is the provider's program. **Who runs it: each provider,
+on a machine of its own, beside a psibase node it trusts.** It is not
+deployed with the app and the chain never runs it.
+
+```sh
+./build.sh daemon
+offchain/daemon/target/release/signing-daemon generate PRIVATE_DIR
+offchain/daemon/target/release/signing-daemon watch CONFIG.json
+```
+
+`generate` creates three disposable secrets and a public deployment ID (for
+a demonstration: three providers on one machine are not three custodians).
+The configuration names the trusted node's URL and Host, the psibase
+command (and, with `cli_proxy`, the node's own socket for it), the provider's account, the path of its custody secret, the path
+of its psibase account key (`auth_key_path`), the deployment identity and
+the journal's path. Publication is signed with the provider's own account
+key. The configuration holds no Bitcoin or Ethereum setting: the daemon
+signs digests and knows nothing of what they are for.
+
+## A daemon that signs in (not built)
+
+What it would take for the daemon to read as the provider, so that the
+host need not be public:
+
+1. **The daemon signs in.** It already holds the provider's psibase account
+   key (`auth_key_path`). At start, and again when the token expires, it
+   asks the node for a session for that account at `signhash`'s host, the
+   way `clpsi login` does (a signed sign-in transaction answered with a
+   token), and sends the token with each `/snapshot` request.
+2. **The query service answers a provider only about itself.** `serveSys`
+   is given the signed-in `user`; `/snapshot?provider=X` is answered only
+   when `user` is `X`, and refused for anyone else, a visitor included.
+3. **Nothing public.** `http.setPublic` is not sent; the walk drops that
+   step and signs the daemon in.
+4. **The psibase command the daemon publishes with** goes on using the
+   provider's key; it needs the service's schema, which a deploy does not
+   register yet (today: `packages.setSchema`, or the node's own socket
+   through `cli_proxy`).
+
+Size: the sign-in and token refresh in `offchain/daemon` (the part that
+needs care: a native program holding a session), a three-line check in
+`query/src/lib.rs`, one test of the refusal, and the walk.

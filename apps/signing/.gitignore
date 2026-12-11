@@ -1,0 +1,7 @@
+# Everything a build makes.
+/target/
+/signing.app/
+/signing.app.new/
+/offchain/daemon/target/
+# Written by tools/configure.mjs: it holds a path of this computer.
+/.cargo/config.toml

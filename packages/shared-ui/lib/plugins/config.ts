@@ -82,9 +82,17 @@ class Producers extends PluginInterface {
     protected override readonly _intf = "producers" as const;
 
     get registerCandidate() {
-        return this._call<[endpoint: string, claim: unknown]>(
-            "registerCandidate",
-        );
+        return this._call<
+            [endpoint: string, claim: unknown, proof: Uint8Array]
+        >("registerCandidate");
+    }
+
+    get addProducer() {
+        return this._call<[name: string]>("addProducer");
+    }
+
+    get removeProducer() {
+        return this._call<[name: string]>("removeProducer");
     }
 
     get unregisterCandidate() {

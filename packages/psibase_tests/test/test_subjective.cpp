@@ -142,8 +142,10 @@ TEST_CASE("replay subjective")
           u.kvGet<StatusRow>(StatusRow::db, statusKey()).value().head.value().header.blockNum;
       for (auto i = uHeadNum + 1; i <= tHeadNum; ++i)
       {
-         auto block = t.kvGet<Block>(DbId::blockLog, i);
-         u.pushBlock(SignedBlock{std::move(block.value())});
+         // A row of the block log is the stored block: it is pushed as
+         // its bytes are.
+         auto row = t.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, i));
+         u.pushStoredBlock(row.value());
       }
    };
 

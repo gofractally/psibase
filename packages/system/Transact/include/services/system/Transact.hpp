@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <psibase/Service.hpp>
 #include <psibase/nativeTables.hpp>
 
@@ -175,17 +177,97 @@ namespace SystemService
    using BlockSummaryTable = psibase::Table<BlockSummary, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(BlockSummaryTable)
 
-   // This table tracks transaction IDs to detect duplicates.
+   // THE TRANSACTIONS IN THE CHAIN THAT HAVE NOT EXPIRED, kept so that none
+   // is applied twice (gofractally/psibase#2475).
+   //
+   // ONE ROW FOR EACH SECOND OF EXPIRATION. The key is the expiration; the
+   // value is 16 bytes of the packed record (the length of its fixed part,
+   // 4 bytes; the expiration again, 8; the place of the list, 4) and then
+   // the list: the FIRST 48 BITS of the id of every transaction applied
+   // with that expiration (`IncludedTrx::idBytes`, 6 bytes each), in
+   // ascending order, with nothing between them and no count. So a
+   // transaction costs the chain's state 6 bytes until its second has
+   // passed, and a second costs one key and 16 bytes.
+   //
+   // (It was one row for each transaction, a key and a value of 92 bytes
+   // together, removed 20 a block: a chain applying more than 20
+   // transactions a block kept every row for good.)
+   //
+   // CHECK: read the second's row, search the list: present, "duplicate
+   // transaction". RECORD: insert in order, write the row back. The row is
+   // copied whole for each transaction of its second; that is small beside
+   // what the database copies for any write.
+   //
+   // THE SAME TRANSACTION ALWAYS GIVES THE SAME ENTRY, so a transaction is
+   // never applied twice. Two DIFFERENT transactions of one second whose
+   // ids begin with the same 48 bits are one entry: the second of them is
+   // refused as a duplicate, and its sender sends it again with another
+   // expiration (see `idBytes` for how often).
+   //
+   // REMOVAL is the block's start alone: every row whose second has passed
+   // (see Transact::startBlock for its bound). Nothing is removed by a
+   // transaction.
+   //
+   // A SECOND'S ROW IS NOT SPLIT. `maxIds` bounds it: above what a block
+   // holds today (4 MiB of transactions of 100 bytes or more is under
+   // 42,000 transactions, a row of 252 KB if all of them expire in one
+   // second), and 384 KiB of list. A chain that applies more transactions
+   // of one second than that would split the row HERE, by the leading bits
+   // of the id (the key becomes the expiration and those bits), which
+   // changes neither the check nor what an entry is.
    struct IncludedTrx
    {
-      psibase::TimePointSec expiration;
-      psibase::Checksum256  id;
+      /// THE WIDTH OF AN ENTRY: the first 48 bits of a transaction's id.
+      /// 48 bits refuses a different transaction about once in 280 billion
+      /// at 1,000 a second (32 would be 1 in 4 million, each a second key
+      /// touch for a person).
+      static constexpr std::size_t idBytes = 6;
+      /// A transaction's entry: the first `idBytes` bytes of its id. Entries
+      /// are in the order of those bytes.
+      using Entry = std::array<std::uint8_t, idBytes>;
 
-      using Key = psibase::CompositeKey<&IncludedTrx::expiration, &IncludedTrx::id>;
+      psibase::TimePointSec expiration;
+      std::vector<Entry>    ids;
+
+      /// The most entries of one second
+      static constexpr std::size_t maxIds = 65536;
+
+      static Entry entry(const psibase::Checksum256& id)
+      {
+         Entry result;
+         std::copy_n(id.begin(), idBytes, result.begin());
+         return result;
+      }
+      bool contains(const psibase::Checksum256& id) const
+      {
+         return std::binary_search(ids.begin(), ids.end(), entry(id));
+      }
+      /// Puts the transaction's entry in its place. False: it is there.
+      bool insert(const psibase::Checksum256& id)
+      {
+         auto value = entry(id);
+         auto pos   = std::lower_bound(ids.begin(), ids.end(), value);
+         if (pos != ids.end() && *pos == value)
+            return false;
+         ids.insert(pos, value);
+         return true;
+      }
    };
-   PSIO_REFLECT(IncludedTrx, expiration, id)
-   using IncludedTrxTable = psibase::Table<IncludedTrx, IncludedTrx::Key{}>;
+   PSIO_REFLECT(IncludedTrx, expiration, ids)
+   using IncludedTrxTable = psibase::Table<IncludedTrx, &IncludedTrx::expiration>;
    PSIO_REFLECT_TYPENAME(IncludedTrxTable)
+
+   /// Whether the transaction `id`, of that expiration, is in the chain and
+   /// has not expired. (Also true, one time in 2^48, of another transaction
+   /// of the same second: see IncludedTrx.)
+   template <typename Table>
+   bool isIncluded(const Table&                table,
+                   psibase::TimePointSec       expiration,
+                   const psibase::Checksum256& id)
+   {
+      auto row = table.template getIndex<0>().get(expiration);
+      return row && row->contains(id);
+   }
 
    enum class CallbackType : std::uint32_t
    {

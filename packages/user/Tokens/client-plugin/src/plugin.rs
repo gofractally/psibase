@@ -1554,6 +1554,20 @@ impl ApiHandler for Tokens {
         token(id).await
     }
 
+    async fn token_stats(&self, id: u32) -> Result<Option<api::TokenStats>> {
+        let answer = host::query(logic::token_stats_query(id)).await?;
+        Ok(logic::token_stats_from_json(&answer)?.map(|s| api::TokenStats {
+            transfers: s.transfers,
+            volume: s.volume,
+            custody_moves: s.custody_moves,
+            custody_volume: s.custody_volume,
+            holders: s.holders,
+            issued: s.issued,
+            retired: s.retired,
+            day: s.day,
+        }))
+    }
+
     async fn find_token(&self, name: String) -> Result<Option<api::TokenInfo>> {
         match logic::token_name(&name)? {
             logic::TokenName::Number(id) => token(id).await,

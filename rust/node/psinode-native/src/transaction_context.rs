@@ -128,6 +128,15 @@ pub struct TransactionContext {
     pub event_start: [u32; 2],
     event_log_start: usize,
 
+    /// On an index thread: the gas the action in hand has left (its
+    /// instance is given it when it is entered and gives back what is
+    /// left). `None` everywhere else: nothing is counted.
+    pub fuel: Cell<Option<u64>>,
+    /// Time this context spent making instances, and running their start
+    /// function and `start` export (measurements: `index_threads.rs`).
+    pub instantiate_time: Cell<Duration>,
+    pub start_time: Cell<Duration>,
+
     /// Whether this context keeps a trace (`SystemContext::trace`).
     pub tracing: bool,
     /// `SystemContext::returnAborts`.
@@ -198,6 +207,9 @@ impl TransactionContext {
             owned_sockets: SocketAutoCloseSet::new(),
             event_start: block_context.event_count.get(),
             event_log_start: block_context.events.borrow().len(),
+            fuel: Cell::new(None),
+            instantiate_time: Cell::new(Duration::ZERO),
+            start_time: Cell::new(Duration::ZERO),
             tracing: system.trace,
             return_aborts: system.return_aborts,
             service_abort: Cell::new(false),
@@ -806,6 +818,25 @@ impl TransactionContext {
         if let Some(watchdog) = &self.imp.watchdog {
             watchdog.set_limit(limit);
         }
+    }
+
+    /// One more root action in a context that is kept, with the instance
+    /// its service has from the actions before (an index service's events
+    /// of one block, `index_threads.rs`). `gas`: what the action may use,
+    /// counted by the engine ([`TransactionContext::fuel`]). The caller
+    /// drops the context if this fails.
+    pub fn exec_again(&self, gas: u64, action: Action) -> Result<()> {
+        *self.transaction_trace.borrow_mut() = empty_trace();
+        self.storage_usage.set(Default::default());
+        self.call_depth.set(0);
+        self.imported_handles.borrow_mut().clear();
+        self.exported_handles.borrow_mut().clear();
+        self.fuel.set(Some(gas));
+        let result = self.exec_non_trx_action(0, action);
+        if result.is_err() {
+            self.set_failed();
+        }
+        result
     }
 
     /// C++ `BillingPause`: `f` (loading or compiling a service) is not

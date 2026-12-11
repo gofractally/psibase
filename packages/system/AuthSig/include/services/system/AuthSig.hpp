@@ -217,7 +217,6 @@ namespace SystemService
          static constexpr std::size_t maxPriorOwners = 3;
 
          psibase::Checksum256 activeFingerprint() const { return active.key.fingerprint(); }
-         psibase::Checksum256 ownerFingerprint() const { return owner.key.fingerprint(); }
          /// The partner, or the null account
          psibase::AccountNumber partnerOrNone() const
          {
@@ -231,8 +230,15 @@ namespace SystemService
             return state == AccountState::normal ? psibase::AccountNumber{} : partnerOrNone();
          }
 
+         // THE SECONDARY INDEXES (gofractally/psibase#2476). By the active
+         // key (index 1), for a device that holds a key and asks which
+         // accounts it signs for (`accWithKey`). By recovery partner (2) and
+         // by waiting partner (3): the account that made or invited an
+         // account is its recovery partner, and finds the accounts it stands
+         // for, and those waiting for it, through these (`accountsByPartner`,
+         // `requestsForPartner`). No action reads any of them. The index by
+         // owner key is gone: only a query nothing called read it.
          using ByActiveKey = psibase::CompositeKey<&AuthRecord::activeFingerprint, &AuthRecord::account>;
-         using ByOwnerKey  = psibase::CompositeKey<&AuthRecord::ownerFingerprint, &AuthRecord::account>;
          using ByPartner   = psibase::CompositeKey<&AuthRecord::partnerOrNone, &AuthRecord::account>;
          using ByWaitingPartner =
              psibase::CompositeKey<&AuthRecord::waitingPartner, &AuthRecord::account>;
@@ -278,7 +284,6 @@ namespace SystemService
          using AuthTable = psibase::Table<AuthRecord,
                                           &AuthRecord::account,
                                           AuthRecord::ByActiveKey{},
-                                          AuthRecord::ByOwnerKey{},
                                           AuthRecord::ByPartner{},
                                           AuthRecord::ByWaitingPartner{}>;
          using RecoveryTable = psibase::Table<RecoveryRequest, RecoveryRequest::Key{}>;

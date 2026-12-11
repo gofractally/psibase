@@ -385,7 +385,11 @@ pub fn make_block_with<'a>(prev: impl Into<BlockArg>, producer: &str, view: Term
     if state.next.as_ref().is_some_and(|next| next.blockNum <= info.header.commitNum) {
         state.current = state.next.take().expect("checked").consensus;
     }
-    let mut transactions = Vec::new();
+    // (header v2: the body is in sections, doc/consensus/block-sections.md)
+    let mut body = psibase::Block {
+        proofs: Some(Vec::new()),
+        ..Default::default()
+    };
     for mut trx in options.transactions {
         trx.tapos = tapos_after(info);
         for action in &trx.actions {
@@ -404,14 +408,15 @@ pub fn make_block_with<'a>(prev: impl Into<BlockArg>, producer: &str, view: Term
         let mut signed = sign_trx(&trx);
         // (what the system's RPC calls returned during execution; none here)
         signed.subjectiveData = Some(Vec::new());
-        transactions.push(signed);
+        body.push(signed);
     }
     header.consensusState = psibase::sha256(&psio::to_pssz(&state));
-    header.trxMerkleRoot = psibase::trx_merkle_root(&transactions).expect("merkle root");
+    body.proofHash = psibase::proof_hash(body.proofs.as_ref().expect("made with proofs"));
+    header.trxHash = psibase::trx_hash(&body).expect("sections of one length");
     header.eventMerkleRoot = Checksum256::default();
+    body.header = header;
     let mut block = SignedBlock::default();
-    block.block.header = header;
-    block.block.transactions = transactions;
+    block.block = body;
     block.auxConsensusData = options.confirm.map(|confirm| psio::to_pssz(&confirm));
     TestBlock { block, state }
 }
@@ -1017,7 +1022,10 @@ impl Sim {
             if let End::Node(index) = end {
                 if self.nodes[index].up() {
                     set_host(&self.nodes[index].name.to_string());
-                    let result = self.nodes[index].node_mut().connect(peer);
+                    // (what the link does when the peer's `InitMessage`
+                    // has come: the peer takes proofs, and blocks as they
+                    // are, since no node here has a block compressor)
+                    let result = self.nodes[index].node_mut().connect_peer(peer, true);
                     self.after(index, result);
                 }
             }
@@ -1452,6 +1460,14 @@ impl Sim {
     /// C++ tests do (`pushTransaction(ctx, trx)`): not through the queue of
     /// a service.
     pub fn push_transaction(&mut self, index: usize, actions: Vec<Action>) {
+        if let Err(e) = self.try_push_transaction(index, actions) {
+            panic!("transaction: {e}");
+        }
+    }
+
+    /// The same; a transaction that fails gives its error (and leaves
+    /// nothing in the block).
+    pub fn try_push_transaction(&mut self, index: usize, actions: Vec<Action>) -> Result<(), String> {
         let node = self.nodes[index].node();
         let bc = node.chain.get_block_context().expect("a block is being built").clone();
         let tapos = {
@@ -1471,9 +1487,20 @@ impl Sim {
         });
         set_host(&self.nodes[index].name.to_string());
         let (trace, result) = bc.push_transaction(trx, true, true);
-        if let Err(e) = result {
-            panic!("transaction: {e}\n{trace}");
-        }
+        result.map_err(|e| format!("{e}\n{trace}"))
+    }
+
+    /// `set_producers`, of a transaction that may fail.
+    pub fn try_set_producers(&mut self, index: usize, producers: &ConsensusData) -> Result<(), String> {
+        self.try_push_transaction(index, vec![set_consensus_action(producers)])
+    }
+
+    /// Calls into a node as an event of the simulation does: what the
+    /// node queued is carried out and the invariants are checked.
+    pub fn with_node(&mut self, index: usize, f: impl FnOnce(&mut Node)) {
+        set_host(&self.nodes[index].name.to_string());
+        f(self.nodes[index].node_mut());
+        self.after(index, Ok(()));
     }
 
     /// C++ `setProducers(ctx, producers)`.

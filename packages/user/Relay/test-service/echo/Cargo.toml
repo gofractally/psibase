@@ -18,7 +18,7 @@ postinstall = [
 [dependencies]
 relay = { path = "../../service", version = "0.29.0" }
 async-graphql.workspace = true
-psio.workspace = true
+psio = { workspace = true, features = ["pjson"] }
 psibase.workspace = true
 psibase_service.workspace = true
 psibase_macros.workspace = true
@@ -29,6 +29,9 @@ psibase-user-workspace-hack.workspace = true
 relay-pkg = { path = "../..", version = "0.29.0" }
 # A chain that says what it is called has the Branding service.
 branding-pkg = { path = "../../../Branding", version = "0.29.0" }
+# A network's profile is a document in the content store.
+ipfs-pkg = { path = "../../../Ipfs", version = "0.29.0" }
+ipfs-core = { path = "../../../Ipfs/core", version = "0.29.0" }
 merkle-pkg = { path = "../../../Merkle", version = "0.29.0" }
 relay-test-pkg = { path = "..", version = "0.29.0" }
 relay-testing = { path = "../../testing", version = "0.29.0" }

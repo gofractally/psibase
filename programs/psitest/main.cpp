@@ -3,6 +3,7 @@
 #include <psibase/ActionContext.hpp>
 #include <psibase/EventIndexer.hpp>
 #include <psibase/FileStore.hpp>
+#include <psibase/ForkDb.hpp>
 #include <psibase/LogSocket.hpp>
 #include <psibase/NativeAotCache.hpp>
 #include <psibase/NativeFunctions.hpp>
@@ -10,11 +11,14 @@
 #include <psibase/PsizamPolicy.hpp>
 #include <psibase/Socket.hpp>
 #include <psibase/UiEvents.hpp>
+#include <psibase/VerifyProver.hpp>
 #include <psibase/VmEngine.hpp>
 #include <psibase/WasmtimeHost.hpp>
 #include <psibase/Watchdog.hpp>
 #include <psibase/api.hpp>
+#include <psibase/blockStore.hpp>
 #include <psibase/crypto.hpp>
+#include <psibase/exactPssz.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/log.hpp>
 #include <psibase/prefix.hpp>
@@ -45,6 +49,7 @@ static char** host_environment()
 #include <bitset>
 #include <chrono>
 #include <condition_variable>
+#include <filesystem>
 #include <mutex>
 #include <optional>
 #include <random>
@@ -343,6 +348,60 @@ struct WasmMemoryCache
    }
 };
 
+// What a program asked to be undone if it does not end with success
+// (psibase.removeOnFailure): the places of databases, each with the entries
+// that were in it when the program asked, or nothing where there was no
+// directory. This runs when everything of the program is gone, its chains
+// closed: a place that was not there is removed, and from a place that was
+// there, every entry that was not in it.
+struct RemoveOnFailure
+{
+   struct Place
+   {
+      std::filesystem::path                             path;
+      std::optional<std::vector<std::filesystem::path>> found;
+   };
+   std::vector<Place> places;
+   bool               succeeded = false;
+
+   static std::vector<std::filesystem::path> entriesOf(const std::filesystem::path& directory)
+   {
+      std::vector<std::filesystem::path> result;
+      std::error_code                    ec;
+      for (std::filesystem::directory_iterator it{directory, ec}, end; !ec && it != end;
+           it.increment(ec))
+         result.push_back(it->path().filename());
+      return result;
+   }
+
+   void add(std::filesystem::path path)
+   {
+      std::error_code ec;
+      Place           place{std::move(path), {}};
+      if (std::filesystem::exists(place.path, ec))
+         place.found = entriesOf(place.path);
+      places.push_back(std::move(place));
+   }
+
+   ~RemoveOnFailure()
+   {
+      if (succeeded)
+         return;
+      for (const auto& place : places)
+      {
+         std::error_code ec;
+         if (!place.found)
+         {
+            std::filesystem::remove_all(place.path, ec);
+            continue;
+         }
+         for (const auto& name : entriesOf(place.path))
+            if (std::find(place.found->begin(), place.found->end(), name) == place.found->end())
+               std::filesystem::remove_all(place.path / name, ec);
+      }
+   }
+};
+
 struct state
 {
    const char*                              wasm;
@@ -358,6 +417,8 @@ struct state
    std::shared_ptr<WatchdogManager>         watchdogManager = std::make_shared<WatchdogManager>();
    std::vector<char>                        result_key;
    std::vector<char>                        result_value;
+   // Outlives this object, and so every chain of the program
+   RemoveOnFailure* removeOnFailure = nullptr;
 };
 
 template <typename T>
@@ -522,6 +583,43 @@ struct test_chain
       db     = {};
    }
 
+   // State deltas, as on a node (doc/consensus/state-deltas.md): the delta
+   // of every block of a test chain is made and kept beside the database,
+   // the header of a block names the delta of the block before it, and the
+   // head's entry names the head's. A directory a test wrote is one a node
+   // starts on, and its blocks have the ids a node would give them.
+   //
+   // What names the state delta of the head: what the header of the next
+   // block carries. None for a chain without a block (the first block's
+   // header has none). It is the reference in the head's entry in the fork
+   // database, whatever the state came from (a block this chain ran, or a
+   // snapshot: commitStateWithDelta). A head whose entry has none is one
+   // nothing is built on, as on a node (section 1, rule 6).
+   std::optional<psibase::StateDeltaRef> deltaOfHead()
+   {
+      std::optional<psibase::StatusRow> status;
+      {
+         psibase::Database state{sys->sharedDatabase, head};
+         auto              reading = state.startRead();
+         status = state.kvGet<psibase::StatusRow>(psibase::StatusRow::db, psibase::statusKey());
+      }
+      if (!status || !status->head || status->head->header.blockNum < 2)
+         return std::nullopt;
+      const auto& id = status->head->blockId;
+      if (auto stored = db.getDeltaRef(*writer, id))
+         return stored;
+      throw std::runtime_error("this node has no reference of the state delta of block " +
+                               psibase::loggers::to_string(id));
+   }
+
+   // The delta a block's run made is kept as its file before the block is
+   // the head, as a node keeps it (ForkDb::keepDelta)
+   void keepDelta(const psibase::Checksum256& id, const psibase::BlockContext& ctx)
+   {
+      psibase::state_delta::keepBlockDelta(psibase::state_delta::deltasDirectory(db.directory()),
+                                           id, ctx.delta);
+   }
+
    void startBlock(std::optional<psibase::BlockTime> time,
                    psibase::AccountNumber            producer,
                    psibase::TermNum                  term,
@@ -529,6 +627,8 @@ struct test_chain
    {
       // TODO: undo control
       finishBlock();
+      // (read before the block is opened: without it no block is left open)
+      auto previousDelta   = deltaOfHead();
       revisionAtBlockStart = head;
       nativeFunctions.reset();
       nativeFunctionsActionContext.reset();
@@ -538,6 +638,8 @@ struct test_chain
       vmReplayCapture.begin(db, head, name);
       blockContext =
           std::make_unique<psibase::BlockContext>(*sys, revisionAtBlockStart, writer, true);
+      blockContext->makeDelta     = true;
+      blockContext->previousDelta = std::move(previousDelta);
 
       blockContext->start(time, producer, term, commitNum);
       // A test can read back what a block emitted (takeEvents). The
@@ -605,6 +707,7 @@ struct test_chain
          nativeFunctionsActionContext.reset();
          nativeFunctionsTransactionContext.reset();
          auto [revision, blockId] = blockContext->writeRevision(NullProver{}, psibase::Claim{});
+         keepDelta(blockId, *blockContext);
          if (auto events = blockContext->takeUiEvents(blockId))
          {
             eventHub->publish(std::move(events));
@@ -629,6 +732,142 @@ struct test_chain
       }
    }
 
+   // The header state of the chain's head, as a node that starts reads it:
+   // the producers and the services that verify for them
+   psibase::BlockHeaderState headState()
+   {
+      std::optional<psibase::StatusRow> status;
+      {
+         psibase::Database read{sys->sharedDatabase, head};
+         auto              session = read.startRead();
+         status = read.kvGet<psibase::StatusRow>(psibase::StatusRow::db, psibase::statusKey());
+      }
+      if (status && status->head)
+      {
+         psibase::BlockHeaderState result{*status->head, sys.get(), head};
+         result.loadAuthState(sys.get(), writer);
+         return result;
+      }
+      psibase::BlockHeaderState initial;
+      initial.revision = head;
+      initial.loadAuthState(sys.get(), writer);
+      return initial;
+   }
+
+   // Pushes a block given as the row a block log stores it in
+   // (doc/consensus/block-sections.md, section 11): what a test read from
+   // a chain's block log with kvGetRaw. The row goes the way a row of a
+   // node's block log does: it is refused unless its header and every part
+   // are exactly their packing (L3 of doc/consensus/header-v2.md), the
+   // block's id is the hash of the header's bytes as they lie in the row
+   // (L2), and the block is run on the chain's head as a node runs a block
+   // it was given (ForkDb::execute_block): it must follow the head, its
+   // commits to delta sets must be signed by its producers, its
+   // transactions' proofs must verify, and running it must give its id,
+   // which the body is part of through trxHash. The block becomes the head
+   // and is irreversible, as a block the test finishes is.
+   //
+   // A row has no signature of the producer, so none is checked: a stored
+   // block is one a node accepted.
+   //
+   // A block being built is finished first. Returns the block's id. The
+   // twin of TestChain::push_stored_block in rust/node/psitest/src/chain.rs.
+   psibase::Checksum256 pushStoredBlock(std::span<const char> row)
+   {
+      finishBlock();
+      BOOST_LOG_SCOPED_THREAD_TAG("TimeStamp", getTimestamp());
+      BOOST_LOG_SCOPED_THREAD_TAG("Host", getName());
+      nativeFunctions.reset();
+      nativeFunctionsActionContext.reset();
+      nativeFunctionsTransactionContext.reset();
+      altBlockContext.reset();
+      revisionAtBlockStart.reset();
+
+      // L3, then L2
+      auto               block = psibase::fromStored(row);
+      psibase::BlockInfo info;
+      info.blockId = psibase::storedBlockId(row);
+      info.header  = block.header;
+
+      auto prev = headState();
+      psibase::check(info.header.previous == prev.blockId() || prev.blockNum() == 1,
+                     "block does not follow the block before");
+      psibase::BlockHeaderState next{sys.get(), writer, prev, info};
+      auto                      claim = prev.getNextProducerClaim(info.header.producer);
+      psibase::check(!!claim, "Invalid producer for block");
+
+      // C1 (doc/consensus/delta-set-attestation.md, section 9): the
+      // block's commits to delta sets, by the keys of its producers
+      if (block.deltaCommits)
+      {
+         for (const auto& commit : *block.deltaCommits)
+         {
+            auto key = psibase::ForkDb::deltaCommitClaim(prev, commit.producer);
+            if (!key)
+               throw std::runtime_error("delta commit of " + commit.producer.str() +
+                                        ": not a producer of this block");
+            psibase::BlockContext verifyBc{*sys, prev.getNextAuthRevision()};
+            psibase::VerifyProver prover{verifyBc, commit.proof};
+            try
+            {
+               prover.prove(
+                   psibase::deltaCommitSigned(commit.producer, commit.through, commit.commit),
+                   *key);
+            }
+            catch (std::exception& e)
+            {
+               throw std::runtime_error("delta commit of " + commit.producer.str() +
+                                        " for block " + std::to_string(commit.through) +
+                                        ": its signature does not verify: " + e.what());
+            }
+         }
+      }
+
+      // The block is run as a node runs one it is given: its header names
+      // the delta this chain made of the block before, or it is refused
+      // before it starts, and its own delta is made
+      auto                  previousDelta = deltaOfHead();
+      psibase::BlockContext ctx{*sys, head, writer, false};
+      ctx.makeDelta     = true;
+      ctx.previousDelta = std::move(previousDelta);
+      ctx.start(std::move(block));
+      // The row that is written is the one that was given
+      ctx.storedRow = std::make_shared<const std::vector<char>>(row.begin(), row.end());
+      // The proofs of its transactions, as a node that verifies proofs
+      // holds them (ForkDb::validateTransactionSignatures)
+      {
+         psibase::BlockContext verifyBc{*sys, head};
+         verifyBc.start(ctx.current.header.time);
+         psibase::check(!!ctx.current.proofs, "block has no proofs section");
+         for (std::size_t i = 0; i < ctx.current.transactions.size(); ++i)
+         {
+            const auto trx = ctx.current.signedTransaction(i);
+            psibase::check(trx.proofs.size() == trx.transaction->claims().size(),
+                           "proofs and claims must have same size");
+            if (!trx.proofs.empty())
+            {
+               auto verifyTokens = ctx.callPreverify(trx);
+               for (std::size_t j = 0; j < trx.proofs.size(); ++j)
+               {
+                  psibase::TransactionTrace trace;
+                  verifyBc.verifyProof(trx, trace, j, std::nullopt, nullptr, verifyTokens[j]);
+               }
+            }
+         }
+      }
+      ctx.execAllInBlock();
+      auto [revision, id] =
+          ctx.writeRevision(psibase::FixedProver{{}}, *claim, next.getProdsAuthRevision());
+      psibase::check(id == info.blockId, "the block run has another id than the row's header");
+      keepDelta(id, ctx);
+      head = revision;
+      db.setHead(*writer, revision);
+      db.removeRevisions(*writer, id);  // as finishBlock: the head is irreversible
+      PSIBASE_LOG_CONTEXT_BLOCK(logger, ctx.current.header, id);
+      PSIBASE_LOG(logger, info) << "Pushed stored block";
+      return id;
+   }
+
    psibase::BlockContext* readBlockContext()
    {
       if (blockContext)
@@ -641,7 +880,11 @@ struct test_chain
       }
    }
 
-   void writeRevision()
+   // deltaRef: what names the state delta of the head block, for a state
+   // that was not made by running the block (a snapshot). It is a part of
+   // the head's entry in the fork database
+   // (doc/consensus/state-deltas.md, section 6a, rule 9).
+   void writeRevision(const std::optional<psibase::StateDeltaRef>& deltaRef = {})
    {
       psibase::check(!blockContext, "may not call writeRevision while building a block");
       if (altBlockContext)
@@ -649,10 +892,21 @@ struct test_chain
          auto status = altBlockContext->db.kvGet<psibase::StatusRow>(psibase::StatusRow::db,
                                                                      psibase::statusKey());
          psibase::check(status.has_value(), "missing status record");
-         auto revision = altBlockContext->session.writeRevision(status->head->blockId);
+         auto revision = altBlockContext->session.writeRevision(status->head->blockId, deltaRef);
          head          = revision;
          db.setHead(*writer, revision);
       }
+      else
+      {
+         psibase::check(!deltaRef, "no state to commit with the reference of a state delta");
+      }
+   }
+
+   // The reference of the state delta of a block, from the block's entry
+   // in the fork database
+   std::optional<psibase::StateDeltaRef> deltaRef(const psibase::Checksum256& id)
+   {
+      return db.getDeltaRef(*writer, id);
    }
 
    psibase::NativeFunctions& native()
@@ -1583,6 +1837,21 @@ struct callbacks
 
    void testerFinishBlock(uint32_t chain_index) { assert_chain(chain_index).finishBlock(); }
 
+   // A block given as its stored row (a block log's row): run on the
+   // chain's head and made the head. A row that is not exactly a stored
+   // block, or a block that is not the head's next, ends the test, as any
+   // call a chain cannot do. The block's id (32 bytes) is left for
+   // getResult; returns 32.
+   uint32_t testerPushStoredBlock(uint32_t chain_index, span<const char> row)
+   {
+      auto& chain = assert_chain(chain_index);
+      auto  id    = chain.pushStoredBlock({row.data(), row.size()});
+      state.result_key.clear();
+      state.result_value.assign(reinterpret_cast<const char*>(id.data()),
+                                reinterpret_cast<const char*>(id.data()) + id.size());
+      return state.result_value.size();
+   }
+
    // The events of the blocks finished since the last call, in the order
    // emitted: a packed std::vector<EmittedEvent>, for getResult.
    uint32_t testerTakeEvents(uint32_t chain_index)
@@ -2016,6 +2285,36 @@ struct callbacks
 
    void commitState(std::uint32_t chain_index) { assert_chain(chain_index).writeRevision(); }
 
+   // The packed StateDeltaRef of a block's entry in the fork database, for
+   // getResult; -1 when there is none
+   uint32_t getDeltaRef(std::uint32_t chain_index, wasm_ptr<psibase::Checksum256> id)
+   {
+      auto& chain = assert_chain(chain_index);
+      state.result_key.clear();
+      state.result_value.clear();
+      auto ref = chain.deltaRef(*id);
+      if (!ref)
+         return -1;
+      state.result_value = psio::to_pssz(*ref);
+      return state.result_value.size();
+   }
+
+   void commitStateWithDelta(std::uint32_t chain_index, span<const char> ref)
+   {
+      // (exactly its packing, or the test ends)
+      assert_chain(chain_index)
+          .writeRevision(psibase::exactPssz<psibase::StateDeltaRef>({ref.data(), ref.size()}));
+   }
+
+   // A program that does not end with success leaves nothing of its own at
+   // `path`, the place of a database (RemoveOnFailure). Asked before the
+   // chain is opened there.
+   void testerRemoveOnFailure(span<const char> path)
+   {
+      psibase::check(state.removeOnFailure != nullptr, "removeOnFailure: not in a program's run");
+      state.removeOnFailure->add(std::filesystem::path{std::string{path.data(), path.size()}});
+   }
+
    uint32_t kvGetStorageUsage(std::uint32_t chain_index)
    {
       auto& n      = native(chain_index);
@@ -2057,11 +2356,15 @@ void register_callbacks(wt::runtime<callbacks>& rt)
    rt.add<&callbacks::testerDestroyChain>("psibase", "destroyChain");
    rt.add<&callbacks::testerStartBlock>("psibase", "startBlock");
    rt.add<&callbacks::testerFinishBlock>("psibase", "finishBlock");
+   rt.add<&callbacks::testerPushStoredBlock>("psibase", "pushStoredBlock");
    rt.add<&callbacks::testerTakeEvents>("psibase", "takeEvents");
    rt.add<&callbacks::checkoutSubjective>("psibase", "checkoutSubjective");
    rt.add<&callbacks::commitSubjective>("psibase", "commitSubjective");
    rt.add<&callbacks::abortSubjective>("psibase", "abortSubjective");
    rt.add<&callbacks::commitState>("psibase", "commitState");
+   rt.add<&callbacks::getDeltaRef>("psibase", "getDeltaRef");
+   rt.add<&callbacks::commitStateWithDelta>("psibase", "commitStateWithDelta");
+   rt.add<&callbacks::testerRemoveOnFailure>("psibase", "removeOnFailure");
    rt.add<&callbacks::testerRunAction>("psibase", "runAction");
    rt.add<&callbacks::testerPushTransaction>("psibase", "pushTransaction");
    rt.add<&callbacks::testerHttpRequest>("psibase", "httpRequest");
@@ -2183,7 +2486,9 @@ static void run(const char*                               wasm,
                 const std::map<std::string, std::string>& substitutions,
                 const RunOptions&                         options)
 {
-   auto code = psizam::read_wasm(wasm);
+   // (first, so that it runs last: when the chains of `state` are closed)
+   RemoveOnFailure removeOnFailure;
+   auto            code = psizam::read_wasm(wasm);
 
    const auto             engineOptions = test_module::engineOptions(options.debugger);
    wt::runtime<callbacks> runtime{engineOptions};
@@ -2191,6 +2496,7 @@ static void run(const char*                               wasm,
    auto module = test_module::obtain(runtime, code, engineOptions);
 
    ::state state{wasm, nullptr, args, options.additional_args};
+   state.removeOnFailure = &removeOnFailure;
    fill_substitutions(state, substitutions);
    callbacks cb{state};
    state.files.emplace_back(stdin, false);
@@ -2205,6 +2511,13 @@ static void run(const char*                               wasm,
    try
    {
       instance.call<void>("_start");
+      removeOnFailure.succeeded = true;
+   }
+   catch (const ::exit_exception& e)
+   {
+      // (a program that ends itself with 0 has ended with success)
+      removeOnFailure.succeeded = e.code == 0;
+      throw;
    }
    catch (const wt::trap& e)
    {

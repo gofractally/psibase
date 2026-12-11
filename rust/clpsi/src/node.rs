@@ -67,6 +67,12 @@ pub struct PushBlock {
 #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, Deserialize)]
 pub struct PushReply {
     /// `"none"`, `"speculative"`, `"block"` or `"final"`.
+    /// `speculative` is a PROVISIONAL accepted: it looks good to this node;
+    /// forwarded; waiting to hear from the producers. The trial passed on
+    /// this node and the transaction was sent to the producers; it is not
+    /// in a block and this node may be the only holder; wait for `block`
+    /// or `final` if it must survive this node stopping
+    /// (packages/system/Transact/PUSH-LEVELS.md).
     pub level: String,
     pub outcome: String,
     /// The transaction id, 64 lower-case hex digits.

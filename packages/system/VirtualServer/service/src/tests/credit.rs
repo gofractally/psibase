@@ -49,8 +49,8 @@ fn fees_owed(chain: &Chain, receiver: AccountNumber) -> u64 {
 
 /// THE SERVICE HOLDS WHAT IT OWES, to the unit (the design book's "Fuel":
 /// "what backs it"): every token in its own balance is some account's
-/// fuel, a named reserve's fuel, the disk curve's collateral, or a fee
-/// owed and not yet paid over. A refill adds the same amount to the
+/// fuel, a named reserve's fuel, the disk curve's collateral, a fee
+/// owed and not yet paid over, or commission due to an inviter. A refill adds the same amount to the
 /// balance and to a fuel; settling a transaction moves a figure from a
 /// fuel to the other two and no token.
 pub(super) fn holds_what_it_owes(chain: &Chain, token: TID) -> bool {
@@ -71,10 +71,17 @@ pub(super) fn holds_what_it_owes(chain: &Chain, token: TID) -> bool {
         .into_iter()
         .map(|row| row.amount)
         .sum();
-    if held != fuel + reserves + collateral + fees {
-        println!("the service holds {held}: fuel {fuel}, reserves' fuel {reserves}, collateral {collateral}, fees owed {fees}");
+    // Commission due to inviters, counted in each payer's own row and
+    // paid at the payer's next refill (the design book's "A commission
+    // to the inviter": "what backs it").
+    let commission: u64 = (&chain.open::<_, DiskAccountTable>().get_index_pk())
+        .into_iter()
+        .map(|row| row.commission)
+        .sum();
+    if held != fuel + reserves + collateral + fees + commission {
+        println!("the service holds {held}: fuel {fuel}, reserves' fuel {reserves}, collateral {collateral}, fees owed {fees}, commission due {commission}");
     }
-    held == fuel + reserves + collateral + fees
+    held == fuel + reserves + collateral + fees + commission
 }
 
 /// Bytes of storage that cost a great deal: for a payer that cannot pay.

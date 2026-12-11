@@ -3,6 +3,7 @@
 #include_next <psibase/db.hpp>
 
 #include <psibase/blob.hpp>
+#include <psibase/blockStore.hpp>
 #include <psibase/storage.hpp>
 #include <psio/key.hpp>
 #include <psio/shapes.hpp>
@@ -84,9 +85,24 @@ namespace psibase
       std::shared_ptr<SharedDatabaseImpl> impl;
 
       SharedDatabase() = default;
+      // Opens the database at `dir`. One that holds a join by deltas that
+      // did not finish is refused (state_delta::joinUnfinished,
+      // stateDelta.hpp; std::runtime_error): the state there is the word
+      // of the node it came from, and only the join opens it (ToJoin).
+      // So the node, replay, the snapshot tools and the tester on a
+      // directory all refuse it, with one text.
       SharedDatabase(const std::filesystem::path&    dir,
                      const storage::database_config& config,
                      storage::open_mode              mode = storage::open_mode::create);
+      // The same for a join by deltas, which begins or continues on a
+      // database that holds an unfinished one
+      struct ToJoin
+      {
+      };
+      SharedDatabase(const std::filesystem::path&    dir,
+                     const storage::database_config& config,
+                     storage::open_mode              mode,
+                     ToJoin);
       SharedDatabase(const SharedDatabase&) = default;
       SharedDatabase(SharedDatabase&&)      = default;
 
@@ -112,6 +128,10 @@ namespace psibase
       std::shared_ptr<storage::owned_writer> createOwnedWriter();
       void             setHead(Writer& writer, ConstRevisionPtr revision);
       ConstRevisionPtr getRevision(Writer& writer, const Checksum256& blockId);
+      // What names the state delta of a block, as the block's entry in the
+      // fork database holds it (doc/consensus/state-deltas.md, section 6).
+      // None: no entry, or an entry without one.
+      std::optional<StateDeltaRef> getDeltaRef(Writer& writer, const Checksum256& blockId);
       void             removeRevisions(Writer& writer, const Checksum256& irreversible);
 
       void kvPutSubjective(Writer&               writer,
@@ -182,7 +202,13 @@ namespace psibase
       storage::address_space_info storageAddressSpace() const noexcept;
       // Called each time a write finds the store full (storage::database::on_full).
       void onStorageFull(std::function<void(const storage::full_info&)>);
+      // The store's own directory (`<database>/state`; of a temporary
+      // database, the directory made for it)
       std::filesystem::path             directory() const;
+      // The directory the database was opened at, the node's: where the
+      // mark of a join that did not finish is (state_delta::joinMark).
+      // Of a temporary database, the directory made for it.
+      std::filesystem::path root() const;
 
       void               setCallbacks(DatabaseCallbacks*);
       DatabaseCallbacks* getCallbacks() const;
@@ -233,12 +259,15 @@ namespace psibase
             db = nullptr;
          }
 
-         ConstRevisionPtr writeRevision(const Checksum256& blockId)
+         // `deltaRef`: what names the block's state delta. It is written
+         // with the block's entry, in the same publication.
+         ConstRevisionPtr writeRevision(const Checksum256&                  blockId,
+                                        const std::optional<StateDeltaRef>& deltaRef = {})
          {
             if (!db)
                throw std::runtime_error("Session ended; can not create revision");
             ConstRevisionPtr result;
-            result = db->writeRevision(*this, blockId);
+            result = db->writeRevision(*this, blockId, deltaRef);
             db     = nullptr;
             return result;
          }
@@ -270,7 +299,9 @@ namespace psibase
       Session          startRead();
       Session          startWrite(WriterPtr writer);
       void             commit(Session& session);
-      ConstRevisionPtr writeRevision(Session& session, const Checksum256& blockId);
+      ConstRevisionPtr writeRevision(Session&                            session,
+                                     const Checksum256&                  blockId,
+                                     const std::optional<StateDeltaRef>& deltaRef = {});
       void             abort(Session&);
 
       // The auth services of the outgoing producers (the block's light
@@ -305,6 +336,27 @@ namespace psibase
       void        restoreSubjective(std::size_t depth);
 
       void clearTemporary();
+
+      // The write log of a block. The keys the open write session wrote
+      // or removed in the databases a state delta covers
+      // (state_delta::isCovered: `native`, `service`, `events1` to
+      // `events3`) are kept from here on, in the order of the writes and
+      // without those of a nested session that was abandoned: what a
+      // block's state delta is made from (doc/consensus/state-deltas.md,
+      // sections 2 and 14). takeWritten gives them up; a session that
+      // ends drops them.
+      using WriteLog = std::vector<std::pair<DbId, std::vector<char>>>;
+      void     logWrites(bool on);
+      WriteLog takeWritten();
+      // The records another writer made of its own writes for this block
+      // (an index thread's session, which logs and takes them the same
+      // way) join this session's log, at its end (header-v2.md, M5, 3:
+      // after the join and before the block's delta is closed). Nothing
+      // if this session keeps no log. A record names the database by its
+      // DbId and must be of a database a delta covers. The delta is made
+      // from the rows as this session reads them when it is made, so the
+      // other writer's rows must be this session's by then.
+      void appendWritten(WriteLog&& records);
 
       // TODO: kvPutRaw, kvRemoveRaw: return deltas
       // TODO: getters: pass in input buffers instead of returning KVResult
@@ -341,6 +393,38 @@ namespace psibase
          if (!s)
             return std::nullopt;
          return psio::from_pssz<V>(psio::trusted{std::span<const char>{*s}});
+      }
+
+      // The block log holds blocks in their stored form
+      // (doc/consensus/block-sections.md, section 11), not their PSSZ.
+      void putBlock(const Block& block)
+      {
+         kvPutRaw(DbId::blockLog, psio::encode(psio::key{}, block.header.blockNum),
+                  toStored(block));
+      }
+      std::optional<Block> getBlock(BlockNum num)
+      {
+         auto s = kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, num));
+         if (!s)
+            return std::nullopt;
+         return fromStored(*s);
+      }
+      /// The header of a block of the log. Nothing is inflated.
+      std::optional<BlockHeader> getBlockHeader(BlockNum num)
+      {
+         auto s = kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, num));
+         if (!s)
+            return std::nullopt;
+         return storedHeader(*s);
+      }
+      /// The id of a block of the log, from its header's bytes as they
+      /// lie in the row (L2 of doc/consensus/header-v2.md)
+      std::optional<Checksum256> storedBlockId(BlockNum num)
+      {
+         auto s = kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, num));
+         if (!s)
+            return std::nullopt;
+         return psibase::storedBlockId(*s);
       }
 
       template <typename V, typename K>

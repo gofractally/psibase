@@ -23,8 +23,14 @@
 #include <psibase/api.hpp>
 #include <psibase/db.hpp>
 #include <psibase/nativeTables.hpp>
+#include <psibase/stateDelta.hpp>
+#include <psibase/stateDeltaMerger.hpp>
+#include <psibase/stateDeltaPrune.hpp>
 #include <psibase/storageLayout.hpp>
 #include <psio/key.hpp>
+#include <rapidjson/document.h>
+#include <iterator>
+#include <tuple>
 // The engine's test seam for a system that refuses address space
 #include <sal/block_allocator.hpp>
 #include <thread>
@@ -950,8 +956,8 @@ TEST_CASE("outside a section reads see what is published and writes are refused"
    REQUIRE(value(db, DbId::subjective, "a") == "two");
 }
 
-// The node's records (blockConfirm, producerChange, firstBlock): in the
-// node-local tree under their own bytes, written by native code only, read
+// The node's records (blockConfirm, producerChange, firstBlock,
+// deltaReveal): in the node-local tree under their own bytes, written by native code only, read
 // through a database as they are published, inside a section or not.
 TEST_CASE("the record databases are written by native code and read through a database",
           "[storage][psitri]")
@@ -969,7 +975,8 @@ TEST_CASE("the record databases are written by native code and read through a da
                          static_cast<char>(n >> 8), static_cast<char>(n)};
    };
 
-   for (DbId record : {DbId::blockConfirm, DbId::producerChange, DbId::firstBlock})
+   for (DbId record :
+        {DbId::blockConfirm, DbId::producerChange, DbId::firstBlock, DbId::deltaReveal})
    {
       REQUIRE(value(db, record, key(2)) == "<missing>");
       // no database session writes them, in a section or out of one
@@ -984,13 +991,16 @@ TEST_CASE("the record databases are written by native code and read through a da
    shared.kvPutSubjective(*writer, DbId::blockConfirm, span(key(300)), span("three hundred"));
    shared.kvPutSubjective(*writer, DbId::producerChange, span(key(5)), span("change"));
    shared.kvPutSubjective(*writer, DbId::firstBlock, span(key(2)), span("first"));
+   shared.kvPutSubjective(*writer, DbId::deltaReveal, span(key(7)), span("reveal"));
    // a row of a neighbour in the tree
    shared.kvPutSubjective(*writer, DbId::nativeSubjective, span(key(7)), span("other"));
 
    REQUIRE(value(db, DbId::blockConfirm, key(7)) == "seven");
    REQUIRE(value(db, DbId::producerChange, key(5)) == "change");
    REQUIRE(value(db, DbId::firstBlock, key(2)) == "first");
+   REQUIRE(value(db, DbId::deltaReveal, key(7)) == "reveal");
    REQUIRE(value(db, DbId::producerChange, key(7)) == "<missing>");
+   REQUIRE(value(db, DbId::deltaReveal, key(2)) == "<missing>");
 
    // in order of block number, and no other database's rows
    {
@@ -1253,6 +1263,15 @@ TEST_CASE("the store has the v2 layout", "[storage][psitri][layout]")
       put(db, DbId::writeOnly, "event");
       put(db, DbId::blockLog, "log");
       put(db, DbId::blockProof, "proof");
+      // a block goes to the log in its stored form
+      // (doc/consensus/block-sections.md, section 11)
+      Block logged{};
+      logged.header.blockNum = 7;
+      logged.header.previous = first;
+      logged.transactions.emplace_back(Transaction{});
+      logged.subjectiveData.push_back({std::vector<char>(200, 'x')});
+      logged.proofs.emplace().push_back({{'p'}});
+      db.putBlock(logged);
       REQUIRE(!db.getPrevAuthServices());
       auto base = db.getBaseAuthServices();
       REQUIRE(base);
@@ -1281,6 +1300,22 @@ TEST_CASE("the store has the v2 layout", "[storage][psitri][layout]")
       CHECK(value(again, DbId::writeOnly) == "event");
       CHECK(value(again, DbId::blockLog) == "log");
       CHECK(value(again, DbId::blockProof) == "proof");
+      {
+         auto row = again.kvGetRaw(DbId::blockLog, psio::to_key(BlockNum{7}));
+         REQUIRE(row);
+         CHECK((*row)[0] == 1);
+         auto parts = storedParts(*row);
+         CHECK(parts[1].kind == storedPartDeflate);
+         CHECK(parts[2].kind == storedPartPlain);
+         auto block = again.getBlock(7);
+         REQUIRE(block);
+         CHECK(psio::to_pssz(*block) == psio::to_pssz(logged));
+         auto header = again.getBlockHeader(7);
+         REQUIRE(header);
+         CHECK(header->previous == first);
+         CHECK(!again.getBlock(8));
+         CHECK(!again.getBlockHeader(8));
+      }
       CHECK(value(again, DbId::prevAuthServices, std::string_view{proofConfig.data(), proofConfig.size()}) !=
             "<missing>");
       // a scan of one database stops at the database's end
@@ -1392,6 +1427,753 @@ TEST_CASE("the store has the v2 layout", "[storage][psitri][layout]")
    CHECK(text(s->get_local_root(), withByte(0x41, span("node-local"))) == "row");
 }
 
+// doc/consensus/state-deltas.md, sections 2 and 14; header-v2.md, M5, 3
+TEST_CASE("the write log of a block: the covered databases, nested sessions, a second writer",
+          "[storage][psitri][write-log]")
+{
+   SharedDatabase shared(directory("write-log"), config, psibase::storage::open_mode::create_new);
+   auto           writer = shared.createWriter();
+   using Log             = Database::WriteLog;
+   auto record           = [](DbId id, std::string_view key)
+   { return std::pair{id, std::vector<char>(key.begin(), key.end())}; };
+
+   Database db(shared, shared.emptyRevision());
+   auto     session = db.startWrite(writer);
+   // Nothing is kept until it is asked for
+   put(db, DbId::service, "v", "before");
+   CHECK(db.takeWritten().empty());
+
+   db.logWrites(true);
+   put(db, DbId::service, "v", "a");
+   put(db, DbId::native, "v", "b");
+   // A database no delta covers is not logged (writeOnly is events0, the
+   // history index, each node's own)
+   put(db, DbId::writeOnly, "v", "event");
+   put(db, DbId::blockLog, "v", "log");
+   put(db, DbId::blockProof, "v", "proof");
+   // A removal is a record like a put; a row written again has a record
+   // for each write
+   db.kvRemoveRaw(DbId::service, span("a"));
+   {
+      // A nested session that is abandoned takes its records with it
+      auto nested = db.startWrite(writer);
+      put(db, DbId::service, "v", "gone");
+      db.kvRemoveRaw(DbId::native, span("b"));
+   }
+   {
+      auto nested = db.startWrite(writer);
+      put(db, DbId::native, "v", "kept");
+      nested.commit();
+   }
+   // A second writer's records join the log at its end, in their order
+   db.appendWritten(
+       Log{record(DbId::events1, "e1"), record(DbId::events3, "e3"), record(DbId::events1, "e1")});
+   put(db, DbId::service, "v", "after");
+   // A record of a database no delta covers is refused, and none of the
+   // records it came with is kept
+   REQUIRE_THROWS(db.appendWritten(Log{record(DbId::events2, "e2"), record(DbId::writeOnly, "x")}));
+   REQUIRE_THROWS(db.appendWritten(Log{record(DbId::blockLog, "x")}));
+   CHECK(db.takeWritten() == Log{record(DbId::service, "a"), record(DbId::native, "b"),
+                                 record(DbId::service, "a"), record(DbId::native, "kept"),
+                                 record(DbId::events1, "e1"), record(DbId::events3, "e3"),
+                                 record(DbId::events1, "e1"), record(DbId::service, "after")});
+
+   // Taken: the log is empty and goes on
+   CHECK(db.takeWritten().empty());
+   put(db, DbId::service, "v", "next");
+   CHECK(db.takeWritten() == Log{record(DbId::service, "next")});
+   // Records appended in a nested session that is abandoned go with it
+   {
+      auto nested = db.startWrite(writer);
+      db.appendWritten(Log{record(DbId::events2, "e2")});
+   }
+   CHECK(db.takeWritten().empty());
+   {
+      auto nested = db.startWrite(writer);
+      db.appendWritten(Log{record(DbId::events2, "e2")});
+      nested.commit();
+   }
+   CHECK(db.takeWritten() == Log{record(DbId::events2, "e2")});
+
+   // A session that keeps no log keeps none of another writer's records
+   db.logWrites(false);
+   db.appendWritten(Log{record(DbId::events1, "e1")});
+   put(db, DbId::service, "v", "unlogged");
+   CHECK(db.takeWritten().empty());
+   // (and still refuses what is no record of a write log)
+   REQUIRE_THROWS(db.appendWritten(Log{record(DbId::writeOnly, "x")}));
+}
+
+// doc/consensus/state-deltas.md, section 14: the one table of the node's
+// databases and their numbers in a delta.
+// (rust/node/psinode-native/src/state_delta.rs: number_of, database_of,
+// is_covered.)
+TEST_CASE("the databases of a delta and their numbers", "[state-delta][databases]")
+{
+   namespace sd = psibase::state_delta;
+   struct Row
+   {
+      std::uint32_t number;
+      DbId          db;
+      bool          covered;
+   };
+   const Row rows[] = {{0, DbId::native, true},     {1, DbId::service, true},
+                       {2, DbId::writeOnly, false}, {3, DbId::events1, true},
+                       {4, DbId::events2, true},    {5, DbId::events3, true}};
+   for (const auto& row : rows)
+   {
+      INFO("database " << row.number);
+      CHECK(sd::numberOf(row.db) == std::optional{row.number});
+      CHECK(sd::databaseOf(row.number) == std::optional{row.db});
+      CHECK(sd::isCovered(row.db) == row.covered);
+   }
+   CHECK(sd::dbNative == 0);
+   CHECK(sd::dbService == 1);
+   CHECK(sd::dbEvents0 == 2);
+   CHECK(sd::dbEvents1 == 3);
+   CHECK(sd::dbEvents2 == 4);
+   CHECK(sd::dbEvents3 == 5);
+   CHECK(sd::dbLast == 5);
+   // (the numbers services open the index databases by are not these)
+   CHECK(static_cast<std::uint32_t>(DbId::events1) == 17);
+   CHECK(static_cast<std::uint32_t>(DbId::events3) == 19);
+   // The form defines no other number, and no other database of the node
+   // is in a delta
+   CHECK(!sd::databaseOf(6));
+   CHECK(!sd::databaseOf(17));
+   for (auto db : {DbId::blockLog, DbId::blockProof, DbId::prevAuthServices, DbId::subjective,
+                   DbId::nativeSubjective, DbId::temporary})
+   {
+      CHECK(!sd::numberOf(db));
+      CHECK(!sd::isCovered(db));
+   }
+}
+
+// doc/consensus/state-deltas.md, section 14, rule 10: a delta is refused
+// at its first record of database 2 (events0), whatever the record's
+// kind, and what was written before that record is not kept
+TEST_CASE("a delta with events0 is refused when it is applied", "[storage][psitri][state-delta]")
+{
+   namespace sd = psibase::state_delta;
+   SharedDatabase shared(directory("delta-events0"), config,
+                         psibase::storage::open_mode::create_new);
+   auto           writer = shared.createWriter();
+   auto           bytes = [](std::string_view text) { return sd::Bytes(text.begin(), text.end()); };
+   const std::string refusal =
+       "state delta: database 2 (events0) is in the delta and is no part of the chain's state";
+
+   // The state the deltas are applied to: a row in `service`
+   ConstRevisionPtr base;
+   {
+      Database db(shared, shared.emptyRevision());
+      auto     session = db.startWrite(writer);
+      put(db, DbId::service, "old", "row");
+      base = db.getModifiedRevision();
+   }
+   auto delta = [&](sd::Kind kind, bool serviceFirst)
+   {
+      sd::Writer out{7, 7};
+      // (a record of `service` before it: database 1 comes before 2)
+      if (serviceFirst)
+         out.put(sd::dbService, bytes("row"), bytes("new"));
+      if (kind == sd::Kind::put)
+         out.put(sd::dbEvents0, bytes("event"), bytes("value"));
+      else if (kind == sd::Kind::remove)
+         out.remove(sd::dbEvents0, bytes("event"));
+      else
+         out.part(sd::dbEvents0, bytes("event"), sd::Bytes{1, 0, 0});
+      return out.finish();
+   };
+   for (auto kind : {sd::Kind::put, sd::Kind::remove, sd::Kind::part})
+   {
+      for (bool serviceFirst : {false, true})
+      {
+         INFO("kind " << int(kind) << (serviceFirst ? ", after a record of service" : ""));
+         auto file = delta(kind, serviceFirst);
+         // Reading takes it: the form defines the number
+         {
+            sd::Reader  reader{file};
+            std::size_t records = 0;
+            bool        events0 = false;
+            while (auto record = reader.next())
+            {
+               ++records;
+               events0 = events0 || record->database == sd::dbEvents0;
+            }
+            CHECK(records == (serviceFirst ? 2u : 1u));
+            CHECK(events0);
+         }
+         // Applying refuses it
+         {
+            Database db(shared, base);
+            auto     session = db.startWrite(writer);
+            try
+            {
+               sd::apply(db, file);
+               FAIL("the delta was applied");
+            }
+            catch (sd::Fault& e)
+            {
+               CHECK(e.what() == refusal);
+            }
+            // (the record before it was written to the session, which the
+            // caller drops: nothing is published)
+            if (serviceFirst)
+               CHECK(value(db, DbId::service, "row") == "new");
+            CHECK(!db.kvGetRaw(DbId::writeOnly, span("event")));
+         }
+         // The store is as it was
+         Database again(shared, base);
+         auto     reading = again.startRead();
+         CHECK(value(again, DbId::service, "row") == "old");
+         CHECK(!again.kvGetRaw(DbId::writeOnly, span("event")));
+      }
+   }
+
+   // Databases 3 to 5 are the chain's state: the delta rule passes their
+   // records on to the database. (This store has no tree of an index
+   // thread yet, and says so itself; nothing of state_delta refuses.)
+   for (std::uint32_t number : {sd::dbEvents1, sd::dbEvents2, sd::dbEvents3})
+   {
+      INFO("database " << number);
+      sd::Writer out{7, 7};
+      out.put(number, bytes("event"), bytes("value"));
+      auto     file = out.finish();
+      Database db(shared, base);
+      auto     session = db.startWrite(writer);
+      try
+      {
+         auto applied = sd::apply(db, file);
+         // The index threads' databases are in the store: the row is there
+         CHECK(applied.records[0] == 1);
+         auto row = db.kvGetRaw(*sd::databaseOf(number), span("event"));
+         REQUIRE(row);
+         CHECK(std::string(row->begin(), row->end()) == "value");
+      }
+      catch (sd::Fault& e)
+      {
+         FAIL("refused as a delta: " << e.what());
+      }
+      catch (std::exception& e)
+      {
+         CHECK(std::string(e.what()) == "not a chain database");
+      }
+   }
+}
+
+// The same rule over the cases both nodes run: `refusedWhenApplied` of
+// doc/consensus/vectors/state-deltas.json (the Rust node:
+// a_delta_with_events0_is_refused_when_applied in
+// rust/node/psinode-native/tests/state_deltas.rs). Each is refused with
+// the rule's words, whatever kind its record of database 2 is and
+// whatever else it holds, and the store is as it was. (The part record's
+// row is not there: the refusal comes before the row is looked for.)
+TEST_CASE("the deltas of the vectors with events0 are refused when they are applied",
+          "[storage][psitri][state-delta][vectors]")
+{
+   namespace sd = psibase::state_delta;
+   SharedDatabase    shared(directory("delta-events0-vectors"), config,
+                            psibase::storage::open_mode::create_new);
+   auto              writer = shared.createWriter();
+   const std::string refusal =
+       "state delta: database 2 (events0) is in the delta and is no part of the chain's state";
+
+   // The state the deltas are applied to: a row in `service`
+   ConstRevisionPtr base;
+   {
+      Database db(shared, shared.emptyRevision());
+      auto     session = db.startWrite(writer);
+      put(db, DbId::service, "old", "row");
+      base = db.getModifiedRevision();
+   }
+
+   std::ifstream in{PSIBASE_STATE_DELTA_VECTORS, std::ios::binary};
+   REQUIRE(in.good());
+   const std::string   text{std::istreambuf_iterator<char>{in}, {}};
+   rapidjson::Document doc;
+   doc.Parse(text.data(), text.size());
+   REQUIRE(!doc.HasParseError());
+   REQUIRE(doc.HasMember("refusedWhenApplied"));
+   const auto unhex = [](std::string_view hex)
+   {
+      const auto digit = [](char c) -> unsigned
+      { return c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10; };
+      sd::Bytes out;
+      for (std::size_t i = 0; i + 1 < hex.size(); i += 2)
+         out.push_back(static_cast<unsigned char>(digit(hex[i]) << 4 | digit(hex[i + 1])));
+      return out;
+   };
+   // What the store holds in the databases a delta writes, by reading
+   const auto held = [&](const ConstRevisionPtr& revision)
+   {
+      Database                                               db(shared, revision);
+      auto                                                   reading = db.startRead();
+      std::vector<std::tuple<int, std::string, std::string>> rows;
+      for (auto id : {DbId::native, DbId::service, DbId::writeOnly})
+      {
+         std::vector<char> key;
+         while (auto row = db.kvGreaterEqualRaw(id, key, 0))
+         {
+            rows.emplace_back(static_cast<int>(id), std::string(row->key.begin(), row->key.end()),
+                              std::string(row->value.begin(), row->value.end()));
+            key.assign(row->key.begin(), row->key.end());
+            key.push_back(0);
+         }
+      }
+      return rows;
+   };
+   const auto before = held(base);
+   REQUIRE(before.size() == 1);
+   std::size_t cases = 0;
+   for (const auto& v : doc["refusedWhenApplied"].GetArray())
+   {
+      INFO(v["name"].GetString());
+      const auto file = unhex(v["delta"].GetString());
+      {
+         Database db(shared, base);
+         auto     session = db.startWrite(writer);
+         try
+         {
+            sd::apply(db, file);
+            FAIL_CHECK("the delta was applied");
+         }
+         catch (sd::Fault& e)
+         {
+            CHECK(e.what() == refusal);
+         }
+         CHECK(!db.kvGetRaw(DbId::writeOnly, span("e")));
+         // (the session is dropped, as the caller drops it)
+      }
+      CHECK(held(base) == before);
+      ++cases;
+   }
+   CHECK(cases >= 4);
+   // A case a node applies holds no such record, and is applied
+   bool applied = false;
+   for (const auto& v : doc["vectors"].GetArray())
+   {
+      if (std::string_view{v["name"].GetString()} != "put: a row that was not there")
+         continue;
+      Database   db(shared, base);
+      auto       session = db.startWrite(writer);
+      const auto result  = sd::apply(db, unhex(v["delta"].GetString()));
+      CHECK(result.records[0] == 1);
+      CHECK(result.records[1] == 0);
+      CHECK(result.records[2] == 0);
+      applied = true;
+   }
+   CHECK(applied);
+}
+
+// doc/consensus/state-deltas.md, section 12: a record of `native` in a
+// delta is a peer's bytes, and the node reads the row afterwards as one
+// it wrote. The row is held to the write check of the table its key names
+// (verifyNativeRowOfDelta), and the refusal is that check's own text after
+// the table. A record of another database is not looked at.
+// (Table 24, the configuration of the index threads, gets its line when
+// that table is here: it is not among the tables tried below.)
+TEST_CASE("a record of native in a delta is held to the write check of its table",
+          "[storage][psitri][state-delta][native-rows]")
+{
+   namespace sd = psibase::state_delta;
+   SharedDatabase shared(directory("delta-native-rows"), config,
+                         psibase::storage::open_mode::create_new);
+   auto           writer  = shared.createWriter();
+   auto           bytesOf = [](const auto& chars) { return sd::Bytes(chars.begin(), chars.end()); };
+   auto           keyOf   = [&](const auto& key) { return bytesOf(psio::to_key(key)); };
+   auto           packed  = [&](const auto& row) { return bytesOf(psio::to_pssz(row)); };
+   auto           chars   = [](const sd::Bytes& v)
+   { return std::span<const char>{reinterpret_cast<const char*>(v.data()), v.size()}; };
+   auto text = [](unsigned table, std::string_view why)
+   { return "state delta: native table " + std::to_string(table) + ": " + std::string(why); };
+
+   // The state the deltas are applied to: the chain's limits, and a row
+   // of a table no delta may write (put here as the node itself could)
+   const auto      configKey = keyOf(ConfigRow{}.key());
+   const sd::Bytes strayKey{0, 9, 0, 1};
+   const sd::Bytes stray{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+   ConstRevisionPtr base;
+   {
+      Database db(shared, shared.emptyRevision());
+      auto     session = db.startWrite(writer);
+      db.kvPutRaw(DbId::native, chars(configKey), chars(packed(ConfigRow{})));
+      db.kvPutRaw(DbId::native, chars(strayKey), chars(stray));
+      base = db.getModifiedRevision();
+   }
+   // What a delta leaves under `key`, and why it was refused if it was.
+   // (Nothing is published: the session is dropped, as a caller drops it.)
+   struct After
+   {
+      std::string              refusal;
+      std::optional<sd::Bytes> row;
+   };
+   auto after = [&](const sd::Bytes& file, const sd::Bytes& key, DbId in = DbId::native)
+   {
+      Database db(shared, base);
+      auto     session = db.startWrite(writer);
+      After    result;
+      try
+      {
+         sd::apply(db, file);
+      }
+      catch (sd::Fault& e)
+      {
+         result.refusal = e.what();
+      }
+      if (auto row = db.kvGetRaw(in, chars(key)))
+         result.row = sd::Bytes(row->begin(), row->end());
+      return result;
+   };
+   auto putOf = [](std::uint32_t database, const sd::Bytes& key, const sd::Bytes& value)
+   {
+      sd::Writer out{7, 7};
+      out.put(database, key, value);
+      return out.finish();
+   };
+   auto removeOf = [](std::uint32_t database, const sd::Bytes& key)
+   {
+      sd::Writer out{7, 7};
+      out.remove(database, key);
+      return out.finish();
+   };
+
+   // A row of every table a delta may write. The code is no module: it is
+   // neither admitted nor compiled when a delta brings it.
+   const std::vector<std::uint8_t> code{'n', 'o', ' ', 'm', 'o', 'd', 'u', 'l', 'e'};
+   const CodeByHashRow codeByHash{.codeHash = sha256(code.data(), code.size()), .code = code};
+   const CodeRow        codeRow{.codeNum = AccountNumber{"alice"}, .codeHash = codeByHash.codeHash};
+   const ScheduledSnapshotRow snapshot{.blockNum = 9};
+   const DeltaCommitRow       commit{.producer = AccountNumber{"prod"},
+                                     .through  = 7,
+                                     .commit   = sha256(code.data(), 2)};
+   DeltaAttestRow attest;
+   attest.changes = {ProducerChangeBlocks{3, 4}};
+   struct Row
+   {
+      unsigned    table;
+      std::string name;
+      sd::Bytes   key;
+      sd::Bytes   value;
+      // Why the row with a byte after it, and bytes of its length that
+      // are all ones, are refused, where that is not for their form
+      std::string longer = {};
+      std::string filled = {};
+   };
+   const std::vector<Row> rows = {
+       {1, "StatusRow", keyOf(statusKey()), packed(StatusRow{})},
+       {2, "CodeRow", keyOf(codeRow.key()), packed(codeRow)},
+       // (the code is the row's last member and ends where the row ends:
+       // a byte after the row is one more byte of code, of another hash)
+       {3, "CodeByHashRow", keyOf(codeByHash.key()), packed(codeByHash),
+        "CodeByHashRow has incorrect codeHash"},
+       {5, "WasmConfigRow", keyOf(WasmConfigRow{}.key(transactionWasmConfigTable)),
+        packed(WasmConfigRow{})},
+       {6, "WasmConfigRow", keyOf(WasmConfigRow{}.key(proofWasmConfigTable)),
+        packed(WasmConfigRow{})},
+       {7, "ConfigRow", configKey, packed(ConfigRow{})},
+       {12, "ScheduledSnapshotRow", keyOf(snapshot.key()), packed(snapshot)},
+       // (a row of one length, every member a number: any bytes of that
+       // length are a row, of another checkpoint and producer)
+       {25, "DeltaCommitRow", keyOf(commit.key()), packed(commit), {},
+        "DeltaCommitRow has incorrect key"},
+       {26, "DeltaAttestRow", keyOf(deltaAttestKey()), packed(attest)},
+   };
+   for (const auto& row : rows)
+   {
+      INFO("table " << row.table);
+      REQUIRE(row.key.size() > 2);
+      CHECK(static_cast<unsigned>((row.key[0] << 8) | row.key[1]) == row.table);
+      // The row is taken
+      {
+         const auto got = after(putOf(sd::dbNative, row.key, row.value), row.key);
+         CHECK(got.refusal == "");
+         CHECK(got.row == std::optional{row.value});
+      }
+      // Bytes that are not exactly its packing are not: the row cut
+      // short, no bytes, bytes that are no row, and the row with a byte
+      // after it
+      const std::string form = row.name + " has invalid format";
+      auto              cut  = row.value;
+      cut.resize(row.value.size() / 2);
+      auto longer = row.value;
+      longer.push_back(0);
+      const std::pair<sd::Bytes, std::string> wrong[] = {
+          {cut, form},
+          {sd::Bytes{}, form},
+          {sd::Bytes(row.value.size(), 0xFF), row.filled.empty() ? form : row.filled},
+          {longer, row.longer.empty() ? form : row.longer}};
+      for (const auto& [value, why] : wrong)
+      {
+         INFO("a value of " << value.size() << " bytes for one of " << row.value.size());
+         const auto got = after(putOf(sd::dbNative, row.key, value), row.key);
+         CHECK(got.refusal == text(row.table, why));
+         // (the row there, if any, is as it was)
+         CHECK(got.row == (row.table == 7 ? std::optional{row.value} : std::nullopt));
+      }
+      // The row under another key of its table is not
+      {
+         auto key = row.key;
+         key.push_back(0);
+         const auto got = after(putOf(sd::dbNative, key, row.value), key);
+         CHECK(got.refusal == text(row.table, row.name + " has incorrect key"));
+         CHECK(!got.row);
+      }
+      // Its removal is taken
+      {
+         const auto got = after(removeOf(sd::dbNative, row.key), row.key);
+         CHECK(got.refusal == "");
+         CHECK(!got.row);
+      }
+      // The same records in `service` are a service's rows, whatever
+      // their bytes
+      {
+         const auto got = after(putOf(sd::dbService, row.key, cut), row.key, DbId::service);
+         CHECK(got.refusal == "");
+         CHECK(got.row == std::optional{cut});
+      }
+   }
+
+   // What a table's write check says besides the form and the key
+   {
+      // (the code is not the code of its hash)
+      auto wrong = codeByHash;
+      wrong.code.push_back('!');
+      const auto key = keyOf(wrong.key());
+      const auto got = after(putOf(sd::dbNative, key, packed(wrong)), key);
+      CHECK(got.refusal == text(3, "CodeByHashRow has incorrect codeHash"));
+      CHECK(!got.row);
+   }
+   {
+      // (a code row under the key of another service)
+      const auto key = keyOf(codeKey(AccountNumber{"bob"}));
+      const auto got = after(putOf(sd::dbNative, key, packed(codeRow)), key);
+      CHECK(got.refusal == text(2, "CodeRow has incorrect key"));
+   }
+   {
+      ConfigRow limits;
+      limits.maxKeySize = 129;
+      const auto got    = after(putOf(sd::dbNative, configKey, packed(limits)), configKey);
+      CHECK(got.refusal == text(7, "maxKeySize too big for the storage engine"));
+      CHECK(got.row == std::optional{packed(ConfigRow{})});
+   }
+   for (auto table : {transactionWasmConfigTable, proofWasmConfigTable})
+   {
+      WasmConfigRow none;
+      none.numExecutionMemories = 0;
+      WasmConfigRow many;
+      many.numExecutionMemories = WasmConfigRow::maxExecutionMemories + 1;
+      const auto key            = keyOf(none.key(table));
+      CHECK(after(putOf(sd::dbNative, key, packed(none)), key).refusal ==
+            text(table, "numExecutionMemories too small for a service to run"));
+      CHECK(after(putOf(sd::dbNative, key, packed(many)), key).refusal ==
+            text(table, "numExecutionMemories too big"));
+   }
+
+   // The table of notifications: a put in a block gets no check, and a
+   // delta's record gets none
+   {
+      const auto key = keyOf(notifyKey(NotifyType::acceptTransaction));
+      CHECK(key[1] == 8);
+      for (const auto& value : {sd::Bytes{}, sd::Bytes{1, 2, 3}, sd::Bytes(100, 0xFF)})
+      {
+         const auto got = after(putOf(sd::dbNative, key, value), key);
+         CHECK(got.refusal == "");
+         CHECK(got.row == std::optional{value});
+      }
+      CHECK(after(removeOf(sd::dbNative, key), key).refusal == "");
+   }
+
+   // Every other table is refused, a put and a removal alike: the tables
+   // of the node's other databases, a number that was a table once (4),
+   // and numbers that are no table
+   for (unsigned table : {0u, 4u, 9u, 10u, 11u, 13u, 14u, 15u, 19u, 23u, 27u, 255u, 256u, 65535u})
+   {
+      INFO("table " << table);
+      const sd::Bytes key{static_cast<unsigned char>(table >> 8),
+                          static_cast<unsigned char>(table), 0};
+      const auto put = after(putOf(sd::dbNative, key, packed(StatusRow{})), key);
+      CHECK(put.refusal == text(table, "Unrecognized key in nativeConstrained"));
+      CHECK(!put.row);
+      CHECK(after(removeOf(sd::dbNative, key), key).refusal ==
+            text(table, "Unrecognized key in nativeConstrained"));
+      // (the two bytes alone are a key of the table)
+      const sd::Bytes prefix{key[0], key[1]};
+      CHECK(after(putOf(sd::dbNative, prefix, {}), prefix).refusal ==
+            text(table, "Unrecognized key in nativeConstrained"));
+   }
+   // (a removal does not need the row to be there to be refused, and a
+   // row that is there stays)
+   {
+      const auto got = after(removeOf(sd::dbNative, strayKey), strayKey);
+      CHECK(got.refusal == text(9, "Unrecognized key in nativeConstrained"));
+      CHECK(got.row == std::optional{stray});
+   }
+   // A key too short to name a table
+   for (const auto& key : {sd::Bytes{}, sd::Bytes{1}, sd::Bytes{0}})
+   {
+      INFO("a key of " << key.size() << " bytes");
+      const std::string refusal =
+          "state delta: native table none: Unrecognized key in nativeConstrained";
+      const auto        put     = after(putOf(sd::dbNative, key, packed(StatusRow{})), key);
+      CHECK(put.refusal == refusal);
+      CHECK(!put.row);
+      CHECK(after(removeOf(sd::dbNative, key), key).refusal == refusal);
+   }
+
+   // A part record is held to the row it leaves
+   {
+      auto part = [&](const sd::Bytes& key, const sd::Bytes& before, const sd::Bytes& value)
+      {
+         const sd::Change change{
+             .database = sd::dbNative, .key = key, .before = before, .after = value};
+         auto       file = sd::blockDelta(7, std::span{&change, 1});
+         sd::Reader reader{file};
+         auto       record = reader.next();
+         REQUIRE(record);
+         REQUIRE(record->kind == sd::Kind::part);
+         return file;
+      };
+      const auto was = packed(ConfigRow{});
+      ConfigRow  smaller;
+      smaller.maxKeySize = 64;
+      ConfigRow larger;
+      larger.maxKeySize = 129;
+      REQUIRE(packed(smaller).size() == was.size());
+      {
+         const auto got = after(part(configKey, was, packed(smaller)), configKey);
+         CHECK(got.refusal == "");
+         CHECK(got.row == std::optional{packed(smaller)});
+      }
+      {
+         const auto got = after(part(configKey, was, packed(larger)), configKey);
+         CHECK(got.refusal == text(7, "maxKeySize too big for the storage engine"));
+         CHECK(got.row == std::optional{was});
+      }
+      {
+         // (bytes that are no row at all: every byte of the last half set)
+         auto broken = was;
+         for (std::size_t i = was.size() / 2; i < was.size(); ++i)
+            broken[i] = 0xFF;
+         const auto got = after(part(configKey, was, broken), configKey);
+         CHECK(got.refusal != "");
+         CHECK(got.refusal.starts_with("state delta: native table 7: "));
+         CHECK(got.row == std::optional{was});
+      }
+      {
+         // (of a row of a table no delta may write)
+         auto changed = stray;
+         changed[3] ^= 1;
+         const auto got = after(part(strayKey, stray, changed), strayKey);
+         CHECK(got.refusal == text(9, "Unrecognized key in nativeConstrained"));
+         CHECK(got.row == std::optional{stray});
+      }
+   }
+
+   // Nothing of any of it is in the store
+   {
+      Database db(shared, base);
+      auto     reading = db.startRead();
+      for (const auto& row : rows)
+         if (row.table != 7)
+            CHECK(!db.kvGetRaw(DbId::native, chars(row.key)));
+      auto kept = db.kvGetRaw(DbId::native, chars(configKey));
+      REQUIRE(kept);
+      CHECK(sd::Bytes(kept->begin(), kept->end()) == packed(ConfigRow{}));
+   }
+}
+
+// doc/consensus/state-deltas.md, section 12, the mark of a join that did
+// not finish: a database that holds one is opened by the join alone.
+// Everything else that opens a database, and the check of the files of
+// the deltas, is refused with one text. The twin of
+// a_database_with_an_unfinished_join_is_opened_only_by_the_join in
+// rust/node/psinode-native/tests/state_deltas.rs.
+TEST_CASE("a database with an unfinished join is opened only by the join",
+          "[storage][psitri][state-delta][join-mark]")
+{
+   namespace sd = psibase::state_delta;
+   using psibase::storage::open_mode;
+   const auto database = directory("join-mark");
+   {
+      SharedDatabase made(database, config, open_mode::create_new);
+      // (the mark is at the database's directory, not the store's)
+      CHECK(made.root() == database);
+      CHECK(made.directory() == database / "state");
+   }
+   auto textOf = [](const std::filesystem::path& path)
+   {
+      std::ifstream in{path, std::ios::binary};
+      REQUIRE(in.good());
+      return std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+   };
+   Checksum256 trusted;
+   trusted.fill(0xAB);
+   sd::markJoin(database, trusted);
+   const auto mark = database / "join-unfinished";
+   CHECK(sd::joinMark(database) == mark);
+   CHECK(sd::joinIsUnfinished(database));
+   std::string line;
+   for (int i = 0; i < 32; ++i)
+      line += "AB";
+   CHECK(textOf(mark) == line + "\n");
+   const std::string text =
+       "this database holds a join by deltas that did not finish: start with --delta-sync-from "
+       "to continue it";
+   CHECK(std::string(sd::joinUnfinished) == text);
+   for (auto mode : {open_mode::read_only, open_mode::read_write, open_mode::resize,
+                     open_mode::create})
+   {
+      INFO("mode " << static_cast<int>(mode));
+      try
+      {
+         SharedDatabase opened(database, config, mode);
+         FAIL("a database with an unfinished join was opened");
+      }
+      catch (std::exception& e)
+      {
+         CHECK(e.what() == text);
+      }
+   }
+   const auto deltas = sd::deltasDirectory(database / "state");
+   try
+   {
+      sd::prune::check(deltas);
+      FAIL("the files of a database with an unfinished join were checked");
+   }
+   catch (sd::Fault& e)
+   {
+      CHECK(e.what() == text);
+   }
+   // The join opens it
+   {
+      SharedDatabase joining(database, config, open_mode::resize, SharedDatabase::ToJoin{});
+      CHECK(joining.root() == database);
+   }
+   // With no trusted head the line is `-`; putting the mark again is no
+   // error, and neither is removing one that is not there
+   sd::markJoin(database, std::nullopt);
+   CHECK(textOf(mark) == "-\n");
+   sd::unmarkJoin(database);
+   sd::unmarkJoin(database);
+   CHECK(!sd::joinIsUnfinished(database));
+   CHECK(!std::filesystem::exists(mark));
+   {
+      SharedDatabase opened(database, config, open_mode::resize);
+   }
+   CHECK_NOTHROW(sd::prune::check(deltas));
+   // A temporary database is made new below the directory it is given: a
+   // mark there is not its own
+   {
+      const auto above = directory("join-mark-above");
+      std::filesystem::create_directories(above);
+      sd::markJoin(above, std::nullopt);
+      SharedDatabase temporary(above, config, open_mode::temporary);
+      CHECK(temporary.root() == temporary.directory());
+      CHECK(temporary.root() != above);
+      CHECK(!sd::joinIsUnfinished(temporary.root()));
+   }
+}
+
 TEST_CASE("psitri persistent subjective survives while session databases reset",
           "[storage][psitri]")
 {
@@ -1452,6 +2234,149 @@ TEST_CASE("psitri clones isolate metadata, head, subjective and writer ownership
    Database cloneRead(clone, clone.getHead());
    auto     read = cloneRead.startRead();
    REQUIRE(value(cloneRead, DbId::service) == "clone");
+}
+
+// What names a block's state delta is a part of the block's entry in the
+// fork database (doc/consensus/state-deltas.md, section 6): key
+// `01 <block id> 21`, the id then the size as a little-endian u64. It is
+// written with the entry, is there after the store is opened again, and goes
+// when the entry goes.
+TEST_CASE("a block's entry holds the reference of its state delta", "[storage][psitri][layout]")
+{
+   namespace layout = psibase::storage::layout;
+   auto       path  = directory("delta-reference");
+   const auto first = blockId(1), second = blockId(2), third = blockId(3);
+   auto       idBytes = [](const Checksum256& id)
+   {
+      layout::BlockIdBytes result;
+      std::memcpy(result.data(), id.data(), result.size());
+      return result;
+   };
+   StateDeltaRef refOfFirst{}, refOfThird{};
+   for (std::size_t i = 0; i < refOfFirst.id.size(); ++i)
+   {
+      refOfFirst.id[i] = static_cast<unsigned char>(7 * i + 1);
+      refOfThird.id[i] = static_cast<unsigned char>(0xf0 - i);
+   }
+   refOfFirst.size = 295;
+   refOfThird.size = 0x0102030405060708ull;
+   auto write = [&](SharedDatabase& shared, WriterPtr writer, const Checksum256& id,
+                    const Checksum256& previous, std::string_view v,
+                    const std::optional<StateDeltaRef>& ref)
+   {
+      Database db(shared, shared.emptyRevision());
+      auto     session = db.startWrite(writer);
+      put(db, DbId::service, v);
+      StatusRow status{};
+      status.head                  = BlockInfo{};
+      status.head->header.previous = previous;
+      db.kvPut(StatusRow::db, statusKey(), status);
+      return session.writeRevision(id, ref);
+   };
+   auto part = [&](const Checksum256& id, layout::BlockPart p)
+   {
+      auto k = layout::blockPartKey(idBytes(id), p);
+      return std::string(k.begin(), k.end());
+   };
+   auto keysOf = [](psibase::storage::database& raw)
+   {
+      auto                     s   = raw.start_write_session();
+      auto                     top = s->get_top_root();
+      std::vector<std::string> keys;
+      std::vector<char>        key;
+      while (s->get_greater_equal(top, key, &key, nullptr))
+      {
+         keys.emplace_back(key.begin(), key.end());
+         key.push_back(0);
+      }
+      return keys;
+   };
+   using layout::BlockPart;
+   {
+      SharedDatabase shared(path, config, psibase::storage::open_mode::create_new);
+      auto           writer = shared.createWriter();
+      // nothing is there before the entry
+      CHECK(!shared.getDeltaRef(*writer, first));
+      write(shared, writer, first, blockId(0), "one", refOfFirst);
+      // (written with the entry: the head has not moved)
+      CHECK(shared.getDeltaRef(*writer, first) == refOfFirst);
+      // an entry without one: a block of a node that makes no deltas
+      write(shared, writer, second, first, "two", std::nullopt);
+      auto three = write(shared, writer, third, second, "three", refOfThird);
+      shared.setHead(*writer, three);
+      CHECK(shared.getDeltaRef(*writer, first) == refOfFirst);
+      CHECK(!shared.getDeltaRef(*writer, second));
+      CHECK(shared.getDeltaRef(*writer, third) == refOfThird);
+      CHECK(!shared.getDeltaRef(*writer, blockId(4)));
+      // the states are what they were
+      CHECK(shared.getRevision(*writer, first));
+      CHECK(shared.getRevision(*writer, second));
+      Database head(shared, shared.getHead());
+      auto     reading = head.startRead();
+      CHECK(value(head, DbId::service) == "three");
+   }
+   // On disk: the part is after the block's trees, and its value is the 40
+   // bytes
+   {
+      psibase::storage::database raw(path / "state", config,
+                                     psibase::storage::open_mode::read_write);
+      CHECK(keysOf(raw) == std::vector<std::string>{
+                               std::string(1, '\0'),
+                               part(first, BlockPart::light),
+                               part(first, BlockPart::objective),
+                               part(first, layout::eventIndex(0)),
+                               part(first, BlockPart::deltaRef),
+                               part(second, BlockPart::light),
+                               part(second, BlockPart::objective),
+                               part(second, layout::eventIndex(0)),
+                               part(third, BlockPart::light),
+                               part(third, BlockPart::objective),
+                               part(third, layout::eventIndex(0)),
+                               part(third, BlockPart::deltaRef),
+                               "\xffpsibase-storage-format",
+                           });
+      auto s     = raw.start_write_session();
+      auto top   = s->get_top_root();
+      auto bytes = s->get(top, layout::blockPartKey(idBytes(first), BlockPart::deltaRef));
+      REQUIRE(bytes);
+      std::vector<char> expected(refOfFirst.id.begin(), refOfFirst.id.end());
+      // 295, little-endian
+      for (int byte : {0x27, 0x01, 0, 0, 0, 0, 0, 0})
+         expected.push_back(static_cast<char>(byte));
+      CHECK(*bytes == expected);
+      // the same bytes as the packed StateDeltaRef
+      CHECK(*bytes == psio::to_pssz(refOfFirst));
+      bytes = s->get(top, layout::blockPartKey(idBytes(third), BlockPart::deltaRef));
+      REQUIRE(bytes);
+      CHECK(*bytes == psio::to_pssz(refOfThird));
+   }
+   // Opened again, the references are those written. Pruning takes an
+   // entry's reference with the entry and leaves the others.
+   {
+      SharedDatabase shared(path, config, psibase::storage::open_mode::read_write);
+      auto           writer = shared.createWriter();
+      CHECK(shared.getDeltaRef(*writer, first) == refOfFirst);
+      CHECK(!shared.getDeltaRef(*writer, second));
+      CHECK(shared.getDeltaRef(*writer, third) == refOfThird);
+      shared.removeRevisions(*writer, third);
+      CHECK(!shared.getRevision(*writer, first));
+      CHECK(!shared.getDeltaRef(*writer, first));
+      CHECK(!shared.getRevision(*writer, second));
+      CHECK(shared.getRevision(*writer, third));
+      CHECK(shared.getDeltaRef(*writer, third) == refOfThird);
+   }
+   {
+      psibase::storage::database raw(path / "state", config,
+                                     psibase::storage::open_mode::read_write);
+      CHECK(keysOf(raw) == std::vector<std::string>{
+                               std::string(1, '\0'),
+                               part(third, BlockPart::light),
+                               part(third, BlockPart::objective),
+                               part(third, layout::eventIndex(0)),
+                               part(third, BlockPart::deltaRef),
+                               "\xffpsibase-storage-format",
+                           });
+   }
 }
 
 TEST_CASE("psitri retained revision pruning preserves valid descendants", "[storage][psitri]")

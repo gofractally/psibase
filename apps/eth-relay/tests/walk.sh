@@ -1,0 +1,146 @@
+#!/bin/bash
+# The Ethereum relay's first-time walk, from the command line, on a chain
+# with the app deployed (tools/check-app runs it as its fourth check; the
+# environment is check-app's, see its header). The app has no page: its
+# first-time users are whoever sets the relay up and whoever brings proofs.
+#
+# THE ETHEREUM SIDE IS A TEST: there is no Ethereum node here. The evidence
+# is made by core's example `dev_beacon`: a beacon chain whose committee is
+# one known key 512 times and whose clock is this run's, around blocks of a
+# private development EVM saved in core/fixtures/relay-fixture.json. The BLS
+# signatures and the proofs are real and are really checked, by the
+# deployed validator, on the chain.
+#
+# Every step prints "ok" or "FAIL"; the first failure ends the run.
+set -uo pipefail
+: "${BUILD:?}" "${CHAIN:?}" "${PSIBASE_HOST:?}" "${HTTP_PORT:?}" "${APP_DIR:?}" "${LOGS:?}" "${REPO:?}"
+PSIBASE=$BUILD/rust/release/psibase
+P() { "$PSIBASE" "$@" -a "http://$PSIBASE_HOST/" --proxy "unix:$CHAIN/socket"; }
+W=$(dirname "$LOGS")/walk-eth-relay
+mkdir -p "$W" && chmod 700 "$W"
+step() { # <what> <command...>
+    local what=$1; shift
+    if "$@" >> "$LOGS/walk-steps.log" 2>&1; then echo "ok   $what"; else echo "FAIL $what (see $LOGS/walk-steps.log)"; exit 1; fi
+}
+push() { echo "$1" | P push --trace error -; }
+# The relay's state: the answer of its action getState (sent by the relay's
+# own account, which has no key on this test chain).
+state() {
+    echo '[{"sender":"ethrelay","service":"ethrelay","method":"getState","data":{}}]' | P push --trace json - 2>> "$LOGS/walk-steps.log" | python3 -c '
+import json, sys
+def walk(x):
+    if isinstance(x, dict):
+        a = x.get("action")
+        if isinstance(a, dict) and a.get("method") == "getState" and x.get("retval") is not None:
+            print(json.dumps(x["retval"])); sys.exit(0)
+        for v in x.values(): walk(v)
+    elif isinstance(x, list):
+        for v in x: walk(v)
+walk(json.load(sys.stdin)); sys.exit(1)'
+}
+
+# ---------------------------------------------------------------------------
+# WHAT A REAL NETWORK'S PRODUCERS MUST DO. A claim can name a service only
+# if its code row has the flag isVerify (2), and only `setcode` itself may
+# set it. The deploy has put the validator's code on ethrelay+255; here the
+# TEST CHAIN'S OWN AUTHORITY marks it a validator. On a network this is a
+# decision of the producers: it adds work to every node's checking of every
+# transaction that names it. Nothing in this app can do it for itself.
+# ---------------------------------------------------------------------------
+refused_before() { ! push '[{"sender":"ethrelay","service":"setcode","method":"setFlags","data":{"service":"ethrelay+255","flags":2}}]'; }
+step "the app's own account cannot make its validator usable (setcode.setFlags is refused)" refused_before
+# (On this test chain system accounts need no key, and the treasury gives
+# `setcode` the fuel its own transaction costs.)
+producers_step() {
+    bash "$REPO/tools/apps-demo/fuel.sh" "$BUILD" "$CHAIN" setcode &&
+        push '[{"sender":"setcode","service":"setcode","method":"setFlags","data":{"service":"ethrelay+255","flags":2}}]'
+}
+step "PRODUCERS' STEP: the test chain's authority sets isVerify on ethrelay+255" producers_step
+
+build_tools() { (cd "$APP_DIR" && ./build.sh relayer); }
+step "the relayer and the test beacon build" build_tools
+RELAYER=$APP_DIR/offchain/relayer/target/release/eth-relayer
+BEACON=$APP_DIR/target/release/examples/dev_beacon
+export ETH_RELAYER_SCHEMAS="ethrelay=$APP_DIR/eth-relay.app/server/service.schema.json"
+NODE_URL="http://$PSIBASE_HOST:$HTTP_PORT/"
+
+register_schema() {
+    python3 -c 'import json,sys; print(json.dumps([{"sender":"ethrelay","service":"packages","method":"setSchema","data":{"schema":json.load(open(sys.argv[1]))}}]))' \
+        "$APP_DIR/eth-relay.app/server/service.schema.json" | P push --trace error -
+}
+step "ethrelay registers its schema (packages.setSchema), so that the command line can read its state" register_schema
+accounts() {
+    rm -f "$W/relayer1.key" "$W/relayer1.pem"
+    "$PSIBASE" key generate -o "$W/relayer1.key" &&
+        (umask 077 && "$PSIBASE" key show --private --pem "$W/relayer1.key" > "$W/relayer1.pem") &&
+        P create -k "$W/relayer1.key" relayer1 && bash "$REPO/tools/apps-demo/fuel.sh" "$BUILD" "$CHAIN" relayer1
+}
+step "a relayer's account (relayer1, with its own key) exists and has fuel" accounts
+
+# The test beacon chain: slot 9000 is now.
+python3 - "$APP_DIR/core/fixtures/relay-fixture.json" "$W" <<'PY'
+import json, sys, time
+f = json.load(open(sys.argv[1])); w = sys.argv[2]
+network = {"genesis_root": "01" * 32, "genesis_time": int(time.time()) // 12 * 12 - 9000 * 12, "forks": f["network"]["forks"]}
+json.dump(network, open(w + "/network.json", "w"))
+json.dump(f["evm"], open(w + "/evm.json", "w"))
+PY
+# beacon <evm block name> <bootstrap: true|false> <out>: the test committee's proof that the block is final now.
+beacon() {
+    python3 - "$W" "$1" "$2" <<'PY' | "$BEACON" > "$3"
+import json, sys, time
+w, block, bootstrap = sys.argv[1], sys.argv[2], sys.argv[3] == "true"
+network = json.load(open(w + "/network.json")); evm = json.load(open(w + "/evm.json"))
+slot = (int(time.time()) - network["genesis_time"]) // 12 - 3
+print(json.dumps({"network": network, "block": evm[block]["block"], "slot": slot, "bootstrap": bootstrap}))
+PY
+}
+# bundle <proof file> <sender> <init|update> <with witness: true|false> <out>
+bundle() {
+    python3 - "$W" "$@" <<'PY'
+import json, sys
+w, proof, sender, method, with_witness, out = sys.argv[1:7]
+p = json.load(open(proof)); network = json.load(open(w + "/network.json"))
+if method == "init":
+    data = {"network_json": json.dumps(network), "checkpoint": p["fact"]["fact"]["beacon"], "fact_json": json.dumps(p["fact"]),
+            "history_limit": 32, "trust_slots": 57344, "live_slots": 256}
+else:
+    data = {"fact_json": json.dumps(p["fact"])}
+json.dump({"actions": [{"sender": sender, "service": "ethrelay", "method": method, "data": data}],
+           "witnesses": [p["witness"]] if with_witness == "true" else []}, open(out, "w"))
+PY
+}
+submit() { "$RELAYER" submit "$NODE_URL" "$1" "${@:2}"; }
+
+# SETTING THE RELAY UP: its own account states a checkpoint, with the proof.
+# (The account ethrelay was made without a key on this test chain, so its
+# transaction needs no signature: the relayer is given relayer1's key only
+# to have one, and the action's sender is ethrelay.)
+make_bootstrap() { beacon config true "$W/bootstrap.json" && bundle "$W/bootstrap.json" ethrelay init false "$W/init-bare.json" && bundle "$W/bootstrap.json" ethrelay init true "$W/init.json"; }
+step "the test beacon chain proves a checkpoint (SSZ branches from the block to the committee)" make_bootstrap
+bare_refused() { ! submit "$W/init-bare.json" "$W/relayer1.pem" && [ "$(state 2>/dev/null)" = "" ]; }
+step "stated WITHOUT its proof, the checkpoint is refused and the relay holds nothing" bare_refused
+step "stated WITH its proof, the checkpoint is checked by the deployed validator and the relay starts" submit "$W/init.json" "$W/relayer1.pem"
+started() {
+    state > "$W/state-1.json" && python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); p=json.load(open(sys.argv[2])); sys.exit(0 if s["checkpoint"] == p["fact"]["fact"]["beacon"] and not s["paused"] else 1)' "$W/state-1.json" "$W/bootstrap.json"
+}
+step "the relay's state names that checkpoint and is not paused (getState)" started
+
+# BRINGING A PROOF: anyone, here relayer1, moves finality forward with the
+# committee's signature (512 BLS keys aggregated, one pairing check).
+next_slot() { sleep 13; beacon deposit false "$W/update.json" && bundle "$W/update.json" relayer1 update true "$W/update-bundle.json"; }
+step "a beacon slot later, the test committee signs a newer finalized block" next_slot
+step "relayer1 submits the finality update; the validator checks the BLS signature on the chain" submit "$W/update-bundle.json" "$W/relayer1.pem"
+advanced() {
+    state > "$W/state-2.json" && python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); b=json.load(open(sys.argv[2])); sys.exit(0 if int(b["finalized_slot"]) > int(a["finalized_slot"]) and b["finalized_root"] != a["finalized_root"] else 1)' "$W/state-1.json" "$W/state-2.json"
+}
+step "the relay's finalized slot has advanced (getState)" advanced
+# Evidence may be sent again by anyone: it is the relay's state, not the
+# proof, that decides what changes. The same finality stated twice changes
+# nothing (stated with ANOTHER root for the same slot, it would freeze the
+# relay: service/src/lib.rs, update).
+replayed() {
+    submit "$W/update-bundle.json" "$W/relayer1.pem" && state > "$W/state-3.json" &&
+        python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); b=json.load(open(sys.argv[2])); sys.exit(0 if (a["finalized_slot"], a["finalized_root"], a["paused"]) == (b["finalized_slot"], b["finalized_root"], False) else 1)' "$W/state-2.json" "$W/state-3.json"
+}
+step "the same proof sent again changes nothing: finality is where it was and the relay is not paused" replayed

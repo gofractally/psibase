@@ -65,10 +65,13 @@ rand = "0.9"
 # T26: a snapshot file may be gzip (`psibase create-snapshot --gzip`), and
 # load_snapshot.rs reads it. Already in the lock file (psinode-difftest).
 flate2 = "1.0"
+# The body of POST /native/admin/keys/prove is read member by member
+# (producer.rs); the tests read JSON records.
+serde_json = "1.0"
 
 [dev-dependencies]
 # Reads the recordings and snapshot files of the C++ captures.
 psinode-difftest = { path = "../psinode-difftest" }
 tempfile = "3.10"
-# The record of psinode-options/capture/config_check.py is JSON (tests/cli.rs).
-serde_json = "1.0"
+# The test service of tests/delta_join.rs is written as text.
+wat = "=1.263.0"

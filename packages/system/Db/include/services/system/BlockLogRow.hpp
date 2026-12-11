@@ -15,6 +15,7 @@ namespace SystemService
    // The stored block (doc/consensus/block-sections.md, section 11)
    //
    //   row  = 01  le32(n) header  proofHash(32)  part part part
+   //              [ failedEvents  [ deltaCommits ] ]
    //   part = 00 | 01 le32(n) bytes | 02 le32(n) le32(m) bytes
    //
    // The three parts are the block's transactions, its subjective data and
@@ -22,9 +23,24 @@ namespace SystemService
    // inflated. Nothing here inflates or decodes a part: the header is plain
    // and each part says how long it is.
    //
-   // NOT CALLED YET. Rows of this form are not on head. blockLogHeaderSlice
-   // below is what the block log's headers are read through, and its body
-   // becomes a call to storedRowHeaderSlice when they are.
+   // A FOURTH AND A FIFTH PART may follow the proofs
+   // (doc/consensus/delta-set-attestation.md, section 9, "The stored
+   // block row"):
+   //
+   // 1. A row ends after the proofs part, after the failed events part,
+   //    or after the commits part. Nothing follows the last part.
+   // 2. The failed events part (the block's record of failed index
+   //    events) is `01 le32(n) bytes` or, only when the commits part
+   //    follows, `00`: the block has no record. A row that ends with
+   //    that `00` is not a stored block.
+   // 3. The commits part (the commits to delta sets the block includes)
+   //    is `01 le32(n) bytes`, and the bytes are exactly the PSSZ of a
+   //    list of commits that has at least one. Any other first byte
+   //    there is refused.
+   // 4. Neither is ever deflated.
+   //
+   // This is the form of every row of the block log. blockLogHeaderSlice
+   // below is what the block log's headers are read through.
    // ------------------------------------------------------------------
 
    struct StoredRowPart
@@ -44,13 +60,19 @@ namespace SystemService
       std::span<const char> header;
       // transactions, subjective data, proofs
       std::array<StoredRowPart, 3> parts;
+      // The record of failed index events, if the block has one
+      std::optional<StoredRowPart> failedEvents;
+      // The commits to delta sets, if the block includes any
+      std::optional<StoredRowPart> deltaCommits;
    };
 
    /// The layout of a stored block's row, or nothing if the bytes are not
    /// one: another form byte (a block's PSSZ, as rows were before, among
    /// them), a row that ends in the middle of anything, a part of an
-   /// unknown kind, bytes after the last part. What is inside the header
-   /// and the parts is not looked at.
+   /// unknown kind, bytes after the last part. A row ends after its proofs
+   /// part, after the failed events part, or after the commits part (the
+   /// rule is above). What is inside the header and the parts is not
+   /// looked at.
    inline std::optional<StoredRow> readStoredRow(std::span<const char> row)
    {
       std::size_t pos  = 0;
@@ -105,8 +127,67 @@ namespace SystemService
          pos += bytes;
          part.stored = static_cast<std::uint32_t>(pos - start);
       }
+      // One of the two parts that may follow the proofs: `01 le32(n)
+      // bytes`.
+      auto asItIs = [&](StoredRowPart& part)
+      {
+         const auto start = pos;
+         part.kind        = 1;
+         ++pos;
+         if (!le32(part.size) || left() < part.size)
+            return false;
+         pos += part.size;
+         part.stored = static_cast<std::uint32_t>(pos - start);
+         return true;
+      };
       if (left() != 0)
-         return std::nullopt;
+      {
+         // The failed events: the record, or `00` when only the commits
+         // follow.
+         const auto kind = static_cast<std::uint8_t>(row[pos]);
+         if (kind == 1)
+         {
+            StoredRowPart part;
+            if (!asItIs(part))
+               return std::nullopt;
+            result.failedEvents = part;
+         }
+         else if (kind == 0)
+         {
+            ++pos;
+            // A row does not end with it.
+            if (left() == 0)
+               return std::nullopt;
+         }
+         else
+         {
+            return std::nullopt;
+         }
+      }
+      if (left() != 0)
+      {
+         // The commits: as they are, and the last. THE BYTES ARE EXACTLY
+         // THE PSSZ OF A LIST OF COMMITS THAT HAS AT LEAST ONE
+         // (doc/consensus/delta-set-attestation.md, section 9, rule 3:
+         // the test the node applies, so the two readers are one test):
+         // they are read as that list, and must be what packing the list
+         // gives. No bytes, a table of no length, a commit with a place
+         // after its last member, bytes after the last commit: refused.
+         const auto    start = pos;
+         StoredRowPart part;
+         if (static_cast<std::uint8_t>(row[pos]) != 1 || !asItIs(part) || left() != 0)
+            return std::nullopt;
+         const auto bytes = row.subspan(start + 5, part.size);
+         using Commits    = std::vector<psibase::DeltaCommit>;
+         if (!psio::validate_pssz<Commits>(bytes).ok())
+            return std::nullopt;
+         const auto commits = psio::from_pssz<Commits>(psio::trusted{bytes});
+         const auto packed  = psio::to_pssz(commits);
+         if (commits.empty() || packed.size() != bytes.size() ||
+             std::memcmp(packed.data(), bytes.data(), bytes.size()) != 0)
+            return std::nullopt;
+         result.deltaCommits = part;
+      }
       return result;
    }
 
@@ -159,33 +240,15 @@ namespace SystemService
    /// rest of the row never enters a service's memory, and no service is
    /// given rows at all (gofractally/psibase#2446).
    ///
-   /// Today a row is a packed `psibase::Block`: four bytes that say how long
-   /// its fixed part is, then in that part where the header begins and
-   /// where the transactions begin, both counted from the fixed part's
-   /// first byte. The header is what lies between the two.
-   ///
-   /// THE SWITCH, when rows are stored blocks: the body becomes
-   /// `return storedRowHeaderSlice(prefix, rowSize);`, blockLogHeaderPrefix
-   /// becomes storedRowHeaderPrefix, and nothing else changes. (The sizes
-   /// of a row's three parts are then there to hand out as well, from
-   /// readStoredRow's rules, without reading any part.)
-   inline constexpr std::uint32_t blockLogHeaderPrefix = 12;
+   /// A row is a stored block (above): the header is at bytes 5 to 5 + n,
+   /// n in bytes 1 to 5, plain in every form of the row. (The sizes of a
+   /// row's three parts are there to hand out as well, by readStoredRow's
+   /// rules, without reading any part.)
+   inline constexpr std::uint32_t blockLogHeaderPrefix = storedRowHeaderPrefix;
    inline std::optional<RowSlice> blockLogHeaderSlice(std::span<const char> prefix,
                                                       std::uint64_t         rowSize)
    {
-      if (prefix.size() < blockLogHeaderPrefix)
-         return std::nullopt;
-      std::uint64_t fixed        = detail::le32(prefix, 0);
-      std::uint64_t header       = detail::le32(prefix, 4);
-      std::uint64_t transactions = detail::le32(prefix, 8);
-      if (fixed < 8 || header < fixed)
-         return std::nullopt;
-      std::uint64_t begin = 4 + header;
-      // A block without transactions has nothing after its header
-      std::uint64_t end = transactions > header ? 4 + transactions : rowSize;
-      if (begin > end || end > rowSize)
-         return std::nullopt;
-      return RowSlice{static_cast<std::uint32_t>(begin), static_cast<std::uint32_t>(end - begin)};
+      return storedRowHeaderSlice(prefix, rowSize);
    }
 
    /// The header bytes of a row that is in memory (a test's; a service is

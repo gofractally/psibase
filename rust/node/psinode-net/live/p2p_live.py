@@ -299,7 +299,7 @@ class Live:
         blocks = self.transcript_blocks(transcript)
         numbers = [n for n, _ in blocks]
         self.check(len(blocks) > 0 and numbers == list(range(2, 2 + len(blocks))),
-                   'received %d BlockMessages, numbers %s..%s, in order with no gap'
+                   'received %d blocks (whole or as parts), numbers %s..%s, in order with no gap'
                    % (len(blocks), numbers[0] if numbers else '-', numbers[-1] if numbers else '-'))
         # The ids a itself logged (its whole log: the chain from genesis).
         whole = self.log_from(a, 0)

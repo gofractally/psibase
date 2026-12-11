@@ -43,6 +43,22 @@ pub mod tables {
         /// 0, or the issuance is cancelled and this is the time
         /// (seconds) from which anyone may sweep what is left of it.
         pub cancelled: u32,
+        /// THE TOKEN'S PUBLIC TOTALS (`tokens_core::stats`,
+        /// gofractally/psibase#2470), written with each movement that
+        /// counts. Transfers (the funds became another account's) and
+        /// their volume; custody moves (the same account's, into or out
+        /// of another's keeping) and theirs; each volume as the two
+        /// halves of a 128-bit number.
+        pub transfers: u64,
+        pub volume_hi: u64,
+        pub volume_lo: u64,
+        pub moves: u64,
+        pub moved_hi: u64,
+        pub moved_lo: u64,
+        /// The accounts whose own balance of the token is not zero.
+        pub holders: u32,
+        /// The day (days since 1970) of the last movement that counted.
+        pub day: u16,
     }
     impl TokenRecord {
         /// From a symbol to the token it is on.

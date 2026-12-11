@@ -4,6 +4,7 @@
 #include <catch2/catch_all.hpp>
 #include <psibase/DefaultTestChain.hpp>
 #include <psibase/nativeTables.hpp>
+#include <psibase/testerApi.hpp>
 #include <psibase/verifier.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthAny.hpp>
@@ -14,6 +15,7 @@
 #include <services/system/Transact.hpp>
 #include <services/user/Nft.hpp>
 
+#include <map>
 #include <set>
 
 using namespace SystemService;
@@ -1076,6 +1078,61 @@ TEST_CASE("auth-sig: accounts by recovery partner, paginated")
                .unfreeze(frozen, list[2].node.recoveryRequests[0].id)
                .succeeded());
    CHECK(waiting(f.partner).empty());
+}
+
+// WHAT AN ACCOUNT COSTS THE CHAIN'S STATE (gofractally/psibase#2476): its
+// record, and a row of each of three indexes: by its active key, by its
+// recovery partner and by the partner it waits for (the account that made
+// or invited an account is its recovery partner, and finds its accounts
+// through the last two). The index by owner key is gone, with the query
+// that was all that read it.
+TEST_CASE("auth-sig: an account is its record and three index rows")
+{
+   Fixture f;
+   // Every row of auth-sig's table of accounts, by its key: the index a
+   // row is of, and the bytes of its key and value.
+   struct Rows
+   {
+      std::map<int, int> count;
+      std::size_t        bytes = 0;
+   };
+   auto rows = [&]
+   {
+      Rows result;
+      auto prefix = psibase::tablePrefix(AuthService::service, 0);
+      auto key    = prefix;
+      while (auto value = f.t.kvGreaterEqualRaw(DbId::service, key, prefix.size()))
+      {
+         key.resize(psibase::tester::raw::getKey(nullptr, 0));
+         psibase::tester::raw::getKey(key.data(), key.size());
+         ++result.count[static_cast<unsigned char>(key[prefix.size()])];
+         result.bytes += key.size() + value->size();
+         key.push_back(0);
+      }
+      return result;
+   };
+   auto before = rows();
+   Key  owner, active;
+   f.create(AccountNumber{"bobbobbob"}, owner, active);
+   auto after = rows();
+   CHECK(after.count[0] == before.count[0] + 1);
+   CHECK(after.count[1] == before.count[1] + 1);
+   CHECK(after.count[2] == before.count[2] + 1);
+   CHECK(after.count[3] == before.count[3] + 1);
+   CHECK(after.count.size() == 4);
+   INFO("bytes of key and value for one account with two keys: " << after.bytes - before.bytes);
+   // (With two keys and a recovery partner: 442, of which the two partner
+   // indexes are 39 bytes each. It was 505 with the index by owner key, 63
+   // bytes more.)
+   CHECK(after.bytes - before.bytes <= 442);
+   // The partner's two lookups are there; the query by owner key is not.
+   auto fields = f.t.post(AuthService::service, "/graphql",
+                          GraphQLBody{std::string("{ __schema { queryType { fields { name } } } }")});
+   auto text   = std::string(fields.body.begin(), fields.body.end());
+   CHECK(text.find("\"accWithKey\"") != std::string::npos);
+   for (auto query : {"accountsByPartner", "requestsForPartner"})
+      CHECK(text.find(std::string("\"") + query + "\"") != std::string::npos);
+   CHECK(text.find("\"accWithOwnerKey\"") == std::string::npos);
 }
 
 TEST_CASE("auth-sig: the active key cannot reach a control action through another route")

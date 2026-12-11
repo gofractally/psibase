@@ -485,6 +485,18 @@ fn there_and_back_through_the_real_relay(_chain: psibase::Chain) -> Result<(), p
     assert_eq!((net.issued(B, wt), net.in_pool(B, wt), net.supply(B, wt)), (1150, 0, 1150));
     assert_eq!(net.in_deposit(B, bob(), wt), 550);
     net.check();
+
+    // THE TOTALS, as anybody reads them: three transfers of 1550 left A for
+    // B and one of 400 came back; on B the same, seen from there. One row a
+    // (network, token), counted when a transfer leaves and when it is
+    // received (the second carry of one message counted nothing).
+    let totals = |on: usize, of: usize| net.query(on, &format!(r#"totals(chain: "{}") {{ token sent sentUnits received receivedUnits returned returnedUnits }}"#, hex(&net.id(of))))["totals"].clone();
+    assert_eq!(totals(A, B), serde_json::json!([{ "token": t, "sent": "3", "sentUnits": "1550", "received": "1", "receivedUnits": "400", "returned": "0", "returnedUnits": "0" }]));
+    assert_eq!(totals(B, A), serde_json::json!([{ "token": wt, "sent": "1", "sentUnits": "400", "received": "3", "receivedUnits": "1550", "returned": "0", "returnedUnits": "0" }]));
+    // The day's figures are of the day of the last crossing, by block time.
+    let today = net.query(B, &format!(r#"totals(chain: "{}") {{ day receivedThatDay receivedUnitsThatDay }}"#, hex(&net.id(A))))["totals"][0].clone();
+    // (The tester's chain starts its clock at 1970: the day is whatever that makes it, and all three were on it.)
+    assert_eq!((today["receivedThatDay"].as_str(), today["receivedUnitsThatDay"].as_str()), (Some("3"), Some("1550")));
     Ok(())
 }
 
@@ -637,7 +649,7 @@ impl Net {
         let (from, to, channel) = (&self.chains[of], &self.chains[on], self.channels[&(on, of)]);
         from.produce_to(from.checkpoint_after(from.head()));
         let proof = relay_testing::name_proof(from, to, channel).expect("the name event, proven");
-        let naming = relay::Wrapper::pack_from(mallory()).setName(channel, proof.checkpoint.clone(), proof.events.clone(), proof.event.serial, proof.event.time, proof.event.name.clone());
+        let naming = relay::Wrapper::pack_from(mallory()).setName(channel, proof.checkpoint.clone(), proof.events.clone(), proof.event.serial, proof.event.time, proof.event.name.clone(), proof.event.profile.clone());
         assert_eq!(to.post(&proof.proofs, vec![naming]).error_text(), None);
     }
     /// The token's issuer on chain `on` names it, in the token ledger.

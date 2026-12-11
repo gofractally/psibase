@@ -2,7 +2,7 @@
 
 use crate::{
     AccountNumber, Action, BlockHeader, BlockHeaderAuthAccount, BlockInfo, BlockNum, Checksum256,
-    Claim, DbId, JointConsensus, MethodNumber, MicroSeconds,
+    Claim, DbId, DeltaSetRef, JointConsensus, MethodNumber, MicroSeconds,
 };
 use async_graphql::{InputObject, SimpleObject};
 
@@ -42,8 +42,79 @@ pub const USAGE_TABLE: NativeTable = 20;
 pub const USAGE_CONFIG_TABLE: NativeTable = 21;
 pub const SOCKET_IDENTITY_TABLE: NativeTable = 22;
 pub const RUN_ORIGIN_TABLE: NativeTable = 23;
+/// [`IndexConfigRow`]: objective, in the `native` database.
+pub const INDEX_CONFIG_TABLE: NativeTable = 24;
+
+/// [`DeltaCommitRow`]: objective, in the `native` database
+/// (doc/consensus/delta-set-attestation.md, C3).
+pub const DELTA_COMMIT_TABLE: NativeTable = 25;
+/// [`DeltaAttestRow`]: objective, in the `native` database.
+pub const DELTA_ATTEST_TABLE: NativeTable = 26;
 
 pub const NATIVE_TABLE_PRIMARY_INDEX: NativeIndex = 0;
+
+/// The key of a producer's commit to the delta set at a checkpoint: the
+/// table (2 bytes), the index (1 byte), the checkpoint (4 bytes) and the
+/// producer (8 bytes), every number big-endian as keys are: 15 bytes. The
+/// rows of one checkpoint are together, in the order of the producers'
+/// numbers, and the checkpoints are in order.
+pub fn delta_commit_key(through: BlockNum, producer: AccountNumber) -> (NativeTable, NativeIndex, BlockNum, AccountNumber) {
+    (DELTA_COMMIT_TABLE, NATIVE_TABLE_PRIMARY_INDEX, through, producer)
+}
+
+/// What every key of a commit begins with (3 bytes).
+pub fn delta_commit_prefix() -> (NativeTable, NativeIndex) {
+    (DELTA_COMMIT_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
+
+pub fn delta_attest_key() -> (NativeTable, NativeIndex) {
+    (DELTA_ATTEST_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
+
+/// A commit a block included (`Block::deltaCommits`), without its proof:
+/// what a reveal is counted against. Written by the node when it applies
+/// the block, never by a service; removed by the block that reveals a set
+/// at or after `through`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[psio(definition_will_not_change)]
+pub struct DeltaCommitRow {
+    pub producer: AccountNumber,
+    pub through: BlockNum,
+    pub commit: Checksum256,
+}
+
+/// Blocks `first` to `last`, each of which left a change of the producers
+/// pending (the state after it has `consensus.next`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[psio(definition_will_not_change)]
+pub struct ProducerChangeBlocks {
+    pub first: BlockNum,
+    pub last: BlockNum,
+}
+
+/// What the chain knows of attested delta sets besides the commits: the
+/// set revealed last and the block that revealed it, the set attested
+/// last (C8) and the block that revealed that one, and the blocks that
+/// are within a change of the producers (C9: no commit for such a block
+/// is valid). Written by the node, never by a service. Absent until a
+/// block is within a change or reveals a set.
+///
+/// `attested` follows `revealed` in the first block whose `commitNum`,
+/// as the node sets it when it starts the block, is at least
+/// `revealedAt`: so the state of any block names the newest set that is
+/// attested in that block's chain, at most one block late.
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct DeltaAttestRow {
+    pub revealed: Option<DeltaSetRef>,
+    /// The block whose header revealed `revealed` (0 with none).
+    pub revealedAt: BlockNum,
+    pub attested: Option<DeltaSetRef>,
+    /// The block whose header revealed `attested` (0 with none).
+    pub attestedAt: BlockNum,
+    /// In order, none touching the next. Those that end at or before a
+    /// revealed checkpoint are dropped by the block that reveals it.
+    pub changes: Vec<ProducerChangeBlocks>,
+}
 
 pub fn status_key() -> (NativeTable, NativeIndex) {
     (STATUS_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
@@ -333,6 +404,12 @@ impl CodeRow {
     /// The service may be named in the call that changes the run mode to
     /// callback mode (`runModeCallback`).
     pub const ALLOW_CALLBACK_MODE: u64 = 1u64 << 3;
+    /// An index service that cannot fail (events.md PB-E12; index threads
+    /// prototype, `rust/node/psinode-native/INDEX-THREADS.md`): its index
+    /// requests run without a limit, are never in the record of failed
+    /// events, and it may report its thread's root (`indexSetRoot`). Read
+    /// by the node from the row; not a flag the service's code is given.
+    pub const INDEX_CANNOT_FAIL: u64 = 1u64 << 4;
     pub const IS_REPLACEMENT: u64 = 1u64 << 32;
     pub fn key(&self) -> (NativeTable, NativeIndex, AccountNumber) {
         (CODE_TABLE, NATIVE_TABLE_PRIMARY_INDEX, self.codeNum)
@@ -482,6 +559,60 @@ pub struct ProducerChangeFinality {
     pub confirm: Vec<u8>,
 }
 
+/// A block that reveals a delta set, with what proves it irreversible to
+/// someone who knows the producers of that block: a row of
+/// [`DbId::DeltaReveal`], under the key `reveal`
+/// (`doc/consensus/delta-set-attestation.md`, rule L1 and section 10).
+///
+/// * `reveal`: the block whose header has `deltaSet`; `through` and `id`
+///   are that member's.
+/// * `headers`: the headers of the blocks `reveal ..= proven`, in order,
+///   each `pssz(BlockHeader)` with `authCode` absent (the bytes a block's
+///   id is the hash of); each names the id of the one before it as
+///   `previous`. Empty until the node has the proof.
+/// * `proofKind` [`DeltaRevealRecord::NONE`]: the node has no proof yet
+///   (or the reveal is inside a change of the producers, of which none is
+///   kept). [`DeltaRevealRecord::END_SIGNATURE`]: the producers are CFT;
+///   the last header's `commitNum` is at least `reveal` and `proof` is
+///   that block's signature by its producer.
+///   [`DeltaRevealRecord::BLOCK_CONFIRM`]: the producers are BFT; `proof`
+///   is the `BlockConfirm` of the last header's block.
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct DeltaRevealRecord {
+    pub reveal: BlockNum,
+    pub through: BlockNum,
+    pub id: Checksum256,
+    pub headers: Vec<Vec<u8>>,
+    pub proofKind: u8,
+    pub proof: Vec<u8>,
+}
+
+impl DeltaRevealRecord {
+    pub const DB: DbId = DbId::DeltaReveal;
+    /// No proof is held.
+    pub const NONE: u8 = 0;
+    /// `proof` is the signature of the last header's block.
+    pub const END_SIGNATURE: u8 = 1;
+    /// `proof` is the `BlockConfirm` of the last header's block.
+    pub const BLOCK_CONFIRM: u8 = 2;
+}
+
+/// What a node gives a node that joins by an attested delta set
+/// (`doc/consensus/delta-set-attestation.md`, section 5, steps 1 and 2):
+///
+/// * `changes`: every header that starts, commits or ends a change of
+///   the producers from the chain's first block to before the reveal, in
+///   order: each a `SignedBlock` without transactions, with the block's
+///   signature and the `BlockConfirm` the node holds for it, and with
+///   `authCode` where the header has it (the verify services of the
+///   producers it brings in).
+/// * `reveal`: the record of the revealing block.
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct DeltaSetProof {
+    pub changes: Vec<Vec<u8>>,
+    pub reveal: DeltaRevealRecord,
+}
+
 impl ProducerChangeRecord {
     pub const DB: DbId = DbId::ProducerChange;
     /// `proof` is the `end` block's signature.
@@ -494,6 +625,73 @@ impl ProducerChangeRecord {
 pub struct StateChecksum {
     pub serviceRoot: Checksum256,
     pub nativeRoot: Checksum256,
+    /// The roots of the `events` databases of index threads 1 to 3 (the
+    /// owner, 2026-12-09: "Add the events databases to the signed state
+    /// checksum, yes"). Absent when all three are empty, and only then
+    /// ([`StateChecksum::is_canonical`]): a chain that makes no index
+    /// request signs the bytes it signed before. `events0` (`writeOnly`)
+    /// is not covered: it is not the same on every node.
+    pub eventsRoots: Option<EventsRoots>,
+    /// What names the state delta of the block this is the state of
+    /// (`doc/consensus/state-deltas.md`, section 6a): what the header of
+    /// the next block carries as `previousDelta`. A state does not hold
+    /// it, so a snapshot carries it here, under the producers'
+    /// signatures. Present on every chain whose headers carry
+    /// `previousDelta`, which is every chain a node runs; a node refuses
+    /// a snapshot without it.
+    pub headDelta: Option<crate::StateDeltaRef>,
+}
+
+/// The `KvMerkle` root of every row of each `events` database, as
+/// `serviceRoot` is of `service`, in the order of the threads. Every row
+/// the state holds counts: an erased row of the table of failed events
+/// ([`FailedIndexEventRow::is_erased`]) is state until a block removes it.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[psio(definition_will_not_change)]
+pub struct EventsRoots {
+    pub events1: Checksum256,
+    pub events2: Checksum256,
+    pub events3: Checksum256,
+}
+
+impl StateChecksum {
+    /// The checksum of a state whose `events` databases are empty.
+    pub fn without_events(serviceRoot: Checksum256, nativeRoot: Checksum256) -> StateChecksum {
+        StateChecksum { serviceRoot, nativeRoot, eventsRoots: None, headDelta: None }
+    }
+
+    /// The checksum of a state whose `events` databases have these roots
+    /// and (in the same order) these many rows: `eventsRoots` is absent
+    /// when there is no row at all.
+    pub fn with_events(
+        serviceRoot: Checksum256,
+        nativeRoot: Checksum256,
+        roots: [Checksum256; 3],
+        rows: [u64; 3],
+    ) -> StateChecksum {
+        let [events1, events2, events3] = roots;
+        StateChecksum {
+            serviceRoot,
+            nativeRoot,
+            eventsRoots: (rows != [0, 0, 0]).then_some(EventsRoots { events1, events2, events3 }),
+            headDelta: None,
+        }
+    }
+
+    /// This checksum, of the state of a block whose state delta
+    /// `headDelta` names.
+    pub fn with_head_delta(mut self, headDelta: Option<crate::StateDeltaRef>) -> StateChecksum {
+        self.headDelta = headDelta;
+        self
+    }
+
+    /// The one form of a state's checksum: `eventsRoots` is not there
+    /// with the three roots of empty databases. A checksum that is not
+    /// canonical is refused wherever one is taken from outside.
+    pub fn is_canonical(&self) -> bool {
+        let empty = crate::KvMerkle::new().root();
+        !matches!(&self.eventsRoots, Some(roots) if roots.events1 == empty && roots.events2 == empty && roots.events3 == empty)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
@@ -1121,6 +1319,81 @@ impl WasmConfigRow {
     pub const MAX_HANDLES: u32 = 64;
 }
 
+/// What a chain sets for its index threads
+/// (`rust/node/psinode-native/INDEX-THREADS.md`). One row of the `native`
+/// database, table [`INDEX_CONFIG_TABLE`] (24), key [`index_config_key`].
+///
+/// A row of its own, and not members at the end of [`ConfigRow`]: a
+/// service that reads `ConfigRow` with an older form of it, changes a
+/// member and writes it back would drop them.
+///
+/// Absent: [`IndexConfigRow::default`] (7, 1,000, no root service). The
+/// node checks the row when it is written, whoever writes it, and reads
+/// it at the start of each block: a change holds from the next block.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[psio(definition_will_not_change)]
+pub struct IndexConfigRow {
+    /// The most index requests a transaction may make to the index thread
+    /// of the services that cannot fail (thread
+    /// [`IndexConfigRow::CANNOT_FAIL_INDEX_THREAD`]). The transaction
+    /// that makes one more fails.
+    pub maxCannotFailEventsPerTransaction: u32,
+    /// The most a block may make. A producer puts off the transaction
+    /// that would pass it; a block that passes it is not valid.
+    pub maxCannotFailEventsPerBlock: u32,
+    /// The index service whose root is the header's `eventMerkleRoot`
+    /// (the owner, 2026-12-09: "native can read the root of the tree and
+    /// store it in the block header"); account 0 for none. With it named,
+    /// at the end of every block the node calls its action
+    /// `endBlock(blockNum, blockTime)` on the index thread of the services
+    /// that cannot fail, and the header takes the last root the service
+    /// reported in the block (`indexSetRoot`), or 32 zero bytes. Naming a
+    /// service here trusts it as the flag [`CodeRow::INDEX_CANNOT_FAIL`]
+    /// does: nothing limits what `endBlock` does. None: the header's root
+    /// is what the status row holds, as before.
+    pub eventRootService: AccountNumber,
+}
+
+impl IndexConfigRow {
+    pub const DB: DbId = DbId::Native;
+    /// The index thread of the index services that cannot fail
+    /// ([`CodeRow::INDEX_CANNOT_FAIL`]): only they are indexed there, and
+    /// they nowhere else.
+    pub const CANNOT_FAIL_INDEX_THREAD: u32 = 1;
+    /// The owner's, 2026-12-08.
+    pub const DEFAULT_CANNOT_FAIL_EVENTS_PER_TRANSACTION: u32 = 7;
+    /// The owner's, 2026-12-09: "1000 is fine."
+    pub const DEFAULT_CANNOT_FAIL_EVENTS_PER_BLOCK: u32 = 1000;
+    /// The most bytes of value an index request to the thread of the
+    /// services that cannot fail may have (the owner, 2026-12-09: "value
+    /// size of 1024"). A request with more fails its transaction. A
+    /// constant, not in the row.
+    pub const MAX_CANNOT_FAIL_EVENT_VALUE: u32 = 1024;
+
+    pub fn key(&self) -> (NativeTable, NativeIndex) {
+        index_config_key()
+    }
+
+    /// The root service, if the chain names one.
+    pub fn root_service(&self) -> Option<AccountNumber> {
+        (self.eventRootService.value != 0).then_some(self.eventRootService)
+    }
+}
+
+impl Default for IndexConfigRow {
+    fn default() -> Self {
+        IndexConfigRow {
+            maxCannotFailEventsPerTransaction: Self::DEFAULT_CANNOT_FAIL_EVENTS_PER_TRANSACTION,
+            maxCannotFailEventsPerBlock: Self::DEFAULT_CANNOT_FAIL_EVENTS_PER_BLOCK,
+            eventRootService: AccountNumber::new(0),
+        }
+    }
+}
+
+pub fn index_config_key() -> (NativeTable, NativeIndex) {
+    (INDEX_CONFIG_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
+
 impl Default for ConfigRow {
     fn default() -> Self {
         ConfigRow {
@@ -1391,5 +1664,74 @@ impl RunOriginRow {
     pub const DB: DbId = DbId::NativeSession;
     pub fn key(&self) -> (NativeTable, NativeIndex, u64) {
         run_origin_key(self.run)
+    }
+}
+
+/// Table 0 of an `events` database (`DbId::events`): the index requests of
+/// a block that were not indexed, one row for each bit set in the block's
+/// record of failed events (`rust/node/psinode-native/INDEX-THREADS.md`).
+/// Written by the node, in the database of the thread the request was for;
+/// a service reads it and cannot write it. Everything in a row follows from
+/// the block.
+///
+/// A row is erased [`FAILED_INDEX_EVENT_LIFETIME`] after its block: from
+/// then on no read by a service returns it, on any node, whether or not
+/// the node has dropped it from its store yet.
+pub const FAILED_INDEX_EVENT_TABLE: NativeTable = 0;
+
+/// How long a row of the table of failed events can be read: one hour of
+/// block time, in microseconds. A row is erased for a block whose time is
+/// more than this after the time of the row's block. The same on every
+/// node: it decides what a service reads.
+pub const FAILED_INDEX_EVENT_LIFETIME: i64 = 3_600_000_000;
+
+/// How many erased rows of the table of failed events a block removes
+/// from one `events` database, besides
+/// [`FAILED_INDEX_EVENT_REMOVALS_PER_FAILURE`] for each row the block
+/// itself added to that table. The removals are writes of the block, the
+/// same on every node (INDEX-THREADS.md, "The table of failed events").
+pub const FAILED_INDEX_EVENT_REMOVALS: u64 = 64;
+/// See [`FAILED_INDEX_EVENT_REMOVALS`]: a block that adds rows removes
+/// twice as many more, so a table that is filled fast is emptied as fast.
+pub const FAILED_INDEX_EVENT_REMOVALS_PER_FAILURE: u64 = 2;
+
+/// The table is under account 0 (8 zero bytes): the rows of an `events`
+/// database are each under the account of the index service that wrote
+/// them, and no service has account 0.
+pub fn failed_index_event_prefix() -> (AccountNumber, NativeTable, NativeIndex) {
+    (AccountNumber::new(0), FAILED_INDEX_EVENT_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
+pub fn failed_index_event_key(
+    blockNum: BlockNum,
+    eventNum: u32,
+) -> (AccountNumber, NativeTable, NativeIndex, BlockNum, u32) {
+    (AccountNumber::new(0), FAILED_INDEX_EVENT_TABLE, NATIVE_TABLE_PRIMARY_INDEX, blockNum, eventNum)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct FailedIndexEventRow {
+    pub blockNum: BlockNum,
+    /// The time of the block: what the row's erasure is counted from.
+    pub blockTime: crate::BlockTime,
+    /// The event's number in its block.
+    pub eventNum: u32,
+    /// The index service the request was for.
+    pub service: AccountNumber,
+    /// The service that made the request.
+    pub emitter: AccountNumber,
+    pub key: Vec<u8>,
+    /// The request's value; `None` for a tombstone.
+    pub value: Option<Vec<u8>>,
+    /// The gas the request stated.
+    pub gas: u64,
+}
+
+impl FailedIndexEventRow {
+    /// Whether the row is erased for a block of time `now`.
+    pub fn is_erased(&self, now: crate::BlockTime) -> bool {
+        now.ticks() - self.blockTime.ticks() > FAILED_INDEX_EVENT_LIFETIME
+    }
+    pub fn key(&self) -> (AccountNumber, NativeTable, NativeIndex, BlockNum, u32) {
+        failed_index_event_key(self.blockNum, self.eventNum)
     }
 }

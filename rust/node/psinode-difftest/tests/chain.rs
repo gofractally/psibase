@@ -1,5 +1,6 @@
-//! T01 and T02 against what the C++ node stored (fixture F1: the snapshot
-//! files `psibase create-snapshot --blocks` writes).
+//! T01 and T02 against what the node of the capture stored (the Rust node
+//! since 2026-12-09, `NOTES.md`; fixture F1: the snapshot files
+//! `create-snapshot --blocks` writes).
 //!
 //! Runs over the fixtures stored in `fixtures/` and, when
 //! `PSINODE_DIFFTEST_CORPUS` names a directory, over a full capture too.
@@ -150,14 +151,13 @@ fn blocks_decode_link_and_hash() {
                 assert_eq!(get_block_num(&next.header.previous), *num);
                 total_links += 1;
             }
-            // (b) the transaction Merkle root.
+            // (b) the hashes of the block's body.
             if is_light(&path) && block.transactions.is_empty() {
                 header_only += 1;
             } else {
-                assert_eq!(
-                    trx_merkle_root(&block.transactions).unwrap(),
-                    block.header.trxMerkleRoot,
-                    "{}: trxMerkleRoot of block {}",
+                assert!(
+                    psibase::body_matches_header(block),
+                    "{}: trxHash and proofHash of block {}",
                     name,
                     num
                 );
@@ -166,9 +166,8 @@ fn blocks_decode_link_and_hash() {
             for (i, signed) in block.transactions.iter().enumerate() {
                 total_trx += 1;
                 let what = format!("{} block {} transaction {}", name, num, i);
-                let trx: Transaction = round_trip(&what, signed.transaction.bytes());
+                let trx: Transaction = round_trip(&what, signed.bytes());
                 total_actions += trx.actions.len();
-                assert!(signed.subjectiveData.is_some(), "{}", what);
             }
             with_auth_code += block.header.authCode.is_some() as u32;
             with_new_consensus += block.header.newConsensus.is_some() as u32;
@@ -267,6 +266,21 @@ fn check_native_row(name: &str, db: DbId, row: &Row) -> u16 {
             let r: ScheduledSnapshotRow = round_trip(&what, v);
             key_round_trip::<(u16, u8, u32)>(&what, k);
             assert_eq!(psio::to_key(&r.key()), *k, "{}", what);
+        }
+        (DbId::Native, INDEX_CONFIG_TABLE) => {
+            let _: IndexConfigRow = round_trip(&what, v);
+            key_round_trip::<(u16, u8)>(&what, k);
+            assert_eq!(psio::to_key(&index_config_key()), *k, "{}", what);
+        }
+        (DbId::Native, DELTA_COMMIT_TABLE) => {
+            let r: DeltaCommitRow = round_trip(&what, v);
+            key_round_trip::<(u16, u8, u32, AccountNumber)>(&what, k);
+            assert_eq!(psio::to_key(&delta_commit_key(r.through, r.producer)), *k, "{}", what);
+        }
+        (DbId::Native, DELTA_ATTEST_TABLE) => {
+            let _: DeltaAttestRow = round_trip(&what, v);
+            key_round_trip::<(u16, u8)>(&what, k);
+            assert_eq!(psio::to_key(&delta_attest_key()), *k, "{}", what);
         }
         (DbId::NativeSubjective, BLOCK_DATA_TABLE) => {
             let r: BlockDataRow = round_trip(&what, v);
@@ -392,6 +406,10 @@ fn state_root_matches_the_signed_checksum() {
         let actual = StateChecksum {
             serviceRoot: root(DbId::Service),
             nativeRoot: root(DbId::Native),
+            eventsRoots: None,
+            // (Not of the rows: what names the state delta of the
+            // file's block is the footer's word.)
+            headDelta: expected.headDelta,
         };
         assert_eq!(actual, expected, "{}", name);
         println!(

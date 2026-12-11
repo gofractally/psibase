@@ -4,6 +4,15 @@
 //! `db u32, key size u32, key, value size u32, value`, little-endian: the
 //! format `psinode-difftest`'s `snapshot_file` reads. There is no footer.
 //!
+//! **The dump of a block log row** (database 3) is the PSSZ of the block,
+//! not the row: a node stores a block in a form of its own choosing, and
+//! two rows of one block need not be the same bytes
+//! (doc/consensus/block-sections.md, section 11, S4), so rows are not what
+//! two dumps are compared by. The Rust node's `--dump-state`
+//! (`psinode/src/status.rs`, `dump_state`) writes the same, by the same
+//! function: `psio::to_pssz(&psibase::from_stored(row))`. A row that is not
+//! a stored block ends the dump with an error.
+//!
 //! The imports are those `programs/psitest/main.cpp` registers in module
 //! `psibase`; `openChain` takes the WASI open flags and rights, as the C++
 //! `TestChain(path, O_RDONLY)` passes them.
@@ -26,6 +35,20 @@ const WASI_RIGHTS_FD_READ: u64 = 2;
 const MAGIC: u32 = 0x7388_cf00;
 // native, prevAuthServices, nativeSubjective
 const DEFAULT_DBS: [u32; 3] = [2, 5, 65];
+
+// DbId::BlockLog
+const BLOCK_LOG: u32 = 3;
+
+/// What is written for a row of the block log: the PSSZ of its block.
+fn block_of(key: &[u8], row: &[u8]) -> Vec<u8> {
+    match psibase::from_stored(row) {
+        Ok(block) => psio::to_pssz(&block),
+        Err(e) => {
+            eprintln!("state-dump: block log key {:02x?}: {}", key, e);
+            std::process::exit(1);
+        }
+    }
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -64,6 +87,8 @@ fn main() {
             let key_size = unsafe { getKey(std::ptr::null_mut(), 0) };
             key.resize(key_size as usize, 0);
             unsafe { getKey(key.as_mut_ptr(), key_size) };
+            let value = if db == BLOCK_LOG { block_of(&key, &value) } else { value };
+            let size = value.len() as u32;
             out.extend_from_slice(&db.to_le_bytes());
             out.extend_from_slice(&key_size.to_le_bytes());
             out.extend_from_slice(&key);

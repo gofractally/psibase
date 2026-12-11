@@ -1,0 +1,17 @@
+{
+    "account": "btcrelay",
+    "code": {
+        "server/service.wasm": ""
+    },
+    "dependencies": {
+        "transact": {
+            "reason": "the chain's clock: a header from the future is refused, and a stale tip stops the apps that read the relay"
+        },
+        "setcode": {
+            "reason": "sets the account's code when the folder is deployed"
+        },
+        "ipfs": {
+            "reason": "keeps the app's folder, and serves its listing"
+        }
+    }
+}

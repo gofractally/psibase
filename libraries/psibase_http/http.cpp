@@ -125,6 +125,10 @@ namespace psibase::http
          }
          if (parking)
             parking->stop();
+         // The streams of state deltas: their threads hold their
+         // connections and handles of the database, and end here.
+         if (http_config && http_config->delta_stream)
+            http_config->delta_stream->threads->stop();
          ioc.stop();
          for (auto& t : threads)
             t.join();

@@ -63,6 +63,14 @@ fn validate_u64(s: &str) -> Result<(), Invalid> {
     lexical_cast_unsigned(s, 64).map(|_| ()).ok_or_else(|| value_error(s))
 }
 
+fn validate_on_off(s: &str) -> Result<(), Invalid> {
+    matches!(s, "on" | "off").then_some(()).ok_or_else(|| value_error(s))
+}
+
+fn validate_block_proofs(s: &str) -> Result<(), Invalid> {
+    matches!(s, "keep" | "none").then_some(()).ok_or_else(|| value_error(s))
+}
+
 fn validate_u32(s: &str) -> Result<(), Invalid> {
     lexical_cast_unsigned(s, 32).map(|_| ()).ok_or_else(|| value_error(s))
 }
@@ -642,6 +650,122 @@ pub fn rust_only_options() -> OptionsDescription {
         value("n", validate_u32),
         "For tests: stop cleanly when the head reaches this block",
     );
+    add(
+        DELTA_SYNC_FROM,
+        value("address", any),
+        "Before the node starts, bring its database to the block before --trusted-head by state deltas taken from the node at this address (host:port of its HTTP listener, or the path of its unix socket; this node must be allowed that node's admin targets): a database with no state takes that node's delta set and the block deltas after it, one with a state the block deltas after its head if it is more than --delta-sync-threshold blocks behind. No service runs. The node then runs blocks from its peers. Needs --trusted-head",
+    );
+    add(
+        TRUSTED_HEAD,
+        value("block id", validate_block_id),
+        "With --delta-sync-from: the id of a block of the chain that the operator vouches for, 64 hexadecimal digits. The headers that come with the deltas must lead to it, and no delta of that block or a later one is applied",
+    );
+    add(
+        TRUSTED_GENESIS,
+        value("block id", validate_block_id),
+        "With --delta-sync-from: the id of the chain's first block (the chain id), 64 hexadecimal digits. A database with no state then takes only a delta set that the chain's producers attested: the node at --delta-sync-from must show, from that first block on, every change of the producers and an irreversible block whose header names the set. Nothing else is trusted. If that node has no attested set, --trusted-head is used when it is given too",
+    );
+    add(
+        DELTA_SYNC_THRESHOLD,
+        with_default(value("blocks", validate_u32), "256", "256"),
+        "With --delta-sync-from: a database that has a state takes deltas only if its head is more than this many blocks before the block before --trusted-head; otherwise it catches up by running blocks",
+    );
+    add(
+        DELTA_SYNC_HOST,
+        value("name", any),
+        "With --delta-sync-from: the host name of x-admin on that node. Default: x-admin.<address> for host:port, x-admin.psibase.localhost for a unix socket",
+    );
+    d
+}
+
+/// `delta-sync-from`, `trusted-head`, `delta-sync-threshold`,
+/// `delta-sync-host`: a node that joins by state deltas itself
+/// (`doc/consensus/state-deltas.md`, section 12, "In the node").
+pub const DELTA_SYNC_FROM: &str = "delta-sync-from";
+pub const TRUSTED_HEAD: &str = "trusted-head";
+pub const TRUSTED_GENESIS: &str = "trusted-genesis";
+pub const DELTA_SYNC_THRESHOLD: &str = "delta-sync-threshold";
+pub const DELTA_SYNC_HOST: &str = "delta-sync-host";
+
+fn parse_block_id(s: &str) -> Option<[u8; 32]> {
+    if s.len() != 64 {
+        return None;
+    }
+    let mut id = [0u8; 32];
+    for (i, byte) in id.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(id)
+}
+
+fn validate_block_id(s: &str) -> Result<(), Invalid> {
+    parse_block_id(s).map(|_| ()).ok_or_else(|| value_error(s))
+}
+
+/// The values of the `delta-sync-*` options and `trusted-head`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeltaSync {
+    /// `--delta-sync-from`
+    pub from: Option<String>,
+    /// `--trusted-head`
+    pub trusted_head: Option<[u8; 32]>,
+    /// `--trusted-genesis`
+    pub trusted_genesis: Option<[u8; 32]>,
+    /// `--delta-sync-threshold`
+    pub threshold: u32,
+    /// `--delta-sync-host`
+    pub host: Option<String>,
+}
+
+impl Default for DeltaSync {
+    fn default() -> Self {
+        DeltaSync { from: None, trusted_head: None, trusted_genesis: None, threshold: 256, host: None }
+    }
+}
+
+/// `block-proofs`: whether the node takes blocks with the proofs of their
+/// transactions (doc/consensus/block-sections.md, section 4). Of
+/// `psinode-rs` only, and, as [`thread_options`], read from the config file
+/// too and kept when the node rewrites the file; the command line wins.
+/// Not in the host configuration document the services read.
+pub const BLOCK_PROOFS: &str = "block-proofs";
+/// `block-log-compression`: whether the node compresses the rows of its
+/// block log (`psinode_native::block_compressor`). As `block-proofs`: the
+/// command line and the config file.
+pub const BLOCK_LOG_COMPRESSION: &str = "block-log-compression";
+/// `block-compression`: whether the node asks its peers for blocks in
+/// compressed parts (doc/consensus/block-sections.md, section 12). As
+/// `block-proofs`: the command line and the config file.
+pub const BLOCK_COMPRESSION: &str = "block-compression";
+/// The options of [`block_proofs_options`]
+pub const BLOCK_OPTIONS: [&str; 3] = [BLOCK_COMPRESSION, BLOCK_LOG_COMPRESSION, BLOCK_PROOFS];
+
+pub fn block_proofs_options() -> OptionsDescription {
+    let mut d = OptionsDescription::new("psinode-rs only: blocks");
+    let mut o = option(
+        BLOCK_PROOFS,
+        "",
+        with_default(value("keep|none", validate_block_proofs), "keep", "keep"),
+        "keep: this node is sent every block with the proofs of its transactions, verifies them and passes them on. none: it asks its peers for blocks without them and takes the producers' word that the transactions were signed; it still verifies each block's signature and executes each block. A node with a producer's name or a signing key is not run with none",
+    );
+    o.exact_only = true;
+    d.add(o);
+    let mut o = option(
+        BLOCK_COMPRESSION,
+        "",
+        with_default(value("on|off", validate_on_off), "on", "on"),
+        "on: this node asks its peers to send it blocks in compressed parts, and stores and passes on the parts as they came. off: it asks for blocks as they are. Either way it sends each peer what that peer asked for",
+    );
+    o.exact_only = true;
+    d.add(o);
+    let mut o = option(
+        BLOCK_LOG_COMPRESSION,
+        "",
+        with_default(value("on|off", validate_on_off), "on", "on"),
+        "on: the rows of the block log are compressed, by a thread of their own, after each block is written. off: they stay as they are written",
+    );
+    o.exact_only = true;
+    d.add(o);
     d
 }
 
@@ -721,7 +845,8 @@ pub fn thread_options() -> OptionsDescription {
 /// `PSINODE_RS_HELP=1`.
 pub fn rust_only_help() -> String {
     format!("{}
-{}", rust_only_options().print(), thread_options().print())
+{}
+{}", rust_only_options().print(), block_proofs_options().print(), thread_options().print())
 }
 
 /// Everything the command line knows (C++ `desc`), and the options of
@@ -735,6 +860,7 @@ pub fn command_line_options() -> OptionsDescription {
     d.add_all(&engine_options());
     d.options.extend(legacy_options());
     d.add_all(&rust_only_options());
+    d.add_all(&block_proofs_options());
     d.add_all(&thread_options());
     d
 }
@@ -746,6 +872,7 @@ pub fn config_file_options() -> OptionsDescription {
     d.options.extend(health_options());
     d.add(option("logger.*", "", value("arg", any), "Log configuration"));
     d.options.extend(legacy_options());
+    d.options.extend(block_proofs_options().options);
     d.options.extend(thread_options().options);
     d
 }
@@ -882,9 +1009,20 @@ pub struct RustOnly {
     pub artifacts: Option<String>,
     pub reconnect_seconds: u64,
     pub stop_at_block: Option<u32>,
+    /// `delta-sync-from` and what goes with it
+    pub delta_sync: DeltaSync,
     /// `confirm-retention`, seconds; 0: for good. Command line and config
     /// file.
     pub confirm_retention: u64,
+    /// `--block-proofs none`: the node takes blocks without their proofs
+    /// sections (doc/consensus/block-sections.md, section 4)
+    pub without_proofs: bool,
+    /// `--block-log-compression off`: the rows of the block log stay as
+    /// they are written
+    pub block_log_plain: bool,
+    /// `--block-compression off`: the node asks its peers for blocks as
+    /// they are
+    pub blocks_uncompressed: bool,
     /// [`thread_options`]
     pub threads: ThreadOptions,
 }
@@ -924,7 +1062,11 @@ impl Default for RustOnly {
             artifacts: None,
             reconnect_seconds: 30,
             stop_at_block: None,
+            delta_sync: DeltaSync::default(),
             confirm_retention: 30 * 24 * 60 * 60,
+            without_proofs: false,
+            block_log_plain: false,
+            blocks_uncompressed: false,
             threads: ThreadOptions::default(),
         }
     }
@@ -1188,7 +1330,15 @@ fn notify(vm: &VariablesMap, env: &Environment, out: &mut Options) -> Result<(),
             "reconnect-seconds" => out.rust.reconnect_seconds = cast(name, 64),
             "status-interval" => out.rust.status_interval = cast(name, 64),
             "stop-at-block" => out.rust.stop_at_block = Some(cast(name, 32) as u32),
+            "delta-sync-from" => out.rust.delta_sync.from = Some(text(name)),
+            "trusted-head" => out.rust.delta_sync.trusted_head = parse_block_id(&text(name)),
+            "trusted-genesis" => out.rust.delta_sync.trusted_genesis = parse_block_id(&text(name)),
+            "delta-sync-threshold" => out.rust.delta_sync.threshold = cast(name, 32) as u32,
+            "delta-sync-host" => out.rust.delta_sync.host = Some(text(name)),
             "confirm-retention" => out.rust.confirm_retention = cast(name, 64),
+            "block-proofs" => out.rust.without_proofs = text(name) == "none",
+            "block-log-compression" => out.rust.block_log_plain = text(name) == "off",
+            "block-compression" => out.rust.blocks_uncompressed = text(name) == "off",
             "query-threads" => out.rust.threads.query_threads = cast(name, 32) as u32,
             "query-inline-budget" => out.rust.threads.query_inline_budget_us = cast(name, 64),
             "query-queue-size" => out.rust.threads.query_queue_size = cast(name, 32) as u32,
@@ -1677,7 +1827,7 @@ mod tests {
         assert!(config_file_options()
             .options
             .iter()
-            .all(|o| !o.exact_only || THREAD_OPTIONS.iter().any(|name| o.long_name == *name)));
+            .all(|o| !o.exact_only || BLOCK_OPTIONS.contains(&o.long_name) || THREAD_OPTIONS.iter().any(|name| o.long_name == *name)));
     }
 
     #[test]

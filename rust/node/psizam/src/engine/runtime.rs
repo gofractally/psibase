@@ -418,6 +418,10 @@ impl<T: 'static> Runtime<T> {
         // the store read before it called this callback (gofractally/
         // wasmtime, `new_epoch` in vm/libcalls.rs; gofractally/psibase#2263).
         // Do not move this to an engine without that change.
+        if self.handle.options.fuel {
+            // Until the host says how much (`Instance::set_fuel`)
+            let _ = store.set_fuel(u64::MAX);
+        }
         store.set_epoch_deadline(1);
         store.epoch_deadline_callback(|state| {
             if state.data().interrupt.load(Ordering::SeqCst) {
@@ -700,6 +704,18 @@ impl<T: 'static> Instance<T> {
         self.store.psizam_stack_remaining() as u32
     }
 
+    /// The fuel the store has left; `None` on an engine that counts none
+    /// ([`EngineOptions::fuel`]).
+    pub fn fuel(&self) -> Option<u64> {
+        self.store.get_fuel().ok()
+    }
+
+    /// What the store may use from here on. Nothing on an engine that
+    /// counts no fuel.
+    pub fn set_fuel(&mut self, fuel: u64) {
+        let _ = self.store.set_fuel(fuel);
+    }
+
     /// Runs the module's start function, if it has one. It was held back
     /// until the host had set a stack budget.
     pub fn run_start(&mut self) -> Result<(), CallError> {
@@ -941,6 +957,24 @@ pub struct HostContext<'a, T: 'static> {
 impl<'a, T: 'static> HostContext<'a, T> {
     pub fn host(&self) -> &T {
         &self.caller.data().host
+    }
+
+    /// Takes `gas` from what the call into wasm that led here has left.
+    /// `false`: it has less, and now has none. In an engine that counts
+    /// no gas ([`EngineOptions::metered`] not set) nothing is taken and
+    /// the answer is `true`.
+    pub fn charge_gas(&mut self, gas: u64) -> bool {
+        match self.caller.get_fuel() {
+            Ok(left) if left >= gas => {
+                let _ = self.caller.set_fuel(left - gas);
+                true
+            }
+            Ok(_) => {
+                let _ = self.caller.set_fuel(0);
+                false
+            }
+            Err(_) => true,
+        }
     }
 
     pub fn host_mut(&mut self) -> &mut T {

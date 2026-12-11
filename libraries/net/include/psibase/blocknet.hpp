@@ -5,6 +5,7 @@
 #include <psibase/ForkDb.hpp>
 #include <psibase/Socket.hpp>
 #include <psibase/net_base.hpp>
+#include <psibase/stateDeltaMerger.hpp>
 #include <psio/reflect.hpp>
 #include <psibase/finally.hpp>
 #include <psio/to_hex.hpp>
@@ -16,13 +17,16 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
-#include <random>
-#include <functional>
 #include <format>
+#include <functional>
+#include <map>
 #include <memory>
 #include <optional>
+#include <random>
 #include <set>
+#include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -101,6 +105,81 @@ namespace psibase::net
    };
    PSIO_REFLECT(BlockMessage, block)
 
+   // What the exactness of the bytes of a message that carries a signed
+   // block is that of (exactPssz.hpp): the frame around the block. The
+   // block's own bytes are held to their packing where the block is
+   // taken (ForkDb::insert; the header message's handler), as the Rust
+   // node does it, and once.
+   namespace detail
+   {
+      struct CarriedBlockExactShape
+      {
+         std::vector<char> block;
+         PSIO_REFLECT(CarriedBlockExactShape, block)
+      };
+   }  // namespace detail
+
+   // A block in the parts its first node deflated
+   // (doc/consensus/block-sections.md, section 12). Nothing of it is
+   // signed: ids, hashes and signatures are over the block's own bytes.
+   struct BlockPartsMessage
+   {
+      static constexpr unsigned type = 47;
+      // The Block in the stored block form (section 11)
+      std::vector<char> block;
+      // SignedBlock.signature
+      std::vector<char> signature;
+      // SignedBlock.auxConsensusData
+      std::optional<std::vector<char>> auxConsensusData;
+      std::string                      to_string() const
+      {
+         std::string result = "block parts:";
+         try
+         {
+            // (the id of the header's bytes as they lie in the row)
+            result += " num=" + std::to_string(storedHeader(block).blockNum) +
+                      " id=" + loggers::to_string(storedBlockId(block));
+         }
+         catch (...)
+         {
+         }
+         result += " bytes=" + std::to_string(block.size());
+         if (auxConsensusData)
+            result += " auxConsensusData";
+         return result;
+      }
+   };
+   PSIO_REFLECT(BlockPartsMessage, block, signature, auxConsensusData)
+
+   // The most the parts of a block may say they are when inflated: the
+   // most a frame may be, so the most a BlockMessage could have carried
+   // (W5)
+   inline constexpr std::size_t maxBlockPartsInflated = 16 * 1024 * 1024;
+
+   /// The block of a BlockPartsMessage, by W5's steps 1 to 3. Step 4 is
+   /// the block's own arrival.
+   inline SignedBlock blockOfParts(const BlockPartsMessage& msg,
+                                   std::size_t              limit = maxBlockPartsInflated)
+   {
+      SignedBlock result;
+      try
+      {
+         result.block = fromStoredWithin(msg.block, limit);
+      }
+      catch (std::exception& e)
+      {
+         std::string_view why{e.what()};
+         if (why.starts_with(notAStoredBlock))
+            why.remove_prefix(notAStoredBlock.size());
+         else
+            why = ": it is not read";
+         throw std::runtime_error("block parts are not a block" + std::string(why));
+      }
+      result.signature        = msg.signature;
+      result.auxConsensusData = msg.auxConsensusData;
+      return result;
+   }
+
    struct StateChecksumMessage
    {
       static const unsigned    type = 42;
@@ -116,6 +195,40 @@ namespace psibase::net
       }
    };
    PSIO_REFLECT(StateChecksumMessage, blockId, state, signature)
+
+   // A producer's commit to the delta set it has at a checkpoint, for
+   // the leaders to put in a block
+   // (doc/consensus/delta-set-attestation.md, section 3). It is not
+   // signed as a message: the commit carries the producer's signature,
+   // which the block it is put in is held to.
+   struct DeltaCommitMessage
+   {
+      static constexpr unsigned type = 48;
+      DeltaCommit               commit;
+      std::string               to_string() const
+      {
+         return "delta commit: producer=" + commit.producer.str() +
+                " through=" + std::to_string(commit.through) +
+                " commit=" + loggers::to_string(commit.commit);
+      }
+   };
+   PSIO_REFLECT(DeltaCommitMessage, commit)
+
+   // DeltaReveal: the id of the set at a checkpoint, from a producer that
+   // holds it, when two thirds have committed (C7). Unsigned: whoever
+   // uses it checks it against the commits in the chain by hashing.
+   struct DeltaRevealMessage
+   {
+      static constexpr unsigned type    = 49;
+      BlockNum                  through = 0;
+      Checksum256               id      = {};
+      std::string               to_string() const
+      {
+         return "delta reveal: through=" + std::to_string(through) +
+                " id=" + loggers::to_string(id);
+      }
+   };
+   PSIO_REFLECT(DeltaRevealMessage, through, id)
 
    struct BlockHeaderMessage
    {
@@ -135,6 +248,24 @@ namespace psibase::net
       }
    };
    PSIO_REFLECT(BlockHeaderMessage, block)
+}  // namespace psibase::net
+
+namespace psibase
+{
+   template <>
+   struct ExactShape<net::BlockMessage>
+   {
+      using type = net::detail::CarriedBlockExactShape;
+   };
+   template <>
+   struct ExactShape<net::BlockHeaderMessage>
+   {
+      using type = net::detail::CarriedBlockExactShape;
+   };
+}  // namespace psibase
+
+namespace psibase::net
+{
 
    // snapshot protocol
    //
@@ -182,9 +313,103 @@ namespace psibase::net
       AccountNumber             producer;
       Claim                     signer;
 
+      // The producer the message says it is from
+      static AccountNumber namedProducer(const auto& packed) { return packed->producer(); }
+
       std::string to_string() const { return "wasm prod: producer=" + producer.str(); }
    };
    PSIO_REFLECT(WasmProducerMessage, data, producer, signer)
+
+   // Whether `claim` is the claim `producer` has in the current schedule
+   // or in the next one. If it is not: which of the two things failed.
+   // (producer_claim_check in rust/node/psinode/src/node.rs.)
+   inline std::optional<std::string> producerClaimRefusal(const ProducerSet* current,
+                                                          const ProducerSet* next,
+                                                          AccountNumber      producer,
+                                                          const Claim&       claim)
+   {
+      bool known = false;
+      for (const ProducerSet* set : {current, next})
+      {
+         if (!set)
+            continue;
+         if (auto theirs = set->getClaim(producer))
+         {
+            if (*theirs == claim)
+               return std::nullopt;
+            known = true;
+         }
+      }
+      if (!known)
+         return producer.str() + " is not a producer of the head's schedule nor of the next";
+      return "the claim it names is not the one the schedule has for " + producer.str();
+   }
+
+   // The producers a service's message could not be sent to for lack of
+   // a route: since when, for each, and when that was last said. A
+   // producer that is down, or not connected yet right after a start, is
+   // the ordinary course of a network: it is a warning only when the same
+   // producer has had no route for `warnAfter` with messages for it all
+   // the while, and this node has a peer. (Unrouted in
+   // rust/node/psinode/src/producer.rs.)
+   struct UnroutedProducers
+   {
+      using time_point = std::chrono::steady_clock::time_point;
+      // For how long a producer must have had no route before that is a
+      // warning
+      static constexpr std::chrono::seconds warnAfter{10};
+      // How often at most the warning is given
+      static constexpr std::chrono::seconds logInterval{10};
+      // What to warn of: the producers, and how many messages did not go
+      // to every producer since the last warning
+      using Warning = std::pair<std::vector<AccountNumber>, std::uint64_t>;
+
+      // One message of a service was sent: `routed` got it, `unrouted`
+      // did not. What to warn of, if anything.
+      //
+      // Nothing is a warning while this node has no peer at all (it is
+      // starting, or alone: there is nobody to have a route through), nor
+      // more often than `logInterval`. A producer that got a message, or
+      // that no message was tried for in the last `warnAfter`, starts
+      // anew.
+      std::optional<Warning> note(const std::vector<AccountNumber>& routed,
+                                  const std::vector<AccountNumber>& unrouted,
+                                  std::size_t                       peers,
+                                  time_point                        now)
+      {
+         for (auto producer : routed)
+            since.erase(producer);
+         // (a producer that left the schedule is in neither list)
+         std::erase_if(since, [&](const auto& entry)
+                       { return std::ranges::find(unrouted, entry.first) == unrouted.end(); });
+         if (unrouted.empty())
+            return std::nullopt;
+         ++sinceLog;
+         std::vector<AccountNumber> overdue;
+         for (auto producer : unrouted)
+         {
+            auto& [first, latest] = since.try_emplace(producer, now, now).first->second;
+            if (now - latest >= warnAfter)
+               first = now;
+            latest = now;
+            if (now - first >= warnAfter)
+               overdue.push_back(producer);
+         }
+         if (peers == 0 || overdue.empty())
+            return std::nullopt;
+         if (logged && now - *logged < logInterval)
+            return std::nullopt;
+         logged = now;
+         return Warning{std::move(overdue), std::exchange(sinceLog, 0)};
+      }
+
+     private:
+      // The producer, with the first and the latest message that did not
+      // go to it in the present run of such messages
+      std::map<AccountNumber, std::pair<time_point, time_point>> since;
+      std::optional<time_point>                                  logged;
+      std::uint64_t                                              sinceLog = 0;
+   };
 
    // A leader that stops cleanly tells the other producers that it is going
    // (doc/consensus/leaving.md), so that they choose the next leader now
@@ -249,6 +474,74 @@ namespace psibase::net
                                         ConnectionStateReceiveSnapshot,
                                         ConnectionStateReady>;
 
+   // The leader could not start a block. It makes no block, stays up and
+   // tries again at the next block time (blocknet::start_leader); this is
+   // what it remembers of the failures, for its log and its status
+   // (doc/consensus/state-deltas.md, section 1, rule 6). The Rust node's
+   // twin is StartFailure in rust/node/psinode/src/producer.rs.
+   //
+   // Clock: the clock of the node's timers, which is the clock the block
+   // times are read from (seconds since 1970) and the one a test moves.
+   template <typename Clock>
+   struct StartFailure
+   {
+      using time_point = typename Clock::time_point;
+      using duration   = typename Clock::duration;
+      // The first line is logged at the first failure, the next no
+      // sooner than this after it; each wait is twice the one before, up
+      // to longestWait.
+      static constexpr std::chrono::seconds firstWait{1};
+      static constexpr std::chrono::seconds longestWait{60};
+
+      // The error of the last attempt.
+      std::string error;
+      // When the first attempt failed: seconds since 1970.
+      std::uint64_t since = 0;
+      // Attempts that failed, one after another.
+      std::uint64_t attempts = 0;
+      // Lines logged for them.
+      std::uint64_t logged = 0;
+      time_point    first;
+      time_point    lastLogged;
+      // The time from the last line to the next.
+      duration wait;
+
+      // Counts a failed attempt. Whether it is to be logged.
+      static bool note(std::optional<StartFailure>& failure, std::string error, time_point now)
+      {
+         if (!failure)
+         {
+            const auto since =
+                std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
+            failure = StartFailure{.error      = std::move(error),
+                                   .since      = since < 0 ? 0 : static_cast<std::uint64_t>(since),
+                                   .attempts   = 1,
+                                   .logged     = 1,
+                                   .first      = now,
+                                   .lastLogged = now,
+                                   .wait       = firstWait};
+            return true;
+         }
+         failure->error = std::move(error);
+         ++failure->attempts;
+         // (a clock that was set back counts as no time gone by)
+         if (now < failure->lastLogged || now - failure->lastLogged < failure->wait)
+            return false;
+         ++failure->logged;
+         failure->lastLogged = now;
+         failure->wait       = std::min<duration>(failure->wait * 2, longestWait);
+         return true;
+      }
+
+      // How long the failures have lasted, in whole seconds.
+      std::int64_t lasted(time_point now) const
+      {
+         if (now < first)
+            return 0;
+         return std::chrono::duration_cast<std::chrono::seconds>(now - first).count();
+      }
+   };
+
    // This class manages production and distribution of blocks
    // The consensus algorithm is provided by the derived class
    template <typename Derived, typename Timer>
@@ -286,6 +579,11 @@ namespace psibase::net
          peer_id id;
          bool    closed  = false;
          bool    sending = false;
+         // What the peer's InitMessage said
+         // (doc/consensus/block-sections.md, sections 4 and 12). Until
+         // it has: blocks whole, as BlockMessage.
+         bool hasProofs  = true;
+         bool wantsParts = false;
 
          ConnectionState state;
       };
@@ -296,32 +594,8 @@ namespace psibase::net
          blocknet* self;
          void      send(Writer&, std::span<const char> data, std::uint32_t flags) override
          {
-            boost::asio::post(
-                self->_ioctx,
-                [this, data = std::vector(data.begin(), data.end())]
-                {
-                   auto state = self->_state;
-                   // Not held back while this producer may not sign
-                   // (may_sign_now): what goes out here is a service's
-                   // data for the other producers (a transaction that is
-                   // forwarded to them), signed so that they know which
-                   // producer's node sent it. It is no statement about
-                   // the chain: nothing a producer signed before can
-                   // contradict it, no threshold counts it, and the
-                   // record holds nothing about it. Holding it back
-                   // would only lose the transactions this node was
-                   // given during the wait.
-                   if (state == producer_state::leader || state == producer_state::follower ||
-                       state == producer_state::candidate)
-                   {
-                      self->for_each_key(
-                          [&](const Claim& key)
-                          {
-                             self->network().multicast_producers(WasmProducerMessage{
-                                 .data = data, .producer = self->self, .signer = key});
-                          });
-                   }
-                });
+            boost::asio::post(self->_ioctx, [this, data = std::vector(data.begin(), data.end())]
+                              { self->send_producer_data(data); });
          }
          SocketInfo info() const override { return ProducerMulticastSocketInfo{}; }
       };
@@ -665,6 +939,9 @@ namespace psibase::net
       // that it is trying to produce has been aborted.
       std::uint64_t _leader_cancel = 0;
 
+      // Set while the leader cannot start a block (start_leader).
+      std::optional<StartFailure<typename Timer::clock_type>> start_failure;
+
       boost::asio::io_context&  _ioctx;
       Timer                     _block_timer;
       std::chrono::milliseconds _timeout        = std::chrono::seconds(3);
@@ -701,12 +978,15 @@ namespace psibase::net
 
       using message_type = std::variant<HelloRequest,
                                         BlockMessage,
+                                        BlockPartsMessage,
                                         StateChecksumMessage,
                                         BlockHeaderMessage,
                                         SnapshotPartMessage,
                                         SnapshotVerifyMessage,
                                         WasmProducerMessage,
-                                        LeaveMessage>;
+                                        LeaveMessage,
+                                        DeltaCommitMessage,
+                                        DeltaRevealMessage>;
 
       peer_connection& get_connection(peer_id id)
       {
@@ -1615,7 +1895,9 @@ namespace psibase::net
 
       // \pre _state == leader
       // \pre no pending block
-      // \post pending block
+      // \post pending block, or none if the block could not be opened:
+      // the block timer is armed all the same, and produce_block tries
+      // again when the block's time is over
       void start_leader()
       {
          assert(_state == producer_state::leader);
@@ -1630,10 +1912,60 @@ namespace psibase::net
                                      floor2(Timer::clock_type::now(), _block_interval));
          _block_timer.expires_at(block_start + _block_interval);
          auto commit_index = chain().commit_index();
-         chain().start_block(TimePointSec{duration_cast<Seconds>(block_start.time_since_epoch())},
-                             self, current_term, commit_index);
-         // A new block: what was deferred in the last one is offered again.
-         retry_deferred_transactions();
+         bool started      = false;
+         try
+         {
+            chain().start_block(
+                TimePointSec{duration_cast<Seconds>(block_start.time_since_epoch())}, self,
+                current_term, commit_index);
+            started = true;
+         }
+         catch (std::exception& e)
+         {
+            // The block could not be opened. A node that has no reference
+            // of the state delta of its head does not produce
+            // (doc/consensus/state-deltas.md, section 1, rule 6, and the
+            // table of section 6: it logs it and neither runs nor
+            // produces the next block). The exception must not leave
+            // here: the caller is the handler of the block timer, or of
+            // a message that made this node the leader, and an exception
+            // out of a handler ends the node. As the Rust node
+            // (producer.rs, start_leader): nothing is left open, it is
+            // logged, the node stays the leader with no block open, and
+            // the timer tries again one block time later.
+            //
+            // Whatever the error: no block, the node stays up, and the
+            // next block time tries again. Logged at the first failure
+            // and then at lengthening intervals, and in the status
+            // (node_status.hpp, blockStartFailure).
+            if (chain().getBlockContext())
+               chain().abort_block();
+            const auto now = Timer::clock_type::now();
+            if (StartFailure<typename Timer::clock_type>::note(start_failure, e.what(), now))
+            {
+               const auto& failure = *start_failure;
+               if (failure.attempts == 1)
+                  PSIBASE_LOG(consensus().logger, error)
+                      << "Failed to start a block: " << e.what()
+                      << ". No block is made; the node tries again at each block time";
+               else
+                  PSIBASE_LOG(consensus().logger, error)
+                      << "Failed to start a block: " << e.what() << " (" << failure.attempts
+                      << " attempts failed in " << failure.lasted(now)
+                      << " s; the node tries again at each block time)";
+            }
+         }
+         if (started)
+         {
+            if (auto failure = std::exchange(start_failure, std::nullopt))
+               PSIBASE_LOG(consensus().logger, info)
+                   << "A block starts again (block " << head->blockNum + 1 << "), after "
+                   << failure->attempts << " attempts failed in "
+                   << failure->lasted(Timer::clock_type::now())
+                   << " s. The last error was: " << failure->error;
+            // A new block: what was deferred in the last one is offered again.
+            retry_deferred_transactions();
+         }
          _block_timer.async_wait(
              [this, saved_leader_cancel = _leader_cancel](const std::error_code& ec)
              {
@@ -1642,14 +1974,16 @@ namespace psibase::net
                    produce_block();
                 }
              });
-         schedule_process_transactions();
+         if (started)
+            schedule_process_transactions();
       }
 
       // The open block ends here: it is finished and goes to the peers, and
       // the next one is opened (start_leader), unless this producer may not
       // sign and stands down.
       // \pre _state == leader
-      // \pre pending block
+      // \pre pending block, or none because the last start_leader could
+      // not open one: then this is the next attempt
       void produce_block()
       {
           // A block is a signed consensus message like the others
@@ -1678,6 +2012,12 @@ namespace psibase::net
           if (!save_consensus_record())
           {
              stand_down();
+             return;
+          }
+          if (!chain().getBlockContext())
+          {
+             // The last start_leader could not open a block.
+             start_leader();
              return;
           }
           if (auto* b = chain().finish_block([this](const BlockHeaderState* state)
@@ -1735,7 +2075,9 @@ namespace psibase::net
             ++_leader_cancel;
             _block_timer.cancel();
             PSIBASE_LOG(consensus().logger, info) << log_message;
-            chain().abort_block();
+            // (none is open if the last start_leader could not open one)
+            if (chain().getBlockContext())
+               chain().abort_block();
          }
       }
 
@@ -2013,9 +2355,32 @@ namespace psibase::net
             auto next_block_id = chain().get_block_id(state.last_sent.num() + 1);
             assert(next_block_id != Checksum256());
             state.last_sent = {next_block_id, state.last_sent.num() + 1};
-            auto next_block = chain().get(next_block_id);
-
-            network().async_send(peer.id, BlockMessage{*next_block}, send_handler(peer));
+            // W2: what is sent is what the peer asked. This node has the
+            // proofs sections, so every peer is sent blocks.
+            if (peer.wantsParts)
+            {
+               auto              next_block = chain().get(next_block_id);
+               auto              row        = chain().getStored(next_block_id);
+               BlockPartsMessage msg;
+               // To a peer without the proofs sections the proofs part
+               // is 00 and the other parts are the same bytes
+               msg.block     = peer.hasProofs ? *row : storedWithoutProofs(*row);
+               msg.signature = (*next_block)->signature().unpack();
+               msg.auxConsensusData = (*next_block)->auxConsensusData().unpack();
+               network().async_send(peer.id, msg, send_handler(peer));
+            }
+            else if (peer.hasProofs)
+            {
+               auto next_block = chain().get(next_block_id);
+               network().async_send(peer.id, BlockMessage{*next_block}, send_handler(peer));
+            }
+            else
+            {
+               auto next_block = chain().get(next_block_id);
+               auto block      = (*next_block)->unpack();
+               block.block.proofs.reset();
+               network().async_send(peer.id, BlockMessage{block}, send_handler(peer));
+            }
             peer.sending = true;
             consensus().post_send_block(peer.id, state.last_sent.id());
          }
@@ -2092,9 +2457,38 @@ namespace psibase::net
          consensus().post_send_block(peer.id, xid.id());
       }
 
+      void set_block_form(peer_id peer, bool proofs, bool compressed)
+      {
+         auto& connection      = get_connection(peer);
+         connection.hasProofs  = proofs;
+         connection.wantsParts = compressed;
+      }
+
+      void recv(peer_id origin, const BlockPartsMessage& request)
+      {
+         if constexpr (requires { network().asks_compressed(); })
+         {
+            if (!network().asks_compressed())
+               throw std::runtime_error("block parts were not asked for");
+         }
+         // W5, 1 to 3: nothing of the parts is believed
+         SignedBlock block = blockOfParts(request);
+         // W6: of a block this node has, the parts are dropped. W4:
+         // otherwise they are kept as they came.
+         recv_block(origin, psio::shared_pssz<SignedBlock>{block},
+                    std::make_shared<const std::vector<char>>(request.block));
+      }
+
       void recv(peer_id origin, const BlockMessage& request)
       {
-         if (auto [state, inserted] = chain().insert(request.block); inserted)
+         recv_block(origin, request.block, nullptr);
+      }
+
+      void recv_block(peer_id                                   origin,
+                      const psio::shared_pssz<SignedBlock>&     block,
+                      std::shared_ptr<const std::vector<char>>  row)
+      {
+         if (auto [state, inserted] = chain().insert(block, std::move(row)); inserted)
          {
             try
             {
@@ -2114,9 +2508,9 @@ namespace psibase::net
             // The same block, with a proof of irreversibility that the
             // copy held here lacks (gofractally/psibase#2469)
             const bool proof =
-                request.block->auxConsensusData() && chain().lacksProof(state->blockId());
+                block->auxConsensusData() && chain().lacksProof(state->blockId());
             if (proof)
-               consensus().on_block_proof(state, request.block);
+               consensus().on_block_proof(state, block);
             auto& connection = get_connection(origin);
             update_last_received(connection, state->xid());
             if (proof)
@@ -2133,8 +2527,11 @@ namespace psibase::net
             consensus().set_producers(std::move(producers));
             network().on_producer_change();
          }
-         if (_state == producer_state::leader &&
-             chain().getBlockContext()->current.header.previous != head.blockId)
+         // (a leader with no block open: its last start_leader could not
+         // open one, and it tries again on the new head)
+         if (auto* bc = chain().getBlockContext();
+             _state == producer_state::leader &&
+             (!bc || bc->current.header.previous != head.blockId))
          {
             stop_leader("Pending block aborted because the head block changed");
             start_leader();
@@ -2160,6 +2557,8 @@ namespace psibase::net
 
       void do_gc()
       {
+         consensus().note_term_ahead();
+         delta_attest_tick();
          chain().gc([this](const auto& b) { consensus().on_erase_block(b); });
       }
 
@@ -2200,6 +2599,380 @@ namespace psibase::net
          }
       }
 
+      // Attesting delta sets, the node's part
+      // (doc/consensus/delta-set-attestation.md, sections 2 and 3). The
+      // rules a block is held to are psibase::deltaAttest; the commits
+      // and known sets a block this node makes is offered are held by the
+      // fork database (ForkDb::holdDeltaCommit, knowDeltaSet). The twin of
+      // rust/node/psinode/src/delta_attest.rs.
+      //
+      // * delta_set_finished: this node has the set of a checkpoint. A
+      //   producer signs its commit, holds it and sends it to the
+      //   producers, and sends it again every deltaCommitOfferAgain until
+      //   it is in an irreversible block or a reveal has closed its
+      //   checkpoint. If its key changes before that, it signs the commit
+      //   again with the key it has and sends that at once. Nothing waits
+      //   for anything.
+      // * DeltaCommitMessage: a producer's commit, held for the blocks
+      //   this node makes if it verifies at this node's head (C1); else
+      //   dropped. The message is not signed and comes from any peer.
+      // * DeltaRevealMessage: the id of a set. A producer that holds the
+      //   id of a set which the commits in its head let a block reveal
+      //   sends it to the producers (C7), so a leader that does not have
+      //   the set has its id, and again every deltaCommitOfferAgain until
+      //   a block reveals it. The message is not signed: the id is kept
+      //   only if a commit this node has (in its head, or held and so
+      //   verified) is to it.
+      // * After each block every node forgets what a reveal has closed
+      //   (ForkDb::forgetClosedDeltaAttest): what a node holds is bounded
+      //   whether it makes blocks or not.
+      // * A set is attested when the block that reveals it is
+      //   irreversible (C8): logged, and kept as delta_set_attested.
+      // How long a producer waits before it offers a commit of its own
+      // again that no irreversible block has yet. (A leader that did not
+      // have it, was not reached, or whose head did not have this
+      // producer's key yet dropped it or never saw it; a single send
+      // would leave the checkpoint without this producer for good.) The
+      // twin of OFFER_AGAIN.
+      static constexpr std::chrono::seconds deltaCommitOfferAgain{4};
+
+      struct DeltaAttestState
+      {
+         // The newest set that became attested while this node ran, and
+         // the block that revealed it
+         std::optional<std::pair<BlockNum, DeltaSetRef>> attested;
+         // The sets whose id this node has sent to the producers, and
+         // when last
+         std::vector<std::pair<DeltaSetRef, typename Timer::clock_type::time_point>> told;
+         // The checkpoints this node has committed to
+         std::vector<BlockNum> committed;
+         // The id this node was first told of its own set at each of the
+         // newest checkpoints (delta_set_finished)
+         std::vector<std::pair<BlockNum, Checksum256>> ownSets;
+         // How many times this node was told of its own set at a
+         // checkpoint again with another id
+         std::uint64_t ownSetsChanged = 0;
+         // What the merge thread's slot held when it was read last
+         std::optional<std::pair<std::uint32_t, Checksum256>> slotSeen;
+         // A commit of this node's own that no irreversible block has yet
+         struct OwnCommit
+         {
+            DeltaCommit commit;
+            // The id of the set it is to (the commit is a hash of it)
+            Checksum256 id;
+            // The claim it is signed under
+            Claim claim;
+            // When it was offered last
+            typename Timer::clock_type::time_point offered;
+         };
+         // This node's own commits that no irreversible block has yet
+         std::vector<OwnCommit> own;
+         std::uint64_t          commitsMade = 0;
+         // Commits of its own this node signed again because its key
+         // changed before the commit was in the chain
+         std::uint64_t commitsSignedAgain = 0;
+         // Offers of an own commit after the first
+         std::uint64_t commitsOfferedAgain = 0;
+         std::uint64_t commitsReceived     = 0;
+         // Commits that came and were not held: they did not verify at
+         // this node's head
+         std::uint64_t commitsRefused  = 0;
+         std::uint64_t revealsSent     = 0;
+         std::uint64_t revealsReceived = 0;
+         // Ids that came and were not kept: no commit this node has is to
+         // them, or their checkpoint is closed
+         std::uint64_t revealsRefused = 0;
+      };
+      DeltaAttestState deltaAttestState;
+      // The slot of this node's merge thread, if it has one: the last
+      // checkpoint it finished and its set. Read after each block, never
+      // waited for.
+      std::shared_ptr<state_delta::Slot> delta_set_slot;
+
+      // The newest set that became attested while this node ran
+      const std::optional<std::pair<BlockNum, DeltaSetRef>>& delta_set_attested() const
+      {
+         return deltaAttestState.attested;
+      }
+      const DeltaAttestState& delta_attest_state() const { return deltaAttestState; }
+
+      // This node has the set `id` at the checkpoint `through`
+      // How many of its own sets' ids a node keeps to tell a changed one by
+      static constexpr std::size_t ownDeltaSetsKept = 64;
+
+      void delta_set_finished(BlockNum through, const Checksum256& id)
+      {
+         chain().knowDeltaSet(DeltaSetRef{.through = through, .id = id});
+         // The node's own set at a checkpoint has one id. Told another
+         // (its merge made other bytes from the same blocks: a fault of
+         // the node, or its files were changed), it stays committed to
+         // the first: a producer commits once to a checkpoint. It says
+         // so, and does not stop.
+         {
+            auto& ownSets = deltaAttestState.ownSets;
+            auto  known   = std::ranges::find(ownSets, through, &std::pair<BlockNum, Checksum256>::first);
+            if (known == ownSets.end())
+            {
+               ownSets.emplace_back(through, id);
+               if (ownSets.size() > ownDeltaSetsKept)
+                  ownSets.erase(ownSets.begin(), ownSets.end() - ownDeltaSetsKept);
+            }
+            else if (known->second != id)
+            {
+               ++deltaAttestState.ownSetsChanged;
+               PSIBASE_LOG(logger, error)
+                   << "Delta set: this node made its set at block " << through
+                   << " twice with different ids: " << state_delta::hexOf(known->second)
+                   << " first, " << state_delta::hexOf(id)
+                   << " now. It stays committed to the first";
+            }
+         }
+         if (std::ranges::find(deltaAttestState.committed, through) !=
+             deltaAttestState.committed.end())
+            return;
+         // One commit, with the key this node produces with at its head
+         // (during a change of its key, the block takes the one that
+         // verifies)
+         auto claim = chain().deltaCommitClaimAtHead(self);
+         if (!claim)
+            return;
+         try
+         {
+            auto commit = chain().makeDeltaCommit(self, *claim, through, id);
+            deltaAttestState.committed.push_back(through);
+            ++deltaAttestState.commitsMade;
+            PSIBASE_LOG(logger, info)
+                << "Delta commit: " << self.str() << " commits to its set at block " << through;
+            try
+            {
+               chain().holdDeltaCommit(commit);
+            }
+            catch (std::exception& e)
+            {
+               PSIBASE_LOG(logger, debug) << "This node's delta commit for block " << through
+                                          << " is not held: " << e.what();
+            }
+            deltaAttestState.own.push_back({commit, id, *claim, Timer::clock_type::now()});
+            network().multicast_producers(DeltaCommitMessage{std::move(commit)});
+         }
+         catch (std::exception& e)
+         {
+            PSIBASE_LOG(logger, debug)
+                << "No delta commit for block " << through << ": " << e.what();
+         }
+      }
+
+      // A producer offers each commit of its own again until the chain's
+      // irreversible block has it or a reveal has closed its checkpoint.
+      // And it signs one again when the claim the commit is verified
+      // with in a block after the head (C1) is no longer the one it
+      // signed with: its key changed before the commit was in the chain,
+      // and what it signed verifies in no block any more
+      // (gofractally/psibase#2496).
+      void offer_own_delta_commits_again()
+      {
+         if (deltaAttestState.own.empty())
+            return;
+         const auto now = Timer::clock_type::now();
+         auto       own = std::move(deltaAttestState.own);
+         deltaAttestState.own.clear();
+         auto& kept = deltaAttestState.own;
+         // The claim a commit of this node is verified with in a block
+         // that follows the head
+         const auto claimNow = chain().deltaCommitClaimAtHead(self);
+         for (auto& mine : own)
+         {
+            bool settled = false;
+            try
+            {
+               settled = chain().deltaCommitIsSettled(mine.commit.producer, mine.commit.through);
+            }
+            catch (std::exception&)
+            {
+            }
+            if (settled)
+               continue;
+            // Its key changed before the commit was in the chain: it
+            // signs again under the claim it has, and offers that at
+            // once.
+            if (claimNow && *claimNow != mine.claim)
+            {
+               std::optional<DeltaCommit> again;
+               try
+               {
+                  again = chain().makeDeltaCommit(self, *claimNow, mine.commit.through, mine.id);
+               }
+               catch (std::exception& e)
+               {
+                  PSIBASE_LOG(logger, debug) << "No delta commit for block " << mine.commit.through
+                                             << " under the key this node has now: " << e.what();
+               }
+               if (again)
+               {
+                  ++deltaAttestState.commitsSignedAgain;
+                  PSIBASE_LOG(logger, info)
+                      << "Delta commit: " << self.str() << " signs its commit to its set at block "
+                      << again->through << " again, with the key it has now";
+                  try
+                  {
+                     chain().holdDeltaCommit(*again);
+                  }
+                  catch (std::exception& e)
+                  {
+                     PSIBASE_LOG(logger, debug) << "This node's delta commit for block "
+                                                << again->through << " is not held: " << e.what();
+                  }
+                  network().multicast_producers(DeltaCommitMessage{*again});
+                  kept.push_back({std::move(*again), mine.id, *claimNow, now});
+                  continue;
+               }
+            }
+            if (now - mine.offered < deltaCommitOfferAgain)
+            {
+               kept.push_back(std::move(mine));
+               continue;
+            }
+            // (held again too: a block of this node's own takes it, and
+            // one refused before, when its key was not at the head yet,
+            // verifies now)
+            try
+            {
+               chain().holdDeltaCommit(mine.commit);
+            }
+            catch (std::exception&)
+            {
+            }
+            ++deltaAttestState.commitsOfferedAgain;
+            network().multicast_producers(DeltaCommitMessage{mine.commit});
+            mine.offered = now;
+            kept.push_back(std::move(mine));
+         }
+         // (bounded as the rows are)
+         if (kept.size() > deltaAttest::maxOpenCommits)
+            kept.erase(kept.begin(), kept.end() - deltaAttest::maxOpenCommits);
+      }
+
+      // (what they say is held to the chain by whoever uses it: a commit
+      // by the node that holds it and again by the block that takes it,
+      // an id by hashing it against the commits in the state)
+      bool validate_message(const DeltaCommitMessage&) { return true; }
+      bool validate_message(const DeltaRevealMessage&) { return true; }
+
+      void recv(peer_id, const DeltaCommitMessage& msg)
+      {
+         ++deltaAttestState.commitsReceived;
+         try
+         {
+            chain().holdDeltaCommit(msg.commit);
+         }
+         catch (std::exception& e)
+         {
+            ++deltaAttestState.commitsRefused;
+            PSIBASE_LOG(logger, debug)
+                << "A delta commit of " << msg.commit.producer.str() << " for block "
+                << msg.commit.through << " is not held: " << e.what();
+         }
+      }
+
+      void recv(peer_id, const DeltaRevealMessage& msg)
+      {
+         ++deltaAttestState.revealsReceived;
+         try
+         {
+            chain().learnDeltaSet(DeltaSetRef{.through = msg.through, .id = msg.id});
+         }
+         catch (std::exception& e)
+         {
+            ++deltaAttestState.revealsRefused;
+            PSIBASE_LOG(logger, debug) << e.what();
+         }
+      }
+
+      // After a block was made or taken: what became attested, and the
+      // ids the producers can now be told
+      void delta_attest_tick()
+      {
+         // The merge thread removes what an attested set has replaced
+         // once this node says the revealing block is irreversible
+         state_delta::prune::noteIrreversible(chain().deltaFile(Checksum256{}).parent_path(),
+                                              chain().commit_index());
+         // The merge thread's slot: read, never waited for
+         if (delta_set_slot)
+         {
+            auto finished = delta_set_slot->last();
+            if (finished && finished != deltaAttestState.slotSeen)
+            {
+               deltaAttestState.slotSeen = finished;
+               delta_set_finished(finished->first, finished->second);
+            }
+         }
+         offer_own_delta_commits_again();
+         // Every node, whether it makes blocks or not: what a reveal has
+         // closed is forgotten
+         try
+         {
+            chain().forgetClosedDeltaAttest();
+         }
+         catch (std::exception& e)
+         {
+            PSIBASE_LOG(logger, debug) << "delta attest: " << e.what();
+         }
+         // (and what is held is said: the admin read of the attested set)
+         deltaAttest::heldCommits = chain().getDeltaCommitsHeld().size();
+         deltaAttest::knownSets   = chain().getDeltaSetsKnown().size();
+         for (const auto& [block, set] : chain().takeDeltaSetsAttested())
+         {
+            PSIBASE_LOG(logger, info)
+                << "Delta set attested: the set at block " << set.through << " is "
+                << loggers::to_string(set.id) << " (revealed by block " << block
+                << ", which is irreversible)";
+            if (!deltaAttestState.attested ||
+                deltaAttestState.attested->second.through < set.through)
+               deltaAttestState.attested.emplace(block, set);
+         }
+         if (chain().getDeltaSetsKnown().empty())
+            return;
+         BlockNum revealed = 0;
+         try
+         {
+            if (auto set = chain().deltaAttestAtHead().revealed)
+               revealed = set->through;
+         }
+         catch (std::exception&)
+         {
+            return;
+         }
+         std::erase_if(deltaAttestState.told,
+                       [&](const auto& told) { return told.first.through <= revealed; });
+         std::erase_if(deltaAttestState.committed,
+                       [&](BlockNum through) { return through <= revealed; });
+         // (told again every deltaCommitOfferAgain until a block reveals
+         // it: the one told may not have had the commits that vouch for
+         // the id yet)
+         const auto               now = Timer::clock_type::now();
+         std::vector<DeltaSetRef> candidates;
+         for (const auto& set : chain().getDeltaSetsKnown())
+         {
+            if (set.through > revealed &&
+                !std::ranges::any_of(deltaAttestState.told, [&](const auto& told) {
+                   return told.first == set && now - told.second < deltaCommitOfferAgain;
+                }))
+               candidates.push_back(set);
+         }
+         for (const auto& set : candidates)
+         {
+            if (chain().deltaSetRevealable(set))
+            {
+               std::erase_if(deltaAttestState.told,
+                             [&](const auto& told) { return told.first == set; });
+               deltaAttestState.told.emplace_back(set, now);
+               ++deltaAttestState.revealsSent;
+               network().multicast_producers(
+                   DeltaRevealMessage{.through = set.through, .id = set.id});
+            }
+         }
+      }
+
       void start_receive_fast_forward(peer_connection& connection, BlockNum num)
       {
          if (auto* state = std::get_if<ConnectionStateReceiveSnapshot>(&connection.state))
@@ -2234,6 +3007,11 @@ namespace psibase::net
 
       void recv(peer_id origin, const BlockHeaderMessage& msg)
       {
+         // The signed block the message carries is exactly its packing
+         // (L3 of doc/consensus/header-v2.md), before anything is done
+         // with it
+         if (!isExactPssz(msg.block))
+            throw std::runtime_error("block header: " + std::string(notExactPssz));
          auto& connection = get_connection(origin);
          start_receive_fast_forward(connection, msg.block->block().header().blockNum());
          if (auto* state = std::get_if<ConnectionStateReceiveFastForward>(&connection.state))
@@ -2395,8 +3173,151 @@ namespace psibase::net
          }
       }
 
+      // What this node did with the messages of services for the
+      // producers (WasmProducerMessage, what a service's sendProds
+      // becomes)
+      struct ProducerMessageStats
+      {
+         // Those that came for this node from a producer of the
+         // schedule, under its claim there, with a signature that
+         // verified
+         std::uint64_t received = 0;
+         // Those this node sent, one for each producer it went to
+         std::uint64_t sent = 0;
+         // Producers such a message of this node did not go to: there was
+         // no route to them
+         std::uint64_t unrouted = 0;
+      };
+      ProducerMessageStats producer_messages;
+      // The producers a service's message did not go to, and what was
+      // said of it
+      UnroutedProducers _unrouted;
+
+      // The accounts that can commit in a block that follows the head:
+      // the producers of the head's schedule and of the one that is
+      // coming, in order, each once
+      std::vector<AccountNumber> producers_at_head() const
+      {
+         std::vector<AccountNumber> names;
+         for (const auto& set : active_producers)
+            if (set)
+               for (const auto& [name, claim] : set->activeProducers)
+                  names.push_back(name);
+         std::ranges::sort(names);
+         names.erase(std::unique(names.begin(), names.end()), names.end());
+         return names;
+      }
+
+      // What a service sent to the producers (socket 0), on the node's
+      // thread: signed with each key this node has as a producer, and
+      // sent (multicast_producer_message). A node that is not a producer
+      // sends nothing.
+      void send_producer_data(const std::vector<char>& data)
+      {
+         auto state = _state;
+         // Not held back while this producer may not sign (may_sign_now):
+         // what goes out here is a service's data for the other
+         // producers (a transaction that is forwarded to them), signed so
+         // that they know which producer's node sent it. It is no
+         // statement about the chain: nothing a producer signed before
+         // can contradict it, no threshold counts it, and the record
+         // holds nothing about it. Holding it back would only lose the
+         // transactions this node was given during the wait.
+         if (state == producer_state::leader || state == producer_state::follower ||
+             state == producer_state::candidate)
+         {
+            for_each_key(
+                [&](const Claim& key)
+                {
+                   multicast_producer_message(
+                       WasmProducerMessage{.data = data, .producer = self, .signer = key});
+                });
+         }
+      }
+
+      // A service's message for the producers: one envelope toward every
+      // producer of the head's schedule (and of the one that is coming)
+      // but this node. A producer there is no route to does not get it:
+      // that is counted, said at debug level, and a warning only when
+      // the producer has had no route for a while
+      // (UnroutedProducers::note). (A relay passes such an envelope on:
+      // validate_message below.)
+      void multicast_producer_message(const WasmProducerMessage& msg)
+      {
+         std::vector<AccountNumber> routed;
+         std::vector<AccountNumber> unrouted;
+         for (auto producer : producers_at_head())
+         {
+            if (producer == self)
+               continue;
+            if (network().sendto(producer, msg))
+            {
+               ++producer_messages.sent;
+               routed.push_back(producer);
+            }
+            else
+            {
+               ++producer_messages.unrouted;
+               unrouted.push_back(producer);
+            }
+         }
+         const auto names = [](const std::vector<AccountNumber>& producers)
+         {
+            std::string result;
+            for (auto producer : producers)
+            {
+               if (!result.empty())
+                  result += ", ";
+               result += producer.str();
+            }
+            return result;
+         };
+         if (auto warning =
+                 _unrouted.note(routed, unrouted, _peers.size(), std::chrono::steady_clock::now()))
+         {
+            const auto& [overdue, messages] = *warning;
+            PSIBASE_LOG(logger, warning)
+                << "A service's message for the producers did not go to " << overdue.size()
+                << " of them: this node has had no route to " << names(overdue) << " for "
+                << UnroutedProducers::warnAfter.count() << " s or longer (" << messages
+                << " such messages since this was last said)";
+         }
+         else if (!unrouted.empty())
+         {
+            PSIBASE_LOG(logger, debug)
+                << "A service's message for the producers did not go to " << unrouted.size()
+                << " of them: this node has no route to " << names(unrouted);
+         }
+      }
+
+      // A service's message for the producers is taken, and carried on
+      // by a relay, only from a producer of the head's schedule or of the
+      // one that is coming, under the claim that schedule has for it. The
+      // signature alone says nothing of who sent it: the claim is the
+      // message's own. The network asks this before it looks at the
+      // signature (routing_base::verify_signature), where the message
+      // arrives and where it is passed on.
+      void check_claim(std::type_identity<WasmProducerMessage>,
+                       AccountNumber producer,
+                       const Claim&  claim) const
+      {
+         if (auto refused = producerClaimRefusal(active_producers[0].get(),
+                                                 active_producers[1].get(), producer, claim))
+            throw std::runtime_error(*refused);
+      }
+
+      // An envelope with a service's message for the producers is passed
+      // on toward its destination as a consensus message is, so that it
+      // reaches a producer this node's peer is not connected to: at
+      // once, and never to the peer it came from. (It was held to the
+      // schedule's claim for its producer, and its signature checked,
+      // before this is asked: a relay does not carry what the producer
+      // it is for would not take.)
+      ForwardNotBack validate_message(const WasmProducerMessage&) { return {true}; }
+
       void recv(peer_id origin, const WasmProducerMessage& msg)
       {
+         ++producer_messages.received;
          // Usage metering (gofractally/psibase#2270): what this message
          // costs the node (handling it, and the trial run and signature
          // checks of a transaction it forwards) is charged to the owner
@@ -2428,18 +3349,22 @@ namespace psibase::net
             return;
          if (_state != producer_state::follower || !active_producers[0] || !is_producer())
             return;
-         PSIBASE_LOG(logger, info) << "The leader is leaving: " << msg.to_string();
-         consensus().on_leave();
+         // (what it does about it, and what it says: cft.hpp, bft.hpp)
+         consensus().on_leave(msg);
       }
 
       // What a leader that stops sends when its head is a block that it
       // produced in its current term: one message for each of its keys,
-      // to every producer it has a route to, behind that block.
+      // to every producer it has a route to, behind that block. Under BFT
+      // only while the producers it has a route to are enough for the
+      // view change the leave asks for (bft.hpp, can_send_leave).
       // \pre _state == leader
       void send_leave()
       {
          auto* head = chain().get_head();
          if (head->producer != self || head->term != current_term)
+            return;
+         if (!consensus().can_send_leave())
             return;
          auto id = chain().get_head_state()->blockId();
          for_each_key(
@@ -2460,7 +3385,9 @@ namespace psibase::net
       }
 
       // Default implementations
-      void                             on_leave() {}
+      void                             on_leave(const LeaveMessage&) {}
+      bool                             can_send_leave() { return true; }
+      void                             note_term_ahead() {}
       std::optional<std::vector<char>> makeBlockData(const BlockHeaderState*) { return {}; }
       void                             on_accept_block_header(const BlockHeaderState*) {}
       void                             on_produce_block(const BlockHeaderState*) {}

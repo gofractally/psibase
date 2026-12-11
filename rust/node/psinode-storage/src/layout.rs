@@ -73,6 +73,10 @@ pub enum BlockPart {
     EventIndex(u8),
     /// Reserved.
     BlockLog,
+    /// State deltas: what names the delta of this block (a value of 40
+    /// bytes, `StateDeltaRef`: the id, then the size as a little-endian
+    /// `u64`), not a tree. `doc/consensus/state-deltas.md`, section 6.
+    DeltaRef,
 }
 
 /// How many event indexes a block's entry has room for (`10` to `1f`).
@@ -92,6 +96,7 @@ impl BlockPart {
                 0x10 + n
             }
             BlockPart::BlockLog => 0x20,
+            BlockPart::DeltaRef => 0x21,
         }
     }
 }
@@ -147,6 +152,23 @@ pub const HEAD_KEY: [u8; 1] = [HEAD_TAG];
 pub const BLOCKS_BEGIN: [u8; 1] = [BLOCK_TAG];
 /// See [`BLOCKS_BEGIN`].
 pub const BLOCKS_END: [u8; 1] = [BLOCK_TAG + 1];
+
+/// Rust only (state deltas, `doc/consensus/state-deltas.md`): the first
+/// byte of the keys of the state the head block was produced on. A
+/// producing node keeps it until its head moves again, so that after a
+/// stop that was not clean it can make the head's delta again. After every
+/// block's entry: what walks the entries ends at it.
+pub const BEFORE_HEAD_TAG: u8 = 0x02;
+/// Every key of the state before the head is in
+/// `[BEFORE_HEAD_BEGIN, BEFORE_HEAD_END)`.
+pub const BEFORE_HEAD_BEGIN: [u8; 1] = [BEFORE_HEAD_TAG];
+/// See [`BEFORE_HEAD_BEGIN`].
+pub const BEFORE_HEAD_END: [u8; 1] = [BEFORE_HEAD_TAG + 1];
+
+/// The key of one part of the state before the head.
+pub const fn before_head_part_key(part: BlockPart) -> [u8; 2] {
+    [BEFORE_HEAD_TAG, part.byte()]
+}
 
 /// The length of a block id.
 pub const ID_LEN: usize = 32;
@@ -210,6 +232,8 @@ mod tests {
             ("event index 0", hex(&block_part_key(&id, BlockPart::EventIndex(0))), format!("{block}10")),
             ("event index 3", hex(&block_part_key(&id, BlockPart::EventIndex(3))), format!("{block}13")),
             ("block log", hex(&block_part_key(&id, BlockPart::BlockLog)), format!("{block}20")),
+            // (Rust only: the C++ node has no state deltas)
+            ("delta reference", hex(&block_part_key(&id, BlockPart::DeltaRef)), format!("{block}21")),
             ("light: auth current", hex(&LightPart::AuthCurrent.prefix()), "00".to_string()),
             ("light: auth previous", hex(&LightPart::AuthPrevious.prefix()), "01".to_string()),
             ("light: consensus", hex(&LightPart::Consensus.prefix()), "02".to_string()),
@@ -245,6 +269,7 @@ mod tests {
             BlockPart::EventIndex(0),
             BlockPart::EventIndex(MAX_EVENT_INDEXES - 1),
             BlockPart::BlockLog,
+            BlockPart::DeltaRef,
         ];
         let keys: Vec<_> = parts.iter().map(|p| block_part_key(&id, *p)).collect();
         assert!(keys.windows(2).all(|w| w[0] < w[1]));

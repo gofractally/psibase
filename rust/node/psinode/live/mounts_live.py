@@ -41,6 +41,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import socket_paths  # noqa: E402
+
 HOST = 'x-admin.psibase.localhost'
 
 # programs/psinode/tests/psinode.py, `Node.__init__`: the config file a test
@@ -102,6 +105,8 @@ class Run:
     def __init__(self, args):
         self.args = args
         self.cpp = args.kind == 'cpp'
+        # (the real path: the checks of links are against it; the sockets
+        # alone go through --work as given, which may be a short link)
         self.work = os.path.realpath(args.work)
         self.out = os.path.abspath(args.out)
         self.build = os.path.realpath(args.build)
@@ -130,7 +135,7 @@ class Run:
         os.makedirs(directory)
         with open(os.path.join(directory, 'config'), 'x') as f:
             f.write(config)
-        sock = os.path.join(directory, 'socket')
+        sock = socket_paths.socket_path(socket_paths.aliased(self.args.work, self.work, os.path.join(directory, 'socket')))
         log = os.path.join(self.out, name + '.log')
         argv = [self.args.node, directory, '-l', sock, '--host', 'psibase.localhost'] + list(extra)
         environment = dict(os.environ)
@@ -360,6 +365,7 @@ def main():
     parser.add_argument('--kind', choices=['rust', 'cpp'], default='rust')
     parser.add_argument('--work', required=True, help='a new or empty scratch directory with a short path')
     parser.add_argument('--out', required=True, help='where the report and the nodes\' logs go')
+    parser.add_argument('--keep', action='store_true', help='keep the node directories after a run that passed')
     parser.add_argument('--artifacts', help='psinode-rs: where compiled services are kept between its starts')
     args = parser.parse_args()
     os.makedirs(args.work, exist_ok=True)
@@ -367,7 +373,9 @@ def main():
         raise SystemExit('%s is not empty' % args.work)
     run = Run(args)
     signal.signal(signal.SIGTERM, lambda *_: (run.stop_all(), sys.exit(1)))
-    sys.exit(run.run())
+    status = run.run()
+    socket_paths.finish(args.work, status == 0, args.keep, [args.out, args.artifacts])
+    sys.exit(status)
 
 
 if __name__ == '__main__':

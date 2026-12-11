@@ -1,0 +1,21 @@
+{
+  "definition": "The proof that a node holds a block key, for the account that registers the key as a candidate: POST /native/admin/keys/prove of the Rust node.",
+  "note": [
+    "digest = SHA-256(tag ‖ account ‖ claimPacked): `tag` is ASCII with no terminator, `account` is the account's number as 8 bytes, least significant first (`accountBytes`), `claimPacked` is the PSSZ of the claim {service, rawData}.",
+    "`proof` is the signature of `digest` by the key of the claim, in the form the claim's verify service takes: its verify action accepts (digest, claim, proof).",
+    "`secretKey` is a test key (secp256k1, the 32 bytes of the scalar); its public key, compressed, as a DER SubjectPublicKeyInfo, is the claim's rawData. The signature is deterministic (RFC 6979), so `proof` is the proof of this key for this digest.",
+    "All bytes are hex."
+  ],
+  "tag": "psibase:candidate-key:v1",
+  "account": "alice",
+  "accountBytes": "00b82a1b83aedf04",
+  "claim": {
+    "service": "verify-k1",
+    "rawData": "3036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb82"
+  },
+  "claimPacked": "0c00000000fc0547810e700e0c0000003036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb82",
+  "preimage": "707369626173653a63616e6469646174652d6b65793a763100b82a1b83aedf040c00000000fc0547810e700e0c0000003036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb82",
+  "digest": "fe801452bf154edada11f23c1b4453423308bd2dffe2ba2cf4b22ca0b91a71d7",
+  "secretKey": "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+  "proof": "680709864cb74879cf34118e7f8e4ef862fc5ca786f43dfdf4faa1c5e3850e6a043232359b8aa9626980fce2ce86f0f2f72534f8dbacaea192c76a71017d02a6"
+}

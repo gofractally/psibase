@@ -75,6 +75,22 @@ fn runtimes() -> Result<&'static Runtimes<NativeFunctions>> {
         .map_err(|e| Error::msg(e.clone()))
 }
 
+/// The engines of the index threads: the same, with fuel counted
+/// (`index_threads.rs`). Made when the first index thread makes its cache.
+/// Their pool is small: an index thread has one instance of each service
+/// it has events for in the block.
+fn metered_runtimes() -> Result<&'static Runtimes<NativeFunctions>> {
+    static RUNTIMES: OnceLock<std::result::Result<Runtimes<NativeFunctions>, String>> =
+        OnceLock::new();
+    RUNTIMES
+        .get_or_init(|| {
+            let imports = host_imports::<NativeFunctions>()?;
+            Runtimes::metered(false, 64, &imports)
+        })
+        .as_ref()
+        .map_err(|e| Error::msg(e.clone()))
+}
+
 /// One tick of every engine of this process: every running instance looks
 /// at its interrupt flag (plan T32, `budget.rs`). Nothing if no engine was
 /// made yet.
@@ -115,6 +131,8 @@ pub struct WasmCache {
     cache: std::rc::Rc<ModuleCache<'static, NativeFunctions>>,
     defer: std::rc::Rc<std::cell::Cell<bool>>,
     deferred: std::rc::Rc<std::cell::Cell<bool>>,
+    /// The cache of an index thread: its modules count fuel.
+    metered: bool,
 }
 
 /// The failure of a run on a thread that does not load modules.
@@ -127,9 +145,11 @@ const _: fn() = || {
 };
 
 /// The modules any thread of this process has loaded.
-fn loaded() -> std::sync::MutexGuard<'static, std::collections::HashMap<CodeKey, Compiled>> {
-    static LOADED: OnceLock<std::sync::Mutex<std::collections::HashMap<CodeKey, Compiled>>> = OnceLock::new();
-    LOADED
+/// `metered`: of the engines that count fuel, whose code is not the others'.
+fn loaded(metered: bool) -> std::sync::MutexGuard<'static, std::collections::HashMap<CodeKey, Compiled>> {
+    static LOADED: [OnceLock<std::sync::Mutex<std::collections::HashMap<CodeKey, Compiled>>>; 2] =
+        [OnceLock::new(), OnceLock::new()];
+    LOADED[usize::from(metered)]
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -145,7 +165,23 @@ impl WasmCache {
             cache: std::rc::Rc::new(ModuleCache::new(runtimes()?, size, artifacts)),
             defer: Default::default(),
             deferred: Default::default(),
+            metered: false,
         })
+    }
+    /// The cache of an index thread: what it compiles counts fuel, and an
+    /// instance stops when the fuel it was given is used up
+    /// (`Instance::set_fuel`).
+    pub fn metered(size: usize, artifacts: Option<ArtifactCache>) -> Result<WasmCache> {
+        Ok(WasmCache {
+            cache: std::rc::Rc::new(ModuleCache::new(metered_runtimes()?, size, artifacts)),
+            defer: Default::default(),
+            deferred: Default::default(),
+            metered: true,
+        })
+    }
+    /// Whether this is an index thread's cache ([`WasmCache::metered`]).
+    pub fn is_metered(&self) -> bool {
+        self.metered
     }
     /// A cache of a thread that does not load modules itself: see the
     /// type's documentation.
@@ -178,13 +214,13 @@ impl WasmCache {
             return Some(compiled);
         }
         // Loaded by another thread: this thread's own reference from now.
-        let compiled = loaded().get(key).cloned()?;
+        let compiled = loaded(self.metered).get(key).cloned()?;
         self.cache.add(key, &compiled);
         Some(compiled)
     }
     pub fn add(&self, key: &CodeKey, compiled: &Compiled) {
         self.cache.add(key, compiled);
-        let mut loaded = loaded();
+        let mut loaded = loaded(self.metered);
         if loaded.len() >= LOADED_MAX {
             loaded.clear();
         }

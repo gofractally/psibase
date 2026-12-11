@@ -146,6 +146,13 @@ export const isNotAllowed = (error: unknown): boolean => ((error as Error)?.mess
  * window is not told again, and without it kept would hear nothing more.
  */
 export type Held = { site: string | null; ask: Ask | null; post: Post | null; answered: boolean | null; app: string };
+/**
+ * As text, for the tab's storage (which holds text and nothing else): a
+ * proof in hand is written as hex THERE ONLY, and is bytes again as soon
+ * as it is read back.
+ */
+export const writeHeld = (held: Held): string =>
+    JSON.stringify({ ...held, post: held.post ? { ...held.post, proof: held.post.proof ? Array.from(held.post.proof, (b) => b.toString(16).padStart(2, "0")).join("") : null } : null });
 /** What was kept, read back: only what is of the shapes this window writes; anything else is as if nothing were kept. */
 export const readHeld = (kept: string | null): Held => {
     const nothing: Held = { site: null, ask: null, post: null, answered: null, app: "" };
@@ -154,7 +161,9 @@ export const readHeld = (kept: string | null): Held => {
         if (!held || typeof held !== "object") return nothing;
         if (held.site !== null && !(typeof held.site === "string" && askerOfSite(held.site))) return nothing;
         const ask = held.ask ? readMessage(held.ask) : null;
-        const post = held.post ? readMessage(held.post) : null;
+        const stored = held.post as (Omit<Post, "proof"> & { proof: unknown }) | null | undefined;
+        const proof = typeof stored?.proof === "string" && /^(?:[0-9a-f]{2})+$/.test(stored.proof) ? Uint8Array.from(stored.proof.match(/../g)!, (pair) => parseInt(pair, 16)) : null;
+        const post = stored ? readMessage({ ...stored, proof }) : null;
         return {
             site: held.site ?? null,
             ask: ask?.type === "ask" ? ask : null,

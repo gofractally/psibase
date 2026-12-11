@@ -629,6 +629,199 @@ TEST_CASE("Native config writes reject VM limits that cannot be instantiated")
    }
 }
 
+// A put by a service to a table of `native` it does not write was always
+// refused. A remove was not: the check looked at the code tables only, so
+// a service holding a write handle to `native` could remove a row the
+// node alone writes (doc/consensus/delta-set-attestation.md, section 9).
+// The Rust node: a_service_removes_no_row_of_a_table_the_node_alone_writes.
+TEST_CASE("A service neither puts nor removes a row of a native table the node alone writes")
+{
+   NativeService fixture;
+   auto          mode = psibase::DbMode::transaction();
+   psibase::TransactionContext transaction{fixture.block, fixture.signedTransaction, fixture.trace,
+                                            mode};
+   auto                     action = fixture.action();
+   psibase::ActionTrace     trace;
+   psibase::ActionContext   context{transaction, action, trace};
+   psibase::NativeFunctions host{
+       fixture.block.db, transaction, mode,
+       {.codeNum = fixture.service, .flags = psibase::CodeRow::isPrivileged}, &context};
+   auto handle = host.kvOpen(static_cast<uint32_t>(psibase::DbId::native), {},
+                             static_cast<uint32_t>(psibase::KvMode::write));
+   const auto refused = Catch::Matchers::ContainsSubstring("Unrecognized key in nativeConstrained");
+   auto       keyOf   = [](const auto& value)
+   {
+      auto key = psio::to_key(value);
+      return std::vector<char>(key.begin(), key.end());
+   };
+   auto stored = [&](const std::vector<char>& key) -> std::optional<std::vector<char>>
+   {
+      auto row = fixture.block.db.kvGetRaw(psibase::DbId::native, key);
+      if (!row)
+         return std::nullopt;
+      return std::vector<char>(row->begin(), row->end());
+   };
+
+   // The two rows as the node writes them, and a row of a table `native`
+   // does not have
+   const psibase::AccountNumber producer{"prod"};
+   psibase::DeltaCommitRow      commitRow{producer, 7, {}};
+   commitRow.commit.fill(9);
+   psibase::DeltaAttestRow attestRow{.changes = {{2, 2}}};
+   struct Row
+   {
+      const char*       name;
+      std::vector<char> key;
+      std::vector<char> value;
+   };
+   const std::vector<Row> rows{
+       {"the commit row", keyOf(psibase::deltaCommitKey(7, producer)), psio::to_pssz(commitRow)},
+       {"the attest row", keyOf(psibase::deltaAttestKey()), psio::to_pssz(attestRow)},
+       {"a row of table 27", keyOf(std::tuple{std::uint16_t{27}, std::uint8_t{0}}), {'\x01'}},
+   };
+   for (const auto& row : rows)
+   {
+      INFO(row.name);
+      // No row yet: a put is refused, and a remove asks nothing and
+      // removes nothing
+      CHECK_THROWS_WITH(host.kvPut(handle, row.key, row.value), refused);
+      CHECK(!stored(row.key));
+      CHECK_NOTHROW(host.kvRemove(handle, row.key));
+      CHECK(!stored(row.key));
+      // The node writes it. A service removes it no more than it puts
+      // it, and the row is as it was.
+      fixture.block.db.kvPutRaw(psibase::DbId::native, row.key, row.value);
+      CHECK_THROWS_WITH(host.kvRemove(handle, row.key), refused);
+      CHECK(stored(row.key) == row.value);
+      auto other = row.value;
+      other.back() ^= 1;
+      CHECK_THROWS_WITH(host.kvPut(handle, row.key, other), refused);
+      CHECK(stored(row.key) == row.value);
+   }
+   // A table a service writes is as it was: a row of the notify table,
+   // which has no check of its own on removal, is removed
+   {
+      const auto key =
+          keyOf(std::tuple{psibase::notifyTable, psibase::nativeTablePrimaryIndex, std::uint32_t{7}});
+      const std::vector<char> value{'\x00'};
+      fixture.block.db.kvPutRaw(psibase::DbId::native, key, value);
+      REQUIRE(stored(key) == value);
+      CHECK_NOTHROW(host.kvRemove(handle, key));
+      CHECK(!stored(key));
+   }
+}
+
+// The same as the cases both nodes run say it: `serviceWrites` of
+// doc/consensus/vectors/delta-attest-rules.json (the Rust node:
+// a_services_writes_to_the_rows_of_attesting_are_as_the_vectors_say in
+// rust/node/psinode-native/tests/native_functions.rs). For each case: the
+// row before, one put or remove of a privileged service that holds a
+// write handle to `native`, how it ends, and the row after. The outcomes
+// are the file's, written by hand in its model; this holds the node to
+// them.
+TEST_CASE("A service's writes to the rows of attesting are as the vectors say",
+          "[delta-attest][service-writes]")
+{
+   std::ifstream in(PSIBASE_DELTA_ATTEST_RULES_VECTORS, std::ios::binary);
+   REQUIRE(in.good());
+   const std::string   text{std::istreambuf_iterator<char>{in}, {}};
+   rapidjson::Document doc;
+   doc.Parse(text.data(), text.size());
+   REQUIRE(!doc.HasParseError());
+   REQUIRE(doc.HasMember("serviceWrites"));
+   const auto& cases = doc["serviceWrites"];
+   REQUIRE(cases.Size() >= 9);
+
+   NativeService               fixture;
+   auto                        mode = psibase::DbMode::transaction();
+   psibase::TransactionContext transaction{fixture.block, fixture.signedTransaction, fixture.trace,
+                                           mode};
+   auto                        action = fixture.action();
+   psibase::ActionTrace        trace;
+   psibase::ActionContext      context{transaction, action, trace};
+   psibase::NativeFunctions    host{
+       fixture.block.db,
+       transaction,
+       mode,
+          {.codeNum = fixture.service, .flags = psibase::CodeRow::isPrivileged},
+       &context};
+   auto handle = host.kvOpen(static_cast<uint32_t>(psibase::DbId::native), {},
+                             static_cast<uint32_t>(psibase::KvMode::write));
+   // (lower-case hex, or null)
+   const auto unhex = [](const rapidjson::Value& v) -> std::optional<std::vector<char>>
+   {
+      if (!v.IsString())
+         return std::nullopt;
+      const auto digit = [](char c) -> unsigned { return c <= '9' ? c - '0' : c - 'a' + 10; };
+      const std::string_view hex{v.GetString(), v.GetStringLength()};
+      std::vector<char>      out;
+      for (std::size_t i = 0; i + 1 < hex.size(); i += 2)
+         out.push_back(static_cast<char>(digit(hex[i]) << 4 | digit(hex[i + 1])));
+      return out;
+   };
+   const auto stored = [&](const std::vector<char>& key) -> std::optional<std::vector<char>>
+   {
+      auto row = fixture.block.db.kvGetRaw(psibase::DbId::native, key);
+      if (!row)
+         return std::nullopt;
+      return std::vector<char>(row->begin(), row->end());
+   };
+   std::size_t refused = 0, nothing = 0;
+   for (const auto& c : cases.GetArray())
+   {
+      INFO(c["name"].GetString());
+      const auto key    = unhex(c["key"]);
+      const auto before = unhex(c["rowBefore"]);
+      REQUIRE(key.has_value());
+      // The state before: the row as the node wrote it, or none
+      if (before)
+         fixture.block.db.kvPutRaw(psibase::DbId::native, *key, *before);
+      else
+         fixture.block.db.kvRemoveRaw(psibase::DbId::native, *key);
+      REQUIRE(stored(*key) == before);
+      // The one call
+      std::optional<std::string> error;
+      const std::string          op = c["op"].GetString();
+      try
+      {
+         if (op == "put")
+         {
+            const auto value = unhex(c["value"]);
+            REQUIRE(value.has_value());
+            host.kvPut(handle, *key, *value);
+         }
+         else
+         {
+            REQUIRE(op == "remove");
+            REQUIRE(c["value"].IsNull());
+            host.kvRemove(handle, *key);
+         }
+      }
+      catch (std::exception& e)
+      {
+         error = e.what();
+      }
+      const std::string outcome = c["outcome"].GetString();
+      if (outcome == "refused")
+      {
+         ++refused;
+         CHECK(error == std::optional<std::string>{c["why"].GetString()});
+      }
+      else
+      {
+         REQUIRE(outcome == "nothing");
+         REQUIRE(c["why"].IsNull());
+         ++nothing;
+         CHECK(error == std::optional<std::string>{});
+      }
+      CHECK(stored(*key) == unhex(c["rowAfter"]));
+   }
+   // (7 refused and 2 that change nothing when this was written)
+   CHECK(refused >= 7);
+   CHECK(nothing >= 2);
+   CHECK(refused + nothing == cases.Size());
+}
+
 // A service's ordinary write does not check what a row declares
 // (psio::to_pssz is the fast write, gofractally/psio#14): the node is the
 // reader that validates a row it will itself read. HostConfigRow declares its
@@ -850,7 +1043,7 @@ TEST_CASE("A block being produced takes transactions up to the chain's size limi
    // The first transaction always fits, however large.
    CHECK(block.fits(sized(100000)));
    // After that, only what stays within the limit.
-   block.current.transactions.push_back(small);
+   block.current.transactions.push_back(small.transaction);
    block.transactionBytes = base;
    CHECK(block.fits(sized(100)));
    CHECK(block.fits(sized(1000 - 2 * base + 100)));
@@ -864,7 +1057,7 @@ TEST_CASE("A block being produced takes transactions up to the chain's size limi
    auto received = [&](std::size_t count, std::uint64_t bytes, bool genesis)
    {
       block.isGenesisBlock = genesis;
-      block.current.transactions.assign(count, small);
+      block.current.transactions.assign(count, small.transaction);
       block.transactionBytes = bytes;
       block.checkBlockSize();
    };
@@ -2331,7 +2524,10 @@ TEST_CASE("A deferred transaction leaves no result and is applied once its code 
 
    // What a node that had the module all along records.
    psibase::TransactionTrace              expected;
-   std::vector<psibase::SignedTransaction> expectedBlock;
+   // The three sections of a block's body, packed
+   auto sectionsOf = [](const psibase::Block& block)
+   { return psio::to_pssz(std::tuple(block.transactions, block.subjectiveData, block.proofs)); };
+   std::vector<char> expectedBlock;
    {
       TempDirectory artifacts;
       NativeService fixture{artifacts.path / "modules"};
@@ -2342,7 +2538,7 @@ TEST_CASE("A deferred transaction leaves no result and is applied once its code 
       fixture.block.deferUncompiledCode = true;
       REQUIRE_NOTHROW(
           fixture.block.pushTransaction(psibase::SignedTransaction{pushed}, expected, std::nullopt));
-      expectedBlock = fixture.block.current.transactions;
+      expectedBlock = sectionsOf(fixture.block.current);
    }
 
    CompileGate   gate;
@@ -2381,7 +2577,7 @@ TEST_CASE("A deferred transaction leaves no result and is applied once its code 
    CHECK_FALSE(trace.error.has_value());
    CHECK(trace.error == expected.error);
    CHECK(trace.actionTraces.size() == expected.actionTraces.size());
-   CHECK(psio::to_pssz(fixture.block.current.transactions) == psio::to_pssz(expectedBlock));
+   CHECK(sectionsOf(fixture.block.current) == expectedBlock);
 }
 
 TEST_CASE("A node applying a block does not wait for a compile where the code is stored")

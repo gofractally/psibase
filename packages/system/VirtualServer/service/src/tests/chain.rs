@@ -361,9 +361,9 @@ fn the_systems_writes_are_bytes_nobody_paid_for(chain: psibase::Chain) -> Result
 
     let disk_after = get_disk_state(&chain);
 
-    // Exactly 256 bytes freed: one IncludedTrxTable row, which is 92 bytes
-    // of key and value and so billed the least a row is
-    // (gofractally/psibase#2437).
+    // Exactly 256 bytes freed: one row of transact's records of applied
+    // transactions (the row of a second that has passed, gofractally/psibase#2475),
+    // small and so billed the least a row is (gofractally/psibase#2437).
     let freed_bytes =
         disk_after.remaining_capacity as i128 - disk_before.remaining_capacity as i128;
     assert_eq!(
@@ -428,7 +428,7 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
     // the transaction's end, not as part of what the system stored while
     // it ran.)
     assert_eq!(enabling, Vec::<i64>::new());
-    assert_eq!(row_bytes(PRODUCER_ACCOUNT), 256);
+    assert_eq!(row_bytes(PRODUCER_ACCOUNT), 257); // (one byte over the least row, since `inviter2`)
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).get()?;
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, FEES, 1_000_0000).get()?;
 

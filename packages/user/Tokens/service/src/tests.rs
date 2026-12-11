@@ -202,6 +202,15 @@ fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
             "token {} at {at}",
             row.id
         );
+        // The token's public totals (gofractally/psibase#2470): what the
+        // chain counted is what the model counted. (Not the day: the
+        // model's clock is its own.)
+        assert_eq!(
+            (row.transfers, whole(row.volume_hi, row.volume_lo), row.moves, whole(row.moved_hi, row.moved_lo), row.holders),
+            (t.stats.transfers, t.stats.volume, t.stats.moves, t.stats.moved, t.stats.holders),
+            "the totals of token {} at {at}",
+            row.id
+        );
     }
     let totals: Vec<_> = chain.open::<_, TotalsTable>().get_index_pk().iter().map(|r| (r.token, r.issued, r.retired)).collect();
     let expected: Vec<_> = s.totals.iter().map(|(token, t)| (*token, t.issued, t.retired)).collect();
@@ -556,6 +565,64 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
 /// reader now refuses a query that would visit more than 5,000 rows, so a
 /// condition here that is not served from the indexes fails this test
 /// instead of passing slowly.)
+// `canReceive` (the guide to paying, PAY-12): a payer asks, before it
+// pays, what the payment would do on arriving, and the transfer then
+// does what was said. Anyone may ask; nothing is changed; it never fails.
+#[psibase::test_case(packages("Tokens"))]
+fn can_receive_says_beforehand_what_a_transfer_does_on_arriving(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let [alice, bob, carol, dave] = [account!("alice"), account!("bob"), account!("carol"), account!("dave")];
+    for account in [alice, bob, carol] {
+        chain.new_account(account)?;
+    }
+    let a = Wrapper::push_from(&chain, alice);
+    let token = a.create(Precision::new(2).unwrap(), 1000.into()).get()?;
+    a.mint(token, 100.into(), "".into()).get()?;
+    // Asked by somebody who is no party of either address.
+    let ask = |to: &Address| Wrapper::push_from(&chain, carol).canReceive(token, Address::own(alice), to.clone()).get().unwrap();
+    let send = |to: &Address| a.transfer(token, Address::own(alice), to.clone(), 1.into(), "".into(), vec![], 0, 0);
+    let (FAILS, LANDS, WAITS) = (0u8, 1u8, 2u8);
+    let bobs = Address::own(bob);
+
+    // Bob has not accepted the token: it waits.
+    let rows = pending_rows(&chain).len();
+    assert_eq!(ask(&bobs), WAITS);
+    assert_eq!(pending_rows(&chain).len(), rows, "asking made no row");
+    send(&bobs).get()?;
+    assert_eq!(pending_rows(&chain).len(), rows + 1);
+    // Accepted: strangers' deposits wait still, then land, then fail.
+    Wrapper::push_from(&chain, bob).accept(token).get()?;
+    assert_eq!(ask(&bobs), WAITS);
+    Wrapper::push_from(&chain, bob).setState(token, 1).get()?;
+    assert_eq!(ask(&bobs), LANDS);
+    let rows = pending_rows(&chain).len();
+    send(&bobs).get()?;
+    assert_eq!(pending_rows(&chain).len(), rows, "it landed");
+    Wrapper::push_from(&chain, bob).setState(token, 2).get()?;
+    assert_eq!(ask(&bobs), FAILS);
+    assert!(send(&bobs).trace.error_text().is_some());
+
+    // An escrow of the sender's own, for an account that rejects the
+    // token: a trustee's deposit lands. (What a service pays into when a
+    // balance would not take the payment.)
+    let held = Address { trustee: alice, beneficiary: bob, kind: 40, tag: String::new() };
+    assert_eq!(ask(&held), LANDS);
+    send(&held).get()?;
+    // An account that does not exist, a token that does not, an address
+    // that is not one: it fails, and the question itself does not.
+    assert_eq!(ask(&Address::own(dave)), FAILS);
+    assert_eq!(Wrapper::push_from(&chain, carol).canReceive(token + 9, Address::own(alice), bobs.clone()).get()?, FAILS);
+    let bad = Address { trustee: alice, beneficiary: bob, kind: 40, tag: "xyz".into() };
+    assert_eq!(ask(&bad), FAILS);
+    assert_eq!(ask(&Address::own(alice)), FAILS, "an address to itself");
+    // NOTHING OF WHETHER THE FUNDS MAY LEAVE: carol holds none. (It would
+    // wait: alice has not said that deposits land.)
+    assert_eq!(
+        Wrapper::push_from(&chain, bob).canReceive(token, Address::own(carol), Address::own(alice)).get()?,
+        WAITS
+    );
+    Ok(())
+}
+
 #[psibase::test_case(packages("Tokens"))]
 fn a_new_accounts_history_is_read_from_a_long_table(chain: psibase::Chain) -> Result<(), psibase::Error> {
     // More rows of others' traffic than the reader lets one query visit.
@@ -2028,5 +2095,87 @@ fn an_issuer_names_its_token_and_a_page_reads_the_whole_name(chain: psibase::Cha
     assert_eq!(by_name("alice", "", "PSI")["id"], alices);
     assert!(by_name("bridge", "", "PSI").is_null());
     assert!(by_name("bridge", "", "not a name").is_null());
+    Ok(())
+}
+
+/// A TOKEN'S PUBLIC TOTALS ON A CHAIN (gofractally/psibase#2470): kept in
+/// the token's record with each movement and read by anybody's page (the
+/// query's `tokenStats`), with no sign-in.
+#[psibase::test_case(packages("Tokens"))]
+fn a_tokens_totals_are_public_and_count_what_changes_hands_and_what_changes_keeper(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let alice = account!("alice");
+    let bob = account!("bob");
+    let exchange = account!("exchange");
+    for account in [alice, bob, exchange] {
+        chain.new_account(account)?;
+    }
+    let a = Wrapper::push_from(&chain, alice);
+    let b = Wrapper::push_from(&chain, bob);
+    let token = a.create(Precision::new(2).unwrap(), 1_000_000.into()).get()?;
+    // (The record itself: the totals are its own members.)
+    let stats = || chain.open::<_, TokenTable>().get_index_pk().get(&token).unwrap();
+    assert_eq!((stats().transfers, stats().holders), (0, 0), "a token nobody holds yet");
+    // Issued into the issuer's own balance: the issuer's, kept by the
+    // issuer: in no total. The issuer holds some now.
+    a.mint(token, 10_000.into(), "".into()).get()?;
+    assert_eq!((stats().transfers, stats().moves, stats().holders), (0, 0, 1));
+    for account in [bob, exchange] {
+        Wrapper::push_from(&chain, account).accept(token).get()?;
+        Wrapper::push_from(&chain, account).setState(token, 1).get()?;
+    }
+    // A transfer: another account's now.
+    a.transfer(token, Address::own(alice), Address::own(bob), 2_500.into(), "".into(), vec![], 0, 0).get()?;
+    // Into the exchange's keeping, still bob's: a custody move.
+    Wrapper::push_from(&chain, exchange).setOffer(token, 16, Some(0x07)).get()?;
+    let kept = Address { trustee: exchange, beneficiary: bob, kind: 16, tag: String::new() };
+    b.transfer(token, Address::own(bob), kept.clone(), 400.into(), "".into(), vec![], 0, 0).get()?;
+    // Bob retires 100: a transfer, to the issuer's retired address.
+    b.burn(token, 100.into(), "".into()).get()?;
+    let s = stats();
+    assert_eq!(
+        (s.transfers, s.volume_hi, s.volume_lo, s.moves, s.moved_hi, s.moved_lo, s.holders),
+        (2, 0, 2_600, 1, 0, 400, 2)
+    );
+    // (The day of the block: a test chain's clock starts in 1970.)
+    chain.finish_block();
+
+    // A page, signed in or not.
+    let reply: serde_json::Value = chain.graphql(
+        Wrapper::SERVICE,
+        &format!("query {{ tokenStats(tokenId: {token}) {{ transfers volume custodyMoves custodyVolume holders issued retired day }} none: tokenStats(tokenId: 999) {{ transfers }} tokenDays(tokenId: {token}) {{ day }} }}"),
+    )?;
+    let t = &reply["data"]["tokenStats"];
+    assert_eq!(
+        (t["transfers"].as_str(), t["volume"].as_str(), t["custodyMoves"].as_str(), t["custodyVolume"].as_str(), t["holders"].as_u64(), t["issued"].as_str(), t["retired"].as_str()),
+        (Some("2"), Some("2600"), Some("1"), Some("400"), Some(2), Some("10000"), Some("100")),
+        "{reply}"
+    );
+    assert_eq!(t["day"].as_u64(), Some(u64::from(s.day)));
+    assert!(reply["data"]["none"].is_null());
+    // No day of it is closed yet: the series is empty, and is answered.
+    assert_eq!(reply["data"]["tokenDays"].as_array().map(Vec::len), Some(0), "{reply}");
+
+    // TWO DAYS LATER the token moves again: the totals as they stood at
+    // the close of its last active day are one stored event, which the
+    // query gives; the day before it stays the only point.
+    chain.start_block_after(MicroSeconds::from_ticks(2 * 86_400_000_000));
+    a.transfer(token, Address::own(alice), Address::own(bob), 1.into(), "".into(), vec![], 0, 0).get()?;
+    a.transfer(token, Address::own(alice), Address::own(bob), 1.into(), "".into(), vec![], 0, 0).get()?;
+    chain.finish_block();
+    chain.finish_block();
+    let now = stats();
+    assert_eq!((now.transfers, now.volume_lo, u32::from(now.day)), (4, 2_602, u32::from(s.day) + 2));
+    let reply: serde_json::Value = chain.graphql(
+        Wrapper::SERVICE,
+        &format!("query {{ tokenDays(tokenId: {token}) {{ day transfers volume custodyMoves custodyVolume holders issued retired }} }}"),
+    )?;
+    let days = reply["data"]["tokenDays"].as_array().cloned().unwrap_or_default();
+    assert_eq!(days.len(), 1, "{reply}");
+    let d = &days[0];
+    assert_eq!(
+        (d["day"].as_u64(), d["transfers"].as_str(), d["volume"].as_str(), d["custodyMoves"].as_str(), d["custodyVolume"].as_str(), d["holders"].as_u64(), d["issued"].as_str(), d["retired"].as_str()),
+        (Some(u64::from(s.day)), Some("2"), Some("2600"), Some("1"), Some("400"), Some(2), Some("10000"), Some("100")),
+        "{reply}"
+    );
     Ok(())
 }

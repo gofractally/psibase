@@ -221,7 +221,12 @@ impl<V: ProofVerifier> VerifyProver<V> {
 
 impl<V: ProofVerifier> Prover for VerifyProver<V> {
     fn prove(&self, data: &[u8], claim: &Claim) -> Result<Vec<u8>, Error> {
+        // A claim that names no service has exactly the empty proof (L4
+        // of doc/consensus/header-v2.md).
         if claim.service == AccountNumber::new(0) {
+            if !self.proof.is_empty() {
+                return Err(Error::Verify(psibase::NO_SERVICE_PROOF.to_string()));
+            }
             return Ok(Vec::new());
         }
         self.verifier

@@ -1,0 +1,23 @@
+<!doctype html>
+<!--
+    Networks: the page of the `relay` app, at relay.<network>/. The other
+    networks this one is connected to, one network's page (/network/<name>),
+    and adding one (/add). A VIEW of the app's client
+    plugin: it draws what the plugin answers and tells it what the person
+    did. It makes no request of its own and holds no credential.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="psibase-plugins" content="host-only" />
+        <title>Networks</title>
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230f766e'/%3E%3Ccircle cx='9' cy='16' r='4' fill='%23fff'/%3E%3Ccircle cx='23' cy='16' r='4' fill='%23fff'/%3E%3Cpath d='M13 16h6' stroke='%23fff' stroke-width='3'/%3E%3C/svg%3E" />
+        <link rel="modulepreload" href="/common/common-lib.js" />
+    </head>
+    <body>
+        <div id="root"></div>
+        <script type="module" src="/src/main.tsx"></script>
+    </body>
+</html>

@@ -1,4 +1,5 @@
-//! T05 against what C++ nodes sent each other (fixture F2: the recordings
+//! T05 against what the nodes of the capture sent each other (the Rust node
+//! since 2026-12-09, `NOTES.md`; fixture F2: the recordings
 //! `p2p-tap` and `ws-relay` make), and T02's ids and signature preimages
 //! against the same traffic.
 //!
@@ -204,9 +205,8 @@ fn a_tap_receives_the_chain_in_order() {
                     if let Some(previous) = ids.get(&(header.blockNum - 1)) {
                         assert_eq!(header.previous, *previous, "{}: block {}", name, header.blockNum);
                     }
-                    assert_eq!(
-                        trx_merkle_root(&signed.block.transactions).unwrap(),
-                        header.trxMerkleRoot,
+                    assert!(
+                        psibase::body_matches_header(&signed.block),
                         "{}: block {}",
                         name,
                         header.blockNum
@@ -247,11 +247,11 @@ fn a_tap_receives_the_chain_in_order() {
     assert!(taps > 0, "no tap recording");
 }
 
-/// The ids Rust computes for captured blocks are the ids the C++ nodes
-/// logged ("Produced block", "Accepted block", ...): `block-ids.txt` beside
+/// The ids Rust computes for captured blocks are the ids the nodes of the
+/// capture logged ("Produced block", "Accepted block", ...): `block-ids.txt` beside
 /// the recordings.
 #[test]
-fn block_ids_are_the_ids_cpp_logged() {
+fn block_ids_are_the_ids_the_nodes_logged() {
     let mut compared = 0;
     let mut dirs: BTreeSet<PathBuf> = BTreeSet::new();
     for (path, _) in recordings() {
@@ -762,7 +762,8 @@ fn mutated_frames_never_panic() {
 fn framing_rules() {
     assert_eq!(decode_frame(&[]), Err(DecodeError::Empty));
     // Types with no handler are ignored, whatever follows.
-    for type_ in [0u8, 2, 7, 31, 33, 47, 63] {
+    // (48 and 49 are the two messages of attesting delta sets)
+    for type_ in [0u8, 2, 7, 31, 33, 50, 63] {
         assert_eq!(decode_frame(&[type_, 1, 2, 3]), Ok(Frame::Ignored(type_)));
     }
     // Every native type of the table is handled, and 2 is not in it.
@@ -781,7 +782,7 @@ fn framing_rules() {
         decode_frame(&[200]),
         Err(DecodeError::UnknownService(200))
     ));
-    let init = Message::Init(InitMessage { version: 0 });
+    let init = Message::Init(InitMessage { version: 2, proofs: true, compressed: false });
     let frame = init.encode();
     assert_eq!(frame[0], 1);
     assert_eq!(decode_frame(&frame), Ok(Frame::Native(init)));

@@ -139,7 +139,7 @@ pub(super) fn initial_setup(chain: &psibase::Chain) -> Result<TID, psibase::Erro
 pub(super) fn enable_billing(
     chain: &psibase::Chain,
     token: TID,
-) -> Result<Vec<i64>, psibase::Error> {
+) -> Result<SystemWrites, psibase::Error> {
     enable_billing_with_receiver(chain, token, FEES)
 }
 
@@ -149,7 +149,7 @@ pub(super) fn enable_billing_with_receiver(
     chain: &psibase::Chain,
     token: TID,
     fee_receiver: AccountNumber,
-) -> Result<Vec<i64>, psibase::Error> {
+) -> Result<SystemWrites, psibase::Error> {
     Wrapper::push(&chain).init().get()?;
 
     let alice = account!("alice");
@@ -182,19 +182,37 @@ pub(super) fn enable_billing_with_receiver(
 }
 
 /// What a transaction stored on the system's account, net, in billed
-/// bytes, BESIDES the record of the transaction itself (one row of
-/// `transact`'s, of the least cost, in every transaction): as `Transact`
-/// told it at settlement (gofractally/psibase#2437). Empty: nothing. What
-/// settlement itself writes comes after that reading (`stored_after`).
-pub(super) fn system_writes(trace: &psibase::TransactionTrace) -> Vec<i64> {
+/// bytes, as `Transact` told it at settlement (gofractally/psibase#2437),
+/// TO BE COMPARED WITH WHAT IT STORED BESIDES THE RECORD OF THE
+/// TRANSACTION ITSELF: `assert_eq!(system_writes(&trace), vec![…])`, an
+/// empty list for nothing. What settlement itself writes comes after that
+/// reading (`stored_after`).
+///
+/// THE RECORD OF THE TRANSACTION is an entry of 6 bytes in `transact`'s
+/// row of the second it expires in (gofractally/psibase#2475). The first
+/// transaction of a second opens the row, which is billed as a row of the
+/// least cost (`TRANSACTION_RECORD`); one that joins a row there is bills
+/// nothing while the row is under that least cost. Which of the two a
+/// transaction was is not in its trace (a block's own start transaction
+/// has a second too), so the comparison holds for either.
+pub(super) fn system_writes(trace: &psibase::TransactionTrace) -> SystemWrites {
     let settled = trace.storage_settled().expect("the transaction was settled");
-    let net = settled.system.objectiveAdded as i64 - settled.system.objectiveRemoved as i64
-        - TRANSACTION_RECORD;
-    if net == 0 { vec![] } else { vec![net] }
+    SystemWrites(settled.system.objectiveAdded as i64 - settled.system.objectiveRemoved as i64)
 }
 
-/// What the record of a transaction (`transact`'s row of its id, kept
-/// until it expires) is billed as: a small row, the least cost.
+/// See [`system_writes`]: the system's net, the transaction's record included.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SystemWrites(pub i64);
+
+impl PartialEq<Vec<i64>> for SystemWrites {
+    fn eq(&self, besides_the_record: &Vec<i64>) -> bool {
+        let besides: i64 = besides_the_record.iter().sum();
+        self.0 == besides || self.0 == besides + TRANSACTION_RECORD
+    }
+}
+
+/// What opening a second's row of transaction records is billed as: a
+/// small row, the least cost.
 pub(super) const TRANSACTION_RECORD: i64 = 256;
 
 /// What a transaction stored after it was settled, net, in billed bytes:

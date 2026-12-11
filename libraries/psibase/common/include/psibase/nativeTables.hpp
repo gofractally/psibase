@@ -34,6 +34,9 @@ namespace psibase
    static constexpr NativeTableNum usageConfigTable           = 21;  // subjective
    static constexpr NativeTableNum socketIdentityTable        = 22;  // subjective
    static constexpr NativeTableNum runOriginTable             = 23;  // subjective
+   // 24 is the configuration of the index threads (IndexConfigRow)
+   static constexpr NativeTableNum deltaCommitTable = 25;  // objective
+   static constexpr NativeTableNum deltaAttestTable = 26;  // objective
 
    static constexpr uint8_t nativeTablePrimaryIndex = 0;
 
@@ -477,6 +480,58 @@ namespace psibase
                    finality)
    };
 
+   /// The record of a block whose header reveals a delta set: a row of
+   /// `DbId::deltaReveal`, under the key `reveal` (a block number, as in
+   /// `blockLog`). Rule L1 of doc/consensus/delta-set-attestation.md, and
+   /// its section 10; the Rust node's `DeltaRevealRecord`. Not consensus.
+   ///
+   /// - `reveal`: the block whose header has `deltaSet`; `through` and
+   ///   `id`: the set it names.
+   /// - `headers`: the headers of the blocks `reveal` to the proven one, in
+   ///   order, each `pssz(BlockHeader)` with `authCode` absent (the bytes a
+   ///   block's id is the hash of); each names the id of the one before it
+   ///   as `previous`. Empty until the node has the proof.
+   /// - `proofKind` `none`: the node has no proof yet (or the reveal is
+   ///   inside a change of the producers, of which none is kept).
+   ///   `endSignature`: the producers are CFT; the last header's
+   ///   `commitNum` is at least `reveal` and `proof` is that block's
+   ///   signature by its producer. `blockConfirm`: the producers are BFT;
+   ///   `proof` is the `BlockConfirm` of the last header's block.
+   struct DeltaRevealRecord
+   {
+      BlockNum                       reveal  = 0;
+      BlockNum                       through = 0;
+      Checksum256                    id{};
+      std::vector<std::vector<char>> headers;
+      std::uint8_t                   proofKind = 0;
+      std::vector<char>              proof;
+
+      static constexpr std::uint8_t none         = 0;
+      static constexpr std::uint8_t endSignature = 1;
+      static constexpr std::uint8_t blockConfirm = 2;
+      static constexpr auto         db           = psibase::DbId::deltaReveal;
+      friend bool operator==(const DeltaRevealRecord&, const DeltaRevealRecord&) = default;
+      PSIO_REFLECT(DeltaRevealRecord, reveal, through, id, headers, proofKind, proof)
+   };
+
+   /// What a node gives a node that joins by an attested delta set
+   /// (doc/consensus/delta-set-attestation.md, section 5, steps 1 and 2):
+   ///
+   /// - `changes`: every header that starts, commits or ends a change of
+   ///   the producers from the chain's first block to before the reveal, in
+   ///   order: each a `SignedBlock` without transactions, with the block's
+   ///   signature and the `BlockConfirm` the node holds for it, and with
+   ///   `authCode` where the header has it (the verify services of the
+   ///   producers it brings in).
+   /// - `reveal`: the record of the revealing block.
+   struct DeltaSetProof
+   {
+      std::vector<std::vector<char>> changes;
+      DeltaRevealRecord              reveal;
+      friend bool operator==(const DeltaSetProof&, const DeltaSetProof&) = default;
+      PSIO_REFLECT(DeltaSetProof, changes, reveal)
+   };
+
    struct SnapshotStateItem
    {
       snapshot::StateChecksum               state;
@@ -883,6 +938,73 @@ namespace psibase
       PSIO_REFLECT(RunOriginRow, run, account)
    };
    using RunOriginTable = Table<RunOriginRow, &RunOriginRow::run>;
+
+   // A commit a block included (Block::deltaCommits), without its proof:
+   // what a reveal is counted against
+   // (doc/consensus/delta-set-attestation.md, C3). Written by the node
+   // when it applies the block, never by a service (nativeConstrained
+   // does not know the table and refuses a write to it); removed by the
+   // block that reveals a set at or after `through`. 44 bytes.
+   //
+   // The key is the table (2 bytes), the index (1 byte), the checkpoint
+   // (4 bytes) and the producer (8 bytes), every number big-endian as
+   // keys are: 15 bytes. The rows of one checkpoint are together, in the
+   // order of the producers' numbers, and the checkpoints are in order.
+   using DeltaCommitKeyType = std::tuple<std::uint16_t, std::uint8_t, BlockNum, AccountNumber>;
+   auto deltaCommitKey(BlockNum through, AccountNumber producer) -> DeltaCommitKeyType;
+   // What every key of a commit begins with (3 bytes)
+   auto deltaCommitPrefix() -> KeyPrefixType;
+   struct DeltaCommitRow
+   {
+      AccountNumber producer;
+      BlockNum      through = 0;
+      Checksum256   commit  = {};
+
+      static constexpr auto db = psibase::DbId::native;
+      auto                  key() const -> DeltaCommitKeyType;
+      PSIO_REFLECT(DeltaCommitRow, definitionWillNotChange(), producer, through, commit)
+      friend bool operator==(const DeltaCommitRow&, const DeltaCommitRow&) = default;
+   };
+
+   // Blocks `first` to `last`, each of which left a change of the
+   // producers pending (the state after it has consensus.next)
+   struct ProducerChangeBlocks
+   {
+      BlockNum first = 0;
+      BlockNum last  = 0;
+      PSIO_REFLECT(ProducerChangeBlocks, definitionWillNotChange(), first, last)
+      friend bool operator==(const ProducerChangeBlocks&, const ProducerChangeBlocks&) = default;
+   };
+
+   // What the chain knows of attested delta sets besides the commits: the
+   // set revealed last and the block that revealed it, the set attested
+   // last (C8) and the block that revealed that one, and the blocks that
+   // are within a change of the producers (C9: no commit for such a block
+   // is valid). Written by the node, never by a service. Absent until a
+   // block is within a change or reveals a set.
+   //
+   // `attested` follows `revealed` in the first block whose commitNum, as
+   // the node sets it when it starts the block, is at least `revealedAt`:
+   // so the state of any block names the newest set that is attested in
+   // that block's chain, at most one block late.
+   struct DeltaAttestRow
+   {
+      std::optional<DeltaSetRef> revealed;
+      // The block whose header revealed `revealed` (0 with none)
+      BlockNum                   revealedAt = 0;
+      std::optional<DeltaSetRef> attested;
+      // The block whose header revealed `attested` (0 with none)
+      BlockNum attestedAt = 0;
+      // In order, none touching the next. Those that end at or before a
+      // revealed checkpoint are dropped by the block that reveals it.
+      std::vector<ProducerChangeBlocks> changes;
+
+      static constexpr auto db = psibase::DbId::native;
+      static auto           key() -> KeyPrefixType;
+      PSIO_REFLECT(DeltaAttestRow, revealed, revealedAt, attested, attestedAt, changes)
+      friend bool operator==(const DeltaAttestRow&, const DeltaAttestRow&) = default;
+   };
+   auto deltaAttestKey() -> KeyPrefixType;
 
    struct Native
    {

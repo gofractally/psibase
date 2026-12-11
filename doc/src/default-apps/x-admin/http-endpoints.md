@@ -14,6 +14,7 @@ The HTTP API allows access to `x-admin` for scripts and UIs. Most APIs use JSON 
 | `POST` | `/native/admin/push_boot`    | Begins booting the chain                                                                |
 | `GET`  | `/native/admin/keys`         | Returns a JSON array of the public keys that the server can sign for                    |
 | `POST` | `/native/admin/keys`         | Creates or imports a key pair                                                           |
+| `POST` | `/native/admin/keys/prove`   | Proves that the server holds the key of a claim, for an account                         |
 | `GET`  | `/native/admin/keys/devices` | Lists available cryptographic devices                                                   |
 | `POST` | `/native/admin/keys/unlock`  | Unlocks a cryptographic device                                                          |
 | `POST` | `/native/admin/keys/lock`    | Locks a cryptographic device                                                            |
@@ -85,6 +86,15 @@ A typical boot sequence contains more configuration than is able to fit in a sin
 | `device`  | String | The id of the cryptographic device which will hold the new key. The device must be unlocked.                                                                        |
 
 Each verify service handles one kind of key, so `service` also selects the kind of key: `verify-k1` for secp256k1, and `verify-r1` or `verify-br1` for secp256r1 (P-256). A new key is generated on that curve, and an uploaded key is refused unless `service` is one of the verify services for it. A key signs for any verify service allowed for it, whichever one it was added with.
+
+`POST` to `/native/admin/keys/prove` proves that the server holds the key of a claim, for an account that registers the key as a candidate's block key.
+
+| Field     | Type   | Description                                                        |
+|-----------|--------|--------------------------------------------------------------------|
+| `account` | String | The account the proof is for                                       |
+| `claim`   | Object | The claim: `service` and `rawData`, as `GET` on `/native/admin/keys` lists them |
+
+The server makes the digest itself: the SHA-256 of the ASCII text `psibase:candidate-key:v1`, the account's number as 8 bytes (least significant first) and the packed claim. It signs the digest with the key as it signs anything for the claim's verify service, so the service accepts the digest, the claim and the proof. It signs nothing the caller hashed. The reply has `account`, `claim`, `digest` and `proof`. `digest`, `proof` and the claim's `rawData` are hex with upper-case letters (`A` to `F`), two digits a byte, no prefix. A server that does not hold the key answers 404, "this node holds no key for that claim". A body that is not the request is answered 400 with a text that names the member that is missing or is not of its type, as `missing required member "claim"`; a member the request does not have is ignored. Two calls for the same account and claim may return different proofs: the Rust node signs deterministically and returns the same bytes each time, another node need not. Any proof that the claim's verify service accepts for the digest is right, and a caller must not compare proofs, with each other or with a stored one. `doc/consensus/vectors/candidate-key.json` has one proof with everything that goes into it.
 
 `GET` on `/native/admin/keys/devices` lists available cryptographic devices that can store keys.
 

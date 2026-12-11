@@ -203,6 +203,15 @@ struct Host {
     same_name: BTreeMap<u32, u32>,
     /// The memo of each take the wallet was asked for.
     take_memos: Vec<String>,
+    /// The bridge's `network` query, played: its rows as JSON (the tokens that crossed).
+    networks_json: String,
+    /// What relay's plugin lists of the networks this one knows.
+    relay_networks: Vec<relay_client_api::Network>,
+    /// What the relay app answers when asked for a connection to the network at an address (none: it has none), and what it was asked.
+    relay_needs: BTreeMap<String, Option<relay_client_api::Network>>,
+    relay_asked: Vec<(String, String)>,
+    /// The channels whose picture relay's plugin was asked for.
+    relay_logo_asked: Vec<Vec<u8>>,
     opened: Vec<u32>,
     endorsed: Vec<String>,
     deposits: BTreeMap<u32, u64>,
@@ -299,6 +308,11 @@ impl Host {
             wrapped: Vec::new(),
             same_name: BTreeMap::new(),
             take_memos: Vec::new(),
+            networks_json: "[]".to_string(),
+            relay_networks: Vec::new(),
+            relay_needs: BTreeMap::new(),
+            relay_asked: Vec::new(),
+            relay_logo_asked: Vec::new(),
             opened: Vec::new(),
             endorsed: vec![there(), third()],
             deposits: BTreeMap::new(),
@@ -475,6 +489,16 @@ impl Host {
                 .map(|row| format!(r#"{{"seq":"{}","bodyHash":"{}","refunded":{}}}"#, row.seq, logic::hex(&row.body_hash), row.refunded))
                 .collect();
             fields.push(format!(r#""voided":[{}]"#, rows.join(",")));
+        }
+        if query.contains("query { crossed }") {
+            let rows: Vec<serde_json::Value> = serde_json::from_str(&self.networks_json).unwrap();
+            fields.push(format!(r#""crossed":[{}]"#, rows.iter().filter(|row| row["tokens"].as_array().is_some_and(|t| !t.is_empty())).map(|row| row["chain"].to_string()).collect::<Vec<_>>().join(",")));
+        }
+        for (i, part) in query.split(": network(chain: \"").skip(1).enumerate() {
+            let chain = part.split('"').next().unwrap();
+            let rows: Vec<serde_json::Value> = serde_json::from_str(&self.networks_json).unwrap();
+            let row = rows.iter().find(|row| row["chain"] == chain).map(|row| row.to_string()).unwrap_or("null".to_string());
+            fields.push(format!(r#""n{i}":{row}"#));
         }
         if query.contains("wrappedTokens") {
             fields.push(format!(r#""wrappedTokens":[{}]"#, self.wrapped.iter().map(|row| self.home_json(row)).collect::<Vec<_>>().join(",")));
@@ -665,14 +689,16 @@ impl Host {
         match envelope.method.as_str() {
             "carried" => {
                 let a: c::carried = psio::from_pssz(&envelope.body).unwrap();
-                if a.to_chain == here() {
+                let from_chain = logic::hex(&a.from_chain);
+                let to_chain = logic::hex(&a.to_chain);
+                if to_chain.clone() == here() {
                     // The receiving chain: received or voided here (its
                     // own word); else, WHETHER OR NOT THE BRIDGE HAS
                     // DECLARED A CHANNEL for that chain (the real plugin's
                     // `carried_here` goes on to the provider without one), with a provider of the sending
                     // chain, how far it is, who sent it and its body's
                     // hash; else only that it was not received.
-                    match self.incoming.get(&(a.from_chain, a.seq)) {
+                    match self.incoming.get(&(from_chain.clone(), a.seq)) {
                         Some(incoming) if incoming.received => answer(said::RECEIVED),
                         Some(incoming) if incoming.state == said::VOIDED => answer(said::VOIDED),
                         _ if !self.provider => answer(said::NOT_RECEIVED),
@@ -682,9 +708,9 @@ impl Host {
                             psio::to_pssz(&Carried { state: incoming.state.to_string(), ready_at_block: 0, from_service: incoming.record.fromService.to_string(), body_hash: incoming.record.bodyHash.to_vec(), expires: incoming.record.expires }),
                         ),
                     }
-                } else if a.from_chain == here() {
+                } else if from_chain.clone() == here() {
                     // The sending chain: sent, or not.
-                    let sent = self.sent_events.iter().filter(|event| event.to == a.to_chain).count() as u64;
+                    let sent = self.sent_events.iter().filter(|event| event.to == to_chain.clone()).count() as u64;
                     answer(if a.seq < sent { said::SENT } else { said::NOT_SENT })
                 } else {
                     fail("neither of those chains is this one: this page can say nothing of a message between two other chains")
@@ -692,8 +718,9 @@ impl Host {
             }
             "prove_into" => {
                 let a: c::prove_into = psio::from_pssz(&envelope.body).unwrap();
+                let from_chain = logic::hex(&a.from_chain);
                 assert!(self.open.contains_key(&a.tx), "relay is asked to prove into a transaction the plugin opened");
-                self.proofs_asked.push((a.tx, a.from_chain.clone(), a.seq));
+                self.proofs_asked.push((a.tx, from_chain.clone(), a.seq));
                 // The bridge names no channel: relay's plugin chooses.
                 assert_eq!(a.channel, None, "the bridge's plugin passes no channel to prove_into");
                 if let Some(why) = &self.prove_fails {
@@ -706,10 +733,10 @@ impl Host {
                 // service has declared for that chain; where it has
                 // declared none, for the one this chain's producers
                 // endorsed. Neither: relay's no-channel.
-                if !self.channels.contains(&a.from_chain) && !self.endorsed.contains(&a.from_chain) {
+                if !self.channels.contains(&from_chain) && !self.endorsed.contains(&from_chain) {
                     return fail(RELAY_NO_CHANNEL);
                 }
-                let Some(incoming) = self.incoming.get(&(a.from_chain.clone(), a.seq)) else { return fail(NOT_READY) };
+                let Some(incoming) = self.incoming.get(&(from_chain.clone(), a.seq)) else { return fail(NOT_READY) };
                 match self.prove_finds.unwrap_or(incoming.state) {
                     "waiting" => fail(NOT_READY),
                     // Nothing is proven of what can no longer be received.
@@ -718,7 +745,7 @@ impl Host {
                     _ => {
                         // The evidence is attached to the caller's
                         // transaction by relay's plugin: noted here.
-                        let proof = self.proof_of(&a.from_chain, a.seq);
+                        let proof = self.proof_of(&from_chain, a.seq);
                         let answer = relay_client_api::Proven {
                             state: said::READY.to_string(),
                             channel: proof.channel.to_vec(),
@@ -761,29 +788,34 @@ impl Host {
             }
             "export_proof" => {
                 let a: c::export_proof = psio::from_pssz(&envelope.body).unwrap();
-                self.exports_asked.push((a.to_chain.clone(), a.seq, a.changes_known));
+                let to_chain = logic::hex(&a.to_chain);
+                self.exports_asked.push((to_chain.clone(), a.seq, a.changes_known));
                 (OK, psio::to_pssz(&given(&here(), a.seq)))
             }
             "void" => {
                 let a: c::void = psio::from_pssz(&envelope.body).unwrap();
-                self.voids_asked.push((a.from_chain, a.seq));
+                let from_chain = logic::hex(&a.from_chain);
+                self.voids_asked.push((from_chain.clone(), a.seq));
                 (OK, Vec::new())
             }
             // What relay's plugin says of a chain: the name it has proven,
             // the chains here that use the same name, and the provider.
             "described" => {
                 let a: c::described = psio::from_pssz(&envelope.body).unwrap();
+                let from_chain = logic::hex(&a.from_chain);
+                let channel = a.channel.as_deref().map(logic::hex);
                 // THE CHANNEL IS NAMED, and it is the one this chain's
                 // producers endorsed for that chain: never none.
-                assert_eq!(a.channel, Some(channel_of(&a.from_chain)), "the bridge's plugin names the endorsed channel");
-                assert!(self.endorsed.contains(&a.from_chain), "relay is asked only of a chain with an endorsed channel");
-                self.described_asked.push(a.from_chain.clone());
+                assert_eq!(channel.clone(), Some(channel_of(&from_chain)), "the bridge's plugin names the endorsed channel");
+                assert!(self.endorsed.contains(&from_chain), "relay is asked only of a chain with an endorsed channel");
+                self.described_asked.push(from_chain.clone());
                 match &self.describes {
                     Describes::NoSuchMethod => fail("no such method: described"),
                     Describes::Fails(why) => fail(why),
                     Describes::Says => {
-                        let (name, name_time, same_name) = self.names.get(&a.from_chain).cloned().unwrap_or_default();
-                        let said = Described { channel: channel_of(&a.from_chain), chain: a.from_chain.clone(), name, name_time, same_name, provider: self.providers.get(&a.from_chain).cloned().unwrap_or_default() };
+                        let (name, name_time, same_name) = self.names.get(&from_chain).cloned().unwrap_or_default();
+                        let bytes = |hex: &String| logic::chain_id(hex).unwrap().to_vec();
+                        let said = Described { channel: bytes(&channel_of(&from_chain)), chain: bytes(&from_chain), name, profile: Vec::new(), name_time, same_name: same_name.iter().map(bytes).collect(), provider: self.providers.get(&from_chain).cloned().unwrap_or_default() };
                         (OK, psio::to_pssz(&said))
                     }
                 }
@@ -792,32 +824,55 @@ impl Host {
             // transaction, which its plugin submits.
             "set_name" => {
                 let a: c::set_name = psio::from_pssz(&envelope.body).unwrap();
-                assert_eq!(a.channel, Some(channel_of(&a.from_chain)), "the bridge's plugin names the endorsed channel");
-                self.names_asked.push(a.from_chain.clone());
+                let from_chain = logic::hex(&a.from_chain);
+                let channel = a.channel.as_deref().map(logic::hex);
+                assert_eq!(channel.clone(), Some(channel_of(&from_chain)), "the bridge's plugin names the endorsed channel");
+                self.names_asked.push(from_chain.clone());
                 if let Some(why) = &self.name_fails {
                     return fail(why);
                 }
-                self.names.insert(a.from_chain, ("network".to_string(), 1_797_000_000, Vec::new()));
+                self.names.insert(from_chain.clone(), ("network".to_string(), 1_797_000_000, Vec::new()));
                 (OK, Vec::new())
             }
             // The provider of a chain, kept by relay's plugin for the
             // calling app's pages.
             "provider" => {
                 let a: c::provider = psio::from_pssz(&envelope.body).unwrap();
-                self.provider_asked.push(("provider".to_string(), a.chain.clone(), String::new()));
-                (OK, psio::to_pssz(&self.providers.get(&a.chain).cloned().unwrap_or_default()))
+                let chain = logic::hex(&a.chain);
+                self.provider_asked.push(("provider".to_string(), chain.clone(), String::new()));
+                (OK, psio::to_pssz(&self.providers.get(&chain).cloned().unwrap_or_default()))
             }
             "set_provider" => {
                 let a: c::set_provider = psio::from_pssz(&envelope.body).unwrap();
-                self.provider_asked.push(("set_provider".to_string(), a.chain.clone(), a.root.clone()));
+                let chain = logic::hex(&a.chain);
+                self.provider_asked.push(("set_provider".to_string(), chain.clone(), a.root.clone()));
                 if a.root.contains(' ') {
                     return fail("that is not a host: give the root host of a network that runs that chain");
                 }
                 match a.root.is_empty() {
-                    true => self.providers.remove(&a.chain),
-                    false => self.providers.insert(a.chain, a.root),
+                    true => self.providers.remove(&chain),
+                    false => self.providers.insert(chain.clone(), a.root),
                 };
                 (OK, Vec::new())
+            }
+            // THE NETWORKS RELAY KNOWS, and whether it has a connection to the network at an address.
+            "networks" => {
+                let a: c::networks = psio::from_pssz(&envelope.body).unwrap();
+                assert!(a.first <= 100, "at most a hundred are asked for at a time");
+                (OK, psio::to_pssz(&relay_client_api::Networks { rows: self.relay_networks.clone(), more: false }))
+            }
+            "logo" => {
+                let a: c::logo = psio::from_pssz(&envelope.body).unwrap();
+                self.relay_logo_asked.push(a.channel.clone());
+                (OK, psio::to_pssz(&relay_client_api::Logo { image: vec![0x89, 0x50, 0x4e, 0x47], content_type: "image/png".to_string() }))
+            }
+            "need" => {
+                let a: c::need = psio::from_pssz(&envelope.body).unwrap();
+                self.relay_asked.push((a.address.clone(), a.back.clone()));
+                match self.relay_needs.get(&a.address) {
+                    Some(Some(network)) => (OK, psio::to_pssz(network)),
+                    _ => fail(&format!("needs-user: relay r1: There is no connection to {} yet. Relay can make one: it will ask you.", a.address)),
+                }
             }
             other => panic!("the plugin asked the relay app for {other}"),
         }
@@ -1074,8 +1129,8 @@ impl Host {
         page.edges.into_iter().map(|e| e.node).collect()
     }
 
-    fn receive_given(&mut self, from: &str, seq: u64, body: &str, proof: &str) -> Result<Received, String> {
-        self.view("receive_given", psio::to_pssz(&(from.to_string(), seq, body.to_string(), proof.to_string()))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    fn receive_given(&mut self, from: &str, seq: u64, body: &str, proof: &[u8]) -> Result<Received, String> {
+        self.view("receive_given", psio::to_pssz(&(from.to_string(), seq, body.to_string(), proof.to_vec()))).map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
 
     fn receive(&mut self, from: &str, seq: u64, body: &str) -> Result<Received, String> {
@@ -2633,7 +2688,7 @@ fn a_transfer_is_received_with_the_proof_it_was_given_and_nobody_outside_is_aske
     assert!(host.receive(&there(), 0, &text(&body)).is_err());
     assert!(host.applied.is_empty() && host.open.is_empty());
     let fetched = host.proofs_asked.len();
-    let received = host.receive_given(&there(), 0, &text(&body), &text(&proof)).unwrap();
+    let received = host.receive_given(&there(), 0, &text(&body), &proof).unwrap();
     // ONE TRANSACTION, the bridge's `receive`; the bytes went to relay's plugin as they were given.
     assert_eq!(host.names(), [["bridge.receive"]]);
     assert_eq!(host.proofs_given.len(), 1);
@@ -2650,18 +2705,17 @@ fn what_is_not_a_proof_is_refused_before_anything_is_opened_and_relays_refusal_d
     host.wrapped.push((there(), 3, 12));
     let body = lock(0xbb, 3, 1000, "bob", "alice");
     host.arriving(&there(), 0, &body);
-    for not_one in ["", "!!!", "A"] {
-        assert_eq!(host.receive_given(&there(), 0, &text(&body), not_one), Err("what was handed over is not a transfer's proof".to_string()));
-    }
+    // (Nothing at all is no proof. What is some bytes is relay's to judge.)
+    assert_eq!(host.receive_given(&there(), 0, &text(&body), b""), Err("what was handed over is not a transfer's proof".to_string()));
     // More than relay takes: 32 KiB.
-    assert_eq!(host.receive_given(&there(), 0, &text(&body), &text(&vec![7u8; 32 * 1024 + 1])), Err("what was handed over is not a transfer's proof".to_string()));
+    assert_eq!(host.receive_given(&there(), 0, &text(&body), &vec![7u8; 32 * 1024 + 1]), Err("what was handed over is not a transfer's proof".to_string()));
     assert!(host.proofs_given.is_empty() && host.applied.is_empty() && host.open.is_empty());
     // Bytes relay's plugin refuses: its sentence, and the transaction is dropped.
-    assert_eq!(host.receive_given(&there(), 0, &text(&body), &text(b"junk")), Err("those bytes are not a message with its proof".to_string()));
+    assert_eq!(host.receive_given(&there(), 0, &text(&body), b"junk"), Err("those bytes are not a message with its proof".to_string()));
     // A proof of ANOTHER transfer than the body: refused before anything is signed.
     let other = lock(0xbb, 3, 5, "bob", "alice");
     host.arriving(&there(), 1, &other);
-    assert_eq!(host.receive_given(&there(), 0, &text(&body), &text(&given(&there(), 1))), Err("This link is not that transfer's: it may be the link of another transfer.".to_string()));
+    assert_eq!(host.receive_given(&there(), 0, &text(&body), &given(&there(), 1)), Err("This link is not that transfer's: it may be the link of another transfer.".to_string()));
     assert!(host.applied.is_empty() && host.open.is_empty());
     assert_eq!(host.dropped, 2);
 }
@@ -2677,8 +2731,9 @@ fn the_sending_side_exports_a_transfers_proof_from_where_the_other_chain_is() {
     host.relay_fails = Some("not-ready: that message's block 12 is not proven final yet".to_string());
     assert_eq!(host.view("export", psio::to_pssz(&(there(), 0u64, 3u32))), Err("not-ready: that message's block 12 is not proven final yet".to_string()));
     host.relay_fails = None;
-    let exported: String = psio::from_pssz(&host.view("export", psio::to_pssz(&(there(), 0u64, 3u32))).unwrap()).unwrap();
-    assert_eq!(exported, text(&given(&here(), 0)));
+    // BYTES, as relay's plugin gave them: nothing in between makes text of a proof.
+    let exported: Vec<u8> = psio::from_pssz(&host.view("export", psio::to_pssz(&(there(), 0u64, 3u32))).unwrap()).unwrap();
+    assert_eq!(exported, given(&here(), 0));
     assert_eq!(host.exports_asked.last(), Some(&(there(), 0, 3)));
 }
 
@@ -2858,4 +2913,107 @@ fn the_take_names_the_network_as_the_arrival_does_and_cuts_a_long_name_never_its
     assert_eq!(logic::take_memo(&long).len(), 80);
     assert!(logic::take_memo(&long).starts_with("received from n"));
     assert!(logic::take_memo(&"é".repeat(60)).len() <= 80);
+}
+
+// ---- the front page: the networks, and connecting one ----
+
+fn totals_json(sent: (u64, u128), received: (u64, u128), day: u32, sent_day: (u64, u128)) -> String {
+    format!(
+        r#"{{"sent":"{}","sentUnits":"{}","received":"{}","receivedUnits":"{}","returned":"0","returnedUnits":"0","day":{day},"sentThatDay":"{}","sentUnitsThatDay":"{}","receivedThatDay":"0","receivedUnitsThatDay":"0"}}"#,
+        sent.0, sent.1, received.0, received.1, sent_day.0, sent_day.1
+    )
+}
+
+#[test]
+fn the_networks_are_listed_as_their_cards_show_them_for_anybody() {
+    use bridge_client_plugin::api::{link, Network};
+    // NOBODY SIGNED IN: the same list as for anybody.
+    let mut host = Host::start_as("");
+    host.providers.insert(there(), "closed.example:8843".to_string());
+    let id = |hex: &str| logic::chain_id(hex).unwrap().to_vec();
+    // WHAT RELAY KNOWS: one connected (accepted here), with a later update; a second channel of the same network
+    // that was not accepted (not a card of its own); and one only proposed.
+    let relay = |chain: &str, channel: u8, name: &str, endorsed: bool| relay_client_api::Network {
+        channel: vec![channel; 32],
+        chain: id(chain),
+        name: name.to_string(),
+        name_time: if name.is_empty() { 0 } else { 1_797_000_000 },
+        endorsed,
+        changes: if endorsed { 2 } else { 0 },
+        checkpoint_time: if endorsed { 1_797_000_600 } else { 0 },
+        ..Default::default()
+    };
+    host.relay_networks = vec![relay(&there(), 0xa1, "", false), relay(&there(), 0xa2, "closed-net", true), relay(&third(), 0xa3, "", false)];
+    // WHAT THE BRIDGE COUNTED of the first: a token of this network sent there and one received from it.
+    host.networks_json = format!(
+        r#"[{{"chain":"{there}","channel":"{channel}","name":"closed-net","nameTime":"1797000000","endorsed":true,"anyOneProducer":false,"changes":2,"tokens":[
+              {{"token":7,"wrapped":false,"homeName":"","homeIssuer":"","standing":"60000","totals":{sent}}},
+              {{"token":12,"wrapped":true,"homeName":"GOLD","homeIssuer":"issuer","standing":"250","totals":{received}}}]}}]"#,
+        there = there(),
+        channel = "a2".repeat(32),
+        sent = totals_json((3, 155_000), (1, 40_000), 1, (2, 1000)),
+        received = totals_json((0, 0), (2, 300_000_000_000_000_000_000_000u128), 1, (0, 0)),
+    );
+    let signed = host.applied.len();
+    let networks: Vec<Network> = psio::from_pssz(&host.view("networks", psio::to_pssz(&())).unwrap()).unwrap();
+    assert_eq!(networks.len(), 2);
+    let closed = &networks[0];
+    assert_eq!((closed.name.as_str(), closed.provider.as_str(), closed.status.as_str(), closed.changes, closed.last_update), ("closed-net", "closed.example:8843", link::CONNECTED, 2, 1_797_000_600));
+    // (The bridge was asked about the accepted channel, not the other one.)
+    assert!(host.queries.last().unwrap().contains(&"a2".repeat(32)));
+    // All its tokens together.
+    assert_eq!((closed.sent.as_str(), closed.received.as_str()), ("3", "3"));
+    // A token of this network: held here for that one, written in the token's places (CFE has 2).
+    let cfe = &closed.tokens[0];
+    assert_eq!((cfe.token_name.as_str(), cfe.received_here, cfe.standing.as_str()), ("CFE", false, "600.00"));
+    assert_eq!((cfe.sent.as_str(), cfe.sent_amount.as_str(), cfe.received.as_str(), cfe.received_amount.as_str()), ("3", "1550.00", "1", "400.00"));
+    // (The day of the last transfer is long past: today nothing.)
+    assert_eq!((cfe.sent_today.as_str(), cfe.sent_amount_today.as_str()), ("0", "0.00"));
+    // A token received here: what it is called there, its issuer there; and a total wider than 64 bits, exact.
+    let gold = &closed.tokens[1];
+    assert_eq!((gold.token_name.as_str(), gold.received_here, gold.home_name.as_str(), gold.home_issuer.as_str(), gold.standing.as_str()), ("#12", true, "GOLD", "issuer", "2.50"));
+    assert_eq!(gold.received_amount, "3000000000000000000000.00");
+    // Only proposed: no name yet, no address on this device, nothing crossed.
+    let proposed = &networks[1];
+    assert_eq!((proposed.name.as_str(), proposed.provider.as_str(), proposed.status.as_str(), proposed.tokens.len(), proposed.last_update), ("", "", link::PROPOSED, 0, 0));
+    // Reading signs nothing, and another app's page gets nothing.
+    assert_eq!(host.applied.len(), signed);
+    assert_eq!(host.call_on("shop", "shop/view", "networks", psio::to_pssz(&())), Err("this is for the Bridge app's own view".to_string()));
+    assert_eq!(logic::link_status(true, true), link::ONE_PRODUCER);
+    assert_eq!((logic::decimal_wide(5, 4), logic::decimal_wide(1_234_567, 4), logic::decimal_wide(42, 0)), ("0.0005".to_string(), "123.4567".to_string(), "42".to_string()));
+}
+
+#[test]
+fn a_relay_to_a_network_is_the_relay_apps_to_answer_and_to_make_and_the_bridge_signs_nothing() {
+    use bridge_client_plugin::api::RelayTo;
+    let mut host = Host::start_as("alice");
+    let signed = host.applied.len();
+    let ask = |host: &mut Host, address: &str| host.view("relay_to", psio::to_pssz(&(address.to_string(), String::new(), "/?to=bob%40closed.example".to_string())));
+    // THERE IS ONE: the relay app's answer, and whether it can be used.
+    host.relay_needs.insert("closed.example:8843".to_string(), Some(relay_client_api::Network { chain: logic::chain_id(&there()).unwrap().to_vec(), name: "closed-net".to_string(), endorsed: true, ..Default::default() }));
+    let reached: RelayTo = psio::from_pssz(&ask(&mut host, " Closed.Example:8843 ").unwrap()).unwrap();
+    assert_eq!((reached.chain.as_str(), reached.name.as_str(), reached.usable), (there().as_str(), "closed-net", true));
+    host.relay_needs.insert("third.example".to_string(), Some(relay_client_api::Network { chain: vec![0xcc; 32], ..Default::default() }));
+    let waiting: RelayTo = psio::from_pssz(&ask(&mut host, "third.example").unwrap()).unwrap();
+    assert!(!waiting.usable);
+    // THERE IS NONE: the relay app's own `needs-user`, as it said it, with the way back it was given.
+    assert_eq!(ask(&mut host, "new.example"), Err("needs-user: relay r1: There is no connection to new.example yet. Relay can make one: it will ask you.".to_string()));
+    assert_eq!(host.relay_asked, vec![("closed.example:8843".to_string(), "/?to=bob%40closed.example".to_string()), ("third.example".to_string(), "/?to=bob%40closed.example".to_string()), ("new.example".to_string(), "/?to=bob%40closed.example".to_string())]);
+    // THE NETWORK THE ADDRESS'S OWN WINDOW SAID IT IS is kept first as where that network is reached, for the relay app to read.
+    assert!(!host.providers.contains_key(&there()));
+    host.view("relay_to", psio::to_pssz(&("closed.example:8843".to_string(), there(), "/".to_string()))).unwrap();
+    assert_eq!(host.providers.get(&there()).map(String::as_str), Some("closed.example:8843"));
+    host.relay_asked.pop();
+    // A NETWORK'S PICTURE is the relay app's to fetch and check: asked by the channel relay lists for that network; a
+    // network relay does not list is asked of nobody.
+    host.relay_networks = vec![relay_client_api::Network { channel: vec![0xc7; 32], chain: logic::chain_id(&there()).unwrap().to_vec(), endorsed: true, profile: vec![1; 36], ..Default::default() }];
+    let logo: bridge_client_plugin::api::Logo = psio::from_pssz(&host.view("logo", psio::to_pssz(&(there(),))).unwrap()).unwrap();
+    assert_eq!((logo.image.as_slice(), logo.content_type.as_str()), (&[0x89u8, 0x50, 0x4e, 0x47][..], "image/png"));
+    assert_eq!(host.relay_logo_asked, vec![vec![0xc7; 32]]);
+    let none: bridge_client_plugin::api::Logo = psio::from_pssz(&host.view("logo", psio::to_pssz(&("dd".repeat(32),))).unwrap()).unwrap();
+    assert!(none.image.is_empty() && host.relay_logo_asked.len() == 1);
+    // What is no address never reaches the relay app; nothing was signed and no transaction opened.
+    assert_eq!(ask(&mut host, "not an address"), Err("a network's address is a host's name, as in closed.localhost or example.org:8443".to_string()));
+    assert_eq!(host.applied.len(), signed);
+    assert!(host.open.is_empty());
 }

@@ -359,8 +359,21 @@ fn rust_and_cpp_declare_the_same_types() {
     same_schema_and_bytes::<VMOptions>(&mut f, "VMOptions");
     same_schema_and_bytes::<WasmConfigRow>(&mut f, "WasmConfigRow");
     same_schema_and_bytes::<ConsensusChangeRow>(&mut f, "ConsensusChangeRow");
+    // The block header and the records that hold one (doc/consensus/header-v2.md)
+    same_schema_and_bytes::<StateDeltaRef>(&mut f, "StateDeltaRef");
+    same_schema_and_bytes::<DeltaSetRef>(&mut f, "DeltaSetRef");
+    same_schema_and_bytes::<DeltaCommit>(&mut f, "DeltaCommit");
+    same_schema_and_bytes::<DeltaCommitRow>(&mut f, "DeltaCommitRow");
+    same_schema_and_bytes::<ProducerChangeBlocks>(&mut f, "ProducerChangeBlocks");
+    same_schema_and_bytes::<DeltaAttestRow>(&mut f, "DeltaAttestRow");
+    same_schema_and_bytes::<BlockHeader>(&mut f, "BlockHeader");
+    same_schema_and_bytes::<BlockInfo>(&mut f, "BlockInfo");
+    same_schema_and_bytes::<StatusRow>(&mut f, "StatusRow");
+    same_schema_and_bytes::<Block>(&mut f, "Block");
+    same_schema_and_bytes::<SignedBlock>(&mut f, "SignedBlock");
     same_schema_and_bytes::<ProducerChangeFinality>(&mut f, "ProducerChangeFinality");
     same_schema_and_bytes::<ProducerChangeRecord>(&mut f, "ProducerChangeRecord");
+    same_schema_and_bytes::<DeltaRevealRecord>(&mut f, "DeltaRevealRecord");
     same_schema_and_bytes::<ScheduledSnapshotRow>(&mut f, "ScheduledSnapshotRow");
     same_schema_and_bytes::<LogTruncateRow>(&mut f, "LogTruncateRow");
     same_schema_and_bytes::<IPV4Address>(&mut f, "IPV4Address");
@@ -408,6 +421,7 @@ fn rust_and_cpp_declare_the_same_types() {
     same_schema_and_bytes::<CodeRow>(&mut f, "CodeRow");
     same_schema_and_bytes::<CodeByHashRow>(&mut f, "CodeByHashRow");
     same_schema_and_bytes::<BlockDataRow>(&mut f, "BlockDataRow");
+    same_schema_and_bytes::<EventsRoots>(&mut f, "EventsRoots");
     same_schema_and_bytes::<StateChecksum>(&mut f, "StateChecksum");
     same_schema_and_bytes::<StateSignature>(&mut f, "StateSignature");
     same_schema_and_bytes::<SnapshotStateItem>(&mut f, "SnapshotStateItem");

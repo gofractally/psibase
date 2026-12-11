@@ -3,9 +3,12 @@
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <optional>
+#include <string>
 #include <vector>
 
 #include <psibase/KvMerkle.hpp>
+#include <psibase/blockStore.hpp>
 #include <psibase/SnapshotHeader.hpp>
 #include <psibase/SnapshotThreshold.hpp>
 #include <psibase/serviceEntry.hpp>
@@ -49,11 +52,12 @@ void read_footer_row(SnapshotFooter& footer, std::span<const char> key, std::spa
 {
    if (key.size() == 3 && key[0] == 0 && key[1] == StateChecksum::table && key[2] == 0)
    {
-      footer.hash = psio::from_pssz<StateChecksum>(value);
+      // (exactly its packing: L3 of doc/consensus/header-v2.md)
+      footer.hash = psibase::exactPssz<StateChecksum>(value);
    }
    else if (key.size() >= 3 && key[0] == 0 && key[1] == StateSignature::table && key[2] == 0)
    {
-      footer.signatures.push_back(psio::from_pssz<StateSignature>(value));
+      footer.signatures.push_back(psibase::exactPssz<StateSignature>(value));
    }
 }
 
@@ -105,6 +109,17 @@ bool compareProducers(const psibase::Producer& lhs, const psibase::Producer& rhs
           std::tie(rhs.name, rhs.auth.service, rhs.auth.rawData);
 };
 
+// A block of the log: the row is the stored form
+// (doc/consensus/block-sections.md, section 11)
+// (`chain`: a TestChain or the handle of one)
+std::optional<psibase::Block> getBlock(auto& chain, BlockNum num)
+{
+   auto row = chain.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, num));
+   if (!row)
+      return std::nullopt;
+   return psibase::fromStored(*row);
+}
+
 int verifyHeaders(psibase::TestChain&          chain,
                   psibase::LightValidator&     validator,
                   const std::vector<BlockNum>& blocks,
@@ -120,7 +135,7 @@ int verifyHeaders(psibase::TestChain&          chain,
       // Only process consensus changes up to but not including head.
       if (num >= maxNum)
          break;
-      auto block = chain.kvGet<psibase::Block>(DbId::blockLog, num);
+      auto block = getBlock(chain, num);
       if (!block)
       {
          std::cerr << "Missing block " << num << std::endl;
@@ -187,7 +202,7 @@ int verifyChainId(psibase::ChainHandle         chain,
       }
    }
 
-   auto block = chain.kvGet<psibase::Block>(DbId::blockLog, blocks.front());
+   auto block = getBlock(chain, blocks.front());
    if (!block)
    {
       std::cerr << "Missing block " << blocks.front() << std::endl;
@@ -220,12 +235,27 @@ int verifySignatures(std::uint32_t                  authServices,
    std::vector<psibase::Producer> producerSignatures;
    for (const auto& sig : footer.signatures)
    {
-      psibase::VerifyArgs args{hash, sig.claim, sig.rawData};
-      psibase::Action     act{.service = sig.claim.service,
-                              .method  = psibase::MethodNumber{"verifySys"},
-                              .rawData = psio::to_pssz(args)};
-      auto trace = tester::runAction(authServices, psibase::RunMode::verify, false, act);
-      if (!trace.error || trace.error->empty())
+      // What the signature fails with, if it does. A claim that names no
+      // service has exactly the empty proof (L4 of
+      // doc/consensus/header-v2.md): a producer without a key signs a
+      // state as it signs a block, and there is no service to ask.
+      std::optional<std::string> error;
+      if (sig.claim.service == psibase::AccountNumber{})
+      {
+         if (!sig.rawData.empty())
+            error = std::string{psibase::noServiceProof};
+      }
+      else
+      {
+         psibase::VerifyArgs args{hash, sig.claim, sig.rawData};
+         psibase::Action     act{.service = sig.claim.service,
+                                 .method  = psibase::MethodNumber{"verifySys"},
+                                 .rawData = psio::to_pssz(args)};
+         auto trace = tester::runAction(authServices, psibase::RunMode::verify, false, act);
+         if (trace.error && !trace.error->empty())
+            error = *trace.error;
+      }
+      if (!error)
       {
          if (isProducer(consensus.current, sig))
          {
@@ -238,7 +268,7 @@ int verifySignatures(std::uint32_t                  authServices,
       }
       else
       {
-         std::cerr << "Signature verification failed: " << *trace.error << std::endl;
+         std::cerr << "Signature verification failed: " << *error << std::endl;
          result = 1;
       }
    }
@@ -330,8 +360,20 @@ int read(std::uint32_t          chain,
          // Only insert entries in the block log if they are missing.
          if (raw::kvGet(chain, static_cast<DbId>(db), key.data(), key.size()) == -1)
          {
-            raw::kvPut(chain, static_cast<DbId>(db), key.data(), key.size(), value.data(),
-                       value.size());
+            // The file has the PSSZ of the block; the log has its stored
+            // form.
+            psibase::check(psio::validate_pssz<psibase::Block>(value).ok(),
+                           "blockLog: not a block");
+            // ... and exactly the packing of the block it holds (L3 of
+            // doc/consensus/header-v2.md): the row written is made of
+            // the block read
+            psibase::check(psibase::isExactPssz<psibase::Block>(value),
+                           "blockLog: its bytes are not exactly the packing of what they hold");
+            auto block = psio::from_pssz<psibase::Block>(psio::trusted{value});
+            psibase::check(block.header.blockNum == num, "wrong key in blockLog");
+            auto row = psibase::toStored(block);
+            raw::kvPut(chain, static_cast<DbId>(db), key.data(), key.size(), row.data(),
+                       row.size());
          }
       }
       else if (db == static_cast<std::uint32_t>(DbId::blockProof))
@@ -492,6 +534,12 @@ int main(int argc, const char* const* argv)
    }
    std::string_view   out_path = argv[1];
    auto               in_path  = argv[2];
+   // A load that fails leaves nothing of its own in the place it was
+   // given: the directory is removed if this call makes it, and from a
+   // directory that is there, what this call adds to it. (A database that
+   // is in it is as it was: nothing is made its head before the end.) The
+   // tester does it when this program has ended.
+   raw::removeOnFailure(out_path.data(), out_path.size());
    psibase::TestChain chain(out_path, O_CREAT | O_RDWR);
    auto               handle = chain.nativeHandle();
    auto          oldStatus   = chain.kvGet<psibase::StatusRow>(DbId::native, psibase::statusKey());
@@ -530,6 +578,16 @@ int main(int argc, const char* const* argv)
       return res;
    if (footer.hash)
    {
+      if (!footer.hash->isCanonical())
+      {
+         std::cerr << "Snapshot checksum is not in its one form\n";
+         return 1;
+      }
+      // The rows give the roots. What names the state delta of the head
+      // is not in the rows: the footer's word for it is under the
+      // signatures checked below (doc/consensus/state-deltas.md, section
+      // 6a, rule 9).
+      hash.headDelta = footer.hash->headDelta;
       if (*footer.hash != hash)
       {
          std::cerr << "Snapshot checksum failed\n";
@@ -538,8 +596,9 @@ int main(int argc, const char* const* argv)
    }
    else
    {
-      std::cerr << "Warning: snapshot does not include a checksum\n";
-      footer.hash = hash;
+      // Nothing in such a file names the state delta of its head.
+      std::cerr << "Snapshot does not include a checksum\n";
+      return 1;
    }
    auto newStatus = chain.kvGet<psibase::StatusRow>(DbId::native, psibase::statusKey());
    psibase::check(!!newStatus, "Missing status row");
@@ -575,6 +634,14 @@ int main(int argc, const char* const* argv)
       std::cerr << "Snapshot is not signed\n";
       return 1;
    }
+   // The node holds the header of the next block to this, and names the
+   // delta in the next block it produces: the reference is a part of the
+   // head's entry (section 6a, rule 9).
+   if (!footer.hash->headDelta)
+   {
+      std::cerr << "Snapshot does not name the state delta of its head\n";
+      return 1;
+   }
    if (newStatus->consensus.next)
       validator.writePrevAuthServices({handle});
    writeSnapshotRow({handle}, *newStatus, footer);
@@ -584,7 +651,12 @@ int main(int argc, const char* const* argv)
       std::cerr << "Failed to commit database changes" << std::endl;
       return 1;
    }
-   raw::commitState(handle);
+   // The state becomes the head, stored under the head's block id with
+   // the reference of its delta.
+   {
+      auto reference = psio::to_pssz(*footer.hash->headDelta);
+      raw::commitStateWithDelta(handle, reference.data(), reference.size());
+   }
    std::cerr << "Snapshot successfully loaded\n"
              << "Chain: " << psio::to_hex(newStatus->chainId.begin(), newStatus->chainId.end())
              << "\nHead: "

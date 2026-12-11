@@ -28,6 +28,13 @@ pub struct Status {
     pub producers: String,
     pub peers: usize,
     pub ready_peers: usize,
+    /// BFT: this producer's term is above the term the network commits
+    /// in, so it signs nothing (`bft::TermAhead`).
+    pub term_ahead: Option<crate::bft::TermAhead>,
+    /// This node is the leader and cannot start a block
+    /// (`producer::StartFailure`): the error of the last attempt, when
+    /// the first one failed (seconds since 1970), how many failed.
+    pub block_start_failure: Option<(String, u64, u64)>,
     pub blocks_received: u64,
     pub blocks_executed: u64,
     pub messages_received: u64,
@@ -37,6 +44,10 @@ pub struct Status {
     pub checksums_computed: u64,
     pub checksums_verified: u64,
     pub envelopes_forwarded: u64,
+    /// A service's messages for the producers: received here, sent (one
+    /// for each producer it went to), not sent for lack of a route, and
+    /// envelopes with one that were not sent back where they came from.
+    pub producer_messages: [u64; 4],
     pub peers_disconnected_for_error: u64,
     pub last_rejected: Option<(Checksum256, String)>,
     pub last_peer_error: Option<String>,
@@ -82,6 +93,11 @@ impl Status {
             irreversible_num,
             irreversible_id,
             term: node.current_term,
+            term_ahead: node.bft.term_ahead,
+            block_start_failure: node.production.start_failure.as_ref().map(|failure| {
+                let since = failure.since.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                (failure.error.clone(), since, failure.attempts)
+            }),
             algorithm,
             producers,
             peers: node.peers.len(),
@@ -99,6 +115,12 @@ impl Status {
             checksums_computed: node.chain.checksums_computed,
             checksums_verified: node.chain.checksums_verified,
             envelopes_forwarded: node.stats.envelopes_forwarded,
+            producer_messages: [
+                node.stats.producer_messages_received,
+                node.stats.producer_messages_sent,
+                node.stats.producer_messages_unrouted,
+                node.stats.producer_messages_not_returned,
+            ],
             peers_disconnected_for_error: node.stats.peers_disconnected_for_error,
             last_rejected: node.chain.last_rejected.clone(),
             last_peer_error: node.stats.last_peer_error.clone(),
@@ -145,13 +167,15 @@ impl Status {
                 "{{\"implementation\":\"psinode-rs\",",
                 "\"head\":{{\"blockNum\":{},\"id\":\"{}\"}},",
                 "\"irreversible\":{{\"blockNum\":{},\"id\":\"{}\"}},",
-                "\"term\":{},\"algorithm\":{},\"producers\":{},",
+                "\"term\":{},\"termAhead\":{},\"blockStartFailure\":{},\"algorithm\":{},\"producers\":{},",
                 "\"peers\":{},\"readyPeers\":{},",
                 "\"blocksReceived\":{},\"blocksExecuted\":{},",
                 "\"messagesReceived\":{},\"messagesSent\":{},",
                 "\"stateChecksumsReceived\":{},\"stateSignaturesVerified\":{},",
                 "\"checksumsComputed\":{},\"checksumsVerified\":{},",
-                "\"envelopesForwarded\":{},\"peersDisconnectedForError\":{},",
+                "\"envelopesForwarded\":{},",
+                "\"producerMessages\":{{\"received\":{},\"sent\":{},\"unrouted\":{},\"notReturned\":{}}},",
+                "\"peersDisconnectedForError\":{},",
                 "\"lastRejected\":{},\"lastPeerError\":{},",
                 "\"logStart\":{},\"snapshot\":{}}}"
             ),
@@ -160,6 +184,20 @@ impl Status {
             self.irreversible_num,
             hex(&self.irreversible_id),
             self.term,
+            match &self.term_ahead {
+                Some(ahead) => format!(
+                    "{{\"term\":{},\"committedTerm\":{},\"since\":{}}}",
+                    ahead.term, ahead.committed_term, ahead.since
+                ),
+                None => "null".to_string(),
+            },
+            match &self.block_start_failure {
+                Some((error, since, attempts)) => format!(
+                    "{{\"error\":{},\"since\":{since},\"attempts\":{attempts}}}",
+                    json_string(error)
+                ),
+                None => "null".to_string(),
+            },
             json_string(&self.algorithm),
             json_string(&self.producers),
             self.peers,
@@ -173,6 +211,10 @@ impl Status {
             self.checksums_computed,
             self.checksums_verified,
             self.envelopes_forwarded,
+            self.producer_messages[0],
+            self.producer_messages[1],
+            self.producer_messages[2],
+            self.producer_messages[3],
             self.peers_disconnected_for_error,
             rejected,
             match &self.last_peer_error {
@@ -221,6 +263,10 @@ pub fn dump_state(
             return Err(format!("{db}: no such database"));
         };
         let mut rows = 0u64;
+        // The block log: rows, rows with a compressed part, the bytes of
+        // the rows and of the blocks in them.
+        let mut log_rows = (0u64, 0u64, 0u64, 0u64);
+        let mut rows_hash = [0u8; 32];
         let mut key = Vec::new();
         while let Some(kv) = database
             .kv_greater_equal_raw(db_id, &key, 0)
@@ -229,12 +275,37 @@ pub fn dump_state(
             out.write_all(&db.to_le_bytes()).map_err(io)?;
             out.write_all(&(kv.key.len() as u32).to_le_bytes()).map_err(io)?;
             out.write_all(&kv.key).map_err(io)?;
-            out.write_all(&(kv.value.len() as u32).to_le_bytes()).map_err(io)?;
-            out.write_all(&kv.value).map_err(io)?;
+            // A dump is compared with another node's: a block is written
+            // as its PSSZ, not as this node stored it (two rows of one
+            // block need not be the same bytes: block-sections.md,
+            // section 11, S4). The state-dump program
+            // (psinode-difftest/state-dump) writes the same, by the same
+            // function.
+            let value = if db_id == DbId::BlockLog {
+                let block = psio::to_pssz(&psibase::from_stored(&kv.value).map_err(|e| e.to_string())?);
+                let parts = psibase::stored_parts(&kv.value).map_err(|e| e.to_string())?;
+                log_rows.0 += 1;
+                log_rows.1 += u64::from(parts[..2].iter().any(|p| p.0 == psibase::PART_DEFLATE));
+                log_rows.2 += kv.value.len() as u64;
+                rows_hash = psibase::sha256(&[&rows_hash[..], &psibase::sha256(&kv.value)[..]].concat());
+                log_rows.3 += block.len() as u64;
+                block
+            } else {
+                kv.value
+            };
+            out.write_all(&(value.len() as u32).to_le_bytes()).map_err(io)?;
+            out.write_all(&value).map_err(io)?;
             rows += 1;
             // The next key in order: this one with a zero byte appended.
             key = kv.key;
             key.push(0);
+        }
+        if db_id == DbId::BlockLog {
+            eprintln!(
+                "block-log rows={} compressed={} row-bytes={} block-bytes={} rows-sha256={}",
+                log_rows.0, log_rows.1, log_rows.2, log_rows.3,
+                rows_hash.iter().map(|b| format!("{b:02x}")).collect::<String>()
+            );
         }
         counts.push((*db, rows));
     }

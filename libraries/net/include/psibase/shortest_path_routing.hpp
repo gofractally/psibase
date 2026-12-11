@@ -261,10 +261,12 @@ namespace psibase::net
                 << "Message discarded for lack of a route to " << msg.destination.str();
          }
       }
+      // One envelope toward a producer. False: there is no route to it,
+      // and nothing was sent.
       template <typename Msg>
-      void sendto(producer_id producer, const Msg& msg)
+      bool sendto(producer_id producer, const Msg& msg)
       {
-         trySend(producer, RoutingEnvelope{producer, this->serialize_message(msg)});
+         return trySend(producer, RoutingEnvelope{producer, this->serialize_message(msg)});
       }
       template <typename Msg>
       void send_after_block(peer_id peer, const Checksum256& blockid, const Msg& msg)
@@ -408,6 +410,8 @@ namespace psibase::net
             route.second.metric = msg.metric;
             route.second.seqno  = msg.seqno;
             selectRoute(route.first.producer, route.first.peer);
+            if (msg.metric != RouteMetric::infinite)
+               askForNewerRoute(route.first);
          }
       }
       bool isSelected(const RouteKey& key)
@@ -493,6 +497,20 @@ namespace psibase::net
             multicast(RouteSeqnoRequest{producer, iter->second.seqno + 1});
          }
       }
+      // A route that was just advertised could not be taken (it is not
+      // feasible against what this node remembers of its source) and this
+      // node has no route to the producer at all: the peer that advertised
+      // it is asked for a newer sequence number, which makes the route
+      // feasible when it comes. (selectRoute asks when a route is lost, of
+      // the peers there are at that moment; a route that is offered later,
+      // by a peer that was not there then, is asked for here.)
+      void askForNewerRoute(const RouteKey& key)
+      {
+         if (selectedRoutes.find(key.producer) != selectedRoutes.end())
+            return;
+         if (auto source = sourceTable.find(key.sourceKey()); source != sourceTable.end())
+            async_send(key.peer, RouteSeqnoRequest{key.producer, source->second.seqno + 1});
+      }
       void recv(peer_id peer, const RouteUpdateMessage& msg)
       {
          PSIBASE_LOG(peers().logger(peer), debug) << "Received message: " << msg.to_string();
@@ -514,6 +532,7 @@ namespace psibase::net
             {
                routeTable.try_emplace(routeKey, msg.seqno, msg.metric);
                selectRoute(msg.producer, peer);
+               askForNewerRoute(routeKey);
             }
          }
          else
@@ -584,12 +603,17 @@ namespace psibase::net
          requires has_validate_message<Derived, T>
       auto validate_message(const SignedMessage<T>& msg)
       {
+         // A relay holds a signed message to what it is held to where
+         // it arrives: it does not carry on what does not verify, or
+         // what is not its producer's by the schedule.
          try
          {
             this->verify_signature(msg);
          }
-         catch (std::runtime_error&)
+         catch (std::runtime_error& e)
          {
+            ++this->signedDropped;
+            PSIBASE_LOG(logger, debug) << "Message not carried on: " << e.what();
             return decltype(consensus().validate_message(msg.data.unpack())){};
          }
          return consensus().validate_message(msg.data.unpack());
@@ -621,12 +645,41 @@ namespace psibase::net
                                           auto selected = selectedRoutes.find(msg.destination);
                                           if (selected != selectedRoutes.end())
                                           {
-                                             if constexpr (std::is_same_v<decltype(id), bool>)
+                                             if constexpr (std::is_same_v<decltype(id),
+                                                                          ForwardNotBack>)
                                              {
+                                                // An envelope has no hop
+                                                // limit: what bounds its
+                                                // way is that the selected
+                                                // routes have no loop (the
+                                                // feasibility condition).
+                                                // A service's message for
+                                                // the producers comes once
+                                                // for every transaction,
+                                                // so for it one more thing
+                                                // is held: it never goes
+                                                // back to the peer it came
+                                                // from.
+                                                if (selected->second.peer == peer)
+                                                {
+                                                   ++producerMessagesNotReturned;
+                                                   PSIBASE_LOG(this->peers().logger(peer), debug)
+                                                       << "A producer message for "
+                                                       << msg.destination.str()
+                                                       << " is not sent back where it came from";
+                                                   return;
+                                                }
+                                                ++envelopesForwarded;
+                                                this->async_send(selected->second.peer, msg);
+                                             }
+                                             else if constexpr (std::is_same_v<decltype(id), bool>)
+                                             {
+                                                ++envelopesForwarded;
                                                 this->async_send(selected->second.peer, msg);
                                              }
                                              else
                                              {
+                                                ++envelopesForwarded;
                                                 send_after_block(selected->second.peer, *id, msg);
                                              }
                                           }
@@ -723,6 +776,13 @@ namespace psibase::net
       std::map<RouteKey, RouteData, std::less<>> routeTable;
       std::map<SourceKey, Feasibility>           sourceTable;
       std::map<producer_id, SelectedRoute>       selectedRoutes;
+      // Envelopes for another producer that this node passed on along
+      // its selected route (those held for a block are counted when they
+      // are taken)
+      std::uint64_t envelopesForwarded = 0;
+      // Envelopes with a service's message for the producers that were
+      // not passed on because the next hop is the peer they came from
+      std::uint64_t producerMessagesNotReturned = 0;
 
       std::map<producer_id, CachedSeqnoRequest> recentSeqnoRequests;
       boost::asio::steady_timer                 seqnoTimer;

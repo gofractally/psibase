@@ -53,9 +53,10 @@ of E itself.
 | `BlockConfirm` | 96 | `blockConfirm` | number of the block the confirm is of | `pssz(BlockConfirm)`, the bytes the node holds |
 | `ProducerChange` | 97 | `producerChange` | number of the block that started the change | `pssz(ProducerChangeRecord)` |
 | `FirstBlock` | 98 | `firstBlock` | 2 | `pssz(BlockHeader)` of block 2, without `authCode` |
+| `DeltaReveal` | 99 | `deltaReveal` | the number of a block whose header has `deltaSet`; and 0, on a node that joined by an attested set: the headers of the changes of the producers it was given (the PSSZ of a list of `SignedBlock`s) | `psibase::DeltaRevealRecord`: `doc/consensus/delta-set-attestation.md`, section 10 |
 
-96 to 98 are a new range, "node records" (`DbId::BEGIN_NODE_RECORDS` = 96,
-`END_NODE_RECORDS` = 99). The existing numbers are unchanged: 0 to 5 are the
+96 to 99 are a new range, "node records" (`DbId::BEGIN_NODE_RECORDS` = 96,
+`END_NODE_RECORDS` = 100). The existing numbers are unchanged: 0 to 5 are the
 chain's databases, 64 to 68 the node-local ones.
 
 **Keys.** In all four a key is a block number as the block log has it: four
@@ -229,10 +230,14 @@ next: {newConsensus of start, start}}))` as their `consensusState`. Block
   of the block. The same holds for `finality.confirm` and the row
   `finality.blockNum`.
 
-**A header without `authCode`.** `authCode` is the last member of a header
-and optional; absent, it takes no bytes. The SHA-256 of these bytes, with
-the block number written over its first four bytes (most significant
-first), is the block's id. Example, a header with no `newConsensus`:
+**A header without `authCode`.** The header is the combined one of
+`doc/consensus/header-v2.md`: `trxHash` where `trxMerkleRoot` was, and
+`previousDelta` after `authCode`. A record holds `pssz(BlockHeader)` with
+`authCode` absent and every other member as the block has it,
+`previousDelta` too. The SHA-256 of these bytes, with the block number
+written over its first four bytes (most significant first), is the
+block's id. Example, the header of a first block (no `newConsensus`, and
+a first block has no `previousDelta`):
 
 ```
 9c 00 00 00                  the fixed part is 156 bytes long
@@ -243,15 +248,26 @@ first), is the block's id. Example, a header with no `newConsensus`:
 00 00 00 00                  term
 02 00 00 00                  commitNum
 11 × 32                      consensusState
-22 × 32                      trxMerkleRoot
+22 × 32                      trxHash
 33 × 32                      eventMerkleRoot
-                             (newConsensus, authCode: absent at the end, left out)
+                             (newConsensus, authCode, previousDelta: absent at the end, left out)
 ```
 
 SHA-256 of these 160 bytes is `aa 70 63 62 86 fe 8b 16 ...`; the id is
 `00 00 00 02 86 fe 8b 16 db 95 86 48 38 2e 05 59 3d d8 df 56 78 cf 4b ca 5a
 50 35 26 ae 53 1e 66`. A header that carries `newConsensus` has a fixed part
 of 160 bytes: the 156 above and the place of `newConsensus`.
+
+Every block after the first names the state delta of the block before it
+(`previousDelta`), so its header in a record has a fixed part of 168
+bytes (the 156 above and the places of `newConsensus`, `authCode` and
+`previousDelta`), and the 40 bytes of the reference are its last. The
+absent `authCode` is then not at the end, and PSSZ writes one byte `00`
+for it where its place points: the bytes are those of
+`doc/consensus/vectors/block-header-v2.json` (`hashed` of the cases
+`previousDelta` and `newConsensusAndPreviousDelta`). A reader that takes
+members by their place in the fixed part (the first 156 bytes) reads on
+unchanged.
 
 Worked example of the record, with stand-ins for the headers (`05 05 05`,
 `06 06`, `07`) and the proof (`cc cc cc cc`):
@@ -362,25 +378,17 @@ dd dd dd                     confirm (to the end)
   counts it, and the node goes on.
 * On a node that joins from a snapshot: see the next section.
 
-**A change that is replaced.** While a change is pending, a block that
-changes a verify service's code or the proof wasm configuration announces
-`newConsensus` again and the change starts over at that block
-(`update_auth_services`, `block_context.rs`). The record is of the last
-announcement: `start` is the later block. The earlier announcement has no
-record.
-
-A node that joins from a snapshot refuses the headers if it is sent both
-announcements ("Already in joint consensus"). It joins if it is sent the
-last one alone, which is what a sender sends for a change that has ended
-(the consensus change row starts at the last announcement). Shown by a
-test and not changed here: it is the consensus code's, and the C++ node's.
-
-(Until the fix that goes with this note, the header of a second
-announcement was refused, "Missing required code", when the first one had
-brought in a verify service: the producer listed in `authCode` the code new
-against the *pending* consensus and `BlockHeaderState::next` wanted the
-code new against the *current* producers'. It now judges against the
-pending consensus too.)
+**One announcement for each change.** A header that announces
+`newConsensus` while a change is pending is refused by every node, the
+light validators included: "a change of consensus is pending"
+(`doc/consensus/header-v2.md`, L6). A producer does not make one: while a
+change is pending, a block whose state changes a verify service's code or
+the proof wasm configuration announces nothing, and the first block after
+the change has ended announces the difference (L5; `block_context.rs`,
+`write_revision`). So each change has one announcement and one record,
+and a node that joins from a snapshot is sent the headers of each change
+in turn (`a_joiner_takes_a_change_announced_after_the_end_of_another`,
+`psinode/tests/light_records.rs`).
 
 ## `firstBlock` (98)
 

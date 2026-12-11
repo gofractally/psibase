@@ -20,9 +20,12 @@ target_include_directories(test_shortest_path_routing PUBLIC ../include)
 target_link_libraries(test_shortest_path_routing PUBLIC Catch2::Catch2 psibase Threads::Threads Boost::headers)
 add_test(NAME test_shortest_path_routing COMMAND test_shortest_path_routing --log-filter "Severity >= debug")
 
-add_executable(test_consensus test_consensus.cpp test_cft_consensus.cpp test_bft_consensus.cpp test_consensus_record.cpp test_signatures.cpp mock_timer.cpp test_util.cpp main.cpp)
+add_executable(test_consensus test_consensus.cpp test_cft_consensus.cpp test_bft_consensus.cpp test_consensus_record.cpp test_signatures.cpp test_block_parts.cpp test_state_deltas.cpp test_delta_join.cpp test_delta_attest.cpp test_exact_bytes.cpp test_claim_without_service.cpp test_consensus_change.cpp test_producer_message_routing.cpp test_producer_message_claim.cpp test_keys_in_running_chain.cpp test_relay_line.cpp test_snapshot_tools.cpp test_candidate_key.cpp connection_pair.cpp mock_timer.cpp test_util.cpp main.cpp)
 target_include_directories(test_consensus PUBLIC ../include)
-target_link_libraries(test_consensus PUBLIC Catch2::Catch2 psibase services_system)
+# (test_delta_join.cpp gives a joiner the HTTP server's own stream session,
+# websocket_delta_stream_session.hpp, on a socket of the test's)
+target_include_directories(test_consensus PRIVATE ../../psibase_http)
+target_link_libraries(test_consensus PUBLIC Catch2::Catch2 psibase psibase_http services_system)
 
 add_test(
     NAME test_consensus
@@ -40,6 +43,83 @@ add_test(
     NAME test_consensus-bft
     WORKING_DIRECTORY ${ROOT_BINARY_DIR}
     COMMAND test_consensus "[bft]"
+)
+
+target_compile_definitions(test_consensus PRIVATE
+    PSIBASE_BLOCK_SECTIONS_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/block-sections.json"
+    PSIBASE_DELTA_ATTEST_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/delta-attest.json"
+    PSIBASE_DELTA_ATTEST_RULES_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/delta-attest-rules.json"
+    PSIBASE_CLAIM_WITHOUT_SERVICE_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/claim-without-service.json"
+    PSIBASE_CONSENSUS_CHANGE_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/consensus-change.json"
+    PSIBASE_JOIN_FALLBACK_VECTOR="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/join-fallback.json"
+    PSIBASE_CANDIDATE_KEY_VECTOR="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/candidate-key.json")
+
+add_test(
+    NAME test_consensus-parts
+    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
+    COMMAND test_consensus "[parts]"
+)
+
+add_test(
+    NAME test_consensus-deltas
+    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
+    COMMAND test_consensus "[deltas]"
+)
+
+add_test(
+    NAME test_consensus-attest
+    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
+    COMMAND test_consensus "[delta-attest]"
+)
+
+# (nodes with psinode's routing: what a relay does with a service's
+# message for the producers)
+add_test(
+    NAME test_consensus-producer-message
+    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
+    COMMAND test_consensus "[producer-message]"
+)
+
+add_test(
+    NAME test_consensus-keyed-change
+    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
+    COMMAND test_consensus "[keyed-change]"
+)
+
+# (a change of consensus changes one thing, one at a time:
+# doc/consensus/header-v2.md, L5 and L6)
+add_test(
+    NAME test_consensus-consensus-change
+    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
+    COMMAND test_consensus "[consensus-change]"
+)
+
+# (the snapshot tools on the directory of a node: the test runs them, wasm
+# programs of the wasm part of the build, in psitest processes)
+add_dependencies(test_consensus psitest)
+target_compile_definitions(test_consensus PRIVATE
+    PSIBASE_PSITEST_EXECUTABLE="$<TARGET_FILE:psitest>"
+    PSIBASE_SNAPSHOT_TOOLS_DIR="${ROOT_BINARY_DIR}/share/psibase/wasm")
+add_test(
+    NAME test_consensus-snapshot-tools
+    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
+    COMMAND test_consensus "[snapshot-tools]"
+)
+
+# (the proof that a node holds a block key, for the account that registers
+# it as a candidate: POST /native/admin/keys/prove)
+add_test(
+    NAME test_consensus-candidate-key
+    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
+    COMMAND test_consensus "[candidate-key]"
+)
+
+# (two producers that come to a relay after they were connected to each
+# other)
+add_test(
+    NAME test_consensus-relay-line
+    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
+    COMMAND test_consensus "[relay-line]"
 )
 
 add_test(

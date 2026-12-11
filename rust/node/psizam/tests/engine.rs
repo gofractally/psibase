@@ -157,8 +157,10 @@ fn an_interrupter_stops_its_own_store_and_no_other() {
 #[test]
 fn the_host_function_table_is_the_admission_table() {
     let imports = host_imports::<Double>().unwrap();
-    assert_eq!(imports.len(), 38);
-    assert_eq!(imports.iter().filter(|i| !i.local).count(), 30);
+    // (30 and 8 the C++ node has, and 4 it does not have yet: the three
+    // of index requests and `sha256`)
+    assert_eq!(imports.len(), 42);
+    assert_eq!(imports.iter().filter(|i| !i.local).count(), 34);
     let names: Vec<&str> = imports.iter().map(|i| i.name).collect();
     assert_eq!(names[0], "getResult");
     assert_eq!(names[21], "kvGetStorageUsage");
@@ -675,6 +677,10 @@ impl Host for Typed {
         socket_subscribe(fd: i32, subscription: Span) -> i32;
         events_region(region: Span) -> u32;
         events_wait(region: Span, consumed: u32) -> u32;
+        index_event(gas: u64, thread: u32, service: u64, key: Span, value: Span, flags: u32) -> u32;
+        index_set_root(root: Span) -> ();
+        index_gas_stated() -> u64;
+        sha256(data: Span, out: Ptr<[u8; 32]>) -> ();
     }
 }
 
@@ -807,4 +813,71 @@ fn compiling_can_be_cancelled_and_the_costs_must_fit() {
         error.to_string().starts_with("stack accounting: "),
         "{error}"
     );
+}
+
+/// What putting a service back to its initial state costs today: a new
+/// instance from the pool, in the slot the old one left
+/// (`cargo test -r -p psizam --features engine --test engine measure_a_new_instance -- --ignored --nocapture`).
+/// For a module that touched a few bytes and one that touched 1 MiB, and
+/// beside it what copying that much memory costs (what a reset that puts a
+/// saved copy back would pay at the least).
+#[test]
+#[ignore]
+fn measure_a_new_instance_from_the_pool() {
+    const ROUNDS: u32 = 5000;
+    for (name, pages, touched) in [("a few bytes touched", 1u32, 64u32), ("1 MiB touched", 17, 1 << 20)] {
+        let wasm = wat::parse_str(format!(
+            r#"
+(module
+  (memory (export "memory") {pages})
+  (global $g (mut i32) (i32.const 0))
+  (func (export "touch")
+    (local $at i32)
+    (global.set $g (i32.add (global.get $g) (i32.const 1)))
+    (loop $next
+      (i64.store (local.get $at) (i64.const -1))
+      (local.set $at (i32.add (local.get $at) (i32.const 64)))
+      (br_if $next (i32.lt_u (local.get $at) (i32.const {touched}))))))
+"#
+        ))
+        .unwrap();
+        let costs = costs(&wasm);
+        let runtime =
+            Runtime::<()>::new(EngineOptions::pooled(FloatProfile::Performance, false, 4), &[]).unwrap();
+        let module = runtime.engine().compile_metered(&wasm, &costs, None).unwrap();
+        let cycle = |touch: bool| {
+            let began = Instant::now();
+            for _ in 0..ROUNDS {
+                let mut instance = runtime.instantiate(&module, (), limits()).unwrap();
+                instance.init_without_start(1 << 20).unwrap();
+                if touch {
+                    instance.call_void("touch").unwrap();
+                }
+            }
+            began.elapsed().as_secs_f64() * 1e6 / f64::from(ROUNDS)
+        };
+        cycle(true);
+        let untouched = cycle(false);
+        let with_touch = cycle(true);
+        // The writes alone, in an instance that is kept
+        let mut instance = runtime.instantiate(&module, (), limits()).unwrap();
+        instance.init_without_start(1 << 20).unwrap();
+        instance.call_void("touch").unwrap();
+        let began = Instant::now();
+        for _ in 0..ROUNDS {
+            instance.call_void("touch").unwrap();
+        }
+        let writes = began.elapsed().as_secs_f64() * 1e6 / f64::from(ROUNDS);
+        // A copy of as much memory as was touched
+        let saved = instance.memory()[..touched as usize].to_vec();
+        let began = Instant::now();
+        for _ in 0..ROUNDS {
+            instance.memory_mut()[..touched as usize].copy_from_slice(&saved);
+        }
+        let copy = began.elapsed().as_secs_f64() * 1e6 / f64::from(ROUNDS);
+        println!(
+            "{name}: a new instance that is not used {untouched:6.2} us; new instance and the writes {with_touch:6.2} us; the writes alone in a kept instance {writes:6.2} us; so a new instance after use costs {:6.2} us; copying that much memory {copy:6.2} us",
+            with_touch - writes
+        );
+    }
 }

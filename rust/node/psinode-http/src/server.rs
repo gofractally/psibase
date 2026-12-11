@@ -2042,7 +2042,7 @@ pub(crate) async fn websocket_session(
     // They are taken while fewer than this many messages wait to be
     // written, so a reader that does not read holds that many and the
     // log keeps (and bounds) the rest.
-    const LOG_OUTBOX: usize = 64;
+    // (`LogStream::outbox`: 64 for the log.)
     let mut pump = false;
     enum Step {
         Command(Option<WsCommand>),
@@ -2051,15 +2051,23 @@ pub(crate) async fn websocket_session(
     }
     loop {
         if let (Some((log, id)), true, false) = (&link.log, pump, draining) {
-            if outbox.len() < LOG_OUTBOX {
+            // (The message being written counts: it is not written yet.
+            // Without it a reader that does not read held one more than
+            // `LogStream::outbox` says.)
+            let in_write = usize::from(writing.is_some());
+            if outbox.len() + in_write < log.outbox {
                 let mut full = false;
                 (log.deliver)(*id, &mut |record| {
-                    if outbox.len() >= LOG_OUTBOX {
+                    if outbox.len() + in_write >= log.outbox {
                         full = true;
                         return false;
                     }
-                    let text = String::from_utf8_lossy(record).into_owned();
-                    outbox.push_back((Message::Text(text.into()), None, 0));
+                    let message = if log.binary {
+                        Message::Binary(record.to_vec().into())
+                    } else {
+                        Message::Text(String::from_utf8_lossy(record).into_owned().into())
+                    };
+                    outbox.push_back((message, None, 0));
                     true
                 });
                 // All taken: the log says when there is more.

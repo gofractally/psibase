@@ -130,6 +130,11 @@ namespace psibase
       // as they are not reverted when a transaction fails.
       std::set<AccountNumber>     modifiedAuthAccounts;
       std::set<CodeByHashKeyType> removedCode;
+      // The block follows the end of a change of consensus, and the verify
+      // services of the state are not the ones of the consensus: the block
+      // announces them, so it announces no change of the producers
+      // (doc/consensus/header-v2.md, L5).
+      bool servicesChangeDue = false;
 
       // Initialized on first use
       std::optional<Checksum256> verifyContextId;
@@ -197,7 +202,59 @@ namespace psibase
       std::function<void(std::uint64_t, std::chrono::nanoseconds)> speculativeCompileHook;
       void                                     callTimer(psio::pssz_view<TimerRow> row);
       Checksum256                              makeEventMerkleRoot();
-      Checksum256                              makeTransactionMerkle();
+      // The hashes of the block's body, fed as transactions join it or
+      // are replayed (doc/consensus/block-sections.md, section 2)
+      BlockHashes hashes;
+      // The sections are a block's that was given whole (start(Block&&)):
+      // whether it has a proofs section is as it came
+      bool receivedBody = false;
+      // Attesting delta sets (doc/consensus/delta-set-attestation.md,
+      // section 9, "The rules, as a block is applied"). start applies
+      // them before the block's first transaction (psibase/deltaAttest.hpp):
+      // C8 and C9's record for every block, and for a block that was
+      // given (start(Block&&)) its commits to delta sets and the set its
+      // header reveals; one that breaks a rule refuses the block. A block
+      // made here has what it was offered (attestDeltaSets) and its state
+      // takes; one that was offered nothing has neither commits nor a
+      // reveal.
+      //
+      // The block start(Block&&) was given, while it starts
+      const Block* receivedForAttest = nullptr;
+      // What the block this node makes is offered, until it starts
+      struct OfferedForAttest
+      {
+         std::vector<DeltaCommit> commits;
+         std::vector<DeltaSetRef> known;
+      };
+      std::optional<OfferedForAttest> offeredForAttest;
+      // What the block this node makes may include of attesting delta
+      // sets: the commits the node holds, of which the block takes those
+      // that are valid in it (at most one of a producer:
+      // deltaAttest::takeCommits), and the sets the node knows the id
+      // of, of which the block reveals the newest that its state lets it
+      // (C6: deltaAttest::newestRevealable). Before start. A block made
+      // without this includes nothing. The twin of attest_delta_sets in
+      // rust/node/psinode-native/src/block_context.rs.
+      void attestDeltaSets(std::vector<DeltaCommit> commits, std::vector<DeltaSetRef> known);
+      // State deltas (doc/consensus/state-deltas.md). A node sets
+      // makeDelta before start: the block's header then names
+      // previousDelta, this node's own delta of the block before (none
+      // for the first block), a received block whose header names
+      // another is refused, and writeRevision leaves the block's own
+      // delta in `delta` and what names it in `deltaRef`. Without it
+      // (a tester's chain) a header carries what it is given and no
+      // delta is made or checked.
+      bool                         makeDelta = false;
+      std::optional<StateDeltaRef> previousDelta;
+      std::vector<unsigned char>   delta;
+      StateDeltaRef                deltaRef{};
+      void                         makeStateDelta();
+      // The block's row of the block log. Set before writeRevision: the
+      // row the block came in from a peer, written as it came
+      // (doc/consensus/block-sections.md, W4). Not set: writeRevision
+      // makes the row and leaves it here.
+      std::shared_ptr<const std::vector<char>> storedRow;
+      void addToBlock(SignedTransaction&& trx);
       std::pair<ConstRevisionPtr, Checksum256> writeRevision(
           const Prover&,
           const Claim&,

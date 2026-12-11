@@ -100,7 +100,70 @@ impl psinode_native::socket::Socket for ProducerMulticastSocket {
 pub const BLOCK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The producer's part of the node's state (C++ members of `blocknet`).
+/// The leader could not start a block. It makes no block, stays up and
+/// tries again at the next block time (`Node::start_leader`); this is
+/// what it remembers of the failures, for its log and its status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartFailure {
+    /// The error of the last attempt.
+    pub error: String,
+    /// When the first attempt failed.
+    pub since: SystemTime,
+    /// Attempts that failed, one after another.
+    pub attempts: u64,
+    /// Lines logged for them.
+    pub logged: u64,
+    first: std::time::Instant,
+    last_logged: std::time::Instant,
+    /// The time from the last line to the next.
+    wait: Duration,
+}
+
+impl StartFailure {
+    /// The first line is logged at the first failure, the next no sooner
+    /// than this after it; each wait is twice the one before, up to
+    /// [`Self::LONGEST_WAIT`].
+    pub const FIRST_WAIT: Duration = Duration::from_secs(1);
+    pub const LONGEST_WAIT: Duration = Duration::from_secs(60);
+
+    /// Counts a failed attempt. Whether it is to be logged.
+    pub fn note(failure: &mut Option<StartFailure>, error: String, now: std::time::Instant, wall: SystemTime) -> bool {
+        match failure {
+            None => {
+                *failure = Some(StartFailure {
+                    error,
+                    since: wall,
+                    attempts: 1,
+                    logged: 1,
+                    first: now,
+                    last_logged: now,
+                    wait: Self::FIRST_WAIT,
+                });
+                true
+            }
+            Some(f) => {
+                f.error = error;
+                f.attempts += 1;
+                if now.saturating_duration_since(f.last_logged) < f.wait {
+                    return false;
+                }
+                f.logged += 1;
+                f.last_logged = now;
+                f.wait = (f.wait * 2).min(Self::LONGEST_WAIT);
+                true
+            }
+        }
+    }
+
+    /// How long the failures have lasted.
+    pub fn lasted(&self, now: std::time::Instant) -> Duration {
+        now.saturating_duration_since(self.first)
+    }
+}
+
 pub struct ProductionState {
+    /// Set while the leader cannot start a block.
+    pub start_failure: Option<StartFailure>,
     /// C++ `_block_timer`: when the block being built is finished. `None`:
     /// not waiting (C++ `_leader_cancel` tells a cancelled wait from a live
     /// one; here a cancelled wait is simply gone).
@@ -135,6 +198,9 @@ pub struct ProductionState {
     pub key_update: Rc<Cell<bool>>,
     /// Socket 0 of the services.
     pub producer_outbox: ProducerOutbox,
+    /// The producers a service's message did not go to, and what was
+    /// said of it.
+    pub unrouted: Unrouted,
     /// Rust only: what a node that is not a producer does with what its
     /// services send to the producers (a transaction `r-transact`
     /// forwards). `None`, as in the C++ and in `psinode-rs`: it is dropped,
@@ -152,6 +218,7 @@ pub struct ProductionState {
 impl Default for ProductionState {
     fn default() -> ProductionState {
         ProductionState {
+            start_failure: None,
             block_timer: None,
             block_interval: BLOCK_INTERVAL,
             trx_loop_running: false,
@@ -164,6 +231,7 @@ impl Default for ProductionState {
             prover: None,
             key_update: Rc::new(Cell::new(false)),
             producer_outbox: Rc::new(RefCell::new(VecDeque::new())),
+            unrouted: Unrouted::default(),
             #[cfg(feature = "embedding")]
             forward_when_not_producing: None,
             blocks_produced: 0,
@@ -197,6 +265,76 @@ fn empty_trace() -> TransactionTrace {
     TransactionTrace {
         action_traces: Vec::new(),
         error: None,
+    }
+}
+
+/// How often at most a node says that a service's message for the
+/// producers did not go to all of them.
+const UNROUTED_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// For how long a producer must have had no route, with messages for it
+/// all the while, before that is a warning. A producer that is down, or
+/// not connected yet right after a start, is the ordinary course of a
+/// network: its messages are counted and said at debug level.
+const UNROUTED_WARN_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The producers a service's message could not be sent to for lack of a
+/// route: since when, for each, and when that was last said.
+#[derive(Default)]
+pub struct Unrouted {
+    /// The producer, with the first and the latest message that did not
+    /// go to it in the present run of such messages.
+    since: std::collections::BTreeMap<AccountNumber, (Instant, Instant)>,
+    logged: Option<Instant>,
+    since_log: u64,
+}
+
+impl Unrouted {
+    /// One message of a service was sent: `routed` got it, `unrouted`
+    /// did not. What to warn of, if anything: the producers that have
+    /// had no route for [`UNROUTED_WARN_AFTER`] or longer, and how many
+    /// messages did not go to every producer since the last warning.
+    ///
+    /// Nothing is a warning while this node has no peer at all (it is
+    /// starting, or alone: there is nobody to have a route through), nor
+    /// more often than [`UNROUTED_LOG_INTERVAL`]. A producer that got a
+    /// message, or that no message was tried for in the last
+    /// `UNROUTED_WARN_AFTER`, starts anew.
+    pub fn note(
+        &mut self,
+        routed: &[AccountNumber],
+        unrouted: &[AccountNumber],
+        peers: usize,
+        now: Instant,
+    ) -> Option<(Vec<AccountNumber>, u64)> {
+        for producer in routed {
+            self.since.remove(producer);
+        }
+        // (a producer that left the schedule is in neither list)
+        self.since.retain(|producer, _| unrouted.contains(producer));
+        if unrouted.is_empty() {
+            return None;
+        }
+        self.since_log += 1;
+        let mut overdue = Vec::new();
+        for producer in unrouted {
+            let entry = self.since.entry(*producer).or_insert((now, now));
+            if now.duration_since(entry.1) >= UNROUTED_WARN_AFTER {
+                entry.0 = now;
+            }
+            entry.1 = now;
+            if now.duration_since(entry.0) >= UNROUTED_WARN_AFTER {
+                overdue.push(*producer);
+            }
+        }
+        if peers == 0 || overdue.is_empty() {
+            return None;
+        }
+        if self.logged.is_some_and(|last| now.duration_since(last) < UNROUTED_LOG_INTERVAL) {
+            return None;
+        }
+        self.logged = Some(now);
+        Some((overdue, std::mem::take(&mut self.since_log)))
     }
 }
 
@@ -335,6 +473,40 @@ impl Node {
         }
     }
 
+    /// A service's message for the producers: one envelope toward every
+    /// producer of the head's schedule (and of the one that is coming)
+    /// but this node. A producer there is no route to does not get it:
+    /// that is counted, said at debug level, and a warning only when the
+    /// producer has had no route for a while ([`Unrouted::note`]).
+    pub(crate) fn multicast_producer_message(&mut self, msg: &Message) {
+        let mut unrouted = Vec::new();
+        let mut routed = Vec::new();
+        for producer in self.chain.producers_at_head() {
+            if producer == self.self_ {
+                continue;
+            }
+            if self.sendto(producer, msg) {
+                self.stats.producer_messages_sent += 1;
+                routed.push(producer);
+            } else {
+                self.stats.producer_messages_unrouted += 1;
+                unrouted.push(producer);
+            }
+        }
+        let now = crate::clock::now();
+        let peers = self.peers.len();
+        let names = |producers: &[AccountNumber]| producers.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ");
+        match self.production.unrouted.note(&routed, &unrouted, peers, now) {
+            Some((overdue, messages)) => log::warn!(target: "consensus",
+                "A service's message for the producers did not go to {} of them: this node has had no route to {} for {} s or longer ({} such messages since this was last said)",
+                overdue.len(), names(&overdue), UNROUTED_WARN_AFTER.as_secs(), messages),
+            None if !unrouted.is_empty() => log::debug!(target: "consensus",
+                "A service's message for the producers did not go to {} of them: this node has no route to {}",
+                unrouted.len(), names(&unrouted)),
+            None => {}
+        }
+    }
+
     /// C++ `multicast_producers(id, msg)`: the same, each held until the
     /// next hop has the block.
     pub(crate) fn multicast_producers_after_block(&mut self, id: &Checksum256, msg: &Message) -> ForkResult<()> {
@@ -400,9 +572,29 @@ impl Node {
             // (C++: the exception leaves the handler that called
             // start_leader. Here the block timer stays armed and
             // `on_block_timer` tries again; see NOTES.md, "Production".)
+            //
+            // Whatever the error: no block, the node stays up, and the
+            // next block time tries again (state-deltas.md, section 1,
+            // rule 6). Logged at the first failure and then at
+            // lengthening intervals, and in the status.
             self.chain.abort_block();
-            log::error!(target: "consensus", "Failed to start a block: {e}");
+            let now = crate::clock::now();
+            if StartFailure::note(&mut self.production.start_failure, e.to_string(), now, crate::clock::system_now()) {
+                let failure = self.production.start_failure.as_ref().expect("noted");
+                if failure.attempts == 1 {
+                    log::error!(target: "consensus", "Failed to start a block: {e}. No block is made; the node tries again at each block time");
+                } else {
+                    log::error!(target: "consensus",
+                        "Failed to start a block: {e} ({} attempts failed in {} s; the node tries again at each block time)",
+                        failure.attempts, failure.lasted(now).as_secs());
+                }
+            }
             return Ok(());
+        }
+        if let Some(failure) = self.production.start_failure.take() {
+            log::info!(target: "consensus",
+                "A block starts again (block {}), after {} attempts failed in {} s. The last error was: {}",
+                self.chain.get_head().blockNum + 1, failure.attempts, failure.lasted(crate::clock::now()).as_secs(), failure.error);
         }
         // A new block: what was deferred in the last one is offered again.
         self.retry_deferred_transactions();
@@ -681,6 +873,13 @@ impl Node {
             }
             Some(trx) => {
                 self.production.transactions_pushed += 1;
+                // When this block is closed: a transaction whose index
+                // requests an index thread cannot finish by then (less
+                // the reserve) is put off, by this node's own judgement.
+                if let Some(end) = self.production.block_timer {
+                    let left = end.duration_since(SystemTime::now()).unwrap_or_default();
+                    self.chain.set_index_deadline(Instant::now() + left);
+                }
                 match self.chain.push_transaction(trx) {
                     Ok(Some(deferred)) => {
                         self.production.deferred_ids.insert(transaction_id(&deferred));
@@ -812,7 +1011,7 @@ impl Node {
                     signer: key,
                 };
                 match self.sign_message(&msg) {
-                    Ok(signed) => self.multicast_producers(&Message::WasmProducer(signed)),
+                    Ok(signed) => self.multicast_producer_message(&Message::WasmProducer(signed)),
                     Err(e) => log::warn!(target: "consensus", "Failed to send to the producers: {e}"),
                 }
             }
@@ -980,16 +1179,18 @@ pub struct HubHooks {
 
 /// What an embedded follower says to whatever would make a producer of it.
 pub const EMBEDDED_FOLLOWER: &str =
-    "this node follows a chain for a program that links it: it takes no producer's name, key or state";
+    "this node only follows its chain (for a program that links it, or without the proofs sections of its blocks): it takes no producer's name, key or state";
 
 impl crate::node::Node {
     /// Whether this node is an embedded follower that has come to be in a
     /// producer's state all the same: nothing leads there (it has no name,
     /// no key and no way to get either), so this is a fault, and the run
     /// loop stops the node on it.
-    /// Makes an embedded follower of this node, for good. For
-    /// `run::run_embedded` (and the tests of what such a node refuses).
-    #[cfg(feature = "embedding")]
+    /// Makes a follower of this node, for good: it never takes a
+    /// producer's name, a key or a producer's state, and signs nothing.
+    /// For `run::run_embedded`, for a node that takes blocks without
+    /// their proofs sections (`Node::without_proofs`), and the tests of
+    /// what such a node refuses.
     pub fn follow_only(&mut self) {
         self.embedded_follower = true;
     }
@@ -1009,8 +1210,106 @@ struct NewKeyRequest {
     device: Option<String>,
 }
 
+/// The body of `POST /native/admin/keys/prove`.
+#[derive(Debug, Clone, Default, psio::JsonText)]
+struct ProveKeyRequest {
+    account: AccountNumber,
+    claim: Claim,
+}
+
+/// The member `name` of `object`, which `is` says is of its type.
+fn member_of<'a>(
+    object: &'a serde_json::Map<String, serde_json::Value>,
+    name: &str,
+    kind: &str,
+    is: impl Fn(&serde_json::Value) -> bool,
+) -> Result<&'a serde_json::Value, (u16, String)> {
+    match object.get(name) {
+        None => Err((400, format!("missing required member \"{name}\""))),
+        Some(value) if !is(value) => Err((400, format!("member \"{name}\" is not {kind}"))),
+        Some(value) => Ok(value),
+    }
+}
+
+/// The answer to `POST /native/admin/keys/prove`: the reply, or the
+/// status and the text. 400 for a body that is not the request (the text
+/// names the member that is missing or is not of its type; a member the
+/// request does not have is passed over); 404 for a request whose key
+/// this node does not hold.
+pub fn prove_key_answer(prover: &dyn psinode_prover::Prover, body: &[u8]) -> Result<Vec<u8>, (u16, String)> {
+    let bad = |e: String| (400u16, e);
+    let text = std::str::from_utf8(body).map_err(|e| bad(format!("the body is not JSON: {e}")))?;
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| bad(format!("the body is not JSON: {e}")))?;
+    let Some(request) = value.as_object() else {
+        return Err(bad("the body is not a JSON object".to_string()));
+    };
+    let account = member_of(request, "account", "a string", |v| v.is_string())?;
+    let name = account.as_str().expect("checked");
+    if name.is_empty() || AccountNumber::from_exact(name).is_err() {
+        return Err(bad("member \"account\" is not an account name".to_string()));
+    }
+    let claim = member_of(request, "claim", "an object", |v| v.is_object())?;
+    let claim = claim.as_object().expect("checked");
+    member_of(claim, "service", "a string", |v| v.is_string())?;
+    member_of(claim, "rawData", "a string", |v| v.is_string())?;
+    // (Of the members the request has: one it does not have is passed
+    // over whatever it holds.)
+    let asked = serde_json::json!({ "account": account, "claim": claim }).to_string();
+    let asked: ProveKeyRequest = psio::from_ijson(&asked).map_err(|e| bad(e.to_string()))?;
+    match prove_candidate_key(prover, asked.account, &asked.claim) {
+        Ok(Some((digest, proof))) => Ok(psio::to_ijson(&ProveKeyReply {
+            account: asked.account,
+            claim: asked.claim,
+            digest,
+            proof,
+        })
+        .into_bytes()),
+        Ok(None) => Err((404, NO_KEY_FOR_CLAIM.to_string())),
+        Err(e) => Err((500, e)),
+    }
+}
+
+/// Its reply.
+#[derive(Debug, Clone, Default, psio::JsonText)]
+struct ProveKeyReply {
+    account: AccountNumber,
+    claim: Claim,
+    digest: psibase::Checksum256,
+    proof: Vec<u8>,
+}
+
+/// What a node answers that is asked to prove a key it does not hold.
+pub const NO_KEY_FOR_CLAIM: &str = "this node holds no key for that claim";
+
+/// The proof that `prover` holds the key of `claim`, for `account` (a
+/// candidate that registers the key): the signature, by that key, of
+/// `psibase::candidate_key_digest(account, claim)`, made as the node
+/// signs anything for the claim's verify service, so that the service
+/// takes the digest, the claim and the proof. The digest is made here
+/// from the account and the claim; nothing the caller hashed is signed.
+/// `None`: the prover does not hold the key (a prover that does not
+/// gives no proof).
+pub fn prove_candidate_key(
+    prover: &dyn psinode_prover::Prover,
+    account: AccountNumber,
+    claim: &Claim,
+) -> Result<Option<(psibase::Checksum256, Vec<u8>)>, String> {
+    if claim.service == AccountNumber::default() {
+        return Ok(None);
+    }
+    // (a prover signs the SHA-256 of what it is given)
+    let preimage = psibase::candidate_key_preimage(account, claim);
+    let proof = prover.prove(&preimage, claim).map_err(|e| e.to_string())?;
+    if proof.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((psibase::sha256(&preimage), proof)))
+}
+
 /// Gives the HTTP server the endpoints of a node that holds keys and
-/// produces: `push_boot`, `GET` and `POST /native/admin/keys`. (The PKCS #11
+/// produces: `push_boot`, `GET` and `POST /native/admin/keys`, and
+/// `POST /native/admin/keys/prove`. (The PKCS #11
 /// endpoints stay those of a node without a module.)
 pub fn install_native_endpoints(http: &mut psinode_http::handle_request::HttpConfig, hooks: &HubHooks) {
     if hooks.follower_only {
@@ -1054,6 +1353,9 @@ pub fn install_native_endpoints(http: &mut psinode_http::handle_request::HttpCon
         prover.get_claims(&mut claims);
         psio::to_ijson(&claims).into_bytes()
     }));
+    // Rust only.
+    let prover = hooks.prover.clone();
+    http.prove_key = Some(Box::new(move |_, json| prove_key_answer(&*prover, &json)));
     // main.cpp:2157-2254
     let hooks2 = HubHooks {
         prover: hooks.prover.clone(),
@@ -1092,4 +1394,68 @@ pub fn install_native_endpoints(http: &mut psinode_http::handle_request::HttpCon
         }
         Ok(psio::to_ijson(&claim).into_bytes())
     }));
+}
+
+#[cfg(test)]
+mod unrouted_tests {
+    use super::*;
+
+    fn name(text: &str) -> AccountNumber {
+        text.parse().unwrap()
+    }
+
+    /// A producer with no route is a warning only when it has had none
+    /// for the period, with messages for it all the while, and this node
+    /// has a peer.
+    #[test]
+    fn a_producer_without_a_route_is_a_warning_only_after_a_while() {
+        let (b, c) = (name("b"), name("c"));
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut unrouted = Unrouted::default();
+        // Right after a start: b is not connected yet. Not a warning.
+        assert_eq!(unrouted.note(&[c], &[b], 1, at(0)), None);
+        assert_eq!(unrouted.note(&[c], &[b], 1, at(5_000)), None);
+        assert_eq!(unrouted.note(&[c], &[b], 1, at(9_999)), None);
+        // Still none after the period: a warning, with the messages so far.
+        assert_eq!(unrouted.note(&[c], &[b], 1, at(10_000)), Some((vec![b], 4)));
+        // Not said again at once.
+        assert_eq!(unrouted.note(&[c], &[b], 1, at(12_000)), None);
+        assert_eq!(unrouted.note(&[c], &[b], 1, at(20_000)), Some((vec![b], 2)));
+        // The route is there: the producer starts anew when it is lost again.
+        assert_eq!(unrouted.note(&[b, c], &[], 1, at(21_000)), None);
+        assert_eq!(unrouted.note(&[c], &[b], 1, at(31_000)), None);
+        assert_eq!(unrouted.note(&[c], &[b], 1, at(40_999)), None);
+        assert_eq!(unrouted.note(&[c], &[b], 1, at(41_000)), Some((vec![b], 3)));
+    }
+
+    #[test]
+    fn a_node_without_a_peer_does_not_warn() {
+        let (b, c) = (name("b"), name("c"));
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut unrouted = Unrouted::default();
+        assert_eq!(unrouted.note(&[], &[b, c], 0, at(0)), None);
+        assert_eq!(unrouted.note(&[], &[b, c], 0, at(8_000)), None);
+        assert_eq!(unrouted.note(&[], &[b, c], 0, at(16_000)), None);
+        // With a peer, and both without a route for that long: a warning.
+        assert_eq!(unrouted.note(&[], &[b, c], 1, at(17_000)), Some((vec![b, c], 4)));
+    }
+
+    /// Only the producers that have had no route for the period are named,
+    /// and a producer nothing was tried for in the period starts anew.
+    #[test]
+    fn each_producer_has_its_own_time() {
+        let (b, c) = (name("b"), name("c"));
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut unrouted = Unrouted::default();
+        assert_eq!(unrouted.note(&[c], &[b], 2, at(0)), None);
+        assert_eq!(unrouted.note(&[], &[b, c], 2, at(6_000)), None);
+        assert_eq!(unrouted.note(&[], &[b, c], 2, at(11_000)), Some((vec![b], 3)));
+        // No message for a long time: what is known of b and c is old.
+        assert_eq!(unrouted.note(&[], &[b, c], 2, at(60_000)), None);
+        assert_eq!(unrouted.note(&[], &[b, c], 2, at(69_000)), None);
+        assert_eq!(unrouted.note(&[], &[b, c], 2, at(70_000)), Some((vec![b, c], 3)));
+    }
 }

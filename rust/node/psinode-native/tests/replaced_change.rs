@@ -1,12 +1,9 @@
-//! A pending change of the producers that is replaced by a change of the
-//! verify services, with every header made by a real block context: what
-//! the producer puts in `authCode`, and what `BlockHeaderState::next` then
-//! requires of it.
-//!
-//! The header state judges such a block against the pending consensus,
-//! which is what the producer compared with. (It used to judge it against
-//! the current producers', and the block was refused, "Missing required
-//! code", by the producer itself and by a node that followed.)
+//! A change of consensus changes one thing, and there is one at a time
+//! (doc/consensus/header-v2.md, L5 and L6), with every header made by a real block context: what a block
+//! announces when it is asked for a change of the producers and of the
+//! verify services, or for a change of the verify services while a change
+//! is pending; which writes of a service fail; and what
+//! `BlockHeaderState::next` makes of a header.
 //!
 //! The chain: a genesis block with a `transact` that does nothing and the
 //! conformance service (`psinode-replay/conformance`), privileged, which
@@ -80,6 +77,8 @@ enum Put {
     Status(StatusRow),
     Code(CodeRow),
     CodeByHash(CodeByHashRow),
+    /// The removal of an account's code row.
+    RemoveCode(AccountNumber),
 }
 
 impl Producing {
@@ -161,6 +160,11 @@ impl Producing {
     /// Runs a script of the conformance service in the block being built,
     /// as a transaction's action runs. Returns what the script returned.
     fn run(&self, bc: &Rc<BlockContext>, data: Vec<u8>) -> Vec<u8> {
+        self.try_run(bc, data).unwrap_or_else(|e| panic!("script: {e}"))
+    }
+
+    /// The same; a script that fails gives its error and writes nothing.
+    fn try_run(&self, bc: &Rc<BlockContext>, data: Vec<u8>) -> Result<Vec<u8>, String> {
         let tc = TransactionContext::new(bc, Rc::new(SignedTransaction::default()), DbMode::transaction());
         let session = bc.db.start_write(self.chain.writer().clone()).unwrap();
         let result = tc.exec_non_trx_action(
@@ -173,14 +177,24 @@ impl Producing {
             },
         );
         let trace = tc.take_trace();
-        result.unwrap_or_else(|e| panic!("script: {}\n{trace}", e.what()));
+        if let Err(e) = result {
+            tc.set_failed();
+            drop(session);
+            return Err(e.what().to_string());
+        }
         session.commit().unwrap();
-        trace.action_traces[0].raw_retval.clone()
+        Ok(trace.action_traces[0].raw_retval.clone())
     }
 
     /// Writes rows of the native database from inside the block being
     /// built, through `kvPut`.
     fn put(&mut self, bc: &Rc<BlockContext>, rows: &[Put]) {
+        self.try_put(bc, rows).unwrap_or_else(|e| panic!("script: {e}"))
+    }
+
+    /// The same; the error of a write that fails (none of the rows is
+    /// then written).
+    fn try_put(&mut self, bc: &Rc<BlockContext>, rows: &[Put]) -> Result<(), String> {
         let u32le = |v: u32| v.to_le_bytes();
         let bytes = |data: &mut Vec<u8>, b: &[u8]| {
             data.extend_from_slice(&(b.len() as u32).to_le_bytes());
@@ -203,13 +217,32 @@ impl Producing {
                 Put::Status(row) => (psio::to_key(&psibase::status_key()), psio::to_pssz(row)),
                 Put::Code(row) => (psio::to_key(&row.key()), psio::to_pssz(row)),
                 Put::CodeByHash(row) => (psio::to_key(&row.key()), psio::to_pssz(row)),
+                Put::RemoveCode(account) => {
+                    data.extend_from_slice(&u32le(17));
+                    data.extend_from_slice(&u32le(self.handle));
+                    bytes(&mut data, &psio::to_key(&psibase::code_key(*account)));
+                    continue;
+                }
             };
             data.extend_from_slice(&u32le(16));
             data.extend_from_slice(&u32le(self.handle));
             bytes(&mut data, &key);
             bytes(&mut data, &value);
         }
-        self.run(bc, data);
+        self.try_run(bc, data).map(|_| ())
+    }
+
+    /// The status row with a consensus pending from the block being
+    /// built: the current one as `change` leaves it.
+    fn ask(bc: &Rc<BlockContext>, change: impl FnOnce(&mut Consensus)) -> Put {
+        let mut status: StatusRow = bc.db.kv_get(StatusRow::DB, &psibase::status_key()).unwrap().unwrap();
+        let mut consensus = status.consensus.current.clone();
+        change(&mut consensus);
+        status.consensus.next = Some(PendingConsensus {
+            consensus,
+            blockNum: status.current.blockNum,
+        });
+        Put::Status(status)
     }
 
     /// The rows that make `name` a verify service with `code`.
@@ -304,144 +337,155 @@ fn code_hashes(header: &BlockHeader) -> Option<Vec<psibase::Checksum256>> {
         .map(|code| code.iter().map(|c| psibase::sha256(&c.code)).collect())
 }
 
-/// Block 3 sets the producers `{a, b, c}` and installs the verify service
-/// `verify-x`, in one block: one announcement, with the code of x. Block 4,
-/// while the change is pending, installs `verify-y`: the consensus is
-/// announced again and the header carries the code of y alone. The
-/// producer takes the block it has made, and so does a node that is sent
-/// the header.
+fn producers(names: &[&str], under: Option<&str>) -> ConsensusData {
+    ConsensusData::CftConsensus(CftConsensus {
+        producers: names
+            .iter()
+            .map(|name| Producer {
+                name: account(name),
+                auth: match under {
+                    Some(service) => Claim { service: account(service), rawData: name.as_bytes().to_vec().into() },
+                    None => Claim::default(),
+                },
+                finality: None,
+            })
+            .collect(),
+    })
+}
+
+fn names(header: &BlockHeader) -> usize {
+    match &header.newConsensus.as_ref().expect("the block announces").data {
+        ConsensusData::CftConsensus(c) => c.producers.len(),
+        ConsensusData::BftConsensus(c) => c.producers.len(),
+    }
+}
+
+/// Block 3 is asked for the producers `{a, b, c}` and for the verify
+/// service `verify-x`: it announces the producers alone. Block 4, while
+/// that change is pending, is asked for `verify-y`: it announces nothing.
+/// Block 5 ends the change. Block 6, the first after it, announces both
+/// services, with their code, and takes no change of the producers. Every
+/// block is taken by the producer and by a node that is sent the header.
 #[test]
-fn a_block_that_replaces_a_change_which_added_a_verify_service_is_taken() {
+fn a_block_asked_for_producers_and_a_verify_service_announces_the_producers() {
     let x = verify_code(1);
     let y = verify_code(2);
-    let mut node = Producing::new("replaced-xy");
+    let mut node = Producing::new("producers-then-xy");
 
-    // Block 3: producers and x.
     let bc = node.start();
     let mut rows = vec![Producing::set_producers(&bc)];
     rows.extend(Producing::verify_service("verify-x", &x));
     node.put(&bc, &rows);
+    assert!(!bc.services_change_due.get());
     let (header3, state3) = node.finish(bc);
     let state3 = state3.expect("block 3 is produced");
-    assert_eq!(header3.blockNum, 3);
-    // One announcement holds both: the new producers and the service.
-    let announced = header3.newConsensus.clone().expect("block 3 announces");
-    assert!(matches!(&announced.data, ConsensusData::CftConsensus(c) if c.producers.len() == 3));
-    assert_eq!(services(&header3), [account("verify-x")]);
-    assert_eq!(code_hashes(&header3), Some(vec![psibase::sha256(&x)]));
-    assert_eq!(state3.next_producers_block_num, 3);
-    assert_eq!(node.stored_head(), 3);
-
-    // Block 4: y. The change is still pending (block 4 commits 2).
-    let bc = node.start();
-    node.put(&bc, &Producing::verify_service("verify-y", &y));
-    let (header4, state4) = node.finish(bc);
-    assert_eq!((header4.blockNum, header4.commitNum), (4, 2));
-    // The block context announced the consensus again, with both
-    // services, and listed the code that is new against the pending
-    // consensus: y alone.
-    assert_eq!(services(&header4), [account("verify-x"), account("verify-y")]);
-    assert_eq!(code_hashes(&header4), Some(vec![psibase::sha256(&y)]));
-    assert!(matches!(&header4.newConsensus.as_ref().unwrap().data, ConsensusData::CftConsensus(c) if c.producers.len() == 3));
-
-    // The producer takes its own block: the fork database and the stored
-    // chain are both at block 4, and the change starts again there.
-    let state4 = state4.expect("the producer refused its own block 4");
-    assert_eq!(state4.next_producers_block_num, 4);
-    assert_eq!(node.chain.get_head_state().block_num(), 4);
-    assert_eq!(node.stored_head(), 4);
-
-    // A node that is sent the header takes it too.
-    node.follow(&state3, &header4).unwrap();
-
-    // A header that also carries the code of x, which the pending
-    // consensus already had, is taken as well: the check wants every code
-    // that is new and allows any code of the announced services.
-    // (`authCode` is no part of a block's id: it is the same block.)
-    let mut with_both = header4.clone();
-    let mut code = with_both.authCode.clone().unwrap();
-    code.push(psibase::BlockHeaderCode {
-        vmType: 0,
-        vmVersion: 1,
-        code: x.clone(),
-    });
-    with_both.authCode = Some(code);
-    assert_eq!(psibase::block_id(&with_both), psibase::block_id(&header4));
-    node.follow(&state3, &with_both).unwrap();
-}
-
-/// The same with the producers set first and the services after: block 3
-/// sets the producers, block 4 installs x (the first replacement), block 5
-/// installs y (the second). Both are taken.
-#[test]
-fn a_second_replacement_is_taken() {
-    let x = verify_code(1);
-    let y = verify_code(2);
-    let mut node = Producing::new("replaced-p-x-y");
-
-    let bc = node.start();
-    let rows = [Producing::set_producers(&bc)];
-    node.put(&bc, &rows);
-    let (header3, state3) = node.finish(bc);
-    assert!(state3.is_some());
+    assert_eq!(names(&header3), 3);
     assert_eq!(services(&header3), []);
     assert_eq!(header3.authCode, None);
+    assert_eq!(state3.next_producers_block_num, 3);
 
-    let bc = node.start();
-    node.put(&bc, &Producing::verify_service("verify-x", &x));
-    let (header4, state4) = node.finish(bc);
-    let state4 = state4.expect("the first replacement is produced");
-    assert_eq!(services(&header4), [account("verify-x")]);
-    assert_eq!(code_hashes(&header4), Some(vec![psibase::sha256(&x)]));
-    // The change starts again at block 4.
-    assert_eq!(state4.next_producers_block_num, 4);
-
+    // Block 4: y, while the change is pending (block 4 commits 2). A
+    // service asks nothing of the consensus now (L6): not other
+    // producers, not the same again, not that the change be dropped.
     let bc = node.start();
     node.put(&bc, &Producing::verify_service("verify-y", &y));
+    let other = Producing::ask(&bc, |consensus| consensus.data = producers(&["a", "b"], None));
+    let again = Producing::ask(&bc, |consensus| consensus.data = producers(&["a", "b", "c"], None));
+    let mut dropped: StatusRow = bc.db.kv_get(StatusRow::DB, &psibase::status_key()).unwrap().unwrap();
+    dropped.consensus.next = None;
+    for asked in [other, again, Put::Status(dropped)] {
+        let error = node.try_put(&bc, &[asked]).expect_err("a change is pending");
+        assert_eq!(error, psinode_native::header_validation::CHANGE_PENDING);
+    }
+    let (header4, state4) = node.finish(bc);
+    let state4 = state4.expect("block 4 is produced");
+    assert_eq!((header4.blockNum, header4.commitNum), (4, 2));
+    assert_eq!(header4.newConsensus, None);
+    assert_eq!(header4.authCode, None);
+    assert_eq!(state4.next_producers_block_num, 3);
+    node.follow(&state3, &header4).unwrap();
+    // The same block announcing, whatever it announces, is refused by a
+    // node that is sent the header (L6).
+    for announced in [header3.newConsensus.clone().unwrap(), Consensus::default()] {
+        let mut second = header4.clone();
+        second.newConsensus = Some(announced);
+        assert_eq!(node.follow(&state3, &second).unwrap_err(), psinode_native::header_validation::CHANGE_PENDING);
+    }
+
+    // Block 5 commits 3: the change ends with it.
+    let bc = node.start_with(3);
     let (header5, state5) = node.finish(bc);
-    assert_eq!(services(&header5), [account("verify-x"), account("verify-y")]);
-    assert_eq!(code_hashes(&header5), Some(vec![psibase::sha256(&y)]));
-    let state5 = state5.expect("the producer refused its own block 5");
-    assert_eq!(state5.next_producers_block_num, 5);
-    assert_eq!(node.chain.get_head_state().block_num(), 5);
-    assert_eq!(node.stored_head(), 5);
-    node.follow(&state4, &header5).unwrap();
+    let state5 = state5.expect("block 5 is produced");
+    assert_eq!((header5.commitNum, header5.newConsensus.is_some()), (3, false));
+
+    // Block 6: the services, and no change of the producers.
+    let bc = node.start_with(5);
+    assert!(bc.services_change_due.get());
+    let asked = Producing::ask(&bc, |consensus| consensus.data = producers(&["a", "b"], None));
+    let error = node.try_put(&bc, &[asked]).expect_err("producers in the block that announces the services");
+    assert_eq!(error, psinode_native::header_validation::CHANGES_BOTH);
+    let (header6, state6) = node.finish(bc);
+    let state6 = state6.expect("block 6 is produced");
+    assert_eq!(names(&header6), 3);
+    assert_eq!(services(&header6), [account("verify-x"), account("verify-y")]);
+    let mut code = code_hashes(&header6).expect("the code of both");
+    code.sort();
+    let mut both = vec![psibase::sha256(&x), psibase::sha256(&y)];
+    both.sort();
+    assert_eq!(code, both);
+    assert_eq!(state6.next_producers_block_num, 6);
+    node.follow(&state5, &header6).unwrap();
+    assert_eq!(node.stored_head(), 6);
+
+    // Block 7 ends that change; block 8 has nothing to announce.
+    let bc = node.start_with(6);
+    assert!(node.finish(bc).1.is_some());
+    let bc = node.start_with(7);
+    assert!(!bc.services_change_due.get());
+    let (header8, state8) = node.finish(bc);
+    assert!(state8.is_some());
+    assert_eq!(header8.newConsensus, None);
 }
 
-/// No producer change at all, on a chain of one producer: `verify-x` is
-/// installed in block 3 and `verify-y` in block 4, the next block. The
-/// producer has block 3 as irreversible when it starts block 4, but the
-/// change block 3 announced is still pending in block 4 (a pending
-/// consensus takes over in the block after the one whose `commitNum`
-/// reaches it). Block 4 is taken.
+/// No change of the producers, on a chain of one producer: `verify-x` is
+/// installed in block 3 and `verify-y` in block 4, where the change that
+/// block 3 announced is pending. Block 4 announces nothing and ends that
+/// change; block 5 announces `verify-y`, with its code alone.
 #[test]
-fn two_verify_services_in_two_consecutive_blocks_of_a_single_producer() {
+fn a_verify_service_installed_while_a_change_is_pending_is_announced_after_it() {
     let x = verify_code(1);
     let y = verify_code(2);
-    let mut node = Producing::new("replaced-x-y");
+    let mut node = Producing::new("x-then-y");
 
     let bc = node.start();
     node.put(&bc, &Producing::verify_service("verify-x", &x));
     let (header3, state3) = node.finish(bc);
-    let state3 = state3.expect("block 3 is produced");
+    assert!(state3.is_some());
     assert_eq!(services(&header3), [account("verify-x")]);
+    assert_eq!(code_hashes(&header3), Some(vec![psibase::sha256(&x)]));
     assert_eq!(header3.commitNum, 2);
 
     let bc = node.start_with(3);
     node.put(&bc, &Producing::verify_service("verify-y", &y));
     let (header4, state4) = node.finish(bc);
+    let state4 = state4.expect("block 4 is produced");
     assert_eq!(header4.commitNum, 3);
-    assert_eq!(services(&header4), [account("verify-x"), account("verify-y")]);
-    assert_eq!(code_hashes(&header4), Some(vec![psibase::sha256(&y)]));
-    assert!(state4.is_some(), "the producer refused its own block 4");
-    assert_eq!(node.chain.get_head_state().block_num(), 4);
-    assert_eq!(node.stored_head(), 4);
-    node.follow(&state3, &header4).unwrap();
+    assert_eq!(header4.newConsensus, None);
+    assert_eq!(header4.authCode, None);
+
+    let bc = node.start_with(4);
+    assert!(bc.services_change_due.get());
+    let (header5, state5) = node.finish(bc);
+    assert!(state5.is_some(), "the producer refused its own block 5");
+    assert_eq!(services(&header5), [account("verify-x"), account("verify-y")]);
+    assert_eq!(code_hashes(&header5), Some(vec![psibase::sha256(&y)]));
+    assert_eq!(node.chain.get_head_state().block_num(), 5);
+    assert_eq!(node.stored_head(), 5);
+    node.follow(&state4, &header5).unwrap();
 }
 
 /// The control: with a block in between, in which the first change takes
-/// over, the second installation is an announcement of its own and is
-/// taken.
+/// over, the second installation is announced by its own block.
 #[test]
 fn two_verify_services_with_the_first_change_ended_in_between() {
     let x = verify_code(1);
@@ -458,10 +502,145 @@ fn two_verify_services_with_the_first_change_ended_in_between() {
     assert!(state4.is_some());
     assert_eq!(header4.newConsensus, None);
     let bc = node.start_with(4);
+    assert!(!bc.services_change_due.get());
     node.put(&bc, &Producing::verify_service("verify-y", &y));
     let (header5, state5) = node.finish(bc);
     assert_eq!(services(&header5), [account("verify-x"), account("verify-y")]);
     assert_eq!(code_hashes(&header5), Some(vec![psibase::sha256(&y)]));
     assert!(state5.is_some(), "the producer refused block 5");
     assert_eq!(node.chain.get_head_state().block_num(), 5);
+}
+
+/// What a service may ask of the consensus, and what it may do to a
+/// verify service that a claim names: the writes that fail, and the
+/// change that is taken.
+#[test]
+fn the_writes_of_a_service_that_would_change_both() {
+    use psinode_native::header_validation::{CHANGES_BOTH, CLAIM_WITHOUT_SERVICE, SERVICE_OF_A_CLAIM};
+    let x = verify_code(1);
+    let mut node = Producing::new("writes");
+    let code_row = |flags: u64| CodeRow {
+        codeNum: account("verify-x"),
+        flags,
+        codeHash: psibase::sha256(&x),
+        vmType: 0,
+        vmVersion: 1,
+    };
+
+    // Block 3: claims under a service the consensus does not have, before
+    // and after the block installs it; a consensus with other services.
+    let bc = node.start();
+    let keyed = Producing::ask(&bc, |consensus| consensus.data = producers(&["a"], Some("verify-x")));
+    assert_eq!(node.try_put(&bc, &[keyed]).unwrap_err(), CLAIM_WITHOUT_SERVICE);
+    node.put(&bc, &Producing::verify_service("verify-x", &x));
+    let keyed = Producing::ask(&bc, |consensus| consensus.data = producers(&["a"], Some("verify-x")));
+    assert_eq!(node.try_put(&bc, &[keyed]).unwrap_err(), CLAIM_WITHOUT_SERVICE);
+    let with_service = Producing::ask(&bc, |consensus| {
+        consensus.services.push(psibase::BlockHeaderAuthAccount {
+            codeNum: account("verify-x"),
+            codeHash: psibase::sha256(&x),
+            vmType: 0,
+            vmVersion: 1,
+        })
+    });
+    assert_eq!(node.try_put(&bc, &[with_service]).unwrap_err(), CHANGES_BOTH);
+    let with_config = Producing::ask(&bc, |consensus| consensus.wasmConfig.numExecutionMemories += 1);
+    assert_eq!(node.try_put(&bc, &[with_config]).unwrap_err(), CHANGES_BOTH);
+    let (header3, state3) = node.finish(bc);
+    assert!(state3.is_some());
+    assert_eq!(services(&header3), [account("verify-x")]);
+    assert_eq!(names(&header3), 1);
+    let bc = node.start_with(3);
+    assert!(node.finish(bc).1.is_some());
+
+    // Block 5: the service is one of the consensus. While the state does
+    // not have it as a verify service, a claim under it is not taken.
+    let bc = node.start_with(4);
+    node.put(&bc, &[Put::Code(code_row(0))]);
+    let keyed = Producing::ask(&bc, |consensus| consensus.data = producers(&["a"], Some("verify-x")));
+    assert_eq!(node.try_put(&bc, &[keyed]).unwrap_err(), CLAIM_WITHOUT_SERVICE);
+    node.put(&bc, &[Put::Code(code_row(CodeRow::IS_VERIFY))]);
+    let keyed = Producing::ask(&bc, |consensus| consensus.data = producers(&["a"], Some("verify-x")));
+    node.put(&bc, &[keyed]);
+    // A claim names it now (of the pending consensus): it stays.
+    assert_eq!(node.try_put(&bc, &[Put::Code(code_row(0))]).unwrap_err(), SERVICE_OF_A_CLAIM);
+    assert_eq!(node.try_put(&bc, &[Put::RemoveCode(account("verify-x"))]).unwrap_err(), SERVICE_OF_A_CLAIM);
+    let (header5, state5) = node.finish(bc);
+    assert!(state5.is_some(), "the producer refused its own block 5");
+    let announced = header5.newConsensus.clone().expect("block 5 announces");
+    assert_eq!(announced.data, producers(&["a"], Some("verify-x")));
+    assert_eq!(services(&header5), [account("verify-x")]);
+    assert_eq!(header5.authCode, None);
+    let bc = node.start_with(5);
+    assert!(node.finish(bc).1.is_some());
+
+    // Block 7: the claim is of the current consensus: the same.
+    let bc = node.start_with(6);
+    assert_eq!(node.try_put(&bc, &[Put::Code(code_row(0))]).unwrap_err(), SERVICE_OF_A_CLAIM);
+    assert_eq!(node.try_put(&bc, &[Put::RemoveCode(account("verify-x"))]).unwrap_err(), SERVICE_OF_A_CLAIM);
+    // (its code may change)
+    let other = verify_code(3);
+    node.put(&bc, &Producing::verify_service("verify-x", &other));
+    // (The block is under the claim, which this producer has no key
+    // for: what the block context made is looked at, not whether the
+    // fork database takes the block.)
+    let (header7, _) = node.finish(bc);
+    assert_eq!(services(&header7), [account("verify-x")]);
+    assert_eq!(code_hashes(&header7), Some(vec![psibase::sha256(&other)]));
+}
+
+/// What a node that is sent a header makes of its `newConsensus`
+/// (`BlockHeaderState::next`), on a chain whose consensus is the producer
+/// `a` and the verify service `verify-x`.
+#[test]
+fn a_header_that_changes_both_is_refused() {
+    use psinode_native::header_validation::{CHANGES_BOTH, CLAIM_WITHOUT_SERVICE};
+    let x = verify_code(1);
+    let y = verify_code(2);
+    let mut node = Producing::new("headers");
+    let bc = node.start();
+    node.put(&bc, &Producing::verify_service("verify-x", &x));
+    assert!(node.finish(bc).1.is_some());
+    let bc = node.start_with(3);
+    let (_, state4) = node.finish(bc);
+    let state4 = state4.expect("block 4 is produced");
+    // Block 5, with nothing asked of it: the header the rows change.
+    let bc = node.start_with(4);
+    let (header5, _) = node.finish(bc);
+    assert_eq!(header5.newConsensus, None);
+    let current = state4.next_producers.as_ref().expect("block 4 ends the change").consensus.clone();
+    assert_eq!(current.services.len(), 1);
+    let service_y = psibase::BlockHeaderAuthAccount {
+        codeNum: account("verify-y"),
+        codeHash: psibase::sha256(&y),
+        vmType: 0,
+        vmVersion: 1,
+    };
+    let code_y = psibase::BlockHeaderCode { vmType: 0, vmVersion: 1, code: y.clone() };
+    let row = |change: &dyn Fn(&mut Consensus), code: Option<Vec<psibase::BlockHeaderCode>>| {
+        let mut header = header5.clone();
+        let mut consensus = current.clone();
+        change(&mut consensus);
+        header.newConsensus = Some(consensus);
+        header.authCode = code;
+        node.follow(&state4, &header)
+    };
+    // the verify services alone
+    row(&|c| c.services.push(service_y.clone()), Some(vec![code_y.clone()])).unwrap();
+    // the producers alone, to claims under a service that is there
+    row(&|c| c.data = producers(&["a", "b", "c"], Some("verify-x")), None).unwrap();
+    row(&|c| c.data = producers(&["a", "b", "c"], None), None).unwrap();
+    // both
+    let error = row(
+        &|c| {
+            c.services.push(service_y.clone());
+            c.data = producers(&["a", "b", "c"], None);
+        },
+        Some(vec![code_y.clone()]),
+    )
+    .unwrap_err();
+    assert_eq!(error, CHANGES_BOTH);
+    // the producers, to a claim under a service that is not there
+    let error = row(&|c| c.data = producers(&["a", "b", "c"], Some("verify-y")), None).unwrap_err();
+    assert_eq!(error, CLAIM_WITHOUT_SERVICE);
 }

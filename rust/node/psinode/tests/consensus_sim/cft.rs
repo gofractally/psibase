@@ -149,3 +149,51 @@ fn cft_the_leader_is_killed_and_restarted() {
         sim.assert_one_head();
     }
 }
+
+/// A leader that cannot start a block makes none, stays up and tries
+/// again at each block time, whatever the error. It says so at the first
+/// failure and then after 1, 2, 4 ... seconds (60 at most), and in its
+/// status; and once more when a block starts again.
+#[test]
+fn a_leader_that_cannot_start_a_block_tries_again_and_says_so_less_and_less() {
+    use psinode::producer::StartFailure;
+    let mut sim = Sim::new(seed_or(61));
+    sim.setup(&cft(&["a"]));
+    sim.run_for(secs(5));
+    let status = |sim: &Sim| psinode::status::Status::of(sim.node(0)).json();
+    assert!(status(&sim).contains("\"blockStartFailure\":null"), "{}", status(&sim));
+    sim.with_node(0, |node| node.chain.start_block_fails = Some("the store said \"no\"".to_string()));
+    let head = sim.nodes[0].head().header.blockNum;
+    sim.run_for(secs(20));
+    // (the block that was open when the failure began is finished)
+    let stopped_at = sim.nodes[0].head().header.blockNum;
+    assert!(stopped_at <= head + 1, "{}", sim.describe());
+    assert!(sim.nodes[0].up(), "{}", sim.describe());
+    let failure = sim.node(0).production.start_failure.clone().expect("the failure is noted");
+    // an attempt at each block time
+    assert!((17..=21).contains(&failure.attempts), "{failure:?}");
+    // lines at 0, 1, 3, 7 and 15 s
+    assert_eq!(failure.logged, 5, "{failure:?}");
+    let text = status(&sim);
+    let since = failure.since.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let expected = format!(
+        "\"blockStartFailure\":{{\"error\":\"the store said \\\"no\\\"\",\"since\":{since},\"attempts\":{}}}",
+        failure.attempts
+    );
+    assert!(text.contains(&expected), "{text}\n{expected}");
+    // much later a line a minute
+    sim.run_for(secs(300));
+    let later = sim.node(0).production.start_failure.clone().expect("still failing");
+    assert_eq!(later.since, failure.since);
+    assert!(later.attempts >= failure.attempts + 290, "{later:?}");
+    // 0, 1, 3, 7, 15, 31, 63, 123, 183, 243, 303
+    assert_eq!(later.logged, 11, "{later:?}");
+    assert_eq!(sim.nodes[0].head().header.blockNum, stopped_at);
+    // the cause goes: blocks again, and nothing is left of the failure
+    sim.with_node(0, |node| node.chain.start_block_fails = None);
+    sim.run_for(secs(3));
+    assert!(sim.nodes[0].head().header.blockNum > stopped_at, "{}", sim.describe());
+    assert_eq!(sim.node(0).production.start_failure, None);
+    assert!(status(&sim).contains("\"blockStartFailure\":null"));
+    let _ = StartFailure::FIRST_WAIT;
+}

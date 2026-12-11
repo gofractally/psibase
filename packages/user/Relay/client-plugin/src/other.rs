@@ -42,6 +42,29 @@ pub fn relay_host(root: &str) -> String {
 pub fn merkle_host(root: &str) -> String {
     format!("merkle.{root}")
 }
+/// The host a network's content is fetched from: its content store.
+pub fn ipfs_host(root: &str) -> String {
+    format!("ipfs.{root}")
+}
+
+/// CONTENT A NETWORK SERVES BY ITS ID: the bytes at `/ipfs/<id>` on its
+/// content store, at most `most` of them. UNTRUSTED: the caller checks
+/// them against the id. A host that is not on the person's list is
+/// `not-allowed`, in words that name it. Nothing: that store has no such
+/// content, asks who is asking (a node that lets no visitor read without
+/// a session answers 401 there), or what it has is longer than `most`.
+pub async fn content(root: &str, id: &str, most: usize) -> Result<Option<Vec<u8>>> {
+    let at = ipfs_host(root);
+    let request = OutsideRequest { method: "GET".to_string(), path: format!("/ipfs/{id}"), content_type: String::new(), body: Vec::new() };
+    let answer = match host::outside(&at, request).await {
+        Ok(answer) => answer,
+        Err(why) if why.kind() == kind::NOT_ALLOWED => {
+            return Err(Error::of(kind::NOT_ALLOWED, format!("{at} is not on your list of outside hosts for {} through relay. It is where that network's profile and icon are fetched from", host::origin())));
+        }
+        Err(why) => return Err(why),
+    };
+    Ok((answer.status == 200 && !answer.body.is_empty() && answer.body.len() <= most).then_some(answer.body))
+}
 
 fn short(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(200).collect()
@@ -94,6 +117,14 @@ fn bytes_of(value: &Value, at: &str, what: &str) -> Result<Vec<u8>> {
 /// The provider is of another chain than the one it was entered for.
 fn other_chain(root: &str, chain: &str) -> Error {
     Error::new(format!("{root} is not a provider of chain {chain}: it says it is another chain"))
+}
+
+/// WHICH CHAIN IS AT AN ADDRESS: what the relay of the network at `root`
+/// says its chain id is (hex, lower case). Its own word.
+pub async fn identity(root: &str) -> Result<String> {
+    let at = relay_host(root);
+    let data = ask(&at, root, "chainId").await?;
+    data["chainId"].as_str().map(str::to_lowercase).filter(|id| relay_core::unhex32(id).is_some()).ok_or_else(|| left_out(&at, "its chain id"))
 }
 
 /// What the other chain's relay says: that it is `chain`, and how many

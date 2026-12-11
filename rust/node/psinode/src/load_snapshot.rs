@@ -139,6 +139,23 @@ pub fn weak_threshold(consensus: &Consensus) -> usize {
     }
 }
 
+/// The producers of `consensus` that `signatures` are of, each once: a
+/// signature counts for the producer whose name and claim it carries.
+/// What the threshold of a snapshot's signatures is a number of, for
+/// whoever loads a snapshot and for whoever makes one (a node's row
+/// holds the signatures as they came, and a producer's can be there
+/// twice).
+pub fn producer_signers<'a>(consensus: &Consensus, signatures: impl IntoIterator<Item = &'a StateSignature>) -> Vec<Producer> {
+    let mut signers: Vec<Producer> = signatures
+        .into_iter()
+        .filter(|sig| is_producer(consensus, sig))
+        .map(|sig| Producer { name: sig.account, auth: sig.claim.clone(), finality: None })
+        .collect();
+    signers.sort_by(|a, b| (a.name, a.auth.service, &a.auth.rawData).cmp(&(b.name, b.auth.service, &b.auth.rawData)));
+    signers.dedup();
+    signers
+}
+
 fn is_producer(consensus: &Consensus, sig: &StateSignature) -> bool {
     producers_of(consensus)
         .iter()
@@ -212,7 +229,8 @@ impl<'a> LightValidator<'a> {
         let header = &block.block.header;
         check(header.blockNum > self.current.blockNum, "Blocks must be added in order")?;
         if let Some(new_consensus) = &header.newConsensus {
-            check(self.state.next.is_none(), "Already in joint consensus")?;
+            check(self.state.next.is_none(), psinode_native::header_validation::CHANGE_PENDING)?;
+            native(psinode_native::header_validation::check_consensus_change(&self.state.current, new_consensus))?;
             self.state.next = Some(nt::PendingConsensus {
                 consensus: new_consensus.clone(),
                 blockNum: header.blockNum,
@@ -271,7 +289,7 @@ impl<'a> LightValidator<'a> {
                 let Some(aux) = &block.auxConsensusData else {
                     return refuse("BFT requires auxConsensusData to prove irreversibility");
                 };
-                let confirms: BlockConfirm = psio::from_pssz(aux).map_err(|e| Refused(format!("BlockConfirm: {e}")))?;
+                let confirms: BlockConfirm = psibase::exact_pssz(aux).map_err(|e| Refused(format!("BlockConfirm: {e}")))?;
                 let block_id = self.get_block_id(confirms.blockNum)?;
                 check(
                     confirms.commits.len() >= strong_threshold(&self.state.current),
@@ -350,7 +368,9 @@ impl<'a> LightValidator<'a> {
 
 /// C++ `tester::runAction(authServices, RunMode::verify, false, verifySys)`:
 /// the claim's verify service, in the database that holds only the verify
-/// services. A claim that names no service is not checked.
+/// services. A claim that names no service has exactly the empty proof
+/// (L4 of doc/consensus/header-v2.md): `VerifyProver::prove` holds every
+/// proof to its claim, here as for a block of a node.
 fn verify_on(
     system_context: &Rc<SystemContext>,
     revision: &ConstRevisionPtr,
@@ -358,9 +378,6 @@ fn verify_on(
     claim: &Claim,
     signature: &[u8],
 ) -> std::result::Result<(), psinode_native::Error> {
-    if claim.service == AccountNumber::default() {
-        return Ok(());
-    }
     let bc = BlockContext::new_read_only(system_context, revision.clone())?;
     VerifyProver::new(bc, signature.to_vec()).prove(data, claim)?;
     Ok(())
@@ -467,11 +484,11 @@ fn clear_db(database: &Database, db: DbId) -> Result<()> {
 
 fn read_footer_row(footer: &mut SnapshotFooter, key: &[u8], value: &[u8]) -> Result<()> {
     if key.len() == 3 && key[0] == 0 && key[1] as u16 == StateChecksum::TABLE && key[2] == 0 {
-        footer.hash = Some(psio::from_pssz::<StateChecksum>(value).map_err(|e| Refused(format!("StateChecksum: {e}")))?);
+        footer.hash = Some(psibase::exact_pssz::<StateChecksum>(value).map_err(|e| Refused(format!("StateChecksum: {e}")))?);
     } else if key.len() >= 3 && key[0] == 0 && key[1] as u16 == StateSignature::TABLE && key[2] == 0 {
         footer
             .signatures
-            .push(psio::from_pssz::<StateSignature>(value).map_err(|e| Refused(format!("StateSignature: {e}")))?);
+            .push(psibase::exact_pssz::<StateSignature>(value).map_err(|e| Refused(format!("StateSignature: {e}")))?);
     }
     Ok(())
 }
@@ -491,11 +508,16 @@ fn read_rows(
     const BLOCK_LOG: u32 = DbId::BlockLog as u32;
     const BLOCK_PROOF: u32 = DbId::BlockProof as u32;
     const NATIVE_SUBJECTIVE: u32 = DbId::NativeSubjective as u32;
+    // Rust only: the `events` databases of index threads 1 to 3
+    const EVENTS: [u32; 3] = [DbId::Events1 as u32, DbId::Events2 as u32, DbId::Events3 as u32];
+    let mut events = [KvMerkle::new(), KvMerkle::new(), KvMerkle::new()];
+    let mut events_rows = [0u64; 3];
     let mut current_db = 0u32;
     let mut merkle = KvMerkle::new();
     while let Some(db) = stream.try_u32() {
         match db {
             SERVICE | NATIVE | BLOCK_LOG | BLOCK_PROOF | NATIVE_SUBJECTIVE | SNAPSHOT_FOOTER_ID => {}
+            db if EVENTS.contains(&db) => {}
             _ => return refuse(format!("Unexpected database id: {db}")),
         }
         if db != current_db {
@@ -521,7 +543,11 @@ fn read_rows(
                 blocks.push(BlockNum::from_be_bytes(key.try_into().expect("four bytes")));
                 // Only insert entries in the block log if they are missing.
                 if native(database.kv_get_raw(DbId::BlockLog, key))?.is_none() {
-                    native(database.kv_put_raw(DbId::BlockLog, key, value))?;
+                    // (The file has the PSSZ of the block; the log has
+                    // its stored form.)
+                    let block: Block = psibase::exact_pssz(value).map_err(|e| Refused(format!("blockLog: {e}")))?;
+                    check(psio::to_key(&block.header.blockNum) == key, "wrong key in blockLog")?;
+                    native(database.put_block(&block))?;
                     *rows.entry(db).or_default() += 1;
                 }
             }
@@ -538,6 +564,15 @@ fn read_rows(
                     *rows.entry(db).or_default() += 1;
                 }
             }
+            db if EVENTS.contains(&db) => {
+                let i = EVENTS.iter().position(|events| *events == db).expect("one of the three");
+                events[i]
+                    .push(key, value)
+                    .map_err(|_| Refused("Keys must be inserted in increasing order".to_string()))?;
+                events_rows[i] += 1;
+                native(database.kv_put_raw(psinode_native::fork_db::SNAPSHOT_EVENTS_DBS[i], key, value))?;
+                *rows.entry(db).or_default() += 1;
+            }
             _ => {
                 merkle
                     .push(key, value)
@@ -548,13 +583,22 @@ fn read_rows(
             }
         }
     }
+    // The roots of the `events` databases as the file has them; none when
+    // it has no such row.
+    let [mut events1, mut events2, mut events3] = events;
+    *hash = StateChecksum::with_events(
+        hash.serviceRoot,
+        hash.nativeRoot,
+        [events1.root(), events2.root(), events3.root()],
+        events_rows,
+    );
     Ok(())
 }
 
 fn get_block(database: &Database, num: BlockNum) -> Result<Option<Block>> {
     match native(database.kv_get_raw(DbId::BlockLog, &psio::to_key(&num)))? {
         Some(bytes) => Ok(Some(
-            psio::from_pssz::<Block>(&bytes).map_err(|e| Refused(format!("block {num}: {e}")))?,
+            psibase::from_stored(&bytes).map_err(|e| Refused(format!("block {num}: {e}")))?,
         )),
         None => Ok(None),
     }
@@ -711,24 +755,14 @@ fn verify_signatures(
     };
     let mut failed = false;
     let info = StateSignatureInfo::new(hash);
-    let mut producer_signatures: Vec<Producer> = Vec::new();
+    let mut verified: Vec<&StateSignature> = Vec::new();
     for sig in &footer.signatures {
-        // (C++ runs the verify service for every claim; a claim without a
-        // service fails there. `verify_on` skips such a claim, so it is
-        // refused here.)
-        let result = if sig.claim.service == AccountNumber::default() {
-            Err(psinode_native::Error::msg("unknown service account: "))
-        } else {
-            verify_on(system_context, auth_services, info.as_ref(), &sig.claim, &sig.rawData)
-        };
-        match result {
+        // A producer without a key signs a state as it signs a block:
+        // with the empty signature and no other (L4).
+        match verify_on(system_context, auth_services, info.as_ref(), &sig.claim, &sig.rawData) {
             Ok(()) => {
                 if is_producer(&consensus.current, sig) {
-                    producer_signatures.push(Producer {
-                        name: sig.account,
-                        auth: sig.claim.clone(),
-                        finality: None,
-                    });
+                    verified.push(sig);
                 } else {
                     notes.push(format!("Good signature from unverified key {}", key_id(&sig.claim)));
                 }
@@ -739,11 +773,8 @@ fn verify_signatures(
             }
         }
     }
+    let producer_signatures = producer_signers(&consensus.current, verified);
     if !producer_signatures.is_empty() {
-        producer_signatures.sort_by(|a, b| {
-            (a.name, a.auth.service, &a.auth.rawData).cmp(&(b.name, b.auth.service, &b.auth.rawData))
-        });
-        producer_signatures.dedup();
         if producer_signatures.len() >= weak_threshold(&consensus.current) {
             notes.push("Verified signature".to_string());
         } else {
@@ -821,12 +852,17 @@ pub fn load_snapshot(system_context: &Rc<SystemContext>, bytes: &[u8], notes: &m
     clear_db(&database, DbId::Service)?;
     clear_db(&database, DbId::Native)?;
     clear_db(&database, DbId::WriteOnly)?;
+    for db in psinode_native::fork_db::SNAPSHOT_EVENTS_DBS {
+        clear_db(&database, db)?;
+    }
     let mut footer = SnapshotFooter::default();
     // (C++: not initialized; a root that is never computed is whatever was
     // on the stack. Zero here.)
     let mut hash = StateChecksum {
         serviceRoot: Checksum256::default(),
         nativeRoot: Checksum256::default(),
+        eventsRoots: None,
+        headDelta: None,
     };
     let mut blocks = Vec::new();
     let mut rows = BTreeMap::new();
@@ -846,14 +882,19 @@ pub fn load_snapshot(system_context: &Rc<SystemContext>, bytes: &[u8], notes: &m
     )?;
     match &footer.hash {
         Some(footer_hash) => {
-            if *footer_hash != hash {
+            if !footer_hash.is_canonical() {
+                return refuse("Snapshot checksum is not in its one form");
+            }
+            // (The rows give the roots. What names the state delta of
+            // the head is not in the rows: the footer's word for it is
+            // under the signatures checked below.)
+            if *footer_hash != hash.clone().with_head_delta(footer_hash.headDelta) {
                 return refuse("Snapshot checksum failed");
             }
         }
-        None => {
-            notes.push("Warning: snapshot does not include a checksum".to_string());
-            footer.hash = Some(hash.clone());
-        }
+        // (The C++ takes such a file with a warning. Without a checksum
+        // nothing names the state delta of the head.)
+        None => return refuse("Snapshot does not include a checksum"),
     }
     let new_status: Option<StatusRow> = native(database.kv_get(StatusRow::DB, &nt::status_key()))?;
     let Some(new_status) = new_status else {
@@ -884,6 +925,12 @@ pub fn load_snapshot(system_context: &Rc<SystemContext>, bytes: &[u8], notes: &m
         return refuse("Snapshot is not signed");
     }
     let head = new_status.head.clone().expect("checked by verify_state");
+    // The node holds the header of the next block to this, and names it
+    // in the next block it produces (doc/consensus/state-deltas.md,
+    // section 6a): it is a part of the head's entry.
+    let Some(head_delta) = footer.hash.as_ref().and_then(|hash| hash.headDelta) else {
+        return refuse("Snapshot does not name the state delta of its head");
+    };
     if new_status.consensus.next.is_some() {
         // validator.writePrevAuthServices
         native(database.set_prev_auth_services(Some(&validator.auth_services)))?;
@@ -918,7 +965,7 @@ pub fn load_snapshot(system_context: &Rc<SystemContext>, bytes: &[u8], notes: &m
     native(shared.kv_write_subjective(&writer, DbId::NativeSubjective, &writes))
         .map_err(|e| Refused(format!("Failed to commit database changes: {e}")))?;
     let revision = native(session.write_revision(&head.blockId))?;
-    native(shared.set_head(&writer, revision))?;
+    native(shared.set_head_with_delta(&writer, revision, &head_delta))?;
     Ok(Loaded {
         chain_id: new_status.chainId,
         head,
@@ -929,15 +976,17 @@ pub fn load_snapshot(system_context: &Rc<SystemContext>, bytes: &[u8], notes: &m
 
 /// The program: opens (or creates) the database directory as the node
 /// does and loads the file (`-`: standard input) into it.
+///
+/// A load that fails leaves nothing of its own: a directory this call
+/// made is removed, and in a directory that was there before, what this
+/// call added to it is removed (a database that was in it is as it was:
+/// `load_snapshot`).
 pub fn load_snapshot_file(
     database: &std::path::Path,
     file: &str,
     artifacts: Option<&std::path::Path>,
     notes: &mut Vec<String>,
 ) -> Result<Loaded> {
-    use psinode_native::db::SharedDatabase;
-    use psinode_native::vm_engine::WasmCache;
-    use psinode_storage::{DatabaseConfig, OpenMode};
     let bytes = if file == "-" {
         read_input(file, std::io::stdin().lock())?
     } else {
@@ -946,6 +995,48 @@ pub fn load_snapshot_file(
             Err(_) => return refuse(format!("Failed to open {file}")),
         }
     };
+    // What was in the directory before; None: there was no directory.
+    let found: Option<Vec<std::ffi::OsString>> = database
+        .exists()
+        .then(|| entries_of(database));
+    let result = load_into(database, &bytes, artifacts, notes);
+    if result.is_err() {
+        match &found {
+            None => {
+                let _ = std::fs::remove_dir_all(database);
+            }
+            Some(found) => {
+                for name in entries_of(database) {
+                    if !found.contains(&name) {
+                        let path = database.join(&name);
+                        let _ = match std::fs::symlink_metadata(&path) {
+                            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path),
+                            _ => std::fs::remove_file(&path),
+                        };
+                    }
+                }
+            }
+        }
+    }
+    result
+}
+
+fn entries_of(directory: &std::path::Path) -> Vec<std::ffi::OsString> {
+    std::fs::read_dir(directory)
+        .map(|entries| entries.flatten().map(|entry| entry.file_name()).collect())
+        .unwrap_or_default()
+}
+
+/// The database is closed when this returns.
+fn load_into(
+    database: &std::path::Path,
+    bytes: &[u8],
+    artifacts: Option<&std::path::Path>,
+    notes: &mut Vec<String>,
+) -> Result<Loaded> {
+    use psinode_native::db::SharedDatabase;
+    use psinode_native::vm_engine::WasmCache;
+    use psinode_storage::{DatabaseConfig, OpenMode};
     std::fs::create_dir_all(database).map_err(|e| Refused(format!("{}: {e}", database.display())))?;
     let config = DatabaseConfig::with_sizes(32 * 1024 * 1024);
     let shared = SharedDatabase::open(database, &config, OpenMode::Resize)
@@ -953,7 +1044,7 @@ pub fn load_snapshot_file(
     let cache = artifacts.map(psizam::engine::ArtifactCache::in_directory);
     let wasm_cache = native(WasmCache::new(128, cache))?;
     let system_context = Rc::new(SystemContext::new(shared, wasm_cache));
-    load_snapshot(&system_context, &bytes, notes)
+    load_snapshot(&system_context, bytes, notes)
 }
 
 #[cfg(test)]
@@ -997,6 +1088,70 @@ mod tests {
         let mut stream = Stream { bytes: &bytes, pos: 4 };
         assert_eq!(stream.take(3), Err(Refused("read".to_string())));
         assert_eq!(stream.take(2).unwrap(), &[1, 2]);
+    }
+
+    /// The footer of a snapshot of a chain with the one producer `prod`,
+    /// whose claim is `claim`, signed by it with `proof`.
+    fn footer_check(claim: &Claim, proof: &[u8]) -> (Result<()>, Vec<String>) {
+        use psinode_native::db::SharedDatabase;
+        use psinode_native::vm_engine::WasmCache;
+        use psinode_storage::{DatabaseConfig, OpenMode};
+        let dir = tempfile::tempdir().unwrap();
+        let config = DatabaseConfig::with_sizes(32 * 1024 * 1024);
+        let shared = SharedDatabase::open(dir.path(), &config, OpenMode::CreateNew).unwrap();
+        let system_context = Rc::new(SystemContext::new(shared.clone(), WasmCache::new(16, None).unwrap()));
+        let prod: AccountNumber = "prod".parse().unwrap();
+        let mut consensus = JointConsensus::default();
+        consensus.current.data = ConsensusData::CftConsensus(psibase::CftConsensus {
+            producers: vec![Producer { name: prod, auth: claim.clone(), finality: None }],
+        });
+        let footer = SnapshotFooter {
+            hash: Some(psibase::StateChecksum { serviceRoot: [1; 32], nativeRoot: [2; 32], eventsRoots: None, headDelta: None }),
+            signatures: vec![psibase::StateSignature { account: prod, claim: claim.clone(), rawData: proof.to_vec() }],
+        };
+        let mut notes = Vec::new();
+        let result = verify_signatures(&system_context, &shared.empty_revision(), &footer, &consensus, &mut notes);
+        (result, notes)
+    }
+
+    /// L4 of doc/consensus/header-v2.md in a snapshot's footer: the state
+    /// signature of a producer without a key is the empty one and no
+    /// other, as its block's signature is.
+    #[test]
+    fn the_state_signature_of_a_producer_without_a_key() {
+        let vector: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../doc/consensus/vectors/claim-without-service.json")).unwrap();
+        let text = |v: &serde_json::Value| v.as_str().unwrap().to_string();
+        let bytes = |v: &serde_json::Value| psio::from_hex(&text(v)).unwrap();
+        let claim: Claim = psio::from_pssz(&bytes(&vector["claim"])).unwrap();
+        assert_eq!(claim, Claim::default());
+        let signature = psibase::StateSignature { account: "prod".parse().unwrap(), claim: claim.clone(), rawData: Vec::new() };
+        assert_eq!(psio::to_hex_lower(&psio::to_pssz(&signature)), text(&vector["stateSignature"]));
+        let mut seen = 0;
+        for case in vector["cases"].as_array().unwrap() {
+            if case["where"] != "a state signature of a snapshot" {
+                continue;
+            }
+            seen += 1;
+            let (result, notes) = footer_check(&claim, &bytes(&case["proof"]));
+            if case["outcome"] == "accepted" {
+                assert_eq!(result, Ok(()), "{notes:?}");
+                assert_eq!(notes, vec!["Verified signature".to_string()]);
+            } else {
+                assert_eq!(result, Err(Refused("Snapshot is not signed by the block producers".to_string())));
+                assert_eq!(notes, vec![format!("Signature verification failed: {}", text(&vector["why"]))]);
+            }
+        }
+        assert_eq!(seen, 3);
+        // A producer with a key: its verify service is asked (here the
+        // state has none, so the signature does not verify).
+        let key = Claim { service: "verify-sig".parse().unwrap(), rawData: vec![1, 2, 3] };
+        for proof in [&[][..], &[7u8][..]] {
+            let (result, notes) = footer_check(&key, proof);
+            assert_eq!(result, Err(Refused("Snapshot is not signed by the block producers".to_string())));
+            assert_eq!(notes.len(), 1, "{notes:?}");
+            assert!(notes[0].starts_with("Signature verification failed: ") && !notes[0].ends_with(psibase::NO_SERVICE_PROOF), "{notes:?}");
+        }
     }
 
     #[test]

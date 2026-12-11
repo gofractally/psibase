@@ -64,6 +64,10 @@ pub struct IndexerPort {
     /// Whether a block is being indexed (C++ `working == current`).
     working: Cell<bool>,
     records: RefCell<Vec<Record>>,
+    /// On an index thread (`index_threads.rs`): the block's log of
+    /// history events, read as the chain thread publishes it, in place of
+    /// `records`.
+    stream: RefCell<Option<crate::index_threads::LogReader<crate::index_threads::HistoryRecord>>>,
     /// The next record to hand over (C++ the hub's `indexCursor`).
     cursor: Cell<usize>,
     /// The region: where it is in the service's memory, and how far it is
@@ -92,19 +96,29 @@ impl IndexerPort {
     /// record did not fit.
     fn index_read(&self, dest: &mut [u8]) -> (u32, bool) {
         let records = self.records.borrow();
+        let stream = self.stream.borrow();
         let mut used = 0usize;
         let mut pos = self.cursor.get();
         let mut full = false;
-        while pos < records.len() {
-            let record = &records[pos];
-            let bytes = record.event.len();
+        loop {
+            let (service, event): (AccountNumber, &[u8]) = match &*stream {
+                Some(log) => match log.get(pos) {
+                    Some((service, event)) => (*service, event),
+                    None => break,
+                },
+                None => match records.get(pos) {
+                    Some(record) => (record.service, &record.event),
+                    None => break,
+                },
+            };
+            let bytes = event.len();
             if 12 + bytes > dest.len() - used {
                 full = true;
                 break;
             }
             dest[used..used + 4].copy_from_slice(&(bytes as u32).to_le_bytes());
-            dest[used + 4..used + 12].copy_from_slice(&record.service.value.to_le_bytes());
-            dest[used + 12..used + 12 + bytes].copy_from_slice(&record.event);
+            dest[used + 4..used + 12].copy_from_slice(&service.value.to_le_bytes());
+            dest[used + 12..used + 12 + bytes].copy_from_slice(event);
             used += 12 + bytes;
             pos += 1;
         }
@@ -138,18 +152,31 @@ impl IndexerPort {
             self.filled.set(0);
             return Ok(RESTART);
         }
-        let (got, full) = self.index_read(&mut memory[filled as usize..capacity as usize]);
-        filled += got;
-        self.filled.set(filled);
-        if filled > consumed {
-            return Ok(i64::from(filled));
+        loop {
+            let (got, full) = self.index_read(&mut memory[filled as usize..capacity as usize]);
+            filled += got;
+            self.filled.set(filled);
+            if filled > consumed {
+                return Ok(i64::from(filled));
+            }
+            if full {
+                self.filled.set(0);
+                return Ok(RESTART);
+            }
+            // Everything published was read. On an index thread the block
+            // may still be running: this is where the thread waits for
+            // the chain thread (the chain thread never waits here).
+            let waited = self.stream.borrow().as_ref().map(|log| log.wait(self.cursor.get()));
+            match waited {
+                Some(crate::index_threads::Wait::Ready) => continue,
+                Some(crate::index_threads::Wait::Abandoned) => {
+                    self.working.set(false);
+                    return Ok(ABANDONED);
+                }
+                // The block is over and everything was read.
+                Some(crate::index_threads::Wait::Closed) | None => return Ok(FINISHED),
+            }
         }
-        if full {
-            self.filled.set(0);
-            return Ok(RESTART);
-        }
-        // The block is over and everything was read.
-        Ok(FINISHED)
     }
 
     /// C++ `releaseRegion`: the call is over, however it ended.
@@ -252,6 +279,50 @@ impl EventIndexer {
             }
         }
     }
+}
+
+/// [`EventIndexer::index_block`] on an index thread: `x-index::run` for
+/// one block, in `context` (the thread's own, whose port is `port`),
+/// reading the block's history events from `log` while the block is
+/// built. Returns when the block is closed or given up. The revision
+/// holds the index (`None`: the service was not given every event; the
+/// block was given up, or the service ended early).
+pub fn index_stream(
+    context: &Rc<SystemContext>,
+    port: &Rc<IndexerPort>,
+    block_num: BlockNum,
+    base: ConstRevisionPtr,
+    log: crate::index_threads::LogReader<crate::index_threads::HistoryRecord>,
+) -> Result<Option<ConstRevisionPtr>> {
+    port.records.borrow_mut().clear();
+    *port.stream.borrow_mut() = Some(log);
+    port.cursor.set(0);
+    port.region.set(None);
+    port.filled.set(0);
+    port.working.set(true);
+    let result = (|| -> Result<Option<ConstRevisionPtr>> {
+        let writer = context.shared_database.create_writer();
+        let block = BlockContext::new(context, base, writer, true)?;
+        block.db.set_owned_writer(
+            DbId::WriteOnly,
+            Some(context.shared_database.create_owned_writer()?),
+        );
+        let action = Action {
+            sender: AccountNumber::default(),
+            service: "x-index".parse().expect("a valid account name"),
+            method: MethodNumber::from("run"),
+            rawData: psio::to_pssz(&(block_num,)),
+        };
+        if block.exec_indexer_action(action)? {
+            Ok(Some(block.db.get_modified_revision()?))
+        } else {
+            Ok(None)
+        }
+    })();
+    port.release_region();
+    port.working.set(false);
+    port.stream.borrow_mut().take();
+    result
 }
 
 #[cfg(test)]

@@ -1,1457 +1,1866 @@
 {
- "build": "/Users/dlarimer/psibase-tokens-build",
- "captured_at": "2026-12-02T08:16:53Z",
+ "build": "/Users/dlarimer/agents/rust/psibase-index-v2-build",
+ "captured_at": "2026-12-10T04:19:54Z",
  "heads": {
   "a": {
-   "blockNum": 208,
-   "commitNum": 208,
-   "previous": "000000CF79023B50B438D521DDB428D3AB4F3E2A330006192ECF7DB4D5735673",
+   "blockNum": 311,
+   "commitNum": 311,
+   "previous": "000001361F84EF66276E79040F513CA327ECE51778B8B98B3AD2F40420854225",
    "producer": "a",
    "term": 1,
-   "time": "2026-12-02T08:16:40.000000Z"
+   "time": "2026-12-10T04:19:50.000000Z"
   },
   "b": {
-   "blockNum": 208,
-   "commitNum": 208,
-   "previous": "000000CF79023B50B438D521DDB428D3AB4F3E2A330006192ECF7DB4D5735673",
+   "blockNum": 312,
+   "commitNum": 312,
+   "previous": "00000137CE51B254CC0278EEA5C27F02E41BE5F6C4FEAD7D608F6C028A86853F",
    "producer": "a",
    "term": 1,
-   "time": "2026-12-02T08:16:40.000000Z"
+   "time": "2026-12-10T04:19:51.000000Z"
   }
  },
  "packages": [
   "Minimal",
   "Explorer",
   "AuthSig",
-  "TokenUsers"
+  "TestUsers"
  ],
  "psinode_version": "psinode 0.29.0",
  "scenario": "single",
  "steps": [
   {
    "ok": true,
-   "seconds": 12.16,
-   "step": "boot ['Minimal', 'Explorer', 'AuthSig', 'TokenUsers']"
+   "seconds": 37.951,
+   "step": "boot ['Minimal', 'Explorer', 'AuthSig', 'TestUsers']"
   },
   {
    "ok": true,
-   "seconds": 0.021,
+   "seconds": 0.984,
    "step": "root uses auth-any"
   },
   {
    "ok": true,
-   "seconds": 0.015,
+   "seconds": 0.999,
    "step": "producer a gets a key (cft)"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 1.0,
    "step": "setSnapTime 1"
   },
   {
    "ok": true,
-   "seconds": 0.016,
+   "seconds": 0.02,
    "step": "b connects to a through the relay"
   },
   {
    "ok": true,
-   "seconds": 2.04,
+   "seconds": 2.842,
    "step": "b syncs"
   },
   {
    "ok": true,
-   "seconds": 0.017,
+   "seconds": 0.279,
    "step": "new account alicecapa"
   },
   {
    "ok": true,
-   "seconds": 0.016,
+   "seconds": 1.001,
    "step": "new account bobbycapa"
   },
   {
    "ok": true,
-   "seconds": 0.017,
+   "seconds": 0.999,
    "step": "new account carolcapa"
   },
   {
    "ok": true,
-   "seconds": 1.277,
+   "seconds": 2.034,
    "step": "account davidcapa with a key"
   },
   {
    "ok": true,
-   "seconds": 2.024,
+   "seconds": 1.991,
    "step": "davidcapa signs a transaction"
   },
   {
    "ok": true,
    "package": "Kvtests",
-   "seconds": 4.95,
+   "seconds": 3.975,
    "step": "install a package"
   },
   {
    "ok": true,
-   "seconds": 0.022,
-   "step": "alice takes faucet tokens"
-  },
-  {
-   "ok": true,
-   "seconds": 0.017,
-   "step": "bob takes faucet tokens"
-  },
-  {
-   "ok": true,
-   "seconds": 0.15,
+   "seconds": 1.0,
    "step": "alice creates a token"
   },
   {
    "ok": true,
-   "seconds": 1.255,
+   "seconds": 1.001,
    "step": "first transfer"
   },
   {
    "ok": true,
-   "seconds": 0.018,
+   "seconds": 0.999,
    "step": "bob can send"
   },
   {
    "ok": true,
-   "seconds": 0.016,
+   "seconds": 1.0,
    "step": "transfer a 0"
   },
   {
    "ok": true,
-   "seconds": 0.152,
+   "seconds": 1.0,
    "step": "transfer a 1"
   },
   {
    "ok": true,
-   "seconds": 0.045,
+   "seconds": 1.0,
    "step": "transfer a 2"
   },
   {
    "ok": true,
-   "seconds": 0.023,
+   "seconds": 1.001,
    "step": "transfer a 3"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 1.0,
    "step": "transfer a 4"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.999,
    "step": "transfer a 5"
   },
   {
    "ok": true,
-   "seconds": 0.224,
+   "seconds": 1.0,
    "step": "transfer a 6"
   },
   {
    "ok": true,
-   "seconds": 0.118,
+   "seconds": 1.001,
    "step": "transfer a 7"
   },
   {
    "ok": true,
-   "seconds": 0.023,
+   "seconds": 1.0,
    "step": "transfer a 8"
   },
   {
    "ok": true,
-   "seconds": 0.123,
+   "seconds": 0.999,
    "step": "transfer a 9"
   },
   {
+   "failed_as_meant": "unknown service account: missingsvc",
    "ok": true,
-   "seconds": 0.055,
+   "seconds": 0.01,
+   "step": "fails: missing service"
+  },
+  {
+   "failed_as_meant": "HTTP 500: service 'transact' aborted with message: Authorization for davidcapa -> tokens::transfer failed",
+   "ok": true,
+   "seconds": 0.023,
+   "step": "fails: auth"
+  },
+  {
+   "failed_as_meant": "service 'tokens' aborted with message: insufficient balance",
+   "ok": true,
+   "seconds": 0.022,
+   "step": "fails: abort in a called service"
+  },
+  {
+   "failed_as_meant": "service 'accounts' aborted with message: account already exists",
+   "ok": true,
+   "seconds": 0.011,
+   "step": "fails: account exists"
+  },
+  {
+   "failed_as_meant": "service 'tokens' aborted with message: unknown service action: nosuchmethod",
+   "ok": true,
+   "seconds": 0.008,
+   "step": "fails: bad signature"
+  },
+  {
+   "failed_as_meant": "service 'verify-k1' aborted with message: signature invalid",
+   "ok": true,
+   "seconds": 0.019,
+   "step": "fails: bad signature on a good action"
+  },
+  {
+   "failed_as_meant": "HTTP 500: service 'transact+1' aborted with message: proofs and claims must have same size",
+   "ok": true,
+   "seconds": 0.008,
+   "step": "fails: claim without proof"
+  },
+  {
+   "failed_as_meant": "native WASM exceeds max_pages: 640 is more than 512",
+   "ok": true,
+   "seconds": 0.012,
+   "step": "fails: code over max_pages"
+  },
+  {
+   "ok": true,
+   "seconds": 0.886,
+   "step": "new account conformcap"
+  },
+  {
+   "ok": true,
+   "seconds": 0.949,
+   "step": "conformance service code"
+  },
+  {
+   "ok": true,
+   "seconds": 0.967,
+   "step": "conformance service may be called in a run mode"
+  },
+  {
+   "ok": true,
+   "seconds": 0.978,
+   "step": "conformance: getCurrentAction, getResult, getKey"
+  },
+  {
+   "ok": true,
+   "seconds": 0.998,
+   "step": "conformance: writeConsole"
+  },
+  {
+   "failed_as_meant": "service 'conformcap' aborted with message: conformance abort",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance: abortMessage"
+  },
+  {
+   "failed_as_meant": "service 'conformcap' aborted with message: ",
+   "ok": true,
+   "seconds": 0.011,
+   "step": "conformance: abortMessage, empty"
+  },
+  {
+   "failed_as_meant": "clockGetTime cannot be called in a deterministic context",
+   "ok": true,
+   "seconds": 0.011,
+   "step": "conformance: clockTimeGet in a transaction"
+  },
+  {
+   "failed_as_meant": "getRandom cannot be called in a deterministic context",
+   "ok": true,
+   "seconds": 0.011,
+   "step": "conformance: getRandom in a transaction"
+  },
+  {
+   "failed_as_meant": "setMaxCpuTime requires privileges",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance: setMaxCpuTime without privilege"
+  },
+  {
+   "failed_as_meant": "service 'conformcap' aborted with message: service may not open databases",
+   "ok": true,
+   "seconds": 0.01,
+   "step": "conformance: kvOpen without privilege"
+  },
+  {
+   "failed_as_meant": "service 'conformcap' aborted with message: invalid mode",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance: kvOpen: invalid mode before privilege"
+  },
+  {
+   "failed_as_meant": "service 'conformcap' aborted with message: invalid mode",
+   "ok": true,
+   "seconds": 0.008,
+   "step": "conformance: kvOpen: mode 4"
+  },
+  {
+   "failed_as_meant": "key is too big",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance: kvOpen: prefix too long before mode"
+  },
+  {
+   "failed_as_meant": "Invalid bucket",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance: kvClose: no such handle"
+  },
+  {
+   "failed_as_meant": "Invalid bucket",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance: kvGet: no such handle"
+  },
+  {
+   "failed_as_meant": "Invalid bucket",
+   "ok": true,
+   "seconds": 0.01,
+   "step": "conformance: kvPut: no such handle"
+  },
+  {
+   "failed_as_meant": "Invalid bucket",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance: kvRemove: no such handle"
+  },
+  {
+   "failed_as_meant": "Invalid bucket",
+   "ok": true,
+   "seconds": 0.01,
+   "step": "conformance: kvMax: no such handle"
+  },
+  {
+   "failed_as_meant": "matchKeySize is larger than key",
+   "ok": true,
+   "seconds": 0.008,
+   "step": "conformance: kvGreaterEqual: match size before handle"
+  },
+  {
+   "failed_as_meant": "Invalid bucket",
+   "ok": true,
+   "seconds": 0.008,
+   "step": "conformance: kvLessThan: no such handle"
+  },
+  {
+   "failed_as_meant": "Invalid bucket",
+   "ok": true,
+   "seconds": 0.007,
+   "step": "conformance: kvOpenAt: no such handle"
+  },
+  {
+   "ok": true,
+   "seconds": 0.84,
+   "step": "conformance: exportHandles: empty list, importHandles"
+  },
+  {
+   "failed_as_meant": "Expected list of handles",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance: exportHandles: not a list"
+  },
+  {
+   "failed_as_meant": "Invalid bucket",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance: exportHandles: no such handle"
+  },
+  {
+   "failed_as_meant": "Too many handles exported",
+   "ok": true,
+   "seconds": 0.008,
+   "step": "conformance: exportHandles: too many"
+  },
+  {
+   "ok": true,
+   "seconds": 0.973,
+   "step": "conformance: setRetval"
+  },
+  {
+   "failed_as_meant": "call: invalid data format",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance: call: invalid data"
+  },
+  {
+   "failed_as_meant": "service 'conformcap' aborted with message: Invalid call flags: 7",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance: call: invalid flags"
+  },
+  {
+   "failed_as_meant": "call: invalid data format",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance: call: invalid flags, invalid data first"
+  },
+  {
+   "failed_as_meant": "service is not authorized to call as another sender",
+   "ok": true,
+   "seconds": 0.012,
+   "step": "conformance: call: as another sender"
+  },
+  {
+   "failed_as_meant": "unknown service account: missingsvc",
+   "ok": true,
+   "seconds": 0.01,
+   "step": "conformance: call: missing service"
+  },
+  {
+   "ok": true,
+   "seconds": 0.952,
+   "step": "conformance: call: itself"
+  },
+  {
+   "ok": true,
+   "seconds": 0.999,
+   "step": "conformance: call: itself, three deep"
+  },
+  {
+   "failed_as_meant": "service 'conformcap' aborted with message: conformance: re-entered too deep",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance: call: itself, too deep"
+  },
+  {
+   "failed_as_meant": "service 'conformcap' aborted with message: inner abort",
+   "ok": true,
+   "seconds": 0.01,
+   "step": "conformance: call: the callee aborts"
+  },
+  {
+   "ok": true,
+   "seconds": 0.98,
+   "step": "conformance: call: the callee sets a return value"
+  },
+  {
+   "ok": true,
+   "seconds": 1.001,
+   "step": "conformance: call: run mode rpc"
+  },
+  {
+   "ok": true,
+   "seconds": 0.999,
+   "step": "conformance: call: run mode callback"
+  },
+  {
+   "failed_as_meant": "service 'conformcap' aborted with message: subjective abort",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance: call: run mode callback, the callee aborts"
+  },
+  {
+   "failed_as_meant": "service may not be called in subjective mode",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance: call: run mode rpc, the callee does not allow it"
+  },
+  {
+   "failed_as_meant": "service may not be called in callback mode",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance: call: run mode callback, the callee does not allow it"
+  },
+  {
+   "failed_as_meant": "service may not be called in subjective mode",
+   "ok": true,
+   "seconds": 0.01,
+   "step": "conformance: call: run mode rpc, missing service"
+  },
+  {
+   "ok": true,
+   "seconds": 0.963,
+   "step": "conformance: subjective sections"
+  },
+  {
+   "failed_as_meant": "commitSubjective requires checkoutSubjective",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance: commitSubjective without a section"
+  },
+  {
+   "failed_as_meant": "abortSubjective requires checkoutSubjective",
+   "ok": true,
+   "seconds": 0.011,
+   "step": "conformance: abortSubjective without a section"
+  },
+  {
+   "failed_as_meant": "checkoutSubjective nesting exceeded limit",
+   "ok": true,
+   "seconds": 0.008,
+   "step": "conformance: checkoutSubjective: too deep"
+  },
+  {
+   "failed_as_meant": "Sockets are only available during subjective execution",
+   "ok": true,
+   "seconds": 0.01,
+   "step": "conformance: socketOpen in a transaction"
+  },
+  {
+   "failed_as_meant": "Sockets are only available during subjective execution",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance: socketSend in a transaction"
+  },
+  {
+   "failed_as_meant": "Sockets are only available during subjective execution",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance: socketSetFlags in a transaction"
+  },
+  {
+   "failed_as_meant": "Files are only available during subjective execution",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance: readFile in a transaction"
+  },
+  {
+   "ok": true,
+   "seconds": 0.935,
+   "step": "conformance: emitEvent"
+  },
+  {
+   "failed_as_meant": "unknown kind of event",
+   "ok": true,
+   "seconds": 0.008,
+   "step": "conformance: emitEvent: unknown kind"
+  },
+  {
+   "failed_as_meant": "event too large",
+   "ok": true,
+   "seconds": 0.006,
+   "step": "conformance: emitEvent: too large"
+  },
+  {
+   "failed_as_meant": "unknown kind of event",
+   "ok": true,
+   "seconds": 0.008,
+   "step": "conformance: emitEvent: kind before size"
+  },
+  {
+   "failed_as_meant": "host span is outside linear memory",
+   "ok": true,
+   "seconds": 0.005,
+   "step": "conformance: span outside memory: writeConsole"
+  },
+  {
+   "failed_as_meant": "host span is outside linear memory",
+   "ok": true,
+   "seconds": 0.006,
+   "step": "conformance: span outside memory: getKey"
+  },
+  {
+   "failed_as_meant": "host span is outside linear memory",
+   "ok": true,
+   "seconds": 0.006,
+   "step": "conformance: span outside memory: setRetval"
+  },
+  {
+   "failed_as_meant": "host span is outside linear memory",
+   "ok": true,
+   "seconds": 0.005,
+   "step": "conformance: span outside memory: getResult"
+  },
+  {
+   "failed_as_meant": "host pointer is outside linear memory",
+   "ok": true,
+   "seconds": 0.006,
+   "step": "conformance: pointer outside memory: clockTimeGet"
+  },
+  {
+   "ok": true,
+   "seconds": 0.95,
+   "step": "conformance: empty span anywhere"
+  },
+  {
+   "ok": true,
+   "seconds": 1.0,
+   "step": "conformance: memory size"
+  },
+  {
+   "ok": true,
+   "seconds": 1.001,
+   "step": "conformance: recursion within the stack budget"
+  },
+  {
+   "failed_as_meant": "wasm trap: out of bounds memory access",
+   "ok": true,
+   "seconds": 0.018,
+   "step": "conformance: recursion past the stack budget"
+  },
+  {
+   "ok": true,
+   "seconds": 0.981,
+   "step": "conformance: recursion without linear memory, within the budget"
+  },
+  {
+   "failed_as_meant": "stack overflow",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance: recursion without linear memory, past the budget"
+  },
+  {
+   "failed_as_meant": "wasm trap: wasm `unreachable` instruction executed",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance: trap: unreachable"
+  },
+  {
+   "failed_as_meant": "memory fault at wasm address 0xfffffff0 in linear memory of size 0xc0000: wasm trap: out of bounds memory access",
+   "ok": true,
+   "seconds": 0.008,
+   "step": "conformance: trap: a load outside memory"
+  },
+  {
+   "ok": true,
+   "seconds": 0.974,
+   "step": "conformance: unknown operation ends the script"
+  },
+  {
+   "ok": true,
+   "seconds": 1.001,
+   "step": "conformance service is privileged"
+  },
+  {
+   "ok": true,
+   "seconds": 0.97,
+   "step": "conformance (privileged): kvOpen, kvPut, kvGet, kvGreaterEqual, kvLessThan, kvMax, kvRemove"
+  },
+  {
+   "ok": true,
+   "seconds": 0.979,
+   "step": "conformance (privileged): rows of an earlier transaction"
+  },
+  {
+   "failed_as_meant": "service 'conformcap' aborted with message: Cannot write to this db handle db=0 prefix=05D4E2F4E0CC7C000001 mode=1",
+   "ok": true,
+   "seconds": 0.01,
+   "step": "conformance (privileged): kvPut on a read handle"
+  },
+  {
+   "failed_as_meant": "service 'conformcap' aborted with message: Cannot write to this db handle db=0 prefix=05D4E2F4E0CC7C000001 mode=1",
+   "ok": true,
+   "seconds": 0.011,
+   "step": "conformance (privileged): kvRemove on a read handle"
+  },
+  {
+   "failed_as_meant": "service 'conformcap' aborted with message: Cannot read from this db handle db=0 prefix=05D4E2F4E0CC7C000001 mode=2",
+   "ok": true,
+   "seconds": 0.011,
+   "step": "conformance (privileged): kvGet on a write handle"
+  },
+  {
+   "failed_as_meant": "service 'conformcap' aborted with message: Cannot read from this db handle db=0 prefix=05D4E2F4E0CC7C000001 mode=2",
+   "ok": true,
+   "seconds": 0.01,
+   "step": "conformance (privileged): kvMax on a write handle"
+  },
+  {
+   "ok": true,
+   "seconds": 0.957,
+   "step": "conformance (privileged): kvOpenAt"
+  },
+  {
+   "failed_as_meant": "Cannot increase permissions",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance (privileged): kvOpenAt: more permissions"
+  },
+  {
+   "failed_as_meant": "Invalid mode",
+   "ok": true,
+   "seconds": 0.01,
+   "step": "conformance (privileged): kvOpenAt: mode 0"
+  },
+  {
+   "failed_as_meant": "key is too big",
+   "ok": true,
+   "seconds": 0.012,
+   "step": "conformance (privileged): kvOpenAt: key too big"
+  },
+  {
+   "failed_as_meant": "key is too big",
+   "ok": true,
+   "seconds": 0.01,
+   "step": "conformance (privileged): kvOpenAt: key too big before permissions"
+  },
+  {
+   "ok": true,
+   "seconds": 0.957,
+   "step": "conformance (privileged): handles: close and reuse"
+  },
+  {
+   "failed_as_meant": "Invalid bucket",
+   "ok": true,
+   "seconds": 0.012,
+   "step": "conformance (privileged): handles: closed twice"
+  },
+  {
+   "ok": true,
+   "seconds": 0.989,
+   "step": "conformance (privileged): handles: 64"
+  },
+  {
+   "failed_as_meant": "Too many database handles",
+   "ok": true,
+   "seconds": 0.039,
+   "step": "conformance (privileged): handles: 65"
+  },
+  {
+   "failed_as_meant": "key is too big",
+   "ok": true,
+   "seconds": 0.048,
+   "step": "conformance (privileged): kvPut: key too big"
+  },
+  {
+   "ok": true,
+   "seconds": 0.913,
+   "step": "conformance (privileged): kvPut: key at the limit"
+  },
+  {
+   "ok": true,
+   "seconds": 1.0,
+   "step": "conformance (privileged): kvGet: key over the limit is not refused"
+  },
+  {
+   "ok": true,
+   "seconds": 1.002,
+   "step": "conformance (privileged): kvPut: large value, replaced, removed"
+  },
+  {
+   "failed_as_meant": "matchKeySize is larger than key",
+   "ok": true,
+   "seconds": 0.01,
+   "step": "conformance (privileged): matchKeySize larger than key"
+  },
+  {
+   "ok": true,
+   "seconds": 0.987,
+   "step": "conformance (privileged): native: read"
+  },
+  {
+   "failed_as_meant": "Unrecognized key in nativeConstrained",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance (privileged): native: unknown table"
+  },
+  {
+   "failed_as_meant": "Unrecognized key in nativeConstrained",
+   "ok": true,
+   "seconds": 0.012,
+   "step": "conformance (privileged): native: short key"
+  },
+  {
+   "failed_as_meant": "StatusRow has invalid format",
+   "ok": true,
+   "seconds": 0.011,
+   "step": "conformance (privileged): native: status row format"
+  },
+  {
+   "failed_as_meant": "CodeRow has invalid format",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance (privileged): native: code row format"
+  },
+  {
+   "failed_as_meant": "CodeByHashRow has invalid format",
+   "ok": true,
+   "seconds": 0.01,
+   "step": "conformance (privileged): native: code by hash format"
+  },
+  {
+   "failed_as_meant": "ConfigRow has invalid format",
+   "ok": true,
+   "seconds": 0.008,
+   "step": "conformance (privileged): native: config row format"
+  },
+  {
+   "failed_as_meant": "WasmConfigRow has invalid format",
+   "ok": true,
+   "seconds": 0.01,
+   "step": "conformance (privileged): native: wasm config row format"
+  },
+  {
+   "failed_as_meant": "ScheduledSnapshotRow has invalid format",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance (privileged): native: scheduled snapshot row format"
+  },
+  {
+   "failed_as_meant": "Unrecognized key in nativeConstrained",
+   "ok": true,
+   "seconds": 0.01,
+   "step": "conformance (privileged): native: removed table"
+  },
+  {
+   "ok": true,
+   "seconds": 0.912,
+   "step": "conformance (privileged): native: notify row is not checked, remove"
+  },
+  {
+   "ok": true,
+   "seconds": 1.021,
+   "step": "conformance (privileged): writeOnly: write"
+  },
+  {
+   "failed_as_meant": "subjective databases cannot be read in a deterministic context",
+   "ok": true,
+   "seconds": 0.03,
+   "step": "conformance (privileged): writeOnly: read"
+  },
+  {
+   "failed_as_meant": "subjective databases cannot be read in a deterministic context",
+   "ok": true,
+   "seconds": 0.014,
+   "step": "conformance (privileged): writeOnly: read and write"
+  },
+  {
+   "failed_as_meant": "subjective databases cannot be read in a deterministic context",
+   "ok": true,
+   "seconds": 0.014,
+   "step": "conformance (privileged): blockLog: read"
+  },
+  {
+   "failed_as_meant": "service may not write this db (3), or must use another intrinsic",
+   "ok": true,
+   "seconds": 0.011,
+   "step": "conformance (privileged): blockLog: write"
+  },
+  {
+   "failed_as_meant": "service may not read this db, or must use another intrinsic",
+   "ok": true,
+   "seconds": 0.011,
+   "step": "conformance (privileged): blockProof"
+  },
+  {
+   "failed_as_meant": "service may not read this db, or must use another intrinsic",
+   "ok": true,
+   "seconds": 0.01,
+   "step": "conformance (privileged): prevAuthServices"
+  },
+  {
+   "failed_as_meant": "subjective databases cannot be accessed in a deterministic context",
+   "ok": true,
+   "seconds": 0.012,
+   "step": "conformance (privileged): subjective"
+  },
+  {
+   "failed_as_meant": "subjective databases cannot be accessed in a deterministic context",
+   "ok": true,
+   "seconds": 0.01,
+   "step": "conformance (privileged): nativeSubjective"
+  },
+  {
+   "failed_as_meant": "subjective databases cannot be accessed in a deterministic context",
+   "ok": true,
+   "seconds": 0.01,
+   "step": "conformance (privileged): session"
+  },
+  {
+   "failed_as_meant": "subjective databases cannot be accessed in a deterministic context",
+   "ok": true,
+   "seconds": 0.011,
+   "step": "conformance (privileged): nativeSession"
+  },
+  {
+   "failed_as_meant": "subjective databases cannot be accessed in a deterministic context",
+   "ok": true,
+   "seconds": 0.011,
+   "step": "conformance (privileged): temporary"
+  },
+  {
+   "failed_as_meant": "service may not read this db, or must use another intrinsic",
+   "ok": true,
+   "seconds": 0.011,
+   "step": "conformance (privileged): unknown database"
+  },
+  {
+   "failed_as_meant": "service 'conformcap' aborted with message: invalid mode",
+   "ok": true,
+   "seconds": 0.01,
+   "step": "conformance (privileged): unknown database, invalid mode first"
+  },
+  {
+   "ok": true,
+   "seconds": 0.892,
+   "step": "conformance (privileged): setMaxCpuTime"
+  },
+  {
+   "ok": true,
+   "seconds": 0.928,
+   "step": "conformance (privileged): call: as another sender"
+  },
+  {
+   "ok": true,
+   "seconds": 0.999,
+   "step": "conformance (privileged): handles: export to the callee and back"
+  },
+  {
+   "ok": true,
+   "seconds": 0.997,
+   "step": "conformance (privileged): handles: not exported, nothing to import"
+  },
+  {
+   "failed_as_meant": "transaction exceeds the events a block may emit",
+   "ok": true,
+   "seconds": 0.009,
+   "step": "conformance (privileged): events: over the limit of a block"
+  },
+  {
+   "failed_as_meant": "clockGetTime cannot be called in a deterministic context",
+   "ok": true,
+   "seconds": 0.01,
+   "step": "conformance (privileged): clockTimeGet in a transaction"
+  },
+  {
+   "ok": true,
+   "seconds": 0.981,
    "step": "producer a changes its key"
   },
   {
    "ok": true,
-   "seconds": 4.074,
+   "seconds": 4.044,
    "step": "blocks after the key change"
   },
   {
    "ok": true,
-   "seconds": 0.014,
+   "seconds": 0.955,
    "step": "new account alicecapb"
   },
   {
    "ok": true,
-   "seconds": 0.014,
+   "seconds": 0.998,
    "step": "new account bobbycapb"
   },
   {
    "ok": true,
-   "seconds": 0.016,
+   "seconds": 1.001,
    "step": "new account carolcapb"
   },
   {
    "ok": true,
-   "seconds": 1.598,
+   "seconds": 2.019,
    "step": "account davidcapb with a key"
   },
   {
    "ok": true,
-   "seconds": 2.033,
+   "seconds": 1.998,
    "step": "davidcapb signs a transaction"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.982,
    "step": "transfer b 0"
   },
   {
    "ok": true,
-   "seconds": 0.018,
+   "seconds": 1.001,
    "step": "transfer b 1"
   },
   {
    "ok": true,
-   "seconds": 0.102,
+   "seconds": 1.0,
    "step": "transfer b 2"
   },
   {
    "ok": true,
-   "seconds": 0.19,
+   "seconds": 1.0,
    "step": "transfer b 3"
   },
   {
    "ok": true,
-   "seconds": 0.074,
+   "seconds": 1.001,
    "step": "transfer b 4"
   },
   {
    "ok": true,
-   "seconds": 0.027,
+   "seconds": 1.0,
    "step": "transfer b 5"
   },
   {
    "ok": true,
-   "seconds": 0.022,
+   "seconds": 1.0,
    "step": "transfer b 6"
   },
   {
    "ok": true,
-   "seconds": 0.378,
+   "seconds": 0.999,
    "step": "transfer b 7"
   },
   {
    "ok": true,
-   "seconds": 0.058,
+   "seconds": 1.001,
    "step": "transfer b 8"
   },
   {
    "ok": true,
-   "seconds": 0.021,
+   "seconds": 0.998,
    "step": "transfer b 9"
   },
   {
    "ok": true,
-   "seconds": 0.023,
+   "seconds": 0.999,
    "step": "transfer follow 0 0"
   },
   {
    "ok": true,
-   "seconds": 0.023,
+   "seconds": 0.296,
    "step": "transfer follow 1 0"
   },
   {
    "ok": true,
-   "seconds": 0.018,
+   "seconds": 0.295,
    "step": "transfer follow 2 0"
   },
   {
    "ok": true,
-   "seconds": 0.018,
+   "seconds": 0.297,
    "step": "transfer follow 3 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.297,
    "step": "transfer follow 4 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.294,
    "step": "transfer follow 5 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.3,
    "step": "transfer follow 6 0"
   },
   {
    "ok": true,
-   "seconds": 0.018,
+   "seconds": 0.295,
    "step": "transfer follow 7 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.297,
    "step": "transfer follow 8 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.296,
    "step": "transfer follow 9 0"
   },
   {
    "ok": true,
-   "seconds": 0.021,
+   "seconds": 0.296,
    "step": "transfer follow 10 0"
   },
   {
    "ok": true,
-   "seconds": 0.018,
+   "seconds": 0.3,
    "step": "transfer follow 11 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.295,
    "step": "transfer follow 12 0"
   },
   {
    "ok": true,
-   "seconds": 0.027,
+   "seconds": 0.296,
    "step": "transfer follow 13 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.295,
    "step": "transfer follow 14 0"
   },
   {
    "ok": true,
-   "seconds": 0.018,
+   "seconds": 0.299,
    "step": "transfer follow 15 0"
   },
   {
    "ok": true,
-   "seconds": 0.018,
+   "seconds": 0.298,
    "step": "transfer follow 16 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.301,
    "step": "transfer follow 17 0"
   },
   {
    "ok": true,
-   "seconds": 0.132,
+   "seconds": 0.31,
    "step": "transfer follow 18 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.28,
    "step": "transfer follow 19 0"
   },
   {
    "ok": true,
-   "seconds": 0.025,
+   "seconds": 0.295,
    "step": "transfer follow 20 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.297,
    "step": "transfer follow 21 0"
   },
   {
    "ok": true,
-   "seconds": 0.05,
+   "seconds": 0.296,
    "step": "transfer follow 22 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.295,
    "step": "transfer follow 23 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.301,
    "step": "transfer follow 24 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.293,
    "step": "transfer follow 25 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.295,
    "step": "transfer follow 26 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.295,
    "step": "transfer follow 27 0"
   },
   {
    "ok": true,
-   "seconds": 0.018,
+   "seconds": 0.296,
    "step": "transfer follow 28 0"
   },
   {
    "ok": true,
-   "seconds": 0.021,
+   "seconds": 0.298,
    "step": "transfer follow 29 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.297,
    "step": "transfer follow 30 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.297,
    "step": "transfer follow 31 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.297,
    "step": "transfer follow 32 0"
   },
   {
    "ok": true,
-   "seconds": 0.018,
+   "seconds": 0.293,
    "step": "transfer follow 33 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.299,
    "step": "transfer follow 34 0"
   },
   {
    "ok": true,
-   "seconds": 0.024,
+   "seconds": 0.294,
    "step": "transfer follow 35 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.299,
    "step": "transfer follow 36 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.296,
    "step": "transfer follow 37 0"
   },
   {
    "ok": true,
-   "seconds": 0.029,
+   "seconds": 0.296,
    "step": "transfer follow 38 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.297,
    "step": "transfer follow 39 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.294,
    "step": "transfer follow 40 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.296,
    "step": "transfer follow 41 0"
   },
   {
    "ok": true,
-   "seconds": 0.021,
+   "seconds": 0.294,
    "step": "transfer follow 42 0"
   },
   {
    "ok": true,
-   "seconds": 0.024,
+   "seconds": 0.295,
    "step": "transfer follow 43 0"
   },
   {
    "ok": true,
-   "seconds": 0.022,
+   "seconds": 0.297,
    "step": "transfer follow 44 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.296,
    "step": "transfer follow 45 0"
   },
   {
    "ok": true,
-   "seconds": 0.024,
+   "seconds": 0.297,
    "step": "transfer follow 46 0"
   },
   {
    "ok": true,
-   "seconds": 0.022,
+   "seconds": 0.297,
    "step": "transfer follow 47 0"
   },
   {
    "ok": true,
-   "seconds": 0.021,
+   "seconds": 0.295,
    "step": "transfer follow 48 0"
   },
   {
    "ok": true,
-   "seconds": 0.046,
+   "seconds": 0.296,
    "step": "transfer follow 49 0"
   },
   {
    "ok": true,
-   "seconds": 0.024,
+   "seconds": 0.295,
    "step": "transfer follow 50 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.298,
    "step": "transfer follow 51 0"
   },
   {
    "ok": true,
-   "seconds": 0.021,
+   "seconds": 0.297,
    "step": "transfer follow 52 0"
   },
   {
    "ok": true,
-   "seconds": 0.022,
+   "seconds": 0.297,
    "step": "transfer follow 53 0"
   },
   {
    "ok": true,
-   "seconds": 0.023,
+   "seconds": 0.295,
    "step": "transfer follow 54 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.3,
    "step": "transfer follow 55 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.295,
    "step": "transfer follow 56 0"
   },
   {
    "ok": true,
-   "seconds": 0.022,
+   "seconds": 0.296,
    "step": "transfer follow 57 0"
   },
   {
    "ok": true,
-   "seconds": 0.029,
+   "seconds": 0.297,
    "step": "transfer follow 58 0"
   },
   {
    "ok": true,
-   "seconds": 0.021,
+   "seconds": 0.296,
    "step": "transfer follow 59 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.298,
    "step": "transfer follow 60 0"
   },
   {
    "ok": true,
-   "seconds": 0.021,
+   "seconds": 0.296,
    "step": "transfer follow 61 0"
   },
   {
    "ok": true,
-   "seconds": 0.025,
+   "seconds": 0.297,
    "step": "transfer follow 62 0"
   },
   {
    "ok": true,
-   "seconds": 0.021,
+   "seconds": 0.297,
    "step": "transfer follow 63 0"
   },
   {
    "ok": true,
-   "seconds": 0.021,
+   "seconds": 0.297,
    "step": "transfer follow 64 0"
   },
   {
    "ok": true,
-   "seconds": 0.022,
+   "seconds": 0.298,
    "step": "transfer follow 65 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.295,
    "step": "transfer follow 66 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.297,
    "step": "transfer follow 67 0"
   },
   {
    "ok": true,
-   "seconds": 0.021,
+   "seconds": 0.295,
    "step": "transfer follow 68 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.297,
    "step": "transfer follow 69 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.299,
    "step": "transfer follow 70 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.296,
    "step": "transfer follow 71 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.297,
    "step": "transfer follow 72 0"
   },
   {
    "ok": true,
-   "seconds": 0.031,
+   "seconds": 0.295,
    "step": "transfer follow 73 0"
   },
   {
    "ok": true,
-   "seconds": 0.03,
+   "seconds": 0.296,
    "step": "transfer follow 74 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.295,
    "step": "transfer follow 75 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.295,
    "step": "transfer follow 76 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.296,
    "step": "transfer follow 77 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.299,
    "step": "transfer follow 78 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.295,
    "step": "transfer follow 79 0"
   },
   {
    "ok": true,
-   "seconds": 0.024,
+   "seconds": 0.296,
    "step": "transfer follow 80 0"
   },
   {
    "ok": true,
-   "seconds": 0.023,
+   "seconds": 0.296,
    "step": "transfer follow 81 0"
   },
   {
    "ok": true,
-   "seconds": 0.022,
+   "seconds": 0.298,
    "step": "transfer follow 82 0"
   },
   {
    "ok": true,
-   "seconds": 0.027,
+   "seconds": 0.296,
    "step": "transfer follow 83 0"
   },
   {
    "ok": true,
-   "seconds": 0.045,
+   "seconds": 0.298,
    "step": "transfer follow 84 0"
   },
   {
    "ok": true,
-   "seconds": 0.029,
+   "seconds": 0.299,
    "step": "transfer follow 85 0"
   },
   {
    "ok": true,
-   "seconds": 0.022,
+   "seconds": 0.292,
    "step": "transfer follow 86 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.295,
    "step": "transfer follow 87 0"
   },
   {
    "ok": true,
-   "seconds": 0.023,
+   "seconds": 0.299,
    "step": "transfer follow 88 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.295,
    "step": "transfer follow 89 0"
   },
   {
    "ok": true,
-   "seconds": 0.023,
+   "seconds": 0.3,
    "step": "transfer follow 90 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.296,
    "step": "transfer follow 91 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.295,
    "step": "transfer follow 92 0"
   },
   {
    "ok": true,
-   "seconds": 0.023,
+   "seconds": 0.295,
    "step": "transfer follow 93 0"
   },
   {
    "ok": true,
-   "seconds": 0.022,
+   "seconds": 0.298,
    "step": "transfer follow 94 0"
   },
   {
    "ok": true,
-   "seconds": 0.034,
+   "seconds": 0.294,
    "step": "transfer follow 95 0"
   },
   {
    "ok": true,
-   "seconds": 0.027,
+   "seconds": 0.297,
    "step": "transfer follow 96 0"
   },
   {
    "ok": true,
-   "seconds": 0.021,
+   "seconds": 0.298,
    "step": "transfer follow 97 0"
   },
   {
    "ok": true,
-   "seconds": 0.018,
+   "seconds": 0.294,
    "step": "transfer follow 98 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.296,
    "step": "transfer follow 99 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.297,
    "step": "transfer follow 100 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.294,
    "step": "transfer follow 101 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.297,
    "step": "transfer follow 102 0"
   },
   {
    "ok": true,
-   "seconds": 0.018,
+   "seconds": 0.295,
    "step": "transfer follow 103 0"
   },
   {
    "ok": true,
-   "seconds": 0.018,
+   "seconds": 0.299,
    "step": "transfer follow 104 0"
   },
   {
    "ok": true,
-   "seconds": 0.025,
+   "seconds": 0.294,
    "step": "transfer follow 105 0"
   },
   {
    "ok": true,
-   "seconds": 0.055,
+   "seconds": 0.297,
    "step": "transfer follow 106 0"
   },
   {
    "ok": true,
-   "seconds": 0.018,
+   "seconds": 0.296,
    "step": "transfer follow 107 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.294,
    "step": "transfer follow 108 0"
   },
   {
    "ok": true,
-   "seconds": 0.023,
+   "seconds": 0.295,
    "step": "transfer follow 109 0"
   },
   {
    "ok": true,
-   "seconds": 0.023,
+   "seconds": 0.301,
    "step": "transfer follow 110 0"
   },
   {
    "ok": true,
-   "seconds": 0.021,
+   "seconds": 0.294,
    "step": "transfer follow 111 0"
   },
   {
    "ok": true,
-   "seconds": 0.021,
+   "seconds": 0.297,
    "step": "transfer follow 112 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.296,
    "step": "transfer follow 113 0"
   },
   {
    "ok": true,
-   "seconds": 0.018,
+   "seconds": 0.307,
    "step": "transfer follow 114 0"
   },
   {
    "ok": true,
-   "seconds": 0.025,
+   "seconds": 0.285,
    "step": "transfer follow 115 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.295,
    "step": "transfer follow 116 0"
   },
   {
    "ok": true,
-   "seconds": 0.042,
+   "seconds": 0.302,
    "step": "transfer follow 117 0"
   },
   {
    "ok": true,
-   "seconds": 0.024,
+   "seconds": 0.288,
    "step": "transfer follow 118 0"
   },
   {
    "ok": true,
-   "seconds": 0.023,
+   "seconds": 0.296,
    "step": "transfer follow 119 0"
   },
   {
    "ok": true,
-   "seconds": 0.022,
+   "seconds": 0.295,
    "step": "transfer follow 120 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.292,
    "step": "transfer follow 121 0"
   },
   {
    "ok": true,
-   "seconds": 0.039,
+   "seconds": 0.299,
    "step": "transfer follow 122 0"
   },
   {
    "ok": true,
-   "seconds": 0.03,
+   "seconds": 0.294,
    "step": "transfer follow 123 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.297,
    "step": "transfer follow 124 0"
   },
   {
    "ok": true,
-   "seconds": 0.021,
+   "seconds": 0.294,
    "step": "transfer follow 125 0"
   },
   {
    "ok": true,
-   "seconds": 0.024,
+   "seconds": 0.299,
    "step": "transfer follow 126 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.294,
    "step": "transfer follow 127 0"
   },
   {
    "ok": true,
-   "seconds": 0.018,
+   "seconds": 0.299,
    "step": "transfer follow 128 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.294,
    "step": "transfer follow 129 0"
   },
   {
    "ok": true,
-   "seconds": 0.025,
+   "seconds": 0.295,
    "step": "transfer follow 130 0"
   },
   {
    "ok": true,
-   "seconds": 0.025,
+   "seconds": 0.297,
    "step": "transfer follow 131 0"
   },
   {
    "ok": true,
-   "seconds": 0.022,
+   "seconds": 0.299,
    "step": "transfer follow 132 0"
   },
   {
    "ok": true,
-   "seconds": 0.021,
+   "seconds": 0.296,
    "step": "transfer follow 133 0"
   },
   {
    "ok": true,
-   "seconds": 0.022,
+   "seconds": 0.294,
    "step": "transfer follow 134 0"
   },
   {
    "ok": true,
-   "seconds": 0.026,
+   "seconds": 0.294,
    "step": "transfer follow 135 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.299,
    "step": "transfer follow 136 0"
   },
   {
    "ok": true,
-   "seconds": 0.021,
+   "seconds": 0.292,
    "step": "transfer follow 137 0"
   },
   {
    "ok": true,
-   "seconds": 0.027,
+   "seconds": 0.299,
    "step": "transfer follow 138 0"
   },
   {
    "ok": true,
-   "seconds": 0.023,
+   "seconds": 0.294,
    "step": "transfer follow 139 0"
   },
   {
    "ok": true,
-   "seconds": 0.022,
+   "seconds": 0.298,
    "step": "transfer follow 140 0"
   },
   {
    "ok": true,
-   "seconds": 0.022,
+   "seconds": 0.297,
    "step": "transfer follow 141 0"
   },
   {
    "ok": true,
-   "seconds": 0.027,
+   "seconds": 0.298,
    "step": "transfer follow 142 0"
   },
   {
    "ok": true,
-   "seconds": 0.023,
+   "seconds": 0.293,
    "step": "transfer follow 143 0"
   },
   {
    "ok": true,
-   "seconds": 0.039,
+   "seconds": 0.295,
    "step": "transfer follow 144 0"
   },
   {
    "ok": true,
-   "seconds": 0.025,
+   "seconds": 0.299,
    "step": "transfer follow 145 0"
   },
   {
    "ok": true,
-   "seconds": 0.021,
+   "seconds": 0.299,
    "step": "transfer follow 146 0"
   },
   {
    "ok": true,
-   "seconds": 0.018,
+   "seconds": 0.294,
    "step": "transfer follow 147 0"
   },
   {
    "ok": true,
-   "seconds": 0.016,
+   "seconds": 0.298,
    "step": "transfer follow 148 0"
   },
   {
    "ok": true,
-   "seconds": 0.021,
+   "seconds": 0.294,
    "step": "transfer follow 149 0"
   },
   {
    "ok": true,
-   "seconds": 0.035,
+   "seconds": 0.3,
    "step": "transfer follow 150 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.294,
    "step": "transfer follow 151 0"
   },
   {
    "ok": true,
-   "seconds": 0.022,
+   "seconds": 0.298,
    "step": "transfer follow 152 0"
   },
   {
    "ok": true,
-   "seconds": 0.025,
+   "seconds": 0.293,
    "step": "transfer follow 153 0"
   },
   {
    "ok": true,
-   "seconds": 0.024,
+   "seconds": 0.298,
    "step": "transfer follow 154 0"
   },
   {
    "ok": true,
-   "seconds": 0.022,
+   "seconds": 0.294,
    "step": "transfer follow 155 0"
   },
   {
    "ok": true,
-   "seconds": 0.022,
+   "seconds": 0.294,
    "step": "transfer follow 156 0"
   },
   {
    "ok": true,
-   "seconds": 0.027,
+   "seconds": 0.295,
    "step": "transfer follow 157 0"
   },
   {
    "ok": true,
-   "seconds": 0.023,
+   "seconds": 0.301,
    "step": "transfer follow 158 0"
   },
   {
    "ok": true,
-   "seconds": 0.021,
+   "seconds": 0.296,
    "step": "transfer follow 159 0"
   },
   {
    "ok": true,
-   "seconds": 0.019,
+   "seconds": 0.297,
    "step": "transfer follow 160 0"
   },
   {
    "ok": true,
-   "seconds": 0.025,
+   "seconds": 0.296,
    "step": "transfer follow 161 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.295,
    "step": "transfer follow 162 0"
   },
   {
    "ok": true,
-   "seconds": 0.022,
+   "seconds": 0.295,
    "step": "transfer follow 163 0"
   },
   {
    "ok": true,
-   "seconds": 0.031,
+   "seconds": 0.297,
    "step": "transfer follow 164 0"
   },
   {
    "ok": true,
-   "seconds": 0.022,
+   "seconds": 0.293,
    "step": "transfer follow 165 0"
   },
   {
    "ok": true,
-   "seconds": 0.028,
+   "seconds": 0.295,
    "step": "transfer follow 166 0"
   },
   {
    "ok": true,
-   "seconds": 0.025,
+   "seconds": 0.296,
    "step": "transfer follow 167 0"
   },
   {
    "ok": true,
-   "seconds": 0.02,
+   "seconds": 0.298,
    "step": "transfer follow 168 0"
   },
   {
    "ok": true,
-   "seconds": 0.022,
+   "seconds": 0.299,
    "step": "transfer follow 169 0"
   },
   {
    "ok": true,
-   "seconds": 0.021,
-   "step": "transfer follow 170 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.021,
-   "step": "transfer follow 171 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.04,
-   "step": "transfer follow 172 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.022,
-   "step": "transfer follow 173 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.024,
-   "step": "transfer follow 174 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.022,
-   "step": "transfer follow 175 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.025,
-   "step": "transfer follow 176 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.106,
-   "step": "transfer follow 177 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.023,
-   "step": "transfer follow 178 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.022,
-   "step": "transfer follow 179 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.024,
-   "step": "transfer follow 180 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.032,
-   "step": "transfer follow 181 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.02,
-   "step": "transfer follow 182 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.021,
-   "step": "transfer follow 183 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.02,
-   "step": "transfer follow 184 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.035,
-   "step": "transfer follow 185 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.026,
-   "step": "transfer follow 186 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.146,
-   "step": "transfer follow 187 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.02,
-   "step": "transfer follow 188 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.025,
-   "step": "transfer follow 189 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.021,
-   "step": "transfer follow 190 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.028,
-   "step": "transfer follow 191 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.03,
-   "step": "transfer follow 192 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.025,
-   "step": "transfer follow 193 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.023,
-   "step": "transfer follow 194 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.024,
-   "step": "transfer follow 195 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.022,
-   "step": "transfer follow 196 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.022,
-   "step": "transfer follow 197 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.022,
-   "step": "transfer follow 198 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.023,
-   "step": "transfer follow 199 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.021,
-   "step": "transfer follow 200 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.028,
-   "step": "transfer follow 201 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.024,
-   "step": "transfer follow 202 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.03,
-   "step": "transfer follow 203 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.02,
-   "step": "transfer follow 204 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.025,
-   "step": "transfer follow 205 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.025,
-   "step": "transfer follow 206 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.028,
-   "step": "transfer follow 207 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.021,
-   "step": "transfer follow 208 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.027,
-   "step": "transfer follow 209 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.021,
-   "step": "transfer follow 210 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.021,
-   "step": "transfer follow 211 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.02,
-   "step": "transfer follow 212 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.025,
-   "step": "transfer follow 213 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.027,
-   "step": "transfer follow 214 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.025,
-   "step": "transfer follow 215 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.026,
-   "step": "transfer follow 216 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.022,
-   "step": "transfer follow 217 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.025,
-   "step": "transfer follow 218 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.027,
-   "step": "transfer follow 219 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.023,
-   "step": "transfer follow 220 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.027,
-   "step": "transfer follow 221 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.024,
-   "step": "transfer follow 222 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.025,
-   "step": "transfer follow 223 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.025,
-   "step": "transfer follow 224 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.025,
-   "step": "transfer follow 225 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.021,
-   "step": "transfer follow 226 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.023,
-   "step": "transfer follow 227 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.025,
-   "step": "transfer follow 228 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.024,
-   "step": "transfer follow 229 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.028,
-   "step": "transfer follow 230 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.035,
-   "step": "transfer follow 231 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.024,
-   "step": "transfer follow 232 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.025,
-   "step": "transfer follow 233 0"
-  },
-  {
-   "ok": true,
-   "seconds": 0.029,
+   "seconds": 0.296,
    "step": "setSnapTime off"
   },
   {
    "ok": true,
-   "seconds": 5.117,
+   "seconds": 5.089,
    "step": "b follows"
   },
   {
    "ok": true,
-   "seconds": 4.31,
+   "seconds": 0.5,
    "step": "create-snapshot --blocks a"
   },
   {
    "ok": true,
-   "seconds": 0.405,
+   "seconds": 0.128,
    "step": "create-snapshot --blocks b"
   },
   {
    "ok": true,
-   "seconds": 0.451,
+   "seconds": 0.076,
    "step": "create-snapshot a (no block log)"
   },
   {
    "ok": true,
-   "seconds": 0.183,
+   "seconds": 0.124,
    "step": "state-dump a"
   },
   {
    "ok": true,
-   "seconds": 0.129,
+   "seconds": 0.075,
    "step": "state-dump b"
   }
  ]

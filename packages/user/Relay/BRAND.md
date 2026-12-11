@@ -16,7 +16,7 @@ to. Both can be displayed".
 | Who sets it | `setNetworkName(name)`, and only the account `branding` itself may send it. That account answers to its owner (`root` on a booted chain). The `Www` package's postinstall sets it once |
 | What it emits | A history event, `networkNameChanged`. No merkle event: nothing of it can be proven to another chain today |
 | Is `branding` on every chain | NO. It is in DevDefault, ProdDefault and PrivDefault. It is not in Minimal or TestDefault (the tester's set). So this is a REQUIREMENT TO STATE, as it is for `relay`: a chain that wants a name on other chains runs the Branding service under the account `branding`. A chain without it proves no name and its channels stay unnamed |
-| The logo | A file of `branding`'s site (`/network_logo`), at most 32 KiB, set through the plugin. Too large for an event's value. OUT OF SCOPE; its hash could ride in the name event later |
+| The profile | ONE DOCUMENT (pjson, at most 16 KiB) in the chain's content store, which holds the display name, a description, the icon's content id, links: `../Branding/PROFILE.md`. Its content id rides in the name event, so which document is the network's is proven as the name is, and the bytes may be served by anyone |
 
 ## The name event
 
@@ -45,7 +45,7 @@ by gas, so "anyone, any time" would let anyone spend a block's budget.
 | | |
 |---|---|
 | `register(chainId, claim)` | Loses its free `name`. A channel begins UNNAMED |
-| `setName(channel, checkpoint: Option<CheckpointClaim>, events: EventsClaim, serial, time, name)` | Anyone. relay recomputes the leaf itself: emitter `branding`, key `name`, value the pssz of the three; requires it among the claim's leaves, the claim under a checkpoint of THAT channel (as `accept` does) and its digest a claim of the transaction. Refused if the channel holds a name with the same or a higher serial; a `name` longer than an account name (10 bytes) is refused |
+| `setName(channel, checkpoint: Option<CheckpointClaim>, events: EventsClaim, serial, time, name, profile)` | Anyone. relay recomputes the leaf itself: emitter `branding`, key `name`, value the pssz of the three; requires it among the claim's leaves, the claim under a checkpoint of THAT channel (as `accept` does) and its digest a claim of the transaction. Refused if the channel holds a name with the same or a higher serial; a `name` longer than an account name (10 bytes) is refused |
 | What the channel row holds | `name`, `nameSerial`, `nameTime`: from the event's value, nothing of the proof |
 | relay+1 `chains` | `name` (or null), `nameTime`, and `sameName`: the other channels here that hold the same name |
 
@@ -69,7 +69,7 @@ by gas, so "anyone, any time" would let anyone spend a block's budget.
 ## Decided
 
 1. Seven days between emissions on request, and one emission allowed after a change of producers.
-2. The value is `{ serial, time, name }`; relay orders by serial; `time` is shown as "as of".
+2. The value is `{ serial, time, name, profile }` (the profile: the content id of the chain's profile document, 36 bytes, or empty); relay orders by serial; `time` is shown as "as of".
 3. The Branding service is a STATED REQUIREMENT, a system service under the account `branding`. It is in DevDefault, ProdDefault and PrivDefault today; it was added to no boot set here. A chain without it proves no name.
 4. A `setName` with the same or a lower serial is a no-op, not a failure.
 5. The Branding package depends on the Merkle package. Merkle is in every boot set today (Tokens depends on it), so this adds it nowhere.

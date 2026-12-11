@@ -66,6 +66,24 @@ pub enum DbId {
     #[doc(hidden)]
     PrevAuthServices,
 
+    /// The `events` database of index thread 1
+    /// (`rust/node/psinode-native/INDEX-THREADS.md`). Written only by the
+    /// index services that run on that thread, which see it as their
+    /// standard database and never by this number; read by everything
+    /// else, by this number, as the block before left it.
+    ///
+    /// The number of the database of thread `t` in `indexEvent(gas, t,
+    /// ...)` is `16 + t`, for `t` from 1 to 3 (the owner, 2026-12-09:
+    /// "mapped to fixed indexes that can be opened by thread number").
+    /// [`DbId::events`] and [`DbId::events_thread`] are the one place
+    /// that maps a thread to its database. Thread 0 is the history index
+    /// and its database is [`DbId::WriteOnly`]; 16 is not a database.
+    Events1 = EVENTS_BASE + 1,
+    /// The `events` database of index thread 2.
+    Events2,
+    /// The `events` database of index thread 3.
+    Events3,
+
     /// Data that is not part of consensus
     ///
     /// Only accessible to subjective services during transactions,
@@ -122,9 +140,22 @@ pub enum DbId {
     /// without `authCode`; its id is the chain id. Written and read as
     /// `BlockConfirm` is.
     FirstBlock,
+
+    /// Node records: one row for each block that reveals a delta set
+    ///
+    /// Key: the number of the block whose header has `deltaSet`. Value:
+    /// [`crate::DeltaRevealRecord`]: the headers from that block to one
+    /// the node holds a proof of finality of, and the proof. Kept for
+    /// good (`doc/consensus/delta-set-attestation.md`, rule L1). Written
+    /// and read as `BlockConfirm` is.
+    DeltaReveal,
 }
 
 const BEGIN_INDEPENDENT: u32 = 64;
+/// The number `events0` would have beside `events1..`; it is not a
+/// database of its own (`events0` is `WriteOnly`, 1). The database of
+/// index thread `t` (1 to 3) is `EVENTS_BASE + t`.
+const EVENTS_BASE: u32 = 16;
 const BEGIN_NODE_RECORDS: u32 = 96;
 
 
@@ -145,7 +176,7 @@ impl DbId {
     /// alone, read by privileged services outside blocks.
     pub const BEGIN_NODE_RECORDS: u32 = BEGIN_NODE_RECORDS;
     /// One past the last of the node's record databases.
-    pub const END_NODE_RECORDS: u32 = BEGIN_NODE_RECORDS + 3;
+    pub const END_NODE_RECORDS: u32 = BEGIN_NODE_RECORDS + 4;
 
     /// The database with this number, if there is one.
     pub fn from_u32(value: u32) -> Option<DbId> {
@@ -156,6 +187,9 @@ impl DbId {
             3 => DbId::BlockLog,
             4 => DbId::BlockProof,
             5 => DbId::PrevAuthServices,
+            17 => DbId::Events1,
+            18 => DbId::Events2,
+            19 => DbId::Events3,
             64 => DbId::Subjective,
             65 => DbId::NativeSubjective,
             66 => DbId::Session,
@@ -164,13 +198,41 @@ impl DbId {
             96 => DbId::BlockConfirm,
             97 => DbId::ProducerChange,
             98 => DbId::FirstBlock,
+            99 => DbId::DeltaReveal,
             _ => return None,
         })
     }
 
     /// Whether the database is part of a chain revision.
     pub fn is_chain_database(self) -> bool {
-        (self as u32) < Self::NUM_CHAIN_DATABASES
+        (self as u32) < Self::NUM_CHAIN_DATABASES || self.events_thread().is_some()
+    }
+
+    /// How many index threads, and so `events` databases, a chain has:
+    /// `events0` to `events3`.
+    pub const NUM_INDEX_THREADS: u32 = 4;
+
+    /// The `events` database of index thread `thread`. THE mapping from a
+    /// thread to its database (with [`DbId::events_thread`]).
+    pub fn events(thread: u32) -> Option<DbId> {
+        Some(match thread {
+            0 => DbId::WriteOnly,
+            1 => DbId::Events1,
+            2 => DbId::Events2,
+            3 => DbId::Events3,
+            _ => return None,
+        })
+    }
+
+    /// The index thread whose `events` database this is.
+    pub fn events_thread(self) -> Option<u32> {
+        Some(match self {
+            DbId::WriteOnly => 0,
+            DbId::Events1 => 1,
+            DbId::Events2 => 2,
+            DbId::Events3 => 3,
+            _ => return None,
+        })
     }
 
     /// Whether the database is one of the node's records.

@@ -73,6 +73,8 @@ pub enum Message {
     RequestRoutes(RequestRoutesMessage),
     Hello(HelloRequest),
     Block(BlockMessage),
+    /// Type 47 (`doc/consensus/block-sections.md`, section 12).
+    BlockParts(BlockPartsMessage),
     Confirm(SignedMessage<ConfirmMessage>),
     RequestVoteRequest(SignedMessage<RequestVoteRequest>),
     RequestVoteResponse(SignedMessage<RequestVoteResponse>),
@@ -86,13 +88,15 @@ pub enum Message {
     SnapshotVerify(SnapshotVerifyMessage),
     /// Type 46 (`doc/consensus/leaving.md`).
     Leave(SignedMessage<LeaveMessage>),
+    DeltaCommit(DeltaCommitMessage),
+    DeltaReveal(DeltaRevealMessage),
     /// Type 64. Reached only through a [`RoutingEnvelope`].
     WasmProducer(SignedMessage<WasmProducerMessage>),
 }
 
 /// The types of the native dispatch table, in ascending order.
-pub const NATIVE_MESSAGE_TYPES: [u8; 20] = [
-    1, 3, 4, 5, 6, 32, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 64,
+pub const NATIVE_MESSAGE_TYPES: [u8; 23] = [
+    1, 3, 4, 5, 6, 32, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 64,
 ];
 
 /// A message of the `x-peers` service.
@@ -150,7 +154,9 @@ fn body<T>(type_: u8, bytes: &[u8]) -> Result<T, DecodeError>
 where
     T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>,
 {
-    psio::from_pssz::<T>(bytes).map_err(|error| DecodeError::Malformed { type_, error })
+    // Exactly the packing of the message (`psibase::exact_pssz`): what a
+    // node signs, hashes and hands on has one byte string.
+    psibase::exact_pssz::<T>(bytes).map_err(|error| DecodeError::Malformed { type_, error })
 }
 
 /// Decodes a frame with the native dispatch table, whatever its type: this
@@ -181,6 +187,9 @@ pub fn decode_native(frame: &[u8]) -> Result<Option<Message>, DecodeError> {
         44 => Message::BlockHeader(body(type_, rest)?),
         45 => Message::SnapshotVerify(body(type_, rest)?),
         46 => Message::Leave(body(type_, rest)?),
+        48 => Message::DeltaCommit(body(type_, rest)?),
+        49 => Message::DeltaReveal(body(type_, rest)?),
+        47 => Message::BlockParts(body(type_, rest)?),
         64 => Message::WasmProducer(body(type_, rest)?),
         _ => return Ok(None),
     }))
@@ -236,6 +245,9 @@ impl Message {
             Message::BlockHeader(_) => 44,
             Message::SnapshotVerify(_) => 45,
             Message::Leave(_) => 46,
+            Message::DeltaCommit(_) => 48,
+            Message::DeltaReveal(_) => 49,
+            Message::BlockParts(_) => 47,
             Message::WasmProducer(_) => 64,
         }
     }
@@ -265,6 +277,7 @@ impl Message {
             Message::RequestRoutes(_) => "RequestRoutesMessage",
             Message::Hello(_) => "HelloRequest",
             Message::Block(_) => "BlockMessage",
+            Message::BlockParts(_) => "BlockPartsMessage",
             Message::Confirm(_) => "ConfirmMessage",
             Message::RequestVoteRequest(_) => "RequestVoteRequest",
             Message::RequestVoteResponse(_) => "RequestVoteResponse",
@@ -277,6 +290,8 @@ impl Message {
             Message::BlockHeader(_) => "BlockHeaderMessage",
             Message::SnapshotVerify(_) => "SnapshotVerifyMessage",
             Message::Leave(_) => "LeaveMessage",
+            Message::DeltaCommit(_) => "DeltaCommitMessage",
+            Message::DeltaReveal(_) => "DeltaRevealMessage",
             Message::WasmProducer(_) => "WasmProducerMessage",
         }
     }
@@ -291,6 +306,7 @@ impl Message {
             Message::RequestRoutes(m) => serialize_unsigned_message(m),
             Message::Hello(m) => serialize_unsigned_message(m),
             Message::Block(m) => serialize_unsigned_message(m),
+            Message::BlockParts(m) => serialize_unsigned_message(m),
             Message::Confirm(m) => serialize_signed_message(m),
             Message::RequestVoteRequest(m) => serialize_signed_message(m),
             Message::RequestVoteResponse(m) => serialize_signed_message(m),
@@ -303,6 +319,8 @@ impl Message {
             Message::BlockHeader(m) => serialize_unsigned_message(m),
             Message::SnapshotVerify(m) => serialize_unsigned_message(m),
             Message::Leave(m) => serialize_signed_message(m),
+            Message::DeltaCommit(m) => serialize_unsigned_message(m),
+            Message::DeltaReveal(m) => serialize_unsigned_message(m),
             Message::WasmProducer(m) => serialize_signed_message(m),
         }
     }
@@ -318,6 +336,7 @@ impl Message {
             Message::RequestRoutes(m) => m.log_string(),
             Message::Hello(m) => m.log_string(),
             Message::Block(m) => m.log_string(),
+            Message::BlockParts(m) => m.log_string(),
             Message::Confirm(m) => m.log_string(),
             Message::RequestVoteRequest(m) => m.log_string(),
             Message::RequestVoteResponse(m) => m.log_string(),
@@ -330,6 +349,8 @@ impl Message {
             Message::BlockHeader(m) => m.log_string(),
             Message::SnapshotVerify(m) => m.log_string(),
             Message::Leave(m) => m.log_string(),
+            Message::DeltaCommit(m) => m.log_string(),
+            Message::DeltaReveal(m) => m.log_string(),
             Message::WasmProducer(m) => m.log_string(),
         }
     }

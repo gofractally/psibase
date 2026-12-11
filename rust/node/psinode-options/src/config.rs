@@ -280,6 +280,7 @@ impl PsinodeConfig {
         ];
         OPTS.contains(&name)
             || crate::options::THREAD_OPTIONS.contains(&name)
+            || crate::options::BLOCK_OPTIONS.contains(&name)
             || name.starts_with("logger.")
             || name.starts_with("service.")
     }
@@ -363,6 +364,10 @@ impl PsinodeConfig {
         // Plan T32: the thread options of psinode-rs are the operator's
         // and are not in the host configuration either.
         for key in crate::options::THREAD_OPTIONS {
+            file.keep("", key);
+        }
+        // Whether the node takes blocks with their proofs: the operator's too.
+        for key in crate::options::BLOCK_OPTIONS {
             file.keep("", key);
         }
         self.loggers.to_config(file).map_err(e)

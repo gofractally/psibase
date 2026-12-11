@@ -24,7 +24,7 @@ include(ExternalProject)
 file(GLOB common-misc-resources LIST_DIRECTORIES false ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/CommonApi/common/resources/*)
 
 add_custom_target(YarnInstall
-    COMMAND cd ${CMAKE_CURRENT_SOURCE_DIR}/packages && yarn --version && yarn
+    COMMAND cd ${CMAKE_CURRENT_SOURCE_DIR} && yarn --version && yarn
     COMMENT "Installing yarn dependencies"
     BUILD_ALWAYS 1
 )
@@ -54,6 +54,7 @@ set(UI_PROJECTS
     user/Ipfs/ui:Ipfs_js
     user/AppStore/ui:AppStore_js
     user/Bridge/ui:Bridge_js
+    user/Relay/ui:Relay_js
     user/Contacts/ui:Contacts_js
     system/VirtualServer/ui:VServer_js
     user/Profiles/ui:Profiles_js
@@ -62,7 +63,7 @@ set(UI_PROJECTS
     user/Cli/ui:Cli_js
     user/Home/ui:Home_js
     user/Vault/ui:Vault_js
-    user/BtcWallet/ui:BtcWallet_js
+    ../apps/btc-wallet/site:BtcWallet_js
     user/CommonApi/common/packages/plugin-tester/ui:PluginTester_js
     user/Explorer/ui:Explorer_js
     user/Identity/ui:Identity_js

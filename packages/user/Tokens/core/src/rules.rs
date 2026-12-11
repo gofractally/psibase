@@ -1628,12 +1628,14 @@ enum Key {
     FileSize(Hash),
     /// The id of the transaction, for a waiting transfer's tag.
     Transaction,
+    /// The day of the block, for a token's totals.
+    Day,
 }
 
 impl Key {
     /// A row of the service's own tables.
     fn is_row(&self) -> bool {
-        !matches!(self, Key::AccountExists(_) | Key::Asks(..) | Key::FileSize(_) | Key::Transaction)
+        !matches!(self, Key::AccountExists(_) | Key::Asks(..) | Key::FileSize(_) | Key::Transaction | Key::Day)
     }
 }
 
@@ -1750,6 +1752,10 @@ impl Ledger for Counting<'_> {
     fn now(&self) -> u32 {
         self.l.now()
     }
+    fn day(&self) -> u16 {
+        self.read(Key::Day);
+        self.l.day()
+    }
     fn ask(&mut self, issuer: Account, token: Tid, question: &Ask) -> Result<Reply> {
         // THE INVARIANT, counted: nothing was written before the call.
         assert!(self.writes.is_empty(), "written before the issuer was asked: {:?}", self.writes);
@@ -1849,44 +1855,52 @@ fn each_case_reads_and_writes_what_the_design_says() {
         l.check(t);
     };
     // A transfer that lands, balance to balance: the token's record
-    // (every transfer reads it, once) and the two rows.
-    case(&mut l, "lands", TRUSTEE, transfer(t, own(TRUSTEE), own(BEN), 5, 0), (3, 2, 0));
+    // (every transfer reads it, once) and the two rows. THE RECORD IS
+    // WRITTEN TOO, by every movement that counts toward the token's
+    // totals (`crate::stats`, gofractally/psibase#2470): one write more,
+    // and the day of the block is asked for (counted here among the
+    // calls; on chain it is one read of the chain's status row).
+    case(&mut l, "lands", TRUSTEE, transfer(t, own(TRUSTEE), own(BEN), 5, 0), (3, 3, 1));
     // One that waits: the sender's row, the receiver's (to learn that it
     // asks), the temporary escrow's; the receiver's is not written.
     l.push(BEN, &Action::SetState { token: t, state: State::Ask }).unwrap();
-    case(&mut l, "waits: the send", TRUSTEE, transfer(t, own(TRUSTEE), own(BEN), 5, 0), (4, 2, 1));
+    case(&mut l, "waits: the send", TRUSTEE, transfer(t, own(TRUSTEE), own(BEN), 5, 0), (4, 3, 2));
     let waiting = rested(&l);
     case(&mut l, "waits: accepted", BEN, transfer(t, waiting, own(BEN), 5, 0), (3, 2, 0));
     l.push(TRUSTEE, &transfer(t, own(TRUSTEE), own(BEN), 5, 0)).unwrap();
     let waiting = rested(&l);
-    case(&mut l, "waits: refused", BEN, transfer(t, waiting, own(TRUSTEE), 5, 0), (3, 2, 0));
+    case(&mut l, "waits: refused", BEN, transfer(t, waiting, own(TRUSTEE), 5, 0), (3, 3, 1));
     l.push(TRUSTEE, &transfer(t, own(TRUSTEE), own(BEN), 5, 0)).unwrap();
     let waiting = rested(&l);
-    case(&mut l, "waits: cancelled", TRUSTEE, transfer(t, waiting, own(TRUSTEE), 5, 0), (3, 2, 0));
+    case(&mut l, "waits: cancelled", TRUSTEE, transfer(t, waiting, own(TRUSTEE), 5, 0), (3, 3, 1));
     // Mint and burn: the token's record, its totals and one balance;
-    // the totals and the balance are written, THE RECORD IS NOT; nobody
-    // is asked.
-    case(&mut l, "mint", ISSUER, Action::Mint { token: t, amount: 5, memo: String::new() }, (3, 2, 0));
-    case(&mut l, "burn", BEN, Action::Burn { token: t, amount: 5, memo: String::new() }, (3, 2, 0));
+    // the totals and the balance are written. A mint into the issuer's
+    // own balance is in no total: THE RECORD IS NOT WRITTEN by it (but
+    // on the first of a day, or where the issuer's balance was empty);
+    // the day is asked for, since what was issued is in the day's
+    // event. A holder's burn is a transfer to the issuer's retired
+    // address: counted, the record written.
+    case(&mut l, "mint", ISSUER, Action::Mint { token: t, amount: 5, memo: String::new() }, (3, 2, 1));
+    case(&mut l, "burn", BEN, Action::Burn { token: t, amount: 5, memo: String::new() }, (3, 3, 1));
     assert!(written_by(&mut l, ISSUER, &Action::Mint { token: t, amount: 1, memo: String::new() }).iter().all(|k| !matches!(k, Key::Token(_))));
     // Billing's fuel: bought (the escrow opens on the offer: one get
     // more, once), bought again, settled by its trustee, refunded.
     let fuel = Addr::escrow(TRUSTEE, BEN, ONE_WAY_IN);
-    case(&mut l, "fuel: the first purchase", BEN, transfer(t, own(BEN), fuel, 50, 0), (4, 2, 0));
-    case(&mut l, "fuel: a purchase", BEN, transfer(t, own(BEN), fuel, 50, 0), (3, 2, 0));
-    case(&mut l, "fuel: settlement", TRUSTEE, transfer(t, fuel, own(TRUSTEE), 7, 0), (3, 2, 0));
-    case(&mut l, "fuel: a refund", TRUSTEE, transfer(t, own(TRUSTEE), fuel, 2, 0), (3, 2, 0));
+    case(&mut l, "fuel: the first purchase", BEN, transfer(t, own(BEN), fuel, 50, 0), (4, 3, 1));
+    case(&mut l, "fuel: a purchase", BEN, transfer(t, own(BEN), fuel, 50, 0), (3, 3, 1));
+    case(&mut l, "fuel: settlement", TRUSTEE, transfer(t, fuel, own(TRUSTEE), 7, 0), (3, 3, 1));
+    case(&mut l, "fuel: a refund", TRUSTEE, transfer(t, own(TRUSTEE), fuel, 2, 0), (3, 3, 1));
     // A deposit into an exchange balance that exists, and a fill between
     // two of them.
     let mine = Addr::escrow(TRUSTEE, BEN, LONG_LIVED);
     let theirs = Addr::escrow(TRUSTEE, STRANGER, LONG_LIVED);
     l.push(BEN, &transfer(t, own(BEN), mine, 10, 0)).unwrap();
     l.push(STRANGER, &transfer(t, own(STRANGER), theirs, 10, 0)).unwrap();
-    case(&mut l, "deposit", BEN, transfer(t, own(BEN), mine, 5, 0), (3, 2, 0));
-    case(&mut l, "fill", TRUSTEE, transfer(t, mine, theirs, 5, 0), (3, 2, 0));
+    case(&mut l, "deposit", BEN, transfer(t, own(BEN), mine, 5, 0), (3, 3, 1));
+    case(&mut l, "fill", TRUSTEE, transfer(t, mine, theirs, 5, 0), (3, 3, 1));
     // The issuer by its right (what recall was): the token row too.
-    case(&mut l, "the issuer takes", ISSUER, transfer(t, mine, Addr::retired(ISSUER), 5, 0), (3, 2, 0));
-    case(&mut l, "the issuer moves", ISSUER, transfer(t, mine, theirs, 1, 0), (3, 2, 0));
+    case(&mut l, "the issuer takes", ISSUER, transfer(t, mine, Addr::retired(ISSUER), 5, 0), (3, 3, 1));
+    case(&mut l, "the issuer moves", ISSUER, transfer(t, mine, theirs, 1, 0), (3, 3, 1));
     // What is not a transfer.
     // (The token's record, as every action reads it: a cancelled token
     // takes none. And the balance row.)
@@ -1924,13 +1938,13 @@ fn each_case_reads_and_writes_what_the_design_says() {
         case(&mut l, "accept, the issuer asked: continue", TRUSTEE, Action::Accept { token: p }, (6, 1, 1));
         // A transfer: the record, the call, then the built-in from its
         // first read (the record and the two rows).
-        case(&mut l, "proxied transfer: continue", ISSUER, transfer(p, own(ISSUER), own(BEN), 5, 0), (4, 2, 1));
+        case(&mut l, "proxied transfer: continue", ISSUER, transfer(p, own(ISSUER), own(BEN), 5, 0), (4, 3, 2));
         l.issuer_services.insert(ISSUER, Handler::new(|_, _, _| Ok(Reply::Handled(0))));
         case(&mut l, "proxied transfer: handled", ISSUER, transfer(p, own(ISSUER), own(BEN), 5, 0), (1, 0, 1));
         case(&mut l, "accept, the issuer asked: handled", STRANGER, Action::Accept { token: p }, (3, 0, 1));
         // A base action asks nobody.
         let base = Action::BaseTransfer { token: p, from: own(BEN), to: own(ISSUER), amount: 1, memo: String::new(), data: Vec::new(), flags: 0, terms: 0 };
-        case(&mut l, "baseTransfer", ISSUER, base, (3, 2, 0));
+        case(&mut l, "baseTransfer", ISSUER, base, (3, 3, 1));
         case(&mut l, "setProxies", ISSUER, Action::SetProxies { token: p, proxies: proxy::READ }, (1, 1, 0));
         // Cancelling: the record, read and written. Sweeping: the
         // record, the totals and each row named; a row with funds is
@@ -1962,9 +1976,9 @@ fn each_case_reads_and_writes_what_the_design_says() {
     case(&mut l, "create", BEN, Action::Create { precision: 1, max_issued: 5, flags: 0, may_proxy: 0 }, (1, 4, 0));
     l.push(BEN, &transfer(t, own(BEN), own(VSERVER), 5, 0)).unwrap();
     let held = rested(&l);
-    case(&mut l, "the first claim", VSERVER, transfer(t, held, own(VSERVER), 5, 0), (3, 2, 0));
+    case(&mut l, "the first claim", VSERVER, transfer(t, held, own(VSERVER), 5, 0), (3, 3, 0));
     l.push(VSERVER, &Action::SetState { token: t, state: State::Accept }).unwrap();
-    case(&mut l, "lands, on one who accepted", BEN, transfer(t, own(BEN), own(VSERVER), 5, 0), (3, 2, 0));
+    case(&mut l, "lands, on one who accepted", BEN, transfer(t, own(BEN), own(VSERVER), 5, 0), (3, 3, 1));
     // (The token row, the offer, and the trustee's own balance: a
     // trustee holds only a token it has accepted.)
     case(&mut l, "setOffer", BEN, Action::SetOffer { token: t, kind: 50, terms: Some(terms::DEFAULT) }, (3, 1, 0));
@@ -1981,6 +1995,7 @@ fn each_case_reads_and_writes_what_the_design_says() {
 #[test]
 fn no_key_is_read_twice_and_no_row_written_twice_in_any_action() {
     let mut accepted = 0;
+    let mut foretold_count = [0usize; 3];
     let mut transfers_reading_the_token = 0;
     for seed in 1..=120u64 {
         let mut r = Rng(seed * 0x9E37_79B9_7F4A_7C15);
@@ -2011,8 +2026,44 @@ fn no_key_is_read_twice_and_no_row_written_twice_in_any_action() {
                 Some(chosen) => chosen,
                 None => random_action(&mut r, &CAST, &tokens),
             };
+            // WHAT `can_receive` SAYS BEFORE IS WHAT THE TRANSFER DOES: for
+            // a transfer its `from`'s trustee sends, by the built-in rule,
+            // stating no terms and not asking to wait.
+            let foretold = match &action {
+                Action::Transfer { token, from, to, flags: 0, terms: 0, .. }
+                    if sender == from.trustee && l.token(*token).is_some_and(|t| t.proxies & proxy::TRANSFER == 0) =>
+                {
+                    let before = l.state.clone();
+                    let said = crate::actions::can_receive(&mut l, *token, from, to);
+                    assert!(before == l.state, "can_receive changed something");
+                    Some((said, *to))
+                }
+                _ => None,
+            };
             // (`counted` fails on a key read twice.)
             let (result, gets, writes, _) = counted(&mut l, sender, &action);
+            if let Some((said, to)) = foretold {
+                use crate::actions::receive;
+                foretold_count[said as usize] += 1;
+                match &result {
+                    Ok(_) => {
+                        let at = l.events.iter().rev().find_map(|(_, e)| match e {
+                            Event::Transferred { to, .. } => Some(*to),
+                            _ => None,
+                        });
+                        let did = if at == Some(to) { receive::LANDS } else { receive::WAITS };
+                        assert_eq!(said, did, "{action:?}: can_receive said {said}");
+                        if did == receive::WAITS {
+                            assert_eq!(at.map(|a| a.kind), Some(kind::PENDING));
+                        }
+                    }
+                    // What may fail though it would arrive: the leaving.
+                    Err(_) => {}
+                }
+                if said == receive::FAILS {
+                    assert!(result.is_err(), "{action:?}: can_receive said it fails");
+                }
+            }
             if let Ok(done) = result {
                 accepted += 1;
                 tokens.extend(done.filter(|_| tokens.len() < 4));
@@ -2040,5 +2091,47 @@ fn no_key_is_read_twice_and_no_row_written_twice_in_any_action() {
         }
     }
     assert!(accepted > 10_000, "only {accepted} actions were accepted");
+    assert!(foretold_count.iter().all(|n| *n > 50), "can_receive was asked {foretold_count:?} (fails, lands, waits)");
     let _ = transfers_reading_the_token;
+}
+
+
+// `canReceive` (the guide to paying, PAY-12): what a transfer would do on
+// arriving, asked before it is sent. It answers for the arrival alone.
+#[test]
+fn can_receive_says_what_arriving_would_do_and_changes_nothing() {
+    use crate::actions::{can_receive, receive};
+    let (mut l, t) = world();
+    let said = |l: &mut MemLedger, from: Addr, to: Addr| can_receive(l, t, &from, &to);
+    let before = l.state.clone();
+    let esc = |trustee: Account, beneficiary: Account, kind: u8| Addr { trustee, beneficiary, kind, tag: 0 };
+    // An account that has not accepted the token: it waits.
+    assert_eq!(said(&mut l, own(TRUSTEE), own(VSERVER)), receive::WAITS);
+    // A name that is nobody's: it fails.
+    assert_eq!(said(&mut l, own(TRUSTEE), own(NOBODY)), receive::FAILS);
+    // A token that does not exist, the same address twice: it fails.
+    assert_eq!(can_receive(&mut l, t + 100, &own(TRUSTEE), &own(BEN)), receive::FAILS);
+    assert_eq!(said(&mut l, own(BEN), own(BEN)), receive::FAILS);
+    // Accepted, and strangers' deposits wait (the state an account starts in).
+    assert_eq!(said(&mut l, own(TRUSTEE), own(EXCHANGE)), receive::WAITS);
+    // It says nothing of whether the funds may leave: the exchange holds
+    // nothing, and the answer is for the arrival.
+    assert_eq!(said(&mut l, own(EXCHANGE), own(TRUSTEE)), receive::LANDS);
+    assert_eq!(l.state, before, "can_receive changed something");
+    assert_eq!(l.push(EXCHANGE, &transfer(t, own(EXCHANGE), own(TRUSTEE), 1, 0)), Err(Error::Insufficient));
+    for (state, answer) in [(State::Accept, receive::LANDS), (State::Reject, receive::FAILS), (State::Ask, receive::WAITS)] {
+        l.push(STRANGER, &Action::SetState { token: t, state }).unwrap();
+        assert_eq!(said(&mut l, own(TRUSTEE), own(STRANGER)), answer, "{state:?}");
+        // What it says is what the transfer then does.
+        let sent = l.push(TRUSTEE, &transfer(t, own(TRUSTEE), own(STRANGER), 1, 0));
+        assert_eq!(sent.is_err(), answer == receive::FAILS, "{state:?}");
+        // What the account held as trustee comes back whatever it said.
+        assert_eq!(said(&mut l, esc(STRANGER, BEN, 40), own(STRANGER)), receive::LANDS);
+        // A trustee's deposit into an escrow of its own always lands: no
+        // offer, and the beneficiary's state is not asked.
+        assert_eq!(said(&mut l, own(TRUSTEE), esc(TRUSTEE, STRANGER, 41)), receive::LANDS);
+    }
+    // An escrow nobody offered, paid into by somebody else: it fails.
+    assert_eq!(said(&mut l, own(BEN), esc(TRUSTEE, STRANGER, 42)), receive::FAILS);
+    let _ = before;
 }

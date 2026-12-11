@@ -1,0 +1,64 @@
+<!doctype html>
+<!--
+    "Which network is this?": https://relay.<network>/offer.html
+
+    The relay app's page of ANOTHER network opens this in a window to
+    connect this network there (src/lib/talk.ts). It answers with this
+    network's own public word of who its block producers are and what it
+    calls itself, each with its proof, and is closed by the page that
+    asked: nothing is signed for that and nobody need be signed in.
+
+    The same page may then ask to be connected HERE too ("connect"), for a
+    person with an account on both networks: this window shows what the
+    asking network says of itself and one button, Connect, which is this
+    network's relay app's own transaction, signed by the account signed in
+    here. Nothing is read from the address; who asks is the origin the
+    browser names.
+-->
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="psibase-plugins" content="host-only" />
+        <title>Networks</title>
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230f766e'/%3E%3C/svg%3E" />
+        <style>
+            :root { color-scheme: light dark; font: 16px/1.45 system-ui, sans-serif; }
+            body { margin: 0; padding: 24px; overflow-wrap: anywhere; }
+            main { max-width: 28rem; margin: 0 auto; text-align: center; }
+            .big { font-size: 1.2rem; font-weight: 700; margin: 0 0 8px; }
+            .note { opacity: 0.75; font-size: 0.9rem; margin: 6px 0; }
+            .bad { color: #b00020; }
+            .name { font-size: 1.35rem; font-weight: 700; margin: 14px 0 2px; }
+            .mono { font-family: ui-monospace, monospace; font-size: 0.95rem; margin: 4px 0; }
+            .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 14px; }
+            button { font: inherit; padding: 9px 18px; border-radius: 10px; border: 1px solid currentColor; background: transparent; color: inherit; cursor: pointer; }
+            button.primary { background: #0f766e; border-color: #0f766e; color: #fff; }
+            button:disabled { opacity: 0.5; cursor: default; }
+            .keep { display: flex; gap: 8px; align-items: flex-start; text-align: left; font-size: 0.9rem; margin: 14px auto 0; max-width: 24rem; }
+        </style>
+    </head>
+    <body>
+        <main>
+            <p class="big" id="what" data-testid="offer-what"></p>
+            <p class="note" id="note" data-testid="offer-note"></p>
+            <!-- Another network asks to be connected here too: what it says of itself, and one press. -->
+            <section id="ask" hidden>
+                <p class="name" id="ask-name" data-testid="offer-name"></p>
+                <p class="note" id="ask-description" data-testid="offer-description"></p>
+                <p class="mono" id="ask-address" data-testid="offer-address"></p>
+                <p class="note" id="ask-secured" data-testid="offer-secured"></p>
+                <label class="keep" id="ask-keep-row" hidden>
+                    <input type="checkbox" id="ask-keep" data-testid="offer-keep" checked />
+                    <span id="ask-keep-text"></span>
+                </label>
+                <div class="actions">
+                    <button class="primary" id="ask-connect" data-testid="offer-connect" hidden>Connect</button>
+                    <button class="primary" id="ask-signin" data-testid="offer-sign-in" hidden>Sign in</button>
+                </div>
+                <p class="note bad" id="ask-bad" data-testid="offer-bad" role="alert"></p>
+            </section>
+        </main>
+        <script type="module" src="/src/offer/main.ts"></script>
+    </body>
+</html>

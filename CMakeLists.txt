@@ -904,8 +904,12 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Relay.psi
     PATH packages/user/Relay
     TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ClientPlugins
+    DEPENDS ${Relay_js_DEP}
 )
+# Its site holds its page (packages/user/Relay/ui: the networks this one is
+# connected to) and its client plugin. cargo_psibase_package takes ONE value
+# after DEPENDS, as for the Bridge below.
+add_dependencies(Relay_ext ClientPlugins)
 
 # A test service that sends and receives relay messages: in the package
 # index, so that a test chain can install it; in no default set.
@@ -1365,8 +1369,8 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Bitcoin wallet: your keys stay in the vault"
     SERVICE btcwallet
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/BtcWallet/ui/dist/*  /
-        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/BtcWallet/postinstall.json
+        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/apps/btc-wallet/site/dist/*  /
+        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/apps/btc-wallet/postinstall.json
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
     DEPENDS ${BtcWallet_js_DEP}
 )

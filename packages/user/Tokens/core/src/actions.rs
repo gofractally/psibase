@@ -16,6 +16,7 @@
 
 use crate::events::{Audience, Event};
 use crate::name::TokenName;
+use crate::stats::{self, Stats};
 use crate::ledger::{claimable, Addr, Ask, IconType, Ledger, Reply, Row, Token, Totals};
 use crate::{
     flag, kind, orders, proxy, terms, token_flag, Account, Amount, Error, Hash, Holder, Result, State, Tid,
@@ -358,11 +359,19 @@ impl<'a, L: Ledger> Work<'a, L> {
     /// Writes what changed: the rows in the order they were first looked
     /// for, then the token's totals. A row that is empty by the removal rule
     /// (`Row::is_empty`) is removed.
-    fn finish(self) {
+    ///
+    /// Gives how many more accounts hold the token now (fewer: negative):
+    /// an own balance that went from nothing to something, or back.
+    fn finish(self) -> i32 {
+        let mut holders = 0;
         for slot in &self.rows {
             let now = slot.now.filter(|row| !row.is_empty(&slot.addr));
             if now != slot.was {
                 self.l.set_row(self.token, &slot.addr, now.as_ref(), slot.was.is_some());
+            }
+            if slot.addr.is_own() {
+                let (had, has) = (slot.was.is_some_and(|r| r.amount > 0), now.is_some_and(|r| r.amount > 0));
+                holders += has as i32 - had as i32;
             }
         }
         if self.totals_changed {
@@ -370,6 +379,48 @@ impl<'a, L: Ledger> Work<'a, L> {
                 self.l.set_totals(self.token, Some(totals));
             }
         }
+        holders
+    }
+}
+
+/// THE TOKEN'S TOTALS AFTER A MOVEMENT (`crate::stats`): the record is
+/// written once, where the movement counts or the number of holders
+/// changed, and at the first counted movement of a new day the totals of
+/// the day that closed are put into one event.
+fn count<L: Ledger>(l: &mut L, record: &Token, from: &Addr, to: &Addr, amount: Amount, holders: i32) {
+    let what = stats::counted(from, to);
+    // (Issued or retired by this movement: the supply's two totals are
+    // in the day's event too.)
+    let (issues, retires) = (from.kind == kind::UNISSUED, to.kind == kind::RETIRED);
+    if what == stats::Counted::No && holders == 0 && !issues && !retires {
+        return;
+    }
+    let mut t = *record;
+    if what != stats::Counted::No || issues || retires {
+        let today = l.day();
+        if let Some((day, closed)) = t.stats.add(what, amount, today, issues || retires) {
+            // What was issued and retired by the close of that day: the
+            // token's totals, less this movement's own part.
+            let now = l.totals(t.id);
+            l.emit(
+                Audience::Public,
+                Event::DayClosed {
+                    token: t.id,
+                    day,
+                    transfers: closed.transfers,
+                    volume: closed.volume,
+                    moves: closed.moves,
+                    moved: closed.moved,
+                    holders: closed.holders,
+                    issued: now.issued - if issues { amount } else { 0 },
+                    retired: now.retired - if retires { amount } else { 0 },
+                },
+            );
+        }
+    }
+    t.stats.holders = t.stats.holders.saturating_add_signed(holders);
+    if t.stats != record.stats {
+        l.set_token(&t);
     }
 }
 
@@ -422,6 +473,7 @@ fn create<L: Ledger>(
         max_issued,
         symbol: 0,
         cancelled: 0,
+        stats: Stats::default(),
     });
     l.set_totals(id, Some(&Totals::default()));
     l.list_issued(sender, id);
@@ -522,14 +574,84 @@ fn arrive<L: Ledger>(
     flags: u8,
     expect: u8,
 ) -> Result<Dest> {
-    let wait = flags & flag::WAIT != 0;
+    if let Some(dest) = arrive_at(w, sender, from, to, flags & flag::WAIT != 0, expect)? {
+        return Ok(dest);
+    }
+    // It waits: the sender holds it for the receiver, in a temporary
+    // escrow of its own.
+    let account = to.trustee;
+    let mut about = Vec::with_capacity(96 + memo.len() + data.len());
+    for a in [from, to] {
+        about.extend_from_slice(&a.trustee.to_le_bytes());
+        about.extend_from_slice(&a.beneficiary.to_le_bytes());
+        about.push(a.kind);
+        about.extend_from_slice(&a.tag.to_le_bytes());
+    }
+    about.extend_from_slice(&w.token.to_le_bytes());
+    // The amount too: two transfers in one transaction that differ
+    // only in it are two transfers, each to be taken or sent back by
+    // itself.
+    about.extend_from_slice(&amount.to_le_bytes());
+    about.push(memo.len() as u8);
+    about.extend_from_slice(memo.as_bytes());
+    about.extend_from_slice(data);
+    let tag = w.l.pending_tag(&about);
+    let waiting = Addr::tagged(sender, account, kind::PENDING, tag);
+    let j = w.slot(&waiting);
+    // (One alike in everything in this transaction, frozen since.)
+    if w.rows[j].now.is_some_and(|r| r.orders & orders::FROZEN != 0) {
+        require(!w.freeze_binds(sender), Error::Frozen)?;
+    }
+    Ok(Dest::Row(j, waiting, terms::WAITING))
+}
+
+/// WHAT `canReceive` ANSWERS.
+pub mod receive {
+    pub const FAILS: u8 = 0;
+    pub const LANDS: u8 = 1;
+    pub const WAITS: u8 = 2;
+}
+
+/// WHAT A TRANSFER FROM `from` TO `to` WOULD DO ON ARRIVING, as sent by
+/// the trustee of `from`: land, wait or fail ([`receive`]). The second
+/// half of the rule and nothing of the first: it says nothing of whether
+/// the funds may leave `from`. Reads; changes nothing; never refuses.
+/// The built-in rule's answer: a token that routes transfers to its
+/// issuer's service is not asked.
+pub fn can_receive<L: Ledger>(l: &mut L, token: Tid, from: &Addr, to: &Addr) -> u8 {
+    let shape = check_addr(from).is_ok()
+        && check_addr(to).is_ok()
+        && from != to
+        && !to.is_pending()
+        && to.kind != kind::UNISSUED;
+    let Some(record) = get_token(l, token).ok().filter(|_| shape) else {
+        return receive::FAILS;
+    };
+    let mut w = Work::new(l, token, Some(record));
+    match arrive_at(&mut w, from.trustee, from, to, false, 0) {
+        Ok(Some(_)) => receive::LANDS,
+        Ok(None) => receive::WAITS,
+        Err(_) => receive::FAILS,
+    }
+}
+
+/// The decision of [`arrive`]: `Some` where the funds land, `None` where
+/// they wait at an account's balance. Reads only.
+fn arrive_at<L: Ledger>(
+    w: &mut Work<L>,
+    sender: Account,
+    from: &Addr,
+    to: &Addr,
+    wait: bool,
+    expect: u8,
+) -> Result<Option<Dest>> {
     if to.kind == kind::RETIRED {
         // Retired: lands, from anyone who could take the funds. The
         // address must name the issuer.
         require(!wait, Error::NoAckHere)?;
         let t = w.tok()?;
         require(to.trustee == t.issuer, Error::BadAddress)?;
-        return Ok(Dest::Retired);
+        return Ok(Some(Dest::Retired));
     }
     let i = w.slot(to);
     let row = w.rows[i].now;
@@ -547,39 +669,15 @@ fn arrive<L: Ledger>(
             // AN ACCOUNT HOLDS A TOKEN ONLY IF IT ACCEPTED IT: its balance
             // row is there. A claim does not accept by itself.
             require(row.is_some(), Error::NotAccepted)?;
-            return Ok(Dest::Row(i, *to, terms::OWN));
+            return Ok(Some(Dest::Row(i, *to, terms::OWN)));
         }
         require(row.is_some() || w.l.account_exists(account), Error::NoSuchAccount)?;
         let arrival = row.map_or(0, |r| r.terms);
         require(arrival & terms::REFUSES == 0, Error::Rejected)?;
         if arrival & terms::ANYONE_DEPOSITS != 0 && !wait {
-            return Ok(Dest::Row(i, *to, terms::OWN));
+            return Ok(Some(Dest::Row(i, *to, terms::OWN)));
         }
-        // It waits: the sender holds it for the receiver, in a temporary
-        // escrow of its own.
-        let mut about = Vec::with_capacity(96 + memo.len() + data.len());
-        for a in [from, to] {
-            about.extend_from_slice(&a.trustee.to_le_bytes());
-            about.extend_from_slice(&a.beneficiary.to_le_bytes());
-            about.push(a.kind);
-            about.extend_from_slice(&a.tag.to_le_bytes());
-        }
-        about.extend_from_slice(&w.token.to_le_bytes());
-        // The amount too: two transfers in one transaction that differ
-        // only in it are two transfers, each to be taken or sent back by
-        // itself.
-        about.extend_from_slice(&amount.to_le_bytes());
-        about.push(memo.len() as u8);
-        about.extend_from_slice(memo.as_bytes());
-        about.extend_from_slice(data);
-        let tag = w.l.pending_tag(&about);
-        let waiting = Addr::tagged(sender, account, kind::PENDING, tag);
-        let j = w.slot(&waiting);
-        // (One alike in everything in this transaction, frozen since.)
-        if w.rows[j].now.is_some_and(|r| r.orders & orders::FROZEN != 0) {
-            require(!w.freeze_binds(sender), Error::Frozen)?;
-        }
-        return Ok(Dest::Row(j, waiting, terms::WAITING));
+        return Ok(None);
     }
     // An escrow cannot acknowledge by hand, and nothing waits forever.
     require(!wait, Error::NoAckHere)?;
@@ -640,7 +738,7 @@ fn arrive<L: Ledger>(
             require(w.right(sender), Error::NoDeposits)?;
         }
     }
-    Ok(Dest::Row(i, *to, opens_with))
+    Ok(Some(Dest::Row(i, *to, opens_with)))
 }
 
 /// THE RULE. Every movement of funds is this function and nothing else.
@@ -748,7 +846,8 @@ fn transfer<L: Ledger>(
         }
     };
     let supply = if w.totals_changed { w.totals } else { None };
-    w.finish();
+    let holders = w.finish();
+    count(l, &record, from, &now_at, amount, holders);
     // For the accounts of the two addresses; and for the issuer of a
     // token that was created letting its issuer see all.
     let seen = Addr::own(record.issuer);

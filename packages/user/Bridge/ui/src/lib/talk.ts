@@ -27,7 +27,7 @@ export type Answer = { bridge: 1; type: "answer"; id: string; ok: boolean; chain
  * the first time: the window answers `want`, and the sending page posts
  * again, the same id, with the proof.
  */
-export type Post = { bridge: 1; type: "post"; id: string; fromChain: string; seq: string; body: string; proof: string | null };
+export type Post = { bridge: 1; type: "post"; id: string; fromChain: string; seq: string; body: string; proof: Uint8Array | null };
 /**
  * Window to sending page, for a transfer handed over without its proof:
  * how many changes of the sending chain's producers the window's chain
@@ -57,6 +57,14 @@ export type Fresh = { bridge: 1; type: "fresh"; id: string };
 export type Posted = { bridge: 1; type: "posted"; id: string; ok: boolean; by: string };
 const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
 export type Message = Ask | Heard | Answer | Post | Want | Posted | Here | Fresh;
+/**
+ * BYTES STAY BYTES between the pages: a proof
+ * crosses from window to window as a `Uint8Array` (a window message copies
+ * one as it is). Nothing here makes text of them.
+ */
+const bytes = (v: unknown, most: number, least = 1): v is Uint8Array => v instanceof Uint8Array && v.length >= least && v.length <= most;
+/** The most a transfer's proof may be (relay's 32 KiB). */
+const MOST_PROOF = 32 * 1024;
 
 const keys = (value: object, ...names: string[]) => Object.keys(value).length === names.length && names.every((name) => name in value);
 
@@ -84,7 +92,7 @@ export const readMessage = (data: unknown): Message | null => {
                 typeof m.seq === "string" &&
                 DIGITS.test(m.seq) &&
                 body(m.body) &&
-                (m.proof === null || (typeof m.proof === "string" && /^[A-Za-z0-9_-]{1,400000}$/.test(m.proof)))
+                (m.proof === null || bytes(m.proof, MOST_PROOF))
                 ? { bridge: 1, type: "post", id: m.id, fromChain: m.fromChain, seq: m.seq, body: m.body, proof: m.proof }
                 : null;
         case "want":

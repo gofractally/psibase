@@ -235,6 +235,8 @@ pub mod service {
             chain: row.chain,
             start: row.start,
             name: row.name,
+            // (The stand-in proves no name event: nothing a chain says of itself.)
+            profile: Vec::new(),
             nameSerial: row.nameSerial,
             nameTime: row.nameTime,
             consensus: row.consensus,

@@ -12,8 +12,9 @@ runs are compared:
 * per module: the exit status, and the tester's own log on standard error
   (`-v`, as CTest runs the modules), up to time stamps and durations.
 
-A case that fails under both testers the same way is equal. Nothing is
-special-cased by name.
+A case that fails under both testers the same way is equal. Four cases are
+allowed by name to have reports that differ, with the same verdict
+(`STORED_BYTES_DIFFER`): they print the size of a block log row.
 
 Some tests are not deterministic themselves (they make keys from the
 system's random numbers, or put the wall clock into a transaction). So the
@@ -44,6 +45,24 @@ import signal
 import subprocess
 import sys
 import time
+
+
+# Cases whose report holds the size of a row of the block log. The stored
+# block is a format and not consensus (doc/consensus/block-sections.md,
+# section 11): the bytes a node stores for a block, and so their number,
+# need not be the same between the two implementations. For exactly these
+# cases the verdict must still be equal; the lines of the report may differ.
+# (Module, case.)
+STORED_BYTES_DIFFER = {
+    ("Explorer-test.wasm", "a block's header, id and sizes"),
+    ("Explorer-test.wasm", "every block of the chain in one query"),
+    # A block of seven 1 MiB transactions: its subjectiveData part (144
+    # bytes) is deflated by the C++ tester's writer and stored as it is by
+    # the Rust tester's, about 80 bytes apart; the C++ number also moves
+    # from run to run with the times in that part.
+    ("Explorer-test.wasm", "pages of large blocks are cut short"),
+    ("Db-test.wasm", "the header of a row is read without its body"),
+}
 
 
 def mirror(build, where):
@@ -266,6 +285,7 @@ def compare_module(module, args, opts, env):
         result["alone"].append(key)
 
     equal, different, varying = 0, [], 0
+    allowed = []
     for key in order:
         cpp = by_name[key].get("cpp")
         cpp2 = by_name[key].get("cpp2")
@@ -296,6 +316,12 @@ def compare_module(module, args, opts, env):
             diff = first_difference(cpp[1], rs[1])
             different.append({"case": key, "cpp": cpp[0], "rs": rs[0],
                               "first": {"line": diff[0], "cpp": diff[1], "rs": diff[2]} if diff else None})
+        elif cpp[1] != rs[1] and (name, key) in STORED_BYTES_DIFFER:
+            # The same verdict; the report differs where the stored
+            # bytes are counted (see STORED_BYTES_DIFFER).
+            diff = first_difference(cpp[1], rs[1])
+            allowed.append({"case": key, "first": {"line": diff[0], "cpp": diff[1], "rs": diff[2]}})
+            equal += 1
         elif cpp[1] != rs[1]:
             diff = first_difference(cpp[1], rs[1])
             different.append({"case": key, "cpp": cpp[0], "rs": rs[0],
@@ -305,6 +331,7 @@ def compare_module(module, args, opts, env):
     result["cases"] = len(order)
     result["equal"] = equal
     result["different"] = different
+    result["allowed"] = allowed
     result["varying"] = varying
     result["status_equal"] = result["runs"]["cpp"]["status"] == result["runs"]["rs"]["status"]
     result.update(compare_logs(cpp_log, cpp2_log, rs_log))
@@ -383,6 +410,9 @@ def main():
                 print(f"        line {first['line']}\n        cpp: {first['cpp'][:300]}\n        rs:  {first['rs'][:300]}")
             elif first:
                 print(f"        {first}")
+        for d in result["allowed"]:
+            print(f"    allowed (the size of a stored block, block-sections.md section 11) {d['case']!r}: "
+                  f"line {d['first']['line']}")
         for tester in ("cpp", "rs"):
             for line in runs[tester].get("last", []):
                 print(f"    {tester} last: {line}")
@@ -391,7 +421,9 @@ def main():
     json.dump(results, open(os.path.join(opts.out, "results.json"), "w"), indent=1)
     total = sum(r["cases"] for r in results)
     equal = sum(r["equal"] for r in results)
-    print(f"\n{len(results)} modules, {total} cases, {equal} equal, {total - equal} different; "
+    allowed = sum(len(r["allowed"]) for r in results)
+    print(f"\n{len(results)} modules, {total} cases, {equal} equal ({allowed} of them allowed to differ in their report), "
+          f"{total - equal} different; "
           f"details in {os.path.join(opts.out, 'results.json')}")
     return 0 if all_equal else 1
 

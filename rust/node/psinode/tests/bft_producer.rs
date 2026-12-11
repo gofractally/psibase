@@ -22,7 +22,7 @@ mod common;
 use common::open;
 use psibase::{
     AccountNumber, BftConsensus, Block, BlockHeader, BlockInfo, Checksum256, Claim, Consensus, ConsensusData,
-    DbId, Producer, SignedBlock, StatusRow,
+    Producer, SignedBlock, StatusRow,
 };
 use psinode::node::Node;
 use psinode_native::db::Database;
@@ -181,7 +181,7 @@ fn script_with(block_log: bool) -> (Script, Checksum256) {
         Box::new(move |prev, block| {
             let db = Database::new(shared.clone(), prev.revision.clone().expect("the block before was executed"));
             let session = db.start_write(shared.create_writer())?;
-            db.kv_put(DbId::BlockLog, &block.block.header.blockNum, &block.block)?;
+            db.put_block(&block.block)?;
             // (The store tells the states of dead forks from the others by
             // the block each builds on, which it reads here.)
             let before = db.kv_get::<StatusRow, _>(StatusRow::DB, &psibase::status_key())?;
@@ -205,7 +205,7 @@ fn script_with(block_log: bool) -> (Script, Checksum256) {
     // that learns its chain from a peer and has no consensus record waits,
     // `consensus_record.rs`.)
     let mut node = Node::new_as(chain, account("b"), |node| node.cft.record.skip_wait = true).unwrap();
-    node.connect(PEER).unwrap();
+    node.connect_peer(PEER, true).unwrap();
     let mut script = Script { _dir: dir, node };
 
     // Block 2: the consensus change, irreversible with itself (as the boot
@@ -638,6 +638,28 @@ fn a_proof_of_distinct_producers_is_accepted() {
     assert_eq!(offer_proof(&["a", "b", "c", "d"]), (true, 3));
 }
 
+/// A block the node still has in memory goes to a peer in compressed parts
+/// with the consensus data the block came with (or, for a block the node
+/// produced, was given: the commits of the block it commits). The block
+/// log's row has none, and the data stored under the block's own id is of
+/// its own commits, which do not exist yet. Without it the next BFT block
+/// that ends a joint consensus is refused by every peer ("Missing
+/// irreversibility proof"): found with four Rust producers going from BFT
+/// to CFT, 2026-12-09.
+#[test]
+fn a_block_in_memory_is_sent_with_the_consensus_data_it_has() {
+    let (mut script, root) = script_with(true);
+    let (b1, _) = siblings(&root);
+    let id1 = script.block(&b1);
+    let b2 = block_with_proof(&id1, 4, 3, &["a", "c", "d"]);
+    let id2 = script.block(&b2);
+    assert_eq!(script.node.chain.commit_index(), 3);
+    assert_eq!(*script.node.chain.get_head_state().block_id(), id2);
+    let (_row, _signature, aux) = script.node.chain.get_stored(&id2).unwrap().expect("block 4 is in the block log");
+    assert!(aux.is_some());
+    assert_eq!(aux, b2.auxConsensusData);
+}
+
 /// The node after every other producer's view change to term 3 named the
 /// second sibling as prepared by `who`: whether it then prepares the new
 /// leader's block on that fork (it does when the leader's view change is
@@ -690,6 +712,8 @@ fn snapshot_signatures_count_distinct_producers() {
     let checksum = psibase::StateChecksum {
         serviceRoot: Checksum256::default(),
         nativeRoot: Checksum256::default(),
+        eventsRoots: None,
+        headDelta: None,
     };
     let sigs = |who: &[&str]| -> Vec<psibase::StateSignature> {
         who.iter()

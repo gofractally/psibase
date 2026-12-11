@@ -90,6 +90,8 @@ mod tests {
         let state = StateChecksum {
             serviceRoot: [1; 32],
             nativeRoot: [2; 32],
+            eventsRoots: None,
+            headDelta: None,
         };
         assert_eq!(state.key(), [0, 0, 0]);
         let account = AccountNumber::from(0x1234_5678_9abc_def0u64);
@@ -105,5 +107,103 @@ mod tests {
         packed.extend_from_slice(&[2; 32]);
         assert_eq!(psio::to_pssz(&state), packed);
         assert_eq!(&info.data[4..], &sha256(&packed));
+    }
+
+    /// The checksum with the `events` databases (the owner, 2026-12-09:
+    /// "Add the events databases to the signed state checksum, yes"): one
+    /// more member at the end, three roots in the order of index threads
+    /// 1 to 3; absent when the three databases are empty, and then the
+    /// bytes are the ones a chain signed before.
+    #[test]
+    fn the_events_roots_are_there_only_when_there_is_a_row() {
+        use crate::{EventsRoots, KvMerkle};
+        let empty = KvMerkle::new().root();
+        let mut old = vec![64u8];
+        old.extend_from_slice(&[1; 32]);
+        old.extend_from_slice(&[2; 32]);
+        // No row: no member, the old bytes
+        let none = StateChecksum::with_events([1; 32], [2; 32], [empty; 3], [0, 0, 0]);
+        assert_eq!(none, StateChecksum::without_events([1; 32], [2; 32]));
+        assert_eq!(none.eventsRoots, None);
+        assert_eq!(psio::to_pssz(&none), old);
+        assert!(none.is_canonical());
+        assert_eq!(psio::from_pssz::<StateChecksum>(&old).unwrap(), none);
+        // A row in one database: all three roots, the empty ones too
+        let some = StateChecksum::with_events([1; 32], [2; 32], [empty, [7; 32], empty], [0, 5, 0]);
+        assert_eq!(some.eventsRoots, Some(EventsRoots { events1: empty, events2: [7; 32], events3: empty }));
+        assert!(some.is_canonical());
+        // 162 bytes: the size of the fixed part (65: the two roots and an
+        // offset of one byte), the two roots, the offset (65, from the
+        // start of the fixed part), then the three roots
+        let mut packed = vec![65u8];
+        packed.extend_from_slice(&[1; 32]);
+        packed.extend_from_slice(&[2; 32]);
+        packed.push(65);
+        packed.extend_from_slice(&empty);
+        packed.extend_from_slice(&[7; 32]);
+        packed.extend_from_slice(&empty);
+        assert_eq!(packed.len(), 162);
+        assert_eq!(psio::to_pssz(&some), packed);
+        assert_eq!(psio::from_pssz::<StateChecksum>(&packed).unwrap(), some);
+        assert_ne!(StateSignatureInfo::new(&some).data, StateSignatureInfo::new(&none).data);
+        // Three empty roots written out: the same state said another
+        // way, and not a checksum anyone takes
+        let twice = StateChecksum {
+            eventsRoots: Some(EventsRoots { events1: empty, events2: empty, events3: empty }),
+            headDelta: None,
+            ..none.clone()
+        };
+        assert!(!twice.is_canonical());
+        assert_ne!(psio::to_pssz(&twice), old);
+    }
+
+    /// `headDelta`: what names the state delta of the block the state is
+    /// of. It is under the producers' signatures.
+    #[test]
+    fn the_head_delta_is_signed() {
+        use crate::{KvMerkle, StateDeltaRef};
+        let empty = KvMerkle::new().root();
+        let named = StateDeltaRef { id: [3; 32], size: 0x0102_0304 };
+        let without = StateChecksum::without_events([1; 32], [2; 32]);
+        let with = without.clone().with_head_delta(Some(named));
+        assert!(with.is_canonical());
+        // 107 bytes: the size of the fixed part (66: the two roots and
+        // two offsets of one byte each), the two roots, the place of
+        // eventsRoots (66: it is empty, it ends where headDelta begins),
+        // the place of headDelta (66), then the id and the size
+        let mut packed = vec![66u8];
+        packed.extend_from_slice(&[1; 32]);
+        packed.extend_from_slice(&[2; 32]);
+        packed.extend_from_slice(&[66, 66]);
+        packed.extend_from_slice(&[3; 32]);
+        packed.extend_from_slice(&0x0102_0304u64.to_le_bytes());
+        assert_eq!(packed.len(), 107);
+        assert_eq!(psio::to_pssz(&with), packed);
+        assert_eq!(psio::from_pssz::<StateChecksum>(&packed).unwrap(), with);
+        // With rows in an events database: 203 bytes, the three roots
+        // before the id and the size
+        let both = StateChecksum::with_events([1; 32], [2; 32], [empty, [7; 32], empty], [0, 5, 0])
+            .with_head_delta(Some(named));
+        let mut packed = vec![66u8];
+        packed.extend_from_slice(&[1; 32]);
+        packed.extend_from_slice(&[2; 32]);
+        packed.extend_from_slice(&[66, 162]);
+        packed.extend_from_slice(&empty);
+        packed.extend_from_slice(&[7; 32]);
+        packed.extend_from_slice(&empty);
+        packed.extend_from_slice(&[3; 32]);
+        packed.extend_from_slice(&0x0102_0304u64.to_le_bytes());
+        assert_eq!(packed.len(), 203);
+        assert_eq!(psio::to_pssz(&both), packed);
+        assert_eq!(psio::from_pssz::<StateChecksum>(&packed).unwrap(), both);
+        // Another delta, another size, or none: other bytes to sign
+        let signed = |state: &StateChecksum| StateSignatureInfo::new(state).data;
+        let mut other = named;
+        other.size += 1;
+        assert_ne!(signed(&with), signed(&without));
+        assert_ne!(signed(&with), signed(&without.clone().with_head_delta(Some(other))));
+        other = named;
+        other.id[31] ^= 1;
+        assert_ne!(signed(&with), signed(&without.with_head_delta(Some(other))));
     }
 }

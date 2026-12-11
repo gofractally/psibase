@@ -1,0 +1,8 @@
+{
+    "name": "Bitcoin bridge",
+    "summary": "Bitcoin bridge: bitcoin in, a token out, and back.",
+    "category": "money",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/apps/btc-bridge"
+    }
+}

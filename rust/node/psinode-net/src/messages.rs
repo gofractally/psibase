@@ -84,11 +84,29 @@ macro_rules! needs_signature {
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
 pub struct InitMessage {
     pub version: u32,
+    /// Whether the node has the proofs sections of blocks
+    /// (doc/consensus/block-sections.md, section 4). `true`: it is sent
+    /// blocks with the section and sends them with it. `false`: it is sent
+    /// blocks without the section, and sends blocks, which it has without
+    /// it, only to a peer that says `false` too.
+    pub proofs: bool,
+    /// Whether the node asks to be sent blocks in compressed parts
+    /// (section 12): `true`, it is sent `BlockPartsMessage`; `false`, it
+    /// is sent `BlockMessage`, as before. What a node sends is decided by
+    /// what its peer said, not by what it said itself.
+    pub compressed: bool,
 }
-net_message!(InitMessage, 1, |self| format!("init: version={}", self.version));
+net_message!(InitMessage, 1, |self| format!(
+    "init: version={} proofs={} compressed={}",
+    self.version, self.proofs, self.compressed
+));
 
-/// The only protocol version (C++ `routing_base::protocol_version`).
-pub const PROTOCOL_VERSION: u32 = 0;
+/// The only protocol version (C++ `routing_base::protocol_version`): 2
+/// since `InitMessage` has `compressed` and there is `BlockPartsMessage`
+/// (1: blocks have sections and `InitMessage` has `proofs`). A node of an
+/// earlier version does not decode this message (it is longer) and a node
+/// of this version does not decode theirs: each drops the connection.
+pub const PROTOCOL_VERSION: u32 = 2;
 
 // ---------------------------------------------------------------------------
 // SignedMessage.hpp
@@ -124,8 +142,14 @@ impl<T: NeedsSignature> SignedMessage<T> {
         raw
     }
 
+    /// The message, if `data` is exactly its packing
+    /// (`psibase::exact_pssz`, L3 of doc/consensus/header-v2.md). The
+    /// signature is over `data` as carried; a prepare or a commit is
+    /// verified again inside a `BlockConfirm` over the message packed
+    /// from its members, so the two must be the same bytes: a message
+    /// with a place no node knows is not taken here.
     pub fn unpack(&self) -> psio::pssz::PsszResult<T> {
-        self.data.decode()
+        psibase::exact_pssz(self.data.bytes())
     }
 
     /// C++ `SignedMessage::to_string`: that of the message.
@@ -299,6 +323,30 @@ pub struct BlockMessage {
 }
 net_message!(BlockMessage, 34, |self| block_to_string("block", &self.block));
 
+/// A signed block with its sections as parts, each as it is or deflated
+/// (doc/consensus/block-sections.md, section 12). Sent in place of
+/// `BlockMessage` to a peer whose `InitMessage` said `compressed`.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct BlockPartsMessage {
+    /// `SignedBlock::block` in the stored block form (section 11): the
+    /// header plain, `proofHash`, and the three parts.
+    pub block: Vec<u8>,
+    /// `SignedBlock::signature`
+    pub signature: Vec<u8>,
+    /// `SignedBlock::auxConsensusData`
+    pub auxConsensusData: Option<Vec<u8>>,
+}
+net_message!(BlockPartsMessage, 47, |self| match psibase::stored_header(&self.block) {
+    Ok(header) => format!(
+        "block parts: num={} id={} bytes={}{}",
+        header.blockNum,
+        checksum_to_string(&psibase::block_id(&header)),
+        self.block.len(),
+        if self.auxConsensusData.is_some() { " auxConsensusData" } else { "" }
+    ),
+    Err(e) => format!("block parts: undecodable: {}", e),
+});
+
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
 pub struct StateChecksumMessage {
     pub blockId: Checksum256,
@@ -311,6 +359,35 @@ net_message!(StateChecksumMessage, 42, |self| format!(
     self.signature.account,
     checksum_to_string(&self.state.serviceRoot),
     checksum_to_string(&self.state.nativeRoot)
+));
+
+/// A producer's commit to the delta set it has at a checkpoint, for the
+/// leaders to put in a block (doc/consensus/delta-set-attestation.md,
+/// section 3). It is not signed as a message: the commit carries the
+/// producer's signature, which the block it is put in is held to.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct DeltaCommitMessage {
+    pub commit: psibase::DeltaCommit,
+}
+net_message!(DeltaCommitMessage, 48, |self| format!(
+    "delta commit: producer={} through={} commit={}",
+    self.commit.producer,
+    self.commit.through,
+    checksum_to_string(&self.commit.commit)
+));
+
+/// `DeltaReveal`: the id of the set at a checkpoint, from a producer that
+/// holds it, when two thirds have committed (C7). Unsigned: whoever uses
+/// it checks it against the commits in the chain by hashing.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct DeltaRevealMessage {
+    pub through: psibase::BlockNum,
+    pub id: Checksum256,
+}
+net_message!(DeltaRevealMessage, 49, |self| format!(
+    "delta reveal: through={} id={}",
+    self.through,
+    checksum_to_string(&self.id)
 ));
 
 /// A row of a snapshot part (C++ `SnapshotItem`, `ForkDb.hpp`).

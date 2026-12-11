@@ -4,9 +4,13 @@
 #include <psibase/TransactionContext.hpp>
 #include <psibase/UiEvents.hpp>
 #include <psibase/UsageMeter.hpp>
+#include <psibase/deltaAttest.hpp>
+#include <psibase/finally.hpp>
+#include <psibase/headerValidation.hpp>
 #include <psibase/saturating.hpp>
 #include <psibase/serviceEntry.hpp>
-#include <psibase/finally.hpp>
+#include <psibase/stateDelta.hpp>
+#include <psio/to_hex.hpp>
 
 #include <utility>
 
@@ -70,6 +74,56 @@ namespace psibase
       return BlockStamp{status->head->header.blockNum, status->head->blockId};
    }
 
+   void updateAuthServices(Database&   db,
+                           StatusRow&  status,
+                           Block&      current,
+                           const auto& modifiedAuthAccounts,
+                           const auto& removedCode);
+
+   // The verify services of the state against those of `consensus`, with
+   // what `modifiedAuthAccounts` and `removedCode` say was touched: whether
+   // they differ (whether updateAuthServices would announce a change).
+   static bool authServicesDiffer(Database&        db,
+                                  const Consensus& consensus,
+                                  const auto&      modifiedAuthAccounts,
+                                  const auto&      removedCode)
+   {
+      StatusRow status;
+      status.consensus.current = consensus;
+      Block block;
+      updateAuthServices(db, status, block, modifiedAuthAccounts, removedCode);
+      return status.consensus.next.has_value();
+   }
+
+   // Marks every verify service, of the state and of the consensus, as one
+   // this block touched, so that updateAuthServices compares the whole
+   // state with the consensus. Gives whether they differ now.
+   static bool noteAllAuthServices(Database&                    db,
+                                   const StatusRow&             status,
+                                   std::set<AccountNumber>&     modifiedAuthAccounts,
+                                   std::set<CodeByHashKeyType>& removedCode)
+   {
+      const auto& current = status.consensus.current;
+      for (const auto& service : current.services)
+         modifiedAuthAccounts.insert(service.codeNum);
+      for (const auto& key : getCodeKeys(current.services))
+         removedCode.insert(key);
+      const auto        prefix = psio::to_key(codePrefix());
+      std::vector<char> key(prefix.begin(), prefix.end());
+      while (auto row = db.kvGreaterEqualRaw(CodeRow::db, key, prefix.size()))
+      {
+         if (psio::validate_strict<CodeRow>(psio::pssz{}, row->value).ok())
+         {
+            auto code = psio::pssz_view<CodeRow>(row->value);
+            if (code.flags() & CodeRow::isVerify)
+               modifiedAuthAccounts.insert(code.codeNum());
+         }
+         key.assign(row->key.begin(), row->key.end());
+         key.push_back(0);
+      }
+      return authServicesDiffer(db, current, modifiedAuthAccounts, removedCode);
+   }
+
    static bool singleProducer(const StatusRow& status, AccountNumber producer)
    {
       auto getProducers = [](auto& consensus) -> auto&
@@ -86,6 +140,74 @@ namespace psibase
          return true;
       }
       return false;
+   }
+
+   // The attesting of delta sets in a block, before its first transaction
+   // (doc/consensus/delta-set-attestation.md, section 9): C8 and C9's
+   // record, then the commits and the reveal of a block that was given,
+   // or, for a block this node makes, those of what it was offered that
+   // its state takes, which become the block's (`block`). `status` is
+   // the state before the block with this block's promotion of a pending
+   // change of the producers made; the header of `block` has the
+   // block's number and its commitNum as this node sets it. The twin of
+   // apply_delta_attest in rust/node/psinode-native/src/block_context.rs.
+   static void applyDeltaAttest(Database&                                      db,
+                                const StatusRow&                               status,
+                                Block&                                         block,
+                                bool                                           changePendingBefore,
+                                const Block*                                   received,
+                                std::optional<BlockContext::OfferedForAttest> offered)
+   {
+      const auto&               header = block.header;
+      deltaAttest::DatabaseRows rows{db};
+      deltaAttest::noteBlock(rows, header.blockNum, header.commitNum, changePendingBefore);
+      if (received ? (!received->deltaCommits && !received->header.deltaSet) : !offered)
+         return;
+      auto names = [](const ConsensusData& data)
+      {
+         std::vector<AccountNumber> result;
+         std::visit(
+             [&](const auto& c)
+             {
+                for (const auto& producer : c.producers)
+                   result.push_back(producer.name);
+             },
+             data);
+         return result;
+      };
+      const auto                                current = names(status.consensus.current.data);
+      std::optional<std::vector<AccountNumber>> next;
+      if (status.consensus.next)
+         next = names(status.consensus.next->consensus.data);
+      deltaAttest::Producers producers{.current = current};
+      if (next)
+         producers.next = std::span<const AccountNumber>{*next};
+      if (received)
+      {
+         deltaAttest::applyReceived(
+             rows, header.blockNum, header.commitNum, producers,
+             received->deltaCommits ? &*received->deltaCommits : nullptr,
+             received->header.deltaSet ? &*received->header.deltaSet : nullptr);
+         return;
+      }
+      // The leader's choice among valid blocks
+      auto taken = deltaAttest::takeCommits(rows, header.commitNum, producers,
+                                            std::move(offered->commits));
+      auto reveal = deltaAttest::newestRevealable(rows, producers, offered->known);
+      if (reveal)
+         deltaAttest::applyReveal(rows, header.blockNum, producers, *reveal);
+      if (taken.empty())
+         block.deltaCommits.reset();
+      else
+         block.deltaCommits = std::move(taken);
+      block.header.deltaSet = reveal;
+   }
+
+   void BlockContext::attestDeltaSets(std::vector<DeltaCommit> commits,
+                                      std::vector<DeltaSetRef> known)
+   {
+      check(!started, "block has already been started");
+      offeredForAttest.emplace(std::move(commits), std::move(known));
    }
 
    // TODO: (or elsewhere) graceful shutdown when db size hits threshold
@@ -123,13 +245,21 @@ namespace psibase
          if (time)
             current.header.time = *time;
       }
+      // (delta-set-attestation.md, C9: read before this block promotes it)
+      const bool changePendingBefore = status->head && status->consensus.next;
       if (status->consensus.next &&
           status->consensus.next->blockNum <= status->head->header.commitNum)
       {
          status->consensus.current = std::move(status->consensus.next->consensus);
          status->consensus.next.reset();
          if (!isReadOnly)
+         {
             db.setPrevAuthServices(nullptr);
+            // What the state did to its verify services while the change
+            // was pending was not announced: this block is the first
+            // that can.
+            servicesChangeDue = noteAllAuthServices(db, *status, modifiedAuthAccounts, removedCode);
+         }
       }
       if (singleProducer(*status, producer))
       {
@@ -141,13 +271,29 @@ namespace psibase
       {
          current.header.commitNum = irreversible;
       }
+      // The rows of attesting delta sets are rows of this block: they are
+      // in its delta
+      if (!isReadOnly)
+      {
+         db.logWrites(makeDelta);
+         applyDeltaAttest(db, *status, current, changePendingBefore, receivedForAttest,
+                          std::exchange(offeredForAttest, std::nullopt));
+      }
+      offeredForAttest.reset();
+      if (receivedForAttest)
+         current.header.deltaSet = receivedForAttest->header.deltaSet;
       if (!status->head)
       {
          status->consensus.next.emplace(Consensus{}, current.header.blockNum);
       }
-      status->current = current.header;
+      // The status row holds the header, so the member is in the state
+      // from the block that carries it (state-deltas.md, section 1, 6)
+      current.header.previousDelta = previousDelta;
+      status->current              = current.header;
       if (!isReadOnly)
+      {
          db.kvPut(StatusRow::db, status->key(), *status);
+      }
       // A change to the limit takes effect with the block after the one that
       // makes it.
       {
@@ -155,6 +301,8 @@ namespace psibase
          maxBlockSize    = config.maxBlockSize;
          maxEvents       = {config.maxUiEvents, config.maxHistoryEvents};
          eventCount      = {};
+         hashes          = {};
+         receivedBody    = false;
          uiEvents.reset();
          if (keepUiEvents && systemContext.uiEvents)
          {
@@ -186,17 +334,80 @@ namespace psibase
       return *status;
    }
 
+   namespace
+   {
+      std::string showDelta(const std::optional<StateDeltaRef>& ref)
+      {
+         if (!ref)
+            return "none";
+         return psio::to_hex(ref->id.begin(), ref->id.end()) + " of " + std::to_string(ref->size) +
+                " bytes";
+      }
+   }  // namespace
+
    void BlockContext::start(Block&& src)
    {
-      auto status =
+      if (makeDelta)
+      {
+         // Section 1, rule 5: before the block starts. The body is not
+         // looked at.
+         if (src.header.previousDelta != previousDelta)
+            abortMessage("the state delta of block " + std::to_string(src.header.blockNum - 1) +
+                         " is not the one the header of block " +
+                         std::to_string(src.header.blockNum) + " names: this node made " +
+                         showDelta(previousDelta) + ", the header names " +
+                         showDelta(src.header.previousDelta));
+      }
+      else
+      {
+         // The header carries what it was given
+         previousDelta = src.header.previousDelta;
+      }
+      // (its commits to delta sets and the set it reveals are held to
+      // the rules as it starts)
+      receivedForAttest = &src;
+      psibase::finally  noReceived{[&] { receivedForAttest = nullptr; }};
+      auto              status =
           start(src.header.time, src.header.producer, src.header.term, src.header.commitNum);
       active = false;
       check(src.header.previous == current.header.previous,
             "block previous does not match expected");
       check(src.header.blockNum == current.header.blockNum, "block num does not match expected");
-      current.transactions = std::move(src.transactions);
+      // R6 (doc/consensus/block-sections.md): before anything of it is
+      // executed
+      check(src.subjectiveData.size() == src.transactions.size() &&
+                (!src.proofs || src.proofs->size() == src.transactions.size()),
+            "block sections differ in length");
+      receivedBody           = true;
+      current.transactions   = std::move(src.transactions);
+      current.subjectiveData = std::move(src.subjectiveData);
+      current.proofHash      = src.proofHash;
+      current.proofs         = std::move(src.proofs);
+      // The block's record of failed events and its commits to delta sets
+      // are sections of their own (doc/consensus/header-v2.md, section
+      // 10; delta-set-attestation.md, section 3): the block keeps them as
+      // it came, and trxHash is over them. They are no transaction's
+      // bytes and are not counted as such.
+      //
+      // The record is held to the block's index requests: its count is
+      // their number (header-v2.md, section 10, the checks; the Rust
+      // node's write_revision in block_context.rs). This node makes no
+      // index request, since it has no indexEvent for a service to
+      // call, so the number is 0 for every block it executes, and a
+      // record is of one request at least. A block that has the section
+      // is therefore refused, whatever the section holds, and before
+      // anything of it runs. (The member itself stays: it is read,
+      // hashed, stored and sent on as it came.)
+      check(!src.failedEvents,
+            "the block's record of failed events does not match its index requests");
+      current.failedEvents = std::move(src.failedEvents);
+      current.deltaCommits = std::move(src.deltaCommits);
       for (const auto& trx : current.transactions)
-         transactionBytes += blockBytes(trx);
+         transactionBytes += trx.size();
+      if (current.proofs)
+         for (const auto& proofs : *current.proofs)
+            for (const auto& proof : proofs)
+               transactionBytes += proof.size();
       checkBlockSize();
       db.kvPut(StatusRow::db, status.key(), status);
       active = true;
@@ -762,17 +973,21 @@ namespace psibase
       }
    }
 
-   Checksum256 BlockContext::makeTransactionMerkle()
+   // A transaction that was applied joins the block: an entry in each
+   // section, and both hashes are fed (block-sections.md, section 2)
+   void BlockContext::addToBlock(SignedTransaction&& trx)
    {
-      Merkle m;
-      for (const SignedTransaction& trx : current.transactions)
-      {
-         m.push(TransactionInfo{trx});
-      }
-      return m.root();
+      check(!!trx.subjectiveData, "Missing subjective data");
+      hashes.push(trx);
+      current.transactions.push_back(std::move(trx.transaction));
+      current.subjectiveData.push_back(std::move(*trx.subjectiveData));
+      if (!current.proofs)
+         current.proofs.emplace();
+      current.proofs->push_back(std::move(trx.proofs));
    }
 
-   // May start joint consensus if the set of services changed
+   // May start joint consensus if the set of services changed. (A consensus
+   // is pending here in the genesis block alone: writeRevision.)
    void updateAuthServices(Database&   db,
                            StatusRow&  status,
                            Block&      current,
@@ -897,7 +1112,13 @@ namespace psibase
       auto status = db.kvGet<StatusRow>(StatusRow::db, statusKey());
       check(status.has_value(), "missing status record");
 
-      updateAuthServices(db, *status, current, modifiedAuthAccounts, removedCode);
+      // A change of consensus changes one thing (doc/consensus/header-v2.md,
+      // L5): with a change pending, or with a change of the producers asked
+      // for in this block, the verify services of the state are not
+      // announced. The first block after the change has ended announces
+      // them (noteAllAuthServices). The genesis block sets both.
+      if (isGenesisBlock || !status->consensus.next)
+         updateAuthServices(db, *status, current, modifiedAuthAccounts, removedCode);
 
       if (status->consensus.next && status->consensus.next->blockNum == status->current.blockNum)
       {
@@ -908,6 +1129,8 @@ namespace psibase
          {
             prods.push_back({current.header.producer, Claim{}});
          }
+         if (!isGenesisBlock)
+            checkConsensusChange(status->consensus.current, nextConsensus);
 
          status->current.newConsensus = current.header.newConsensus = nextConsensus;
       }
@@ -952,7 +1175,33 @@ namespace psibase
       }
 
       status->current.consensusState = current.header.consensusState = sha256(status->consensus);
-      status->current.trxMerkleRoot = current.header.trxMerkleRoot = makeTransactionMerkle();
+      // The proofs section, if the block has it, gives proofHash; a block
+      // that came without it keeps the member it came with, and its id
+      // then says whether that was the producer's.
+      if (receivedBody)
+      {
+         // Whoever ran its transactions ran exactly these sections
+         if (current.proofs)
+            current.proofHash = Block::proofHashOf(*current.proofs);
+         status->current.trxHash = current.header.trxHash =
+             BlockHashes::trxHashOf(current.executionHash(), current.proofHash);
+      }
+      else
+      {
+         if (!current.proofs)
+            current.proofs.emplace();
+         current.proofHash = hashes.proofHash();
+         // The record of failed events comes after the last transaction,
+         // and only here is it known: the index threads have finished the
+         // block (header-v2.md, M1 and M3). The commits to delta sets
+         // come after it. A block with neither feeds nothing more.
+         auto withSections = hashes;
+         if (current.failedEvents)
+            withSections.pushFailedEvents(*current.failedEvents);
+         if (current.deltaCommits)
+            withSections.pushDeltaCommits(psio::to_pssz(*current.deltaCommits));
+         status->current.trxHash = current.header.trxHash = withSections.trxHash();
+      }
       current.header.eventMerkleRoot = status->current.eventMerkleRoot;
 
       status->head = current;  // Also calculates blockId
@@ -973,8 +1222,9 @@ namespace psibase
 
       db.kvPut(StatusRow::db, status->key(), *status);
 
-      // TODO: avoid repacking
-      db.kvPut(DbId::blockLog, current.header.blockNum, current);
+      if (!storedRow)
+         storedRow = std::make_shared<const std::vector<char>>(toStored(current));
+      db.kvPutRaw(DbId::blockLog, psio::encode(psio::key{}, current.header.blockNum), *storedRow);
       db.kvPut(DbId::blockProof, current.header.blockNum,
                prover.prove(BlockSignatureInfo(*status->head), claim));
 
@@ -994,7 +1244,59 @@ namespace psibase
             db.adoptRoot(DbId::writeOnly, index);
       }
 
-      return {session.writeRevision(status->head->blockId), status->head->blockId};
+      if (makeDelta)
+         makeStateDelta();
+
+      // What names the block's delta is written with the block's entry
+      // (doc/consensus/state-deltas.md, section 6). The delta is made on
+      // this thread, so it is there for a block this node produced as
+      // well: the node never has an entry of a block it ran without it.
+      return {session.writeRevision(status->head->blockId,
+                                    makeDelta ? std::optional{deltaRef} : std::nullopt),
+              status->head->blockId};
+   }
+
+   // The block's state delta: for every key the block wrote in a database
+   // a delta covers (`native`, `service`, and the index threads' `events1`
+   // to `events3`, whose records were appended to this session's log
+   // after the join) and did not undo, the row as the block before left
+   // it and as it is now (doc/consensus/state-deltas.md, sections 2, 3
+   // and 14).
+   void BlockContext::makeStateDelta()
+   {
+      auto written = db.takeWritten();
+      // (the log holds writes to covered databases only)
+      auto number = [](DbId id) { return *state_delta::numberOf(id); };
+      std::ranges::sort(written, [&](const auto& a, const auto& b)
+                        {
+                           if (number(a.first) != number(b.first))
+                              return number(a.first) < number(b.first);
+                           return std::ranges::lexicographical_compare(
+                               a.second, b.second,
+                               [](char x, char y)
+                               { return static_cast<unsigned char>(x) < static_cast<unsigned char>(y); });
+                        });
+      written.erase(std::unique(written.begin(), written.end()), written.end());
+
+      Database before{systemContext.sharedDatabase, db.getBaseRevision()};
+      auto     reading = before.startRead();
+      auto     bytes   = [](std::span<const char> s)
+      { return state_delta::Bytes(s.begin(), s.end()); };
+      std::vector<state_delta::Change> changes;
+      changes.reserve(written.size());
+      for (const auto& [id, key] : written)
+      {
+         state_delta::Change change{.database = number(id), .key = bytes(key)};
+         if (auto row = before.kvGetRaw(id, key))
+            change.before = bytes(*row);
+         if (auto row = db.kvGetRaw(id, key))
+            change.after = bytes(*row);
+         changes.push_back(std::move(change));
+      }
+      delta         = state_delta::blockDelta(current.header.blockNum, changes);
+      auto ref      = state_delta::fileId(delta).ref;
+      deltaRef.id   = ref.id;
+      deltaRef.size = ref.size;
    }
 
    void BlockContext::verifyProof(const SignedTransaction&                 trx,
@@ -1055,7 +1357,7 @@ namespace psibase
       check(!trx.subjectiveData, "Subjective data should be set by the block producer");
       trx.subjectiveData = exec(trx, trace, initialWatchdogLimit, enableUndo, commit);
       transactionBytes += blockBytes(trx);
-      current.transactions.push_back(std::move(trx));
+      addToBlock(std::move(trx));
    }
 
    std::uint64_t BlockContext::blockBytes(const SignedTransaction& trx)
@@ -1088,7 +1390,7 @@ namespace psibase
       assert(!isProducing);
       check(!!trx.subjectiveData, "Missing subjective data");
       exec(trx, trace, std::nullopt, false, true);
-      current.transactions.push_back(std::move(trx));
+      addToBlock(std::move(trx));
    }
 
    void BlockContext::execAsyncAction(Action&& action)
@@ -1116,9 +1418,12 @@ namespace psibase
    // TODO: caller needs to verify proofs
    void BlockContext::execAllInBlock()
    {
-      for (auto& trx : current.transactions)
+      // The sections are the block's already: each transaction runs with
+      // its entry of each (the hashes are taken from the sections when the
+      // block is finished)
+      for (std::size_t i = 0; i < current.transactions.size(); ++i)
       {
-         check(!!trx.subjectiveData, "Missing subjective data");
+         auto             trx = current.signedTransaction(i);
          TransactionTrace trace;
          exec(trx, trace, std::nullopt, false, true);
       }

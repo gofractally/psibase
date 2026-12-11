@@ -19,6 +19,7 @@ members = [
     "rust-workspace-hack",
     "test_contract",
     "test_contract_2",
+    "test_indexer",
     "test_package/admin",
     "test_package/plugin",
     "test_package/query",

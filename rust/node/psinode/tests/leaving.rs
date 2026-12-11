@@ -92,7 +92,7 @@ impl Script {
         )
         .unwrap();
         let mut node = Node::new_as(chain, account("b"), |node| node.cft.record.skip_wait = true).unwrap();
-        node.connect(PEER).unwrap();
+        node.connect_peer(PEER, true).unwrap();
         let first = genesis(data);
         let mut script = Script {
             _dir: dir,
@@ -136,6 +136,17 @@ impl Script {
             signer: Claim::default(),
         };
         self.recv(Message::Leave(SignedMessage::new(&msg, Vec::new())));
+    }
+
+    /// The peer says that it has a route to `producer`.
+    fn route(&mut self, producer: &str) {
+        self.recv(Message::RouteUpdate(RouteUpdateMessage {
+            producer: account(producer),
+            seqno: SequenceNumber { value: 1 },
+            metric: RouteMetric { value: 1 },
+            router: 77,
+        }));
+        assert!(self.node.is_reachable(account(producer)));
     }
 
     fn view_change(&mut self, producer: &str, term: u32) {
@@ -268,6 +279,22 @@ fn bft_a_leave_moves_the_view() {
     script.leave("c", 3, &head);
     script.leave("c", 2, &root);
     assert_eq!(script.node.current_term, 2);
+    assert_eq!(script.node.bft.leaves_ignored, 0);
+
+    // The leader's leave, while this node is connected to no other
+    // producer that stays, and then to one: with itself that is 1 and 2
+    // of the 3 a view change takes. It does not move (issue 2479).
+    script.leave("c", 2, &head);
+    assert_eq!(script.node.current_term, 2);
+    assert_eq!(script.node.bft.leaves_ignored, 1);
+    script.route("a");
+    // (a route to the leader that leaves is not one to a producer that stays)
+    script.route("c");
+    script.leave("c", 2, &head);
+    assert_eq!(script.node.current_term, 2);
+    assert_eq!(script.node.bft.leaves_ignored, 2);
+    // With a route to d as well it is connected to a quorum, and moves.
+    script.route("d");
 
     script.node.recv(
         PEER,

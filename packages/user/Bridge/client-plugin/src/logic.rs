@@ -142,11 +142,8 @@ pub fn body_of(text: &str) -> Option<Vec<u8>> {
     bytes_of(text, 2800)
 }
 
-/// A transfer's proof as one page hands it to another: the same letters.
-/// None: not that, or more than relay's 32 KiB.
-pub fn proof_of(text: &str) -> Option<Vec<u8>> {
-    bytes_of(text, 32 * 1024 * 4 / 3 + 4).filter(|bytes| !bytes.is_empty() && bytes.len() <= 32 * 1024)
-}
+/// The most a transfer's proof may be: relay's 32 KiB.
+pub const MOST_PROOF: usize = 32 * 1024;
 
 fn bytes_of(text: &str, most: usize) -> Option<Vec<u8>> {
     let text = text.trim();
@@ -279,4 +276,27 @@ pub fn take_memo(network: &str) -> String {
         room -= 1;
     }
     format!("{BEFORE}{}", &network[..room])
+}
+
+/// An amount in a token's smallest unit as a person writes it, with the
+/// token's decimal places. 128 bits wide: a running total can be more
+/// than one 64-bit amount.
+pub fn decimal_wide(units: u128, precision: u8) -> String {
+    let digits = units.to_string();
+    let places = precision as usize;
+    if places == 0 {
+        return digits;
+    }
+    let padded = format!("{digits:0>width$}", width = places + 1);
+    let (whole, part) = padded.split_at(padded.len() - places);
+    format!("{whole}.{part}")
+}
+
+/// How far a connection is, from what relay holds of it ([`crate::api::link`]).
+pub fn link_status(endorsed: bool, any_one_producer: bool) -> &'static str {
+    match (endorsed, any_one_producer) {
+        (false, _) => crate::api::link::PROPOSED,
+        (true, true) => crate::api::link::ONE_PRODUCER,
+        (true, false) => crate::api::link::CONNECTED,
+    }
 }

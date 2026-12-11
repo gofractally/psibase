@@ -24,7 +24,7 @@ todo-1/
     validate.wasm           a validator, +255              validate.schema.json
     nodelocal.wasm          runs on a node, outside consensus: never deployed
   client/
-    client/client-plugin.wasm.br   RUNS IN THE BROWSER (and under clpsi)
+    client-plugin.wasm.br   RUNS IN THE BROWSER (and under clpsi)
   cli/
     cli.wasm.br             the terminal view: RUNS UNDER clpsi
   site/                     pages, and the site's settings (_spa, _csp)

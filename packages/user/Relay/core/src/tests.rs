@@ -21,10 +21,12 @@ fn the_header_is_read_where_the_node_puts_it() {
         term: 0x0a0b0c0d,
         commitNum: 0x05060708,
         consensusState: hash(2),
-        trxMerkleRoot: hash(3),
+        trxHash: hash(3),
         eventMerkleRoot: hash(4),
         newConsensus: None,
         authCode: None,
+        previousDelta: None,
+                    deltaSet: None,
     };
     let with_consensus = BlockHeader { newConsensus: Some(Default::default()), ..plain.clone() };
     for header in [plain, with_consensus] {
@@ -203,9 +205,46 @@ fn unhex_json(value: &serde_json::Value) -> Vec<u8> {
     unhex(value.as_str().unwrap()).unwrap()
 }
 
+/// A packed header with ONE MORE PLACE at its end, which holds nothing:
+/// the size of its fixed part four more, each place it has moved by four,
+/// and the new place pointing at the end. Not what packing writes.
+fn with_an_empty_place(exact: &[u8]) -> Vec<u8> {
+    let word = |at: usize| u32::from_le_bytes(exact[at..at + 4].try_into().unwrap());
+    let fixed = word(0) as usize;
+    let region = &exact[4..];
+    let mut out = ((fixed + 4) as u32).to_le_bytes().to_vec();
+    // The members that are not places: the 156 bytes every header has.
+    out.extend_from_slice(&region[..156]);
+    for place in (156..fixed).step_by(4) {
+        out.extend_from_slice(&(word(4 + place) + 4).to_le_bytes());
+    }
+    out.extend_from_slice(&((region.len() + 4) as u32).to_le_bytes());
+    out.extend_from_slice(&region[fixed..]);
+    out
+}
+
+/// THE NODE'S OWN HEADERS THAT ARE NOT HEADERS
+/// (`doc/consensus/vectors/block-header-v2.json`, `refused`: a header with
+/// places added). relay refuses each, as a node does. And the way these
+/// tests add a place is the node's: it makes the vector `onePlaceEmpty`
+/// from the header that vector was made of.
+#[test]
+fn a_header_that_is_not_exactly_its_packing_is_refused() {
+    let vectors: serde_json::Value = serde_json::from_str(include_str!("../../../../../doc/consensus/vectors/block-header-v2.json")).unwrap();
+    let refused = vectors["refused"].as_array().unwrap();
+    assert!(refused.len() >= 10);
+    for case in refused {
+        let name = case["name"].as_str().unwrap();
+        assert!(read_header(&unhex(case["of"].as_str().unwrap()).unwrap()).is_some(), "{name}: the header it was made of is read");
+        assert_eq!(read_header(&unhex(case["bytes"].as_str().unwrap()).unwrap()), None, "{name}");
+    }
+    let one = refused.iter().find(|case| case["name"] == "onePlaceEmpty").unwrap();
+    assert_eq!(hex(&with_an_empty_place(&unhex(one["of"].as_str().unwrap()).unwrap())), one["bytes"].as_str().unwrap());
+}
+
 /// THE NODE'S OWN BYTES (`doc/consensus/vectors/peer-messages.json`,
 /// `bft-proof`: the confirm a live BFT network of four producers carried
-/// for its block 21, captured from the wire). This crate reads that
+/// for one of its blocks, captured from the wire; the capture is made again when the node's forms change, so the block's number is read, not pinned). This crate reads that
 /// header to the id the node gives, unpacks that confirm, builds for each
 /// commit the bytes the producer signed, and what it then asks the verify
 /// service to check is a signature that verifies under the producer's
@@ -218,10 +257,13 @@ fn a_captured_confirm_is_checked_as_the_node_made_it() {
     let case = vectors.as_array().unwrap().iter().find(|case| case["name"] == "bft-proof").unwrap();
     let header = read_header(&unhex_json(&case["header"])).unwrap();
     assert_eq!(header.id.to_vec(), unhex_json(&case["blockId"]));
-    assert_eq!(header.blockNum, 21);
     let confirm: BlockConfirm = psio::from_pssz(&unhex_json(&case["auxConsensusData"])).unwrap();
     assert_eq!(psio::to_pssz(&confirm), unhex_json(&case["auxConsensusData"]), "one encoding");
-    assert_eq!((confirm.blockNum, confirm.commits.len(), &confirm.nextCommits, &confirm.aggregate), (21, 3, &None, &None));
+    assert_eq!((confirm.blockNum, confirm.commits.len(), &confirm.aggregate), (header.blockNum, 3, &None));
+    // (The block captured is one DURING A CHANGE OF PRODUCERS: the set in
+    // office and the incoming set both committed it.)
+    let incoming = confirm.nextCommits.clone().expect("the capture is of a block during a change of producers");
+    assert_eq!(incoming.len(), case["nextCommits"].as_array().unwrap().len());
 
     // The consensus that network had: the three who committed, and a
     // fourth producer.
@@ -238,16 +280,23 @@ fn a_captured_confirm_is_checked_as_the_node_made_it() {
         producers.push(psibase::Producer { name: commit.producer, auth: signer, finality: None });
     }
     producers.push(psibase::Producer { name: account!("zzz"), auth: producers[0].auth.clone(), finality: None });
-    let consensus = psibase::JointConsensus {
-        current: psibase::Consensus {
-            data: psibase::ConsensusData::BftConsensus(psibase::BftConsensus { producers }),
-            services: vec![psibase::BlockHeaderAuthAccount { codeNum: account!("verify-k1"), codeHash: [1; 32], vmType: 0, vmVersion: 0 }],
-            ..Default::default()
-        },
-        next: None,
+    // The incoming set: those who committed for it (a deciding share of
+    // a set of that size).
+    let mut next = Vec::new();
+    for (commit, told) in incoming.iter().zip(case["nextCommits"].as_array().unwrap()) {
+        let signer = psibase::Claim { service: AccountNumber::from_exact(told["signer"]["service"].as_str().unwrap()).unwrap(), rawData: unhex_json(&told["signer"]["rawData"]).into() };
+        assert_eq!(commit.producer.to_string(), told["producer"].as_str().unwrap());
+        assert_eq!(commit.signature, unhex_json(&told["signature"]));
+        next.push(psibase::Producer { name: commit.producer, auth: signer, finality: None });
+    }
+    let of = |producers: Vec<psibase::Producer>| psibase::Consensus {
+        data: psibase::ConsensusData::BftConsensus(psibase::BftConsensus { producers }),
+        services: vec![psibase::BlockHeaderAuthAccount { codeNum: account!("verify-k1"), codeHash: [1; 32], vmType: 0, vmVersion: 0 }],
+        ..Default::default()
     };
+    let consensus = psibase::JointConsensus { current: of(producers), next: Some(psibase::PendingConsensus { consensus: of(next), blockNum: header.blockNum }) };
     let checks = check_confirm(&consensus, &header, &confirm).unwrap();
-    assert_eq!(checks.len(), 3);
+    assert_eq!(checks.len(), 3 + incoming.len());
     for check in &checks {
         // The key: the last 33 bytes of the DER SubjectPublicKeyInfo.
         let key = k256::ecdsa::VerifyingKey::from_sec1_bytes(&check.claim.rawData[check.claim.rawData.len() - 33..]).unwrap();
@@ -266,8 +315,11 @@ fn a_captured_confirm_is_checked_as_the_node_made_it() {
     assert!(refused(&|c| c.commits.swap(0, 1)));
     assert!(refused(&|c| c.commits[1] = c.commits[0].clone()));
     assert!(refused(&|c| c.commits[2].producer = account!("stranger")));
-    assert!(refused(&|c| c.blockNum = 22));
-    assert!(refused(&|c| c.nextCommits = Some(c.commits.clone())));
+    assert!(refused(&|c| c.blockNum += 1));
+    // During a change both sets commit: the incoming set's commits left
+    // out, or given by another set.
+    assert!(refused(&|c| c.nextCommits = None));
+    assert!(refused(&|c| c.nextCommits = Some(vec![c.commits[2].clone()])));
     assert!(refused(&|c| c.aggregate = Some(Default::default())));
     // A PRODUCER WHOSE KEY NAMES NO SERVICE: the node accepts any bytes as
     // its signature. Such a consensus proves nothing and is refused.
@@ -382,10 +434,12 @@ mod line {
                     term: 1,
                     commitNum: commit,
                     consensusState: state(&joint),
-                    trxMerkleRoot: hash(number),
+                    trxHash: hash(number),
                     eventMerkleRoot: if number == 16 { merkle_core::range::range_root_leaf_hash(16, &range_root) } else { [0u8; 32] },
                     newConsensus: new,
                     authCode: None,
+                    previousDelta: None,
+                    deltaSet: None,
                 };
                 previous = psibase::block_id(&header);
                 chain.headers.insert(number, header);
@@ -641,6 +695,62 @@ mod line {
         assert!(refused(&|c, p| { c.checkpoint = 15; p.headers = vec![chain.bytes(15), chain.bytes(16), chain.bytes(17)]; }));
     }
 
+    /// A HEADER THAT IS NOT EXACTLY ITS PACKING IS NO HEADER, wherever a
+    /// proof carries one: the first block of a descent, a header of a
+    /// change of producers, a header of a checkpoint's or a block's proof.
+    /// (The same header with one more place at its end that holds
+    /// nothing: a reader that skips places reads the same members from
+    /// it, and its bytes hash to another id.) The other chain's nodes
+    /// refuse such bytes, so no producer signed an id made from them.
+    #[test]
+    fn a_header_with_a_place_after_its_last_is_refused_in_every_proof() {
+        let chain = Chain::new();
+        // Read as it is, refused with the place added.
+        for number in [2u32, 5, 9, 16, 17] {
+            let exact = chain.bytes(number);
+            assert!(read_header(&exact).is_some(), "block {number}");
+            assert_eq!(read_header(&super::with_an_empty_place(&exact)), None, "block {number}");
+        }
+        // A descent: its first header; a header of one of its changes.
+        let (claim, proof) = chain.descent();
+        assert!(descends(&claim, &proof));
+        let mut first = proof.clone();
+        first.first = super::with_an_empty_place(&first.first);
+        assert!(check_descent(&claim, &first).is_err());
+        for part in 0..3 {
+            let mut changed = proof.clone();
+            let change = &mut changed.changes[1];
+            let header = match part {
+                0 => &mut change.started,
+                1 => &mut change.committed,
+                _ => &mut change.ended,
+            };
+            *header = super::with_an_empty_place(header);
+            assert!(check_descent(&claim, &changed).is_err(), "a change's header {part}");
+        }
+        // A checkpoint's proof, with a change before it: the change's
+        // header; the checkpoint block's header; the confirmed one.
+        let (claim, proof) = chain.checkpoint(1);
+        assert!(checkpoints(&claim, &proof));
+        let mut changed = proof.clone();
+        changed.changes[0].started = super::with_an_empty_place(&changed.changes[0].started);
+        assert!(check_checkpoint(&claim, &changed).is_err());
+        for at in 0..2 {
+            let mut altered = proof.clone();
+            altered.headers[at] = super::with_an_empty_place(&altered.headers[at]);
+            assert_eq!(check_checkpoint(&claim, &altered), Err("a header of the proof is not a block header"), "header {at}");
+        }
+        // A block's proof (the block's own event root, shown final).
+        let block_claim = CheckpointClaim { rangeRoot: chain.headers[&16].eventMerkleRoot, ..claim.clone() };
+        let block = BlockProof { changes: proof.changes.clone(), from: proof.from.clone(), consensus: proof.consensus.clone(), headers: proof.headers.clone(), confirm: proof.confirm.clone() };
+        assert!(check_block(&block_claim, &block).is_ok_and(|checks| all_verify(&checks)));
+        for at in 0..2 {
+            let mut altered = block.clone();
+            altered.headers[at] = super::with_an_empty_place(&altered.headers[at]);
+            assert_eq!(check_block(&block_claim, &altered), Err("a header of the proof is not a block header"), "header {at}");
+        }
+    }
+
     fn claim_of(consensus: &Consensus, name: &str) -> Claim {
         consensus.data.producers().iter().find(|producer| producer.name == AccountNumber::from_exact(name).unwrap()).unwrap().auth.clone()
     }
@@ -748,4 +858,44 @@ fn a_proof_is_made_for_the_named_then_the_declared_then_the_endorsed_channel() {
     assert_eq!(channel_to_prove_for(None, Some(declared), Some(endorsed)), Some(declared));
     assert_eq!(channel_to_prove_for(None, None, Some(endorsed)), Some(endorsed));
     assert_eq!(channel_to_prove_for(None, None, None), None);
+}
+
+/// EVERY CASE OF THE HEADER'S VECTORS (doc/consensus/vectors/
+/// block-header-v2.json) through what this crate does with a header: the
+/// bytes a proof carries are `hashed`; the id read from them is the
+/// block's id (the hash of those bytes as they are, the 00 of an absent
+/// `authCode` before a `previousDelta` included); and the members read
+/// are the header's, whatever places follow the fixed members.
+#[test]
+fn the_header_vectors_are_read_as_carried() {
+    let vectors: serde_json::Value = serde_json::from_str(include_str!("../../../../../doc/consensus/vectors/block-header-v2.json")).unwrap();
+    let cases = vectors["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 7);
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let hashed = unhex(case["hashed"].as_str().unwrap()).unwrap();
+        let id = unhex32(case["id"].as_str().unwrap()).unwrap();
+        let read = read_header(&hashed).unwrap_or_else(|| panic!("{name}: not read"));
+        assert_eq!(read.id, id, "{name}");
+        let members = &case["members"];
+        assert_eq!(read.blockNum as u64, members["blockNum"].as_u64().unwrap(), "{name}");
+        assert_eq!(hex(&read.previous), members["previous"].as_str().unwrap(), "{name}");
+        assert_eq!(hex(&read.consensusState), members["consensusState"].as_str().unwrap(), "{name}");
+        assert_eq!(hex(&read.eventMerkleRoot), members["eventMerkleRoot"].as_str().unwrap(), "{name}");
+        assert_eq!(read.commitNum as u64, members["commitNum"].as_u64().unwrap(), "{name}");
+        assert_eq!(read.producer.to_string(), members["producer"].as_str().unwrap(), "{name}");
+        // The node's own rule gives the same bytes and the same id.
+        assert_eq!(psibase::header_without_auth_code(&hashed).unwrap().as_ref(), hashed.as_slice(), "{name}: hashed is the bytes hashed");
+        assert_eq!(psibase::packed_header_block_id(&hashed).unwrap(), id, "{name}");
+        // What this crate decodes of a header (the new producers) decodes.
+        let full: BlockHeader = psio::from_pssz(&hashed).unwrap_or_else(|_| panic!("{name}: does not decode"));
+        assert_eq!(full.newConsensus.is_some(), case["hasNewConsensus"].as_bool().unwrap(), "{name}");
+        assert_eq!(full.previousDelta.is_some(), case["hasPreviousDelta"].as_bool().unwrap(), "{name}");
+        // A header WITH its authCode is not what a proof carries: its
+        // bytes hash to another id.
+        if case["hasAuthCode"].as_bool().unwrap() {
+            let with_code = unhex(case["header"].as_str().unwrap()).unwrap();
+            assert_ne!(read_header(&with_code).unwrap().id, id, "{name}");
+        }
+    }
 }

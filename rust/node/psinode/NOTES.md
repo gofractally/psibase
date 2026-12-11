@@ -370,6 +370,10 @@ meaning.
 | `--artifacts <dir>` | compiled services; default `<database>/native-aot-rs`; `none`: not kept. (The C++ keeps them under a root of the database, and reads `PSIBASE_NATIVE_AOT_CACHE`) |
 | `--reconnect-seconds <n>` | base and step of the reconnect delay (default 30, as `x-peers`) |
 | `--stop-at-block <n>` | for tests: stop cleanly when the head reaches the block |
+| `--delta-sync-from <address>`, `--trusted-head <block id>` | before the node starts, its database is brought to the block before the trusted one by state deltas from the node at the address (`host:port` of its HTTP listener or the path of its unix socket; that node must allow this one its admin targets). `src/delta_join.rs`; `doc/consensus/state-deltas.md`, section 12, "In the node" |
+| `--trusted-genesis <block id>` | with `--delta-sync-from`: the id of the chain's first block; an empty database takes only a delta set the producers attested, proven from that block (`doc/consensus/delta-set-attestation.md`, section 10) |
+| `--delta-sync-threshold <blocks>` | a database that has a state takes deltas only if it is more than this many blocks behind (default 256); otherwise it catches up by blocks |
+| `--delta-sync-host <name>` | x-admin's host name on that node (default `x-admin.<address>`, or `x-admin.psibase.localhost` for a unix socket) |
 
 And four environment variables: `PSINODE_RS_PREFIX` names the installation
 (the directory that has `share/psibase`) when the binary is not in one, as
@@ -2015,7 +2019,10 @@ a refused transfer.)
 **Light headers** (`LightHeaderState::push`, `ForkDb.hpp:567-620`):
 
 1. a header at or below the validator's block is skipped;
-2. `newConsensus` while a change is pending: "Already in joint consensus";
+2. `newConsensus` while a change is pending: "a change of consensus is
+   pending" (the C++: "Already in joint consensus"), and one that changes
+   both sides or has a claim under no verify service of it
+   (`doc/consensus/header-v2.md`, L5 and L6);
    a change of verify services must come with their code
    (`BlockAuthState::next`: "code must be provided when changing auth
    services");
@@ -2366,7 +2373,7 @@ producer) sent in the recording of the same traffic
 | `RouteUpdateMessage` | to a new peer for every selected route; to every peer when a route is selected, changes or is lost (a retraction has an infinite metric). Never for itself |
 | `RouteSeqnoRequest` | to every peer when the last feasible route to a producer is lost; forwarded toward the producer otherwise |
 | `StateChecksumMessage` | every one received whose signature is new: to **every** peer, the sender included, after the block |
-| `RoutingEnvelope` | forwarded along the selected route if its content is a confirm, a vote request or response, a prepare, a commit (signature verified first; prepare and commit after the block), or a state checksum. Anything else in an envelope is not forwarded ("Wrong message type") |
+| `RoutingEnvelope` | forwarded along the selected route if its content is a confirm, a vote request or response, a prepare, a commit (signature verified first; prepare and commit after the block), or a state checksum; and, on the Rust node, a `WasmProducerMessage` (a service's message for the producers: signature verified first, forwarded at once, never back to the peer it came from; the C++ node does not forward it). Anything else in an envelope is not forwarded ("Wrong message type") |
 | `BlockMessage` | to a ready peer that is behind |
 | `BlockHeaderMessage`, `SnapshotPartMessage`, `SnapshotVerifyMessage` (T26) | to a peer whose committed hello is below this node's block log start (only a node that itself started from a snapshot has one), and to every ready peer when this node loads a snapshot: the consensus-change headers up to the last signed snapshot, its rows, its signatures |
 | `PrepareMessage`, `CommitMessage` | those held for a block, to a peer when it gets or sends that block (`post_send_block`) |
@@ -2752,7 +2759,7 @@ capture replays that print SKIPPED without a capture), `psinode-native` 33
 | `follower_of_a_cluster_on_link_b_a` | the same on link `a-b` (head 50, the last block that link carried) |
 | `a_proof_of_one_producer_repeated_advances_irreversibility_as_in_the_cpp` | "In the C++", 1: 21 proofs rewritten, 22 prepares and commits withheld, irreversibility advances through the BFT phase |
 | `blocks_served_from_the_block_log_are_the_blocks_received` | a second peer with an empty chain is served while the node syncs, its writes completing late: 207 blocks served, 203 of them from the block log, every one byte-identical to the block as it was received |
-| `a_block_with_a_changed_transaction_ends_in_a_consensus_failure` | "In the C++", 2, on the three-producer chain: block 18 rejected ("blockId does not match"), the head stays on 17, then "invalid block made irreversible by a subsequent block" |
+| `a_block_with_a_changed_transaction_is_refused_when_it_arrives` | With header v2 the header's `trxHash` covers the body: the changed block is refused when it arrives ("block body does not match trxHash"), its peer is dropped, nothing is held under its id, and the genuine block is taken afterwards; the node follows the chain to its end. (Before `trxHash`, "In the C++", 2: the block was kept, rejected at execution, and the chain ended in "invalid block made irreversible by a subsequent block"; the test was `..._ends_in_a_consensus_failure` and asserted that) |
 
 `cargo clippy --no-deps --all-targets -- -D warnings` is clean for
 `psinode`, `psinode-native` and `psinode-difftest`.
@@ -2984,6 +2991,10 @@ Most serious first.
    block before for as long as it runs; a restart forgets the bad copy.
    Verified live on both nodes ("Results", 5). The C++ has a TODO about the
    signature variant of this (`ForkDb.hpp:1154`).
+   **Closed by header v2** for a changed body: `trxHash` covers it and
+   the block is refused when it arrives, before it is stored
+   (`replay_capture.rs`,
+   `a_block_with_a_changed_transaction_is_refused_when_it_arrives`).
 3. **Envelopes that carry a `WasmProducerMessage` or a `ViewChangeMessage`
    are not forwarded** (`shortest_path_routing.hpp:597-642`: no
    `validate_message` overload, so "Wrong message type", a warning). View
@@ -2992,6 +3003,17 @@ Most serious first.
    (`blocknet.hpp:256-280`), and it only ever travels in an envelope, so it
    reaches producers that are direct neighbours and no others. The capture
    of the four-producer line has 32 such warnings on the two middle nodes.
+   THE RUST NODE NOW DIFFERS: a relay forwards an envelope with a
+   `WasmProducerMessage` toward its destination as it forwards a
+   consensus message, after checking its signature, so the message
+   reaches every producer there is a route to
+   (`recv_routing_envelope`; `tests/consensus_sim/routing.rs`). An
+   envelope has no hop limit: the selected routes have no loop (the
+   feasibility condition), and such an envelope is besides never sent
+   back to the peer it came from. The sender counts the producers of the
+   schedule it has no route to (`Stats::producer_messages_unrouted`) and
+   says so at most once in ten seconds. A C++ relay in the path still
+   drops it.
    The plan's 4.8 lists types 35 to 40 and 42 as forwarded; 40 is not.
 4. **`ForkDb::insert` leaves a block in `blocks` when making its header
    state throws** (`:840-858`: only the signature check is in the `try`):

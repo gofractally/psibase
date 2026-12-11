@@ -17,7 +17,7 @@ use crate::bucket_set::{
     call_flags, Bucket, BucketSet, KvMode,
 };
 use crate::db::{Database, DatabaseCallbacks, KvResult};
-use crate::db_mode::{check_db_access, check_open, get_db_write, DbMode, OpenRefused};
+use crate::db_mode::{check_db_access, check_open, get_db_write, standard_open_allowed, DbMode, OpenRefused};
 use crate::error::{check, Error, Result};
 use crate::execution_context::{ExecutionContext, CALLER_SUDO, IS_LOCAL};
 use crate::transaction_context::TransactionContext;
@@ -52,6 +52,22 @@ pub struct NativeFunctions {
     pub result_key: Vec<u8>,
     pub result_value: Vec<u8>,
     pub buckets: BucketSet,
+    /// The service runs for an index request, on an index thread: its
+    /// host calls are held to `index_gas::RULES`.
+    pub index_service: bool,
+}
+
+/// An index service is charged for the bytes a host call reads or writes
+/// (`index_gas::HOST_BYTE` each). Nothing for any other execution.
+#[inline]
+fn charge_bytes(cx: &mut HostContext<'_, NativeFunctions>, bytes: usize) -> Result<()> {
+    if cx.host().index_service {
+        check(
+            cx.charge_gas((bytes as u64).saturating_mul(crate::index_gas::HOST_BYTE)),
+            "the event is out of gas",
+        )?;
+    }
+    Ok(())
 }
 
 fn strict<T>(bytes: &[u8]) -> bool
@@ -85,6 +101,70 @@ fn verify_status_row(key: &[u8], value: &[u8]) -> Result<()> {
     )
 }
 
+/// A service writes the status row: what it may ask of the consensus
+/// (header-v2.md, L5). A change it asks for is one of the producers:
+/// the verify services are the node's to announce, from the state. Its
+/// claims are under verify services that the consensus has and the state
+/// still has. In a block that announces the verify services, no change of
+/// the producers is asked for. While a change is pending nothing is asked
+/// (L6): the pending consensus stays as it is until it is the current
+/// one. The genesis block sets both.
+fn verify_status_change(tc: &TransactionContext, value: &[u8], old_value: Option<&[u8]>) -> Result<()> {
+    use crate::header_validation::{check_claims, claimed_services, producers_differ, services_differ, CHANGES_BOTH, CHANGE_PENDING, CLAIM_WITHOUT_SERVICE};
+    let bc = &tc.block_context;
+    if bc.is_genesis_block.get() {
+        return Ok(());
+    }
+    let status: StatusRow = psio::from_pssz_trusted(value);
+    let old = old_value.and_then(|old| psio::pssz::try_from_pssz_trusted::<StatusRow>(old).ok());
+    let old_next = old.as_ref().and_then(|old| old.consensus.next.as_ref());
+    if old_next == status.consensus.next.as_ref() {
+        return Ok(());
+    }
+    // (One asked for in this block is not announced yet: it may be asked
+    // for again, or not at all.)
+    check(
+        !old_next.is_some_and(|pending| pending.blockNum != status.current.blockNum),
+        CHANGE_PENDING,
+    )?;
+    let Some(next) = &status.consensus.next else {
+        return Ok(());
+    };
+    let current = &status.consensus.current;
+    check(!services_differ(current, &next.consensus), CHANGES_BOTH)?;
+    check(
+        !(bc.services_change_due.get() && producers_differ(current, &next.consensus)),
+        CHANGES_BOTH,
+    )?;
+    check_claims(&next.consensus)?;
+    for service in claimed_services(&next.consensus) {
+        let row = bc.db.kv_get::<CodeRow, _>(CodeRow::DB, &nt::code_key(service))?;
+        check(
+            row.is_some_and(|row| row.flags & CodeRow::IS_VERIFY != 0),
+            CLAIM_WITHOUT_SERVICE,
+        )?;
+    }
+    Ok(())
+}
+
+/// A verify service that a producer's claim names, of the consensus or of
+/// the change that is pending, stays one (header-v2.md, L5).
+fn check_no_claim_names(tc: &TransactionContext, service: AccountNumber) -> Result<()> {
+    use crate::header_validation::{claimed_services, SERVICE_OF_A_CLAIM};
+    let bc = &tc.block_context;
+    if bc.is_genesis_block.get() {
+        return Ok(());
+    }
+    let Some(status) = bc.db.kv_get::<StatusRow, _>(StatusRow::DB, &nt::status_key())? else {
+        return Ok(());
+    };
+    let named = |consensus: &nt::Consensus| claimed_services(consensus).contains(&service);
+    check(
+        !named(&status.consensus.current) && !status.consensus.next.as_ref().is_some_and(|next| named(&next.consensus)),
+        SERVICE_OF_A_CLAIM,
+    )
+}
+
 fn verify_code_row(
     tc: &TransactionContext,
     key: &[u8],
@@ -103,6 +183,9 @@ fn verify_code_row(
         }
     }
     let is_auth = code.flags & CodeRow::IS_VERIFY != 0;
+    if old_is_auth && !is_auth {
+        check_no_claim_names(tc, code.codeNum)?;
+    }
     if old_is_auth || is_auth {
         tc.block_context
             .modified_auth_accounts
@@ -115,15 +198,17 @@ fn verify_code_row(
     )
 }
 
-fn verify_remove_code_row(tc: &TransactionContext, value: &[u8]) {
+fn verify_remove_code_row(tc: &TransactionContext, value: &[u8]) -> Result<()> {
     if let Ok(code) = psio::pssz::try_from_pssz_trusted::<CodeRow>(value) {
         if code.flags & CodeRow::IS_VERIFY != 0 {
+            check_no_claim_names(tc, code.codeNum)?;
             tc.block_context
                 .modified_auth_accounts
                 .borrow_mut()
                 .insert(code.codeNum);
         }
     }
+    Ok(())
 }
 
 fn verify_code_by_hash_row(key: &[u8], value: &[u8]) -> Result<()> {
@@ -213,6 +298,21 @@ fn verify_config_row(key: &[u8], value: &[u8]) -> Result<()> {
     }
 }
 
+/// A write of the row of the index threads' settings
+/// (`psibase::IndexConfigRow`).
+fn verify_index_config_row(key: &[u8], value: &[u8]) -> Result<()> {
+    check(strict::<psibase::IndexConfigRow>(value), "IndexConfigRow has invalid format")?;
+    let row: psibase::IndexConfigRow = psio::from_pssz_trusted(value);
+    check(
+        key == psio::to_key(&row.key()).as_slice(),
+        "IndexConfigRow has incorrect key",
+    )?;
+    check(
+        row.maxCannotFailEventsPerBlock <= crate::index_threads::MAX_BLOCK_INDEX_EVENTS,
+        "maxCannotFailEventsPerBlock is more than the index requests a block may hold",
+    )
+}
+
 /// `psibase::VMOptions` as the admission crate's type: the same 28 members
 /// in the same order.
 pub fn vm_options(options: &psibase::VMOptions) -> psizam::admission::VmOptions {
@@ -279,7 +379,8 @@ fn verify_write_constrained(
     check(key.len() >= 2, "Unrecognized key in nativeConstrained")?;
     let table = native_table_of(key);
     if table == nt::STATUS_TABLE {
-        verify_status_row(key, value)
+        verify_status_row(key, value)?;
+        verify_status_change(tc, value, existing)
     } else if table == nt::CODE_TABLE {
         verify_code_row(tc, key, value, existing)
     } else if table == nt::CODE_BY_HASH_TABLE {
@@ -293,9 +394,74 @@ fn verify_write_constrained(
         Ok(())
     } else if table == nt::SCHEDULED_SNAPSHOT_TABLE {
         verify_scheduled_snapshot_row(key, value)
+    } else if table == nt::INDEX_CONFIG_TABLE {
+        verify_index_config_row(key, value)
     } else {
+        debug_assert!(!service_written_native_table(table));
         Err(Error::msg("Unrecognized key in nativeConstrained"))
     }
+}
+
+/// The texts of [`verify_native_row_of_delta`] for the two tables the node
+/// alone writes.
+pub const DELTA_COMMIT_ROW_FORMAT: &str = "DeltaCommitRow has invalid format";
+pub const DELTA_COMMIT_ROW_KEY: &str = "DeltaCommitRow has incorrect key";
+pub const DELTA_ATTEST_ROW_FORMAT: &str = "DeltaAttestRow has invalid format";
+pub const DELTA_ATTEST_ROW_KEY: &str = "DeltaAttestRow has incorrect key";
+
+/// A row of `native` in a state delta or a delta set a joiner applies
+/// (`value`: the row as it is after the record; `None`: a removal). It is
+/// held to what a write in a block gets ([`verify_write_constrained`]),
+/// without what needs the block (the row before, the sender), and for
+/// the tables the node alone writes (25, 26) to the row's own form and
+/// key: no block could have left any other row in `native`. Code is not
+/// admitted or compiled here: a node that joined admits a code when it
+/// first runs it, as a node that was started on a snapshot does.
+///
+/// The refusal is `state delta: native table N: ` and the write check's
+/// own text.
+pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()> {
+    if key.len() < 2 {
+        return Err(Error::msg("state delta: native table none: Unrecognized key in nativeConstrained"));
+    }
+    let table = native_table_of(key);
+    let checked = (|| {
+        let Some(value) = value else {
+            return check(
+                service_written_native_table(table) || table == nt::DELTA_COMMIT_TABLE || table == nt::DELTA_ATTEST_TABLE,
+                "Unrecognized key in nativeConstrained",
+            );
+        };
+        if table == nt::STATUS_TABLE {
+            verify_status_row(key, value)
+        } else if table == nt::CODE_TABLE {
+            check(strict::<CodeRow>(value), "CodeRow has invalid format")?;
+            let code: CodeRow = psio::from_pssz_trusted(value);
+            check(key == psio::to_key(&nt::code_key(code.codeNum)).as_slice(), "CodeRow has incorrect key")
+        } else if table == nt::CODE_BY_HASH_TABLE {
+            verify_code_by_hash_row(key, value)
+        } else if table == nt::CONFIG_TABLE {
+            verify_config_row(key, value)
+        } else if table == nt::TRANSACTION_WASM_CONFIG_TABLE || table == nt::PROOF_WASM_CONFIG_TABLE {
+            verify_wasm_config_row(table, key, value)
+        } else if table == nt::NOTIFY_TABLE {
+            Ok(())
+        } else if table == nt::SCHEDULED_SNAPSHOT_TABLE {
+            verify_scheduled_snapshot_row(key, value)
+        } else if table == nt::INDEX_CONFIG_TABLE {
+            verify_index_config_row(key, value)
+        } else if table == nt::DELTA_COMMIT_TABLE {
+            check(strict::<nt::DeltaCommitRow>(value), DELTA_COMMIT_ROW_FORMAT)?;
+            let row: nt::DeltaCommitRow = psio::from_pssz_trusted(value);
+            check(key == psio::to_key(&nt::delta_commit_key(row.through, row.producer)).as_slice(), DELTA_COMMIT_ROW_KEY)
+        } else if table == nt::DELTA_ATTEST_TABLE {
+            check(strict::<nt::DeltaAttestRow>(value), DELTA_ATTEST_ROW_FORMAT)?;
+            check(key == psio::to_key(&nt::delta_attest_key()).as_slice(), DELTA_ATTEST_ROW_KEY)
+        } else {
+            Err(Error::msg("Unrecognized key in nativeConstrained"))
+        }
+    })();
+    checked.map_err(|e| Error::msg(format!("state delta: native table {table}: {e}")))
 }
 
 /// `verifyWriteSubjective`: a write to `nativeSubjective`.
@@ -428,12 +594,37 @@ fn verify_write_session(
     Ok(true)
 }
 
-/// `verifyRemoveConstrained`: a removal from `native`.
+/// The tables of `native` a service writes: the ones
+/// [`verify_write_constrained`] has a check for. Every other table is the
+/// node's alone (the rows of the commits to delta sets, 25 and 26) or is
+/// not a table of this database: a service neither puts nor removes there.
+fn service_written_native_table(table: nt::NativeTable) -> bool {
+    table == nt::STATUS_TABLE
+        || table == nt::CODE_TABLE
+        || table == nt::CODE_BY_HASH_TABLE
+        || table == nt::CONFIG_TABLE
+        || table == nt::TRANSACTION_WASM_CONFIG_TABLE
+        || table == nt::PROOF_WASM_CONFIG_TABLE
+        || table == nt::NOTIFY_TABLE
+        || table == nt::SCHEDULED_SNAPSHOT_TABLE
+        || table == nt::INDEX_CONFIG_TABLE
+}
+
+/// `verifyRemoveConstrained`: the removal of a row of `native` (of a key
+/// with no row nothing is asked, and nothing is removed). A table a service
+/// does not write is refused as a put there is: the C++ node looked at the
+/// code tables only, so a service holding a write handle to `native` could
+/// remove a row the node alone writes
+/// (doc/consensus/delta-set-attestation.md, section 9).
 fn verify_remove_constrained(tc: &TransactionContext, key: &[u8], value: &[u8]) -> Result<()> {
     check(key.len() >= 2, "Unrecognized key in nativeConstrained")?;
     let table = native_table_of(key);
+    check(
+        service_written_native_table(table),
+        "Unrecognized key in nativeConstrained",
+    )?;
     if table == nt::CODE_TABLE {
-        verify_remove_code_row(tc, value);
+        verify_remove_code_row(tc, value)?;
     } else if table == nt::CODE_BY_HASH_TABLE {
         verify_remove_code_by_hash_row(tc, value);
     }
@@ -548,6 +739,59 @@ fn check_handle_read(bucket: &Bucket, db_mode: &DbMode) -> Result<()> {
     check_db_access(Some(bucket.db), true, false, db_mode).map_err(Error::msg)
 }
 
+/// The table of failed events of an `events` database is the node's: it
+/// says what the block's record says, whatever a service would have it say.
+fn check_not_failed_events_table(db: DbId, key: &[u8]) -> Result<()> {
+    check(
+        db.events_thread().is_none() || !key.starts_with(&psio::to_key(&nt::failed_index_event_prefix())),
+        "the table of failed events is written by the node only",
+    )
+}
+
+/// Whether a row is one of the table of failed events that is erased for
+/// the block this read is made in: more than
+/// `psibase::FAILED_INDEX_EVENT_LIFETIME` after its own block. No read
+/// returns it, whether or not this node still stores it, so every node
+/// reads the same.
+fn erased_failed_event(tc: &TransactionContext, db: DbId, key: &[u8], value: &[u8]) -> bool {
+    db.events_thread().is_some()
+        && key.starts_with(&psio::to_key(&nt::failed_index_event_prefix()))
+        && psio::from_pssz::<nt::FailedIndexEventRow>(value)
+            .is_ok_and(|row| row.is_erased(tc.block_context.current.borrow().header.time))
+}
+
+/// `kvGreaterEqual`, past the erased rows of the table of failed events.
+fn greater_equal_not_erased(tc: &TransactionContext, db: DbId, key: &[u8], match_size: usize) -> Result<Option<KvResult>> {
+    let mut result = tc.block_context.db.kv_greater_equal_raw(db, key, match_size)?;
+    while let Some(found) = &result {
+        if !erased_failed_event(tc, db, &found.key, &found.value) {
+            break;
+        }
+        // The next key after it
+        let mut next = found.key.clone();
+        next.push(0);
+        result = tc.block_context.db.kv_greater_equal_raw(db, &next, match_size)?;
+    }
+    Ok(result)
+}
+
+/// A row found from above (`kvLessThan`, `kvMax`). The table is in the
+/// order of its blocks, so with an erased row every row of the table below
+/// it is erased: what is found is the last row below the table.
+fn below_erased(tc: &TransactionContext, db: DbId, result: Option<KvResult>, match_size: usize) -> Result<Option<KvResult>> {
+    match &result {
+        Some(found) if erased_failed_event(tc, db, &found.key, &found.value) => {
+            let table = psio::to_key(&nt::failed_index_event_prefix());
+            if match_size > table.len() {
+                // What was asked for is within the table
+                return Ok(None);
+            }
+            Ok(tc.block_context.db.kv_less_than_raw(db, &table, match_size)?)
+        }
+        _ => Ok(result),
+    }
+}
+
 /// A write through an open handle (gofractally/psibase#2416).
 #[inline]
 fn check_handle_write(bucket: &Bucket, db_mode: &DbMode) -> Result<()> {
@@ -567,6 +811,13 @@ fn call_impl(
     data: Span,
     flags_raw: u64,
 ) -> Result<u32> {
+    // An index service is alone with its database: its gas is counted in
+    // its own instance, and what it stores depends on nothing else. The
+    // one call it makes is the one every service's library makes for its
+    // standard database, and the node answers that itself.
+    if let Some(thread) = db_mode_of(tc).index {
+        return standard_open(cx, tc, data, flags_raw, thread);
+    }
     let remaining_stack = cx.stack_remaining();
     check(
         remaining_stack >= psibase::VMOptions::STACK_USAGE_FOR_CALL,
@@ -586,7 +837,7 @@ fn call_impl(
         if flags_raw == call_flags::RUN_MODE_RPC || flags_raw == call_flags::RUN_MODE_CALLBACK {
             let db_mode = db_mode_of(tc);
             check(
-                db_mode.is_sync && !db_mode.is_subjective,
+                db_mode.is_sync && !db_mode.is_subjective && db_mode.index.is_none(),
                 "Can only change run mode in a transaction",
             )?;
         } else if flags_raw != call_flags::NONE {
@@ -673,6 +924,57 @@ fn call_impl(
     Ok(host.set_result(retval))
 }
 
+/// On an index thread: the call `db::open(service, prefix, mode)` that an
+/// ordinary service's library makes for its standard database, answered by
+/// the node. The owner, 2026-12-09: "each indexer does not get to know
+/// what thread it is on, it just sees the 'standard database' mapped like
+/// other services, only native knows that it mapped a different dedicated
+/// db".
+///
+/// The handle it gives is of the thread's `events` database, under the
+/// prefix the service asked for, by `db`'s own rule
+/// (`standard_open_allowed`). The service takes it with `importHandles`,
+/// as after any call to `db::open`. Every other call fails the event: to
+/// another service, to another action of `db`, as another sender, with
+/// flags, or for any database but `service` (`writeOnly`, `native`, the
+/// block log, an `events` database by its number: all refused).
+fn standard_open(
+    cx: &mut HostContext<'_, NativeFunctions>,
+    tc: &Rc<TransactionContext>,
+    data: Span,
+    flags_raw: u64,
+    thread: u8,
+) -> Result<u32> {
+    const REFUSED: &str = "an index service cannot call another service";
+    charge_bytes(cx, data.len as usize)?;
+    let (memory, host) = cx.memory_and_host();
+    let data = memory.slice(data).map_err(|e| Error::msg(e.to_string()))?;
+    check(strict::<Action>(data), "call: invalid data format")?;
+    let act: Action = psio::from_pssz_trusted(data);
+    check(
+        act.service == psibase::services::db::SERVICE && act.method == psibase::MethodNumber::from("open"),
+        REFUSED,
+    )?;
+    check(flags_raw == call_flags::NONE, REFUSED)?;
+    let caller = host.code.codeNum;
+    check(act.sender == caller, "service is not authorized to call as another sender")?;
+    let (db, prefix, mode): (u32, Vec<u8>, u8) = psio::from_pssz(&act.rawData)
+        .map_err(|_| Error::msg("invalid argument encoding for open"))?;
+    if db != DbId::Service as u32 {
+        return Err(Error::msg(format!("{caller} cannot open db {db}: an index service has its standard database only")));
+    }
+    check(prefix.len() <= tc.config.borrow().maxKeySize as usize, "key is too big")?;
+    standard_open_allowed(caller, &prefix, u32::from(mode)).map_err(Error::msg)?;
+    let db = DbId::events(u32::from(thread)).expect("an index thread");
+    let mode = KvMode::from_u32(u32::from(mode)).expect("the rule accepted the mode");
+    // As `db` would leave it: one exported handle, the caller's to import
+    tc.exported_handles.borrow_mut().clear();
+    let mut imported = tc.imported_handles.borrow_mut();
+    imported.clear();
+    imported.push(Bucket { db, prefix, mode });
+    Ok(host.set_result(psio::to_pssz(&0u32)))
+}
+
 fn kv_put_impl(
     cx: &mut HostContext<'_, NativeFunctions>,
     tc: &Rc<TransactionContext>,
@@ -710,6 +1012,7 @@ fn kv_put_impl(
                 "value is too big",
             )?;
         }
+        check_not_failed_events_table(bucket_db, &full_key)?;
         let w = get_db_write(bucket_db, &db_mode).map_err(Error::msg)?;
         if w.chargeable {
             // Storage billing (doc/consensus/storage-billing.md): the two
@@ -783,15 +1086,17 @@ fn kv_remove_impl(
         let key = memory.slice(key).map_err(|e| Error::msg(e.to_string()))?;
         let full_key = bucket.key(key);
         let bucket_db = bucket.db;
+        check_not_failed_events_table(bucket_db, &full_key)?;
         let w = get_db_write(bucket_db, &db_mode).map_err(Error::msg)?;
         if w.refundable {
             if let Some(existing) = database.kv_get_raw(bucket_db, &full_key)? {
-                let mut usage = tc.storage_usage.get();
-                usage.objectiveRemoved += tc.config.borrow().storage_cost(full_key.len(), existing.len());
-                tc.storage_usage.set(usage);
+                // (refused before it is counted)
                 if bucket_db == DbId::Native {
                     verify_remove_constrained(tc, &full_key, &existing)?;
                 }
+                let mut usage = tc.storage_usage.get();
+                usage.objectiveRemoved += tc.config.borrow().storage_cost(full_key.len(), existing.len());
+                tc.storage_usage.set(usage);
             }
         }
         (bucket_db, full_key)
@@ -854,7 +1159,29 @@ fn random_bytes(dest: &mut [u8]) -> Result<()> {
 // ── The host functions ──────────────────────────────────────────────────────
 
 impl Host for NativeFunctions {
+    #[inline]
+    fn enter(cx: &mut HostContext<'_, Self>, name: &'static str) -> HostResult<()> {
+        if !cx.host().index_service {
+            return Ok(());
+        }
+        match crate::index_gas::rule(name) {
+            crate::index_gas::Rule::Refused => {
+                let refused = if name == "call" {
+                    "an index service cannot call another service".to_string()
+                } else {
+                    format!("an index service cannot call {name}")
+                };
+                Err(Error::msg(refused).into())
+            }
+            crate::index_gas::Rule::Charged(gas) => {
+                check(cx.charge_gas(gas), "the event is out of gas")?;
+                Ok(())
+            }
+        }
+    }
+
     fn get_result(cx: &mut HostContext<'_, Self>, dest: Span, offset: u32) -> HostResult<u32> {
+        charge_bytes(cx, cx.host().result_value.len().min(dest.len as usize))?;
         let (mut memory, host) = cx.memory_and_host();
         let offset = offset as usize;
         if offset < host.result_value.len() && dest.len != 0 {
@@ -866,6 +1193,7 @@ impl Host for NativeFunctions {
     }
 
     fn get_key(cx: &mut HostContext<'_, Self>, dest: Span) -> HostResult<u32> {
+        charge_bytes(cx, cx.host().result_key.len().min(dest.len as usize))?;
         let (mut memory, host) = cx.memory_and_host();
         if !host.result_key.is_empty() {
             let count = host.result_key.len().min(dest.len as usize);
@@ -875,6 +1203,7 @@ impl Host for NativeFunctions {
     }
 
     fn write_console(cx: &mut HostContext<'_, Self>, text: Span) -> HostResult<()> {
+        charge_bytes(cx, text.len as usize)?;
         // Console output goes to the trace and nowhere else
         if !tc_of(cx).tracing {
             return Ok(());
@@ -962,9 +1291,9 @@ impl Host for NativeFunctions {
     }
 
     fn get_current_action(cx: &mut HostContext<'_, Self>) -> HostResult<u32> {
-        let host = cx.host_mut();
-        let packed = psio::to_pssz(&host.current_act().action);
-        Ok(host.set_result(packed))
+        let packed = psio::to_pssz(&cx.host_mut().current_act().action);
+        charge_bytes(cx, packed.len())?;
+        Ok(cx.host_mut().set_result(packed))
     }
 
     fn call(cx: &mut HostContext<'_, Self>, action: Span, flags: u64) -> HostResult<u32> {
@@ -976,6 +1305,7 @@ impl Host for NativeFunctions {
     }
 
     fn set_retval(cx: &mut HostContext<'_, Self>, data: Span) -> HostResult<()> {
+        charge_bytes(cx, data.len as usize)?;
         let (memory, host) = cx.memory_and_host();
         let data = memory.slice(data)?;
         host.current_act().action_trace.raw_retval = data.to_vec();
@@ -984,6 +1314,7 @@ impl Host for NativeFunctions {
     }
 
     fn kv_open(cx: &mut HostContext<'_, Self>, db: u32, prefix: Span, mode: u32) -> HostResult<u32> {
+        charge_bytes(cx, prefix.len as usize)?;
         let tc = tc_of(cx);
         let (memory, host) = cx.memory_and_host();
         let prefix = memory.slice(prefix)?;
@@ -1067,11 +1398,13 @@ impl Host for NativeFunctions {
 
     fn kv_put(cx: &mut HostContext<'_, Self>, handle: u32, key: Span, value: Span) -> HostResult<()> {
         let tc = tc_of(cx);
+        charge_bytes(cx, key.len as usize + value.len as usize)?;
         Ok(kv_put_impl(cx, &tc, handle, key, value)?)
     }
 
     fn kv_remove(cx: &mut HostContext<'_, Self>, handle: u32, key: Span) -> HostResult<()> {
         let tc = tc_of(cx);
+        charge_bytes(cx, key.len as usize)?;
         Ok(kv_remove_impl(cx, &tc, handle, key)?)
     }
 
@@ -1089,8 +1422,15 @@ impl Host for NativeFunctions {
         }
         check_handle_read(bucket, &db_mode_of(&tc))?;
         let full_key = bucket.key(memory.slice(key)?);
-        let result = tc.block_context.db.kv_get_raw(bucket.db, &full_key)?;
-        Ok(host.set_result_option(result))
+        let result = tc
+            .block_context
+            .db
+            .kv_get_raw(bucket.db, &full_key)?
+            .filter(|value| !erased_failed_event(&tc, bucket.db, &full_key, value));
+        let bytes = key.len as usize + result.as_ref().map_or(0, Vec::len);
+        let found = host.set_result_option(result);
+        charge_bytes(cx, bytes)?;
+        Ok(found)
     }
 
     fn kv_greater_equal(
@@ -1117,12 +1457,11 @@ impl Host for NativeFunctions {
         check_handle_read(bucket, &db_mode_of(&tc))?;
         let full_key = bucket.key(memory.slice(key)?);
         let full_match_size = bucket.prefix.len() + match_key_size as usize;
-        let result = bucket.trim_result(tc.block_context.db.kv_greater_equal_raw(
-            bucket.db,
-            &full_key,
-            full_match_size,
-        )?);
-        Ok(host.set_result_kv(result))
+        let result = bucket.trim_result(greater_equal_not_erased(&tc, bucket.db, &full_key, full_match_size)?);
+        let bytes = key.len as usize + result.as_ref().map_or(0, |row| row.key.len() + row.value.len());
+        let found = host.set_result_kv(result);
+        charge_bytes(cx, bytes)?;
+        Ok(found)
     }
 
     fn kv_less_than(
@@ -1149,12 +1488,12 @@ impl Host for NativeFunctions {
         check_handle_read(bucket, &db_mode_of(&tc))?;
         let full_key = bucket.key(memory.slice(key)?);
         let full_match_size = bucket.prefix.len() + match_key_size as usize;
-        let result = bucket.trim_result(tc.block_context.db.kv_less_than_raw(
-            bucket.db,
-            &full_key,
-            full_match_size,
-        )?);
-        Ok(host.set_result_kv(result))
+        let found = tc.block_context.db.kv_less_than_raw(bucket.db, &full_key, full_match_size)?;
+        let result = bucket.trim_result(below_erased(&tc, bucket.db, found, full_match_size)?);
+        let bytes = key.len as usize + result.as_ref().map_or(0, |row| row.key.len() + row.value.len());
+        let found = host.set_result_kv(result);
+        charge_bytes(cx, bytes)?;
+        Ok(found)
     }
 
     /// Storage billing (gofractally/psibase#2437): what this execution's
@@ -1179,8 +1518,12 @@ impl Host for NativeFunctions {
         }
         check_handle_read(bucket, &db_mode_of(&tc))?;
         let full_key = bucket.key(memory.slice(key)?);
-        let result = bucket.trim_result(tc.block_context.db.kv_max_raw(bucket.db, &full_key)?);
-        Ok(host.set_result_kv(result))
+        let found = tc.block_context.db.kv_max_raw(bucket.db, &full_key)?;
+        let result = bucket.trim_result(below_erased(&tc, bucket.db, found, full_key.len())?);
+        let bytes = key.len as usize + result.as_ref().map_or(0, |row| row.key.len() + row.value.len());
+        let found = host.set_result_kv(result);
+        charge_bytes(cx, bytes)?;
+        Ok(found)
     }
 
     fn checkout_subjective(cx: &mut HostContext<'_, Self>) -> HostResult<()> {
@@ -1321,7 +1664,7 @@ impl Host for NativeFunctions {
         check(kind < NUM_EVENT_KINDS, "unknown kind of event")?;
         let db_mode = db_mode_of(&tc);
         check(
-            !db_mode.is_subjective && db_mode.is_sync,
+            !db_mode.is_subjective && db_mode.is_sync && db_mode.index.is_none(),
             "events can only be emitted by a transaction",
         )?;
         // By size alone: no well-formed event is larger
@@ -1331,6 +1674,98 @@ impl Host for NativeFunctions {
         Ok(tc
             .block_context
             .emit_event(host.code.codeNum, kind, event, &tc.event_start)?)
+    }
+
+    fn index_event(
+        cx: &mut HostContext<'_, Self>,
+        gas: u64,
+        thread: u32,
+        service: u64,
+        key: Span,
+        value: Span,
+        flags: u32,
+    ) -> HostResult<u32> {
+        // As `emitEvent`: nothing a service can observe here differs
+        // between nodes. The number returned is the event's place among
+        // the block's index requests.
+        let tc = tc_of(cx);
+        tc.fail_if_aborting()?;
+        let db_mode = db_mode_of(&tc);
+        check(
+            !db_mode.is_subjective && db_mode.is_sync && db_mode.index.is_none(),
+            "index requests can only be made by a transaction",
+        )?;
+        crate::index_threads::check_index_request(thread, gas, key.len, value.len, flags)?;
+        let (memory, host) = cx.memory_and_host();
+        let key = memory.slice(key)?;
+        let value = if flags & 1 != 0 { None } else { Some(memory.slice(value)?) };
+        Ok(tc.block_context.emit_index_event(
+            host.code.codeNum,
+            gas,
+            thread,
+            AccountNumber::new(service),
+            key,
+            value,
+        )?)
+    }
+
+    fn index_gas_stated(cx: &mut HostContext<'_, Self>) -> HostResult<u64> {
+        // The same on every node: it is what the transaction's own
+        // `indexEvent` calls said. So it needs no subjective service in
+        // between, unlike the CPU time.
+        let tc = tc_of(cx);
+        let db_mode = db_mode_of(&tc);
+        check(
+            !db_mode.is_subjective && db_mode.is_sync && db_mode.index.is_none(),
+            "the gas of index requests is a transaction's",
+        )?;
+        check(cx.host().is_privileged(), "indexGasStated requires privileges")?;
+        Ok(tc.block_context.index_gas_stated.get())
+    }
+
+    /// In every kind of run (a transaction, a trial, a query, a callback,
+    /// proof verification, an index thread): nothing is read but the
+    /// caller's memory, and nothing of the node changes. On an index
+    /// thread that counts gas: `HOST_CALL` (taken on entry) and
+    /// `SHA256_BYTE` for each byte of `data`.
+    fn sha256(cx: &mut HostContext<'_, Self>, data: Span, out: Ptr<[u8; 32]>) -> HostResult<()> {
+        if cx.host().index_service {
+            check(
+                cx.charge_gas(u64::from(data.len).saturating_mul(crate::index_gas::SHA256_BYTE)),
+                "the event is out of gas",
+            )?;
+        }
+        let mut memory = cx.memory();
+        // (the two ranges may overlap: the digest is complete before it
+        // is written)
+        let digest: [u8; 32] = {
+            use sha2_11::Digest;
+            sha2_11::Sha256::digest(memory.slice(data)?).into()
+        };
+        memory.slice_mut(Span { ptr: out.ptr, len: 32 })?.copy_from_slice(&digest);
+        Ok(())
+    }
+
+    fn index_set_root(cx: &mut HostContext<'_, Self>, root: Span) -> HostResult<()> {
+        let tc = tc_of(cx);
+        check(
+            db_mode_of(&tc).index.is_some(),
+            "a root is reported on an index thread only",
+        )?;
+        check(
+            tc.block_context.index_cannot_fail.get(),
+            "only an index service that cannot fail reports a root",
+        )?;
+        check(root.len == 32, "a root is 32 bytes")?;
+        let mut value = [0u8; 32];
+        let (memory, host) = cx.memory_and_host();
+        value.copy_from_slice(memory.slice(root)?);
+        // One tree, one root: the chain's root service's. What another
+        // service reports is not kept.
+        if tc.block_context.index_root_service.get() == Some(host.code.codeNum) {
+            tc.block_context.index_root.set(Some(value));
+        }
+        Ok(())
     }
 
     fn file_append(cx: &mut HostContext<'_, Self>, name: Span, data: Span) -> HostResult<i32> {
@@ -1465,6 +1900,39 @@ impl NativeFunctions {
 #[cfg(test)]
 mod config_row_tests {
     use super::*;
+
+    /// The row of the index threads' settings: 16 bytes in one fixed
+    /// form (two u32 and an account, little-endian), under table 24 of
+    /// `native`. The node checks it whoever writes it.
+    #[test]
+    fn the_index_settings_are_a_row_of_their_own() {
+        use psibase::IndexConfigRow;
+        let row = IndexConfigRow::default();
+        let key = psio::to_key(&row.key());
+        assert_eq!(key, [0, 24, 0]);
+        let bytes = psio::to_pssz(&row);
+        assert_eq!(bytes, [7, 0, 0, 0, 0xe8, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(row.root_service(), None);
+        let verify = |key: &[u8], bytes: &[u8]| verify_index_config_row(key, bytes).map_err(|e| e.what());
+        assert_eq!(verify(&key, &bytes), Ok(()));
+        let named = IndexConfigRow { eventRootService: AccountNumber::new(5), ..row.clone() };
+        assert_eq!(named.root_service(), Some(AccountNumber::new(5)));
+        assert_eq!(verify(&key, &psio::to_pssz(&named)), Ok(()));
+        // Any other length is not the row
+        assert_eq!(verify(&key, &bytes[..12]).unwrap_err(), "IndexConfigRow has invalid format");
+        let mut longer = bytes.clone();
+        longer.push(0);
+        assert_eq!(verify(&key, &longer).unwrap_err(), "IndexConfigRow has invalid format");
+        assert_eq!(verify(&[0, 24, 0, 0], &bytes).unwrap_err(), "IndexConfigRow has incorrect key");
+        // A block holds at most 65,535 index requests
+        let most = IndexConfigRow { maxCannotFailEventsPerBlock: 65_535, ..row.clone() };
+        assert_eq!(verify(&key, &psio::to_pssz(&most)), Ok(()));
+        let over = IndexConfigRow { maxCannotFailEventsPerBlock: 65_536, ..row.clone() };
+        assert_eq!(
+            verify(&key, &psio::to_pssz(&over)).unwrap_err(),
+            "maxCannotFailEventsPerBlock is more than the index requests a block may hold"
+        );
+    }
 
     fn verify_bytes(row: &ConfigRow, bytes: &[u8]) -> std::result::Result<(), String> {
         verify_config_row(&psio::to_key(&row.key()), bytes).map_err(|e| e.what())

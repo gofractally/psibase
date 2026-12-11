@@ -282,6 +282,18 @@ set_tests_properties(rust-node-fixtures-clean PROPERTIES
 
 # ---- the tests -------------------------------------------------------------
 
+# The live scripts keep the short link the harness gives a scratch directory
+# whose path is long: no node is given a unix socket's path of more than 103
+# bytes (macOS). Starts no node.
+add_test(
+    NAME rust-node-socket-paths
+    COMMAND ${rust_node_ci} socket-paths --fixtures ${rust_node_fixtures}
+)
+set_tests_properties(rust-node-socket-paths PROPERTIES
+    LABELS rust-node
+    TIMEOUT 60
+)
+
 # Every crate of the node workspace.
 add_test(
     NAME rust-node-crates
@@ -410,7 +422,7 @@ set_tests_properties(rust-node-handle-mode PROPERTIES
 
 # psinode-rs against live C++ nodes of this build: one phase of
 # psinode/live/sync_live.py each. The node databases are in a scratch
-# directory in /tmp that is removed when the phase ends. The reports and logs
+# directory in <build>/rust-node-work that is removed when the phase ends. The reports and logs
 # of a phase are in ${CMAKE_BINARY_DIR}/rust-node-live/<phase>: removed when
 # the phase passes (they hold a state dump of every node, hundreds of MB),
 # kept when it fails.
@@ -593,7 +605,7 @@ set_tests_properties(rust-node-live-logging PROPERTIES
 # harness's default config and with mounts of the script's own, files read
 # through x-admin over HTTP and refused outside the mounts, x-basic's
 # password file. psinode/live/mounts_live.py; its scratch directory is in
-# /tmp and removed when it ends.
+# <build>/rust-node-work and removed when it ends.
 add_test(
     NAME rust-node-live-mounts
     COMMAND ${rust_node_ci} mounts --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
@@ -604,6 +616,50 @@ set_tests_properties(rust-node-live-mounts PROPERTIES
     RUN_SERIAL TRUE
     LABELS rust-node
     TIMEOUT 1800
+)
+
+# A node that joins by state deltas itself (doc/consensus/state-deltas.md,
+# section 12, "In the node"): psinode-rs nodes only, each reached through
+# the unix socket in its directory, nothing on TCP.
+# psinode/live/delta_join_live.py: one producer and joiners (killed part
+# way, far behind, a wrong trusted block, a changed byte), a producer that
+# joins, three and seven BFT producers. Its scratch directory is in <build>/rust-node-work
+# and removed when it ends; the nodes' logs are kept in
+# ${CMAKE_BINARY_DIR}/rust-node-live/delta-join when it fails.
+add_test(
+    NAME rust-node-live-delta-join
+    COMMAND ${rust_node_ci} delta-join --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
+            --psinode-rs ${rust_node_tools}/psinode-rs --pythonpath ${PSIBASE_PSIO_SOURCE_DIR}/python/src
+            --out ${CMAKE_BINARY_DIR}/rust-node-live/delta-join --time-limit 3000
+)
+set_tests_properties(rust-node-live-delta-join PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 3300
+)
+
+# Attesting delta sets (doc/consensus/delta-set-attestation.md, section 9):
+# psinode/live/delta_attest_live.py, psinode-rs nodes only, nothing on TCP.
+# One producer and a follower, then three and seven BFT producers under
+# transfers: every checkpoint is attested on every node with the id of the
+# node's own set; six of seven still attest. With the attested join: an
+# eighth node that trusts the chain's first block alone. Then `rotate`
+# (three CFT producers change every key at once: the checkpoints around the
+# change are attested, gofractally/psibase#2496) and `stopall` (seven BFT
+# producers stopped one by one and started: one term, all sign,
+# gofractally/psibase#2479); the two take about 3.5 minutes together.
+add_test(
+    NAME rust-node-live-delta-attest
+    COMMAND ${rust_node_ci} delta-attest --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
+            --psinode-rs ${rust_node_tools}/psinode-rs --pythonpath ${PSIBASE_PSIO_SOURCE_DIR}/python/src
+            --out ${CMAKE_BINARY_DIR}/rust-node-live/delta-attest --time-limit 3000
+)
+set_tests_properties(rust-node-live-delta-attest PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 3300
 )
 
 # Configuration changes, restart and shutdown through x-admin

@@ -48,9 +48,10 @@ struct basic_fuzz_routing : psibase::net::message_serializer<Derived>
       send(msg);
    }
    template <typename Msg>
-   void sendto(psibase::AccountNumber producer, const Msg& msg)
+   bool sendto(psibase::AccountNumber producer, const Msg& msg)
    {
       send(msg);
+      return true;
    }
    // make a copy of the argument in case it gets invalidated by
    // vector reallocation.
@@ -281,6 +282,11 @@ struct NetworkBase
       recv(message.data.unpack());
    }
 
+   // A block in parts is the block (doc/consensus/block-sections.md, W5)
+   void recv(const psibase::net::BlockPartsMessage& message)
+   {
+      recv(psibase::net::BlockMessage{psibase::net::blockOfParts(message)});
+   }
    void recv(const psibase::net::HelloRequest&) {}
    void recv(const psibase::net::WasmProducerMessage&) {}
    void recv(const psibase::net::StateChecksumMessage&) {}
@@ -288,6 +294,13 @@ struct NetworkBase
    void recv(const psibase::net::SnapshotPartMessage&) {}
    void recv(const psibase::net::SnapshotVerifyMessage&) {}
    void recv(const psibase::net::BlockHeaderMessage&) {}
+   // What producers that attest a delta set tell each other
+   // (doc/consensus/delta-set-attestation.md, section 10). The fuzzers
+   // check what nodes commit; a commit to a set that does not arrive is
+   // offered again and changes no block, so these are dropped as the
+   // state checksums are.
+   void recv(const psibase::net::DeltaCommitMessage&) {}
+   void recv(const psibase::net::DeltaRevealMessage&) {}
 
    template <typename T>
    static bool has_message(const psibase::net::SignedMessage<T>&              message,

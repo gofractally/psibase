@@ -1,0 +1,33 @@
+{
+    "account": "btcbridge",
+    "code": {
+        "server/service.wasm": "",
+        "server/query.wasm": "+1"
+    },
+    "dependencies": {
+        "btcrelay": {
+            "reason": "says which Bitcoin blocks are confirmed; a deposit's and a payment's proof is checked against it"
+        },
+        "signhash": {
+            "reason": "the three providers' keys that control the bridge's Bitcoin wallet, and their signatures of each payment"
+        },
+        "tokens": {
+            "reason": "the bridge's token: issued for a proven deposit, held for each account, retired when bitcoin is paid out"
+        },
+        "events": {
+            "reason": "keeps the records of deposits credited and withdrawals retired, which leave chain state"
+        },
+        "transact": {
+            "reason": "the chain's clock and block, for windows and finality"
+        },
+        "http": {
+            "reason": "passes HTTP requests to the query service, and says who is asking"
+        },
+        "ipfs": {
+            "reason": "keeps the app's folder, and serves its listing"
+        },
+        "setcode": {
+            "reason": "sets the account's code when the folder is deployed"
+        }
+    }
+}

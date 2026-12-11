@@ -7,13 +7,6 @@ members = [
     "Favor/client-plugin",
     "Favor/client-plugin/api",
     "Favor/cli-view",
-    "EthRelay/core",
-    "EthRelay/service",
-    "EthRelay/verify",
-    "Signing",
-    "Signing/core",
-    "Signing/service",
-    "Signing/query-service",
     "Exchange",
     "Exchange/core",
     "Exchange/service",
@@ -162,7 +155,6 @@ members = [
 ]
 
 exclude = [
-    "Signing/daemon",
     "CommonApi/common/packages/component-parser",
     "Aes/plugin",
     "BrotliCodec/plugin",

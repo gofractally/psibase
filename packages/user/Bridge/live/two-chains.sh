@@ -10,8 +10,9 @@
 # others), each one psinode-rs with one producer `prod` that SIGNS (a new
 # secp256k1 block key, given to the node and named at boot), booted as
 # DevDefault with Merkle, Relay and Bridge from the build's own packages,
-# (PACKAGES names others), named NAME_A / NAME_B where those are set
-# (what the network calls itself, which the other chain then proves),
+# (PACKAGES names others), named NAME_A / NAME_B (default alpha-net and
+# beta-net; empty: unnamed) with one line of what each says of itself
+# (DESC_A / DESC_B), which the other chain then proves with the name,
 # moved to BFT with its one producer (a chain is proven only under BFT),
 # its range length set to RANGE blocks (default 8) so that a transfer's
 # checkpoint comes within seconds.
@@ -114,6 +115,23 @@ boot() { # name host port
         echo "chain $name: a change of consensus did not end; see $dir/node.log" >&2; return 1
     }
     settled
+    # A PRODUCER'S KEY IS PROVEN BEFORE IT IS SET (gofractally/psibase#2484):
+    # the Producers service takes a producer with a key into a set only if
+    # that account registered that key as a candidate, with the proof that
+    # it holds it. The node that holds the key makes the proof for the
+    # account (POST /native/admin/keys/prove), and the account sends it
+    # (producers.regCandidate). Called for each producer with a key that a
+    # change of producers names.
+    candidate() { # account claim
+        local who=$1 what=$2 proof
+        proof=$(curl -sS --unix-socket "$dir/socket" "http://x-admin.$host/native/admin/keys/prove" \
+            -H 'Content-Type: application/json' -d "{\"account\":\"$who\",\"claim\":$what}" 2> "$dir/prove-$who.log" |
+            tee -a "$dir/prove-$who.log" | python3 -c "import json,sys;print(json.load(sys.stdin)['proof'])" 2>/dev/null) ||
+            { echo "the node of chain $name did not prove the key of $who; see $dir/prove-$who.log" >&2; return 1; }
+        echo "[{\"sender\":\"$who\",\"service\":\"producers\",\"method\":\"regCandidate\",\"data\":{\"endpoint\":\"\",\"claim\":$what,\"proof\":\"$proof\"}}]" |
+            P push $api - > "$dir/candidate-$who.log" 2>&1 ||
+            { echo "registering the key of $who on chain $name failed; see $dir/candidate-$who.log" >&2; return 1; }
+    }
     # The range length, then BFT with the one producer. Each is an act of an
     # account of the chain's own, which answers to the producer's key.
     # (Billing is on: a transaction is paid for by the sender of its first
@@ -122,6 +140,7 @@ boot() { # name host port
     local first='{"sender":"prod","service":"relay","method":"chainId","data":{}}'
     echo "[$first,{\"sender\":\"merkle\",\"service\":\"merkle\",\"method\":\"setRange\",\"data\":{\"length\":$RANGE}}]" |
         P push $api --sign "$dir/block.key" - > "$dir/range.log" 2>&1 || { echo "setting the range length on chain $name failed; see $dir/range.log" >&2; }
+    candidate prod "$claim" || true
     echo "[$first,{\"sender\":\"producers\",\"service\":\"producers\",\"method\":\"setConsensus\",\"data\":{\"consensus\":{\"BftConsensus\":{\"producers\":[{\"name\":\"prod\",\"auth\":$claim}]}}}}]" |
         P push $api --sign "$dir/block.key" - > "$dir/bft.log" 2>&1 || { echo "moving chain $name to BFT failed; see $dir/bft.log" >&2; }
     settled bft
@@ -144,9 +163,13 @@ walk(json.load(sys.stdin))' > "$dir/psi-token" || true
     "$FUEL" "$BUILD" "$dir" "$host" carrier || echo "fuel for carrier on chain $name failed" >&2
     # WHAT THE NETWORK CALLS ITSELF (NAME_A, NAME_B), set before the other
     # chain registers this one, so that the registration proves the name too.
-    local called; called=$([ "$name" = a ] && echo "${NAME_A:-}" || echo "${NAME_B:-}")
+    local called; called=$([ "$name" = a ] && echo "${NAME_A-alpha-net}" || echo "${NAME_B-beta-net}")
+    # AND WHAT IT SAYS OF ITSELF (DESC_A, DESC_B: one line, at most 80 characters), proven with the name: set first,
+    # in the same transaction, so that the name event the other chain proves carries both. Its picture is the neutral
+    # mark the pages make from its name until a network's picture can be proven too.
+    local says; says=$([ "$name" = a ] && echo "${DESC_A-A test network. Anyone can make an account here.}" || echo "${DESC_B-A second test network, to send tokens to and from.}")
     if [ -n "$called" ]; then
-        echo "[$first,{\"sender\":\"branding\",\"service\":\"branding\",\"method\":\"setNetworkName\",\"data\":{\"name\":\"$called\"}}]" |
+        python3 -c 'import json,sys; first=json.loads(sys.argv[1]); b=lambda m,d:{"sender":"branding","service":"branding","method":m,"data":d}; print(json.dumps([first]+([b("setDescription",{"description":sys.argv[3]})] if sys.argv[3] else [])+[b("setNetworkName",{"name":sys.argv[2]})]))' "$first" "$called" "$says" |
             P push $api --sign "$dir/block.key" - > "$dir/name.log" 2>&1 || echo "naming chain ${name} as ${called} failed; see $dir/name.log" >&2
     fi
     echo "chain $name: https://$host:$port  directory $dir  pid $pid"
@@ -162,7 +185,9 @@ done
 echo "one-time admin password (both nodes): $PSIBASE_ADMIN_ENROLL_PASSWORD"
 
 # ---- each chain registered on the other ----
-if [ "$CHAINS" = "a b" ]; then
+# (REGISTER=0: not registered: two networks that do not know each other,
+# for connecting them from the bridge's page, "Add a network".)
+if [ "$CHAINS" = "a b" ] && [ "${REGISTER:-1}" != 0 ]; then
     export RELAY_CARRIER_CA=$CA/ca.pem
     A=https://$HOST_A:$PORT_A/; B=https://$HOST_B:$PORT_B/
     holds() { # root: how many channels that chain's relay holds
@@ -186,8 +211,8 @@ sys.exit(0 if blocks and d['identity']['irreversible'] >= (max(blocks)//r + 1)*r
         done
         echo "the name of $at did not become provable: it is registered unnamed" >&2
     }
-    [ -z "${NAME_A:-}" ] || name_provable "$HOST_A:$PORT_A"
-    [ -z "${NAME_B:-}" ] || name_provable "$HOST_B:$PORT_B"
+    [ -z "${NAME_A-alpha-net}" ] || name_provable "$HOST_A:$PORT_A"
+    [ -z "${NAME_B-beta-net}" ] || name_provable "$HOST_B:$PORT_B"
     # (A chain is proven from a checkpoint: the carrier is asked until the
     # other chain holds the channel.)
     for _ in $(seq 1 40); do

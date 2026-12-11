@@ -380,7 +380,10 @@ fn modes_and_local_checks() {
         ("rpc: read producerChange", DbMode::rpc(), open(97, 1), None),
         ("rpc: read firstBlock", DbMode::rpc(), open(98, 1), None),
         ("callback: read producerChange", DbMode::callback(), open(97, 1), None),
-        ("rpc: no database 99", DbMode::rpc(), open(99, 1), Some("service may not read this db, or must use another intrinsic")),
+        ("rpc: read deltaReveal", DbMode::rpc(), open(99, 1), None),
+        ("transaction: read deltaReveal", DbMode::transaction(), open(99, 1), Some("service may not read this db, or must use another intrinsic")),
+        ("callback: write deltaReveal", DbMode::callback(), open(99, 3), Some("database is written by the node only")),
+        ("rpc: no database 100", DbMode::rpc(), open(100, 1), Some("service may not read this db, or must use another intrinsic")),
         ("transaction: read blockProof", DbMode::transaction(), open(4, 1), Some("service may not read this db, or must use another intrinsic")),
         ("transaction: read blockConfirm", DbMode::transaction(), open(96, 1), Some("service may not read this db, or must use another intrinsic")),
         ("speculative: read producerChange", DbMode::speculative(), open(97, 1), Some("service may not read this db, or must use another intrinsic")),
@@ -499,4 +502,246 @@ fn storage_usage_is_as_the_vectors_say() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The tables of `native` a service may not write, it may not remove from
+/// either (doc/consensus/delta-set-attestation.md, section 9: the rows of
+/// the commits to delta sets, tables 25 and 26, are written by the node,
+/// "neither put nor remove" by a service). Every table of `native` is
+/// asked: a privileged service puts a row and removes a row the node wrote.
+/// A table a service writes keeps its own checks of the value; here only
+/// whether the table is refused as a whole.
+#[test]
+fn a_service_removes_no_row_of_a_table_the_node_alone_writes() {
+    use psibase::DbId;
+    const REFUSED: &str = "Unrecognized key in nativeConstrained";
+    let mut chain = Chain::new("node-only-tables");
+    chain.set_privileged(true);
+    let word = |data: &mut Vec<u8>, n: u32| data.extend_from_slice(&n.to_le_bytes());
+    let bytes = |data: &mut Vec<u8>, b: &[u8]| {
+        data.extend_from_slice(&(b.len() as u32).to_le_bytes());
+        data.extend_from_slice(b);
+    };
+    // kvOpen native (2), read and write, then one put or one remove
+    let script = |key: &[u8], value: Option<&[u8]>| {
+        let mut data = b"PSICONF\x01".to_vec();
+        word(&mut data, 11);
+        word(&mut data, 2);
+        bytes(&mut data, &[]);
+        word(&mut data, 3);
+        word(&mut data, if value.is_some() { 16 } else { 17 });
+        word(&mut data, 0);
+        bytes(&mut data, key);
+        if let Some(value) = value {
+            bytes(&mut data, value);
+        }
+        data
+    };
+    let node_writes = |chain: &mut Chain, key: &[u8], value: &[u8]| {
+        let bc = chain.block();
+        bc.db.kv_put_raw(DbId::Native, key, value).unwrap();
+        chain.finish(bc);
+    };
+    let stored = |chain: &Chain, key: &[u8]| {
+        let bc = chain.block();
+        bc.db.kv_get_raw(DbId::Native, key).unwrap()
+    };
+
+    // The two rows themselves, as the node writes them
+    let producer: AccountNumber = "prod".parse().unwrap();
+    let commit_row = psibase::DeltaCommitRow { producer, through: 7, commit: [9u8; 32].into() };
+    let commit_key = psio::to_key(&psibase::delta_commit_key(7, producer));
+    let attest_row = psibase::DeltaAttestRow {
+        changes: vec![psibase::ProducerChangeBlocks { first: 2, last: 2 }],
+        ..Default::default()
+    };
+    let attest_key = psio::to_key(&psibase::delta_attest_key());
+    let rows = [
+        ("the commit row", commit_key.clone(), psio::to_pssz(&commit_row)),
+        ("the attest row", attest_key.clone(), psio::to_pssz(&attest_row)),
+    ];
+    let mut failures = Vec::new();
+    for (name, key, value) in &rows {
+        node_writes(&mut chain, key, value);
+        let error = chain.run(script(key, None)).error_text();
+        if error.as_deref() != Some(REFUSED) || stored(&chain, key).as_ref() != Some(value) {
+            failures.push(format!("remove of {name}: ended with {error:?}, the row after: {:?}", stored(&chain, key).map(|v| v.len())));
+        }
+        let mut other = value.clone();
+        *other.last_mut().unwrap() ^= 1;
+        let error = chain.run(script(key, Some(&other))).error_text();
+        if error.as_deref() != Some(REFUSED) || stored(&chain, key).as_ref() != Some(value) {
+            failures.push(format!("put of {name}: ended with {error:?}"));
+        }
+    }
+    // Of a key with no row nothing is asked: it ends as it did before, in
+    // any table (the C++ node's answer in conformance-cases.json, "native:
+    // notify row is not checked, remove", removes such a key of table 99).
+    for (name, key) in [
+        ("a commit row that is not there", psio::to_key(&psibase::delta_commit_key(8, producer))),
+        ("a key of one byte", vec![0u8]),
+    ] {
+        let error = chain.run(script(&key, None)).error_text();
+        if error.is_some() {
+            failures.push(format!("remove of {name}: ended with {error:?}"));
+        }
+    }
+    // A key of one byte cannot be put, so a row of the node's there (there
+    // is none on a chain) is refused as any other of its rows.
+    node_writes(&mut chain, &[0u8], b"a row of the node");
+    let error = chain.run(script(&[0u8], None)).error_text();
+    if error.as_deref() != Some(REFUSED) {
+        failures.push(format!("remove of a row at a key of one byte: ended with {error:?}"));
+    }
+
+    // Every table: (number, whether a service's put and remove are refused
+    // for the whole table). 1 status, 2 code, 3 codeByHash, 5 and 6 the
+    // wasm configurations, 7 the configuration, 8 notify, 12 scheduled
+    // snapshots and 24 the index threads' settings are written by services
+    // (each put has its own check of the value). 25 and 26 are the node's.
+    // The other numbers are tables of other databases or of none.
+    let service_written = [1u16, 2, 3, 5, 6, 7, 8, 12, 24];
+    for table in 0u16..=28 {
+        // (not the key of a row the chain has: three more bytes)
+        let mut key = table.to_be_bytes().to_vec();
+        key.extend_from_slice(&[0, 0xEE, 0xEE, 0xEE]);
+        node_writes(&mut chain, &key, b"a row of the node");
+        let error = chain.run(script(&key, None)).error_text();
+        let refused = !service_written.contains(&table);
+        let now = stored(&chain, &key);
+        let as_expected = if refused {
+            error.as_deref() == Some(REFUSED) && now.is_some()
+        } else {
+            error.is_none() && now.is_none()
+        };
+        if !as_expected {
+            failures.push(format!("remove in table {table}: ended with {error:?}, the row is {}", if now.is_some() { "there" } else { "gone" }));
+        }
+        // The put of a value no table's check accepts ends with the
+        // table's own error where a service writes the table, and with
+        // the refusal of the table where it does not.
+        let error = chain.run(script(&key, Some(b"\xff"))).error_text();
+        let put_refused = error.as_deref() == Some(REFUSED);
+        // (notify takes any value)
+        if put_refused != refused || (error.is_none() && table != 8) {
+            failures.push(format!("put in table {table}: ended with {error:?}"));
+        }
+        if now.is_some() || error.is_none() {
+            let bc = chain.block();
+            bc.db.kv_remove_raw(DbId::Native, &key).unwrap();
+            chain.finish(bc);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// `serviceWrites` of doc/consensus/vectors/delta-attest-rules.json: what
+/// a service's put and remove in the two tables of attesting delta sets end
+/// with, and the row after. The outcomes are the file's, written by hand in
+/// its model; this holds the node to them.
+#[test]
+fn a_services_writes_to_the_rows_of_attesting_are_as_the_vectors_say() {
+    use psibase::DbId;
+    let vectors: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../doc/consensus/vectors/delta-attest-rules.json")).unwrap();
+    let cases = vectors["serviceWrites"].as_array().unwrap();
+    assert!(cases.len() >= 9);
+    let mut chain = Chain::new("delta-attest-service-writes");
+    chain.set_privileged(true);
+    let word = |data: &mut Vec<u8>, n: u32| data.extend_from_slice(&n.to_le_bytes());
+    let bytes = |data: &mut Vec<u8>, b: &[u8]| {
+        data.extend_from_slice(&(b.len() as u32).to_le_bytes());
+        data.extend_from_slice(b);
+    };
+    let optional = |v: &serde_json::Value| v.as_str().map(unhex);
+    let mut failures = Vec::new();
+    let (mut refused, mut nothing) = (0, 0);
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let key = unhex(case["key"].as_str().unwrap());
+        let before = optional(&case["rowBefore"]);
+        // The state before: the row as the node wrote it, or none
+        let bc = chain.block();
+        match &before {
+            Some(row) => bc.db.kv_put_raw(DbId::Native, &key, row).unwrap(),
+            None => bc.db.kv_remove_raw(DbId::Native, &key).unwrap(),
+        }
+        chain.finish(bc);
+        // kvOpen native (2) for reading and writing, then the one call
+        let mut data = b"PSICONF\x01".to_vec();
+        word(&mut data, 11);
+        word(&mut data, 2);
+        bytes(&mut data, &[]);
+        word(&mut data, 3);
+        match case["op"].as_str().unwrap() {
+            "put" => {
+                word(&mut data, 16);
+                word(&mut data, 0);
+                bytes(&mut data, &key);
+                bytes(&mut data, &optional(&case["value"]).unwrap());
+            }
+            "remove" => {
+                assert!(case["value"].is_null());
+                word(&mut data, 17);
+                word(&mut data, 0);
+                bytes(&mut data, &key);
+            }
+            other => panic!("{other}"),
+        }
+        let error = chain.run(data).error_text();
+        let after = chain.block().db.kv_get_raw(DbId::Native, &key).unwrap();
+        let expected = match case["outcome"].as_str().unwrap() {
+            "refused" => {
+                refused += 1;
+                Some(case["why"].as_str().unwrap().to_string())
+            }
+            "nothing" => {
+                nothing += 1;
+                assert!(case["why"].is_null());
+                None
+            }
+            other => panic!("{other}"),
+        };
+        if error != expected {
+            failures.push(format!("{name}: ended with {error:?}, the file: {expected:?}"));
+        }
+        if after != optional(&case["rowAfter"]) {
+            failures.push(format!("{name}: the row after is {:?}", after.map(|r| hex(&r))));
+        }
+    }
+    println!("{} cases: {refused} refused, {nothing} that change nothing", cases.len());
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// L4 of doc/consensus/header-v2.md, for a transaction: a claim that
+/// names no service is refused whatever its proof, the empty one too. A
+/// transaction's claim is checked by calling the service it names, and
+/// there is none (doc/consensus/vectors/claim-without-service.json).
+#[test]
+fn a_transactions_claim_that_names_no_service_is_refused() {
+    let vectors: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../doc/consensus/vectors/claim-without-service.json")).unwrap();
+    let chain = Chain::new("claim-without-service");
+    let mut cases = 0;
+    for case in vectors["cases"].as_array().unwrap() {
+        if case["where"] != "a transaction's claim" {
+            continue;
+        }
+        cases += 1;
+        assert_eq!(case["outcome"], "refused");
+        let transaction = Transaction {
+            tapos: Default::default(),
+            actions: vec![Action { sender: conf(), service: conf(), ..Default::default() }],
+            claims: vec![Claim::default()],
+        };
+        let trx = Rc::new(SignedTransaction {
+            transaction: psio::pssz::Nested::new(&transaction).unwrap(),
+            proofs: vec![unhex(case["proof"].as_str().unwrap())],
+            subjectiveData: None,
+        });
+        let bc = chain.block();
+        let (_trace, result) = bc.verify_proof(&trx, 0, None, &[0u8; 32]);
+        assert!(result.is_err(), "a proof of {:?} was taken", case["proof"]);
+    }
+    assert_eq!(cases, 2);
 }

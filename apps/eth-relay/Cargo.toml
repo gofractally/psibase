@@ -1,0 +1,58 @@
+# The Ethereum relay: one Cargo workspace holding its Rust that runs on the
+# chain (service, validate) and the code they share with the relayer (core).
+# The relayer (offchain/relayer) is a workspace of its own: a native program
+# anyone may run, not part of what is deployed.
+
+[workspace]
+resolver = "2"
+members = ["service", "validate", "core"]
+exclude = ["offchain/relayer"]
+
+[workspace.package]
+version = "0.29.0"
+edition = "2021"
+rust-version = "1.86"
+publish = false
+
+# The psibase crates are NOT taken from crates.io: `./build.sh` writes
+# `.cargo/config.toml`, which points each of them at a psibase checkout.
+[workspace.dependencies]
+psibase = "0.29.0"
+psibase_macros = "0.29.0"
+psibase_service = "0.29.0"
+psio = "0.1.0"
+serde = { version = "1.0.208", features = ["derive"] }
+serde_json = "1.0.120"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
+# ---------------------------------------------------------------------------
+# The package: what the TESTS install on their simulated chain. The app
+# itself is deployed as a folder (eth-relay.app/), not as this package.
+# ---------------------------------------------------------------------------
+[package]
+name = "ethrelay-pkg"
+description = "Ethereum light-client relay: finality and execution roots, each proven before it is believed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+package-name = "EthRelay"
+# ethrelay, and its validator ethrelay+255.
+services = ["ethrelay", "ethrelay-validate"]
+
+[package.metadata.psibase.dependencies]
+Transact = "0.29.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+ethrelay = { path = "service" }
+ethrelay-validate = { path = "validate" }

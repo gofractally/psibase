@@ -11,7 +11,11 @@ describe("the messages between the two pages", () => {
         expect(readMessage({ bridge: 1, type: "heard", id })).toEqual({ bridge: 1, type: "heard", id });
         expect(readMessage({ bridge: 1, type: "answer", id, ok: true, chain })).toEqual({ bridge: 1, type: "answer", id, ok: true, chain });
         expect(readMessage({ bridge: 1, type: "post", id, fromChain: chain, seq: "7", body: "AD4", proof: null })).toEqual({ bridge: 1, type: "post", id, fromChain: chain, seq: "7", body: "AD4", proof: null });
-        expect(readMessage({ bridge: 1, type: "post", id, fromChain: chain, seq: "7", body: "AD4", proof: "AAEC" })?.type).toBe("post");
+        // A PROOF IS BYTES, as it is from the sending network's plugin to the receiving one's: text is not read as one.
+        expect(readMessage({ bridge: 1, type: "post", id, fromChain: chain, seq: "7", body: "AD4", proof: Uint8Array.from([0, 1, 2]) })?.type).toBe("post");
+        expect(readMessage({ bridge: 1, type: "post", id, fromChain: chain, seq: "7", body: "AD4", proof: "AAEC" })).toBeNull();
+        expect(readMessage({ bridge: 1, type: "post", id, fromChain: chain, seq: "7", body: "AD4", proof: new Uint8Array(0) })).toBeNull();
+        expect(readMessage({ bridge: 1, type: "post", id, fromChain: chain, seq: "7", body: "AD4", proof: [0, 1, 2] })).toBeNull();
         expect(readMessage({ bridge: 1, type: "posted", id, ok: false, by: "" })).toEqual({ bridge: 1, type: "posted", id, ok: false, by: "" });
         // WHO DELIVERED IT: an account's name, or nothing. Anything else is not read.
         expect(readMessage({ bridge: 1, type: "posted", id, ok: true, by: "other111" })).toEqual({ bridge: 1, type: "posted", id, ok: true, by: "other111" });

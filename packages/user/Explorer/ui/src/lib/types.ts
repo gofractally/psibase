@@ -42,8 +42,11 @@ export interface BlockHeader {
     term: number;
     commitNum: number;
     consensusState?: string;
-    trxMerkleRoot?: string;
+    /** The hash of the block's transactions and what their subjective calls returned, with the hash of its proofs. */
+    trxHash?: string;
     eventMerkleRoot?: string;
+    /** The state delta of the block before, where the header names one: its id and its size in bytes. */
+    previousDelta?: { id: string; size: number | string } | null;
     newConsensus?: Consensus | null;
 }
 

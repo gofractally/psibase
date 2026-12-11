@@ -52,14 +52,25 @@ pub fn make_verify_for(
     transactionHash: &Checksum256,
     i: usize,
 ) -> Option<Action> {
-    let transaction = trx.transaction.decode().ok()?;
-    if trx.proofs.len() != transaction.claims.len() {
+    make_verify_of(trx.transaction.bytes(), &trx.proofs, transactionHash, i)
+}
+
+/// [`make_verify_for`] for a transaction in a block's sections: the packed
+/// transaction and its entry of the proofs section.
+pub fn make_verify_of(
+    transaction: &[u8],
+    proofs: &[Vec<u8>],
+    transactionHash: &Checksum256,
+    i: usize,
+) -> Option<Action> {
+    let transaction: crate::Transaction = psio::from_pssz(transaction).ok()?;
+    if proofs.len() != transaction.claims.len() {
         return None;
     }
     Some(make_verify(
         transactionHash,
         transaction.claims.get(i)?,
-        trx.proofs.get(i)?,
+        proofs.get(i)?,
     ))
 }
 

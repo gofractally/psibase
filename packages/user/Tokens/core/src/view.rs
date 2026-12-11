@@ -369,7 +369,10 @@ impl View {
         match event {
             // (What the issuer recorded for an account is not part of
             // this view: whoever shows it reads `HolderSet` itself.)
-            Event::TokenCreated { .. } | Event::OfferSet { .. } | Event::HolderSet { .. } => {}
+            // (A token's totals are not part of this view: they change
+            // with every transfer and no event says each change. They
+            // are read when they are shown.)
+            Event::TokenCreated { .. } | Event::OfferSet { .. } | Event::HolderSet { .. } | Event::DayClosed { .. } => {}
             Event::TokenFlagsSet { token, flags } => {
                 if let Some(t) = self.tokens.get_mut(token) {
                     t.flags = *flags;

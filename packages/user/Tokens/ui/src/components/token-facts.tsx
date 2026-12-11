@@ -1,7 +1,11 @@
 import type { TokenInfo } from "@/lib/schemas";
 
+import { Info } from "@/components/info";
+
+import { useTokenStats } from "@/hooks/use-token-stats";
 import { formatAmount, fromUnits, toUnits } from "@/lib/decimal";
 import { issuerRights, termsUrl } from "@/lib/issuer";
+import { type TokenStats, USE_EXPLAINED, useLines } from "@/lib/stats";
 
 const Fact = ({ label, value }: { label: string; value: string }) => (
     <div className="flex justify-between gap-4 py-1.5 text-sm">
@@ -28,9 +32,32 @@ export const tokenRules = (token: TokenInfo): string[] => [
     ...issuerRights(token).map((right) => right.text),
 ];
 
-/** A token's public details: supply and rules. */
+/** How much a token is used: its public totals, each a line in plain words. */
+export const TokenUse = ({ stats }: { stats: TokenStats }) => (
+    <div data-testid="token-use">
+        <div className="flex items-center gap-1 text-sm font-semibold">
+            How much it is used
+            <Info about="About how much a token is used">{USE_EXPLAINED}</Info>
+        </div>
+        <dl className="divide-y">
+            {useLines(stats).map((line) => (
+                <div
+                    key={line.key}
+                    className="flex justify-between gap-4 py-1.5 text-sm"
+                    data-testid={`token-use-${line.key}`}
+                >
+                    <dt className="text-muted-foreground">{line.label}</dt>
+                    <dd className="text-right tabular-nums">{line.value}</dd>
+                </div>
+            ))}
+        </dl>
+    </div>
+);
+
+/** A token's public details: supply, use and rules. */
 export const TokenFacts = ({ token }: { token: TokenInfo }) => {
     const left = circulating(token);
+    const stats = useTokenStats(token.id);
     return (
         <div className="space-y-4">
             <dl className="divide-y">
@@ -59,6 +86,7 @@ export const TokenFacts = ({ token }: { token: TokenInfo }) => {
                 )}
                 <Fact label="Number" value={`#${token.id}`} />
             </dl>
+            {stats.data && <TokenUse stats={stats.data} />}
             <a
                 href={termsUrl(token.issuer, token)}
                 target="_blank"
