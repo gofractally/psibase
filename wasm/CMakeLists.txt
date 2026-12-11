@@ -147,6 +147,18 @@ function(download url archive hash)
     endif()
 endfunction()
 
+# The number of jobs of the builds below. "make -j" without a number starts
+# every job that is ready at once, which for OpenSSL is some hundreds of
+# compilers. It is the number a build was asked to keep to
+# (CMAKE_BUILD_PARALLEL_LEVEL), else the number of processors.
+include(ProcessorCount)
+ProcessorCount(DEP_BUILD_JOBS)
+if("$ENV{CMAKE_BUILD_PARALLEL_LEVEL}" MATCHES "^[1-9][0-9]*$")
+    set(DEP_BUILD_JOBS $ENV{CMAKE_BUILD_PARALLEL_LEVEL})
+elseif(DEP_BUILD_JOBS LESS 1)
+    set(DEP_BUILD_JOBS 1)
+endif()
+
 # These builds are done at generation time so cmake's find_* commands can find them
 if(NOT EXISTS ${DEP_PREFIX}/lib/libz.a)
     download(${DEP_URL}/${ZLIB_ARCHIVE} ${DEP_PREFIX}/${ZLIB_ARCHIVE} ${ZLIB_SHA256})
@@ -164,8 +176,8 @@ if(NOT EXISTS ${DEP_PREFIX}/lib/libz.a)
             && export CFLAGS=\"--sysroot=${CMAKE_SYSROOT} --target=wasm32-wasip1\"  \
             && export uname=wasi                                                    \
             && ./configure --prefix=${DEP_PREFIX} --static                          \
-            && make -j                                                              \
-            && make -j install                                                      \
+            && make -j${DEP_BUILD_JOBS}                                             \
+            && make -j${DEP_BUILD_JOBS} install                                     \
         "
     )
 endif()
@@ -188,8 +200,8 @@ if(NOT EXISTS ${DEP_PREFIX}/lib/libgmp.a)
                 --prefix=${DEP_PREFIX}                                                      \
                 --host none                                                                 \
                 --disable-assembly   \                                                      \
-            && make -j                                                                      \
-            && make -j install                                                              \
+            && make -j${DEP_BUILD_JOBS}                                                     \
+            && make -j${DEP_BUILD_JOBS} install                                             \
         "
     )
 endif()
@@ -213,7 +225,7 @@ if(NOT EXISTS ${DEP_PREFIX}/lib/libssl.a)
                 RANLIB=${CMAKE_RANLIB}                                                      \
                 CFLAGS=\"${OPENSSL_BUILD_FLAGS}\"                                           \
                 CXXFLAGS=\"${OPENSSL_BUILD_FLAGS}\"                                         \
-            && make -j install_dev install_engines                                          \
+            && make -j${DEP_BUILD_JOBS} install_dev install_engines                         \
         "
     )
 endif()
