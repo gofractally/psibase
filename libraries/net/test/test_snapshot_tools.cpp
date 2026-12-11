@@ -1239,8 +1239,11 @@ TEST_CASE("the snapshot tools carry the events databases of index threads 1 to 3
             if (row.db != blockLog)
                continue;
             const auto id = BlockInfo{psio::from_pssz<Block>(row.value).header}.blockId;
+            // (the row a node keeps of a block, without signatures of a
+            // commit: the loader reads it as that)
             database.kvPutSubjective(*writer, DbId::nativeSubjective,
-                                     psio::to_key(blockDataKey(id)), chars("what was committed"));
+                                     psio::to_key(blockDataKey(id)),
+                                     psio::to_pssz(BlockDataRow{.blockId = id}));
             ++put;
          }
          REQUIRE(put > 0);
