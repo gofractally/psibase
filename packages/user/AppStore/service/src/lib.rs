@@ -1,8 +1,7 @@
 //! `appstore`: the app store on chain (gofractally/psibase#2485; `../../STORE.md`).
 //!
 //! - THE INDEX: one row for each listed app. An app lists itself: the
-//!   action `list` is sent by the app's own account, in the transaction
-//!   that deploys it, and names the folder that was deployed. The row
+//!   action `list` is sent by the app's own account after it deploys. The row
 //!   records the id of the site that was deployed with it, and is TRUE
 //!   only while that is still the account's site: the queries show no row
 //!   whose site is not the account's site now, and anyone may send
@@ -213,43 +212,34 @@ pub mod service {
     }
 
     /// The sender lists itself as an app, or brings its listing up to
-    /// date: sent in the transaction that deploys it, after `ipfs.deploy`.
+    /// date: sent after the deploy, by the app's own account.
     ///
-    /// `folder`: the deployed folder, a path of the sender's own files
-    /// (`/todo-1`); `site`: its sub-folder that was deployed as the site
-    /// (`site`). REFUSED unless that sub-folder IS the sender's site now:
-    /// an account with no site deployed is not listed, and a folder that
-    /// is not the one deployed is not its listing.
+    /// REFUSED unless the sender has a site: an account with no site
+    /// deployed is not listed. The row records the id of that site, and
+    /// is true while it is still the sender's site.
     ///
-    /// `site` empty: the folder holds the listing only (an app whose site
-    /// was not deployed from a folder: one installed as a package). The
-    /// sender must have a site, and the row is tied to that site as any
-    /// other.
+    /// `folder`: where the listing's files are, a folder of the sender's
+    /// own files. For a deployed app folder that is `/site`: a deploy
+    /// makes the whole folder the site, so the listing is exactly what is
+    /// deployed. For an app whose site was not deployed from a folder
+    /// (one installed as a package) it is a folder that holds the listing
+    /// only.
     ///
     /// `name` (at most 40 bytes), `line` (one line about it, at most 100)
     /// and `category` (one of `crate::CATEGORIES`) are the developer's own
-    /// words, from the folder's `profile.json`. The rest of the listing (the
-    /// description, the icon, the screenshots, the links) is read from the
-    /// folder by the queries, by its id; no action reads it.
+    /// words, from the folder's `profile.json`. The rest of the listing
+    /// (the description, the icon, the screenshots, the links, the terms)
+    /// is read from the folder by the queries, by its id; no action reads
+    /// it.
     #[action]
-    fn list(folder: String, site: String, name: String, line: String, category: String) {
+    fn list(folder: String, name: String, line: String, category: String) {
         let app = get_sender();
         require(text_ok(&name, MAX_NAME), "an app's name is 1 to 40 bytes of text");
         require(line.is_empty() || text_ok(&line, MAX_LINE), "the line about an app is at most 100 bytes of text");
         let Some(category) = category_of(&category) else { abort_message("not a category of the store") };
-        require(folder.len() <= MAX_PATH && folder.starts_with('/') && site.len() <= MAX_PATH, "not a folder of your files");
+        require(folder.len() <= MAX_PATH && folder.starts_with('/'), "not a folder of your files");
+        let Some(site_id) = folder_id_of_site(app) else { abort_message("you have no site: the store lists apps with a site deployed") };
         let Some(folder_id) = folder_id(app, &folder, "") else { abort_message("there is no such folder in your files") };
-        let deployed = folder_id_of_site(app);
-        let site_id = if site.is_empty() {
-            match deployed {
-                Some(id) => id,
-                None => abort_message("you have no site: the store lists apps with a site deployed"),
-            }
-        } else {
-            let Some(site_id) = self::folder_id(app, &folder, &site) else { abort_message("that folder has no such site folder") };
-            require(deployed.as_deref() == Some(site_id.as_str()), "that folder's site is not your site: deploy the folder first");
-            site_id
-        };
 
         let table = ListingTable::new();
         let now = now();

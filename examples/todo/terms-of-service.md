@@ -1,13 +1,12 @@
 # Terms of service
 
-This is an example app, written to show how an app is built and deployed.
+To do is a tutorial app. It is offered as it is, to show how an app is
+built.
 
-- It keeps one list of things to do for each account. A list is stored on
-  the network the app is deployed to, and only its owner is given it by
-  this app's queries. The network's operators hold the data and can read it.
-- There is no warranty and no support. The app, and everything in its
-  lists, may be changed or removed at any time by whoever deployed it.
-- Whoever deploys this app on a network is the one who offers it there;
-  the authors of the example are not a party to that.
-
-Do not keep anything in it that you could not bear to lose or to have read.
+- **Your list is yours.** Only your account can read or change it.
+- **It is stored on the network.** What you write is kept by the network's
+  nodes until you remove it. Do not put secrets in it.
+- **No promises.** Whoever runs this app may change it or take it down.
+  The app's page in the store says when it was last updated.
+- **No charge by the app.** The network may charge your account for what a
+  transaction uses, as for any app.

@@ -282,6 +282,25 @@ NODE="-a http://mynet.localhost/ --proxy unix:/tmp/mynet/socket"
    The first deploy also makes the account `todo+1` and names it as the
    one that answers requests to the app's host.
 
+6. **List it in the app store** (on a chain that has the store, the
+   package `AppStore`). The store shows an app only with the site it has
+   now, so send this after every deploy:
+
+   ```sh
+   psibase files list ./todo-1 -S todo $NODE
+   ```
+
+   ```
+   To do: todo is listed in the app store from todo/site (productivity)
+   ```
+
+   The listing is part of the folder: [`profile.json`](profile.json) (the
+   name, a summary, the category, a link to the source),
+   [`appstore/`](appstore) (the description in markdown, the icon, a
+   banner, the screenshots) and [`terms-of-service.md`](terms-of-service.md).
+   The format is in the psibase checkout: `packages/user/AppStore/STORE.md`
+   and, for the pictures, `ICONS.md` beside it.
+
 The app is live at `https://todo.mynet.localhost:8911/`.
 
 What to know:

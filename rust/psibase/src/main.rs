@@ -394,12 +394,12 @@ enum FilesCommand {
 
     /// List a deployed app folder in the app store, or bring its listing up to date
     ///
-    /// Reads profile.json of the directory (the app's name, one line and
+    /// Reads profile.json of the directory (the app's name, summary and
     /// category) and sends the store's `list` action as the app's account.
     /// The folder must be the one that is deployed: the store lists an app
     /// only with the site it has now. Send it after every deploy. A
-    /// directory with no app.json is a listing only, for an account whose
-    /// site was not deployed from a folder.
+    /// directory with no psibase.json is a listing only, for an account
+    /// whose site was not deployed from a folder.
     List(FilesArgs),
 
     /// List a folder of an account's files (default: the top one, where
@@ -2056,29 +2056,35 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
 }
 
 async fn files_list(args: &FilesArgs) -> Result<(), anyhow::Error> {
-    use psibase::app_folder::APP_MANIFEST;
     use psibase::app_profile::{AppProfile, APP_PROFILE};
     use psibase::services::appstore;
-    let client = build_client(&args.node_args.proxy).await?;
+    let mut client = build_client(&args.node_args.proxy).await?;
+    let api = &args.node_args.api;
     let folder = local_folder(args)?;
     let account = args.sender;
-    // An app folder: the site it deploys. A folder with no manifest holds
-    // a listing only (an app installed as a package): the store ties it
-    // to the site the account has.
-    let site = match &folder.manifest {
-        Some(manifest) => match manifest.site_folder() {
-            Some(site) => site.to_string(),
-            None => return Err(anyhow!("{APP_MANIFEST} of {} names no site: the store lists only apps with a site deployed", args.dir.display())),
-        },
-        None => String::new(),
-    };
     let Some((_, bytes)) = folder.files.iter().find(|(name, _)| name.strip_prefix('/') == Some(APP_PROFILE)) else {
-        return Err(anyhow!("{} has no {APP_PROFILE}: the app's name, one line and category, as the store lists it", args.dir.display()));
+        return Err(anyhow!("{} has no {APP_PROFILE}: the app's name, summary and category, as the store lists it", args.dir.display()));
     };
     let profile = AppProfile::parse(std::str::from_utf8(bytes).map_err(|_| anyhow!("{APP_PROFILE} is not text"))?)?;
-    let action = appstore::Wrapper::pack_from(account).list(folder.path.clone(), site, profile.name.clone(), profile.line.clone(), profile.category.clone());
+    let id = folder.plan.id.to_string();
+    // An app folder is listed as what is deployed: the account's site,
+    // which a deploy makes this very folder. A directory with no manifest
+    // holds a listing only (an app installed as a package), and is listed
+    // from where it was uploaded.
+    let listed = if folder.manifest.is_some() {
+        match folder_at(api, &mut client, account, "/site").await? {
+            Some(site) if site == id => "/site".to_string(),
+            _ => return Err(anyhow!("{} is not what {account} has deployed (folder {id}): deploy it first (psibase files deploy)", args.dir.display())),
+        }
+    } else {
+        match folder_at(api, &mut client, account, &folder.path).await? {
+            Some(stored) if stored == id => folder.path.clone(),
+            _ => return Err(anyhow!("{account}{} is not this directory (folder {id}): upload it first (psibase files upload)", folder.path)),
+        }
+    };
+    let action = appstore::Wrapper::pack_from(account).list(listed.clone(), profile.name.clone(), profile.summary.clone(), profile.category.clone());
     send_actions(args, &client, vec![action]).await?;
-    println!("{}: {account} is listed in the app store from {account}{} ({})", profile.name, folder.path, profile.category);
+    println!("{}: {account} is listed in the app store from {account}{listed} ({})", profile.name, profile.category);
     Ok(())
 }
 
