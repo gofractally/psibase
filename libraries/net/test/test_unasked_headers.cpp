@@ -355,6 +355,13 @@ TEST_CASE("the data of a block that names a block the node has dropped is not ta
    for (auto p : {"b", "c", "d"})
       node.send(makeCommit(block3, p));
    REQUIRE(chain.commit_index() == 3);
+   // The second node connects now and follows the node from here: it is
+   // no producer, and the commits the node counts later are not sent to
+   // it. So it stays at block 3 irreversible and keeps block 4's state.
+   node.addClient();
+   node.poll();
+   auto& client = node.nodes[2].chain();
+   REQUIRE(client.get_head_state()->blockId() == block3.id());
    auto block4 = makeBlock(block3, "b", 5);
    auto block5 = makeBlock(block4, "b", 5);
    auto block6 = makeBlock(block5, "b", 5);
@@ -367,12 +374,6 @@ TEST_CASE("the data of a block that names a block the node has dropped is not ta
    REQUIRE(chain.get_head_state()->blockId() == block6.id());
    // The node has dropped block 4's state
    REQUIRE(chain.get_state(block4.id()) == nullptr);
-
-   // The second node: it has the chain, block 3 irreversible, block 4's
-   // state held
-   node.addClient();
-   node.poll();
-   auto& client = node.nodes[2].chain();
    REQUIRE(client.get_head_state()->blockId() == block6.id());
    REQUIRE(client.commit_index() == 3);
    REQUIRE(client.get_state(block4.id()) != nullptr);
@@ -465,6 +466,11 @@ TEST_CASE("the data of the end block of a change is not kept unchecked", "[unche
    for (auto p : {"b", "c", "d", "e"})
       node.send(makeCommit(block3, p));
    REQUIRE(chain.commit_index() == 3);
+   // (the second node connects now, as in the case before)
+   node.addClient();
+   node.poll();
+   auto& client = node.nodes[2].chain();
+   REQUIRE(client.get_head_state()->blockId() == block3.id());
    auto block4 = makeBlock(block3, "b", 5);
    auto block5 = makeBlock(block4, "b", 5);
    node.send(block4);
@@ -478,10 +484,6 @@ TEST_CASE("the data of the end block of a change is not kept unchecked", "[unche
    REQUIRE(!chain.get_head_state()->needsIrreversibleSignature());
    // The node has dropped block 3's state
    REQUIRE(chain.get_state(block3.id()) == nullptr);
-
-   node.addClient();
-   node.poll();
-   auto& client = node.nodes[2].chain();
    REQUIRE(client.get_head_state()->blockId() == block5.id());
    REQUIRE(client.commit_index() == 3);
    REQUIRE(client.get_state(block3.id()) != nullptr);
