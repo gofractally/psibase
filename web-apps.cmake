@@ -18,31 +18,90 @@ if(PSIBASE_NODE)
     endif()
 endif()
 
-include(ExternalProject)
-
 # Static (not built) resource dependencies
 file(GLOB common-misc-resources LIST_DIRECTORIES false ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/CommonApi/common/resources/*)
 
-add_custom_target(YarnInstall
-    COMMAND cd ${CMAKE_CURRENT_SOURCE_DIR} && yarn --version && yarn
-    COMMENT "Installing yarn dependencies"
-    BUILD_ALWAYS 1
+# What a build step of a page leaves in the build directory: a stamp and the
+# list of the step's inputs. The pages themselves (dist/) stay beside their
+# sources, where the packages take them from.
+set(WEB_APPS_DIR ${CMAKE_CURRENT_BINARY_DIR}/web-apps)
+file(MAKE_DIRECTORY ${WEB_APPS_DIR})
+
+# `yarn` (install) for the one yarn project, whose root is the repository's.
+# What is installed is decided by the project's package.json, its lockfile
+# and settings, and by the package.json of every workspace: the step runs
+# again when one of them changes and at no other time.
+set(YARN_INSTALL_STAMP ${WEB_APPS_DIR}/yarn-install.stamp)
+set(yarn-install-inputs
+    ${CMAKE_CURRENT_SOURCE_DIR}/package.json
+    ${CMAKE_CURRENT_SOURCE_DIR}/yarn.lock
+    ${CMAKE_CURRENT_SOURCE_DIR}/.yarnrc.yml
 )
+# The list of workspaces is read here, so a change to it must configure again.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/package.json)
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/package.json yarn-project)
+string(JSON yarn-workspace-count LENGTH "${yarn-project}" workspaces packages)
+math(EXPR yarn-workspace-last "${yarn-workspace-count} - 1")
+foreach(i RANGE ${yarn-workspace-last})
+    string(JSON yarn-workspace GET "${yarn-project}" workspaces packages ${i})
+    # A workspace that is listed and absent is yarn's to report.
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${yarn-workspace}/package.json)
+        list(APPEND yarn-install-inputs ${CMAKE_CURRENT_SOURCE_DIR}/${yarn-workspace}/package.json)
+    endif()
+endforeach()
+add_custom_command(
+    OUTPUT ${YARN_INSTALL_STAMP}
+    COMMAND yarn --version
+    COMMAND yarn
+    COMMAND ${CMAKE_COMMAND} -E touch ${YARN_INSTALL_STAMP}
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    DEPENDS ${yarn-install-inputs}
+    COMMENT "Installing yarn dependencies"
+    VERBATIM
+)
+add_custom_target(YarnInstall DEPENDS ${YARN_INSTALL_STAMP})
+
+# Adds the target <target>, which builds the page in <dir> into <dir>/dist.
+#
+#   add_page_build(<target> <dir> [BYPRODUCTS <file>...] [DEPENDS <dep>...] COMMAND <command>...)
+#
+# The command must go through packages/if-build-needed.mjs. That script
+# knows what a page is built from: it writes the list for ninja (the
+# depfile), so the step starts again only when one of those files or
+# directories changes, and it builds only when one differs by content from
+# the last build, so a second build directory of the same source tree, or a
+# checkout that only changes file times, leaves dist/ as it is.
+function(add_page_build TARGET_NAME DIR)
+    cmake_parse_arguments(PARSE_ARGV 2 ARG "" "" "BYPRODUCTS;DEPENDS;COMMAND")
+    set(stamp ${WEB_APPS_DIR}/${TARGET_NAME}.stamp)
+    file(RELATIVE_PATH depfile-target ${CMAKE_CURRENT_BINARY_DIR} ${stamp})
+    add_custom_command(
+        OUTPUT ${stamp}
+        BYPRODUCTS ${DIR}/dist ${ARG_BYPRODUCTS}
+        COMMAND ${CMAKE_COMMAND} -E env
+            PSIBASE_BUILD_DEPFILE=${stamp}.d
+            PSIBASE_BUILD_DEPFILE_TARGET=${depfile-target}
+            ${ARG_COMMAND}
+        COMMAND ${CMAKE_COMMAND} -E touch ${stamp}
+        WORKING_DIRECTORY ${DIR}
+        DEPFILE ${stamp}.d
+        DEPENDS ${ARG_DEPENDS}
+        COMMENT "Building the page ${TARGET_NAME}"
+        VERBATIM
+    )
+    add_custom_target(${TARGET_NAME} ALL DEPENDS ${stamp})
+endfunction()
 
 # Common library that other UIs depend on
-ExternalProject_Add(CommonApiCommonLib_js
-    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/CommonApi/common/packages/common-lib
-    DEPENDS YarnInstall
-    BUILD_COMMAND cd ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/CommonApi/common/packages/common-lib && yarn build
-    CONFIGURE_COMMAND ""
-    BUILD_BYPRODUCTS 
-        ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/CommonApi/common/packages/common-lib/dist
-        ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/CommonApi/common/packages/common-lib/dist/common-lib.js
-        ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/CommonApi/common/packages/common-lib/dist/account.js
-        ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/CommonApi/common/packages/common-lib/dist/common-lib.umd.cjs
-        ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/CommonApi/common/packages/common-lib/dist/index.d.ts
-    INSTALL_COMMAND ""
-    BUILD_ALWAYS 1
+set(COMMON_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/CommonApi/common/packages/common-lib)
+add_page_build(CommonApiCommonLib_js ${COMMON_LIB_DIR}
+    BYPRODUCTS
+        ${COMMON_LIB_DIR}/dist/common-lib.js
+        ${COMMON_LIB_DIR}/dist/account.js
+        ${COMMON_LIB_DIR}/dist/common-lib.umd.cjs
+        ${COMMON_LIB_DIR}/dist/index.d.ts
+    DEPENDS ${YARN_INSTALL_STAMP}
+    COMMAND yarn build
 )
 
 # Define all UI projects
@@ -75,54 +134,44 @@ set(UI_PROJECTS
 )
 
 message(STATUS "common-misc-resources: ${common-misc-resources}")
-# Create ExternalProject for each UI
+# One page build for each UI. A page is built from common-lib's dist, so
+# common-lib is built first; whether the page is built again after a change
+# to common-lib is decided, as for its own sources, by the list its build
+# script writes (common-lib's sources are on it).
 foreach(UI ${UI_PROJECTS})
     string(REGEX REPLACE "^([^:]+):([^:]+)$" \\1 PATH ${UI})
     string(REGEX REPLACE "^([^:]+):([^:]+)$" \\2 TARGET_NAME ${UI})
     set(OUTPUT_FILEPATH ${CMAKE_CURRENT_SOURCE_DIR}/packages/${PATH}/dist/index.html)
-    ExternalProject_Add(${TARGET_NAME}
-        SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/${PATH}
-        BUILD_COMMAND cd ${CMAKE_CURRENT_SOURCE_DIR}/packages/${PATH} && yarn build
-        CONFIGURE_COMMAND ""
-        BUILD_BYPRODUCTS ${OUTPUT_FILEPATH} ${CMAKE_CURRENT_SOURCE_DIR}/packages/${PATH}/dist
-        DEPENDS CommonApiCommonLib_js YarnInstall
-        INSTALL_COMMAND ""
-        BUILD_ALWAYS 1
+    add_page_build(${TARGET_NAME} ${CMAKE_CURRENT_SOURCE_DIR}/packages/${PATH}
+        BYPRODUCTS ${OUTPUT_FILEPATH}
+        DEPENDS ${YARN_INSTALL_STAMP} CommonApiCommonLib_js
+        COMMAND yarn build
     )
     set(${TARGET_NAME}_DEP ${TARGET_NAME} ${OUTPUT_FILEPATH})
 endforeach()
 
+# The pages outside the yarn project. Each is built from its own directory
+# alone (--own-sources).
+set(IF_BUILD_NEEDED ${PSIBASE_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/packages/if-build-needed.mjs --own-sources)
+
 # Favor keeps its npm lockfile and dependencies local to its UI workspace.
-ExternalProject_Add(Favor_js
-    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Favor/ui
-    CONFIGURE_COMMAND ""
-    BUILD_COMMAND node ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Favor/ui/build.mjs
-    BUILD_BYPRODUCTS ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Favor/ui/dist/index.html
-    INSTALL_COMMAND ""
-    BUILD_ALWAYS 1
+add_page_build(Favor_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Favor/ui
+    BYPRODUCTS ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Favor/ui/dist/index.html
+    COMMAND ${IF_BUILD_NEEDED} "node build.mjs"
 )
 set(Favor_js_DEP Favor_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Favor/ui/dist/index.html)
 
 # The Exchange's page: plain files copied by Node alone (no Yarn, no
 # dependencies); a view of the exchange's client plugin.
-ExternalProject_Add(Exchange_js
-    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui
-    CONFIGURE_COMMAND ""
-    BUILD_COMMAND node ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui/build.mjs
-    BUILD_BYPRODUCTS ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui/dist/index.html
-    INSTALL_COMMAND ""
-    BUILD_ALWAYS 1
-)
-
-# The symbol app's page: plain files copied by Node alone, as the
-# Exchange's.
-ExternalProject_Add(Symbol_js
-    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Symbol/ui
-    CONFIGURE_COMMAND ""
-    BUILD_COMMAND node ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Symbol/ui/build.mjs
-    BUILD_BYPRODUCTS ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Symbol/ui/dist/index.html
-    INSTALL_COMMAND ""
-    BUILD_ALWAYS 1
+add_page_build(Exchange_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui
+    BYPRODUCTS ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui/dist/index.html
+    COMMAND ${IF_BUILD_NEEDED} "node build.mjs"
 )
 set(Exchange_js_DEP Exchange_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui/dist/index.html)
 
+# The symbol app's page: plain files copied by Node alone, as the
+# Exchange's.
+add_page_build(Symbol_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Symbol/ui
+    BYPRODUCTS ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Symbol/ui/dist/index.html
+    COMMAND ${IF_BUILD_NEEDED} "node build.mjs"
+)
