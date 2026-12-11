@@ -17,6 +17,11 @@ struct Config {
     node_url: String,
     host: String,
     chain_url: String,
+    /// `--proxy` for the psibase command, e.g. `unix:/path/to/node/socket`:
+    /// the provider's own node's socket. A node that asks who is asking
+    /// answers a command with no session only there.
+    #[serde(default)]
+    cli_proxy: Option<String>,
     cli: String,
     provider: String,
     key_path: PathBuf,
@@ -86,11 +91,13 @@ fn encode(bytes: &[u8]) -> String {
 fn submit(c: &Config, method: &str, data: Value) -> Result<()> {
     secure_read(&c.auth_key_path)?;
     let actions = json!([{"sender":c.provider,"service":"signhash","method":method,"data":data}]);
-    let mut child = Command::new(&c.cli)
+    let mut command = Command::new(&c.cli);
+    command.args(["push", "-a", &c.chain_url]);
+    if let Some(proxy) = &c.cli_proxy {
+        command.args(["--proxy", proxy]);
+    }
+    let mut child = command
         .args([
-            "push",
-            "-a",
-            &c.chain_url,
             "--sign",
             c.auth_key_path
                 .to_str()

@@ -1,4 +1,46 @@
-# Generic signing service
+# Signing
+
+`signhash`: keys held by named providers for the apps that own them
+(the bridges), and signatures of exact 32-byte digests. A service other
+apps depend on; it has no page.
+
+Owner: unassigned. State: live. Not installed by default.
+
+```
+apps/signing/
+  psibase.json  profile.json  terms-of-service.md  appstore/
+  service/            signhash: keys, requests, signatures      -> server/service.wasm
+    src/tests.rs        tests on a simulated chain
+  query/              signhash+1: what a provider's daemon reads -> server/query.wasm
+  core/               key derivation and signing, shared by the service and the daemon
+  offchain/daemon/    the provider's program (see "Daemon"); NOT deployed
+  tests/walk.sh       the first-time walk on a real chain, from the command line
+  build.sh            ./build.sh makes signing.app/; ./build.sh test; ./build.sh daemon
+```
+
+```sh
+./build.sh                       # the two services, then signing.app/
+./build.sh test                  # core's test and 4 tests on a simulated chain
+../../tools/check-app signing    # the four checks, on a fresh chain
+```
+
+## What does not fit the shape yet
+
+- **The query service answers REST** (`GET /snapshot?provider=`), which is
+  what the daemon polls, not GraphQL with connections.
+- **A deploy registers no schema**, so `psibase push` with JSON arguments
+  (which is how the daemon publishes) works only after the account has
+  sent `packages.setSchema` itself; `tests/walk.sh` does that as a step.
+- **The daemon reads with no session**, so on a network that asks who is
+  asking, the account must make its host public (`http.setPublic`), which
+  shows its pending requests to anyone, and the daemon's psibase command
+  must go through the provider's own node's socket (`cli_proxy`). A daemon
+  that signs in as the provider is not built.
+- **The daemon is an outside program** run by each provider; nothing in
+  the folder installs or starts it.
+- **The icon is a placeholder mark** (the store has drawn none for it).
+
+# The service
 
 `signhash` is a Psibase service for owner-authorized cryptographic operations.
 It has no dependency on the Bitcoin bridge. Its separate Rust daemon depends on
@@ -56,16 +98,21 @@ operators and machines.
 
 ## Daemon
 
+`offchain/daemon` is the provider's program. **Who runs it: each provider,
+on a machine of its own, beside a psibase node it trusts.** It is not
+deployed with the app and the chain never runs it.
+
 ```sh
-cargo build --manifest-path packages/user/Signing/daemon/Cargo.toml \
-  --target aarch64-apple-darwin --target-dir packages/user/target
-packages/user/target/aarch64-apple-darwin/debug/signing-daemon generate PRIVATE_DIR
-packages/user/target/aarch64-apple-darwin/debug/signing-daemon watch CONFIG.json
+./build.sh daemon
+offchain/daemon/target/release/signing-daemon generate PRIVATE_DIR
+offchain/daemon/target/release/signing-daemon watch CONFIG.json
 ```
 
-`generate` creates three disposable secrets and a public deployment ID. The
-`packages/deprecated/BtcBridge/demo/run.py` helper writes the matching configurations without printing
-secrets. Configuration contains the trusted node URL/Host, Psibase CLI path,
-provider account, custody-secret path, Psibase authentication-key path (`auth_key_path`), deployment identity and journal path. Publication is signed with that provider’s separate Psibase account key. It
-contains no Bitcoin network, transaction, fee or UTXO settings. Replace the
-native target above when building on another platform.
+`generate` creates three disposable secrets and a public deployment ID (for
+a demonstration: three providers on one machine are not three custodians).
+The configuration names the trusted node's URL and Host, the psibase
+command (and, with `cli_proxy`, the node's own socket for it), the provider's account, the path of its custody secret, the path
+of its psibase account key (`auth_key_path`), the deployment identity and
+the journal's path. Publication is signed with the provider's own account
+key. The configuration holds no Bitcoin or Ethereum setting: the daemon
+signs digests and knows nothing of what they are for.

@@ -1,0 +1,25 @@
+[package]
+name = "signing"
+description = "signhash: keys held by named providers for the apps that own them, and signatures of exact 32-byte digests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+# The crate that answers HTTP requests sent to this account's host, for the
+# package the TESTS install; a deploy says the same with "+1" in psibase.json.
+server = "signing-query"
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_macros.workspace = true
+psibase_service.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+signing-core = { path = "../core" }
+
+[dev-dependencies]
+# The tests install the whole package on a simulated chain.
+signing-pkg = { path = ".." }

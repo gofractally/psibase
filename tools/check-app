@@ -10,8 +10,9 @@
 #             app's account is made and given fuel, the folder is uploaded
 #             and deployed in one transaction, and the app's host answers
 #             (200, or 401 where the node asks who is asking)
-#   walk      <path>/tests/walk.sh: one browser walk as a first-time user,
-#             on the app's own host
+#   walk      <path>/tests/walk.sh: one walk as a first-time user, on the
+#             app's own host: in a browser for an app with a page, from
+#             the command line for a service other apps use
 #
 # It prints one line per check and ends with 0 only if all four passed. A
 # check that could not be run because an earlier one failed says "not run".
@@ -35,7 +36,8 @@
 #
 # walk.sh and chain-setup.sh are given: APP_NAME, APP_ACCOUNT, APP_DIR,
 # REPO, BUILD, CHAIN (the chain's directory; its socket is $CHAIN/socket),
-# PSIBASE_HOST, PORT, PSIBASE_CA, NODE_EXTRA_CA_CERTS, WALK_MODULES (a
+# PSIBASE_HOST, PORT (https), HTTP_PORT (plain HTTP, this machine only: the
+# port after PORT), PSIBASE_CA, NODE_EXTRA_CA_CERTS, WALK_MODULES (a
 # directory whose node_modules holds playwright-core), SHOTS, LOGS.
 set -uo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -75,7 +77,8 @@ mkdir -p "$LOGS" "$SHOTS"
 export PSIBASE_HOST=${PSIBASE_HOST:-c$(echo "$NAME" | tr -cd 'a-z0-9' | cut -c1-12)$(date +%d%H%M%S).localhost}
 export PSIBASE_CA=${PSIBASE_CA:-$HOME/.psibase-dev-ca}
 export NODE_EXTRA_CA_CERTS=$PSIBASE_CA/ca.pem
-export APP_NAME=$NAME APP_ACCOUNT APP_DIR REPO BUILD CHAIN PORT SHOTS LOGS
+HTTP_PORT=$((PORT + 1))
+export APP_NAME=$NAME APP_ACCOUNT APP_DIR REPO BUILD CHAIN PORT HTTP_PORT SHOTS LOGS
 export WALK_MODULES=${WALK_MODULES:-${CHECK_TMP:-/tmp/apps-check}/walk-modules}
 
 FAILED=0
@@ -107,7 +110,13 @@ fi
 if [ -z "$BUILT" ]; then
     say tests "not run"
 elif (cd "$APP_DIR" && PSIBASE_SRC=$REPO PSIBASE_BUILD=$BUILD ./build.sh test) > "$LOGS/test.log" 2>&1; then
-    say tests "ok: $(grep -E '^ +Tests +[0-9]+ passed|^test result: ok' "$LOGS/test.log" | sed 's/^ *//' | tr '\n' ';' | cut -c1-160)"
+    say tests "ok: $(python3 - "$LOGS/test.log" <<'PY'
+import re, sys
+text = open(sys.argv[1], errors="replace").read()
+passed = sum(int(n) for n in re.findall(r"test result: ok\. (\d+) passed", text)) + sum(int(n) for n in re.findall(r"^ +Tests +(\d+) passed", text, re.M))
+print(f"{passed} passed")
+PY
+)"
 else
     say tests "FAIL: see $LOGS/test.log"; FAILED=1
 fi
@@ -116,7 +125,10 @@ fi
 DEPLOYED=""
 deploy() {
     [ -x "$BUILD/rust/release/psibase" ] || { echo "no psibase command in $BUILD/rust/release: name a build tree with --build"; return 1; }
-    bash "$REPO/tools/apps-demo/demo-chain.sh" "$BUILD" "$PORT" "$CHAIN" || return 1
+    # A second listener, plain HTTP on this machine only, for programs that
+    # are not browsers (a daemon, a relayer): HTTP_PORT.
+    PSINODE_ARGS="${PSINODE_ARGS:-} --listen http://127.0.0.1:$HTTP_PORT" \
+        bash "$REPO/tools/apps-demo/demo-chain.sh" "$BUILD" "$PORT" "$CHAIN" || return 1
     local needed
     for needed in $APP_NEEDS; do
         echo "== needed first: $needed"
@@ -180,7 +192,7 @@ else
         mkdir -p "$WALK_MODULES" && (cd "$WALK_MODULES" && { [ -f package.json ] || npm init -y > /dev/null; } && npm install --no-audit --no-fund playwright-core) > "$LOGS/walk-modules.log" 2>&1
     fi
     if "$APP_DIR/tests/walk.sh" > "$LOGS/walk.log" 2>&1; then
-        say walk "ok: $(grep -c '^ok' "$LOGS/walk.log") steps; screenshots in $SHOTS"
+        say walk "ok: $(grep -c '^ok' "$LOGS/walk.log") steps$([ -n "$(ls -A "$SHOTS")" ] && echo "; screenshots in $SHOTS")"
     else
         say walk "FAIL: $(grep -m1 -E '^FAIL' "$LOGS/walk.log" | cut -c1-120) (see $LOGS/walk.log)"; FAILED=1
     fi

@@ -1,0 +1,66 @@
+# The signing app: one Cargo workspace holding its Rust that runs on the
+# chain (service, query) and the code both share with the provider's daemon
+# (core). The daemon (offchain/daemon) is a workspace of its own: it is a
+# native program a provider runs, not part of what is deployed.
+#
+# This file is also the "package": `cargo psibase` reads the
+# [package.metadata.psibase] sections to learn which crates are services.
+
+[workspace]
+resolver = "2"
+members = ["service", "query", "core"]
+exclude = ["offchain/daemon"]
+
+[workspace.package]
+version = "0.29.0"
+edition = "2021"
+rust-version = "1.86"
+publish = false
+
+# The psibase crates are NOT taken from crates.io: `./build.sh` writes
+# `.cargo/config.toml`, which points each of them at a psibase checkout
+# ($PSIBASE_SRC, or the repository this directory is in).
+[workspace.dependencies]
+psibase = "0.29.0"
+psibase_macros = "0.29.0"
+psibase_service = "0.29.0"
+psio = "0.1.0"
+async-graphql = "=7.0.17"
+serde = { version = "1.0.208", features = ["derive"] }
+serde_json = "1.0.120"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
+# ---------------------------------------------------------------------------
+# The package. `cargo psibase` builds the two services as one package; the
+# tests install it on their simulated chain. The app itself is deployed as a
+# folder (signing.app/, see README.md), not as this package.
+# ---------------------------------------------------------------------------
+[package]
+name = "signing-pkg"
+description = "Owner-authorized generic secp256k1 prehash signing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+package-name = "Signing"
+# The ACCOUNT each service runs as is said in its
+# `#[psibase::service(name = ...)]` line: signhash, and signhash+1.
+services = ["signing"]
+
+[package.metadata.psibase.dependencies]
+HttpServer = "0.29.0"
+Transact = "0.29.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+signing = { path = "service" }
+signing-query = { path = "query" }

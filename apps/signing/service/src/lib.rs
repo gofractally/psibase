@@ -237,3 +237,6 @@ pub mod service {
             .expect("Unknown hash request")
     }
 }
+
+#[cfg(test)]
+mod tests;
