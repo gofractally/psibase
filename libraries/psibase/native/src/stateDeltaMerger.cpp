@@ -9,8 +9,11 @@
 
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <stdexcept>
+#include <string>
 
 namespace psibase::state_delta
 {
@@ -120,6 +123,29 @@ namespace psibase::state_delta
    std::filesystem::path blockDeltaFile(const std::filesystem::path& deltas, const Checksum256& id)
    {
       return deltas / (psio::to_hex(id.begin(), id.end()) + ".delta");
+   }
+
+   void keepBlockDelta(const std::filesystem::path& deltas, const Checksum256& id, View delta)
+   {
+      const auto path = blockDeltaFile(deltas, id);
+      std::filesystem::create_directories(deltas);
+      auto partial = path;
+      partial += ".partial";
+      {
+         std::ofstream out{partial, std::ios::binary | std::ios::trunc};
+         out.write(reinterpret_cast<const char*>(delta.data()), delta.size());
+         out.close();
+         if (!out)
+         {
+            // (a block's id begins with its number)
+            std::uint32_t number = 0;
+            for (std::size_t i = 0; i < 4; ++i)
+               number = (number << 8) | static_cast<unsigned char>(id[i]);
+            throw std::runtime_error("the state delta of block " + std::to_string(number) +
+                                     " cannot be written: " + partial.string());
+         }
+      }
+      std::filesystem::rename(partial, path);
    }
 
    std::optional<std::filesystem::path> blockDeltaByNumber(const std::filesystem::path& directory,
