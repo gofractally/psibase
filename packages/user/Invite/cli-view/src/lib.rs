@@ -257,7 +257,7 @@ fn redraw() {
                     for (row, invite) in ui.invites.iter().enumerate().skip(first).take(room) {
                         let amount = |amount: &str| format!("{amount} {}", invite.label);
                         let text = format!(
-                            "{} {:<9} {:<10} {:<14} {:<14} {:<19} {}{}",
+                            "{} {:<9} {:<10} {:<14} {:<14} {:<19} {}{}{}",
                             if row == ui.selected { ">" } else { " " },
                             invite.address,
                             invite.state,
@@ -266,6 +266,8 @@ fn redraw() {
                             if invite.account.is_empty() { "-".to_string() } else { format!("@{}", invite.account) },
                             &when(invite.expires)[..10],
                             if invite.reclaimable { "  can be taken back" } else { "" },
+                            // (Who it is for: the inviter's own note, kept on this device by the plugin.)
+                            if invite.whom.is_empty() { String::new() } else { format!("  for {}", invite.whom) },
                         );
                         let y = LIST_TOP + (row - first) as u16;
                         if y < area.height {
@@ -299,7 +301,13 @@ fn redraw() {
                             lines.push(Line::from(format!("  State        {}", invite.state)));
                             lines.push(Line::from(format!("  Fuel         {} {}", invite.fuel, invite.label)));
                             lines.push(Line::from(format!("  Gift         {} {}", invite.gift, invite.label)));
+                            if !invite.whom.is_empty() {
+                                lines.push(Line::from(format!("  For          {}   (your note, kept on this device)", invite.whom)));
+                            }
                             lines.push(Line::from(format!("  Made         {}", if invite.account.is_empty() { "nobody yet".to_string() } else { format!("@{}", invite.account) })));
+                            if invite.in_contacts {
+                                lines.push(Line::from(format!("  Contacts     @{} is one of your contacts", invite.account)));
+                            }
                             lines.push(Line::from(format!("  {:<12} {}", if invite.state == "open" { "Runs out" } else { "Ran out" }, when(invite.expires))));
                             lines.push(Line::from(format!("  Take back    {}", if invite.reclaimable { "yes: t takes its fuel and gift back" } else { "nothing to take back" })));
                             lines.push(Line::from(""));
@@ -431,7 +439,7 @@ async fn create() {
     with(|ui| ui.draft = Some(Draft { made: made.clone(), fuel: fuel.clone(), gift: gift.clone() }));
     say(Ok("Making the invite…".to_string()));
     // No address to return to in a terminal.
-    match command().create(made.id, made.fingerprint.clone(), made.sealed.clone(), made.secret.clone(), fuel.clone(), gift.clone(), String::new()).await {
+    match command().create(made.id, made.fingerprint.clone(), made.sealed.clone(), made.secret.clone(), fuel.clone(), gift.clone(), String::new(), String::new()).await {
         Ok(done) => {
             with(|ui| {
                 let label = ui.quote.as_ref().map(|q| q.label.clone()).unwrap_or_default();

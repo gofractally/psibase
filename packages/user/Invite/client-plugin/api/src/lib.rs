@@ -11,6 +11,13 @@
 //! part of the link: the view makes it, hands it over here sealed, and
 //! this plugin keeps the link's secret in a table of this device, so that
 //! the link can be shown again while the invite is open.
+//!
+//! WHO AN INVITE IS FOR is the inviter's own note ("Mom", "Sam from work"),
+//! and it is PRIVATE TO THEM ON THIS DEVICE: kept in the same kind of table
+//! as the link's secret (the host keeps it for this device, this network
+//! and this account; no other app's plugin can read it), never part of a
+//! transaction, a query, the link, the link's card or the accept page. An
+//! invite made on another device has no label here.
 
 use psibase_client_plugin::interface;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -60,7 +67,19 @@ pub struct Invite {
     /// The secret of its link, if THIS DEVICE made it and it is open;
     /// empty otherwise (the link cannot be shown again then).
     pub secret: String,
+    /// Who the inviter said it is for, ON THIS DEVICE; empty: nothing was
+    /// said here (or it was said on another device).
+    pub whom: String,
+    /// The account it made is one of the inviter's contacts, AS FAR AS
+    /// THIS DEVICE WAS TOLD: the Contacts app said so when the inviter
+    /// added it from here (`add_contact`). Contacts tells no app its list,
+    /// so false is "not known", not "no".
+    pub in_contacts: bool,
 }
+
+/// The most characters of a label (what a nickname in Contacts may be,
+/// since that is what it is offered as).
+pub const MAX_WHOM: usize = 40;
 
 /// What a command answered: a sentence to show.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -89,9 +108,23 @@ interface! {
         /// `secret`: the link's secret, kept on this device only.
         /// `fuel`, `gift`: decimals of the billing token.
         /// `back`: the path of the view that asks, where a person returns from the wallet.
+        /// `whom`: who it is for, in the inviter's words; empty: not said. Kept on this device only.
         /// Fails with `needs-user` (the wallet's) while the person has
         /// not decided: ask again, the same, afterwards.
-        fn create(id: u32, fingerprint: String, sealed: String, secret: String, fuel: String, gift: String, back: String) -> Done;
+        fn create(id: u32, fingerprint: String, sealed: String, secret: String, fuel: String, gift: String, back: String, whom: String) -> Done;
+        /// Says who the invite `id` is for (one line, at most
+        /// [`MAX_WHOM`] characters), or with an empty text takes the
+        /// label away. On this device only; nothing is sent anywhere.
+        fn label(id: u32, whom: String);
+        /// "Add the account the invite `id` made to my contacts": asked of
+        /// the Contacts app's plugin (`suggest`), with the invite's label
+        /// offered as the nickname. THE PERSON ADDS IT in Contacts' own
+        /// view, where they can change the nickname; this app is told only
+        /// whether that account is a contact now, and remembers that on
+        /// this device. True: it is. Fails with `needs-user` (Contacts')
+        /// while the person has not decided, and `declined` if they did
+        /// not add it. `back`: as for `create`.
+        fn add_contact(id: u32, back: String) -> bool;
         /// Takes an open invite back: its link stops working, and the
         /// fuel and the gift go back to the account's deposit with the
         /// invite service.

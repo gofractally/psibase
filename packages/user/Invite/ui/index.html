@@ -81,6 +81,11 @@
             .row input { width: 5.5rem; min-height: 44px; padding: 0 0.6rem; border: 1.5px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); font: inherit; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
             .row input:focus-visible { outline: 0; border-color: var(--accent); }
             .row.total { font-weight: 700; }
+            /* Who the invite is for: the inviter's own note, a line of text under its question. */
+            .row.stack { flex-direction: column; align-items: stretch; gap: 0.5rem; padding: 0.75rem 0; }
+            .row input.text, .labelling input { width: 100%; min-height: 44px; padding: 0 0.75rem; border: 1.5px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); font: inherit; font-weight: 400; text-align: left; }
+            .row input.text::placeholder, .labelling input::placeholder { color: var(--muted); }
+            .labelling input:focus-visible { outline: 0; border-color: var(--accent); }
             .buttons { display: flex; gap: 0.6rem; margin-top: 1rem; }
             button, .button { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 50px; padding: 0 0.9rem; border: 0; border-radius: 12px; background: var(--panel); color: var(--ink); font: inherit; font-weight: 700; text-decoration: none; text-align: center; cursor: pointer; }
             button.primary, .button.primary { background: var(--accent); color: var(--accent-ink); }
@@ -96,9 +101,20 @@
             .link code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 0.85rem ui-monospace, SFMono-Regular, Menlo, monospace; }
             .qr { display: block; width: min(15rem, 70%); margin: 1.1rem auto 0; padding: 0.4rem; background: #fff; border-radius: 14px; }
             .qr svg { display: block; width: 100%; height: auto; }
-            .invite { display: flex; align-items: center; gap: 0.5rem; min-height: 56px; padding: 0.55rem 0; border-top: 1px solid var(--line); }
+            .invite { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.5rem; min-height: 56px; padding: 0.55rem 0; border-top: 1px solid var(--line); }
             .invite:first-child { border-top: 0; }
-            .invite .what { flex: 1; min-width: 0; }
+            .invite .what { flex: 1 1 100%; min-width: 0; }
+            .invite .title { overflow-wrap: anywhere; }
+            /* What a row offers: under its words, at the right, each at least 44 x 44. */
+            .invite .acts { flex: 1 1 100%; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 0.25rem; margin-right: -0.8rem; }
+            .invite .acts .button.small { flex: none; min-height: 44px; min-width: 44px; padding: 0 0.8rem; font-size: 0.9rem; background: none; color: var(--ok); }
+            .invite .need { flex: 1 1 100%; display: flex; align-items: center; gap: 0.5rem; font-size: 0.9rem; color: var(--muted); }
+            .invite .need span { flex: 1; }
+            .labelling { flex: 1 1 100%; padding: 0.2rem 0 0.4rem; }
+            .labelling .line { display: flex; align-items: center; gap: 0.25rem; }
+            .labelling input { flex: 1; min-width: 0; }
+            .labelling small { margin-top: 0.35rem; }
+            .labelling small.bad { color: var(--bad); }
             .badge { display: inline-block; margin-right: 0.4rem; padding: 0.05rem 0.5rem; border-radius: 999px; font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; background: var(--line); color: var(--muted); vertical-align: 0.1em; }
             .badge.open { background: color-mix(in srgb, var(--accent) 25%, transparent); color: var(--accent); }
             .badge.used { background: color-mix(in srgb, var(--ok) 22%, transparent); color: var(--ok); }
@@ -127,6 +143,10 @@
                 <h1>New account</h1>
                 <p class="lede">For someone you invite, or another one for yourself.</p>
                 <div class="rows">
+                    <div class="row stack">
+                        <div class="what"><label for="whom">Who is this for?</label><small>Optional. Only you see it: kept on this device, never sent with the invite.</small></div>
+                        <input class="text" id="whom" type="text" maxlength="40" autocomplete="off" autocapitalize="words" enterkeyhint="done" placeholder="Mom, Sam from work…" />
+                    </div>
                     <div class="row">
                         <div class="what"><label for="fuel">Fuel starter</label><small>So they can act from the first minute</small></div>
                         <label class="amount"><input id="fuel" inputmode="decimal" autocomplete="off" value="100" aria-describedby="problem" /><span class="label"></span></label>

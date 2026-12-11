@@ -5,8 +5,13 @@
 //! invite service only; the PAYMENT into the account's deposit is asked of
 //! the wallet's plugin (`request_payment`), which decides whether the
 //! person must be asked, asks in its own view, and adds its own transfer.
-//! It keeps one thing: the secret of each link made on this device, so
-//! that the link can be shown again.
+//! It keeps two things, both on this device and nowhere else: the secret of
+//! each link made here, so that the link can be shown again; and what the
+//! inviter noted about an invite (`Label`: who it is for, and whether the
+//! Contacts app said the account it made is a contact now).
+//!
+//! THE CONTACT is added by the Contacts app, in its own view: this plugin
+//! suggests the account (`suggest`), and is told whether it was added.
 
 pub use invite_client_api as api;
 
@@ -29,6 +34,23 @@ pub struct Link {
 }
 table!(Link, persistent, u32, |row| row.id);
 
+/// What the inviter noted about an invite, ON THIS DEVICE: kept by the host
+/// for this device, this network and this account, as `Link` is. It is in
+/// no transaction and no query: the chain, the link, the link's card and
+/// the accept page never have it, and another account on this device has a
+/// table of its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Label {
+    pub id: u32,
+    /// Who the invite is for, in the inviter's words; empty: not said.
+    pub whom: String,
+    /// The account Contacts said is one of the inviter's contacts now
+    /// (the one this invite made, when they added it from here); empty:
+    /// not known.
+    pub contact: String,
+}
+table!(Label, persistent, u32, |row| row.id);
+
 /// The wallet's plugin's method this one calls, declared here so that
 /// this crate does not link the wallet's.
 mod others {
@@ -38,8 +60,28 @@ mod others {
             fn request_payment(tx: u64, token: u32, amount: String, from: tokens_client_api::Address, to: tokens_client_api::Address, memo: String, standing: Option<tokens_client_api::Limits>, back: String) -> bool;
         }
     }
+    interface! {
+        /// The Contacts app's plugin: the one thing another app may ask
+        /// that adds to the list, and the person does the adding there.
+        pub trait Contacts = "contacts" {
+            fn suggest(account: String, nickname: String, back: String) -> bool;
+        }
+    }
 }
 const WALLET: &str = "tokens";
+const CONTACTS: &str = "contacts";
+
+/// Writes down who an invite is for, or (nothing said, and no contact
+/// known) keeps no row at all.
+async fn keep_label(id: u32, whom: &str) -> Result<()> {
+    let whom = words::whom(whom).map_err(Error::new)?;
+    let labels = Table::<Label>::new();
+    let contact = labels.get(&id).await?.map(|row| row.contact).unwrap_or_default();
+    if whom.is_empty() && contact.is_empty() {
+        return labels.erase(&id).await.map(|_| ());
+    }
+    labels.put(&Label { id, whom, contact }).await.map(|_| ())
+}
 
 #[derive(Deserialize)]
 struct Answer<T> {
@@ -100,6 +142,20 @@ pub mod words {
         all.parse::<u64>().map_err(|_| format!("{what} is too large."))
     }
 
+    /// A label as it is kept: one line, without spaces around it; why not, otherwise.
+    pub fn whom(text: &str) -> Result<String, String> {
+        let text = text.trim();
+        if text.chars().any(char::is_control) {
+            return Err("A label is one line.".to_string());
+        }
+        if text.chars().count() > super::api::MAX_WHOM {
+            return Err(format!("A label is at most {} characters.", super::api::MAX_WHOM));
+        }
+        Ok(text.to_string())
+    }
+
+    pub const NOT_ADDED: &str = "Nothing was added to your contacts.";
+    pub const NOBODY_YET: &str = "This invite has not made an account yet.";
     pub const DECLINED: &str = "You declined the payment in your wallet. No invite was made.";
     pub const READY: &str = "Invite ready.";
     pub const CANCELLED: &str = "Invite cancelled. Its fuel and gift are back in your invite deposit: the next invite uses them first, and your wallet lists them under what is held for you.";
@@ -203,6 +259,17 @@ impl ApiHandler for Plugin {
         .await?
         .gift_invites;
         let links = Table::<Link>::new();
+        let labels = Table::<Label>::new();
+        // A LABEL GOES WITH ITS INVITE: one whose invite is gone from the
+        // chain's answer is not kept. (The answer holds at most 100
+        // invites; a full one may leave some out, and then nothing is
+        // inferred from what is missing.)
+        if rows.len() < 100 {
+            let kept = labels.range(psibase_client_plugin::Page::first(psibase_client_plugin::page::MAX_PAGE)).await?;
+            for label in kept.nodes().filter(|label| !rows.iter().any(|row| row.id == label.id)) {
+                labels.erase(&label.id).await?;
+            }
+        }
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
             let open = row.state == "open";
@@ -215,6 +282,15 @@ impl ApiHandler for Plugin {
                 }
                 None => String::new(),
             };
+            let label = match labels.get(&row.id).await? {
+                // (An invite its maker cancelled is removed: so is what was noted about it.)
+                Some(_) if row.state == "cancelled" => {
+                    labels.erase(&row.id).await?;
+                    Label::default()
+                }
+                Some(label) => label,
+                None => Label::default(),
+            };
             out.push(Invite {
                 id: row.id,
                 address: row.address,
@@ -224,10 +300,12 @@ impl ApiHandler for Plugin {
                 favor: plain_decimal(&row.favor),
                 favor_symbol: row.favor_symbol,
                 state: row.state,
-                account: row.account,
                 expires: row.expires,
                 reclaimable: row.reclaimable,
                 secret,
+                in_contacts: !row.account.is_empty() && label.contact == row.account,
+                whom: label.whom,
+                account: row.account,
             });
         }
         // The newest first: what somebody just made is what they look for.
@@ -235,9 +313,11 @@ impl ApiHandler for Plugin {
         Ok(out)
     }
 
-    async fn create(&self, id: u32, fingerprint: String, sealed: String, secret: String, fuel: String, gift: String, back: String) -> Result<Done> {
+    async fn create(&self, id: u32, fingerprint: String, sealed: String, secret: String, fuel: String, gift: String, back: String, whom: String) -> Result<Done> {
         own_view()?;
         let user = signed_in()?;
+        // (Said before anything is paid: a label that cannot be kept stops nothing half way.)
+        words::whom(&whom).map_err(Error::new)?;
         let fingerprint = unhex(&fingerprint).filter(|bytes| bytes.len() == 32).ok_or_else(|| Error::new("a key's fingerprint is 64 hex digits"))?;
         if id == 0 || !url_text(&sealed, 1024) || !url_text(&secret, 64) {
             return Err(Error::new("not an invite's key"));
@@ -283,6 +363,8 @@ impl ApiHandler for Plugin {
         tx.add(action.method.to_string(), action.rawData.to_vec()).await?;
         let applied = tx.submit().await.map_err(plain)?;
         Table::<Link>::new().put(&Link { id, secret }).await?;
+        // WHO IT IS FOR stays here: it was in nothing that was sent.
+        keep_label(id, &whom).await?;
         Ok(done(words::READY, applied))
     }
 
@@ -294,7 +376,40 @@ impl ApiHandler for Plugin {
         tx.add(action.method.to_string(), action.rawData.to_vec());
         let applied = tx.submit().await.map_err(plain)?;
         Table::<Link>::new().erase(&id).await?;
+        // (Removing an invite removes its label.)
+        Table::<Label>::new().erase(&id).await?;
         Ok(done(words::CANCELLED, applied))
+    }
+
+    async fn label(&self, id: u32, whom: String) -> Result<()> {
+        own_view()?;
+        signed_in()?;
+        keep_label(id, &whom).await
+    }
+
+    async fn add_contact(&self, id: u32, back: String) -> Result<bool> {
+        own_view()?;
+        let user = signed_in()?;
+        // WHO is read from the chain, never taken from the view: the
+        // account this account's own invite made.
+        let account = Plugin::made_by(&user, id).await?;
+        let labels = Table::<Label>::new();
+        let whom = labels.get(&id).await?.map(|row| row.whom).unwrap_or_default();
+        // THE ADDING IS CONTACTS': asked for, never done here. The person
+        // sees the account and the nickname offered in Contacts' own view
+        // and adds it there, or does not.
+        let added = others::contacts::Proxy(Remote::new(CONTACTS).timeout(0)).suggest(account.clone(), whom.clone(), back).await;
+        match added {
+            Ok(true) => {
+                // (Read again: the label may have been changed while the person decided.)
+                let whom = labels.get(&id).await?.map(|row| row.whom).unwrap_or(whom);
+                labels.put(&Label { id, whom, contact: account }).await?;
+                Ok(true)
+            }
+            Ok(false) => Err(Error::of(kind::DECLINED, words::NOT_ADDED)),
+            Err(error) if error.kind() == kind::DECLINED => Err(Error::of(kind::DECLINED, words::NOT_ADDED)),
+            Err(error) => Err(error),
+        }
     }
 
     async fn reclaim(&self, id: u32) -> Result<Done> {
@@ -306,6 +421,29 @@ impl ApiHandler for Plugin {
         let applied = tx.submit().await.map_err(plain)?;
         Table::<Link>::new().erase(&id).await?;
         Ok(done(words::RECLAIMED, applied))
+    }
+}
+
+impl Plugin {
+    /// The account the signed-in account's invite `id` made; why not, otherwise.
+    async fn made_by(user: &str, id: u32) -> Result<String> {
+        #[derive(Deserialize)]
+        struct Row {
+            id: u32,
+            state: String,
+            account: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Data {
+            gift_invites: Vec<Row>,
+        }
+        let rows = ask::<Data>(format!("query {{ giftInvites(inviter: \"{user}\") {{ id state account }} }}")).await?.gift_invites;
+        match rows.into_iter().find(|row| row.id == id) {
+            Some(row) if row.state == "used" && !row.account.is_empty() => Ok(row.account),
+            Some(_) => Err(Error::new(words::NOBODY_YET)),
+            None => Err(Error::new("There is no such invite any more.")),
+        }
     }
 }
 
@@ -322,7 +460,7 @@ fn plain_decimal(decimal: &str) -> String {
 
 psibase_client_plugin::export! {
     interfaces: [api::api::Tag],
-    tables: [Link],
+    tables: [Link, Label],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Plugin, &m.method, &m.body).await
     },
@@ -330,7 +468,7 @@ psibase_client_plugin::export! {
 
 #[cfg(test)]
 mod tests {
-    use super::words::{decimal, units};
+    use super::words::{decimal, units, whom};
     use super::{plain_decimal, unhex, url_text};
 
     #[test]
@@ -350,6 +488,16 @@ mod tests {
         assert_eq!(decimal(5, 0), "5");
         assert_eq!(plain_decimal("100.0000"), "100");
         assert_eq!(plain_decimal("1.0224"), "1.0224");
+    }
+
+    #[test]
+    fn a_label_is_one_short_line() {
+        assert_eq!(whom("  Mom "), Ok("Mom".to_string()));
+        assert_eq!(whom(""), Ok(String::new()));
+        assert_eq!(whom("Sam from work"), Ok("Sam from work".to_string()));
+        assert_eq!(whom(&"é".repeat(40)).map(|w| w.chars().count()), Ok(40));
+        assert!(whom(&"a".repeat(41)).unwrap_err().contains("at most 40"));
+        assert!(whom("two\nlines").unwrap_err().contains("one line"));
     }
 
     #[test]

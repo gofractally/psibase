@@ -6,27 +6,18 @@ import { type ClientPluginState, account, clientPlugin, dock, needsUser, ownsTab
 
 import { type Made, linkOf, make } from "./link";
 import { qrElement } from "./qr";
+import { type Invite, cleanWhom, contactAddress, gives, rowOf } from "./rows";
 
 type Quote = { available: boolean; label: string; precision: number; cost: string; cost_units: string; deposit: string; deposit_units: string };
-type Invite = {
-    id: number;
-    address: string;
-    fuel: string;
-    gift: string;
-    label: string;
-    favor: string;
-    favor_symbol: string;
-    state: string;
-    account: string;
-    expires: number;
-    reclaimable: boolean;
-    secret: string;
-};
 type Done = { text: string; block: number };
 type Methods = {
     quote: { args: Record<string, never>; result: Quote };
     invites: { args: Record<string, never>; result: Invite[] };
-    create: { args: { id: number; fingerprint: string; sealed: string; secret: string; fuel: string; gift: string; back: string }; result: Done };
+    create: { args: { id: number; fingerprint: string; sealed: string; secret: string; fuel: string; gift: string; back: string; whom: string }; result: Done };
+    /** Who an invite is for, in the inviter's words: kept by the plugin on this device, sent nowhere. "": the label is removed. */
+    label: { args: { id: number; whom: string }; result: null };
+    /** The account an invite made, suggested to the Contacts app: the person adds it in Contacts' own page. */
+    add_contact: { args: { id: number; back: string }; result: boolean };
     cancel: { args: { id: number }; result: Done };
     reclaim: { args: { id: number }; result: Done };
 };
@@ -71,10 +62,12 @@ let quote: Quote | undefined;
 let invites: Invite[] = [];
 let busy = false;
 /** The invite shown on the "ready" screen. */
-let shown: { id: number; secret: string; expires?: number; gives?: string } | undefined;
+let shown: { id: number; secret: string; expires?: number; gives?: string; whom?: string } | undefined;
+/** The invite whose label is being typed, if any. */
+let labelling: number | undefined;
 
 /** What a press was about, kept while the person decides in the wallet's own page (on this app's own host only). */
-type Draft = { user: string; made: Made; fuel: string; gift: string; here: boolean };
+type Draft = { user: string; made: Made; fuel: string; gift: string; here: boolean; whom: string };
 const DRAFT = "invite-draft";
 const keepDraft = (draft: Draft) => sessionStorage.setItem(DRAFT, JSON.stringify(draft));
 const takeDraft = (): Draft | undefined => {
@@ -89,6 +82,10 @@ const takeDraft = (): Draft | undefined => {
 
 const fuel = $<HTMLInputElement>("fuel");
 const gift = $<HTMLInputElement>("gift");
+const whom = $<HTMLInputElement>("whom");
+
+/** "Add to contacts" was pressed and the person went to decide in Contacts' own page (on this app's own host only): asked again on the way back. */
+const ASKED = "invite-contact";
 
 const show = (id: "signed-out" | "new" | "ready") => {
     for (const each of ["signed-out", "new", "ready"]) $(each).hidden = each !== id;
@@ -149,43 +146,131 @@ const drawSums = (): boolean => {
     return ok;
 };
 
-const gives = (invite: Invite) => [invite.fuel !== "0" ? `${invite.fuel} ${invite.label} fuel` : "", invite.gift !== "0" ? `${invite.gift} ${invite.label} gift` : ""].filter(Boolean).join(" · ");
+/**
+ * "Add to contacts": the plugin suggests the account to the Contacts app, and THE PERSON ADDS IT THERE, in Contacts'
+ * own page, where the label is offered as the nickname and can be changed. In the dock that page comes up over this
+ * one and this call is answered afterwards; on this app's own host Contacts' refusal names where they decide, and on
+ * the way back the page asks again.
+ */
+const addContact = async (id: number, says: HTMLElement) => {
+    try {
+        await plugin.call("add_contact", { id, back: "/" });
+        sessionStorage.removeItem(ASKED);
+        await read();
+    } catch (e) {
+        const need = needsUser(e);
+        if (!need) {
+            sessionStorage.removeItem(ASKED);
+            throw e;
+        }
+        sessionStorage.setItem(ASKED, JSON.stringify({ user: state.user, id }));
+        const go = el("button", "Continue", "small");
+        go.addEventListener("click", () => plugin.proceed(need));
+        says.replaceChildren(el("span", need.sentence), go);
+        says.hidden = false;
+    }
+};
+
+/** The label's own two lines under a row: a field, Save, and (where there is one) Remove. */
+const labelEditor = (invite: Invite) => {
+    const box = el("div", undefined, "labelling");
+    const line = el("div", undefined, "line");
+    const field = el("input");
+    field.type = "text";
+    field.value = invite.whom;
+    field.maxLength = 40;
+    field.autocomplete = "off";
+    field.placeholder = "Mom, Sam from work…";
+    field.setAttribute("aria-label", "Who is this invite for?");
+    const note = el("small", "Kept on this device. Never sent with the invite.");
+    const keep = async (text: string) => {
+        const clean = cleanWhom(text);
+        if (clean === undefined) {
+            note.textContent = "A label is one line, at most 40 characters.";
+            note.className = "bad";
+            return;
+        }
+        try {
+            await plugin.call("label", { id: invite.id, whom: clean });
+            labelling = undefined;
+            await read();
+        } catch (e) {
+            note.textContent = why(e);
+            note.className = "bad";
+        }
+    };
+    const save = el("button", "Save", "small");
+    save.addEventListener("click", () => void keep(field.value));
+    field.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") void keep(field.value);
+        if (event.key === "Escape") {
+            labelling = undefined;
+            drawList();
+        }
+    });
+    line.append(field, save);
+    if (invite.whom) {
+        const remove = el("button", "Remove", "small");
+        remove.addEventListener("click", () => void keep(""));
+        line.append(remove);
+    }
+    box.append(line, note);
+    // (Only when the person just asked for it: a list drawn again for another reason does not take the keyboard.)
+    queueMicrotask(() => document.hasFocus() && field.focus());
+    return box;
+};
 
 const drawList = () => {
     const list = $("list");
     list.replaceChildren();
     if (!invites.length) return void list.append(el("div", "No invites yet.", "empty"));
     for (const invite of invites) {
+        const says = rowOf(invite, day);
         const row = el("div", undefined, "invite");
+        row.dataset.invite = invite.address;
+        row.dataset.state = invite.state;
         const what = el("div", undefined, "what");
         const line = el("div");
-        line.append(el("span", invite.state, `badge ${invite.state}`), gives(invite));
-        const about =
-            invite.state === "used"
-                ? `Made @${invite.account}. A favor of ${invite.favor} ${invite.favor_symbol} is on record.`
-                : invite.state === "open"
-                  ? `Good until ${day(invite.expires)}${invite.secret ? "" : ". Its link was made on another device."}`
-                  : invite.reclaimable
-                    ? "Ran out unused. Its fuel and gift can be taken back."
-                    : invite.state === "expired"
-                      ? "Ran out unused. Its fuel and gift were taken back."
-                      : "Cancelled. Its fuel and gift went back to your invite deposit.";
-        what.append(line, el("small", about));
+        line.append(el("span", says.badge, `badge ${says.badge}`), el("span", says.title, "title"));
+        what.append(line, el("small", says.about));
         row.append(what);
-        const act = (label: string, run: () => Promise<unknown>) => {
+        const acts = el("div", undefined, "acts");
+        const need = el("div", undefined, "need");
+        need.hidden = true;
+        const act = (label: string, run: () => Promise<unknown>, name: string) => {
             const button = el("button", label, "small");
+            button.dataset.act = name;
             button.addEventListener("click", () => {
                 button.disabled = true;
-                run().catch((e) => {
-                    button.disabled = false;
-                    banner(why(e), true);
-                });
+                run()
+                    .catch((e) => banner(why(e), !/^declined: /.test((e as Error)?.message ?? "")))
+                    .finally(() => (button.disabled = false));
             });
-            row.append(button);
+            acts.append(button);
         };
-        if (invite.state === "open" && invite.secret) act("Link", async () => ready({ id: invite.id, secret: invite.secret, expires: invite.expires, gives: gives(invite) }));
-        if (invite.state === "open") act("Cancel", () => cancel(invite.id));
-        if (invite.reclaimable) act("Take back", async () => said(await plugin.call("reclaim", { id: invite.id })));
+        if (says.contact === "add") act("Add to contacts", () => addContact(invite.id, need), "add-contact");
+        if (says.contact === "known") {
+            // A PLAIN LINK to that contact: in the dock the library hands it to the dock, which shows Contacts in its frame.
+            const link = el("a", "In contacts ›", "button small");
+            link.href = contactAddress(invite.account, location);
+            link.dataset.act = "in-contacts";
+            acts.append(link);
+        }
+        if (says.labels)
+            act(
+                says.labels,
+                async () => {
+                    labelling = labelling === invite.id ? undefined : invite.id;
+                    drawList();
+                },
+                "label",
+            );
+        if (says.link) act("Link", async () => ready({ id: invite.id, secret: invite.secret, expires: invite.expires, gives: gives(invite), whom: invite.whom }), "link");
+        if (says.cancel) act("Cancel", () => cancel(invite.id), "cancel");
+        if (says.takeBack) act("Take back", async () => said(await plugin.call("reclaim", { id: invite.id })), "take-back");
+        if (acts.childElementCount) row.append(acts);
+        row.append(need);
+        if (labelling === invite.id && says.labels) row.append(labelEditor(invite));
         list.append(row);
     }
 };
@@ -233,7 +318,8 @@ const ready = (invite: NonNullable<typeof shown>) => {
     $("qr").replaceChildren(...(code ? [code] : []));
     $("qr").hidden = !code;
     ($("open-here") as HTMLAnchorElement).href = link;
-    $("until").textContent = `${invite.gives ? `${invite.gives}. ` : ""}${invite.expires ? `Good until ${day(invite.expires)}. ` : "Good for 7 days. "}Cancelling returns its fuel and gift to your invite deposit.`;
+    // (Who it is for is the inviter's own note, on this screen of theirs only: it is not in the link or the QR code.)
+    $("until").textContent = `${invite.whom ? `For ${invite.whom}. ` : ""}${invite.gives ? `${invite.gives}. ` : ""}${invite.expires ? `Good until ${day(invite.expires)}. ` : "Good for 7 days. "}Cancelling returns its fuel and gift to your invite deposit.`;
     $<HTMLButtonElement>("cancel").disabled = false;
     show("ready");
 };
@@ -301,8 +387,9 @@ const create = async (draft: Draft) => {
     banner("");
     drawSums();
     try {
-        await plugin.call("create", { id: draft.made.id, fingerprint: draft.made.fingerprint, sealed: draft.made.sealed, secret: draft.made.secret, fuel: draft.fuel, gift: draft.gift, back: "/" });
-        const invite = { id: draft.made.id, secret: draft.made.secret, gives: quote ? [`${draft.fuel} ${quote.label} fuel`, `${draft.gift} ${quote.label} gift`].join(" · ") : "" };
+        await plugin.call("create", { id: draft.made.id, fingerprint: draft.made.fingerprint, sealed: draft.made.sealed, secret: draft.made.secret, fuel: draft.fuel, gift: draft.gift, back: "/", whom: draft.whom });
+        whom.value = "";
+        const invite = { id: draft.made.id, secret: draft.made.secret, whom: draft.whom, gives: quote ? [`${draft.fuel} ${quote.label} fuel`, `${draft.gift} ${quote.label} gift`].join(" · ") : "" };
         ready(invite);
         void read().catch(() => undefined);
         if (draft.here) {
@@ -334,7 +421,9 @@ const create = async (draft: Draft) => {
 
 const press = (here: boolean) => async () => {
     if (!state.user || !drawSums()) return;
-    await create({ user: state.user, made: await make(), fuel: fuel.value.trim(), gift: gift.value.trim(), here });
+    const label = cleanWhom(whom.value);
+    if (label === undefined) return problem("A label is one line, at most 40 characters.");
+    await create({ user: state.user, made: await make(), fuel: fuel.value.trim(), gift: gift.value.trim(), here, whom: label });
 };
 $("create-invite").addEventListener("click", () => void press(false)());
 $("create-here").addEventListener("click", () => void press(true)());
@@ -356,7 +445,19 @@ plugin.onState((now) => {
             if (draft && draft.user === now.user) {
                 fuel.value = draft.fuel;
                 gift.value = draft.gift;
-                void create(draft);
+                whom.value = draft.whom ?? "";
+                void create({ ...draft, whom: draft.whom ?? "" });
+            }
+            // Back from Contacts' page: the same press, asked again (the answer waits there, once).
+            try {
+                const asked = JSON.parse(sessionStorage.getItem(ASKED) ?? "null") as { user?: string; id?: number } | null;
+                sessionStorage.removeItem(ASKED);
+                if (asked?.user === now.user && typeof asked.id === "number") {
+                    const id = asked.id;
+                    void plugin.call("add_contact", { id, back: "/" }).then(read, (e) => needsUser(e) || banner(why(e), !/^declined: /.test((e as Error)?.message ?? "")));
+                }
+            } catch {
+                // Nothing was asked.
             }
         })
         .catch((e) => banner(why(e), true));
