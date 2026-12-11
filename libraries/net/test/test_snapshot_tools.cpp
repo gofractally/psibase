@@ -659,6 +659,34 @@ namespace
       return result;
    }
 
+   // The file with the data of the block `id` (its row of database 65)
+   // replaced by `data`. Every other byte of the file as it is.
+   std::vector<char> withData(const std::vector<char>& file,
+                              const Checksum256&       id,
+                              const std::vector<char>& data)
+   {
+      std::vector<char> result{file.begin(), file.begin() + 8};
+      int               changed = 0;
+      const auto        k       = psio::to_key(blockDataKey(id));
+      for (const auto& row : rowsOf(file))
+      {
+         auto value = row.value;
+         if (row.db == static_cast<std::uint32_t>(DbId::nativeSubjective) &&
+             std::ranges::equal(row.key, k))
+         {
+            value = psio::to_pssz(BlockDataRow{id, data});
+            ++changed;
+         }
+         putLe32(result, row.db);
+         putLe32(result, row.key.size());
+         result.insert(result.end(), row.key.begin(), row.key.end());
+         putLe32(result, value.size());
+         result.insert(result.end(), value.begin(), value.end());
+      }
+      REQUIRE(changed == 1);
+      return result;
+   }
+
    // `file` with the headers of the blocks `nums` added to its block
    // log, each where its number puts it, as `whole` (a file of the same
    // chain made with the block log) has them. Every other byte of the
@@ -2341,6 +2369,92 @@ TEST_CASE("the loader of a snapshot file holds the headers of a change of consen
       CHECK_THAT(said, ContainsSubstring("Verified signature"));
       CHECK_THAT(said, ContainsSubstring("Snapshot successfully loaded"));
       CHECK_THAT(said, ContainsSubstring("Head: " + hexOf(made.id)));
+   }
+
+   // The rows of the data of blocks the file has, and what a directory
+   // has of them when the file is loaded: the data of a block is kept
+   // only if it passes the check the data of the end of a change gets
+   // (gofractally/psibase#2503). That is the data of the block that ends
+   // the second change, and of the block that announces it if the file
+   // has it (a confirm of that block by the producers before and after).
+   // The first block's is not (no producers before it), nor is any that
+   // does not pass.
+   {
+      auto ownRow = [](const std::filesystem::path& where, const std::vector<char>& k)
+      {
+         SharedDatabase database{where, sizes, storage::open_mode::read_only};
+         auto           writer = database.createWriter();
+         return database.kvGetSubjective(*writer, DbId::nativeSubjective, k);
+      };
+      auto keyOfData = [](const Checksum256& id)
+      {
+         const auto k = psio::to_key(blockDataKey(id));
+         return std::vector<char>{k.begin(), k.end()};
+      };
+      std::map<BlockNum, std::vector<char>> data;
+      for (const auto& row : rowsOf(bytes))
+         if (row.db == static_cast<std::uint32_t>(DbId::nativeSubjective))
+            for (const auto& header : headers)
+               if (std::ranges::equal(row.key, keyOfData(BlockInfo{header}.blockId)))
+                  data[header.blockNum] = row.value;
+      INFO("the file has the data of " << data.size() << " blocks");
+      for (const auto& [num, value] : data)
+      {
+         INFO("the data of block " << num);
+         const auto has = ownRow(dir.path / "b", keyOfData(BlockInfo{
+                                                     *std::ranges::find(headers, num,
+                                                                        &BlockHeader::blockNum)}
+                                                     .blockId));
+         CHECK(has.has_value() == (num >= start.blockNum));
+         if (has)
+            CHECK(*has == value);
+      }
+      REQUIRE(data.contains(end.blockNum));
+      REQUIRE(data.contains(start.blockNum));
+      const auto startId = BlockInfo{start}.blockId;
+      const auto endId   = BlockInfo{end}.blockId;
+      // The data of the block that announces the change, made up: the
+      // file is loaded, and the directory has no row of it; the data of
+      // the block that ends the change is there as it was
+      // (what the file has of it: a confirm of that block by both sets,
+      // which is why it is kept)
+      const auto true17 = psio::from_pssz<BlockConfirm>(
+          psio::from_pssz<BlockDataRow>(data[start.blockNum]).auxConsensusData.value());
+      CHECK(true17.blockNum == start.blockNum);
+      REQUIRE(true17.nextCommits.has_value());
+      REQUIRE(!true17.commits.empty());
+      REQUIRE(!true17.commits[0].signature.empty());
+      auto noNext = true17;
+      noNext.nextCommits.reset();
+      auto flipped = true17;
+      flipped.commits[0].signature.back() ^= 1;
+      auto flippedNext = true17;
+      flippedNext.nextCommits->back().signature.back() ^= 1;
+      const std::vector<std::pair<std::string, std::vector<char>>> madeUp = {
+          {"bytes", {'b', 'y', 't', 'e', 's'}},
+          {"nobody",
+           psio::to_pssz(BlockConfirm{start.blockNum, {}, std::vector<ProducerConfirm>{}})},
+          {"no-next", psio::to_pssz(noNext)},
+          {"flipped", psio::to_pssz(flipped)},
+          {"flipped-next", psio::to_pssz(flippedNext)},
+      };
+      for (const auto& [name, aux] : madeUp)
+      {
+         INFO("the data of block " << start.blockNum << " made up: " << name);
+         const auto ran = loaded(dir.path, "data-" + name, withData(bytes, startId, aux));
+         INFO(ran.said);
+         CHECK(ran.status == 0);
+         CHECK(!ownRow(dir.path / ("data-" + name), keyOfData(startId)).has_value());
+         CHECK(ownRow(dir.path / ("data-" + name), keyOfData(endId)) ==
+               std::optional{data[end.blockNum]});
+      }
+      // The data of the block that ends the change, made up: refused, as
+      // it was
+      refused(dir.path, "data-end",
+              withData(bytes, endId,
+                       psio::to_pssz(BlockConfirm{start.blockNum, {},
+                                                  std::vector<ProducerConfirm>{}})),
+              "Not enough confirmations");
    }
 
    // L5: the header announces the other order and another configuration
