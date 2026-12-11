@@ -3,37 +3,99 @@
 (gofractally/psibase#2482, step 1: the chain side and the command line. The
 store itself: FORMAT.md. How a site is served: SITES.md.)
 
-A release of an app is a folder in the files of the app's account: its
-service code, its pages, and `app.json`, which says what is what. Deploying
-the folder sets the account's code from it and points the account's `site`
-at it, in one transaction. The folder stays in the account's files under
-its own name, so deploying an earlier one again is the roll-back.
+A release of an app is a folder in the files of the app's account, laid out
+by where each wasm runs. Deploying the folder sets the account's code from
+it and makes the folder the account's site, in one transaction. The folder
+stays in the account's files under its own name, so deploying an earlier
+one again is the roll-back.
 
 ```
 todo-1/
-  app.json              what this folder is
-  service.wasm          the service: the code of the account
-  query.wasm            its query service: the code of <account>+1
-  index-2.wasm          an index service: the code of <account>+2 (and so on)
-  site/                 the pages; becomes the account's /site
+  psibase.json              the manifest (below)
+  profile.json              the app's profile: name, one line, category, links
+  terms-of-service.md       the app's terms of service
+  appstore/
+    listing.md              the store's description
+    img/                    icon and screenshots
+  server/                   RUNS ON THE CHAIN (or a node)
+    service.wasm            the account's service          service.schema.json
+    query.wasm              its query service, +1          query.schema.json
+    index1.wasm …           index services, +2 …           index1.schema.json
+    validate.wasm           a validator, +255              validate.schema.json
+    nodelocal.wasm          runs on a node, outside consensus: never deployed
+  client/
+    client-plugin.wasm.br   RUNS IN THE BROWSER (and under clpsi)
+  cli/
+    cli.wasm.br             the terminal view: RUNS UNDER clpsi
+  site/                     pages, and the site's settings (_spa, _csp)
     index.html
-    client-plugin.wasm  the client plugin, fetched as /client-plugin.wasm
-    cli.view.wasm       the terminal view, fetched by clpsi as /cli.view.wasm
-    _spa  _csp          the site's settings (below)
 ```
 
-## `app.json`
+A part an app does not have is absent. `profile.json`, `appstore/` and
+`terms-of-service.md` are carried, uploaded and served; nothing here reads
+them. `terms-of-service.md` is optional for now: a deploy of a folder
+without one says so in a note and goes on.
+
+## The whole folder is the site
+
+`deploy` makes the folder itself the account's `/site` (the same id under
+one more name). How a request to the app's address is answered
+(`query-service/src/site.rs`), for a site folder that holds a
+`psibase.json`:
+
+- **A page path resolves under `site/`**: `/` is `site/index.html`,
+  `/about/` is `site/about/index.html`. Single-page mode and the content
+  policy are `site/_spa` and `site/_csp`, as for any site (SITES.md).
+- **`/server/…`, `/client/…`, `/cli/…`, `/appstore/…`, `/psibase.json`,
+  `/profile.json` and `/terms-of-service.md` are served from the folder's
+  own top level**, as they are. Those first names are reserved (`ipfs_core::APP_RESERVED`): a file
+  under `site/` with one of them (`site/client/client-plugin.wasm`) is
+  never what answers. So a page cannot stand in for the plugin, the
+  terminal view, the manifest, the listing, the terms or the code.
+- Anything else at the folder's top (`/notes.txt`) is not served.
+- The site's policy (`site/_csp`) and the version header hold for every
+  reply. `Psibase-Site-Version`, and the site's merkle event, are the id of
+  the WHOLE folder: code, plugin and pages together.
+- A file stored compressed (`client/client-plugin.wasm.br`) is asked for
+  without the `.br` (`/client/client-plugin.wasm`) and sent with
+  `Content-Encoding: br`.
+
+A site folder with no `psibase.json` is served as before: what is in it is
+the site.
+
+**An app with a query service serves its own site**: an account whose
+query service is registered as its server gets no site folder behind its
+back (SITES.md, "Who answers"). The query service ends its `serveSys` with
+`serve_site(&request, "site")` (Rust) or `serveSite(request, "site")`
+(C++): `"site"` there is the account's folder `/site`, which is the whole
+app folder, and the rule above applies. An app of pages only needs nothing.
+
+### Where the loaders fetch the plugin and the terminal view
+
+| | first (a package's site) | then (an app folder) |
+|---|---|---|
+| client plugin | `/client-plugin.wasm` | `/client/client-plugin.wasm` |
+| terminal view | `/cli.view.wasm` | `/cli/cli.wasm` |
+
+Both loaders (the browser host, `packages/user/Supervisor/ui/src/host/deps.ts`;
+`clpsi`, `rust/clpsi/src/apps.rs`) ask the first address and, only if it is
+not there, the second. The first is asked first because every app of the
+network's own packages is there today (they keep paying one request; an
+app folder pays two). When the packages have moved to app folders, the
+first address goes.
+
+## `psibase.json`
 
 ```json
 {
   "account": "todo",
-  "name": "To do",
-  "description": "A list of things to do",
-  "code": { "service.wasm": "", "query.wasm": "+1", "index-2.wasm": "+2" },
-  "client-plugin": "site/client-plugin.wasm",
-  "cli": "site/cli.view.wasm",
+  "code": {
+    "server/service.wasm": "",
+    "server/query.wasm": "+1",
+    "server/index1.wasm": "+2",
+    "server/validate.wasm": "+255"
+  },
   "site": {
-    "folder": "site",
     "single-page": false,
     "content-policy": "default-src 'self';frame-ancestors 'self' home.{{root}};"
   },
@@ -43,27 +105,70 @@ todo-1/
 }
 ```
 
+Every member may be left out (`{}` is an app of pages).
+
 | Member | Meaning |
 |---|---|
-| `name` | The app's name, as people are shown it. Required; everything else may be left out |
-| `description` | A sentence about it |
 | `account` | The account the app was built for. Required with `code`: a service reads and writes its tables under the name compiled into it, so its code runs only as that account (below). A deploy by another account is refused by the command |
-| `code` | Each code file, and the account it is the code of: `""` the app's account, `"+1"` its query service, `"+2"` to `"+255"` its index services |
-| `client-plugin`, `cli` | The client plugin and the terminal view, by their path in the folder. They are fetched from the app's site by fixed names, so they are `<site folder>/client-plugin.wasm` and `<site folder>/cli.view.wasm`; anything else is refused. Deploy does nothing with them: they are files of the site |
-| `site.folder` | The sub-folder that becomes the account's `/site`. No `site`: the account's site is left as it is |
-| `site.single-page`, `site.content-policy` | What the site's settings are. The settings themselves are files of the site folder (below); what is said here must be what the files say, or the command refuses |
-| `dependencies` | The services the app was built against, by account: `reason` for people, and `schema`, the sha-256 (hex) of that service's schema as the build extracted it. For clients to check before a deploy; a mismatch is a warning, not a failure. **Nothing writes or checks `schema` yet**, and how a client gets the schema to compare is not settled |
+| `code` | The code files, by their path in the folder, and the account each is the code of. The name says which, and the map must say the same: `server/service.wasm` is `""` (the app's account), `server/query.wasm` is `"+1"`, `server/index<N>.wasm` is `"+<N+1>"` (N from 1 to 252), `server/validate.wasm` is `"+255"`. A code file in `server/` that the map does not name is refused, and so is `server/nodelocal.wasm` in the map |
+| `site` | What the site's settings are: `single-page`, `content-policy`. The settings themselves are the files `site/_spa` and `site/_csp`; what is said here must be what the files say, or the command refuses |
+| `dependencies` | The services the app was built against, by account: `reason` for people, and `schema`, the sha-256 (hex) of the bytes of that service's schema file (below). For clients to check before a deploy; a mismatch is a warning, not a failure. **Nothing writes or checks `schema` yet** |
 
-A code file is a file of the folder itself (a name, not a path), ends in
-`.wasm`, and is the module as compiled: **not compressed**. A `.wasm.br`
-named as code is refused with a sentence that says so (compressed code is
-gofractally/psibase#2480), and so is a `.wasm` whose bytes are not a
-module. A member that is not in this table is refused, so a mistyped one
-is not passed over.
+The plugin's and the terminal view's places are fixed by the layout, so the
+manifest does not name them. The app's name and description are in
+`profile.json`. A member that is not in this table is refused, so a
+mistyped one is not passed over.
 
-The chain never reads `app.json`. The client reads it and passes what it
-says as the arguments of `deploy`; it is stored in the folder so that the
-folder says what it is to whoever looks at it later.
+**Code under `server/` is the module as compiled, not compressed**, until
+compressed code is built (gofractally/psibase#2480). A `.wasm.br` there is
+refused: "server/service.wasm.br is compressed code, which cannot be
+deployed yet (gofractally/psibase#2480): the folder must hold the module as
+compiled, server/service.wasm". So is a `.wasm` whose bytes are not a
+module. `client/` and `cli/` may hold `.wasm.br` now: they are served, not
+set as code.
+
+The chain never reads `psibase.json`. The client reads it and passes what
+it says as the arguments of `deploy`; it is in the folder so that the
+folder says what it is to whoever looks at it later, and it is what makes
+a site folder an app folder for the serving rule.
+
+### A schema beside each wasm
+
+`<name>.schema.json` beside `<name>.wasm` (`.br` left out):
+`server/service.schema.json`, `server/query.schema.json`,
+`server/index1.schema.json`, `server/validate.schema.json`. It is the
+service's schema (its actions, events and tables, as `cargo psibase`
+writes it into a package's `service/<name>.json`, member `schema`),
+extracted from that wasm's build.
+
+- `files upload` carries them like any file. `files deploy` refuses a code
+  file that has no schema beside it: "the code file server/query.wasm has
+  no schema beside it: the folder must hold server/query.schema.json, …".
+- **Deploy does not register a schema with `packages`.** `packages.setSchema`
+  refuses a schema whose tables are incompatible with the registered one,
+  which would fail a roll-back whole; whether a deploy should register is
+  not decided.
+- They are served with the rest of `server/`:
+  `https://<account>.<network>/server/service.schema.json`.
+- For `client/client-plugin.wasm` and `cli/cli.wasm` no schema file exists
+  today: a client plugin's interface is the messages its crate declares
+  (psio types in its `api` module) and a terminal view has none of its
+  own (it speaks its plugin's). Nothing extracts either to a file. When
+  something does, the name is `client/client-plugin.schema.json`.
+
+**What a client needs to compare a dependency's schema**: the schema file
+of the dependency AS DEPLOYED (`https://<dependency>.<network>/server/service.schema.json`,
+which an app folder serves), its sha-256, and the `schema` hash this
+app's `dependencies` recorded at build. Equal: the app was built against
+what runs. Different: fetch both schema files and compare what the app
+uses (a warning, not a failure). Two things are missing for that today:
+the app's build does not write the hash, and a dependency that is a
+package, not an app folder, serves no schema file (its schema is in
+`packages`: `/schema?service=<account>`), so there is nothing byte-equal to
+hash. Whether the same wasm always gives byte-identical schema text is
+said in the tutorial's README (it is generated by running the wasm's
+schema export and printing JSON with a fixed member order; not proven
+here).
 
 ### Code runs only as the account it was compiled for
 
@@ -72,43 +177,48 @@ its tables are opened under `todo`. Deployed to `mytasks`, its first read
 or write of a table fails (`mytasks cannot read from another service's
 prefix: todo:0`: the database gives a service only its own rows). Nothing
 on chain can check the name in a module, so it is not checked there:
-`app.json`'s `account` is what the command holds the deploying account
+`psibase.json`'s `account` is what the command holds the deploying account
 to. A query service compiled as `todo+1` may read `todo`'s rows: the
 sub-accounts of one primary share read access.
 
-### The site's settings are files of the site folder
+### A validator, and a node-local service
 
-They are served from where they are, and change with the site in the one
-write that switches it (SITES.md, "Settings"). `app.json` repeats them so
-that the folder says what it is; the files are what counts.
+`server/validate.wasm` is deployed like other code: its code is set on the
+account's sub-account `+255` (the last, so the index services never reach
+it). **That does not make it a validator.** What does, today:
 
-| Setting | How it is set | State |
-|---|---|---|
-| single-page mode | a file `_spa` in the site folder (any content) | works |
-| content policy | a file `_csp` in the site folder: the policy, one line, `{{root}}` for the network's host. A page that runs in the dock needs `frame-ancestors 'self' home.{{root}}` in it | works |
-| cache | none: every file is sent with its content id as `ETag` and `Cache-Control: no-cache` (kept by the browser, asked for again each time, answered `304`) | not a setting |
+- A claim of a transaction is checked by calling the service it names in
+  verify mode, and a service is run in verify mode only if its code row
+  has the flag `isVerify` ("service account … cannot be used in verify
+  mode" otherwise: `ExecutionContext`, both nodes). So an ordinary
+  transaction cannot name a service without the flag.
+- The flag is set by `setcode.setFlags`, which takes only `setcode` itself
+  as its sender: the network's own authority (a package install sets it
+  for the `verify-*` services), not the account.
+- A block signing key's service must have the flag (`producers`). The code
+  of every flagged service is part of what a block header says of the
+  chain's auth services, and a change of a flagged service's code or flags
+  is refused while a change of consensus is pending (`verifySeq`).
+- A service in verify mode cannot read the database, and runs under the
+  chain's proof limits (`PROOF_WASM_CONFIG_TABLE`). Whether the flag exists
+  only because verification is not metered is not established here.
 
-### An app with a query service serves its own pages
+So a deploy prints one line saying that the code is set and what is still
+needed (the flag, set by the network's authority). Deploying a usable
+validator from a folder would need the flag to be settable for a
+sub-account by its primary, which is a decision about who may add work to
+every node's verification of every transaction that names it.
 
-An account whose query service is registered as its server gets no `site`
-folder behind its back (SITES.md, "Who answers"): the query service ends
-its `serveSys` with `serve_site(&request, "site")` (Rust) or
-`serveSite(request, "site")` (C++), and that is what serves `/site`. An
-app of pages only (no code) needs nothing: the folder is served by the
-rule for an account with no server.
-
-### Schemas
-
-The folder carries none and deploy sets none. (`psibase push` packs an
-action's JSON arguments by the schema `packages` holds for the service,
-which only `packages.setSchema`, sent by the account, sets.) Where an
-app's schema goes is a later step of #2482.
+`server/nodelocal.wasm` is carried and uploaded with the folder, and never
+installed by a deploy: a node's operator installs it. The deploy says so
+in one line. It is served at `/server/nodelocal.wasm`, so an operator can
+fetch and check it.
 
 ## The two actions
 
 ```
 setcode.authCode(service: AccountNumber, codeHash: Checksum256)
-ipfs.deploy(folder: String, code: [CodeFile { sub: u8, name: String }], site: Option<String>) -> [u8]
+ipfs.deploy(folder: String, code: [CodeFile { sub: u8, name: String }], site: bool) -> [u8]
 ```
 
 **`setcode.authCode(service, codeHash)`** is an account's consent, for the
@@ -122,15 +232,16 @@ held in the service's memory, which lives for one transaction (below).
 **`ipfs.deploy(folder, code, site)`**, sent by the app's account:
 
 1. `folder` is a path in the sender's own files (`/todo-1`).
-2. For each of `code`: `name` is a file of that folder, and the code of
-   the sender (`sub` 0) or of its sub-account `sub` (`1`: `+1`, …). If the
+2. For each of `code`: `name` is the path of a file in that folder
+   (`server/service.wasm`), and the code of the sender (`sub` 0) or of its
+   sub-account `sub` (`1`: `+1`, …). If the
    account already runs it, the file is skipped: nothing is read, copied or
    billed, and no consent is needed. Otherwise its bytes are read and
    `setcode.setCode(account, 0, 0, bytes)` is called, which uses the
    consent the sender gave with `authCode` for exactly those bytes.
-3. With `site`: that sub-folder of `folder` becomes `/site` of the sender's
-   files, as `setPath("/site", id)` does (nothing is copied: the same id
-   under one more name). If it is the site already, nothing is written.
+3. With `site`: the folder itself becomes `/site` of the sender's files,
+   as `setPath("/site", id)` does (nothing is copied: the same id under
+   one more name). If it is the site already, nothing is written.
 4. The answer is the `sub`s whose code was set.
 
 If anything is refused, the whole transaction is: code and pages change
@@ -140,8 +251,9 @@ together or not at all.
 only on what the sender's own files name, which the store guarantees is
 stored whole, and a release keeps a name to roll back to. `sub` as a
 number: the action cannot be told to set the code of an account that is
-not the sender or one of its numbered sub-accounts. Explicit code files
-and site: the chain parses no JSON. The code hashes are not arguments:
+not the sender or one of its numbered sub-accounts. Explicit code files:
+the chain parses no JSON. `site` is a yes or no, because the layout fixes
+what the site is (the folder). The code hashes are not arguments:
 `authCode` is where the account names them, and `setCode` checks them.
 
 **What "already runs it" compares.** The sha-256 of the file's bytes as
@@ -164,12 +276,12 @@ serves and no transaction reads. Pages belong in the second. `setCode` is
 called inside a transaction, so a code file's chunks must be in the first:
 `putChunks(chunks, 0)`. `deploy` refuses a code file that is not:
 
-    the code file service.wasm is stored where no transaction can read it:
+    the code file server/service.wasm is stored where no transaction can read it:
     put its chunks again in the objective tier (putChunks with tier 0), then deploy
 
 Putting the same chunks again with tier 0 moves them; the file's id and the
 folder's do not change. `psibase files upload` stores the code files that
-`app.json` names in the objective tier, and puts again as objective any of
+`psibase.json` names in the objective tier, and puts again as objective any of
 them the chain has only as replicated. A code file is one chunk or one node
 of chunks (1,024 chunks); it is not empty and not stored compressed.
 
@@ -273,27 +385,43 @@ here, `psibase::SitePlan`).
 psibase create -i todo -a <node>
 
 # Upload the directory as the folder /todo-1 of the account's files.
-# Only what the chain does not have is sent; the code files that app.json
+# Only what the chain does not have is sent; the code files that psibase.json
 # names go to the objective tier, everything else to the replicated one.
 psibase files upload ./todo-1 -S todo -a <node> [-s <key>]
 
 # Deploy it: ONE transaction (authCode for each code file that changed,
 # then ipfs.deploy). Prints what was set and what was skipped.
 psibase files deploy ./todo-1 -S todo -a <node> [-s <key>]
+
+
+# The releases in the account's files; which one's site is live
+psibase files ls -S todo -a <node>
+
+# Roll back: deploy a folder that is ALREADY in the account's files, by its
+# path. psibase.json and the code files' hashes are read from the chain: no
+# directory, and no old build, is needed.
+psibase files deploy --stored /todo-1 -S todo -a <node> [-s <key>]
 ```
 
 - `--to /name` says where the folder is in the account's files; left out,
   it is the directory's own name (`./todo-1` is `/todo-1`). A new release
-  is uploaded under another name (`--to /todo-2`) and deployed; `files
-  deploy ./todo-1` again is the roll-back (from a checkout of that
-  release, or any directory with the same files).
-- `files deploy` reads `app.json` of the directory and refuses unless the
+  is uploaded under another name (`--to /todo-2`) and deployed.
+- **The account needs fuel** before it can store files or set code: an
+  account that was just made has none, and both commands then say so in
+  one sentence. Giving an account its first fuel is gofractally/psibase#2483.
+- An upload prints its plan first and "Uploaded." last. If it fails it
+  says so last, with what was stored; the folder is put in the account's
+  files only by the upload's last step, so a `deploy` after a failed
+  upload finds no folder and says that.
+- After a deploy the app's address on the node is printed. A node that
+  asks who is asking answers `401` to a fetch with no session.
+- `files deploy` reads `psibase.json` of the directory and refuses unless the
   account's folder at that path has the same id as the directory: what is
   deployed is what is on disk.
 - On a first deploy the transaction also makes the sub-accounts that get
   code (`auth-delegate.newAccount`, owned by the account) and registers
   `+1` as the account's server (`http-server.registerServer`).
-- `files upload` works for any directory (no `app.json`): `--objective
+- `files upload` works for any directory (no `psibase.json`): `--objective
   <file>` stores a file where a transaction can read it. Hidden names
   (`.git`) are left out, links are not followed, empty directories are not
   uploaded, and a file named `<name>.br` is stored as the Brotli form of

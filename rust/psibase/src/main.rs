@@ -346,7 +346,15 @@ struct FilesArgs {
 
     /// The directory of this computer: an app's folder (it holds app.json)
     /// or, for upload, any directory
-    dir: PathBuf,
+    #[clap(required_unless_present = "stored")]
+    dir: Option<PathBuf>,
+
+    /// (deploy) Deploy a folder that is ALREADY in the account's files, by
+    /// its path there (/todo-1), reading its app.json from the chain: no
+    /// directory of this computer is needed. This is how an earlier
+    /// release is rolled back to without its build
+    #[clap(long, value_name = "PATH", conflicts_with_all = ["dir", "to", "objective"])]
+    stored: Option<String>,
 
     /// The folder of the account's files it is (or becomes). Default: the
     /// directory's own name at the top of the account's files
@@ -383,6 +391,27 @@ enum FilesCommand {
     /// that changes only pages sets no code. Deploying an earlier folder
     /// again is the roll-back.
     Deploy(FilesArgs),
+
+    /// List a folder of an account's files (default: the top one, where
+    /// its releases are)
+    ///
+    /// A folder that holds an app.json is marked as an app folder, and the
+    /// one whose site is the account's site now as live.
+    Ls(FilesLsArgs),
+}
+
+#[derive(Args, Debug)]
+struct FilesLsArgs {
+    #[command(flatten)]
+    node_args: NodeArgs,
+
+    /// The folder to list, by its path in the account's files
+    path: Option<String>,
+
+    /// The account whose files these are
+    #[clap(short = 'S', long, value_name = "ACCOUNT", required = true)]
+    #[arg(value_parser = AccountNumber::from_exact)]
+    sender: AccountNumber,
 }
 
 #[derive(Args, Debug)]
@@ -852,7 +881,17 @@ async fn push(mut args: PushArgs) -> Result<(), anyhow::Error> {
                             .join(&format!("/schema?service={}", action.service))?,
                     ),
                 )
-                .await?,
+                .await
+                .map_err(|error| {
+                    if format!("{error:#}").contains("404") {
+                        anyhow!(
+                            "no schema is registered for {}: an action's arguments cannot be packed without one (packages.setSchema, sent by the service's account, registers it). The node said: {error}",
+                            action.service
+                        )
+                    } else {
+                        error
+                    }
+                })?,
             );
         }
     }
@@ -1615,7 +1654,8 @@ struct LocalFolder {
 
 fn local_folder(args: &FilesArgs) -> Result<LocalFolder, anyhow::Error> {
     use psibase::app_folder::{AppManifest, APP_MANIFEST};
-    let dir = args.dir.canonicalize().with_context(|| format!("Can not read {}", args.dir.display()))?;
+    let Some(given) = &args.dir else { return Err(anyhow!("say which directory of this computer")) };
+    let dir = given.canonicalize().with_context(|| format!("Can not read {}", given.display()))?;
     let path = match &args.to {
         Some(to) => format!("/{}", to.trim_matches('/')),
         None => format!("/{}", dir.file_name().and_then(OsStr::to_str).ok_or_else(|| anyhow!("{} has no name: say --to", dir.display()))?),
@@ -1683,13 +1723,34 @@ async fn code_running(base_url: &Url, client: &mut reqwest::Client, account: Acc
     Ok((hash != [0u8; 32]).then_some(hash))
 }
 
+/// A failure of one of the account's transactions, said plainly where it
+/// is one a newcomer meets: an account that was just made has no fuel.
+fn plain_failure(account: AccountNumber, error: anyhow::Error) -> anyhow::Error {
+    if format!("{error:#}").contains("insufficient resource balance") {
+        return anyhow!(
+            "{account} has no fuel: an account needs fuel before it can store files or set code, and this one has none (or not enough). Give {account} fuel, then run this command again. (The network said: \"{account} has insufficient resource balance\".)"
+        );
+    }
+    error
+}
+
 async fn send_actions(args: &FilesArgs, client: &reqwest::Client, actions: Vec<Action>) -> Result<(), anyhow::Error> {
     let afmt = ActionFormatter::new(HttpSchemaFetcher { client, base_url: &args.node_args.api });
     let trx = with_tapos(&get_tapos_for_head(&args.node_args.api, client.clone()).await?, actions, &args.sig_args.proposer, true);
-    push_transaction(&args.node_args.api, client.clone(), psio::to_pssz(&sign_transaction(trx, &args.sig_args.sign)?), args.tx_args.trace, args.tx_args.console, None, &afmt).await
+    push_transaction(&args.node_args.api, client.clone(), psio::to_pssz(&sign_transaction(trx, &args.sig_args.sign)?), args.tx_args.trace, args.tx_args.console, None, &afmt)
+        .await
+        .map_err(|error| plain_failure(args.sender, error))
+}
+
+/// The address of an account's app on the node addressed.
+fn app_address(args_api: &Url, account: AccountNumber) -> String {
+    account.url(args_api).map(|url| url.to_string()).unwrap_or_else(|_| format!("the host {account}.<network>"))
 }
 
 async fn files_upload(args: &FilesArgs) -> Result<(), anyhow::Error> {
+    if args.stored.is_some() {
+        return Err(anyhow!("--stored is for deploy: an upload is of a directory of this computer"));
+    }
     let mut client = build_client(&args.node_args.proxy).await?;
     let api = &args.node_args.api;
     let folder = local_folder(args)?;
@@ -1698,20 +1759,55 @@ async fn files_upload(args: &FilesArgs) -> Result<(), anyhow::Error> {
     let tiers = psibase::files_tiers(api, &mut client, &plan.handles()).await.with_context(|| "Cannot ask Files (ipfs) what it has stored")?;
     let have = plan.stored_in_tier(&tiers);
     let size = plan.upload_size(&have);
-    println!("{}: {} files, {} bytes, folder id {}", args.dir.display(), plan.files, plan.bytes, plan.id);
+    let shown = args.dir.as_ref().map(|dir| dir.display().to_string()).unwrap_or_default();
+    println!("{shown}: {} files, {} bytes, folder id {}", plan.files, plan.bytes, plan.id);
     if let Some(manifest) = &folder.manifest {
         let code: Vec<String> = manifest.code_files().into_iter().map(|(_, name)| name).collect();
-        println!("app.json: {} ({}); code files, stored where a transaction can read them: {}", manifest.name, account, if code.is_empty() { "none".to_string() } else { code.join(", ") });
+        println!("psibase.json: an app folder of {account}; code files, stored where a transaction can read them: {}", if code.is_empty() { "none".to_string() } else { code.join(", ") });
     }
-    println!("to upload: {} of {} chunks ({} of {} bytes), {} file trees, {} folders", size.chunks_sent, size.chunks, size.chunk_bytes_sent, size.chunk_bytes, size.nodes_sent, size.folders_sent);
+    println!("to upload (nothing is sent yet): {} of {} chunks ({} of {} bytes), {} file trees, {} folders", size.chunks_sent, size.chunks, size.chunk_bytes_sent, size.chunk_bytes, size.nodes_sent, size.folders_sent);
 
-    // Chunks: any order, each action (at most two chunks) a transaction of its own.
     let chunk_actions = plan.chunk_actions(account, &have);
+    let structure = plan.structure_actions(account, &have);
+    let (chunks_to_send, structure_to_send) = (chunk_actions.len(), structure.len());
+    let (mut chunks_done, mut structure_done) = (0usize, 0usize);
+    let outcome = upload_steps(args, &mut client, &folder, chunk_actions, structure, &mut chunks_done, &mut structure_done).await;
+    if let Err(error) = outcome {
+        // What was printed above was the plan. Say what became of it, last.
+        eprintln!();
+        if chunks_done == 0 && structure_done == 0 {
+            eprintln!("UPLOAD FAILED. Nothing was uploaded, and there is no folder {} in the files of {account}.", folder.path);
+        } else {
+            eprintln!(
+                "UPLOAD FAILED. Stored before it failed: at least {chunks_done} of {chunks_to_send} transactions of chunks, and {structure_done} of {structure_to_send} file trees and folders. The folder was NOT put at {}: the files of {account} are as they were. Run the same command again: only what is missing is sent.",
+                folder.path
+            );
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// The transactions of an upload, in order. `chunks_done` counts chunks,
+/// `structure_done` file trees and folders, as their transactions succeed.
+async fn upload_steps(
+    args: &FilesArgs,
+    client: &mut reqwest::Client,
+    folder: &LocalFolder,
+    chunk_actions: Vec<Action>,
+    mut structure: Vec<Action>,
+    chunks_done: &mut usize,
+    structure_done: &mut usize,
+) -> Result<(), anyhow::Error> {
+    let api = &args.node_args.api;
+    let account = args.sender;
+    let plan = &folder.plan;
+    // Chunks: any order, each action (at most two chunks) a transaction of its own.
     for group in chunk_actions.chunks(4) {
-        try_join_all(group.iter().map(|action| send_actions(args, &client, vec![action.clone()]))).await.with_context(|| "Failed to upload a chunk")?;
+        try_join_all(group.iter().map(|action| send_actions(args, client, vec![action.clone()]))).await?;
+        *chunks_done += group.len();
     }
     // File trees and folders: in order, each naming what is stored before it.
-    let mut structure = plan.structure_actions(account, &have);
     while !structure.is_empty() {
         let mut n = 0;
         let mut bytes = 0;
@@ -1719,66 +1815,171 @@ async fn files_upload(args: &FilesArgs) -> Result<(), anyhow::Error> {
             bytes += structure[n].rawData.len();
             n += 1;
         }
-        send_actions(args, &client, structure.drain(..n).collect()).await.with_context(|| "Failed to store the folders")?;
+        send_actions(args, client, structure.drain(..n).collect()).await?;
+        *structure_done += n;
     }
     // The folder gets its name in the account's files: one write.
-    if folder_at(api, &mut client, account, &folder.path).await?.as_deref() == Some(plan.id.to_string().as_str()) {
+    if folder_at(api, client, account, &folder.path).await?.as_deref() == Some(plan.id.to_string().as_str()) {
         println!("{account}{} is this folder already: nothing to do", folder.path);
     } else {
-        send_actions(args, &client, vec![psibase::services::ipfs::Wrapper::pack_from(account).setPath(folder.path.clone(), plan.id.to_string())])
-            .await
-            .with_context(|| format!("Failed to put the folder at {}", folder.path))?;
-        println!("{account}{} is now folder {}", folder.path, plan.id);
+        send_actions(args, client, vec![psibase::services::ipfs::Wrapper::pack_from(account).setPath(folder.path.clone(), plan.id.to_string())]).await?;
+        println!("Uploaded. {account}{} is now folder {}", folder.path, plan.id);
     }
     Ok(())
+}
+
+/// The stored bytes of a file of the chain's file store, by its content id.
+async fn stored_bytes(base_url: &Url, client: &reqwest::Client, handle: &str) -> Result<Vec<u8>, anyhow::Error> {
+    let url = account!("ipfs").url(base_url)?.join(&format!("/ipfs/{handle}"))?;
+    let reply = client.get(url.clone()).send().await.with_context(|| format!("Cannot fetch {url}"))?;
+    if !reply.status().is_success() {
+        return Err(anyhow!("Files (ipfs) answered {} for {url}", reply.status()));
+    }
+    Ok(reply.bytes().await?.to_vec())
+}
+
+/// What `path` names under `folder` of an account's files: "file" or
+/// "folder", and its content id. None: nothing.
+async fn stored_entry(base_url: &Url, client: &mut reqwest::Client, account: AccountNumber, folder: &str, path: &str) -> Result<Option<(String, String)>, anyhow::Error> {
+    #[derive(Deserialize)]
+    struct Resolved {
+        kind: String,
+        handle: String,
+    }
+    #[derive(Deserialize)]
+    struct Answer {
+        resolve: Option<Resolved>,
+    }
+    let answer: Answer = psibase::gql_query(
+        base_url,
+        client,
+        account!("ipfs"),
+        format!("query {{ resolve(account: \"{account}\", folder: {}, path: {}) {{ kind handle }} }}", serde_json::to_string(folder)?, serde_json::to_string(path)?),
+    )
+    .await
+    .with_context(|| "Cannot ask Files (ipfs) what is at that path")?;
+    Ok(answer.resolve.map(|found| (found.kind, found.handle)))
+}
+
+/// What a deploy works from: the folder's place in the account's files,
+/// its id, what its app.json says, each code file's hash, its site's id.
+struct AppFolder {
+    path: String,
+    id: String,
+    manifest: psibase::app_folder::AppManifest,
+    /// (sub, path in the folder, the sha-256 of the file's bytes)
+    code: Vec<(u8, String, [u8; 32])>,
+    /// The folder carries `server/nodelocal.wasm`.
+    node_local: bool,
+    /// The folder has a `terms-of-service.md`.
+    terms: bool,
+}
+
+/// An app folder that is in the account's files already, read from the chain.
+async fn stored_app_folder(args: &FilesArgs, client: &mut reqwest::Client, path: &str) -> Result<AppFolder, anyhow::Error> {
+    use psibase::app_folder::{AppManifest, APP_MANIFEST};
+    let api = &args.node_args.api;
+    let account = args.sender;
+    let path = format!("/{}", path.trim_matches('/'));
+    if path == "/" {
+        return Err(anyhow!("--stored names a folder of the account's files (/my-app), not the top one"));
+    }
+    let Some(id) = folder_at(api, client, account, &path).await? else {
+        return Err(anyhow!("there is no folder {path} in the files of {account} (psibase files ls -S {account} lists them)"));
+    };
+    let Some((kind, handle)) = stored_entry(api, client, account, &path, APP_MANIFEST).await? else {
+        return Err(anyhow!("the folder {path} of {account}'s files has no {APP_MANIFEST}: it is not an app folder"));
+    };
+    if kind != "file" {
+        return Err(anyhow!("{path}/{APP_MANIFEST} is not a file"));
+    }
+    let text = stored_bytes(api, client, &handle).await?;
+    let manifest = AppManifest::parse(std::str::from_utf8(&text).map_err(|_| anyhow!("{APP_MANIFEST} is not text"))?)?;
+    manifest.check_account(account)?;
+    let mut code = Vec::new();
+    for (sub, name) in manifest.code_files() {
+        let Some((kind, handle)) = stored_entry(api, client, account, &path, &name).await? else {
+            return Err(anyhow!("{APP_MANIFEST} names the code file {name}, and the folder {path} has none"));
+        };
+        if kind != "file" {
+            return Err(anyhow!("{path}/{name} is not a file"));
+        }
+        let schema = psibase::app_folder::schema_file(&name);
+        if stored_entry(api, client, account, &path, &schema).await?.is_none() {
+            return Err(anyhow!("the code file {name} has no schema beside it: the folder {path} must hold {schema}, extracted from that wasm when it was built"));
+        }
+        // (Raw .wasm: the hash setCode records is the hash of the file's bytes. Compressed code, #2480, changes this line.)
+        let hash: [u8; 32] = Sha256::digest(stored_bytes(api, client, &handle).await?).into();
+        code.push((sub, name, hash));
+    }
+    let node_local = stored_entry(api, client, account, &path, psibase::app_folder::NODE_LOCAL_FILE).await?.is_some();
+    let terms = stored_entry(api, client, account, &path, psibase::files_format::APP_TERMS).await?.is_some();
+    Ok(AppFolder { path, id, manifest, code, node_local, terms })
+}
+
+/// An app folder of this computer, which must be in the account's files as it is here.
+async fn local_app_folder(args: &FilesArgs, client: &mut reqwest::Client) -> Result<AppFolder, anyhow::Error> {
+    use psibase::app_folder::APP_MANIFEST;
+    let api = &args.node_args.api;
+    let account = args.sender;
+    let folder = local_folder(args)?;
+    let shown = args.dir.as_ref().map(|dir| dir.display().to_string()).unwrap_or_default();
+    let Some(manifest) = folder.manifest.clone() else {
+        return Err(anyhow!("{shown} has no {APP_MANIFEST}: it is not an app folder"));
+    };
+    let id = folder.plan.id.to_string();
+    match folder_at(api, client, account, &folder.path).await? {
+        Some(stored) if stored == id => {}
+        Some(stored) => {
+            return Err(anyhow!(
+                "NOT DEPLOYED. {account}{} is folder {stored}, and {shown} is folder {id}: they are not the same files. Upload this directory first (psibase files upload), or deploy what is stored (psibase files deploy --stored {})",
+                folder.path,
+                folder.path
+            ));
+        }
+        None => {
+            return Err(anyhow!(
+                "NOT DEPLOYED. There is no folder {} in the files of {account}: an upload puts it there as its last step, so it was not run or did not finish. Run psibase files upload, and deploy when it says \"Uploaded\"",
+                folder.path
+            ));
+        }
+    }
+    let mut code = Vec::new();
+    for (sub, name) in manifest.code_files() {
+        let bytes = &folder.files.iter().find(|(path, _)| path[1..] == name).expect("checked when the folder was read").1;
+        // (Raw .wasm: the hash setCode records is the hash of the file's bytes. Compressed code, #2480, changes this line.)
+        code.push((sub, name, Sha256::digest(bytes).into()));
+    }
+    let node_local = folder.files.iter().any(|(path, _)| path[1..] == *psibase::app_folder::NODE_LOCAL_FILE);
+    let terms = folder.files.iter().any(|(path, _)| path[1..] == *psibase::files_format::APP_TERMS);
+    Ok(AppFolder { path: folder.path, id, manifest, code, node_local, terms })
 }
 
 async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
     use psibase::app_folder::{code_account, deploy_actions, CodeState, APP_MANIFEST};
     let mut client = build_client(&args.node_args.proxy).await?;
     let api = &args.node_args.api;
-    let folder = local_folder(args)?;
     let account = args.sender;
-    let Some(manifest) = &folder.manifest else {
-        return Err(anyhow!("{} has no {APP_MANIFEST}: it is not an app folder", args.dir.display()));
+    let folder = match &args.stored {
+        Some(path) => stored_app_folder(args, &mut client, path).await?,
+        None => local_app_folder(args, &mut client).await?,
     };
-    let id = folder.plan.id.to_string();
-    match folder_at(api, &mut client, account, &folder.path).await? {
-        Some(stored) if stored == id => {}
-        Some(stored) => {
-            return Err(anyhow!("{account}{} is folder {stored}, and {} is folder {id}: upload it first (psibase files upload)", folder.path, args.dir.display()));
-        }
-        None => {
-            return Err(anyhow!("there is no folder {} in the files of {account}: upload it first (psibase files upload)", folder.path));
-        }
-    }
-
+    let manifest = &folder.manifest;
+    let id = folder.id.clone();
     let mut code = Vec::new();
-    for (sub, name) in manifest.code_files() {
-        let bytes = &folder.files.iter().find(|(path, _)| path[1..] == name).expect("checked when the folder was read").1;
-        if bytes.is_empty() {
-            return Err(anyhow!("the code file {name} is empty"));
-        }
-        // (Raw .wasm: the hash setCode records is the hash of the file's bytes. Compressed code, #2480, changes this line.)
-        let hash: [u8; 32] = Sha256::digest(bytes).into();
+    for (sub, name, hash) in folder.code.iter().cloned() {
         let runs = code_running(api, &mut client, code_account(account, sub)).await?;
         code.push(CodeState { sub, name, hash, runs });
     }
-    let site_before = match manifest.site_folder() {
-        Some(_) => folder_at(api, &mut client, account, "/site").await?,
-        None => None,
-    };
-    let site_id = manifest.site_folder().and_then(|site| {
-        // The site's id, as the store will have it: the folder of the files under it.
-        let prefix = format!("/{site}");
-        let files: Vec<(String, Vec<u8>)> = folder.files.iter().filter(|(path, _)| path.starts_with(&format!("{prefix}/"))).map(|(path, bytes)| (path[prefix.len()..].to_string(), bytes.clone())).collect();
-        psibase::SitePlan::new(account, files).ok().map(|plan| plan.id.to_string())
-    });
+    let site_before = folder_at(api, &mut client, account, "/site").await?;
 
     let actions = deploy_actions(account, &folder.path, manifest, &code);
-    send_actions(args, &client, actions).await?;
+    if let Err(error) = send_actions(args, &client, actions).await {
+        eprintln!("NOT DEPLOYED. Nothing changed: the code and the site of {account} are as they were.");
+        return Err(error);
+    }
 
-    println!("{}: {} deployed from {account}{} (folder {id}), in one transaction", manifest.name, account, folder.path);
+    println!("{account} deployed from {account}{} (folder {id}), in one transaction", folder.path);
     for file in &code {
         let target = code_account(account, file.sub);
         if file.changed() {
@@ -1787,13 +1988,102 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
             println!("  code   {target}: unchanged, skipped ({})", file.name);
         }
     }
-    match (manifest.site_folder(), site_id) {
-        (Some(site), Some(site_id)) if site_before.as_deref() == Some(site_id.as_str()) => println!("  site   unchanged, skipped ({site}, {site_id})"),
-        (Some(site), Some(site_id)) => println!("  site   {account}/site is now {site} of this folder ({site_id})"),
-        _ => println!("  site   not named in {APP_MANIFEST}: left as it is"),
+    if site_before.as_deref() == Some(id.as_str()) {
+        println!("  site   unchanged, skipped (this folder is the account's site already)");
+    } else {
+        println!("  site   {account}/site is now this folder: its pages are under site/, the rest is served from its own place");
     }
+    if code.iter().any(|file| file.sub == psibase::app_folder::VALIDATOR_SUB) {
+        println!(
+            "  note   {} is now the code of {}. It is not a validator yet: a claim is checked only by a service that has the verify flag, which only the network's own authority can set (setcode.setFlags), and no deploy does",
+            psibase::app_folder::VALIDATOR_FILE,
+            code_account(account, psibase::app_folder::VALIDATOR_SUB)
+        );
+    }
+    if !folder.terms {
+        println!("  note   the folder has no {}: an app is to carry its terms of service there (not required yet)", psibase::files_format::APP_TERMS);
+    }
+    if folder.node_local {
+        println!("  note   {} is in the folder and was not installed: it runs on a node, and a node's operator installs it", psibase::app_folder::NODE_LOCAL_FILE);
+    }
+    println!("  at     {}", app_address(api, account));
+    println!("         (a node that asks who is asking answers 401 to a fetch with no session: open it in a browser and sign in)");
     if !manifest.dependencies.is_empty() {
         println!("  note   {} dependencies are listed in {APP_MANIFEST}; nothing checks them yet", manifest.dependencies.len());
+    }
+    Ok(())
+}
+
+async fn files_ls(args: &FilesLsArgs) -> Result<(), anyhow::Error> {
+    use psibase::app_folder::APP_MANIFEST;
+    #[derive(Deserialize)]
+    struct Entry {
+        name: String,
+        kind: String,
+        size: u64,
+        handle: String,
+    }
+    #[derive(Deserialize)]
+    #[allow(non_snake_case)]
+    struct Page {
+        id: String,
+        count: u32,
+        entries: Vec<Entry>,
+        hasNextPage: bool,
+        endCursor: String,
+    }
+    #[derive(Deserialize)]
+    struct Answer {
+        folder: Option<Page>,
+    }
+    let mut client = build_client(&args.node_args.proxy).await?;
+    let api = &args.node_args.api;
+    let account = args.sender;
+    let path = format!("/{}", args.path.as_deref().unwrap_or("").trim_matches('/'));
+    let site_now = folder_at(api, &mut client, account, "/site").await?;
+    let mut after = String::new();
+    let mut first = true;
+    loop {
+        let answer: Answer = psibase::gql_query(
+            api,
+            &mut client,
+            account!("ipfs"),
+            format!(
+                "query {{ folder(account: \"{account}\", path: {}, first: 100, after: {}) {{ id count entries {{ name kind size handle }} hasNextPage endCursor }} }}",
+                serde_json::to_string(&path)?,
+                serde_json::to_string(&after)?
+            ),
+        )
+        .await
+        .with_context(|| "Cannot ask Files (ipfs) for that folder")?;
+        let Some(page) = answer.folder else {
+            return Err(anyhow!("there is no folder {path} in the files of {account}"));
+        };
+        if first {
+            println!("{account}{path}: {} entries, folder id {}", page.count, page.id);
+            first = false;
+        }
+        for entry in &page.entries {
+            let mut notes = Vec::new();
+            if entry.kind == "folder" {
+                let inside = format!("{}/{}", path.trim_end_matches('/'), entry.name);
+                if let Some((kind, _)) = stored_entry(api, &mut client, account, &inside, APP_MANIFEST).await? {
+                    if kind == "file" {
+                        notes.push("app folder".to_string());
+                        // Live: it is the account's site now (the same folder under the name /site).
+                        if entry.name != "site" && Some(&entry.handle) == site_now.as_ref() {
+                            notes.push("live".to_string());
+                        }
+                    }
+                }
+            }
+            let notes = if notes.is_empty() { String::new() } else { format!("  ({})", notes.join("; ")) };
+            println!("  {:<6} {:>12}  {}  {}{}{notes}", entry.kind, entry.size, entry.handle, entry.name, if entry.kind == "folder" { "/" } else { "" });
+        }
+        if !page.hasNextPage {
+            break;
+        }
+        after = page.endCursor;
     }
     Ok(())
 }
@@ -3140,6 +3430,7 @@ async fn main() -> Result<(), anyhow::Error> {
         Command::Publish(args) => publish(&args).await?,
         Command::Files(FilesCommand::Upload(args)) => files_upload(&args).await?,
         Command::Files(FilesCommand::Deploy(args)) => files_deploy(&args).await?,
+        Command::Files(FilesCommand::Ls(args)) => files_ls(&args).await?,
         Command::Install(args) => install(&args).await?,
         Command::Upgrade(args) => upgrade(&args).await?,
         Command::List(args) => list(args).await?,
