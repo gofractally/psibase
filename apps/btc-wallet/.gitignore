@@ -1,0 +1,5 @@
+# The folder to deploy, made by build.sh.
+/btc-wallet.app
+/btc-wallet.app.new
+# What a build of the page keeps for itself.
+/site/.vite-cache

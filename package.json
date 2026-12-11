@@ -29,7 +29,7 @@
             "packages/user/Cli/ui",
             "packages/user/Home/ui",
             "packages/user/Vault/ui",
-            "packages/user/BtcWallet/ui",
+            "apps/btc-wallet/site",
             "packages/user/Identity/ui",
             "packages/user/Packages/ui",
             "packages/user/Permissions/ui",

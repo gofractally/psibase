@@ -1,41 +1,39 @@
 // The Bitcoin wallet with its keys in the vault, end to end (gofractally/
 // psibase#2335, #2334). In Chromium with a virtual passkey, against a
-// running node with the vault and the wallet installed
-// (tools/vault-demo/install.sh). The Bitcoin network is played by this
+// running node with the vault installed and the wallet deployed (its
+// folder, or tools/vault-demo/install.sh). The Bitcoin network is played by this
 // script: requests to the wallet's Esplora servers are answered here, so
 // nothing real is spent and nothing is sent anywhere. The wallet's coins are
 // followed by BDK (WebAssembly), whose Esplora client asks for blocks
 // (/blocks, /block-height/N) and for each address's history by the hash of
 // its script (/scripthash/H/txs); those are the routes played below.
 //
-// HOW IT IS LAID OUT TO RUN. The way into the wallet (the sign-in page's
+// HOW IT IS RUN. `tools/check-app btc-wallet` runs it (its fourth check) and
+// is the short way. By hand: the way into the wallet (the sign-in page's
 // first screen, the provider, the username, the passkey) is walked by the
-// helpers every sign-in suite uses, Supervisor/ui/e2e/signin-lib.mjs, which
-// this file imports by its place beside this package:
-// `../../../Supervisor/ui/e2e/signin-lib.mjs`. So it runs from the
-// repository as it is, or from a copy that keeps the two directories as
-// they are under one root, with a `node_modules` holding `playwright-core`
-// at or above that root:
-//
-//   <root>/BtcWallet/ui/e2e/wallet.mjs
-//   <root>/Supervisor/ui/e2e/signin-lib.mjs
-//   <root>/node_modules/playwright-core
+// helpers every sign-in suite uses,
+// packages/user/Supervisor/ui/e2e/signin-lib.mjs, which needs
+// `playwright-core` in a `node_modules` at or above it. The repository keeps
+// its packages by yarn's own table (no `node_modules`), so the helpers are
+// COPIED beside a `node_modules` that holds playwright-core and named in
+// SIGNIN_LIB; without SIGNIN_LIB the file in the repository is used.
 //
 // The Bitcoin libraries it checks signatures with (@scure/btc-signer,
-// @scure/base, @noble/curves) are the wallet's own, and the repository
-// keeps its packages by yarn's own table (no `node_modules` of theirs to
-// point at). So it is run by `yarn node` FROM THE WALLET'S `ui` DIRECTORY
-// in the repository, which is also named in WALLET_MODULES when the file
-// that runs is a copy elsewhere:
+// @scure/base, @noble/curves) are the wallet's own: it is run by `yarn node`
+// FROM THE WALLET'S `site` DIRECTORY, and takes them from there
+// (WALLET_MODULES names another directory that has them).
 //
-//   cd <repo>/packages/user/BtcWallet/ui
-//   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=<ca.pem> WALLET_MODULES=$PWD \
-//     yarn node <root>/BtcWallet/ui/e2e/wallet.mjs <port> [name]
+//   mkdir -p /tmp/btc-wallet-walk && cd /tmp/btc-wallet-walk && npm init -y && npm install playwright-core
+//   cp <repo>/packages/user/Supervisor/ui/e2e/signin-lib.mjs /tmp/btc-wallet-walk/
+//   cd <repo>/apps/btc-wallet/site
+//   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=<ca.pem> SIGNIN_LIB=/tmp/btc-wallet-walk/signin-lib.mjs \
+//     yarn node ../tests/browser.mjs <port> [name]
 //
 //   as Safari (every framed origin's storage kept apart under each site):
-//     VAULT_PARTITIONED=1 FRAMES_PARTITIONED=1 ... yarn node --import <root>/partitioned.mjs <root>/BtcWallet/ui/e2e/wallet.mjs <port>
-//     (Vault/e2e/partitioned.mjs, beside the same `node_modules`. Without
-//     VAULT_APPROVE: nothing on the way asks on the vault's own page.)
+//     VAULT_PARTITIONED=1 FRAMES_PARTITIONED=1 ... yarn node --import <dir>/partitioned.mjs ../tests/browser.mjs <port>
+//     (packages/user/Vault/e2e/partitioned.mjs, copied beside the same
+//     `node_modules`. Without VAULT_APPROVE: nothing on the way asks on the
+//     vault's own page.)
 //
 // It needs a sign-in provider with a page of its own (#login, #approve:
 // demo/local-node/oauth-stub.py), as those suites do.
@@ -55,9 +53,14 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 
-import { PROVIDER, browser, carryOn, person, rand, root, welcome } from "../../../Supervisor/ui/e2e/signin-lib.mjs";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-const require = createRequire(process.env.WALLET_MODULES ? path.join(process.env.WALLET_MODULES, "package.json") : import.meta.url);
+const here = path.dirname(fileURLToPath(import.meta.url));
+const { PROVIDER, browser, carryOn, person, rand, root, welcome } = await import(
+    pathToFileURL(process.env.SIGNIN_LIB ?? path.join(here, "../../../packages/user/Supervisor/ui/e2e/signin-lib.mjs")).href
+);
+
+const require = createRequire(path.join(process.env.WALLET_MODULES ?? path.join(here, "../site"), "package.json"));
 const btc = require("@scure/btc-signer");
 const { hex } = require("@scure/base");
 const { secp256k1, schnorr } = require("@noble/curves/secp256k1");
