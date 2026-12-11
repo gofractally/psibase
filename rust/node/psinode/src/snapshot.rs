@@ -48,8 +48,27 @@ pub struct SnapshotStates {
     pub loaders: BTreeMap<PeerId, SnapshotLoader>,
     /// *SendSnapshot*: `ConnectionStateSendSnapshot::sender`.
     pub senders: BTreeMap<PeerId, SnapshotSender>,
+    /// *ReceiveFastForward*, *ReceiveSnapshot*: when the handler of the
+    /// last header, part or verify message of the peer returned, moved on
+    /// by the time the node spent in other handlers since
+    /// ([`RECEIVE_IDLE`]).
+    pub receiving_since: BTreeMap<PeerId, std::time::Instant>,
     pub stats: SnapshotStats,
 }
+
+/// How long a peer this node is receiving a snapshot from may send no
+/// header and no part (gofractally/psibase#2503). The time is the
+/// receiver's idle time: it runs from when the handler of the peer's last
+/// header or part returned, and the time the node spends handling
+/// messages (applying a snapshot is one handler) is not counted. The
+/// node's own sender waits for nothing between headers and parts (each
+/// is sent when the write of the one before completes), so a true
+/// transfer pauses only as long as one turn of the sender's thread: the
+/// one case that can exceed this is a sender that is at that moment
+/// applying a snapshot or a delta-set join itself. The receiver then
+/// drops the peer and joins again later.
+pub const RECEIVE_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
+pub const TRANSFER_STOPPED: &str = "the snapshot transfer of this peer stopped";
 
 /// Counters for the status report and the tests.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -134,6 +153,7 @@ pub fn verify_block_confirm(chain: &ForkDb, state: &BlockHeaderState, aux: &[u8]
 impl SnapshotStates {
     /// The peer is gone: what it was sending or being sent is dropped.
     pub(crate) fn forget(&mut self, peer: PeerId) {
+        self.receiving_since.remove(&peer);
         self.validators.remove(&peer);
         self.loaders.remove(&peer);
         self.senders.remove(&peer);
@@ -166,6 +186,11 @@ pub fn light_verify(
             };
             let commits: BlockConfirm =
                 psibase::exact_pssz(aux).map_err(|e| Error::msg(format!("BlockConfirm: {e}")))?;
+            // (the range a block's data is held to as it arrives:
+            // `validate_aux_consensus_data`)
+            if !(commits.blockNum >= info.header.commitNum && commits.blockNum <= info.header.blockNum) {
+                return Err(Error::msg("blockNum out of range"));
+            }
             // (C++: the last pending block with that number.)
             let Some(committed) = state
                 .pending_blocks
@@ -397,7 +422,58 @@ impl Node {
         Ok(())
     }
 
+    /// The handler of a header, a part or the verify message of `peer`
+    /// returns: the peer's idle time starts again if the node is still
+    /// receiving from it.
+    fn note_receiving(&mut self, peer: PeerId) {
+        match self.peer_state(peer) {
+            Some(ConnectionState::ReceiveFastForward | ConnectionState::ReceiveSnapshot { .. }) => {
+                self.snapshot.receiving_since.insert(peer, crate::clock::now());
+            }
+            _ => {
+                self.snapshot.receiving_since.remove(&peer);
+            }
+        }
+    }
+
+    /// The time a handler of the node took is not idle time of a peer
+    /// (`Node::recv`).
+    pub(crate) fn receiving_not_idle_for(&mut self, took: std::time::Duration) {
+        for since in self.snapshot.receiving_since.values_mut() {
+            *since += took;
+        }
+    }
+
+    pub fn receive_idle_deadline(&self) -> Option<std::time::Instant> {
+        self.snapshot.receiving_since.values().min().map(|since| *since + RECEIVE_IDLE)
+    }
+
+    /// [`Node::on_deadline`] for this timer alone (tests).
+    pub fn receive_idle_on_deadline_for_test(&mut self) {
+        self.receive_idle_on_deadline()
+    }
+
+    /// Drops every peer whose transfer has stopped ([`RECEIVE_IDLE`]).
+    pub(crate) fn receive_idle_on_deadline(&mut self) {
+        let now = crate::clock::now();
+        let stopped: Vec<PeerId> =
+            self.snapshot.receiving_since.iter().filter(|(_, since)| **since + RECEIVE_IDLE <= now).map(|(peer, _)| *peer).collect();
+        for peer in stopped {
+            log::warn!(target: "p2p", "[peer {peer}] {TRANSFER_STOPPED}");
+            self.stats.peers_disconnected_for_error += 1;
+            self.stats.last_peer_error = Some(TRANSFER_STOPPED.to_string());
+            self.snapshot.receiving_since.remove(&peer);
+            self.disconnect_peer(peer);
+        }
+    }
+
     pub(crate) fn recv_block_header(&mut self, origin: PeerId, msg: &BlockHeaderMessage) -> ForkResult<()> {
+        let result = self.recv_block_header_now(origin, msg);
+        self.note_receiving(origin);
+        result
+    }
+
+    fn recv_block_header_now(&mut self, origin: PeerId, msg: &BlockHeaderMessage) -> ForkResult<()> {
         let block: SignedBlock = psibase::exact_pssz(msg.block.bytes()).map_err(|e| other(format!("block header: {e}")))?;
         self.start_receive_fast_forward(origin, block.block.header.blockNum)?;
         if let Some(ConnectionState::ReceiveFastForward) = self.peer_state(origin) {
@@ -413,6 +489,12 @@ impl Node {
     }
 
     pub(crate) fn recv_snapshot_part(&mut self, origin: PeerId, msg: &SnapshotPartMessage) -> ForkResult<()> {
+        let result = self.recv_snapshot_part_now(origin, msg);
+        self.note_receiving(origin);
+        result
+    }
+
+    fn recv_snapshot_part_now(&mut self, origin: PeerId, msg: &SnapshotPartMessage) -> ForkResult<()> {
         self.start_receive_snapshot(origin, &msg.blockId)?;
         if let Some(ConnectionState::ReceiveSnapshot { block_id }) = self.peer_state(origin) {
             if msg.blockId != block_id {
@@ -514,6 +596,16 @@ impl Node {
     }
 
     pub(crate) fn recv_snapshot_verify(&mut self, origin: PeerId, msg: &SnapshotVerifyMessage) -> ForkResult<()> {
+        // (the time is stopped here, before the snapshot is applied)
+        self.snapshot.receiving_since.remove(&origin);
+        let result = self.recv_snapshot_verify_now(origin, msg);
+        if result.is_ok() {
+            self.note_receiving(origin);
+        }
+        result
+    }
+
+    fn recv_snapshot_verify_now(&mut self, origin: PeerId, msg: &SnapshotVerifyMessage) -> ForkResult<()> {
         let Some(ConnectionState::ReceiveSnapshot { block_id }) = self.peer_state(origin) else {
             if get_block_num(&msg.blockId) > self.chain.commit_index() {
                 log::warn!(target: "consensus", "Unexpected snapshot ignored");

@@ -953,7 +953,9 @@ fn a_changed_header_or_confirm_is_refused_and_nothing_is_recorded() {
     refused("a signer that is no producer", changed, "Not a valid producer");
     let mut changed = headers.clone();
     changed[3].auxConsensusData = Some(confirm(4, &["a", "b", "c"], Some(&["a", "b", "e"])));
-    refused("a confirm of a block before the change", changed, "Missing committed block");
+    // (a block before the change is also below the header's `commitNum`,
+    // and the range is looked at first)
+    refused("a confirm of a block before the change", changed, "blockNum out of range");
     let mut changed = headers.clone();
     changed[3].auxConsensusData = None;
     refused("no confirm", changed, "Consensus data missing");
@@ -2065,6 +2067,22 @@ fn a_joiner_inside_a_change_keeps_the_confirm_its_next_block_needs() {
         let (_dir, chain, result) = join_inside_a_change(&source, &headers(None, Some(aux)));
         result.unwrap_or_else(|e| panic!("{what}: {e}"));
         assert_eq!(chain.get_block_data(&id(6)).unwrap(), None, "{what}: kept");
+    }
+    // The range: the data of a header names a block from the header's
+    // `commitNum` to the header itself, as the data of a block that
+    // arrives is held to. Block 7 commits block 6 and ends the change; a
+    // confirm of block 5 by both sets (a pending block, truly confirmed)
+    // is not data of block 7, and the end of a change that fails its
+    // check refuses the transfer.
+    {
+        let mut ended = bft_chain_with_a_change_pending();
+        ended.block(Next { aux: Some(of_6.clone()), ..commit(6) });
+        let mut given = headers_of(&ended, &[2, 5, 6, 7]);
+        given[0].auxConsensusData = None;
+        assert_eq!(given[3].auxConsensusData, Some(of_6.clone()));
+        given[3].auxConsensusData = Some(confirm(5, &old, Some(&new)));
+        let (_dir, _chain, result) = join_inside_a_change(&source, &given);
+        assert_eq!(result.err().as_deref(), Some("blockNum out of range"));
     }
     // The data of a header outside a change (block 2 announces the first
     // producers; the change it starts has no end among these headers

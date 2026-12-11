@@ -67,6 +67,26 @@ pub fn is_block_data_of(log_ids: &BTreeSet<Checksum256>, key: &[u8], value: &[u8
 /// headers given are not every block (gofractally/psibase#2502).
 pub const HEADER_DOES_NOT_LINK: &str = "a header of the snapshot does not link to the block after it: block ";
 
+/// The block of a header given with a snapshot is its header and nothing
+/// else: `transactions` and `subjectiveData` the empty list, `proofHash`
+/// 32 zero bytes, `proofs`, `failedEvents` and `deltaCommits` absent (not
+/// present and empty either). Packed, such a block is its header and
+/// [`HEADER_ONLY_BLOCK_BYTES`] more. Both senders send exactly that
+/// (gofractally/psibase#2503).
+pub const HEADER_CARRIES_BODY: &str = "a header of a snapshot transfer carries a block's body";
+/// The size of a packed block with nothing but its header, without the
+/// header: the size of its fixed part (4), three offsets (12) and the
+/// hash of the proofs (32).
+pub const HEADER_ONLY_BLOCK_BYTES: usize = 48;
+
+/// What one light validator may hold for the headers pushed since the
+/// last end of a change it verified
+/// ([`LightHeaderState::bytes_since_verified`]): for each header, its
+/// packed header, its signature, and its consensus data if that is kept
+/// (data that is dropped counts nothing).
+pub const MAX_UNVERIFIED_HEADER_BYTES: u64 = 32 << 20;
+pub const HEADERS_OVER_BUDGET: &str = "the headers of this snapshot transfer since the last verified change are more than a transfer may hold";
+
 /// C++ `LightHeaderState`: what a node that has only headers knows about
 /// the producers: enough to follow consensus changes up to a snapshot.
 pub struct LightHeaderState {
@@ -92,6 +112,12 @@ pub struct LightHeaderState {
     /// next number must build on it ([`HEADER_DOES_NOT_LINK`]). `None`:
     /// nothing is known (a validator made for one record).
     pub last_header: Option<(BlockNum, Checksum256)>,
+
+    /// Rust and C++ alike: what is held for the headers pushed since the
+    /// last end of a change that was verified (from the start, before the
+    /// first): each one's packed header, signature and kept consensus
+    /// data. Never above [`MAX_UNVERIFIED_HEADER_BYTES`].
+    pub bytes_since_verified: u64,
 }
 
 impl LightHeaderState {
@@ -142,6 +168,7 @@ impl LightHeaderState {
                 .ok_or_else(|| Error::msg("the state of the block is not known"))?,
             records: PendingLightRecords::default(),
             last_header: Some((base.block_num(), *base.block_id())),
+            bytes_since_verified: 0,
         })
     }
 
@@ -486,6 +513,18 @@ impl ForkDb {
         };
         // The initial state used to contruct the light validator
         // might be ahead of the point that the peer starts sending.
+        let body = &block.block;
+        let block_bytes = psibase::packed_signed_block_block_bytes(packed).map_err(|e| Error::msg(format!("block header: {e}")))?;
+        check(
+            body.transactions.is_empty()
+                && body.subjectiveData.is_empty()
+                && body.proofHash == Checksum256::default()
+                && body.proofs.is_none()
+                && body.failedEvents.is_none()
+                && body.deltaCommits.is_none()
+                && block_bytes.len() == received_header.len() + HEADER_ONLY_BLOCK_BYTES,
+            HEADER_CARRIES_BODY,
+        )?;
         if info.header.blockNum <= state.prev_block_num {
             return Ok(());
         }
@@ -561,6 +600,17 @@ impl ForkDb {
                 // headers lead to is verified)
                 state.records.own_rows.push((psio::to_key(&change_row.key()), psio::to_pssz(&change_row)));
             }
+        }
+        // What is held for this header, in memory and on the validator's
+        // own revision: the header, the signature and the data if it is
+        // kept. A verified end starts the count again.
+        if state.consensus_change_ready {
+            state.bytes_since_verified = 0;
+        } else {
+            let kept = block.auxConsensusData.as_ref().filter(|_| data_holds).map_or(0, Vec::len);
+            state.bytes_since_verified =
+                state.bytes_since_verified.saturating_add((received_header.len() + block.signature.len() + kept) as u64);
+            check(state.bytes_since_verified <= MAX_UNVERIFIED_HEADER_BYTES, HEADERS_OVER_BUDGET)?;
         }
         state.prev_block_num = info.header.blockNum;
         state.last_header = Some((info.header.blockNum, info.blockId));

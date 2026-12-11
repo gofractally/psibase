@@ -921,6 +921,214 @@ fn the_recorded_transfer_replays_into_the_receiver() {
     assert_eq!(chain.get_last_snapshot_id().unwrap(), head.blockId);
 }
 
+// ---- headers nobody asked for (gofractally/psibase#2503) ----
+
+/// A node loaded from the capture's file, with one peer in `Ready`.
+fn ready_node(corpus: &Path, dir: &Path) -> (Harness, SharedDatabase) {
+    let (system_context, shared) = open(dir, OpenMode::CreateNew);
+    let bytes = SnapshotFile::read(&corpus.join("cluster/c.light.snapshot")).unwrap().to_bytes();
+    load_bytes(&system_context, &bytes).unwrap();
+    let mut harness = Harness::new(ForkDb::new(system_context).unwrap());
+    harness.connect(0).unwrap();
+    let head = harness.node.chain.get_head_state().info.clone();
+    let hello = psinode_net::HelloRequest {
+        xid: psinode_net::ExtendedBlockId { _id: head.blockId, _num: head.header.blockNum },
+        committed: true,
+    };
+    harness.recv(0, Message::Hello(hello)).unwrap();
+    assert!(
+        matches!(harness.node.peers[0].state, psinode::blocknet::ConnectionState::Ready { .. }),
+        "the peer is not in Ready"
+    );
+    (harness, shared)
+}
+
+fn header_message_of(block: psibase::Block, signature: Vec<u8>, aux: Option<Vec<u8>>) -> (Message, Checksum256) {
+    let id = BlockInfo::new(block.header.clone()).blockId;
+    let signed = psibase::SignedBlock { block, signature, auxConsensusData: aux };
+    (Message::BlockHeader(psinode_net::BlockHeaderMessage { block: psio::pssz::Nested::unchecked(psio::to_pssz(&signed)) }), id)
+}
+
+fn header_message(header: psibase::BlockHeader, aux: Option<Vec<u8>>) -> (Message, Checksum256) {
+    header_message_of(psibase::Block::header_only(header), Vec::new(), aux)
+}
+
+/// What a peer that sends headers nobody asked for can make a node hold:
+/// headers of rising numbers, each building on the one before, each with
+/// the consensus state a header of the chain has, to a node whose
+/// connection is in `Ready`.
+///
+/// * `plain`: 10,000 of them, each with 1 MiB of consensus data, then
+///   silence;
+/// * `pending`: the first announces a change of the producers (nothing
+///   can verify it before its end), then the same;
+/// * `signatures`: each with a signature of 1 MiB (a signature is held);
+/// * headers whose block is more than its header: a section of a body, a
+///   hash of proofs that is not zero, a proofs section that is there and
+///   empty.
+///
+/// Each ends with the peer dropped; nothing of the headers is in the
+/// node's own database, its block log or its block proofs; data that is
+/// not verified is not held at all; and what the validator holds, in
+/// memory and on its own revision, never passes what a transfer may hold
+/// between two verified changes.
+#[test]
+fn headers_nobody_asked_for_are_bounded_and_leave_nothing() {
+    use psinode_native::fork_db::{HEADERS_OVER_BUDGET, HEADER_CARRIES_BODY, MAX_UNVERIFIED_HEADER_BYTES};
+    use std::time::Duration;
+    let Some(corpus) = corpus() else { return };
+    record_log();
+    let _clock = psinode::clock::mock::install(Duration::from_secs(1_800_000_000), 1);
+    for case in ["plain", "pending", "signatures", "a section of a body", "a hash of proofs", "an empty proofs section"] {
+        let started = std::time::Instant::now();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, shared) = ready_node(&corpus, dir.path());
+        let before_own = subjective_rows(&harness.node.chain, &[]);
+        let before_logs = dump(&shared, dir.path(), &[BLOCK_LOG, BLOCK_PROOF]).to_bytes();
+        let validator = harness.node.chain.light_validate().unwrap();
+        let current = validator.state.clone();
+        let head = harness.node.chain.get_head_state().info.clone();
+        let mut state_hash = validator.state_hash;
+        drop(validator);
+        let mut previous = [7u8; 32];
+        let first = head.header.blockNum + 1000;
+        let count: u32 = 10_000;
+        let (mut sent, mut most_held, mut most_counted) = (0u32, 0usize, 0u64);
+        for i in 0..count {
+            let mut header = head.header.clone();
+            header.blockNum = first + i;
+            header.previous = previous;
+            header.newConsensus = None;
+            header.authCode = None;
+            if case == "pending" && i == 0 {
+                let mut joint = current.clone();
+                joint.next = Some(psibase::PendingConsensus { consensus: current.current.clone(), blockNum: header.blockNum });
+                state_hash = psibase::sha256(&psio::to_pssz(&joint));
+                header.newConsensus = Some(current.current.clone());
+            }
+            header.consensusState = state_hash;
+            let mut block = psibase::Block::header_only(header);
+            let (mut signature, mut aux) = (Vec::new(), None);
+            match case {
+                "plain" | "pending" => aux = Some(vec![0x5a; 1 << 20]),
+                "signatures" => signature = vec![0x5a; 1 << 20],
+                "a section of a body" => block.subjectiveData = vec![vec![vec![1, 2, 3]]],
+                "a hash of proofs" => block.proofHash = [1; 32],
+                _ => block.proofs = Some(Vec::new()),
+            }
+            let (message, id) = header_message_of(block, signature, aux);
+            previous = id;
+            harness.recv(0, message).unwrap();
+            sent += 1;
+            if !harness.disconnected.is_empty() {
+                break;
+            }
+            assert!(
+                matches!(harness.node.peers[0].state, psinode::blocknet::ConnectionState::ReceiveFastForward),
+                "{case}: header {i} did not leave the node receiving"
+            );
+            let validator = &harness.node.snapshot.validators[&0];
+            let held = validator.records.held_bytes() + validator.pending_blocks.len() * 36;
+            most_held = most_held.max(held);
+            most_counted = most_counted.max(validator.bytes_since_verified);
+            // what is held in memory is of the headers counted, and no
+            // more than they are (the header, and its id)
+            assert!(held as u64 <= validator.bytes_since_verified + 36 * (u64::from(i) + 1), "{case}: header {i}: {held} bytes held");
+            if case == "pending" {
+                assert_eq!(validator.pending_blocks.len() as u32, i + 1, "{case}");
+            } else {
+                assert_eq!(held, 0, "{case}: header {i}");
+            }
+            assert!(validator.records.own_rows.is_empty(), "{case}: a row of the node's own database is held for header {i}");
+        }
+        assert!(most_counted <= MAX_UNVERIFIED_HEADER_BYTES, "{case}: {most_counted}");
+        let expected = match case {
+            "plain" | "pending" => {
+                // (10,000 headers of some 200 bytes: the megabyte of data
+                // each came with is not held and not counted)
+                assert_eq!(sent, count, "{case}: {:?}", harness.node.stats.last_peer_error);
+                assert!(most_counted < 4 << 20, "{case}: {most_counted} bytes counted");
+                assert!(most_held < 4 << 20, "{case}: {most_held} bytes held");
+                // the time runs from the last header
+                psinode::clock::mock::advance(Duration::from_secs(29));
+                assert!(harness.node.next_deadline().is_some());
+                harness.node.on_deadline().unwrap();
+                harness.drain().unwrap();
+                assert!(harness.disconnected.is_empty(), "{case}: dropped after 29 s");
+                psinode::clock::mock::advance(Duration::from_secs(1));
+                assert!(harness.node.next_deadline().is_some_and(|at| at <= psinode::clock::now()));
+                harness.node.on_deadline().unwrap();
+                harness.drain().unwrap();
+                psinode::snapshot::TRANSFER_STOPPED
+            }
+            "signatures" => {
+                assert!((31..=33).contains(&sent), "{case}: dropped at header {sent}");
+                HEADERS_OVER_BUDGET
+            }
+            _ => {
+                assert_eq!(sent, 1, "{case}");
+                HEADER_CARRIES_BODY
+            }
+        };
+        assert_eq!(harness.disconnected, vec![0], "{case}: the peer was not dropped after {sent} headers");
+        assert_eq!(harness.node.stats.last_peer_error.as_deref(), Some(expected), "{case}");
+        assert!(harness.node.snapshot.validators.is_empty() && harness.node.snapshot.receiving_since.is_empty(), "{case}");
+        assert_eq!(subjective_rows(&harness.node.chain, &[]), before_own, "{case}: the node's own database changed");
+        assert!(dump(&shared, dir.path(), &[BLOCK_LOG, BLOCK_PROOF]).to_bytes() == before_logs, "{case}: the block log or the proofs changed");
+        assert_eq!(harness.node.chain.get_head_state().info.blockId, head.blockId, "{case}");
+        eprintln!(
+            "{case}: dropped after {sent} headers ({expected}); most held in memory {most_held} bytes, most counted {most_counted} bytes; {:.1} s",
+            started.elapsed().as_secs_f64()
+        );
+    }
+}
+
+/// A true transfer whose sender pauses for less than the limit between
+/// any two messages completes, and the time is not running once the
+/// snapshot is applied. Another peer that sent a header nobody asked for
+/// and then nothing does not stand in its way: the states are each
+/// connection's own, and that peer is dropped when its time is over.
+#[test]
+fn a_true_transfer_with_pauses_under_the_limit_completes() {
+    use std::time::Duration;
+    let Some(corpus) = corpus() else { return };
+    record_log();
+    let _clock = psinode::clock::mock::install(Duration::from_secs(1_800_000_000), 1);
+    let recording = recording(&corpus);
+    let dir = tempfile::tempdir().unwrap();
+    let (mut harness, _shared) = new_node(dir.path());
+    harness.connect(0).unwrap();
+    harness.connect(7).unwrap();
+    {
+        let validator = harness.node.chain.light_validate().unwrap();
+        let mut header = harness.node.chain.get_head_state().info.header.clone();
+        header.blockNum += 1000;
+        header.previous = [7; 32];
+        header.consensusState = validator.state_hash;
+        harness.recv(7, header_message(header, None).0).unwrap();
+        assert!(harness.disconnected.is_empty(), "{:?}", harness.node.stats.last_peer_error);
+        assert!(harness.node.snapshot.validators.contains_key(&7));
+    }
+    let mut timed = 0;
+    for frame in &recording.from_sender {
+        // (the pause is before a header, a part or the verify message:
+        // nothing else of the peer is counted)
+        if !harness.node.snapshot.receiving_since.is_empty() && is_snapshot_frame(frame) {
+            timed += 1;
+            psinode::clock::mock::advance(Duration::from_secs(29));
+            harness.node.receive_idle_on_deadline_for_test();
+            harness.drain().unwrap();
+        }
+        harness.recv_frame(0, frame).unwrap();
+    }
+    assert_eq!(harness.disconnected, vec![7], "{:?}", harness.node.stats.last_peer_error);
+    assert_eq!(harness.node.stats.last_peer_error.as_deref(), Some(psinode::snapshot::TRANSFER_STOPPED));
+    assert_eq!(harness.node.snapshot.stats.snapshots_applied, 1);
+    assert!(timed > 10, "the time ran before {timed} messages only");
+    assert!(harness.node.snapshot.receiving_since.is_empty(), "the time runs after the snapshot was applied");
+    assert_eq!(harness.node.receive_idle_deadline(), None);
+}
+
 /// The Rust node in the place of C++ node `e`: loaded from the snapshot
 /// file `e` was loaded from, it gets what `g` sent, and what it sends is
 /// what `e` sent: every header, every part and the verify message, byte

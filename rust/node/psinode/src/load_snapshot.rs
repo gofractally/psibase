@@ -304,6 +304,12 @@ impl<'a> LightValidator<'a> {
                     return refuse("BFT requires auxConsensusData to prove irreversibility");
                 };
                 let confirms: BlockConfirm = psibase::exact_pssz(aux).map_err(|e| Refused(format!("BlockConfirm: {e}")))?;
+                // (the range a block's data is held to as it arrives:
+                // `validate_aux_consensus_data`)
+                check(
+                    confirms.blockNum >= header.commitNum && confirms.blockNum <= header.blockNum,
+                    "blockNum out of range",
+                )?;
                 let block_id = self.get_block_id(confirms.blockNum)?;
                 check(
                     confirms.commits.len() >= strong_threshold(&self.state.current),

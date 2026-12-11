@@ -347,7 +347,12 @@ impl Node {
             return Ok(());
         }
         self.stats.messages_received += 1;
-        match self.dispatch(peer, message) {
+        let began = crate::clock::now();
+        let result = self.dispatch(peer, message);
+        // (a peer whose snapshot the node is receiving is not idle while
+        // the node is busy: `snapshot::RECEIVE_IDLE`)
+        self.receiving_not_idle_for(crate::clock::now().saturating_duration_since(began));
+        match result {
             Err(ForkError::Other(e)) => {
                 log::warn!(target: "p2p", "[peer {peer}] {e}");
                 self.stats.peers_disconnected_for_error += 1;

@@ -1124,11 +1124,15 @@ impl Node {
         // A block this node could not execute for a cause of its own is
         // tried again (`ForkDb::untaken`).
         take(self.chain.untaken_retry_at());
+        // A peer this node is receiving a snapshot from has sent nothing
+        // for too long (`snapshot::RECEIVE_IDLE`).
+        take(self.receive_idle_deadline());
         next
     }
 
     /// Runs every timer that is due.
     pub fn on_deadline(&mut self) -> ForkResult<()> {
+        self.receive_idle_on_deadline();
         if self.chain.untaken_retry_at().is_some_and(|at| at <= crate::clock::now()) {
             // (Whatever the call did, the time that has passed is not
             // asked for again: the next attempt is a wait away.)

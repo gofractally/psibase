@@ -34,7 +34,8 @@ use std::rc::Rc;
 mod snapshot;
 pub use snapshot::{
     consensus_state_hash, is_block_data_of, KeyRange, KeyRanges, LightHeaderState, LightVerify, SnapshotLoader,
-    SnapshotPart, SnapshotSender, HEADER_DOES_NOT_LINK, NOT_BLOCK_DATA,
+    SnapshotPart, SnapshotSender, HEADERS_OVER_BUDGET, HEADER_CARRIES_BODY, HEADER_DOES_NOT_LINK, MAX_UNVERIFIED_HEADER_BYTES,
+    NOT_BLOCK_DATA,
 };
 
 // The node's records for a light client (`LIGHT-RECORDS.md`). A child

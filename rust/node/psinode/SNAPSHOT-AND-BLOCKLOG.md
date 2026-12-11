@@ -165,6 +165,71 @@ peer) and
 `a_file_made_inside_a_change_gives_the_confirms_that_hold_and_no_other_data`
 (a file).
 
+The data that is kept also names a block in the header's own range:
+from the header's `commitNum` to the header's `blockNum`, the range the
+data of a block is held to as it arrives (`validate_aux_consensus_data`,
+`blockNum out of range`). Outside it the data is dropped, and for the
+header that ends a change the transfer or the file is refused as for
+any failed check of the end. (Until this the light path had no such
+check: a confirm of any block of the pending change passed.)
+
+**What a peer can make a node hold with headers**
+([issue 2503](https://github.com/gofractally/psibase/issues/2503)). A
+`BlockHeaderMessage` whose number is above the node's irreversible block
+puts the connection into the receiving of a snapshot from any state,
+unasked (as in the C++). What follows bounds what that costs:
+
+| rule | text | where |
+|---|---|---|
+| the block of a `BlockHeaderMessage` is its header and nothing else: `transactions` and `subjectiveData` the empty list, `proofHash` 32 zero bytes, `proofs`, `failedEvents` and `deltaCommits` absent (present and empty is refused too): packed, the block is exactly 48 bytes longer than its header. Both senders send exactly that (the Rust sender: `Block::header_only`, since it was written; `the_sender_sends_the_frames_the_cpp_sender_sent` compares its frames with the C++ sender's byte for byte) | `a header of a snapshot transfer carries a block's body`; the peer is dropped | `ForkDb::push_light_header`: a peer's headers and the headers of the proof of a join by deltas. Not the file loader: the rows of the block log of a file made with `--blocks` are whole blocks by the format |
+| what the receiver HOLDS for the headers pushed since the last end of a change that was VERIFIED (from the start of the transfer, before the first) is at most 32 MiB: for each header its packed header (`newConsensus` and `authCode` included), its signature, and its consensus data if that is kept; data that is dropped counts nothing. A verified end sets the count to zero. Headers at or below the block the validator starts from are skipped and not counted | `the headers of this snapshot transfer since the last verified change are more than a transfer may hold`; the peer is dropped | the same place (one validator for a transfer, one for a proof). Not the file loader: a file is the operator's, is read whole before anything is looked at, and has no peer to drop |
+| consensus data that did not pass its check is dropped as its header is pushed (above) | | all three doors |
+| a peer the node is receiving from (`ReceiveFastForward`, `ReceiveSnapshot`) that sends no header and no part for 30 s is dropped | `the snapshot transfer of this peer stopped` | `snapshot.rs`, `RECEIVE_IDLE` |
+
+What a validator holds for headers nothing has verified (the ids and the
+headers of a pending change, in memory; the block log and block proof
+rows of its own revision, which is no state of the node until a snapshot
+is verified) is what that count counts (and the 36 bytes of an id for
+each header of a pending change), so the 32 MiB bound it; when the peer
+is dropped the validator goes with it. One true case can pass the bound:
+finality that stood still inside a change of the producers, with the
+last signed snapshot's block inside that stretch. The sender gives every
+header from the one that announces the change to the snapshot's block,
+so with headers of some 160 bytes and a signature each that is on the
+order of a hundred thousand blocks without finality (the C++ side's
+sizes: about 70,000 at 16 MiB; fewer where confirms of many producers
+are kept). Every sender gives the same, so such a node cannot join by
+that snapshot and joins by the next one signed after the change ended.
+The 30 s are
+the RECEIVER's idle time: they run from when the handler of the peer's
+last header, part or verify message returned, the time the node spends
+in any handler of a message is not counted (the snapshot is applied
+inside the handler of the verify message, so applying it is never
+counted), and nothing runs once the snapshot is applied. Other messages
+of the peer do not start the time again. The node's sender waits for
+nothing between headers and parts (each is sent when the write of the
+one before completes), so the longest pause of a true transfer is one
+turn of the sender's thread. The one case that can exceed 30 s: a sender
+that is at that moment applying a snapshot or a join by deltas itself.
+The receiver then drops the peer and joins again later.
+
+A peer in those states is not sent blocks, and its hellos are ignored;
+a block it sends is taken as any block (it does not change the state of
+the connection). The states are each connection's own: no other peer's
+blocks, headers or parts wait for it, and a snapshot from another peer
+is applied while it sits there. Tests: `tests/snapshot.rs`,
+`headers_nobody_asked_for_are_bounded_and_leave_nothing` (10,000 headers
+with 1 MiB of data each, then silence; the same after a made-up
+announcement of a change; headers with a signature of 1 MiB; a header
+with a section of a body, with a hash of proofs, with an empty proofs
+section) and
+`a_true_transfer_with_pauses_under_the_limit_completes`.
+
+Open: headers of a pending change that nothing verifies are held up to
+that bound for as long as the peer keeps sending within the 30 s; and
+the node parses every header message a peer sends, whatever it then
+holds of it.
+
 **State deltas from a peer** (`psinode-native/src/state_delta.rs`,
 `state_deltas.rs`): a delta names a database by one of six numbers,
 `native`, `service` and `events0` to `events3`; a reader refuses any

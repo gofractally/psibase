@@ -239,6 +239,17 @@ pub struct PendingLightRecords {
     pub own_rows: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
+impl PendingLightRecords {
+    /// The bytes held for the headers pushed so far (what the tests of
+    /// the bound on a validator read).
+    pub fn held_bytes(&self) -> usize {
+        self.first_block.as_ref().map_or(0, Vec::len)
+            + self.confirms.iter().map(|(_, bytes)| bytes.len()).sum::<usize>()
+            + self.headers.values().map(Vec::len).sum::<usize>()
+            + self.own_rows.iter().map(|(key, value)| key.len() + value.len()).sum::<usize>()
+    }
+}
+
 impl ForkDb {
     /// The light check a producer change record is passed through before
     /// it is written. Without one no such record is written (a fork
@@ -674,6 +685,7 @@ impl ForkDb {
                 revision: revision.clone(),
                 records: PendingLightRecords::default(),
                 last_header: None,
+                bytes_since_verified: 0,
             })
         };
         let signed = |aux: Option<Vec<u8>>| SignedBlock {
