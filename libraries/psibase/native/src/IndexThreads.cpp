@@ -33,11 +33,18 @@ namespace psibase
 
    bool isNodeFailure(const std::exception_ptr& error, const Database& db)
    {
-      if (db.storeFailed())
-         return true;
+      return db.storeFailed() || isNodeFailure(error);
+   }
+
+   bool isNodeFailure(const std::exception_ptr& error)
+   {
       try
       {
          std::rethrow_exception(error);
+      }
+      catch (const StoreFailure&)
+      {
+         return true;
       }
       catch (const EngineFailure&)
       {
