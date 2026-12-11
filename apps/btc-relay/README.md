@@ -37,7 +37,7 @@ apps/btc-relay/
 | `check(block) -> HeaderRow` | another service | the header, if the relay is live and the block is confirmed on the selected chain; fails otherwise |
 | `assertLive()` | another service | fails if the relay is paused or its tip is more than six hours old |
 | `getState() -> Relay` | anyone | the state; fails before `init` |
-| `findState() -> Option<Relay>`, `findHeader(block) -> Option<HeaderRow>` | anyone | the same rows, or none. For another app's query service, which cannot open this service's tables |
+| `findState() -> Option<Relay>`, `findHeader(block) -> Option<HeaderRow>`, `findAt(height) -> Option<HeaderRow>` | anyone | the same rows (by hash, or by height on the selected chain), or none. For another app's query service, which cannot open this service's tables |
 
 ## Rules
 
