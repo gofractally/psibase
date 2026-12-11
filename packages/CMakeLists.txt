@@ -20,11 +20,18 @@ function(add_usr_cargo_psibase_test name)
     set_tests_properties(rs-test-${name} PROPERTIES RESOURCE_LOCK cargo-psibase-user-target)
 endfunction()
 
-function(downloadThirdParty depName depUrl)
+# The file is downloaded to where the packages take it from, beside the
+# sources; the step's stamps, scripts and scratch stay in the build
+# directory, so that two build directories of one source tree do not undo
+# each other's. With the hash, a file that is already there and right is
+# not fetched again, and what is shipped cannot change under a URL.
+function(downloadThirdParty depName depUrl depSha256)
     ExternalProject_Add(
         ${depName}
-        PREFIX ${CMAKE_CURRENT_SOURCE_DIR}/common/resources/thirdParty
+        PREFIX ${CMAKE_CURRENT_BINARY_DIR}/thirdParty
+        DOWNLOAD_DIR ${CMAKE_CURRENT_SOURCE_DIR}/common/resources/thirdParty/src
         URL ${depUrl}
+        URL_HASH SHA256=${depSha256}
         DOWNLOAD_NO_EXTRACT 1
         CONFIGURE_COMMAND ""
         BUILD_COMMAND ""
