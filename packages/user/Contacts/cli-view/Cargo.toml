@@ -1,6 +1,6 @@
 [package]
 name = "contacts-cli-view"
-description = "Contacts on a terminal (cli.view.wasm): the user's list, adding, changing and removing, export and import, and what other apps ask for"
+description = "Contacts on a terminal (cli/cli.wasm): the user's list, adding, changing and removing, export and import, and what other apps ask for"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

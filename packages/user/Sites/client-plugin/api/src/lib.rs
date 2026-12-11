@@ -1,5 +1,5 @@
 //! The interface of the sites service's client plugin (`sites`'s
-//! `/client-plugin.wasm`).
+//! `/client/client-plugin.wasm`).
 //!
 //! A file stored by an account is served at that account's own site.
 //! `store` and `remove` ADD the sites service's actions to a transaction

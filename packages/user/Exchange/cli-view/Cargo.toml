@@ -1,6 +1,6 @@
 [package]
 name = "exchange-cli-view"
-description = "The exchange on a terminal (cli.view.wasm): markets, a book with its executions, bars as a chart of characters, the user's positions"
+description = "The exchange on a terminal (cli/cli.wasm): markets, a book with its executions, bars as a chart of characters, the user's positions"
 version = "0.29.0"
 edition = "2021"
 publish = false

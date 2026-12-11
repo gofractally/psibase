@@ -1,4 +1,4 @@
-//! The landing page's client plugin: `www`'s `/client-plugin.wasm`.
+//! The landing page's client plugin: `www`'s `/client/client-plugin.wasm`.
 //!
 //! What it holds comes from the host and from other apps' plugins:
 //!

@@ -1,4 +1,4 @@
-//! Files on a terminal: `ipfs`'s `/cli.view.wasm`.
+//! Files on a terminal: `ipfs`'s `/cli/cli.wasm`.
 //!
 //! A file manager over the app's client plugin: one folder of an
 //! account's files, moved through with the keys; and, for the user's own

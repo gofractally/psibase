@@ -276,7 +276,7 @@ holds the producer's key.
 
 ## The relay app's client plugin
 
-`relay`'s `/client-plugin.wasm` (`client-plugin/`, interface crate
+`relay`'s `/client/client-plugin.wasm` (`client-plugin/`, interface crate
 `relay-client-api`): the carrying interface `relay.carrier`, which another
 app's plugin asks through the broker.
 

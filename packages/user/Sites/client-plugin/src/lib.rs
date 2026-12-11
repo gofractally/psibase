@@ -1,4 +1,4 @@
-//! The sites service's client plugin: `sites`'s `/client-plugin.wasm`.
+//! The sites service's client plugin: `sites`'s `/client/client-plugin.wasm`.
 //!
 //! It adds `storeSys` and `remove` to a transaction it is handed. What an
 //! app may touch of the user's site is narrow: each app has a directory of

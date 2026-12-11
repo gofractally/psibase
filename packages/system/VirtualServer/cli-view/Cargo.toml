@@ -1,6 +1,6 @@
 [package]
 name = "vserver-cli-view"
-description = "Resources on a terminal (vserver's /cli.view.wasm): the user's fuel, filling it, what the client keeps it at, and disk: its price, the user's reservation, reserving and giving back"
+description = "Resources on a terminal (vserver's /cli/cli.wasm): the user's fuel, filling it, what the client keeps it at, and disk: its price, the user's reservation, reserving and giving back"
 version = "0.29.0"
 edition = "2021"
 publish = false

@@ -1,6 +1,6 @@
 [package]
 name = "sites-client-plugin"
-description = "The sites service's client plugin (/client-plugin.wasm)"
+description = "The sites service's client plugin (/client/client-plugin.wasm)"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

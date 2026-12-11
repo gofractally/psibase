@@ -1,5 +1,5 @@
 //! The interface of the symbol service's client plugin (`symbol`'s
-//! `/client-plugin.wasm`).
+//! `/client/client-plugin.wasm`).
 //!
 //! A symbol is a name of 3 to 7 letters that is put on a token. Symbols
 //! are sold by the symbol service for a token of the `tokens` service, at

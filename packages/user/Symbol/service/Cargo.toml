@@ -7,7 +7,7 @@ publish.workspace = true
 
 [package.metadata.psibase]
 # The site: the page, and the client plugin and terminal view
-# (`/client-plugin.wasm`, `/cli.view.wasm`, which the build puts in
+# (`/client/client-plugin.wasm`, `/cli/cli.wasm`, which the build puts in
 # ../client-plugin/dist).
 data = [
     # The page (plain modules; the build copies them into ../ui/dist).

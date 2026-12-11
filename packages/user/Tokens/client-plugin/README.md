@@ -1,4 +1,4 @@
-# tokens client plugin (`/client-plugin.wasm`)
+# tokens client plugin (`/client/client-plugin.wasm`)
 
 The token wallet's client side: the user's holdings as tables kept current
 by the service's events, the reads a view shows, the commands a user gives.
@@ -51,7 +51,7 @@ views may give them (`host::origin()` must be this service).
 ```sh
 cd packages/user
 cargo build --release -p tokens-client-plugin --target wasm32-wasip1
-# -> <target>/wasm32-wasip1/release/tokens_client_plugin.wasm, served as /client-plugin.wasm
+# -> <target>/wasm32-wasip1/release/tokens_client_plugin.wasm, served as /client/client-plugin.wasm
 ```
 
 `wasm32-wasip1`, not `wasm32-unknown-unknown`: the `psibase` crate (for the

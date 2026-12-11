@@ -1,4 +1,4 @@
-//! The shop on a terminal: the echo test plugin's `/cli.view.wasm`.
+//! The shop on a terminal: the echo test plugin's `/cli/cli.wasm`.
 //!
 //! It exists for clpsi's tests: an app other than the wallet whose view is
 //! in front when its plugin asks the wallet's for something only the user

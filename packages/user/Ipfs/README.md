@@ -59,6 +59,6 @@ it are not followed.
 Against a live node: `live/boot.sh` boots one, and `live/terminal.py <build> <chain dir> <port>
 <clpsi> <modules dir>` drives a real clpsi through all of the above (written; not yet run).
 
-Built with the package: `/client-plugin.wasm` (`client-plugin/`) and `/cli.view.wasm`
+Built with the package: `/client/client-plugin.wasm` (`client-plugin/`) and `/cli/cli.wasm`
 (`cli-view/`). Tests with no chain: `cargo test -p ipfs-client-plugin -p ipfs-cli-view --target
 <host triple>` in `packages/user` (ctest: `Ipfs-client-tests`).

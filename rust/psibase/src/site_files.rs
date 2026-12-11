@@ -331,7 +331,7 @@ mod tests {
     #[test]
     fn a_first_install_uploads_everything_and_an_identical_second_one_uploads_nothing() {
         let big = pattern(CHUNK + 5, 0);
-        let plan = site(&[("/index.html", b"<p>one</p>"), ("/assets/app.js", b"go()"), ("/client-plugin.wasm", &big)]);
+        let plan = site(&[("/index.html", b"<p>one</p>"), ("/assets/app.js", b"go()"), ("/bundle.wasm", &big)]);
         let uploader = account!("root");
         let nothing = HashSet::new();
 
@@ -345,7 +345,7 @@ mod tests {
 
         // The same package again, on the chain that has it: nothing is uploaded. Only the switch is sent.
         let have = after(&plan, &nothing);
-        let again = site(&[("/index.html", b"<p>one</p>"), ("/assets/app.js", b"go()"), ("/client-plugin.wasm", &big)]);
+        let again = site(&[("/index.html", b"<p>one</p>"), ("/assets/app.js", b"go()"), ("/bundle.wasm", &big)]);
         assert_eq!(again.id, plan.id);
         assert!(again.chunk_actions(uploader, &have).is_empty());
         assert!(again.structure_actions(uploader, &have).is_empty());
@@ -409,11 +409,11 @@ mod tests {
         let app = script(40_000, 1);
         let plugin = script(30_000, 2);
         let picture = pattern(5000, 3);
-        let files: [(&str, &[u8]); 5] = [("/index.html", b"<p>one</p>"), ("/assets/app.js", &app), ("/client-plugin.wasm", &plugin), ("/logo.png", &picture), ("/_spa", b"")];
+        let files: [(&str, &[u8]); 5] = [("/index.html", b"<p>one</p>"), ("/assets/app.js", &app), ("/bundle.wasm", &plugin), ("/logo.png", &picture), ("/_spa", b"")];
         let first = packaged(&files);
         // Which are compressed: what compresses by 5% and is not compressed already (a picture, by its name).
         let names: Vec<&str> = first.iter().map(|(path, _)| path.as_str()).collect();
-        assert_eq!(names, vec!["/index.html", "/assets/app.js.br", "/client-plugin.wasm.br", "/logo.png", "/_spa"]);
+        assert_eq!(names, vec!["/index.html", "/assets/app.js.br", "/bundle.wasm.br", "/logo.png", "/_spa"]);
         let plan = SitePlan::new(account!("app"), first.clone()).unwrap();
         assert_eq!((plan.files, plan.compressed), (5, 2));
         let raw: u64 = files.iter().map(|(_, data)| data.len() as u64).sum();
@@ -426,7 +426,7 @@ mod tests {
         assert!(!plan.chunks.iter().any(|(digest, _)| *digest == ipfs_core::sha256(&app)), "the file's own bytes are not stored");
         // The folder holds it under the name it is asked for by, marked compressed; it is put by its IPFS name.
         let top = plan.folders.last().unwrap();
-        let entry = top.entries.iter().find(|entry| entry.name == "client-plugin.wasm").unwrap();
+        let entry = top.entries.iter().find(|entry| entry.name == "bundle.wasm").unwrap();
         assert_eq!((entry.encoding, entry.cid), (ipfs_core::BR, ipfs_core::handle_of(&compress::compress(&plugin, compress::BEST))));
         assert_eq!(top.entries.iter().find(|entry| entry.name == "logo.png").unwrap().encoding, ipfs_core::PLAIN);
         let uploader = account!("root");
@@ -435,7 +435,7 @@ mod tests {
         let put: (Vec<EntryIn>,) = psio::from_pssz(&structure.last().unwrap().rawData).unwrap();
         let mut put: Vec<&str> = put.0.iter().map(|entry| entry.name.as_str()).collect();
         put.sort();
-        assert_eq!(put, vec!["_spa", "assets", "client-plugin.wasm.br", "index.html", "logo.png"]);
+        assert_eq!(put, vec!["_spa", "assets", "bundle.wasm.br", "index.html", "logo.png"]);
 
         // THE SAME PACKAGE BUILT AGAIN: compression gives the same bytes for the same file, so every id is the
         // same and a chain that has the site is sent nothing but the switch.
@@ -451,7 +451,7 @@ mod tests {
 
         // One file changes: its compressed chunk and the folders above it, and nothing else.
         let app2 = script(40_000, 7);
-        let changed = SitePlan::new(account!("app"), packaged(&[("/index.html", b"<p>one</p>"), ("/assets/app.js", &app2), ("/client-plugin.wasm", &plugin), ("/logo.png", &picture), ("/_spa", b"")])).unwrap();
+        let changed = SitePlan::new(account!("app"), packaged(&[("/index.html", b"<p>one</p>"), ("/assets/app.js", &app2), ("/bundle.wasm", &plugin), ("/logo.png", &picture), ("/_spa", b"")])).unwrap();
         assert_eq!(chunk_hashes(&changed.chunk_actions(uploader, &have)), vec![ipfs_core::sha256(&compress::compress(&app2, compress::BEST))]);
         assert_eq!(changed.upload_size(&have).folders_sent, 2);
     }

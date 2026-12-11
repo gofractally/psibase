@@ -8,8 +8,8 @@ publish.workspace = true
 
 [package.metadata.psibase]
 # The site: the page (a view of the client plugin, ../ui; its layout is
-# ../ui/MOCK.md), and the client plugin (`/client-plugin.wasm`) and the
-# terminal view (`/cli.view.wasm`), which the build puts in
+# ../ui/MOCK.md), and the client plugin (`/client/client-plugin.wasm`) and the
+# terminal view (`/cli/cli.wasm`), which the build puts in
 # ../client-plugin/dist.
 data = [
     { src = "../ui/dist", dst = "/" },

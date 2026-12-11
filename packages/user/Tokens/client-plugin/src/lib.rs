@@ -1,4 +1,4 @@
-//! The token wallet's client plugin: `tokens`'s `/client-plugin.wasm`.
+//! The token wallet's client plugin: `tokens`'s `/client/client-plugin.wasm`.
 //!
 //! The app's whole client side, the same bytes under any client (a
 //! browser's supervisor, `clpsi`): the user's holdings as tables kept

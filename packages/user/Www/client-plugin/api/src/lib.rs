@@ -1,5 +1,5 @@
 //! The interface of the landing page's client plugin (`www`'s
-//! `/client-plugin.wasm`).
+//! `/client/client-plugin.wasm`).
 //!
 //! `www` is the network's landing page: an app like any other, with a
 //! view for each client. Its client side holds two things: the chain's

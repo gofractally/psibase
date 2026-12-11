@@ -799,7 +799,7 @@ fn a_file_is_kept_where_the_uploader_says_and_sent_again_only_to_be_readable_by_
     // (Bytes that do not compress: this is about where bytes are kept. A file that compresses: below.)
     let wasm = noise(CHUNK + 300, 5);
     // Replicated: its price is its rows of names and counts, not its bytes.
-    let plugin_file = host.hashed_in("/client-plugin.wasm", &wasm, "application/wasm", 1);
+    let plugin_file = host.hashed_in("/client/client-plugin.wasm", &wasm, "application/wasm", 1);
     assert_eq!(plugin_file.tier, 1);
     let cost: Cost = host.ok("estimate_upload", psio::to_pssz(&(vec![plugin_file.id.clone()],)));
     assert!(cost.bytes < 2048, "{}", cost.bytes);

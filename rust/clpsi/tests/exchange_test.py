@@ -51,7 +51,7 @@ Environment (defaults in brackets):
   CLPSI_NODE     psinode, rust/release/psibase, share/psibase/packages   [~/psibase-clpsi-node-own]
   EXCHANGE_PSI   the Exchange package (built with cargo-psibase)
                  [~/psibase-exchange-clp-target/wasm32-wasip1/release/packages/Exchange.psi]
-  EXCHANGE_DEV   a directory with the exchange's client-plugin.wasm and cli.view.wasm   [/tmp/exch-dev/exchange]
+  EXCHANGE_DEV   a directory with the exchange's client/client-plugin.wasm and cli/cli.wasm   [/tmp/exch-dev/exchange]
   CLPSI_PORT     [8753]      CLPSI_CHAIN  [/tmp/exch-chain]
 
 The helpers (a user with a vault of its own, `clpsi call`, the headless
@@ -1035,7 +1035,7 @@ def x10_history(alice, bob, market, base, quote):
 
 def main():
     resume = sys.argv[sys.argv.index('--from') + 1] if '--from' in sys.argv else ''
-    for path in (wt.CLPSI, PSI, DEV + '/client-plugin.wasm', DEV + '/cli.view.wasm', wt.NODE + '/psinode'):
+    for path in (wt.CLPSI, PSI, DEV + '/client/client-plugin.wasm', DEV + '/cli/cli.wasm', wt.NODE + '/psinode'):
         if not os.path.exists(path):
             sys.exit('missing: ' + path)
     state = wt.CHAIN + '-state.json'

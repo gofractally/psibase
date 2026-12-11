@@ -1,5 +1,5 @@
 //! The interface of the token wallet's client plugin (`tokens`'s
-//! `/client-plugin.wasm`): everything a view can ask of it and everything it
+//! `/client/client-plugin.wasm`): everything a view can ask of it and everything it
 //! tells a view. A view links this crate and nothing else of the plugin.
 //!
 //! - Amounts are decimal text with the token's places ("12.5000"): a view

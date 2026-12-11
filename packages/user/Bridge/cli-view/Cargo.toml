@@ -1,6 +1,6 @@
 [package]
 name = "bridge-cli-view"
-description = "The bridge on a terminal (cli.view.wasm): send to another chain, what is on its way, what waits for you and receiving it, your wrapped tokens and what is locked here"
+description = "The bridge on a terminal (cli/cli.wasm): send to another chain, what is on its way, what waits for you and receiving it, your wrapped tokens and what is locked here"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true
