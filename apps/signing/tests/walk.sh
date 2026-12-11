@@ -44,10 +44,12 @@ step "the provider's daemon builds" build_daemon
 DAEMON=$APP_DIR/offchain/daemon/target/release/signing-daemon
 
 # WHAT THE SERVICE'S ACCOUNT DOES ONCE, signed in as itself.
-# Its host answers with no session, because a daemon has none. (On a
-# network that asks who is asking this is the account's own choice to make
-# its pending requests readable by anyone.)
-step "signhash makes its host answer a request with no session (http.setPublic)" \
+# FOR THIS THROW-AWAY DEVELOPMENT CHAIN ONLY: its host answers with no
+# session, because the daemon has none. That shows every provider's pending
+# requests to anyone, and is NOT what a deployed app does: whether the host
+# is ever public is the owner's decision (README.md, "A daemon that signs
+# in", says what the alternative takes).
+step "DEVELOPMENT CHAIN ONLY: signhash makes its host answer the daemon, which has no session (http.setPublic)" \
     push '[{"sender":"signhash","service":"http","method":"setPublic","data":{"isPublic":true}}]'
 # A deploy registers no schema, and `psibase push` packs an action's JSON
 # arguments from the registered one: the account registers its own.
