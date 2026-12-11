@@ -506,6 +506,8 @@ function(cargo_psibase_package)
 "set(CARGO_PSIBASE [[${cargo-psibase}]])
 set(MANIFEST [[${manifest}]])
 set(TARGET_DIR [[${ARG_TARGET_DIR}]])
+set(PACKAGE [[${PACKAGE_OUTPUT}]])
+set(OUTPUT [[${ARG_OUTPUT}]])
 set(STAMP [[${stamp}]])
 set(DEPFILE [[${stamp}.d]])
 set(DEPFILE_TARGET [[${depfile-target}]])
@@ -513,10 +515,13 @@ set(CRATES [[${crates}]])
 set(DATA [[${data}]])
 ")
 
-    # Build the package if needed
+    # Build the package if needed. The step also copies it from the target
+    # directory to OUTPUT (see cargo-psibase-package.cmake for why there).
+    get_filename_component(output-dir ${ARG_OUTPUT} DIRECTORY)
+    file(MAKE_DIRECTORY ${output-dir})
     add_custom_command(
         OUTPUT ${stamp}
-        BYPRODUCTS ${PACKAGE_OUTPUT}
+        BYPRODUCTS ${ARG_OUTPUT}
         COMMAND ${CMAKE_COMMAND} -DPARAMS=${stamp}.params.cmake -P ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/cargo-psibase-package.cmake
         DEPFILE ${stamp}.d
         DEPENDS
@@ -529,15 +534,7 @@ set(DATA [[${data}]])
         VERBATIM
     )
     add_custom_target(${TARGET_NAME}_ext DEPENDS ${stamp})
-
-    add_custom_command(
-        OUTPUT ${ARG_OUTPUT}
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PACKAGE_OUTPUT} ${ARG_OUTPUT}
-        DEPENDS ${PACKAGE_OUTPUT}
-        DEPENDS ${TARGET_NAME}_ext
-        VERBATIM
-    )
-    add_custom_target(${TARGET_NAME} ALL DEPENDS ${ARG_OUTPUT} cargo-psibase)
+    add_custom_target(${TARGET_NAME} ALL DEPENDS ${stamp} cargo-psibase)
 endfunction()
 
 # The files under DIR that a build of the crate there can read: everything
