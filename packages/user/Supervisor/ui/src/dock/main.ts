@@ -485,7 +485,12 @@ document.addEventListener("click", (event) => {
             return endAsking(true);
         case "ask-connect":
             // The approval page's app has no session on this device yet: entered at the top, as any app is.
-            if (asking && who) location.assign(`${originOf("supervisor", here)}/sign-in.html?${new URLSearchParams({ asked: "1", step: "account", switch: who, app: asking.app, path: withDockReturn("/") })}`);
+            if (asking && who) {
+                const to = `/sign-in.html?${new URLSearchParams({ asked: "1", step: "account", switch: who, app: asking.app, path: withDockReturn("/") })}`;
+                // (The call that waited is answered "not now" before the tab leaves: nothing stays held for a page that is gone.)
+                undecided(asking);
+                location.assign(to);
+            }
             return;
         case "outside-open":
             return openOutside();
@@ -690,7 +695,7 @@ const drawAsking = () => {
     if (asking.greeted) waiting?.remove();
 };
 
-const ask = (asked: Asked) => {
+const ask = (asked: Asked, entered = false) => {
     if (!who) return;
     // One at a time, and ONLY FOR THE APP IN FRONT: a page the person is not looking at raises nothing over the one
     // they are looking at, and is not brought forward for it. Only an app of the dock's list is put on top.
@@ -700,6 +705,34 @@ const ask = (asked: Asked) => {
     frame.title = `${appOf(asked.app)?.name ?? asked.app}: your answer`;
     const mine: Asking = { ...asked, frame, greeted: false, timer: 0 };
     asking = mine;
+    // THE OWNING APP MUST ITSELF BE ENTERED AS THIS ACCOUNT, by this origin's own record, before its page is put on
+    // top (gofractally/psibase#2473). Otherwise its page would be loaded with whatever session its own host has
+    // (nobody's, or another account's) and could only say that it is not this account's: a dead end. The dock says
+    // it instead, with the one press that opens that app as this account; the asking app's call is answered "not
+    // now" when the person leaves for it, and is made again after.
+    if (!entered) {
+        const as = who;
+        $("ask-body").replaceChildren();
+        void (core?.enteredAs(asked.app) ?? Promise.resolve("")).then((now) => {
+            if (who !== as || asking !== mine) return;
+            if (now === as) {
+                asking = undefined;
+                return ask(asked, true);
+            }
+            const name = appOf(mine.app)?.name ?? mine.app;
+            $("ask-body").replaceChildren(
+                el(
+                    "div",
+                    { class: "waiting", id: "ask-needs-entry" },
+                    el("p", {}, now ? `${name} is signed in as ${now} here, not as ${who}.` : `${name} has not been opened as ${who} on this device yet.`),
+                    el("p", { class: "hint" }, `Open it once, then try again. You come straight back here.`),
+                    el("button", { class: "press", "data-do": "ask-connect" }, `Open ${name} as ${who}`),
+                ),
+            );
+        });
+        drawAsking();
+        return draw();
+    }
     frame.src = `${originOf(asked.app, here)}/approve.html?${new URLSearchParams({ request: asked.request, user: who })}`;
     const id = nextPage++;
     pages.set(id, { app: asked.app, frame, asked });

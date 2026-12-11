@@ -40,8 +40,7 @@ const { page, context } = p;
 const shot = (name) => page.screenshot({ path: `${shots}/${name}.png` }).catch(() => {});
 
 // The asking app's page: the harness, run where the node serves that document at the app's host, top or framed.
-await context.addInitScript(
-    ([harness, shop]) => {
+const harnessScript = ([harness, shop]) => {
         // (At the asking app's host, and at the wallet's: the wallet's own view, for the claim below.)
         if (window.location.pathname !== harness || !["tokens.", `${shop}.`].some((h) => window.location.hostname.startsWith(h))) return;
         const run = async () => {
@@ -54,9 +53,8 @@ await context.addInitScript(
         const start = () => run().catch((e) => console.error("harness:", e));
         if (document.body) start();
         else document.addEventListener("DOMContentLoaded", start);
-    },
-    [HARNESS, SHOP],
-);
+};
+await context.addInitScript(harnessScript, [HARNESS, SHOP]);
 // A page of ANOTHER NETWORK: answered here, so that nothing outside this machine is asked. It says hello to whoever
 // opened it, answers each message with what it was sent and who sent it, and TRIES TO SEND THE DOCK'S TAB AWAY.
 await context.route(`${OTHER}/**`, (route) =>
@@ -432,6 +430,77 @@ await step(p, "declined on the wallet's page: it comes down and the shop hears \
     check(result.ok && result.value === "declined" && pushes.length === from, `the shop's call: ${JSON.stringify(result)}; pushed ${pushes.length - from}`);
     await page.waitForSelector("#ask", { state: "hidden", timeout: T });
 });
+
+// THE WALLET NEVER OPENED AS THE ACCOUNT, and another app asks it for approval (gofractally/psibase#2473). The wallet's
+// approval page is not put on top to say "the wallet is open as nobody here": the dock says the wallet has not been
+// opened as this account and has the ONE press for it. After that round the same request brings the approval page.
+await step(p, "a first-time account that never opened the Wallet: another app asks the wallet for approval in the dock; the dock says the Wallet is not open as this account, with one press, and no dead end; after the round the approval page comes", async () => {
+    const D = `dn${rand()}`;
+    const q = await person();
+    const tab = q.page;
+    await q.context.addInitScript(harnessScript, [HARNESS, SHOP]);
+    const home = async () => atDock(tab.url()) && (await tab.evaluate(() => window.__home?.account)) === D;
+    await signUpAtWww(q, D);
+    await loadDock(tab);
+    if (!(await carryOn(q, D, home, 20000).then(() => true, () => false))) {
+        await tab.waitForSelector('#welcome:not([hidden]) [data-do="sign-in"]', { timeout: T });
+        await tab.click('#welcome:not([hidden]) [data-do="sign-in"]');
+        await carryOn(q, D, home, 90000);
+    }
+    // The asking app is entered as this account (its own round); the wallet is NOT, and was never opened.
+    await enterAs(q, D, SHOP);
+    const inShop = async () => {
+        await loadDock(tab, `#/@${SHOP}${HARNESS}`);
+        await carryOn(q, D, home, 60000);
+        const end = Date.now() + T;
+        while (!(await frameOf(tab, SHOP)?.evaluate(() => window.ready === true).catch(() => false))) {
+            if (Date.now() > end) throw new Error(`the asking app's page did not start in its frame: note "${(await tab.locator("#note:not([hidden])").innerText().catch(() => "")).replace(/\s+/g, " ")}"`);
+            await tab.waitForTimeout(150);
+        }
+        return frameOf(tab, SHOP);
+    };
+    const ask = (f) =>
+        f.evaluate((args) => {
+            window.bought = undefined;
+            window.plugin.call("shop_buy", args).then(
+                (value) => (window.bought = { ok: true, value }),
+                (error) => (window.bought = { ok: false, error: String(error?.message ?? error) }),
+            );
+        }, buy("never opened"));
+    const walletOnTop = () => tab.frames().find((f) => f.parentFrame() === tab.mainFrame() && new URL(f.url() || "about:blank").host === `tokens.${root}`);
+    let f = await inShop();
+    check(!(await dockState(tab)).frames.includes("tokens"), "the wallet is open already");
+    await ask(f);
+    await tab.waitForSelector("#ask:not([hidden]) #ask-needs-entry", { timeout: T });
+    const said = (await tab.locator("#ask-needs-entry").innerText()).replace(/\s+/g, " ");
+    check(said.includes(`Wallet has not been opened as ${D} on this device yet.`) && said.includes(`Open Wallet as ${D}`), `the dock says: ${said}`);
+    check(!walletOnTop(), "the wallet's page was put on top though the wallet is not open as this account");
+    check(!/open as nobody/i.test(await tab.locator("#ask").innerText()), "the dead end is shown");
+    // The one press: the wallet is entered as this account, and the tab comes back to the dock.
+    await tab.click('#ask [data-do="ask-connect"]');
+    await carryOn(q, D, home, 90000);
+    check((await tab.evaluate(() => window.__home.account)) === D, "the dock is not this account's after the round");
+    // The same request again: now the wallet's own approval page is on top, as this account.
+    f = await inShop();
+    await ask(f);
+    const end = Date.now() + T;
+    let top;
+    for (;;) {
+        top = walletOnTop();
+        const text = top ? await top.evaluate(() => document.body?.innerText ?? "").catch(() => "") : "";
+        if (top && new URL(top.url()).pathname === "/approve.html" && /0\.2500/.test(text)) {
+            check(!/open as nobody|not as @/i.test(text), `the wallet's page says: ${text.replace(/\s+/g, " ").slice(0, 160)}`);
+            break;
+        }
+        if (Date.now() > end) throw new Error(`the wallet's approval page did not come after the round: ask "${(await tab.locator("#ask").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 200)}"; page "${text.replace(/\s+/g, " ").slice(0, 160)}"; the call: ${JSON.stringify(await f.evaluate(() => window.bought).catch(() => null))}`);
+        await tab.waitForTimeout(200);
+    }
+    const whoami = await top.evaluate(() => fetch("/common/whoami").then((r) => r.json()).then((j) => j.account));
+    check(whoami === D, `the wallet's own host says ${whoami}`);
+    await tab.screenshot({ path: `${shots}/5-never-opened.png` }).catch(() => {});
+    await q.context.close();
+    return `the dock said: "${said.slice(0, 90)}"; after the one press the wallet's approval page came, as ${D}`;
+}, false);
 
 await step(p, "a WINDOW of another network: the app asks, the dock asks the person in its own bar naming the host, nothing opens before Open; the window is told which app asks, messages pass both ways, and it cannot send the dock's tab away", async () => {
     const f = frameOf(page, SHOP);
