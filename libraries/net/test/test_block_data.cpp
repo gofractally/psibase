@@ -19,6 +19,7 @@
 //   the_row_of_the_block_that_becomes_irreversible_now_is_settled_before_its_record
 //   a_row_the_node_could_not_check_is_left_and_checked_again
 //   data_the_node_could_not_check_as_its_block_arrives_is_not_bad_data
+//   the_row_of_a_block_on_a_fork_that_dies_goes_with_the_block
 // and the check at start, which has no test there; and the node's own
 // count of a block's commits, which goes the way verified data goes.
 //
@@ -871,6 +872,116 @@ TEST_CASE("data the node could not check as its block arrives is not bad data",
       CHECK(chain.blockDataChecksPutOff() == 1);
       CHECK(log.count(blockText(5, id5) + dataNotChecked) == 1);
       CHECK(log.count(notUsedLine) == 0);
+   }
+}
+
+// The row under a block that never becomes irreversible goes with the
+// block (gofractally/psibase#2469): a row is of a block the node holds or
+// of a block of its chain. Here the end of a change on the node's own
+// block 6, stored with the data it came with (which the node verified),
+// when another block 6 becomes irreversible: the node's own blocks 6 and
+// 7 are a fork that died. The twin of
+// the_row_of_a_block_on_a_fork_that_dies_goes_with_the_block. And a block
+// that is erased (one refused after it was held) takes its row with it.
+TEST_CASE("the row of a block on a fork that dies goes with the block", "[block-data]")
+{
+   TEST_START(logger);
+   {
+      SingleNode<node_type> node(std::vector<std::string_view>{"a", "b", "c", "d"});
+      auto&                 chain  = node.nodes[0].chain();
+      auto                  block3 = makeBlock(node.headState(), "b", 5);
+      node.send(makeViewChange("b", 5));
+      node.send(makeViewChange("c", 5));
+      node.send(block3);
+      auto block4 =
+          makeBlock(block3, "b", 5, BlockConfirm{3, by({"b", "c", "d"}), std::nullopt});
+      node.send(block4);
+      REQUIRE(chain.commit_index() == 3);
+      // Block 5 announces {a, b, c, e}
+      auto block5 = makeBlock(block4, "b", 5, setProducers(bft("a", "b", "c", "e")));
+      node.send(block5);
+      REQUIRE(chain.get_head_state()->blockId() == block5.id());
+      REQUIRE(chain.get_head_state()->nextProducers != nullptr);
+      auto block6 = makeBlock(block5, "b", 5);
+      node.send(block6);
+      // The node has the end of the change on its own block 6, with the
+      // data that end came with (a confirm of block 5, which both chains
+      // have).
+      const BlockConfirm of5{5, by({"b", "c", "d"}), by({"b", "c", "e"})};
+      auto               ownEnd = makeBlock(block6, "b", 5, of5);
+      node.send(ownEnd);
+      const auto id6 = block6.id();
+      const auto id7 = ownEnd.id();
+      REQUIRE(chain.get_head_state()->blockId() == id7);
+      REQUIRE(chain.get_head_state()->needsIrreversibleSignature());
+      REQUIRE(chain.commit_index() == 5);
+      // (the data the end came with)
+      REQUIRE(chain.getBlockData(id7) == psio::to_pssz(of5));
+      REQUIRE(chain.verifiedBlockData.contains(id7));
+
+      // The other block 6 is the one that becomes irreversible: the
+      // node's own blocks 6 and 7 are a fork that died.
+      auto six = makeSibling(block6);
+      REQUIRE(six.id() != id6);
+      const BlockConfirm of6{6, by({"b", "c", "d"}), by({"b", "c", "e"})};
+      auto               end = makeBlock(six, "b", 5, of6);
+      node.send(six);
+      {
+         const auto said = refusal([&] { node.send(end); });
+         INFO("the end of the change on the other block 6, sent: " << said);
+         CHECK(said == "taken");
+      }
+      REQUIRE(chain.commit_index() == 6);
+      REQUIRE(chain.get_block_id(6) == six.id());
+      {
+         const bool held = chain.get_state(id7) != nullptr || chain.get_state(id6) != nullptr;
+         INFO("the fork that died is still held: " << held);
+         REQUIRE(!held);
+      }
+      {
+         // the row under the end of the fork that died
+         const auto row = chain.getBlockData(id7);
+         INFO("the row under the end of the fork that died is there: " << row.has_value());
+         CHECK(!row.has_value());
+      }
+      CHECK(!chain.verifiedBlockData.contains(id7));
+      // (the row of the end that lives stays)
+      CHECK(chain.getBlockData(end.id()) == psio::to_pssz(of6));
+      CHECK(chain.lightRecordErrors() == 0);
+   }
+   // A block that is erased: one the node held and then refused. A row
+   // under its id, whether the node marked it verified or not, goes with
+   // it. (Here the block is another block 5 beside the node's chain.)
+   for (const bool marked : {false, true})
+   {
+      INFO("the row was marked verified in this run: " << marked);
+      Block4AtTheHead f;
+      auto&           node   = f.node;
+      auto&           chain  = node.nodes[0].chain();
+      auto            block5 = makeBlock(*f.block4, "b", 5);
+      auto            block6 = makeBlock(block5, "b", 5);
+      node.send(block5);
+      node.send(block6);
+      REQUIRE(chain.get_head_state()->blockId() == block6.id());
+      auto five = makeSibling(block5);
+      node.send(five);
+      REQUIRE(chain.get_head_state()->blockId() == block6.id());
+      REQUIRE(chain.get_block_id(5) == block5.id());
+      const auto* state = chain.get_state(five.id());
+      REQUIRE(state != nullptr);
+      const auto row = confirm(5, {"b", "c", "d"});
+      if (marked)
+         chain.setVerifiedBlockData(five.id(), std::vector<char>{row});
+      else
+         chain.setBlockData(five.id(), std::vector<char>{row});
+      REQUIRE(chain.getBlockData(five.id()) == row);
+      REQUIRE(chain.verifiedBlockData.contains(five.id()) == marked);
+      chain.erase(state);
+      CHECK(chain.get_state(five.id()) == nullptr);
+      CHECK(!chain.getBlockData(five.id()).has_value());
+      CHECK(!chain.verifiedBlockData.contains(five.id()));
+      // (the rows of the node's chain are as they were)
+      CHECK(chain.getBlockData(f.block3->id()) == confirm(3, {"b", "c", "d"}));
    }
 }
 
