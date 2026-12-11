@@ -1151,7 +1151,8 @@ Words in quotation marks are the owner's.
   the C++ twin to run. One vector a line, fields separated by a tab: a
   name, the module in hexadecimal, the export to call (one i32
   parameter), its argument, the gas given, `ends` or `fails`, and the gas
-  left when it ends. 326 vectors over 19 modules. Seven that end (a loop,
+  left when it ends. 326 vectors under 19 names, of 18 modules (`grow` and
+  `grow-refused` are one). Seven that end (a loop,
   nested calls, a bulk fill, a bulk copy, `memory.grow` that is granted
   and one that is refused, `call_indirect` in a loop): from no gas to
   more than enough, and every amount within 24 of what the call uses.
