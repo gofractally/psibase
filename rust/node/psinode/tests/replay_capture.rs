@@ -448,18 +448,18 @@ fn a_proof_of_one_producer_repeated_does_not_advance_irreversibility() {
 }
 
 /// A block whose header and signature are genuine and whose body was
-/// changed on the way (`insert` cannot tell: the id covers the header).
-/// It fails when it is executed; the node keeps the bad copy under the
-/// block's id, so the genuine block is "already known" when it arrives and
-/// every later block builds on an invalid one. The node stays on the block
-/// before, and when a later header makes the block irreversible it is a
-/// consensus failure ("invalid block made irreversible by a subsequent
-/// block"): the node stops. Verified live against the C++ node on a
-/// single-producer chain, where the block commits itself and the failure is
-/// immediate (`live/sync_live.py --phase bad`); this is the same code on a
-/// three-producer chain. See NOTES.md, "In the C++", 2.
+/// changed on the way. The header's `trxHash` covers the body
+/// (doc/consensus/block-sections.md), so the node refuses the block when
+/// it arrives ("block body does not match trxHash"): it drops the peer
+/// that sent it, keeps nothing under the block's id, rejects no block and
+/// stays on the block before. The genuine block is therefore not "already
+/// known" when it comes: the node takes it and follows the chain.
+///
+/// Before the header had `trxHash` the changed block was kept, failed
+/// when it was executed, and ended in a consensus failure once a later
+/// header made it irreversible; this test asserted that.
 #[test]
-fn a_block_with_a_changed_transaction_ends_in_a_consensus_failure() {
+fn a_block_with_a_changed_transaction_is_refused_when_it_arrives() {
     let Some(corpus) = corpus() else { return };
     record_log();
     let dir = tempfile::tempdir().unwrap();
@@ -467,23 +467,29 @@ fn a_block_with_a_changed_transaction_ends_in_a_consensus_failure() {
     let mut harness = Harness::new(ForkDb::new(system_context).unwrap());
     let records = capture::read(&corpus.join("cluster/relay-c-b.p2pcap")).unwrap();
     let mut peers: BTreeMap<(u8, bool), i32> = BTreeMap::new();
+    let mut next_peer = 0;
     let mut bad: Option<(u32, Checksum256)> = None;
-    let mut outcome = None;
-    let mut seen_again = false;
+    let mut last_on_link = 0;
     for record in records.iter().filter(|r| r.is_frame()) {
         let key = (record.link, record.dir == Dir::ToClient);
-        let next = peers.len() as i32;
-        let peer = *peers.entry(key).or_insert(next);
-        if peer == next {
-            harness.connect(peer).unwrap();
-        }
+        let peer = match peers.get(&key) {
+            Some(peer) => *peer,
+            None => {
+                next_peer += 1;
+                peers.insert(key, next_peer);
+                harness.connect(next_peer).unwrap();
+                next_peer
+            }
+        };
         let Ok(psinode_net::Frame::Native(message)) = psinode_net::decode_frame(&record.payload) else {
             continue;
         };
-        let mut message = plain_block(message);
+        let message = plain_block(message);
         if let psinode_net::Message::Block(m) = &message {
             let mut signed = m.block.decode().unwrap();
             let id = psibase::block_id(&signed.block.header);
+            let num = signed.block.header.blockNum;
+            last_on_link = last_on_link.max(num);
             let three = harness.node.active_producers[0]
                 .as_ref()
                 .is_some_and(|p| p.to_string() == "CFT:[a,b,c]");
@@ -494,38 +500,44 @@ fn a_block_with_a_changed_transaction_ends_in_a_consensus_failure() {
                 let last = data.len() - 1;
                 data[last] ^= 1;
                 *trx = psio::pssz::Nested::unchecked(psio::to_pssz(&inner));
-                bad = Some((signed.block.header.blockNum, id));
-                message = psinode_net::Message::Block(psinode_net::BlockMessage {
+                bad = Some((num, id));
+                let changed = psinode_net::Message::Block(psinode_net::BlockMessage {
                     block: psio::pssz::Nested::unchecked(psio::to_pssz(&signed)),
                 });
-            } else if bad.is_some_and(|(_, bad_id)| bad_id == id) {
-                seen_again = true;
+                let errors = harness.node.stats.peers_disconnected_for_error;
+                harness.recv(peer, changed).unwrap();
+                // Refused where it arrived: the peer is dropped, nothing
+                // is held under the block's id, nothing was executed
+                assert_eq!(harness.node.stats.peers_disconnected_for_error, errors + 1);
+                let refusal = harness.node.stats.last_peer_error.clone().unwrap_or_default();
+                assert!(refusal.contains("block body does not match trxHash"), "{refusal}");
+                assert_eq!(harness.disconnected, [peer]);
+                assert!(harness.node.chain.get_state(&id).is_none(), "the changed block is not held");
+                assert!(harness.node.chain.last_rejected.is_none(), "it was not executed");
+                assert_eq!(harness.node.chain.get_head().blockNum, num - 1, "the head stays on the block before");
+                // The link again, as a peer that connects again: the
+                // genuine block first
+                next_peer += 1;
+                peers.insert(key, next_peer);
+                harness.connect(next_peer).unwrap();
+                harness.recv(next_peer, message).unwrap();
+                let state = harness.node.chain.get_state(&id).expect("the genuine block is held");
+                assert!(!state.invalid, "the genuine block is not a bad block");
+                continue;
             }
         }
-        match harness.recv(peer, message) {
-            Ok(()) => {}
-            Err(e) => {
-                outcome = Some(e);
-                break;
-            }
-        }
-        if let Some((num, _)) = bad {
-            assert_eq!(harness.node.chain.get_head().blockNum, num - 1, "the head stays on the block before");
-        }
+        harness.recv(peer, message).unwrap();
     }
     let (num, id) = bad.expect("a block of the three-producer phase with a user transaction");
-    let rejected = harness.node.chain.last_rejected.clone().expect("a rejected block");
+    let head = harness.node.chain.get_head().blockNum;
     eprintln!(
-        "block {num} changed; rejected: {}; the genuine block arrived afterwards: {seen_again}; then: {outcome:?}",
-        rejected.1
+        "block {num} changed and refused; the genuine block was taken; head {head} of {last_on_link} on the link; disconnected {:?}; last peer error {:?}",
+        harness.disconnected, harness.node.stats.last_peer_error
     );
-    assert_eq!(rejected.0, id);
-    assert!(harness.disconnected.is_empty(), "nobody was disconnected for it");
-    assert!(harness.node.chain.get_state(&id).unwrap().invalid);
-    assert_eq!(outcome, Some(psinode_native::fork_db::ForkError::ConsensusFailure));
-    assert!(common::logged()
-        .iter()
-        .any(|(_, _, text)| text.contains("Consensus failure: invalid block made irreversible by a subsequent block")));
+    assert!(head > num, "the genuine block {} was executed", hex(&id));
+    assert!(harness.node.chain.last_rejected.is_none(), "{:?}", harness.node.chain.last_rejected);
+    assert_eq!(harness.disconnected.len(), 1, "nobody else was disconnected: {:?}", harness.node.stats.last_peer_error);
+    assert_eq!(head, last_on_link, "the node followed the chain to its end");
 }
 
 /// A peer that is behind gets the chain from this node. Blocks that have
