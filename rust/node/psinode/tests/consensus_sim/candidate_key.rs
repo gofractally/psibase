@@ -61,6 +61,15 @@ fn the_answer_to_a_request_for_a_proof_by_its_body() {
     assert_eq!(reply["account"], "alice");
     assert_eq!(reply["claim"], claim);
     assert!(reply["proof"].is_string() && reply["digest"].is_string());
+    // digest, proof and the claim's rawData are upper-case hex
+    // (http-endpoints.md, keys/prove)
+    let upper_hex = |text: &str| !text.is_empty() && text.len() % 2 == 0 && text.bytes().all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b));
+    for (name, value) in [("digest", &reply["digest"]), ("proof", &reply["proof"]), ("rawData", &reply["claim"]["rawData"])] {
+        let text = value.as_str().unwrap_or_else(|| panic!("{name} is not a string: {reply}"));
+        assert!(upper_hex(text), "{name} is not upper-case hex: {text}");
+        assert!(text.bytes().any(|b| b.is_ascii_uppercase()), "{name} has no letter to tell the case by: {text}");
+    }
+    assert_eq!(reply["digest"].as_str().unwrap().len(), 64);
     // A member the request does not have is passed over.
     let extra = json(serde_json::json!({"account": "alice", "claim": claim, "more": [1, {"x": null}]}));
     let with_extra: serde_json::Value = serde_json::from_slice(&answer(&extra.to_string()).unwrap()).unwrap();
