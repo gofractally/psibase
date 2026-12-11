@@ -710,10 +710,9 @@ Each with the alternative that was not taken.
     app's letter. AN APP THAT IS PRE-ADDED BUT NOT LISTED (today: the apps
     whose site is still in Sites) is in the dock by its account, named
     from the network's `apps.txt`. WITH THE STORE ON A NETWORK THE STORE
-    ALONE DECIDES: `apps.txt` then only names things, it puts nothing in
-    a dock. The branch that draws the dock from `apps.txt` when the store
-    is NOT installed is temporary and marked so in `main.ts`; it goes when
-    every network this dock is installed on has the store.
+    ALONE DECIDES: `apps.txt` only names things, it puts nothing in a
+    dock. THE DOCK ASSUMES THE STORE: a network without the AppStore
+    package has an empty dock and a line saying the store is waited for.
     AN ADDRESS THAT NAMES A LISTED APP OPENS IT whether or not the account
     added it (the store is asked about that one account, once); it is in
     no list until it is added. An account the store does not list gets
