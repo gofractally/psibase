@@ -1035,6 +1035,12 @@ class Node(API):
         self.close()
     def __del__(self):
         self.close()
+    # A node that is told to stop, by the admin service or by a signal,
+    # gives itself ten seconds and then stops whatever it still waits for;
+    # closing its database comes after that. It is killed only when it has
+    # had that time and some more: at ten seconds sharp a node that needed
+    # its limit would be killed while it was ending by itself.
+    STOP_WAIT = 15
     def close(self):
         '''
         Stops the server and cleans up all associated resources.
@@ -1042,9 +1048,10 @@ class Node(API):
         If a temporary directory was created for the node, it will be deleted.
         '''
         if hasattr(self, 'child'):
+            # (SIGTERM: a clean stop, as the admin service's shutdown)
             self.child.terminate()
             try:
-                self.child.wait(timeout=10)
+                self.child.wait(timeout=self.STOP_WAIT)
             except subprocess.TimeoutExpired:
                 self.child.kill()
                 self.child.wait()
@@ -1060,7 +1067,7 @@ class Node(API):
             pass
         self.session.close()
         try:
-            self.child.wait(timeout=10)
+            self.child.wait(timeout=self.STOP_WAIT)
         except:
             self.child.kill()
             self.child.wait()
