@@ -24,7 +24,7 @@ include(ExternalProject)
 file(GLOB common-misc-resources LIST_DIRECTORIES false ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/CommonApi/common/resources/*)
 
 add_custom_target(YarnInstall
-    COMMAND cd ${CMAKE_CURRENT_SOURCE_DIR}/packages && yarn --version && yarn
+    COMMAND cd ${CMAKE_CURRENT_SOURCE_DIR} && yarn --version && yarn
     COMMENT "Installing yarn dependencies"
     BUILD_ALWAYS 1
 )
