@@ -47,6 +47,14 @@ export class FakePlugin implements ResourcesPlugin {
     paid = 0;
     basis = 0;
     fuel = 4812.4;
+    /** What a full fuel holds, the auto-fill threshold (0: off), and of the fuel what still waits in the escrow. */
+    fuelCapacity = 5000;
+    threshold = 20;
+    fuelWaiting = 0;
+    /** The client does not say the id of an applied fill or setting (the browser's host, as installed 2026-12-10). */
+    silentIds = false;
+    /** The account's balance of the billing token, which only the wallet says: what a fill is bought with. */
+    wallet = 10_000;
     moves: Move[] = [];
     /** What a method fails with, if it is to fail. */
     failing: Partial<Record<keyof Methods, string>> = {};
@@ -351,8 +359,20 @@ export class FakePlugin implements ResourcesPlugin {
     }
 
     private fuelNow(): Fuel {
-        const units = String(Math.round(this.fuel * 10_000));
-        return { enabled: this.billing, token: 1, balance: units, balance_text: fixed(this.fuel), capacity: "50000000", capacity_text: "5000.0000", threshold_percent: 20, credit: units, credit_text: fixed(this.fuel), waiting: "0", waiting_text: "0.0000" };
+        const units = (value: number) => String(Math.round(value * 10_000));
+        return {
+            enabled: this.billing,
+            token: 1,
+            balance: units(this.fuel),
+            balance_text: fixed(this.fuel),
+            capacity: units(this.fuelCapacity),
+            capacity_text: fixed(this.fuelCapacity),
+            threshold_percent: this.threshold,
+            credit: units(this.fuel - this.fuelWaiting),
+            credit_text: fixed(this.fuel - this.fuelWaiting),
+            waiting: units(this.fuelWaiting),
+            waiting_text: fixed(this.fuelWaiting),
+        };
     }
 
     private own() {
@@ -398,6 +418,24 @@ export class FakePlugin implements ResourcesPlugin {
                 case "fuel":
                     this.own();
                     return this.fuelNow();
+                case "fill": {
+                    this.own();
+                    // At most what is missing, no more than the account has; empty: nothing was moved.
+                    const added = Math.min(Math.max(0, this.fuelCapacity - this.fuel), this.wallet);
+                    if (added <= 0) return "";
+                    this.wallet -= added;
+                    this.fuel += added;
+                    this.fuelWaiting = 0;
+                    return this.silentIds ? "" : "f111f111f111f111f111";
+                }
+                case "set_auto_fill": {
+                    this.own();
+                    const a = args as Methods["set_auto_fill"]["args"];
+                    if (!/^\d+(\.\d{0,4})?$/.test(a.capacity)) throw new Error("a capacity is an amount of the billing token with at most 4 decimals");
+                    this.threshold = a.threshold_percent;
+                    this.fuelCapacity = Number(a.capacity);
+                    return this.silentIds ? "" : "a070a070a070a070a070";
+                }
                 case "reserve": {
                     this.own();
                     const { bytes } = args as Methods["reserve"]["args"];

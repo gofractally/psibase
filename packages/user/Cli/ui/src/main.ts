@@ -8,9 +8,9 @@
 // Everything a person sees is composed by `cli-host.wasm`, which is
 // clpsi's own screen code; every app's screen is drawn by that app's own
 // `/cli.view.wasm`, the file clpsi runs.
-import { account, dock } from "@psibase/common-lib/account";
+import { type Scheme, account, dock, preferences } from "@psibase/common-lib/account";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { Terminal } from "@xterm/xterm";
+import { type ITheme, Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 
 import { Files, type FromChooser } from "./files";
@@ -25,6 +25,28 @@ const HOST_ASK = 1 << 30;
 
 const log = (line: string) => console.debug(`cli: ${line}`);
 
+// The terminal's colours, one set for each scheme the user can choose (`preferences.scheme`). Every colour is
+// readable (4.5:1) on its scheme's background but `black`, which is the ground-like one in both: what is written
+// ON a coloured cell (a chosen tab is black on cyan). `white` is likewise the text-like one: dark in the light set.
+const THEMES: Record<Scheme, ITheme> = {
+    dark: {
+        background: "#101014", foreground: "#e4e4ea", cursor: "#e4e4ea", cursorAccent: "#101014",
+        selectionBackground: "#2f4a7a", selectionForeground: "#ffffff",
+        black: "#1c1c24", red: "#f0717e", green: "#4fd08f", yellow: "#e6b450",
+        blue: "#6ea8fe", magenta: "#c792ea", cyan: "#4cc9d8", white: "#c8c8d2",
+        brightBlack: "#8b8b99", brightRed: "#ff8f9a", brightGreen: "#7ee2a8", brightYellow: "#f5d277",
+        brightBlue: "#9cc2ff", brightMagenta: "#dcb2f5", brightCyan: "#86e1ec", brightWhite: "#ffffff",
+    },
+    light: {
+        background: "#fbfbfd", foreground: "#1c1c22", cursor: "#1c1c22", cursorAccent: "#fbfbfd",
+        selectionBackground: "#b6d0fb", selectionForeground: "#101014",
+        black: "#eeeef2", red: "#b4232f", green: "#0b6e43", yellow: "#855400",
+        blue: "#1a56c4", magenta: "#8b3fb8", cyan: "#0a6c7e", white: "#44444f",
+        brightBlack: "#666672", brightRed: "#cc2f45", brightGreen: "#0d7f4d", brightYellow: "#946200",
+        brightBlue: "#2a66dc", brightMagenta: "#9a46cc", brightCyan: "#0b7d92", brightWhite: "#101014",
+    },
+};
+
 const start = async () => {
     const container = document.getElementById("terminal")!;
     const term = new Terminal({
@@ -34,8 +56,12 @@ const start = async () => {
         disableStdin: true,
         scrollback: 0,
         allowProposedApi: true,
-        theme: { background: "#101014" },
+        // A colour a view names by its own numbers (not one of the sixteen) is still held readable on its ground.
+        minimumContrastRatio: 4.5,
+        theme: THEMES[preferences.scheme],
     });
+    // The user chose another appearance, or the device changed: the same screen, in the other set.
+    preferences.subscribe((_, scheme) => (term.options.theme = THEMES[scheme]));
     term.open(container);
     try {
         term.loadAddon(new WebglAddon());
@@ -85,7 +111,7 @@ const start = async () => {
     // Nobody is signed in to this app, and the browser is signed in to the network: entered with no question (the page loads again).
     if (who === null) account.enterQuietly();
     if (link instanceof Error) {
-        term.write(`\x1b[2J\x1b[2;3H\x1b[38;2;255;135;0mclpsi: ${link.message}.\x1b[0m`);
+        term.write(`\x1b[2J\x1b[2;3H\x1b[33mclpsi: ${link.message}.\x1b[0m`);
         return;
     }
     const user = who ?? "";

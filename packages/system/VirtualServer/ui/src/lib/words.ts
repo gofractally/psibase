@@ -66,3 +66,21 @@ export const why = (error: unknown): string => {
     const message = error instanceof Error ? error.message : String(error);
     return message || "That did not work, and the client did not say why.";
 };
+
+/** A whole number of a token's smallest units ("137500") as the service writes amounts: with `decimals` places ("13.7500"). */
+export const written = (units: bigint, decimals: number): string => {
+    const digits = units.toString().padStart(decimals + 1, "0");
+    return decimals ? `${digits.slice(0, -decimals)}.${digits.slice(-decimals)}` : digits;
+};
+
+/** How many decimals an amount was written with ("13.7500": 4). */
+export const decimalsOf = (text: string): number => {
+    const at = text.indexOf(".");
+    return at < 0 ? 0 : text.length - at - 1;
+};
+
+/** A count of smallest units as the plugin says it ("137500"); 0 where it is not one. */
+export const unitsOf = (digits: string | number): bigint => {
+    const text = String(digits);
+    return /^\d+$/.test(text) ? BigInt(text) : 0n;
+};

@@ -202,6 +202,16 @@ export type Methods = {
     reserve: { args: { bytes: number }; result: string };
     give_back: { args: { bytes: number }; result: string };
     keep_history: { args: { on: boolean }; result: string };
+    /**
+     * Fills the fuel to its capacity from the account's balance of the billing token (as much as it has). The
+     * transaction's id; empty: nothing was missing, or there was nothing to buy it with.
+     */
+    fill: { args: None; result: string };
+    /**
+     * What the client keeps the fuel at: refilled when below `threshold_percent` of `capacity` (0: never refilled
+     * for the account); `capacity` is a decimal of the billing token. The transaction's id.
+     */
+    set_auto_fill: { args: { threshold_percent: number; capacity: string }; result: string };
 };
 
 export type Events = {

@@ -25,11 +25,11 @@ let root: Root;
 const settle = async () => {
     for (let i = 0; i < 20; i++) await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
 };
-const show = async (plugin: FakePlugin) => {
+const show = async (plugin: FakePlugin, ownTab = true) => {
     const host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
-    await act(async () => root.render(<App plugin={plugin} />));
+    await act(async () => root.render(<App plugin={plugin} ownTab={ownTab} />));
     await settle();
 };
 const find = <T extends HTMLElement = HTMLElement>(id: string) => document.querySelector<T>(`[data-testid="${id}"]`);
@@ -70,7 +70,8 @@ describe("a quiet network", () => {
         expect(said("tile-surge")).toBe("Disk surge0.0000PSI / MBnone in 90 d");
         expect(said("tile-allocated")).toBe("Disk allocated60%of 19.0 GB8.8 GB in use, 1.5 GB reserved, 1.1 GB system");
         expect(said("tile-index")).toBe("Disk index16.4400PSI / MB1 day average of spot");
-        expect(said("whoami")).toBe("alice · fuel 4812.4000 PSI");
+        expect(said("whoami")).toBe("alice");
+        expect(said("fuel-balance")).toBe("4812.4000PSI");
         // The page asked for the default range, 90 days, once.
         expect(plugin.made("bars")).toEqual([{ days: 90 }]);
     });
@@ -84,7 +85,8 @@ describe("a quiet network", () => {
         expect(said("own-figures")).toBe("4 Dec in use 277.9 MB reserved 109.8 MB");
         expect(said("cpu-figures")).toBe("4 Dec at the end 8.10");
         // No count of bytes anywhere on the page.
-        const main = document.querySelector("main")!.textContent;
+        // (The block's number stands over the figures now, in the page: it is the one long number, and no count of bytes.)
+        const main = document.querySelector("main")!.textContent!.replace(/block \d+ · read again/, "");
         expect(main).not.toMatch(/\d{7,}/);
         expect(main).not.toMatch(/\bbytes\b/i);
     });
@@ -215,7 +217,7 @@ describe("an account with a reservation", () => {
         expect(rows()[0]).toContain("Reserve");
         expect(rows()[0]).toContain("+10.0 MB");
         expect(rows()[0]).toContain("-168.2000 PSI");
-        expect(said("whoami")).toBe("alice · fuel 4644.2000 PSI");
+        expect(said("fuel-balance")).toBe("4644.2000PSI");
     });
 
     it("says when a reservation costs more than the fuel holds", async () => {
@@ -322,7 +324,7 @@ describe("while the page is open", () => {
         await act(async () => plugin.stores(9_800_000));
         expect(said("position-reserved")).toContain("100.0 MB");
         expect(said("position-in-use")).toContain("287.7 MB");
-        expect(said("whoami")).toBe("alice · fuel 4812.3900 PSI");
+        expect(said("fuel-balance")).toBe("4812.3900PSI");
         expect(rows()[0]).toContain("Use");
         expect(rows()[0]).toContain("-9.8 MB");
         expect(rows()[0]).toContain("from your reservation");
@@ -493,5 +495,225 @@ describe("what is not built yet", () => {
         expect(said("history")).toContain("This could not be read: the resource service: refused the query");
         expect(said("tile-spot")).toContain("16.8200");
         expect(said("position-value")).toBe("827.1234 PSI");
+    });
+});
+
+describe("inside the dock", () => {
+    it("draws no header of its own: the range, read again and the fuel are in the page", async () => {
+        const plugin = new FakePlugin("alice").holds();
+        await show(plugin, false);
+        expect(find("own-header")).toBeNull();
+        expect(document.querySelector("header.rs-header")).toBeNull();
+        expect(find("whoami")).toBeNull();
+        // What the header held is in the page, and works there.
+        const main = document.querySelector("main")!;
+        expect(main.contains(find("controls"))).toBe(true);
+        expect(main.contains(find("fuel-balance"))).toBe(true);
+        expect(said("fuel-balance")).toBe("4812.4000PSI");
+        await press(find("range-7"));
+        expect(plugin.made("bars").at(-1)).toEqual({ days: 7 });
+        expect(said("again")).toMatch(/^block \d+ · read again$/);
+        // The page still has a first heading.
+        expect(document.querySelector("h1")?.textContent).toBe("Resources");
+    });
+
+    it("offers a visitor sign-in in the page, not in a strip", async () => {
+        await show(new FakePlugin(""), false);
+        expect(find("header-sign-in")).toBeNull();
+        await press(find("get-sign-in"));
+        expect(signIn).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe("at its own address", () => {
+    it("keeps a header with the page's name and the account, and the controls are in the page all the same", async () => {
+        await show(new FakePlugin("alice").holds(), true);
+        expect(said("own-header")).toBe("Resourcesalice");
+        expect(find("own-header")?.contains(find("range-90") as Node)).toBe(false);
+        expect(document.querySelector("main")!.contains(find("range-90"))).toBe(true);
+    });
+});
+
+describe("get resources", () => {
+    it("says the fuel, what a full one holds, and the prices it is spent at: the plugin's figures", async () => {
+        const plugin = new FakePlugin("alice").holds();
+        await show(plugin);
+        expect(said("fuel-balance")).toBe("4812.4000PSI");
+        expect(said("fuel-of")).toBe("96% of 5000.0000 PSI, what a full fuel holds.");
+        expect(find("fuel-meter")?.getAttribute("aria-valuenow")).toBe("96");
+        expect(said("fuel-what")).toContain("8.10 PSI / ms of CPU time, 0.90 PSI / kB of network use, and 16.8200 PSI / MB for disk");
+        // What a fill moves at most is what is missing to the capacity: the one subtraction.
+        expect(said("fill-cost")).toBe("Filling moves 187.6000 PSI from your balance into your fuel: what is missing to 5000.0000 PSI. If your balance holds less, all of it is moved.");
+        // What the plugin does not report is said in words, with no figure.
+        expect(said("fill-unknown")).toContain("This page is not told your balance");
+        expect(said("fill-unknown")).not.toMatch(/\d/);
+        expect(said("auto-unknown")).toBe("Changing this is a transaction, paid from your fuel like any other. No price is reported for the setting itself.");
+    });
+
+    it("says what of the fuel is credit and what waits, where some waits", async () => {
+        const plugin = new FakePlugin("alice");
+        Object.assign(plugin, { fuel: 13.75, fuelCapacity: 13.75, fuelWaiting: 13.75 });
+        await show(plugin);
+        expect(said("fuel-of")).toBe("100% of 13.7500 PSI, what a full fuel holds. 0.0000 PSI is credit with the network; 13.7500 PSI is bought and waits to be taken into it.");
+        expect(said("fill-cost")).toBe("Your fuel is full: there is nothing to fill, and filling costs nothing.");
+    });
+
+    it("fills now: one call of the plugin, and the fuel is read again", async () => {
+        const plugin = new FakePlugin("alice").holds();
+        await show(plugin);
+        const read = plugin.made("fuel").length;
+        await press(find("fill"));
+        expect(plugin.made("fill")).toEqual([{}]);
+        expect(said("fill-done")).toBe("Your fuel was filled from your balance. Transaction f111f111f111…");
+        expect(plugin.made("fuel").length).toBeGreaterThan(read);
+        expect(said("fuel-balance")).toBe("5000.0000PSI");
+        expect(said("fill-cost")).toContain("Your fuel is full");
+    });
+
+    it("says the fill was made where the client answers no id for an applied transaction: the fuel is read, not assumed", async () => {
+        const plugin = new FakePlugin("alice").holds();
+        plugin.silentIds = true;
+        await show(plugin);
+        await press(find("fill"));
+        expect(said("fill-done")).toBe("Your fuel was filled from your balance.");
+        expect(said("fuel-balance")).toBe("5000.0000PSI");
+        await press(find("auto-fill"));
+        expect(said("auto-done")).toBe("Auto-fill is off.");
+    });
+
+    it("marks the section on arrival", async () => {
+        window.location.hash = "#get";
+        try {
+            await show(new FakePlugin("alice").holds(), false);
+            expect(document.getElementById("get")?.hasAttribute("data-arrived")).toBe(true);
+        } finally {
+            window.location.hash = "";
+        }
+    });
+
+    it("says that nothing was added when the fuel is full", async () => {
+        const plugin = new FakePlugin("alice");
+        Object.assign(plugin, { fuel: 5000 });
+        await show(plugin);
+        expect(said("fill")).toBe("Fill now");
+        await press(find("fill"));
+        expect(plugin.made("fill")).toEqual([{}]);
+        expect(said("fill-done")).toBe("Nothing was added: your fuel is already full.");
+    });
+
+    it("says so when there was nothing to buy fuel with, and shows no balance", async () => {
+        const plugin = new FakePlugin("alice");
+        Object.assign(plugin, { fuel: 10, fuelCapacity: 13.75, wallet: 0 });
+        await show(plugin);
+        expect(said("fill")).toBe("Fill to 13.7500 PSI");
+        await press(find("fill"));
+        expect(said("fill-done")).toBe(
+            "Nothing was added. Your fuel is 3.7500 PSI short of full, and nothing was moved into it: that is the answer when your balance of PSI has nothing to buy fuel with.",
+        );
+        expect(said("fuel-balance")).toBe("10.0000PSI");
+    });
+
+    it("shows the plugin's own sentence when a fill is refused", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.failing.fill = "the user declined";
+        await show(plugin);
+        await press(find("fill"));
+        expect(said("fill-problem")).toBe("the user declined");
+        expect(find("fill-done")).toBeNull();
+    });
+
+    it("turns auto-fill off and on: the capacity is kept, the threshold is the one it had", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.threshold = 35;
+        await show(plugin);
+        expect(said("auto-state")).toContain("On. Before a transaction of yours is signed, if your fuel is below 35% of 5000.0000 PSI");
+        await press(find("auto-fill"));
+        expect(plugin.made("set_auto_fill")).toEqual([{ threshold_percent: 0, capacity: "5000.0000" }]);
+        expect(said("auto-done")).toBe("Auto-fill is off. Transaction a070a070a070…");
+        expect(said("auto-state")).toContain("Off. Nothing is filled for you");
+        expect(said("auto-state")).toContain("whenever it is below 35% of that");
+        expect(said("auto-fill")).toBe("Turn auto-fill on");
+        await press(find("auto-fill"));
+        expect(plugin.made("set_auto_fill").at(-1)).toEqual({ threshold_percent: 35, capacity: "5000.0000" });
+        expect(said("auto-state")).toContain("On.");
+    });
+
+    it("turns it on at the service's default where the account's threshold is not known, and says which before the press", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.threshold = 0;
+        await show(plugin);
+        expect(said("auto-state")).toContain("whenever it is below 20% of that");
+        await press(find("auto-fill"));
+        expect(plugin.made("set_auto_fill")).toEqual([{ threshold_percent: 20, capacity: "5000.0000" }]);
+    });
+
+    it("shows the plugin's sentence when the setting is refused", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.failing.set_auto_fill = "a capacity is more than nothing";
+        await show(plugin);
+        await press(find("auto-fill"));
+        expect(said("auto-problem")).toBe("a capacity is more than nothing");
+    });
+
+    it("invites a visitor to sign in, and asks nothing of an account", async () => {
+        const plugin = new FakePlugin("");
+        await show(plugin);
+        expect(said("get-signed-out")).toContain("Sign in to see your fuel");
+        expect(find("fill")).toBeNull();
+        expect(find("auto-fill")).toBeNull();
+        for (const method of ["fuel", "fill", "set_auto_fill"] as const) expect(plugin.made(method)).toEqual([]);
+    });
+
+    it("says there is nothing to get on a network that does not bill", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.billing = false;
+        await show(plugin);
+        expect(said("get-no-billing")).toContain("there is no fuel to buy");
+        expect(find("fill")).toBeNull();
+        expect(find("controls")).toBeNull();
+    });
+
+    it("is brought into view and takes the focus when the page is opened at /#get, and when the address becomes it", async () => {
+        const seen: string[] = [];
+        const was = Element.prototype.scrollIntoView;
+        Element.prototype.scrollIntoView = function (this: Element) {
+            seen.push(this.id);
+        };
+        try {
+            window.location.hash = "#get";
+            await show(new FakePlugin("alice").holds(), false);
+            expect(seen.length).toBeGreaterThanOrEqual(1);
+            expect(new Set(seen)).toEqual(new Set(["get"]));
+            expect(document.activeElement?.id).toBe("get");
+            (document.activeElement as HTMLElement).blur();
+            // Another address of the page: nothing is scrolled to.
+            window.location.hash = "";
+            await act(async () => { window.dispatchEvent(new Event("hashchange")); });
+            await settle();
+            const before = seen.length;
+            expect(document.activeElement?.id).not.toBe("get");
+            // The address becomes it again (the dock names the route while the page is open).
+            window.location.hash = "#get";
+            await act(async () => { window.dispatchEvent(new Event("hashchange")); });
+            expect(seen.length).toBeGreaterThan(before);
+            expect(document.activeElement?.id).toBe("get");
+        } finally {
+            Element.prototype.scrollIntoView = was;
+            window.location.hash = "";
+        }
+    });
+
+    it("is not scrolled to at the page's plain address", async () => {
+        const seen: string[] = [];
+        const was = Element.prototype.scrollIntoView;
+        Element.prototype.scrollIntoView = function (this: Element) {
+            seen.push(this.id);
+        };
+        try {
+            await show(new FakePlugin("alice").holds());
+            expect(seen).toEqual([]);
+        } finally {
+            Element.prototype.scrollIntoView = was;
+        }
     });
 });

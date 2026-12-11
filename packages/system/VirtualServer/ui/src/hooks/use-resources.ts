@@ -149,7 +149,11 @@ export const useResources = (plugin: ResourcesPlugin, days: number) => {
                         ? {
                               ...was,
                               holding: was.holding.value ? { value: withLive(was.holding.value, live), problem: null } : was.holding,
-                              fuel: was.fuel.value ? { value: { ...was.fuel.value, balance_text: live.fuel_text, balance: live.fuel_text.replace(".", "") }, problem: null } : was.fuel,
+                              // (The event says the fuel that remains, not how it is parted between the credit and what waits:
+                              // that part of the last reading is void until the fuel is read again.)
+                              fuel: was.fuel.value
+                                  ? { value: { ...was.fuel.value, balance_text: live.fuel_text, balance: live.fuel_text.replace(".", ""), credit: "", credit_text: "", waiting: "", waiting_text: "" }, problem: null }
+                                  : was.fuel,
                           }
                         : was,
                 );

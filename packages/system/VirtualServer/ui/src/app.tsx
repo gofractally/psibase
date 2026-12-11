@@ -11,6 +11,7 @@ import { useState } from "react";
 
 import { Card, Soon, Tile, Unread } from "@/components/card";
 import { Chart, Key } from "@/components/chart";
+import { Get } from "@/components/get";
 import { Reserve } from "@/components/reserve";
 import { type Network, type Own, useResources } from "@/hooks/use-resources";
 import { type Bar, type Holding, type Move, type Overview, RANGES, type ResourcesPlugin } from "@/lib/plugin";
@@ -63,7 +64,7 @@ const Tiles = ({ overview, network, label }: { overview: Overview; network: Netw
 /** What each transaction did to the account's disk, newest first. */
 const Rows = ({ rows }: { rows: Move[] }) => (
     <div className="overflow-x-auto">
-        <table className="w-full text-sm tabular-nums">
+        <table className="rs-stack w-full text-sm tabular-nums">
             <thead>
                 <tr className="text-muted-foreground text-left text-xs">
                     <th className="py-1 pr-3 font-medium">When</th>
@@ -79,14 +80,14 @@ const Rows = ({ rows }: { rows: Move[] }) => (
             <tbody>
                 {rows.map((move, i) => (
                     <tr key={`${move.block}-${i}`} className="border-t" data-testid="history-row" data-kind={move.kinds}>
-                        <td className="py-1 pr-3 whitespace-nowrap">{whenText(move.time) || `block ${move.block}`}</td>
-                        <td className="py-1 pr-3 whitespace-nowrap">{move.action}</td>
-                        <td className="py-1 pr-3 text-right whitespace-nowrap">{move.disk_text || "—"}</td>
-                        <td className="py-1 pr-3 text-right whitespace-nowrap">{move.tokens_text || "—"}</td>
-                        <td className="py-1 pr-3 text-right whitespace-nowrap">{move.reserved_text}</td>
-                        <td className="py-1 pr-3 text-right whitespace-nowrap">{move.in_use_text}</td>
-                        <td className="py-1 pr-3 text-right whitespace-nowrap">{move.avg_cost_text || "—"}</td>
-                        <td className="text-muted-foreground min-w-64 py-1">{move.detail}</td>
+                        <td className="py-1 pr-3 whitespace-nowrap" data-label="When">{whenText(move.time) || `block ${move.block}`}</td>
+                        <td className="py-1 pr-3 whitespace-nowrap" data-label="Action">{move.action}</td>
+                        <td className="py-1 pr-3 text-right whitespace-nowrap" data-label="Disk">{move.disk_text || "—"}</td>
+                        <td className="py-1 pr-3 text-right whitespace-nowrap" data-label="Tokens">{move.tokens_text || "—"}</td>
+                        <td className="py-1 pr-3 text-right whitespace-nowrap" data-label="Reserved after">{move.reserved_text}</td>
+                        <td className="py-1 pr-3 text-right whitespace-nowrap" data-label="In use after">{move.in_use_text}</td>
+                        <td className="py-1 pr-3 text-right whitespace-nowrap" data-label="Average cost after">{move.avg_cost_text || "—"}</td>
+                        <td className="rs-note text-muted-foreground min-w-64 py-1">{move.detail}</td>
                     </tr>
                 ))}
             </tbody>
@@ -172,7 +173,7 @@ const Positions = ({ own }: { own: Own }) => {
     return (
         <>
             <div className="overflow-x-auto">
-                <table className="w-full text-sm tabular-nums">
+                <table className="rs-stack w-full text-sm tabular-nums">
                     <thead>
                         <tr className="text-muted-foreground text-left text-xs">
                             <th className="py-1 pr-3 font-medium">Position</th>
@@ -185,37 +186,37 @@ const Positions = ({ own }: { own: Own }) => {
                     </thead>
                     <tbody>
                         <tr className="border-t" data-testid="position-reserved">
-                            <td className="py-1 pr-3 whitespace-nowrap">Disk reserved</td>
-                            <td className="py-1 pr-3 text-right whitespace-nowrap">{holding.reserved_text}</td>
-                            <td className="py-1 pr-3 text-right whitespace-nowrap">{holding.avg_cost_text || "—"}</td>
-                            <td className="py-1 pr-3 text-right whitespace-nowrap">{holding.spot_text}</td>
-                            <td className="py-1 pr-3 text-right whitespace-nowrap" data-testid="position-value">
+                            <td className="py-1 pr-3 whitespace-nowrap" data-label="Position">Disk reserved</td>
+                            <td className="py-1 pr-3 text-right whitespace-nowrap" data-label="Amount">{holding.reserved_text}</td>
+                            <td className="py-1 pr-3 text-right whitespace-nowrap" data-label="Average cost">{holding.avg_cost_text || "—"}</td>
+                            <td className="py-1 pr-3 text-right whitespace-nowrap" data-label="Price now">{holding.spot_text}</td>
+                            <td className="py-1 pr-3 text-right whitespace-nowrap" data-label="Value now" data-testid="position-value">
                                 {holding.give_back_text}
                             </td>
-                            <td className="text-muted-foreground min-w-64 py-1">
+                            <td className="rs-note text-muted-foreground min-w-64 py-1">
                                 What giving it back pays: your average cost less {holding.give_back_fee_pct}, and never more than the curve releases. A
                                 rise in the price adds nothing.
                             </td>
                         </tr>
                         {Number(holding.waiting) > 0 && (
                             <tr className="border-t" data-testid="position-waiting">
-                                <td className="py-1 pr-3 whitespace-nowrap">Freed disk, waiting</td>
-                                <td className="py-1 pr-3 text-right whitespace-nowrap">{holding.waiting_text}</td>
-                                <td className="py-1 pr-3 text-right">—</td>
-                                <td className="py-1 pr-3 text-right">—</td>
-                                <td className="py-1 pr-3 text-right">—</td>
-                                <td className="text-muted-foreground min-w-64 py-1">
+                                <td className="py-1 pr-3 whitespace-nowrap" data-label="Position">Freed disk, waiting</td>
+                                <td className="py-1 pr-3 text-right whitespace-nowrap" data-label="Amount">{holding.waiting_text}</td>
+                                <td className="py-1 pr-3 text-right" data-label="Average cost">—</td>
+                                <td className="py-1 pr-3 text-right" data-label="Price now">—</td>
+                                <td className="py-1 pr-3 text-right" data-label="Value now">—</td>
+                                <td className="rs-note text-muted-foreground min-w-64 py-1">
                                     Your share of disk that others freed. It becomes reserved with your next transaction, by itself.
                                 </td>
                             </tr>
                         )}
                         <tr className="border-t" data-testid="position-in-use">
-                            <td className="py-1 pr-3 whitespace-nowrap">Disk in use</td>
-                            <td className="py-1 pr-3 text-right whitespace-nowrap">{holding.in_use_text}</td>
-                            <td className="py-1 pr-3 text-right whitespace-nowrap">{holding.cost_in_use_per_mb_text || "—"}</td>
-                            <td className="py-1 pr-3 text-right whitespace-nowrap">{holding.spot_text}</td>
-                            <td className="py-1 pr-3 text-right">—</td>
-                            <td className="text-muted-foreground min-w-64 py-1">
+                            <td className="py-1 pr-3 whitespace-nowrap" data-label="Position">Disk in use</td>
+                            <td className="py-1 pr-3 text-right whitespace-nowrap" data-label="Amount">{holding.in_use_text}</td>
+                            <td className="py-1 pr-3 text-right whitespace-nowrap" data-label="Average cost">{holding.cost_in_use_per_mb_text || "—"}</td>
+                            <td className="py-1 pr-3 text-right whitespace-nowrap" data-label="Price now">{holding.spot_text}</td>
+                            <td className="py-1 pr-3 text-right" data-label="Value now">—</td>
+                            <td className="rs-note text-muted-foreground min-w-64 py-1">
                                 {holding.cost_in_use_per_mb_text ? `It cost you ${holding.cost_in_use_text}. ` : ""}If freed: returns to your reserved disk at
                                 what it cost you. No tokens are paid.
                             </td>
@@ -247,7 +248,14 @@ const series = (bars: Bar[]) => ({
     surge: bars.map((bar) => ({ open: num(bar.surge_open), high: num(bar.surge_high), low: num(bar.surge_low), close: num(bar.surge_close) })),
 });
 
-export const App = ({ plugin }: { plugin: ResourcesPlugin }) => {
+/**
+ * `ownTab`: this page is the top of its own tab (common-lib `ownsTab()`, the browser's word). ONLY THERE DOES IT DRAW
+ * A HEADER. Inside the dock (`home.<network>`) there is one bar, the dock's, which names the app and the account; a
+ * strip of this page's under it is the "double bar" (packages/user/Supervisor/DOCK-APPS.md, section 3). What the
+ * header held is in the page itself in both places: the range and "read again" stand over the figures they govern,
+ * and the fuel is in "Get resources".
+ */
+export const App = ({ plugin, ownTab = true }: { plugin: ResourcesPlugin; ownTab?: boolean }) => {
     const [range, setRange] = useState<(typeof RANGES)[number]>(RANGES[2]);
     const { user, network, own, history, moreHistory, showOlder, again } = useResources(plugin, range.days);
     const stamp = (time: number) => barText(time, range.seconds);
@@ -273,9 +281,10 @@ export const App = ({ plugin }: { plugin: ResourcesPlugin }) => {
         if (!overview) return <div className="p-4"><Unread problem={network.overview.problem ?? ""} /></div>;
         if (!overview.billing) {
             return (
-                <div className="mx-auto w-full max-w-6xl space-y-2 p-3">
+                <div className="rs-body space-y-2 p-3">
+                    {get()}
                     <Card id="no-billing" title="This network does not bill">
-                        <p className="py-2 text-sm">
+                        <p className="rs-prose py-2 text-sm">
                             Using this network costs nothing now: CPU time, network use and disk have no price, and no disk is sold or reserved. If
                             billing is switched on, the prices and your disk are shown here.
                         </p>
@@ -290,10 +299,12 @@ export const App = ({ plugin }: { plugin: ResourcesPlugin }) => {
         const holding = own?.holding.value ?? null;
         const ending = `at each ${range.bar === "day" ? "day's" : "bar's"} end`;
         return (
-            <div className="mx-auto w-full max-w-6xl space-y-2 p-3">
+            <div className="rs-body space-y-2 p-3">
+                {get()}
+                {controls()}
                 <Tiles overview={overview} network={network} label={range.label} />
 
-                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                <div className="grid grid-cols-1 gap-2 md:grid-cols-2 2xl:grid-cols-3">
                     <Card id="cpu-price" title="CPU price" sub={`${symbol} per ms`.trim()}>
                         {noBars ? (
                             <Unread problem={noBars} />
@@ -308,9 +319,6 @@ export const App = ({ plugin }: { plugin: ResourcesPlugin }) => {
                             <Chart kind="line" id="net" title="Network price over time" times={drawn.at} stamp={stamp} series={{ label: "at the end", color: 1, values: drawn.net }} format={priceText} />
                         )}
                     </Card>
-                </div>
-
-                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
                     <Card id="disk-allocated" title="Disk allocated, whole network" sub={ending}>
                         <Key
                             entries={[
@@ -348,9 +356,6 @@ export const App = ({ plugin }: { plugin: ResourcesPlugin }) => {
                             <Chart kind="line" id="spot" title="Disk spot price over time" times={drawn.at} stamp={stamp} series={{ label: "at the end", color: 1, values: drawn.spot }} format={priceText} />
                         )}
                     </Card>
-                </div>
-
-                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
                     <Card id="disk-surge" title="Disk surge fee" sub={`${perMb} · one candle for each ${range.bar}`}>
                         <Key
                             entries={[
@@ -496,44 +501,69 @@ export const App = ({ plugin }: { plugin: ResourcesPlugin }) => {
         </>
     );
 
-    return (
-        <div className="bg-background text-foreground flex min-h-svh flex-col">
-            <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2">
-                <h1 className="text-base font-semibold">Resources</h1>
-                <div className="inline-flex overflow-hidden rounded-md border" role="group" aria-label="The range every chart is drawn over">
-                    {RANGES.map((r) => (
-                        <button
-                            key={r.days}
-                            type="button"
-                            aria-pressed={range.days === r.days}
-                            className={`px-2.5 py-1 text-xs ${range.days === r.days ? "bg-muted font-semibold" : "text-muted-foreground"}`}
-                            onClick={() => setRange(r)}
-                            data-testid={`range-${r.days}`}
-                        >
-                            {r.label}
-                        </button>
-                    ))}
-                </div>
-                {overview?.billing && (
-                    <button type="button" className="text-muted-foreground text-xs underline-offset-2 hover:underline" onClick={again} data-testid="again">
-                        block {overview.block} · read again
+    /** "Get resources": the account's fuel, filling it, auto-fill. First on the page: Home's link lands on it. */
+    const get = () => (
+        <Get
+            plugin={plugin}
+            user={user ?? ""}
+            billing={overview?.billing === true}
+            fuel={fuel}
+            problem={own?.fuel.problem ?? null}
+            reading={Boolean(user) && overview?.billing === true && !own}
+            overview={overview}
+            onSignIn={signIn}
+            onChanged={again}
+        />
+    );
+
+    /** What the figures below are drawn over, and as of which block: over them, in the page. */
+    const controls = () => (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-2" data-testid="controls">
+            <div className="inline-flex overflow-hidden rounded-md border" role="group" aria-label="The range every chart is drawn over">
+                {RANGES.map((r) => (
+                    <button
+                        key={r.days}
+                        type="button"
+                        aria-pressed={range.days === r.days}
+                        className={`px-3 py-1 text-xs ${range.days === r.days ? "bg-muted font-semibold" : "text-muted-foreground"}`}
+                        onClick={() => setRange(r)}
+                        data-testid={`range-${r.days}`}
+                    >
+                        {r.label}
                     </button>
-                )}
-                <span className="ml-auto" />
-                {user ? (
-                    <>
-                        <span className="text-muted-foreground text-sm" data-testid="whoami">
-                            {user}
-                            {fuel?.enabled ? ` · fuel ${fuel.balance_text}${symbol ? ` ${symbol}` : ""}` : ""}
-                        </span>
-                        <AccountMenu />
-                    </>
-                ) : user === "" ? (
-                    <Button size="sm" variant="outline" onClick={signIn} data-testid="header-sign-in">
-                        Sign in
-                    </Button>
-                ) : null}
-            </header>
+                ))}
+            </div>
+            {overview?.billing && (
+                <button type="button" className="text-muted-foreground text-xs underline-offset-2 hover:underline" onClick={again} data-testid="again">
+                    block {overview.block} · read again
+                </button>
+            )}
+        </div>
+    );
+
+    return (
+        <div className="rs-page bg-background text-foreground flex min-h-svh flex-col">
+            {ownTab ? (
+                <header className="rs-header flex min-h-14 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2" data-testid="own-header">
+                    <h1 className="text-base font-semibold">Resources</h1>
+                    <span className="ml-auto" />
+                    {user ? (
+                        <>
+                            <span className="text-muted-foreground text-sm" data-testid="whoami">
+                                {user}
+                            </span>
+                            <AccountMenu />
+                        </>
+                    ) : user === "" ? (
+                        <Button size="sm" variant="outline" onClick={signIn} data-testid="header-sign-in">
+                            Sign in
+                        </Button>
+                    ) : null}
+                </header>
+            ) : (
+                // (The dock's bar names the app; the page still has a first heading for whoever reads it by its headings.)
+                <h1 className="sr-only">Resources</h1>
+            )}
             <main className="flex min-h-0 flex-1 flex-col">{body()}</main>
         </div>
     );

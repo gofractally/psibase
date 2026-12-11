@@ -24,9 +24,10 @@
     font-size: 10px;
     font-variant-numeric: tabular-nums;
 }
+/* (On a phone the drawing is one unit to a point, components/chart.tsx: 11 is 11 pt on the glass.) */
 @media (max-width: 640px) {
     .vz text {
-        font-size: 13px;
+        font-size: 11px;
     }
 }
 .vz .grid {

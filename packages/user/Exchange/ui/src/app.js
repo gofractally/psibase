@@ -407,8 +407,11 @@ function renderChart() {
   previousChartSignature = signature;
   if (state.chart === 'price') renderPriceChart(m, history); else renderDepthChart(m, levels);
 }
+// A chart's colours are style.css's tokens, read as it is drawn: the scheme the user chose (dark, light) is theirs.
+function tone(name) { return getComputedStyle(document.documentElement).getPropertyValue(`--${name}`).trim(); }
 // SVG geometry only: no plotted Number is ever used for a transaction.
 function renderDepthChart(m, levels) {
+  const green = tone('green'), red = tone('red'), rule = tone('line'), axis = tone('line-strong'), mark = tone('chart-mark'), ink = tone('muted');
   const b = m.base, q = m.quote, x = Number(m.x), y = Number(m.y), k = Number(m.k);
   if (!x || !y || !k) return;
   const box = $('#depth-chart').getBoundingClientRect();
@@ -430,12 +433,13 @@ function renderDepthChart(m, levels) {
   const bidPath = path(bids), askPath = path(asks);
   const maximumUnits = max / 10 ** b.precision;
   const axisDecimals = Math.min(b.precision, maximumUnits < .001 ? 8 : maximumUnits < 1 ? 6 : 3);
-  const grid = [.25, .5, .75, 1].map(v => `<line x1="${left}" x2="${right}" y1="${py(v)}" y2="${py(v)}" stroke="#223044" stroke-dasharray="2 5"/><text x="${left - 8}" y="${py(v) + 3}" fill="#627994" font-size="9" text-anchor="end">${(max * v / 10 ** b.precision).toLocaleString(undefined, { maximumFractionDigits: axisDecimals })}</text>`).join('');
-  const labels = [low, (low + mid) / 2, mid, (mid + high) / 2, high].map((p, i) => `<text x="${px(p)}" y="${H - 7}" fill="#7187a1" font-size="9" text-anchor="${i === 0 ? 'start' : i === 4 ? 'end' : 'middle'}">${p.toLocaleString(undefined, { maximumFractionDigits: 0 })}</text>`).join('');
-  $('#depth-chart').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Current buy and sell market depth"><defs><linearGradient id="bidFill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#33d4a3" stop-opacity=".21"/><stop offset="1" stop-color="#33d4a3" stop-opacity=".015"/></linearGradient><linearGradient id="askFill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#f47888" stop-opacity=".19"/><stop offset="1" stop-color="#f47888" stop-opacity=".015"/></linearGradient></defs>${grid}<path d="${bidPath} L${px(low)},${bottom} L${px(mid)},${bottom} Z" fill="url(#bidFill)"/><path d="${askPath} L${px(high)},${bottom} L${px(mid)},${bottom} Z" fill="url(#askFill)"/><path d="${bidPath}" stroke="#33d4a3" fill="none" stroke-width="2"/><path d="${askPath}" stroke="#f47888" fill="none" stroke-width="2"/><line x1="${px(mid)}" x2="${px(mid)}" y1="${top}" y2="${bottom}" stroke="#4e6685" stroke-dasharray="3 5"/><line x1="${left}" x2="${right}" y1="${bottom}" y2="${bottom}" stroke="#2d3d52"/>${labels}<text x="${left}" y="8" fill="#627994" font-size="8">${esc(b.symbol)}</text></svg>`;
+  const grid = [.25, .5, .75, 1].map(v => `<line x1="${left}" x2="${right}" y1="${py(v)}" y2="${py(v)}" stroke="${rule}" stroke-dasharray="2 5"/><text x="${left - 8}" y="${py(v) + 3}" fill="${ink}" font-size="9" text-anchor="end">${(max * v / 10 ** b.precision).toLocaleString(undefined, { maximumFractionDigits: axisDecimals })}</text>`).join('');
+  const labels = [low, (low + mid) / 2, mid, (mid + high) / 2, high].map((p, i) => `<text x="${px(p)}" y="${H - 7}" fill="${ink}" font-size="9" text-anchor="${i === 0 ? 'start' : i === 4 ? 'end' : 'middle'}">${p.toLocaleString(undefined, { maximumFractionDigits: 0 })}</text>`).join('');
+  $('#depth-chart').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Current buy and sell market depth"><defs><linearGradient id="bidFill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="${green}" stop-opacity=".21"/><stop offset="1" stop-color="${green}" stop-opacity=".015"/></linearGradient><linearGradient id="askFill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="${red}" stop-opacity=".19"/><stop offset="1" stop-color="${red}" stop-opacity=".015"/></linearGradient></defs>${grid}<path d="${bidPath} L${px(low)},${bottom} L${px(mid)},${bottom} Z" fill="url(#bidFill)"/><path d="${askPath} L${px(high)},${bottom} L${px(mid)},${bottom} Z" fill="url(#askFill)"/><path d="${bidPath}" stroke="${green}" fill="none" stroke-width="2"/><path d="${askPath}" stroke="${red}" fill="none" stroke-width="2"/><line x1="${px(mid)}" x2="${px(mid)}" y1="${top}" y2="${bottom}" stroke="${mark}" stroke-dasharray="3 5"/><line x1="${left}" x2="${right}" y1="${bottom}" y2="${bottom}" stroke="${axis}"/>${labels}<text x="${left}" y="8" fill="${ink}" font-size="8">${esc(b.symbol)}</text></svg>`;
 }
 function renderPriceChart(m, cache) {
   const b = m.base, page = cache?.candles || [], places = m.price_precision;
+  const green = tone('green'), red = tone('red'), rule = tone('line'), mark = tone('chart-mark'), ink = tone('muted');
   // A fixed number of candles, the latest of the page, one slot each.
   const shown = chartWindow(page, state.candleCount), candles = shown.map(s => s.candle);
   $('#zoom-in-candles').disabled = state.candleCount === CANDLE_ZOOMS[0]; $('#zoom-out-candles').disabled = state.candleCount === CANDLE_ZOOMS.at(-1);
@@ -451,17 +455,17 @@ function renderPriceChart(m, cache) {
   const px = time => left + (slotOf.get(time) + .5) * slotWidth, py = p => bottom - (p - low) / (high - low) * (bottom - top);
   const width = Math.max(2, Math.min(18, slotWidth * .66));
   // Where time is missing between two candles, a mark says so in place of empty space.
-  const gaps = shown.filter(s => s.gap).map(s => { const x = left + s.slot * slotWidth; return `<line x1="${x}" x2="${x}" y1="${top}" y2="${volumeBottom}" stroke="#3a4a60" stroke-dasharray="1 4"><title>No trades before ${esc(s.candle.label)}</title></line>`; }).join('');
+  const gaps = shown.filter(s => s.gap).map(s => { const x = left + s.slot * slotWidth; return `<line x1="${x}" x2="${x}" y1="${top}" y2="${volumeBottom}" stroke="${mark}" stroke-dasharray="1 4"><title>No trades before ${esc(s.candle.label)}</title></line>`; }).join('');
   const axisPrice = p => p > 0 && p < .000001 ? p.toExponential(3) : p.toLocaleString(undefined, { maximumFractionDigits: Math.min(18, Math.max(2, -Math.floor(Math.log10(hi)) + 3)) });
-  const lines = [0, .25, .5, .75, 1].map(f => { const p = low + (high - low) * f, y = py(p); return `<line x1="${left}" x2="${right}" y1="${y}" y2="${y}" stroke="#223044" stroke-dasharray="2 5"/><text x="${left - 8}" y="${y + 3}" text-anchor="end" font-size="9" fill="#7187a1">${axisPrice(p)}</text>`; }).join('');
-  const bodies = candles.map(c => { const x = px(c.time), o = Number(c.open) / scale, h = Number(c.high) / scale, l = Number(c.low) / scale, close = Number(c.close) / scale, color = c.close >= c.open ? '#33d4a3' : '#f47888', y = Math.min(py(o), py(close)), height = Math.max(1.5, Math.abs(py(o) - py(close))); return `<g><title>${esc(c.label)} UTC · O ${esc(c.openText)} H ${esc(c.highText)} L ${esc(c.lowText)} C ${esc(c.closeText)}</title><line x1="${x}" x2="${x}" y1="${py(h)}" y2="${py(l)}" stroke="${color}" stroke-width="1.2"/><rect x="${x - width / 2}" y="${y}" width="${width}" height="${height}" rx=".6" fill="${color}" opacity="${c.complete ? 1 : .7}"/></g>`; }).join('');
+  const lines = [0, .25, .5, .75, 1].map(f => { const p = low + (high - low) * f, y = py(p); return `<line x1="${left}" x2="${right}" y1="${y}" y2="${y}" stroke="${rule}" stroke-dasharray="2 5"/><text x="${left - 8}" y="${y + 3}" text-anchor="end" font-size="9" fill="${ink}">${axisPrice(p)}</text>`; }).join('');
+  const bodies = candles.map(c => { const x = px(c.time), o = Number(c.open) / scale, h = Number(c.high) / scale, l = Number(c.low) / scale, close = Number(c.close) / scale, color = c.close >= c.open ? green : red, y = Math.min(py(o), py(close)), height = Math.max(1.5, Math.abs(py(o) - py(close))); return `<g><title>${esc(c.label)} UTC · O ${esc(c.openText)} H ${esc(c.highText)} L ${esc(c.lowText)} C ${esc(c.closeText)}</title><line x1="${x}" x2="${x}" y1="${py(h)}" y2="${py(l)}" stroke="${color}" stroke-width="1.2"/><rect x="${x - width / 2}" y="${y}" width="${width}" height="${height}" rx=".6" fill="${color}" opacity="${c.complete ? 1 : .7}"/></g>`; }).join('');
   const labelled = [...new Set([candles[0], candles[Math.floor(candles.length / 2)], candles.at(-1)])], labelTimes = labelled.map(c => c.time);
-  const labels = labelTimes.map((time, index) => `<text x="${px(time)}" y="${H - 9}" fill="#7187a1" font-size="9" text-anchor="${labelTimes.length === 1 ? 'middle' : index === 0 ? 'start' : index === labelTimes.length - 1 ? 'end' : 'middle'}">${esc(labelled[index].label)}</text>`).join('');
+  const labels = labelTimes.map((time, index) => `<text x="${px(time)}" y="${H - 9}" fill="${ink}" font-size="9" text-anchor="${labelTimes.length === 1 ? 'middle' : index === 0 ? 'start' : index === labelTimes.length - 1 ? 'end' : 'middle'}">${esc(labelled[index].label)}</text>`).join('');
   const close = Number(candles.at(-1).close) / scale;
   const busiest = candles.reduce((most, c) => c.volume > most.volume ? c : most), maxVolume = busiest.volume > 1n ? busiest.volume : 1n;
-  const volumeBars = candles.map(c => { const height = Number(c.volume) / Number(maxVolume) * (volumeBottom - volumeTop), color = c.close >= c.open ? '#33d4a3' : '#f47888'; return `<rect x="${px(c.time) - width / 2}" y="${volumeBottom - height}" width="${width}" height="${Math.max(1, height)}" fill="${color}" opacity=".33"><title>${esc(c.volumeText)} ${esc(b.symbol)}</title></rect>`; }).join('');
-  const volumeAxis = `<line x1="${left}" x2="${right}" y1="${volumeTop}" y2="${volumeTop}" stroke="#223044"/><text x="${left - 8}" y="${volumeTop + 8}" text-anchor="end" font-size="8" fill="#7187a1">${esc(busiest.volumeText)}</text><text x="${left + 5}" y="${volumeTop + 10}" font-size="8" fill="#7187a1">Volume ${esc(b.symbol)}</text>`;
-  $('#depth-chart').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${state.interval === 86400 ? 'Daily' : state.interval === 3600 ? 'Hourly' : state.interval + '-second'} trading candlesticks">${lines}<line x1="${left}" x2="${right}" y1="${py(close)}" y2="${py(close)}" stroke="#7187a1" stroke-dasharray="3 5" opacity=".5"/>${gaps}${bodies}${volumeAxis}${volumeBars}${labels}</svg>`;
+  const volumeBars = candles.map(c => { const height = Number(c.volume) / Number(maxVolume) * (volumeBottom - volumeTop), color = c.close >= c.open ? green : red; return `<rect x="${px(c.time) - width / 2}" y="${volumeBottom - height}" width="${width}" height="${Math.max(1, height)}" fill="${color}" opacity=".33"><title>${esc(c.volumeText)} ${esc(b.symbol)}</title></rect>`; }).join('');
+  const volumeAxis = `<line x1="${left}" x2="${right}" y1="${volumeTop}" y2="${volumeTop}" stroke="${rule}"/><text x="${left - 8}" y="${volumeTop + 8}" text-anchor="end" font-size="8" fill="${ink}">${esc(busiest.volumeText)}</text><text x="${left + 5}" y="${volumeTop + 10}" font-size="8" fill="${ink}">Volume ${esc(b.symbol)}</text>`;
+  $('#depth-chart').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${state.interval === 86400 ? 'Daily' : state.interval === 3600 ? 'Hourly' : state.interval + '-second'} trading candlesticks">${lines}<line x1="${left}" x2="${right}" y1="${py(close)}" y2="${py(close)}" stroke="${ink}" stroke-dasharray="3 5" opacity=".5"/>${gaps}${bodies}${volumeAxis}${volumeBars}${labels}</svg>`;
 }
 
 // ---- tickets. Each is the plugin's `form` (what it asks, in which words,
@@ -795,6 +799,17 @@ async function renderRecentActions() {
   $('#recent-actions').innerHTML = sentHtml(got?.ok ? got.value.edges.map(e => e.node) : []);
 }
 
+// ---- IN THE DOCK the sections are in the page, not in a strip of this app's own (the dock's bar is the only bar:
+// packages/user/Supervisor/DOCK-APPS.md, 3). A page that is not the top of its tab is the dock's frame (the node lets
+// nobody else frame it): the list of sections leaves the header, which style.css then does not draw, and becomes the
+// first thing in the page; on a phone the style makes it the tab bar at the bottom of the frame.
+function sectionsIntoPage() {
+  if (lib.ownsTab()) return;
+  const sections = $('#sections'), page = document.querySelector('main');
+  if (sections && page && sections.parentElement !== page) page.prepend(sections);
+}
+sectionsIntoPage();
+
 // ---- moving about
 function setView(view, { address = true } = {}) {
   state.view = view;
@@ -1010,6 +1025,11 @@ $('#depth-range').addEventListener('input', () => { try { depthBounds(1, $('#dep
 $('#depth-range').addEventListener('change', () => { try { depthBounds(1, $('#depth-range').value); state.depthRange = Number($('#depth-range').value); renderChart(); } catch (error) { toast(error.message, 'error'); $('#depth-range').value = String(state.depthRange); } });
 // A resize is drawn again once it has settled (a drawing matter; nothing is asked).
 let resizeTimer; window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (live()) renderChart(); }, 100); });
+// The user chose another appearance (or the device changed): the charts are drawn again in that scheme's colours,
+// and the browser's own bar takes the page's ground.
+const themeColor = () => document.querySelector('meta[name="theme-color"]')?.setAttribute('content', tone('bg'));
+lib.preferences.subscribe(() => { themeColor(); previousChartSignature = ''; renderChart(); });
+themeColor();
 document.addEventListener('change', async event => {
   const el = event.target;
   if (el.id === 'funds-form-token') { state.fundsToken = el.value; await renderTicket(); readFunds([Number(el.value)]); return; }
