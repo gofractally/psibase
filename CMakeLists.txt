@@ -349,6 +349,9 @@ if(DEFINED WASI_SDK_PREFIX)
         list(APPEND WASM_BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/${s}.wasm ${CMAKE_CURRENT_BINARY_DIR}/${s}-schema.json)
     endforeach()
 
+    # See wasm/CMakeLists.txt
+    set(PSIBASE_WASM_DEPS_DIR "" CACHE PATH
+        "A directory outside the build directory where zlib, gmp and OpenSSL for wasm are built and Boost is unpacked once, for every build directory configured with it")
     ExternalProject_Add(wasm
         SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/wasm
         DEPENDS ${wasm-deps} wasm-botan wasm-secp256k1 wasm-bearssl wasm-blst wasm-catch2 psitest
@@ -377,6 +380,7 @@ if(DEFINED WASI_SDK_PREFIX)
             -DCMAKE_INSTALL_LIBDIR=${CMAKE_INSTALL_DATADIR}/wasi-sysroot/lib
             -DPSITEST_EXECUTABLE=$<TARGET_FILE:psitest>
             -DPSIBASE_PSIO_SOURCE_DIR=${PSIBASE_PSIO_SOURCE_DIR}
+            -DPSIBASE_WASM_DEPS_DIR=${PSIBASE_WASM_DEPS_DIR}
             -DUSER_WORKSPACE_TARGET=${USER_WORKSPACE_TARGET}
             -DSYSTEM_WORKSPACE_TARGET=${SYSTEM_WORKSPACE_TARGET}
         BUILD_BYPRODUCTS ${WASM_BYPRODUCTS}

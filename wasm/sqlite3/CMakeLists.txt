@@ -3,10 +3,11 @@ set(SQLITE3_EXTRACTED sqlite-autoconf-3450200)
 set(SQLITE3_SHA256 bc9067442eedf3dd39989b5c5cfbfff37ae66cc9c99274e0c3052dc4d4a8f6ae)
 
 if(NOT EXISTS ${DEP_PREFIX}/${SQLITE3_EXTRACTED}/sqlite3.c)
-    download(${DEP_URL}/${SQLITE3_ARCHIVE} ${DEP_PREFIX}/${SQLITE3_ARCHIVE} ${SQLITE3_SHA256})
+    dep_archive(sqlite3_archive ${SQLITE3_ARCHIVE} ${SQLITE3_SHA256})
+    file(MAKE_DIRECTORY ${DEP_PREFIX})
     execute_process(
         WORKING_DIRECTORY ${DEP_PREFIX}
-        COMMAND tar xf ${SQLITE3_ARCHIVE}
+        COMMAND tar xf ${sqlite3_archive}
     )
 endif()
 
