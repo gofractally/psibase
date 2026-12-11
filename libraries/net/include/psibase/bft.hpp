@@ -269,6 +269,56 @@ namespace psibase::net
       return commits.blockNum;
    }
 
+   // THE check of consensus data that is stored under a block's id or that
+   // a block carries: exactly a BlockConfirm; of a block from `commitNum`
+   // to `blockNum` (the carrying block's commitNum and its own number);
+   // signed by `producers`, and by `next` if a change is pending, over the
+   // id the node's chain has at the number the confirm names. The number.
+   // Under CFT no data passes. The twin of verify_block_data in
+   // rust/node/psinode/src/snapshot.rs (gofractally/psibase#2503).
+   BlockNum verifyBlockData(auto&                 chain,
+                            BlockNum              commitNum,
+                            BlockNum              blockNum,
+                            const ProducerSet&    producers,
+                            const ProducerSet*    next,
+                            std::span<const char> aux)
+   {
+      auto commits = exactPssz<BlockConfirm>(aux);
+      check(commits.blockNum >= commitNum && commits.blockNum <= blockNum,
+            "blockNum out of range");
+      check(producers.algorithm == ConsensusAlgorithm::bft,
+            "a BlockConfirm of a block that is not under BFT");
+      auto revision = [](const ProducerSet& set)
+      {
+         check(!!set.authState, "Auth services not loaded");
+         return set.authState->revision;
+      };
+      auto id = chain.get_block_id(commits.blockNum);
+      verifyMsigOn<CommitMessage>(chain, revision(producers), id, commits.commits, producers);
+      if (next)
+      {
+         check(!!commits.nextCommits, "nextCommits required during joint consensus");
+         verifyMsigOn<CommitMessage>(chain, revision(*next), id, *commits.nextCommits, *next);
+      }
+      else
+      {
+         check(!commits.nextCommits, "Unexpected nextCommits outside joint consensus");
+      }
+      return commits.blockNum;
+   }
+
+   // verifyBlockData for the row of the block of `state`: the sets are
+   // those of that block's own state (a block that ends a change holds
+   // the set before as current and the set after as next, so the confirm
+   // of an earlier block that it came with passes).
+   BlockNum verifyBlockDataOf(auto&                   chain,
+                              const BlockHeaderState* state,
+                              std::span<const char>   aux)
+   {
+      return verifyBlockData(chain, state->info.header.commitNum, state->blockNum(),
+                             *state->producers, state->nextProducers.get(), aux);
+   }
+
    template <typename Base, typename Timer>
    struct basic_bft_consensus : Base
    {
@@ -313,6 +363,14 @@ namespace psibase::net
          auto data = exactPssz<BlockConfirm>(confirm);
          check(data.blockNum == state->blockNum(), "BlockConfirm of another block");
          verifyIrreversibleSignature(data, state);
+      }
+
+      // (for the consensus data the node stores under a block's id,
+      // ForkDb::onBlockDataVerify. Whatever the algorithm of the block:
+      // under CFT no data passes.)
+      BlockNum verify_block_data(const BlockHeaderState* state, std::span<const char> data)
+      {
+         return verifyBlockDataOf(chain(), state, data);
       }
 
       void verifyIrreversibleSignature(const BlockConfirm& commits, const BlockHeaderState* state)
@@ -2380,7 +2438,8 @@ namespace psibase::net
          {
             std::sort(result.nextCommits->begin(), result.nextCommits->end(), compareProducer);
          }
-         chain().setBlockData(state->blockId(), psio::to_pssz(result));
+         // (the node's own count of the block's commits)
+         chain().setVerifiedBlockData(state->blockId(), psio::to_pssz(result));
       }
       void verify_commit(const BlockHeaderState* state)
       {
@@ -2566,7 +2625,7 @@ namespace psibase::net
          addBlockConfirm(data, committed);
          if (committed->producers->algorithm == ConsensusAlgorithm::bft)
          {
-            chain().setBlockData(committed->blockId(), aux.unpack());
+            chain().setVerifiedBlockData(committed->blockId(), aux.unpack());
          }
          // Ensure that the committed block is a candidate for the best block
          set_view(committed->info.header.term);

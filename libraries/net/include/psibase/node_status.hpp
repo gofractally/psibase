@@ -181,6 +181,11 @@ namespace psibase::net
              ",\"sent\":" + std::to_string(consensus.producer_messages.sent) +
              ",\"unrouted\":" + std::to_string(consensus.producer_messages.unrouted) +
              ",\"notReturned\":" + std::to_string(network.producerMessagesNotReturned) +
-             "},\"logStart\":" + std::to_string(chain.getLogStart()) + "}";
+             "},\"logStart\":" + std::to_string(chain.getLogStart()) +
+             // Rows of consensus data stored for a block that did not
+             // pass their check: replaced by data the node verified,
+             // removed (gofractally/psibase#2503)
+             ",\"blockData\":{\"replaced\":" + std::to_string(chain.blockDataReplaced()) +
+             ",\"removed\":" + std::to_string(chain.blockDataRemoved()) + "}}";
    }
 }  // namespace psibase::net

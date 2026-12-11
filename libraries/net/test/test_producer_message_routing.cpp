@@ -173,7 +173,8 @@ namespace
              ",\"sent\":" + number(net.sent(index)) +
              ",\"unrouted\":" + number(net.unrouted(index)) +
              ",\"notReturned\":" + number(net.notReturned(index)) +
-             "},\"logStart\":" + number(node.chain().getLogStart()) + "}";
+             "},\"logStart\":" + number(node.chain().getLogStart()) +
+             ",\"blockData\":{\"replaced\":0,\"removed\":0}}";
    }
 }  // namespace
 
