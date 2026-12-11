@@ -1527,6 +1527,10 @@ TEST_CASE("a snapshot file brings no row of the node's own database but the data
       longer.push_back(0);
       one("left-over", trueKey, longer);
    }
+   // Bytes that read as the row of this block with this data and are not
+   // its packing: a fixed part with a member more than the row has, which
+   // a reader that does not know it skips.
+   std::vector<char> more;
    {
       // The packing of the row with data: the size of the fixed part
       // (36), the id, the place of the data (36), the data (01 and its
@@ -1534,10 +1538,6 @@ TEST_CASE("a snapshot file brings no row of the node's own database but the data
       REQUIRE(withData.size() == 44);
       REQUIRE(le32(withData, 0) == 36);
       REQUIRE(le32(withData, 36) == 36);
-      // Bytes that read as the row of this block with this data and are
-      // not its packing: a fixed part with a member more than the row
-      // has, which a reader that does not know it skips.
-      std::vector<char> more;
       putLe32(more, 40);
       more.insert(more.end(), withData.begin() + 4, withData.begin() + 36);
       putLe32(more, 40);
@@ -1695,7 +1695,8 @@ TEST_CASE("a snapshot file brings no row of the node's own database but the data
                       auto longer = trueValue;
                       longer.push_back(0);
                       return longer;
-                   }()}})
+                   }()},
+         std::pair{std::string{"member-more"}, more}})
    {
       INFO(name);
       {
