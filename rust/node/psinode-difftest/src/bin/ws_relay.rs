@@ -25,6 +25,10 @@
 //! * `startblock`: the same change to the last transaction of the first
 //!   block numbered `N` or more, whatever it is.
 //!
+//! A block is changed in the form it is sent in: as a `BlockMessage`, or
+//! in parts (`BlockPartsMessage`), which is what two nodes that both ask
+//! for parts send each other.
+//!
 //! `--corrupt part@N` and `--corrupt snapsig@0` (T26) change a snapshot
 //! transfer once: one bit of a row of the N-th `SnapshotPartMessage` the
 //! target sends (counted from 0), one bit of the first signature of the
@@ -67,14 +71,50 @@ enum Verdict {
     Replace(Vec<u8>, String),
 }
 
+/// The block a frame carries, and whether it came in parts
+/// (`BlockPartsMessage`, doc/consensus/block-sections.md, section 12:
+/// what nodes that both ask for parts send in place of a `BlockMessage`).
+fn block_of(message: &psinode_net::Message) -> Option<(psibase::SignedBlock, bool)> {
+    match message {
+        psinode_net::Message::Block(message) => Some((message.block.decode().ok()?, false)),
+        psinode_net::Message::BlockParts(message) => Some((
+            psibase::SignedBlock {
+                block: psibase::from_stored(&message.block).ok()?,
+                signature: message.signature.clone(),
+                auxConsensusData: message.auxConsensusData.clone(),
+            },
+            true,
+        )),
+        _ => None,
+    }
+}
+
+/// The frame of a changed block, in the form the block came in.
+fn frame_of(signed: psibase::SignedBlock, parts: bool) -> Vec<u8> {
+    use psinode_net::{BlockMessage, BlockPartsMessage, Message};
+    if parts {
+        Message::BlockParts(BlockPartsMessage {
+            block: psibase::to_stored(&signed.block),
+            signature: signed.signature,
+            auxConsensusData: signed.auxConsensusData,
+        })
+        .encode()
+    } else {
+        Message::Block(BlockMessage {
+            block: psio::pssz::Nested::unchecked(psio::to_pssz(&signed)),
+        })
+        .encode()
+    }
+}
+
 /// The standing rewrite `aux@N`.
 fn rewrite_aux(frame: &[u8], from: u32) -> Verdict {
-    use psinode_net::{BlockConfirm, BlockMessage, Frame, Message};
+    use psinode_net::{BlockConfirm, Frame, Message};
     match psinode_net::decode_frame(frame) {
         Ok(Frame::Native(Message::Prepare(_))) => Verdict::Drop("prepare not passed on".into()),
         Ok(Frame::Native(Message::Commit(_))) => Verdict::Drop("commit not passed on".into()),
-        Ok(Frame::Native(Message::Block(message))) => {
-            let Ok(mut signed) = message.block.decode() else {
+        Ok(Frame::Native(message @ (Message::Block(_) | Message::BlockParts(_)))) => {
+            let Some((mut signed, parts)) = block_of(&message) else {
                 return Verdict::Pass;
             };
             let num = signed.block.header.blockNum;
@@ -106,13 +146,7 @@ fn rewrite_aux(frame: &[u8], from: u32) -> Verdict {
                 "aux rewritten in block {num}: proof of block {}: {before} commits, all now the commit of {}",
                 confirm.blockNum, first.producer
             );
-            Verdict::Replace(
-                Message::Block(BlockMessage {
-                    block: psio::pssz::Nested::unchecked(psio::to_pssz(&signed)),
-                })
-                .encode(),
-                what,
-            )
+            Verdict::Replace(frame_of(signed, parts), what)
         }
         _ => Verdict::Pass,
     }
@@ -137,7 +171,7 @@ fn corrupt(frame: &[u8], pending: &Corruptions) -> Verdict {
 }
 
 fn corrupt_once(frame: &[u8], pending: &Corruptions) -> Option<(Vec<u8>, String)> {
-    use psinode_net::{BlockMessage, Frame, Message};
+    use psinode_net::{Frame, Message};
     let mut pending = pending.lock().unwrap();
     if pending.is_empty() {
         return None;
@@ -175,10 +209,10 @@ fn corrupt_once(frame: &[u8], pending: &Corruptions) -> Option<(Vec<u8>, String)
         let what = format!("corrupted snapshot verify: one bit of the signature of {account}");
         return Some((Message::SnapshotVerify(verify).encode(), what));
     }
-    let Ok(Frame::Native(Message::Block(message))) = decoded else {
+    let Ok(Frame::Native(message)) = decoded else {
         return None;
     };
-    let mut signed = message.block.decode().ok()?;
+    let (mut signed, parts) = block_of(&message)?;
     let num = signed.block.header.blockNum;
     let index = pending.iter().position(|c| {
         num >= c.block
@@ -220,11 +254,7 @@ fn corrupt_once(frame: &[u8], pending: &Corruptions) -> Option<(Vec<u8>, String)
         psio::hex::to_hex(id_before),
         psio::hex::to_hex(id_after)
     );
-    let changed = Message::Block(BlockMessage {
-        block: psio::pssz::Nested::unchecked(psio::to_pssz(&signed)),
-    })
-    .encode();
-    Some((changed, what))
+    Some((frame_of(signed, parts), what))
 }
 
 fn usage() -> ! {
