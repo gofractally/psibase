@@ -358,6 +358,9 @@ if(DEFINED WASI_SDK_PREFIX)
         BINARY_DIR wasm
         INSTALL_COMMAND ""
         BUILD_ALWAYS 1
+        # (written when the wasm project is configured; the doc examples are
+        # configured with it and name it as what their configure step needs)
+        BUILD_BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/psidk-cmake-args
         TEST_EXCLUDE_FROM_MAIN 1
         STEP_TARGETS configure
         CMAKE_ARGS
