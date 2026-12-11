@@ -356,6 +356,19 @@ impl<'a> PackageBuilder<'a> {
                 dep,
             ) {
                 Ok(&p.id)
+            } else if let Some(p) = {
+                // A service of ANOTHER workspace (an app this one's package
+                // depends on, by path): the crate it names is a member of
+                // that workspace, not of this one, and is in the build
+                // because that app's package crate depends on it. It is
+                // taken only if exactly one crate of the build has the name.
+                let mut named = metadata.packages.values().filter(|p| &p.name == dep);
+                match (named.next(), named.next()) {
+                    (Some(p), None) => Some(*p),
+                    _ => None,
+                }
+            } {
+                Ok(&p.id)
             } else {
                 Err(anyhow!("{} is not a dependency of {}", dep, service.name))
             }
@@ -751,6 +764,19 @@ pub async fn build_packages(
     let mut extra_roots = Vec::new();
     for root in roots {
         if !all_crates.insert(*root) {
+            extra_roots.push(*root);
+        }
+    }
+    // A package whose services are crates of ANOTHER workspace (an app this
+    // one depends on, by path) is in the build only through its package
+    // crate. Cargo resolves features from the packages it is told to
+    // build, and does not find such a service unless its package crate is
+    // among them (it panics in its feature resolver instead of saying so).
+    // So a package crate that has a library is built too.
+    for root in roots {
+        let package = metadata.packages.get(root.repr.as_str()).unwrap();
+        let has_lib = package.targets.iter().any(|t| t.kind.iter().any(|k| k.to_string() == "lib" || k.to_string() == "rlib"));
+        if has_lib && !extra_roots.contains(root) {
             extra_roots.push(*root);
         }
     }
