@@ -976,15 +976,17 @@ pub fn load_snapshot(system_context: &Rc<SystemContext>, bytes: &[u8], notes: &m
 
 /// The program: opens (or creates) the database directory as the node
 /// does and loads the file (`-`: standard input) into it.
+///
+/// A load that fails leaves nothing of its own: a directory this call
+/// made is removed, and in a directory that was there before, what this
+/// call added to it is removed (a database that was in it is as it was:
+/// `load_snapshot`).
 pub fn load_snapshot_file(
     database: &std::path::Path,
     file: &str,
     artifacts: Option<&std::path::Path>,
     notes: &mut Vec<String>,
 ) -> Result<Loaded> {
-    use psinode_native::db::SharedDatabase;
-    use psinode_native::vm_engine::WasmCache;
-    use psinode_storage::{DatabaseConfig, OpenMode};
     let bytes = if file == "-" {
         read_input(file, std::io::stdin().lock())?
     } else {
@@ -993,6 +995,48 @@ pub fn load_snapshot_file(
             Err(_) => return refuse(format!("Failed to open {file}")),
         }
     };
+    // What was in the directory before; None: there was no directory.
+    let found: Option<Vec<std::ffi::OsString>> = database
+        .exists()
+        .then(|| entries_of(database));
+    let result = load_into(database, &bytes, artifacts, notes);
+    if result.is_err() {
+        match &found {
+            None => {
+                let _ = std::fs::remove_dir_all(database);
+            }
+            Some(found) => {
+                for name in entries_of(database) {
+                    if !found.contains(&name) {
+                        let path = database.join(&name);
+                        let _ = match std::fs::symlink_metadata(&path) {
+                            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path),
+                            _ => std::fs::remove_file(&path),
+                        };
+                    }
+                }
+            }
+        }
+    }
+    result
+}
+
+fn entries_of(directory: &std::path::Path) -> Vec<std::ffi::OsString> {
+    std::fs::read_dir(directory)
+        .map(|entries| entries.flatten().map(|entry| entry.file_name()).collect())
+        .unwrap_or_default()
+}
+
+/// The database is closed when this returns.
+fn load_into(
+    database: &std::path::Path,
+    bytes: &[u8],
+    artifacts: Option<&std::path::Path>,
+    notes: &mut Vec<String>,
+) -> Result<Loaded> {
+    use psinode_native::db::SharedDatabase;
+    use psinode_native::vm_engine::WasmCache;
+    use psinode_storage::{DatabaseConfig, OpenMode};
     std::fs::create_dir_all(database).map_err(|e| Refused(format!("{}: {e}", database.display())))?;
     let config = DatabaseConfig::with_sizes(32 * 1024 * 1024);
     let shared = SharedDatabase::open(database, &config, OpenMode::Resize)
@@ -1000,7 +1044,7 @@ pub fn load_snapshot_file(
     let cache = artifacts.map(psizam::engine::ArtifactCache::in_directory);
     let wasm_cache = native(WasmCache::new(128, cache))?;
     let system_context = Rc::new(SystemContext::new(shared, wasm_cache));
-    load_snapshot(&system_context, &bytes, notes)
+    load_snapshot(&system_context, bytes, notes)
 }
 
 #[cfg(test)]

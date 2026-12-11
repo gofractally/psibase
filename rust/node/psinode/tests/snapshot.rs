@@ -500,6 +500,61 @@ fn a_file_whose_rows_do_not_match_its_checksum_is_refused() {
     assert_empty(dir.path(), system_context, &shared, "reduced fixture");
 }
 
+/// The program's load (`load_snapshot_file`): a load that fails leaves
+/// nothing of its own in the place it was given.
+#[test]
+fn a_failed_load_leaves_the_place_of_the_database_as_it_was_found() {
+    use psinode::load_snapshot::load_snapshot_file;
+    record_log();
+    let path = psinode_difftest::corpus::stored_fixtures().join("single/a.light.reduced.snapshot.gz");
+    let file = path.to_str().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+
+    // No directory before: none after.
+    let absent = scratch.path().join("absent");
+    let refused = load_snapshot_file(&absent, file, None, &mut Vec::new()).unwrap_err();
+    assert_eq!(refused.0, "Snapshot checksum failed");
+    assert!(!absent.exists(), "the directory the failed load made was left");
+
+    // The same with the artifacts where the program puts them.
+    let refused = load_snapshot_file(&absent, file, Some(&absent.join("native-aot-rs")), &mut Vec::new()).unwrap_err();
+    assert_eq!(refused.0, "Snapshot checksum failed");
+    assert!(!absent.exists(), "the directory the failed load made was left");
+
+    // An empty directory before: there after, and empty.
+    let empty = scratch.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let refused = load_snapshot_file(&empty, file, Some(&empty.join("native-aot-rs")), &mut Vec::new()).unwrap_err();
+    assert_eq!(refused.0, "Snapshot checksum failed");
+    assert!(empty.is_dir());
+    let left: Vec<_> = std::fs::read_dir(&empty).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert!(left.is_empty(), "the failed load left {left:?}");
+
+    // A new database before (no head): there after, as a new one.
+    let new = scratch.path().join("new");
+    drop(open(&new, OpenMode::CreateNew));
+    let refused = load_snapshot_file(&new, file, None, &mut Vec::new()).unwrap_err();
+    assert_eq!(refused.0, "Snapshot checksum failed");
+    let (system_context, shared) = open(&new, OpenMode::Resize);
+    assert_empty(&new, system_context, &shared, "a new database after a failed load");
+}
+
+/// The program's load of a good file makes the directory and the database
+/// in it has the file's head.
+#[test]
+fn a_load_into_a_directory_that_is_not_there_makes_it() {
+    use psinode::load_snapshot::load_snapshot_file;
+    let Some(corpus) = corpus() else { return };
+    record_log();
+    let path = corpus.join("single/a.light.snapshot");
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path().join("made");
+    let loaded = load_snapshot_file(&dir, path.to_str().unwrap(), None, &mut Vec::new()).unwrap();
+    let (system_context, _shared) = open(&dir, OpenMode::Resize);
+    let chain = ForkDb::new(system_context).unwrap();
+    assert_eq!(chain.get_head().blockNum, loaded.head.header.blockNum);
+}
+
 // ---- the transfer between peers ----
 
 struct Recording {
