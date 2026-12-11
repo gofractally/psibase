@@ -56,8 +56,9 @@ namespace psibase
    struct ProveKeyAnswer
    {
       /// 200: `body` is the JSON of a ProveKeyReply. 400 (the body is not
-      /// a request), 404 (no key: `noKeyForClaim`), 500 (the prover
-      /// failed): `body` is the reason, as text.
+      /// a request; one whose account has no name is none), 404 (no key:
+      /// `noKeyForClaim`), 500 (the prover failed): `body` is the reason,
+      /// as text.
       unsigned          status;
       std::vector<char> body;
    };

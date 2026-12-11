@@ -266,6 +266,15 @@ TEST_CASE("the proof of a candidate key is as the vector says and VerifyK1 takes
          CHECK(answer.status == 400);
          CHECK(!answer.body.empty());
       }
+      // An account without a name is no account: not a request, though the
+      // node holds the key (and not the 404 of a key that is not held)
+      answer = answerProveKey(*fromConfiguration, request("", claim));
+      CHECK(answer.status == 400);
+      CHECK(textOf(answer.body) == "AccountNumber: not an account name");
+      // (the text of any other name that is none)
+      answer = answerProveKey(*fromConfiguration, request("Alice", claim));
+      CHECK(answer.status == 400);
+      CHECK(textOf(answer.body) == "AccountNumber: not an account name");
       // A device that fails
       answer = answerProveKey(FailingProver{}, request("alice", claim));
       CHECK(answer.status == 500);
