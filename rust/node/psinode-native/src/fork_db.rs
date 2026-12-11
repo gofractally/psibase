@@ -1097,6 +1097,55 @@ fn execute_checked_block_state(
     result.map_err(|error| BlockFailure { error, traces })
 }
 
+/// Test only (the feature `test-faults`, which `psinode`'s `crash-points`
+/// turns on; a build without it has no trace of this): the store fails
+/// once, not for lack of room, at a named place of the fork database.
+/// `PSINODE_RS_STORE_FAULT=<where>:<n>`: the `n`th time the place `where`
+/// is reached. The places: `start` (a leader starts a block), `produce`
+/// (a leader finishes one), `execute` (a received block is executed),
+/// `signature-arrival` (the signature of a block that arrives),
+/// `signature-path` and `signature-settle` (those of blocks taken on
+/// their hash links: before a path is executed, and when catch-up ends).
+#[cfg(feature = "test-faults")]
+pub mod store_fault {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
+    static PLACE: Mutex<Option<String>> = Mutex::new(None);
+    static AT: AtomicU64 = AtomicU64::new(0);
+    static SEEN: AtomicU64 = AtomicU64::new(0);
+    pub fn arm(place: &str, n: u64) {
+        SEEN.store(0, Ordering::SeqCst);
+        AT.store(n, Ordering::SeqCst);
+        *PLACE.lock().unwrap() = Some(place.to_string());
+    }
+    pub fn arm_from_env() {
+        if let Ok(value) = std::env::var("PSINODE_RS_STORE_FAULT") {
+            if let Some((place, n)) = value.split_once(':') {
+                if let Ok(n) = n.parse() {
+                    arm(place, n);
+                }
+            }
+        }
+    }
+    pub(super) fn take(place: &str) -> super::Result<()> {
+        let mut armed = PLACE.lock().unwrap();
+        if armed.as_deref() == Some(place) && SEEN.fetch_add(1, Ordering::SeqCst) + 1 == AT.load(Ordering::SeqCst) {
+            *armed = None;
+            return Err(super::Error::Storage(format!("test fault: the store fails at {place}")));
+        }
+        Ok(())
+    }
+}
+
+/// The place `place` of [`store_fault`]; nothing in a build without the
+/// feature.
+#[inline(always)]
+fn store_fault_at(_place: &str) -> Result<()> {
+    #[cfg(feature = "test-faults")]
+    store_fault::take(_place)?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // ForkDb (`ForkDb.hpp:824-2374`), validation side
 // ---------------------------------------------------------------------------
@@ -1763,7 +1812,17 @@ impl ForkDb {
             if self.catch_up && self.follows && link_suffices(prev, &info) && of_the_past(&info) {
                 // not settled
             } else {
-                validate_block_signature(&self.system_context, prev, &info, &block.signature)?;
+                let checked = store_fault_at("signature-arrival")
+                    .and_then(|()| validate_block_signature(&self.system_context, prev, &info, &block.signature));
+                if let Err(e) = checked {
+                    // The store failed under the check, and not for lack
+                    // of room: nothing is known of the signature; the
+                    // node stops (`ForkDb::store_failed`).
+                    if matches!(e, Error::Storage(_)) {
+                        self.store_failed = Some((format!("{text}: its signature was not checked"), e.to_string()));
+                    }
+                    return Err(e);
+                }
                 self.signatures_verified += 1;
                 self.signature_settled.insert(id);
             }
@@ -2385,6 +2444,7 @@ impl ForkDb {
         let started = std::time::Instant::now();
         let result: Result<BlockHeaderState> = match &self.test_executor {
             _ if self.execute_block_fails.is_some() => Err(self.execute_block_fails.clone().expect("checked")),
+            _ if store_fault_at("execute").is_err() => Err(Error::Storage("test fault: the store fails at execute".to_string())),
             Some(executor) => executor(&prev_state, &stored.block).map(|revision| {
                 let mut state = state.clone();
                 // (a state a test made, of this block from here on: the
@@ -2558,7 +2618,9 @@ impl ForkDb {
                     stood_for.push(id);
                 } else {
                     let signature = &self.blocks[&id].block.signature;
-                    if let Err(e) = validate_block_signature(&self.system_context, prev, &state.info, signature) {
+                    if let Err(e) = store_fault_at("signature-path")
+                        .and_then(|()| validate_block_signature(&self.system_context, prev, &state.info, signature))
+                    {
                         log::warn!(target: "block", "{}: {e}", block_text(&state.info.header, &id));
                         // What was to be stood for by this block or what
                         // follows it is not settled.
@@ -2614,7 +2676,9 @@ impl ForkDb {
                     self.signatures_by_link += 1;
                 } else {
                     let signature = &self.blocks[id].block.signature;
-                    if let Err(e) = validate_block_signature(&self.system_context, prev, &state.info, signature) {
+                    if let Err(e) = store_fault_at("signature-settle")
+                        .and_then(|()| validate_block_signature(&self.system_context, prev, &state.info, signature))
+                    {
                         log::warn!(target: "block", "{}: {e}", block_text(&state.info.header, id));
                         match &e {
                             // Not a bad signature: the block goes (it is
@@ -4111,6 +4175,7 @@ impl ForkDb {
         if let Some(error) = &self.start_block_fails {
             return Err(error.clone());
         }
+        store_fault_at("start")?;
         let bc = BlockContext::new(
             &self.system_context,
             self.get_head_revision(),
@@ -4162,6 +4227,7 @@ impl ForkDb {
         }
         let finish_started = std::time::Instant::now();
         let result = (|| -> Result<BlockHeaderState> {
+            store_fault_at("produce")?;
             let head = self.head_state().clone();
             let producer = bc.current.borrow().header.producer;
             // If we're not a valid producer for the next block, then

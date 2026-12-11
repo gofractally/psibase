@@ -623,7 +623,9 @@ set_tests_properties(rust-node-live-mounts PROPERTIES
 # the unix socket in its directory, nothing on TCP.
 # psinode/live/delta_join_live.py: one producer and joiners (killed part
 # way, far behind, a wrong trusted block, a changed byte), a producer that
-# joins, three and seven BFT producers. Its scratch directory is in <build>/rust-node-work
+# joins, three and seven BFT producers; and phase `s`, a node whose store
+# fails under it (PSINODE_RS_STORE_FAULT, the test build's `crash-points`)
+# stops with status 1 and starts again. Its scratch directory is in <build>/rust-node-work
 # and removed when it ends; the nodes' logs are kept in
 # ${CMAKE_BINARY_DIR}/rust-node-live/delta-join when it fails.
 add_test(

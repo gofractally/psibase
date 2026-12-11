@@ -720,6 +720,9 @@ impl Http {
         // Test only (`crash-points`): PSINODE_RS_RUN_FAULT.
         #[cfg(feature = "crash-points")]
         psinode_http::run_pool::fault::arm_from_env();
+        // Test only (`crash-points`): PSINODE_RS_STORE_FAULT.
+        #[cfg(feature = "crash-points")]
+        psinode_native::fork_db::store_fault::arm_from_env();
         if options.service_threads == 0 {
             // The C++ node with 0 makes no thread for the run queue and
             // never runs a posted run (no pushed transaction is ever

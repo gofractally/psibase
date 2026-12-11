@@ -1364,7 +1364,11 @@ What is promised of the log and the status for kinds 3 to 6:
 A block whose signature cannot be checked for one of these causes when it
 is inserted in catch-up (`settle_signatures`) is dropped without a mark,
 as one the store had no room for is: it comes again from a peer. For kind
-2 the node stops there too.
+2 the node stops there too, and also when the store fails under the check
+of the signature of a block as it arrives (`insert`; `block N ID: its
+signature was not checked`). (Kinds 3 to 5 at arrival are as they were:
+the block is not taken, and the error goes to the caller as that of any
+block that is not taken does. Not classified here.)
 
 **What a C++ node takes from this:** the classification (a failure of
 its own while it executes a received block is never `invalid`), the two
@@ -1384,8 +1388,24 @@ and `cft::a_follower_whose_store_fails_under_a_block_names_it_for_the_stop`.
 `consensus_sim` also has the leader whose store fails at the start of a
 block
 (`cft::a_leader_whose_store_fails_at_the_start_of_a_block_names_it_for_the_stop`).
-Not tested: the node's exit itself after a store failure (the run loop),
-the producer's stop, and the two signature paths.
+
+The stop itself, on real nodes: `psinode/live/delta_join_live.py`, phase
+`s` (ctest `rust-node-live-delta-join`). The store is made to fail once
+at a named place by `PSINODE_RS_STORE_FAULT=<place>:<n>`
+(`fork_db::store_fault`; compiled only with psinode-native's feature
+`test-faults`, which psinode's `crash-points` turns on, as the CI's test
+build of the node has): under a node that follows while it executes a
+block, while it checks the signature of a block that arrives, and while
+it checks those of blocks taken on their hash links (two places: when
+catch-up ends, which the runs made reached, and before a path is
+executed, which they did not; the script says which were reached and
+asks for one of the two); under a producer while it finishes a block and
+while it starts one. Each time: the
+critical line, the final line, exit status 1, and the node started again
+on the same directory follows or produces with the other node's state.
+Not tested: a store that fails under an index thread's write on a real
+node (the fault places are on the chain thread), and kinds 3 to 6 on a
+real node.
 
 ### Trial runs, records and the budget (steps C and D)
 

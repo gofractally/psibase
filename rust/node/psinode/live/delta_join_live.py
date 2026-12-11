@@ -40,8 +40,20 @@ are on one chain with one producer, e and f boot chains of their own):
      follows; then seven producers (BFT): an eighth node joins by deltas
      under load and follows; every node has the same set at every
      checkpoint it has made
+  s  a node whose store fails stops (psinode-native/INDEX-THREADS.md, "A
+     node's own failure: the closed list"). One producer and a node that
+     follows, on a chain of their own. The store is made to fail once,
+     not for lack of room, by PSINODE_RS_STORE_FAULT (a node built with
+     `crash-points`): under the node that follows while it executes a
+     received block, while it checks the signature of a block that
+     arrives, and while it checks those of blocks it took on their hash
+     links after being left behind; under the producer while it finishes
+     a block and while it starts one. Each time: one critical line that
+     names the block and the error, the final line, exit status 1; the
+     node started again on the same directory follows or produces, and
+     the two have one state
 
-  delta_join_live.py --build <cmake build dir> --psinode-rs <binary> --work <empty dir> [--phases a,b,c,d,e,f]
+  delta_join_live.py --build <cmake build dir> --psinode-rs <binary> --work <empty dir> [--phases a,b,c,d,e,f,s]
 
 The build directory gives `rust/release/psibase` and
 `share/psibase/packages`. Nothing listens on TCP: every node is reached
@@ -161,6 +173,8 @@ class Live:
         self.load_target = None
         self.times = []
         self.packages = ['Minimal', 'Explorer', 'TestUsers']
+        # phase s: the places of PSINODE_RS_STORE_FAULT that were reached
+        self.reached = []
 
     # ---- reporting ----
     def check(self, ok, text):
@@ -708,6 +722,77 @@ class Live:
         self.end_load()
         self.stop_all()
 
+    # ---- phase s: the store fails under a node ----
+    def store_fails(self, node, place, n, words, limit=180, optional=False):
+        """Starts `node` (stopped) with the store failing at the `n`th
+        time `place` is reached, and checks the stop. Leaves the node
+        stopped. Whether the place was reached."""
+        what = 's (%s, %s): %s' % (node.name, place, words)
+        node.spawn(env={'PSINODE_RS_STORE_FAULT': '%s:%d' % (place, n)})
+        try:
+            status = node.child.wait(limit)
+        except subprocess.TimeoutExpired:
+            node.stop()
+            if optional:
+                self.note('%s: the place was not reached in %d s' % (what, limit))
+            else:
+                self.check(False, '%s: the node did not stop in %d s: %s' % (what, limit, node.log_tail()))
+            return False
+        node.child = None
+        text = node.log_text()
+        line = re.findall(r'^.*The store failed \(test fault: the store fails at %s\); (block \d+[ 0-9A-Fa-f]*: %s)\. Stopping: a node whose store fails does not go on\.$'
+                          % (re.escape(place), re.escape(words)), text, re.M)
+        critical = [l for l in text.splitlines() if 'The store failed (' in l]
+        self.check(len(line) == 1 and len(critical) == 1 and re.search(r'critical', critical[0], re.I) is not None,
+                   '%s: one line at severity critical names the block and the error: %s' % (what, line[0] if line else critical or node.log_tail()))
+        # (after it the log has only what the stop itself reports)
+        final = [l for l in text.splitlines() if 'critical' in l.lower()][-1:]
+        self.check(bool(final) and 'Stopped because the store failed; see the error above' in final[0] and final[0] in text.strip().splitlines()[-3:],
+                   '%s: the last critical line, at the end of the log, says why it stopped: %s' % (what, final[0][-120:] if final else node.log_tail(2)))
+        self.check(status == 1, '%s: exit status 1 (it was %s)' % (what, status))
+        self.check('panicked' not in text, '%s: nothing panicked' % what)
+        return True
+
+    def phase_s(self):
+        print('--- s: a node whose store fails stops, and starts again on its directory', flush=True)
+        self.chain('store')
+        a = self.node('a', producer=True).start()
+        self.boot(a)
+        b = self.node('b', peers=[a.socket]).start()
+        self.follows(b, a, 's: before any failure')
+
+        def again(node, what):
+            node.start()
+            at = a.head()[0]
+            wait('a produces', lambda: a.head()[0] >= at + 3, limit=120)
+            self.follows(b, a, 's (%s): started again on its directory' % what)
+            self.check(not self.logged_any(node, 'The store failed ('), 's (%s): the start after it has no such line' % what)
+
+        # the node that follows
+        for place, n, words, behind in [('execute', 3, 'not executed', 0),
+                                        ('signature-arrival', 3, 'its signature was not checked', 0),
+                                        ('signature-path', 1, 'its signature was not checked', 25),
+                                        ('signature-settle', 1, 'its signature was not checked', 25)]:
+            b.stop()
+            if behind:
+                # (blocks older than 10 s are taken on their hash links)
+                time.sleep(behind)
+            # (a node left behind may settle all it took in one of the
+            # two places only: the other is then not reached, and said)
+            if self.store_fails(b, place, n, words, limit=60 if behind else 180, optional=bool(behind)):
+                self.reached.append(place)
+            again(b, place)
+        self.check('signature-path' in self.reached or 'signature-settle' in self.reached,
+                   's: the store failed under a signature check of blocks taken on their hash links (reached: %s)' % self.reached)
+        # the producer
+        for place, n, words in [('produce', 3, 'not produced'), ('start', 3, 'not started')]:
+            a.stop()
+            self.store_fails(a, place, n, words)
+            again(a, place)
+
+    def logged_any(self, node, words):
+        return words in node.log_text()
+
     # ---- phase f: BFT ----
     def phase_f(self):
         print('--- f: three, then seven producers (BFT)', flush=True)
@@ -778,7 +863,7 @@ def main():
     parser.add_argument('--psinode-rs', required=True)
     parser.add_argument('--work', required=True)
     parser.add_argument('--keep', action='store_true', help='keep the node directories after a run that passed')
-    parser.add_argument('--phases', default='a,b,c,d,e,f')
+    parser.add_argument('--phases', default='a,b,c,d,e,f,s')
     parser.add_argument('--pythonpath', default=os.path.join(ROOT, 'external', 'psio', 'python', 'src'),
                         help="where PSIO's Python package is")
     # bytes a block: small, so that merges take their place some
@@ -800,7 +885,7 @@ def main():
         raise KeyboardInterrupt()
     signal.signal(signal.SIGTERM, bail)
     try:
-        for group, run in [('abcd', lambda: live.single(phases)), ('e', live.phase_e), ('f', live.phase_f), ('g', live.phase_g)]:
+        for group, run in [('abcd', lambda: live.single(phases)), ('e', live.phase_e), ('f', live.phase_f), ('g', live.phase_g), ('s', live.phase_s)]:
             if not any(p in group for p in phases):
                 continue
             try:
