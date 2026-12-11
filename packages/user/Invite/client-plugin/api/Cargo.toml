@@ -1,0 +1,11 @@
+[package]
+name = "invite-client-api"
+description = "The interface of the invite service's client plugin: what a gift invite takes, the invites the user made, and making, cancelling and reclaiming one"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }

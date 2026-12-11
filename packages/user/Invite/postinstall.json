@@ -1,0 +1,10 @@
+[
+    {
+        "sender": "invite",
+        "service": "http",
+        "method": "setPublic",
+        "data": {
+            "isPublic": true
+        }
+    }
+]

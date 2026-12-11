@@ -39,7 +39,7 @@ namespace UserService
       class Invite : public psibase::Service
       {
         public:
-         using Tables = psibase::ServiceTables<InviteTable, InitTable>;
+         using Tables = psibase::ServiceTables<InviteTable, InitTable, GiftTable>;
 
          static constexpr auto service = SystemService::Accounts::inviteService;
 
@@ -57,6 +57,12 @@ namespace UserService
          /// `invite.<inviter>.<kindHeld>.<tag of the invite id>`. Only this service
          /// moves it.
          static constexpr std::uint8_t kindHeld = UserService::Tokens::Kind::firstFree + 1;
+
+         /// The `favor` service's unit, in which a gift invite's favor is recorded
+         /// (8 decimal places; the denomination is favor's own choice, `PSI`),
+         /// and the most favor records as one amount (its `MAX_AMOUNT`).
+         static constexpr std::uint8_t     favorDecimals = 8;
+         static constexpr std::uint64_t    favorMax      = 9'000'000'000'000'000ull;
 
          /// Publishes this service's offers for the two escrow types in the token
          /// resources are billed in, so that an inviter's transfer into their
@@ -92,9 +98,54 @@ namespace UserService
                                bool                  useHooks,
                                UserService::Quantity resources);
 
+         /// Creates an invite that makes ONE account and funds it: a favor the
+         /// sender shows the new account. Returns the invite's id.
+         ///
+         /// - `inviteId`, `payload`: as for `createInvite`
+         /// - `fuel`: what the new account is given as fuel (`vserver.<account>.fuel`),
+         ///   all of it, however much a standard buffer costs at the time
+         /// - `gift`: what the new account is given to spend. It WAITS for the
+         ///   account, as every payment to an account that has not accepted the
+         ///   token does (`tokens`: nothing lands in a balance without the account's
+         ///   own act): the account accepts the token and takes it, its own two
+         ///   actions, which its fuel pays for.
+         ///
+         /// Both are in the token resources are billed in, and both are taken now
+         /// from the sender's deposit with this service (`kindDeposit`), with what
+         /// the transaction that creates the account is expected to cost
+         /// (`getGiftCost`): the deposit must hold `fuel + gift + getGiftCost()`.
+         ///
+         /// When the invite is used, the `favor` service records the favor shown:
+         /// `fuel + gift` in the sender's favor on a line between the two, in its
+         /// denomination `PSI`. It is an accounting of good will, which nothing
+         /// enforces. An invite nobody used gives `fuel + gift` back to
+         /// the sender's deposit: when the sender deletes it (`delInvite`), or,
+         /// once it has expired (a week), when anybody sends `reclaim`. What was
+         /// set aside for the creating transaction is not given back: it is the
+         /// fuel of the invite's credential, which the billing service keeps.
+         ///
+         /// The record of it (`getGift`) is public and holds no secret.
+         uint32_t giftInvite(uint32_t              inviteId,
+                             std::vector<uint8_t>  payload,
+                             UserService::Quantity fuel,
+                             UserService::Quantity gift);
+
+         /// What `giftInvite` takes from the deposit beyond `fuel + gift`: the fuel
+         /// of the invite's credential, which pays for the transaction that creates
+         /// the account. Nothing where billing is off.
+         Quantity getGiftCost();
+
          /// Called by an invite credential (not a user account) to create the specified
-         /// account. The new account is authorized by the specified public key.
+         /// account. The new account is authorized by the specified public key,
+         /// which is both its owner key and its active key.
          void createAccount(psibase::AccountNumber account, Spki accountKey);
+
+         /// `createAccount` for an account with an owner key and an active key,
+         /// each with the sequence value it was derived with: the account a
+         /// sign-up makes (`auth-sig::newAccount`). Called by an invite credential.
+         void newAccount(psibase::AccountNumber              account,
+                         SystemService::AuthSig::KeySpec     owner,
+                         SystemService::AuthSig::KeySpec     active);
 
          /// The sender accepts an invite.
          /// Calling this action also requires that the sender authorizes the transaction with the
@@ -108,6 +159,28 @@ namespace UserService
          /// creator's deposit with this service.
          /// The return value contains the refund quantity.
          Quantity delInvite(uint32_t inviteId);
+
+         /// Returns to the inviter's deposit what an EXPIRED invite still holds, and
+         /// deletes the invite: `delInvite`, for anybody, once the invite can no
+         /// longer be used. The return value contains the refund quantity.
+         Quantity reclaim(uint32_t inviteId);
+
+         /// The terms of a gift invite and what became of it; nothing for an id
+         /// that never was one. Public: it holds no secret.
+         std::optional<GiftRecord> getGift(uint32_t inviteId);
+
+         /// The gift invites `inviter` made, whatever became of them, by id:
+         /// at most `limit` (and never more than 100) of those whose id is
+         /// above `after`. Public, as `getGift` is.
+         std::vector<GiftRecord> getGifts(psibase::AccountNumber inviter,
+                                          std::optional<uint32_t> after,
+                                          uint16_t                limit);
+
+         /// What `inviter`'s deposit with this service holds (`kindDeposit`), in
+         /// the token resources are billed in: what its next invite can draw
+         /// on, and where an unused invite's funds come back to. Nothing where
+         /// there is no such token. For this service's own query service.
+         Quantity getDeposit(psibase::AccountNumber inviter);
 
          /// Called synchronously by other services to retrieve the specified invite record
          std::optional<InviteRecord> getInvite(uint32_t inviteId);
@@ -132,9 +205,16 @@ namespace UserService
          method(openDeposits),
          method(getInvCost, numAccounts),
          method(createInvite, inviteId, payload, numAccounts, useHooks, resources),
+         method(giftInvite, inviteId, payload, fuel, gift),
+         method(getGiftCost),
          method(createAccount, account, accountKey),
+         method(newAccount, account, owner, active),
          method(accept, inviteId),
          method(delInvite, inviteId),
+         method(reclaim, inviteId),
+         method(getGift, inviteId),
+         method(getGifts, inviter, after, limit),
+         method(getDeposit, inviter),
          method(getInvite, inviteId),
          method(getExpDate, inviteId),
       );

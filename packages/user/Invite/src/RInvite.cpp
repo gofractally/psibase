@@ -1,4 +1,5 @@
 #include <psibase/psibase.hpp>
+#include <psibase/serveSite.hpp>
 #include <services/system/AuthSig.hpp>
 #include <services/system/Credentials.hpp>
 #include <services/system/VirtualServer.hpp>
@@ -8,6 +9,8 @@
 #include "psibase/Rpc.hpp"
 #include "psibase/serveGraphQL.hpp"
 #include "psibase/time.hpp"
+#include "psibase/nativeTables.hpp"
+#include "psibase/webServices.hpp"
 
 namespace UserService
 {
@@ -126,13 +129,42 @@ namespace UserService
       {
         public:
          static constexpr auto service = AccountNumber("invite+1");
+         /// Answers this service's pql requests
+         static constexpr auto pqlService = AccountNumber("invite+2");
 
          auto serveSys(HttpRequest request) -> std::optional<HttpReply>
          {
+            // The Rust service on `invite+2` (packages/user/Invite/query-service)
+            // answers two things for `invite`'s host. The pql door (`POST /pql`,
+            // `GET /pql-schema`): pql is served by `psibase::serve_pql`, which
+            // C++ does not have; no query is parsed or answered here. And an
+            // invite's own address, `/i/<id>` with everything under `/i/`:
+            // the page a link opens and the picture a preview shows, both
+            // made from the invite's record.
+            auto path = request.path();
+            if (path == "/pql" || path == "/pql-schema" || path.starts_with("/i/"))
+            {
+               if (!Native::tables(KvMode::read).open<CodeTable>().get(pqlService))
+                  return std::nullopt;
+               return Actor<ServerInterface>{service, pqlService}.serveSys(std::move(request),
+                                                                           std::nullopt, std::nullopt);
+            }
+
             if (auto result = serveSimpleUI<Invite, false>(request))
                return result;
 
             if (auto result = serveGraphQL(request, Query{}))
+               return result;
+
+            // The app's site (its page, the accept page's script and style,
+            // its client plugin and terminal view) is kept in Files: the
+            // folder `site` of this account's files (packages/user/Ipfs/
+            // SITES.md). An account with a server of its own names its
+            // folder itself, here. (Until 2026-12-10 the site was in
+            // `sites`, which is deprecated; http still asks `sites` after
+            // this server, so a chain whose package is from before that
+            // keeps its pages.)
+            if (auto result = serveSite(request, "site"))
                return result;
 
             return std::nullopt;
