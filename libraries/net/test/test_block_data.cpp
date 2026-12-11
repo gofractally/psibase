@@ -16,6 +16,7 @@
 //   the_row_of_a_block_that_ends_a_change_is_kept
 //   verified_data_replaces_the_row_and_reports_only_a_row_that_does_not_verify
 //   a_row_the_node_verified_is_not_checked_again
+//   the_row_of_the_block_that_becomes_irreversible_now_is_settled_before_its_record
 // and the check at start, which has no test there; and the node's own
 // count of a block's commits, which goes the way verified data goes.
 //
@@ -640,6 +641,65 @@ TEST_CASE("a row the node verified is not checked again", "[block-data]")
       CHECK(chain.lightRecord(DbId::blockConfirm, num) == confirm(num, {"b", "c", "d"}));
    }
    CHECK(chain.lightRecordErrors() == 0);
+}
+
+// A block's confirm is in its light record only from a row that passed
+// the check: the row under the block that becomes irreversible in THIS
+// commit is settled before the record is written. Here a row the node
+// did not verify (as one from before a restart) lies under block 5 when
+// block 5 becomes irreversible, and nothing replaces it on the way. The
+// twin of
+// the_row_of_the_block_that_becomes_irreversible_now_is_settled_before_its_record.
+TEST_CASE("the row of the block that becomes irreversible now is settled before its record",
+          "[block-data]")
+{
+   TEST_START(logger);
+   {
+      Block4AtTheHead f;
+      auto&           node   = f.node;
+      auto&           chain  = node.nodes[0].chain();
+      auto            block5 = makeBlock(*f.block4, "b", 5);
+      node.send(block5);
+      REQUIRE(chain.get_head_state()->blockId() == block5.id());
+      REQUIRE(chain.commit_index() == 3);
+      const auto planted = confirm(5, {"b"});
+      chain.setBlockData(block5.id(), std::vector<char>{planted});
+      REQUIRE(chain.commit(5));
+      REQUIRE(chain.commit_index() == 5);
+      // (the record of block 5 does not have the row that was planted)
+      CHECK(!chain.lightRecord(DbId::blockConfirm, 5).has_value());
+      CHECK(!chain.getBlockData(block5.id()).has_value());
+      CHECK(chain.blockDataRemoved() == 1);
+      CHECK(chain.blockDataReplaced() == 0);
+      CHECK(chain.lightRecordErrors() == 0);
+   }
+   // And a row that passes is in the record, checked once.
+   {
+      Block4AtTheHead f;
+      auto&           node   = f.node;
+      auto&           chain  = node.nodes[0].chain();
+      auto            block5 = makeBlock(*f.block4, "b", 5);
+      node.send(block5);
+      REQUIRE(chain.get_head_state()->blockId() == block5.id());
+      const auto good = confirm(5, {"b", "c", "d"});
+      chain.setBlockData(block5.id(), std::vector<char>{good});
+      const auto before = chain.blockDataChecks();
+      REQUIRE(chain.commit(5));
+      CHECK(chain.lightRecord(DbId::blockConfirm, 5) == good);
+      auto block6 = makeBlock(block5, "b", 5);
+      node.send(block6);
+      auto block7 =
+          makeBlock(block6, "b", 5, BlockConfirm{6, by({"b", "c", "d"}), std::nullopt});
+      node.send(block7);
+      REQUIRE(chain.get_head_state()->blockId() == block7.id());
+      CHECK(chain.commit_index() == 6);
+      CHECK(chain.getBlockData(block5.id()) == good);
+      // (checks of the row of block 5)
+      CHECK(chain.blockDataChecks() - before == 1);
+      CHECK(chain.blockDataRemoved() == 0);
+      CHECK(chain.blockDataReplaced() == 0);
+      CHECK(chain.lightRecordErrors() == 0);
+   }
 }
 
 // ---- the consensus data a block arrives with (gofractally/psibase#2504) ----

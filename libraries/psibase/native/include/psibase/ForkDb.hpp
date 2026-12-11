@@ -2315,8 +2315,9 @@ namespace psibase
          {
             auto id    = get_block_id(i);
             auto state = get_state(id);
-            // The block's stored consensus data is settled before its
-            // records are written from it.
+            // The block's stored consensus data is settled (for the
+            // block that was irreversible already it was, when it became
+            // so, below: a row that stands is not checked again).
             settleBlockData(state);
             // C8: the set a block reveals is attested when the block is
             // irreversible
@@ -2329,7 +2330,16 @@ namespace psibase
          for (auto i = commitIndex + 1; i <= newCommitIndex; ++i)
          {
             if (auto state = get_state(get_block_id(i)))
+            {
+               // The row of the block that becomes irreversible now is
+               // settled before the block's record is written: a record
+               // has a confirm only from a row that passed the check
+               // (recordIrreversible). (The blocks before it were settled
+               // above.)
+               if (i == newCommitIndex)
+                  settleBlockData(state);
                recordIrreversible(state);
+            }
          }
          if (newCommitIndex != commitIndex)
          {
@@ -2719,7 +2729,14 @@ namespace psibase
                putLightRecord(DbId::firstBlock, num, lightHeaderOfState(state));
             if (state->producers->algorithm == ConsensusAlgorithm::bft)
             {
-               if (auto confirm = getBlockData(state->blockId()))
+               // A confirm is taken only from a row that is settled
+               // (settleBlockData, called for this block before this):
+               // data this node verified in this run, or a row that
+               // passed the check. A row that did not is gone.
+               std::optional<std::vector<char>> confirm;
+               if (verifiedBlockData.contains(state->blockId()))
+                  confirm = getBlockData(state->blockId());
+               if (confirm)
                {
                   if (confirmBlockNum(*confirm) == num)
                   {
