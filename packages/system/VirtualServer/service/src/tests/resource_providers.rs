@@ -56,7 +56,7 @@ fn register_and_query_resource_provider(chain: psibase::Chain) -> Result<(), psi
     let auth = Claim::default();
 
     producers::Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
-        .regCandidate("https://prod.example.com".into(), auth.clone())
+        .regCandidate("https://prod.example.com".into(), auth.clone(), vec![])
         .get()?;
 
     let portal = account!("x-portal");
@@ -99,7 +99,7 @@ fn register_and_query_resource_provider(chain: psibase::Chain) -> Result<(), psi
     let alice = account!("alice");
     chain.new_account(alice)?;
     producers::Wrapper::push_from(&chain, alice)
-        .regCandidate("https://alice.example.com".into(), auth)
+        .regCandidate("https://alice.example.com".into(), auth, vec![])
         .get()?;
     assert_error(
         Wrapper::push_from(&chain, alice).reg_res_provider(portal, vec!["USD".into()]),
@@ -109,7 +109,7 @@ fn register_and_query_resource_provider(chain: psibase::Chain) -> Result<(), psi
     // Inactive producer remains in the query with activeInfraProvider=false
     chain.new_account(account!("prod2"))?;
     producers::Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
-        .regCandidate("https://prod.example.com".into(), Claim::default())
+        .regCandidate("https://prod.example.com".into(), Claim::default(), vec![])
         .get()?;
     Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
         .reg_res_provider(portal, vec!["USD".into()])

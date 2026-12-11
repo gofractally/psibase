@@ -31,6 +31,10 @@ mod service {
         /// (`regFinality`). Its proof of possession was checked when it
         /// was registered.
         pub finality: Option<Claim>,
+        /// Whether the account has shown that it holds the key of `claim`
+        /// (`regCandidate`, gofractally/psibase#2484). False only for a
+        /// candidate with no key (the empty claim).
+        pub proven: bool,
     }
 
     #[action]
@@ -48,8 +52,36 @@ mod service {
         unimplemented!();
     }
 
+    /// Adds the candidate `name` to the producers, with the key it has
+    /// proven and the finality key it has registered, as they are when the
+    /// action runs. Sent by this service's own account: proposed and voted
+    /// like any action of the producers. It changes the set that is
+    /// current when it runs, so two open proposals do not undo each other.
+    /// For an account that is a producer already it replaces the
+    /// producer's keys by the ones registered since.
     #[action]
-    fn regCandidate(endpoint: String, claim: Claim) {
+    fn addProducer(name: AccountNumber) {
+        unimplemented!();
+    }
+
+    /// Removes `name` from the producers; the others stay as they are when
+    /// the action runs. Sent by this service's own account. The last
+    /// producer cannot be removed.
+    #[action]
+    fn removeProducer(name: AccountNumber) {
+        unimplemented!();
+    }
+
+    /// Registers the sender as a candidate, or replaces its registration.
+    /// `proof` is the signature, by the key of `claim`, of
+    /// sha256("psibase:candidate-key:v1" ‖ the sender's number as 8 bytes,
+    /// least significant first ‖ PSSZ(claim)), in the form the claim's
+    /// verify service takes; that service checks it here. A node that
+    /// holds the key makes it (`psibase prove-key`). Registering the same
+    /// claim again needs no proof; a candidate with no key (the empty
+    /// claim) gives none.
+    #[action]
+    fn regCandidate(endpoint: String, claim: Claim, proof: Vec<u8>) {
         unimplemented!();
     }
 

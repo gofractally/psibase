@@ -9,7 +9,9 @@
 #include <services/system/SetCode.hpp>
 #include <services/system/StagedTx.hpp>
 #include <services/system/VerifyBls.hpp>
+#include <services/system/VerifyBr1.hpp>
 #include <services/system/VerifyK1.hpp>
+#include <services/system/VerifyR1.hpp>
 #include <services/user/Nft.hpp>
 
 using namespace SystemService;
@@ -412,10 +414,10 @@ TEST_CASE("Producers: finality keys and the aggregated proof")
 
    // ---- Registering
    CHECK(reg(dana, 0).failed("Not a registered candidate"));
-   REQUIRE(dana.to<Producers>().regCandidate(std::string{"https://dana"}, Claim{}).succeeded());
-   REQUIRE(elena.to<Producers>().regCandidate(std::string{"https://elena"}, Claim{}).succeeded());
-   REQUIRE(frank.to<Producers>().regCandidate(std::string{"https://frank"}, Claim{}).succeeded());
-   REQUIRE(gary.to<Producers>().regCandidate(std::string{"https://gary"}, Claim{}).succeeded());
+   REQUIRE(dana.to<Producers>().regCandidate(std::string{"https://dana"}, Claim{}, none).succeeded());
+   REQUIRE(elena.to<Producers>().regCandidate(std::string{"https://elena"}, Claim{}, none).succeeded());
+   REQUIRE(frank.to<Producers>().regCandidate(std::string{"https://frank"}, Claim{}, none).succeeded());
+   REQUIRE(gary.to<Producers>().regCandidate(std::string{"https://gary"}, Claim{}, none).succeeded());
 
    // Another key's proof, no proof
    CHECK(dana.to<Producers>()
@@ -434,7 +436,7 @@ TEST_CASE("Producers: finality keys and the aggregated proof")
    REQUIRE(reg(elena, 1).succeeded());
    CHECK(registered(dana) == keys[0].claim);
    // Registering as a candidate again keeps it
-   REQUIRE(dana.to<Producers>().regCandidate(std::string{"https://dana.example"}, Claim{}).succeeded());
+   REQUIRE(dana.to<Producers>().regCandidate(std::string{"https://dana.example"}, Claim{}, none).succeeded());
    CHECK(registered(dana) == keys[0].claim);
 
    // ---- A proof is for one account, and a key has one holder
@@ -509,7 +511,7 @@ TEST_CASE("Producers: finality keys and the aggregated proof")
    // The key she left is still hers in the consensus: nobody else takes it
    // (gary has a proof of his own for it), until the producers are set
    // again without it.
-   REQUIRE(gary.to<Producers>().regCandidate(std::string{"https://gary"}, Claim{}).succeeded());
+   REQUIRE(gary.to<Producers>().regCandidate(std::string{"https://gary"}, Claim{}, none).succeeded());
    CHECK(reg(gary, 0).failed("Finality key is still the key of producer dana"));
    REQUIRE(producers.to<Producers>()
                .setProducers(std::vector<Producer>{prod(dana.id, keys[3].claim),
@@ -642,4 +644,424 @@ TEST_CASE("Producers: finality keys and the aggregated proof")
    t.startBlock();
    CHECK(!statusOf(t).consensus.current.aggregateFinality);
    CHECK(producersOf(statusOf(t).consensus.current) == two);
+}
+
+// A candidate's key is proven, and producers are voted in and out one at a
+// time (gofractally/psibase#2484).
+namespace
+{
+   std::vector<char> hexOf(const psio::json_value& document, std::string_view member)
+   {
+      return fromHex(*document.find(member)->as_string());
+   }
+
+   // The claim of a key pair, under the default verify service for the key
+   Claim claimOf(const KeyPair& keys)
+   {
+      const auto& spki = keys.first.data;
+      return Claim{*verifierFor(std::span<const unsigned char>{spki}),
+                   std::vector<char>(spki.begin(), spki.end())};
+   }
+
+   // What a node that holds the key answers to `psibase prove-key`: the
+   // key's signature of the digest made for the account and the claim.
+   std::vector<char> proofFor(AccountNumber account, const Claim& claim, const KeyPair& keys)
+   {
+      auto signature = AuthSig::sign(keys.second, Producers::candidateKeyDigest(account, claim));
+      return std::vector<char>(signature.begin(), signature.end());
+   }
+
+   bool isVerifyService(TestChain& t, AccountNumber service)
+   {
+      auto row = t.kvGet<CodeRow>(CodeRow::db, codeKey(service));
+      return row && (row->flags & CodeRow::isVerify);
+   }
+
+   std::vector<AccountNumber> names(const std::vector<Producer>& producers)
+   {
+      return producers | std::views::transform(&Producer::name) | std::ranges::to<std::vector>();
+   }
+
+   void settle(TestChain& t)
+   {
+      t.startBlock();
+      t.startBlock();
+      t.startBlock();
+      REQUIRE(!statusOf(t).consensus.next);
+   }
+}  // namespace
+
+TEST_CASE("Producers: a candidate's key is proven when it is registered")
+{
+   DefaultTestChain t;
+   auto             none  = std::vector<char>{};
+   auto             alice = t.from(t.addAccount("alice"_a));
+   auto             bob   = t.from(t.addAccount("bob"_a));
+   auto             dana  = t.from(t.addAccount("dana"_a));
+   auto             elena = t.from(t.addAccount("elena"_a));
+   auto registered        = [&](auto& who)
+   { return who.template to<Producers>().getCandidate(who.id).returnVal(); };
+
+   // ---- The bytes, as the node makes them. The vector is the node
+   // session's: doc/consensus/vectors/candidate-key.json at commit
+   // 5ac62029d of the branch claude/rs-sync (the Rust node's
+   // POST /native/admin/keys/prove), copied beside this test.
+   auto contents = readWholeFile("candidate-key.json");
+   auto vector = psio::from_ijson<psio::json_value>(std::string{contents.data(), contents.size()});
+   Claim claim{AccountNumber{*vector.find("claim")->find("service")->as_string()},
+               fromHex(*vector.find("claim")->find("rawData")->as_string())};
+   auto  account = AccountNumber{*vector.find("account")->as_string()};
+   auto  proof   = hexOf(vector, "proof");
+   REQUIRE(account == alice.id);
+   REQUIRE(claim.service == VerifyK1::service);
+   CHECK(Producers::candidateKeyTag == *vector.find("tag")->as_string());
+   CHECK(psio::to_pssz(claim) == hexOf(vector, "claimPacked"));
+   {
+      auto digest   = Producers::candidateKeyDigest(account, claim);
+      auto expected = hexOf(vector, "digest");
+      CHECK(std::vector<char>(digest.begin(), digest.end()) == expected);
+   }
+   REQUIRE(isVerifyService(t, VerifyK1::service));
+
+   // ---- Registering
+   // No proof; another signature; a proof made for another account
+   CHECK(alice.to<Producers>()
+             .regCandidate(std::string{"https://alice"}, claim, none)
+             .failed("signature invalid"));
+   {
+      auto other = proof;
+      other[5] ^= 1;
+      CHECK(alice.to<Producers>()
+                .regCandidate(std::string{"https://alice"}, claim, other)
+                .failed("signature invalid"));
+   }
+   CHECK(bob.to<Producers>()
+             .regCandidate(std::string{"https://bob"}, claim, proof)
+             .failed("signature invalid"));
+   // A service that verifies nothing, and one that does not exist
+   CHECK(alice.to<Producers>()
+             .regCandidate(std::string{"https://alice"}, Claim{Nft::service, claim.rawData}, proof)
+             .failed("cannot be used for block production"));
+   CHECK(alice.to<Producers>()
+             .regCandidate(std::string{"https://alice"}, Claim{"nosuch"_a, claim.rawData}, proof)
+             .failed("cannot be used for block production"));
+   CHECK(!registered(alice));
+   CHECK(!registered(bob));
+
+   // The proof of the vector, for the account of the vector
+   REQUIRE(alice.to<Producers>()
+               .regCandidate(std::string{"https://alice"}, claim, proof)
+               .succeeded());
+   REQUIRE(!!registered(alice));
+   CHECK(registered(alice)->claim == claim);
+   CHECK(registered(alice)->proven);
+
+   // The same key again, at another endpoint: nothing more to prove
+   REQUIRE(alice.to<Producers>()
+               .regCandidate(std::string{"https://alice.example"}, claim, none)
+               .succeeded());
+   CHECK(registered(alice)->endpoint == "https://alice.example");
+   CHECK(registered(alice)->proven);
+
+   // ---- No key
+   CHECK(bob.to<Producers>()
+             .regCandidate(std::string{"https://bob"}, Claim{}, proof)
+             .failed("has nothing to prove"));
+   REQUIRE(bob.to<Producers>().regCandidate(std::string{"https://bob"}, Claim{}, none).succeeded());
+   CHECK(!registered(bob)->proven);
+   // Giving the key up leaves nothing proven; taking it back needs the proof
+   REQUIRE(alice.to<Producers>()
+               .regCandidate(std::string{"https://alice"}, Claim{}, none)
+               .succeeded());
+   CHECK(!registered(alice)->proven);
+   CHECK(alice.to<Producers>()
+             .regCandidate(std::string{"https://alice"}, claim, none)
+             .failed("signature invalid"));
+   REQUIRE(alice.to<Producers>()
+               .regCandidate(std::string{"https://alice"}, claim, proof)
+               .succeeded());
+   CHECK(registered(alice)->proven);
+
+   // ---- The other verify services take the same digest: any 32 bytes,
+   // not only the hash of a transaction.
+   // secp256r1, by verify-r1
+   {
+      auto r1 = claimOf(dana_keys);
+      REQUIRE(r1.service == VerifyR1::service);
+      REQUIRE(isVerifyService(t, VerifyR1::service));
+      CHECK(dana.to<Producers>()
+                .regCandidate(std::string{"https://dana"}, r1, proofFor(elena.id, r1, dana_keys))
+                .failed("signature invalid"));
+      CHECK(dana.to<Producers>()
+                .regCandidate(std::string{"https://dana"}, r1, proofFor(dana.id, r1, elena_keys))
+                .failed("signature invalid"));
+      REQUIRE(dana.to<Producers>()
+                  .regCandidate(std::string{"https://dana"}, r1, proofFor(dana.id, r1, dana_keys))
+                  .succeeded());
+      CHECK(registered(dana)->proven);
+   }
+   // secp256r1, by verify-br1. The claim names the service, so its proof
+   // is another than the one for verify-r1.
+   {
+      auto br1    = claimOf(elena_keys);
+      br1.service = VerifyBr1::service;
+      if (!isVerifyService(t, VerifyBr1::service))
+      {
+         t.addService(VerifyBr1::service, "VerifyBr1.wasm");
+         REQUIRE(t.from(SetCode::service)
+                     .to<SetCode>()
+                     .setFlags(VerifyBr1::service, VerifyBr1::serviceFlags)
+                     .succeeded());
+      }
+      CHECK(elena.to<Producers>()
+                .regCandidate(std::string{"https://elena"}, br1,
+                              proofFor(elena.id, claimOf(elena_keys), elena_keys))
+                .failed("signature invalid"));
+      REQUIRE(elena.to<Producers>()
+                  .regCandidate(std::string{"https://elena"}, br1,
+                                proofFor(elena.id, br1, elena_keys))
+                  .succeeded());
+      CHECK(registered(elena)->proven);
+   }
+}
+
+TEST_CASE("Producers: only a candidate with a proven key is made a producer")
+{
+   DefaultTestChain t;
+   auto             none      = std::vector<char>{};
+   auto             dana      = t.from(t.addAccount("dana"_a));
+   auto             elena     = t.from(t.addAccount("elena"_a));
+   auto             frank     = t.from(t.addAccount("frank"_a));
+   auto             gary      = t.from(t.addAccount("gary"_a));
+   auto             rando     = t.from(t.addAccount("rando"_a));
+   auto             producers = t.from(Producers::service);
+   auto             kd        = claimOf(dana_keys);
+   auto             ke        = claimOf(elena_keys);
+   auto             kf        = claimOf(frank_keys);
+   auto             kg        = claimOf(gary_keys);
+
+   auto prod = [](AccountNumber name, Claim auth) { return Producer{.name = name, .auth = auth}; };
+   auto reg  = [&](auto& who, const Claim& claim, const KeyPair& keys)
+   {
+      return who.template to<Producers>().regCandidate(std::string{"https://example"}, claim,
+                                                       proofFor(who.id, claim, keys));
+   };
+   auto current = [&] { return producersOf(statusOf(t).consensus.current); };
+
+   REQUIRE(reg(dana, kd, dana_keys).succeeded());
+   REQUIRE(reg(elena, ke, elena_keys).succeeded());
+   REQUIRE(reg(frank, kf, frank_keys).succeeded());
+   t.startBlock();
+   t.startBlock();
+
+   // ---- The whole list (setProducers, setConsensus)
+   // A key that is not the candidate's
+   CHECK(producers.to<Producers>()
+             .setProducers(std::vector<Producer>{prod(dana.id, kd), prod(elena.id, kg)})
+             .failed("The key of elena is not one it registered with a proof"));
+   CHECK(producers.to<Producers>()
+             .setConsensus(ConsensusData{
+                 BftConsensus{.producers = {prod(dana.id, kd), prod(elena.id, kg)}}})
+             .failed("The key of elena is not one it registered with a proof"));
+   // An account that has not registered, with a key
+   CHECK(producers.to<Producers>()
+             .setProducers(std::vector<Producer>{prod(dana.id, kd), prod(gary.id, kg)})
+             .failed("The key of gary is not one it registered with a proof"));
+   // Two producers with one key: gary holds frank's key too, and has shown it
+   REQUIRE(reg(gary, kf, frank_keys).succeeded());
+   CHECK(producers.to<Producers>()
+             .setProducers(
+                 std::vector<Producer>{prod(dana.id, kd), prod(frank.id, kf), prod(gary.id, kf)})
+             .failed("Two producers have the same key"));
+   CHECK(producers.to<Producers>()
+             .setConsensus(ConsensusData{CftConsensus{
+                 .producers = {prod(dana.id, kd), prod(frank.id, kf), prod(gary.id, kf)}}})
+             .failed("Two producers have the same key"));
+   CHECK(!statusOf(t).consensus.next);
+
+   // Proven keys
+   auto three = std::vector<Producer>{prod(dana.id, kd), prod(elena.id, ke), prod(frank.id, kf)};
+   // One change at a time: in the block after the one that asked for a
+   // change, the change is pending.
+   t.setAutoBlockStart(false);
+   t.startBlock();
+   REQUIRE(producers.to<Producers>().setProducers(three).succeeded());
+   t.startBlock();
+   REQUIRE(!!statusOf(t).consensus.next);
+   CHECK(producers.to<Producers>().setProducers(three).failed("a change of consensus is pending"));
+   CHECK(producers.to<Producers>()
+             .setConsensus(ConsensusData{BftConsensus{.producers = three}})
+             .failed("a change of consensus is pending"));
+   CHECK(producers.to<Producers>().addProducer(gary.id).failed("a change of consensus is pending"));
+   CHECK(producers.to<Producers>().removeProducer(frank.id).failed(
+       "a change of consensus is pending"));
+   t.setAutoBlockStart(true);
+   settle(t);
+   CHECK(current() == three);
+
+
+   // A producer keeps the key the consensus has for it, whatever it has
+   // registered since: dana gives up her registration's key
+   REQUIRE(dana.to<Producers>().regCandidate(std::string{"https://dana"}, Claim{}, none).succeeded());
+   REQUIRE(producers.to<Producers>()
+               .setProducers(std::vector<Producer>{prod(dana.id, kd), prod(elena.id, ke)})
+               .succeeded());
+   settle(t);
+   // ... but no other key than that one
+   CHECK(producers.to<Producers>()
+             .setProducers(std::vector<Producer>{prod(dana.id, kg), prod(elena.id, ke)})
+             .failed("The key of dana is not one it registered with a proof"));
+   REQUIRE(reg(dana, kd, dana_keys).succeeded());
+
+   // ---- One at a time (addProducer, removeProducer)
+   CHECK(rando.to<Producers>().addProducer(frank.id).failed("sender must match service account"));
+   CHECK(rando.to<Producers>().removeProducer(elena.id).failed(
+       "sender must match service account"));
+   CHECK(producers.to<Producers>().addProducer(rando.id).failed("rando is not a registered candidate"));
+   CHECK(producers.to<Producers>().addProducer(elena.id).failed("elena is already a producer"));
+   CHECK(producers.to<Producers>().removeProducer(frank.id).failed("frank is not a producer"));
+   // Gary's proven key is frank's: fine while frank is out, and then not
+   // both of them
+   REQUIRE(producers.to<Producers>().addProducer(gary.id).succeeded());
+   settle(t);
+   CHECK(current() ==
+         std::vector<Producer>{prod(dana.id, kd), prod(elena.id, ke), prod(gary.id, kf)});
+   CHECK(producers.to<Producers>().addProducer(frank.id).failed("Two producers have the same key"));
+
+   // A producer's new key is voted in: gary proves his own, and the
+   // consensus has the old one until the producers add him again
+   REQUIRE(reg(gary, kg, gary_keys).succeeded());
+   CHECK(current()[2].auth == kf);
+   REQUIRE(producers.to<Producers>().addProducer(gary.id).succeeded());
+   settle(t);
+   CHECK(current() ==
+         std::vector<Producer>{prod(dana.id, kd), prod(elena.id, ke), prod(gary.id, kg)});
+   CHECK(producers.to<Producers>().addProducer(gary.id).failed("gary is already a producer"));
+
+   // Two changes asked for in one block: the second starts from the first
+   {
+      transactor<Producers> p{Producers::service, Producers::service};
+      auto trx = t.makeTransaction({p.addProducer(frank.id), p.removeProducer(elena.id)});
+      REQUIRE(!t.pushTransaction(trx).error);
+   }
+   settle(t);
+   CHECK(current() ==
+         std::vector<Producer>{prod(dana.id, kd), prod(gary.id, kg), prod(frank.id, kf)});
+
+   // The last producer stays
+   REQUIRE(producers.to<Producers>().removeProducer(gary.id).succeeded());
+   settle(t);
+   REQUIRE(producers.to<Producers>().removeProducer(frank.id).succeeded());
+   settle(t);
+   CHECK(producers.to<Producers>().removeProducer(dana.id).failed("The last producer cannot be removed"));
+
+   // ---- A verify service the consensus does not have yet
+   // Elena takes a key under a verify service installed in this block: she
+   // can prove it at once (the service runs), and cannot be voted in until
+   // the consensus has the service.
+   t.setAutoBlockStart(false);
+   t.startBlock();
+   t.addService("verify2"_a, "VerifyR1.wasm");
+   REQUIRE(t.from(SetCode::service)
+               .to<SetCode>()
+               .setFlags("verify2"_a, VerifyR1::serviceFlags)
+               .succeeded());
+   auto k2 = Claim{"verify2"_a, ke.rawData};
+   REQUIRE(reg(elena, k2, elena_keys).succeeded());
+   CHECK(producers.to<Producers>().addProducer(elena.id).failed(
+       "a producer's claim names a verify service the chain does not have yet"));
+   CHECK(producers.to<Producers>()
+             .setProducers(std::vector<Producer>{prod(dana.id, kd), prod(elena.id, k2)})
+             .failed("a producer's claim names a verify service the chain does not have yet"));
+   t.setAutoBlockStart(true);
+   settle(t);
+   REQUIRE(producers.to<Producers>().addProducer(elena.id).succeeded());
+   settle(t);
+   CHECK(current() == std::vector<Producer>{prod(dana.id, kd), prod(elena.id, k2)});
+}
+
+TEST_CASE("Producers: two open proposals do not undo each other")
+{
+   DefaultTestChain t;
+   auto             dana      = t.from(t.addAccount("dana"_a));
+   auto             elena     = t.from(t.addAccount("elena"_a));
+   auto             frank     = t.from(t.addAccount("frank"_a));
+   auto             gary      = t.from(t.addAccount("gary"_a));
+   auto             rando     = t.from(t.addAccount("rando"_a));
+   auto             producers = t.from(Producers::service);
+   auto             kd        = claimOf(dana_keys);
+   auto             ke        = claimOf(elena_keys);
+   auto             kf        = claimOf(frank_keys);
+   auto             kg        = claimOf(gary_keys);
+
+   auto prod = [](AccountNumber name, Claim auth) { return Producer{.name = name, .auth = auth}; };
+   auto reg  = [&](auto& who, const Claim& claim, const KeyPair& keys)
+   {
+      return who.template to<Producers>().regCandidate(std::string{"https://example"}, claim,
+                                                       proofFor(who.id, claim, keys));
+   };
+   auto current = [&] { return producersOf(statusOf(t).consensus.current); };
+
+   REQUIRE(reg(dana, kd, dana_keys).succeeded());
+   REQUIRE(reg(elena, ke, elena_keys).succeeded());
+   REQUIRE(reg(frank, kf, frank_keys).succeeded());
+   REQUIRE(reg(gary, kg, gary_keys).succeeded());
+   // The producers' accounts sign their votes
+   t.setAuth<AuthSig::AuthSig>(dana.id, dana_keys.first);
+   t.setAuth<AuthSig::AuthSig>(elena.id, elena_keys.first);
+   t.setAuth<AuthSig::AuthSig>(frank.id, frank_keys.first);
+   t.setAuth<AuthSig::AuthSig>(gary.id, gary_keys.first);
+   t.startBlock();
+   t.startBlock();
+
+   // Three producers; and, as on a chain that was booted, the account of
+   // the producers' service is the producers' own (more than half of them
+   // here, under CFT).
+   REQUIRE(producers.to<Producers>()
+               .setProducers(
+                   std::vector<Producer>{prod(dana.id, kd), prod(elena.id, ke), prod(frank.id, kf)})
+               .succeeded());
+   REQUIRE(producers.to<AuthDelegate>().setOwner(Producers::producerAccountStrong).succeeded());
+   settle(t);
+
+   // Two proposals, both open: one more producer, one less.
+   auto action = [](MethodNumber method, AccountNumber name)
+   {
+      return std::vector<Action>{Action{.sender  = Producers::service,
+                                        .service = Producers::service,
+                                        .method  = method,
+                                        .rawData = psio::to_pssz(std::tuple(name))}};
+   };
+   auto propose = [&](MethodNumber method, AccountNumber name)
+   {
+      auto proposed = rando.to<StagedTxService>().propose(action(method, name), true);
+      REQUIRE(proposed.succeeded());
+      return proposed.returnVal();
+   };
+   auto accept = [&](auto& who, const KeyPair& keys, uint32_t id)
+   {
+      auto txid = rando.template to<StagedTxService>().get_staged_tx(id).returnVal().txid;
+      REQUIRE(who.with({keys}).template to<StagedTxService>().accept(id, txid).succeeded());
+   };
+   auto add    = propose("addProducer"_m, gary.id);
+   auto remove = propose("removeProducer"_m, frank.id);
+
+   // One vote of three decides nothing
+   accept(dana, dana_keys, add);
+   CHECK(!statusOf(t).consensus.next);
+   // The second passes the first proposal
+   accept(elena, elena_keys, add);
+   settle(t);
+   CHECK(names(current()) == std::vector<AccountNumber>{dana.id, elena.id, frank.id, gary.id});
+   CHECK(current()[3].auth == kg);
+
+   // The other proposal was made when there were three producers. It runs
+   // on the four there are now (three of four vote for it), and gary stays.
+   accept(dana, dana_keys, remove);
+   accept(elena, elena_keys, remove);
+   CHECK(!statusOf(t).consensus.next);
+   accept(gary, gary_keys, remove);
+   settle(t);
+   CHECK(current() ==
+         std::vector<Producer>{prod(dana.id, kd), prod(elena.id, ke), prod(gary.id, kg)});
 }

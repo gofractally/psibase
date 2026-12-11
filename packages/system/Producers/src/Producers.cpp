@@ -5,6 +5,7 @@
 #include <services/system/AuthDelegate.hpp>
 #include <services/system/Producers.hpp>
 #include <services/system/VerifyBls.hpp>
+#include <services/system/VerifyK1.hpp>
 #include "services/system/Transact.hpp"
 
 using namespace psibase;
@@ -148,6 +149,82 @@ namespace SystemService
             "Two producers have the same finality key");
    }
 
+   // The keys producers sign blocks with (gofractally/psibase#2484):
+   // - a producer with a key is a producer of the current consensus with
+   //   that same key, or a registered candidate whose proven key it is
+   //   (regCandidate): no key enters the set that its holder has not shown
+   //   to hold, so a set that cannot sign is not announced by a mistake in
+   //   a key;
+   // - no two producers have the same key.
+   // A producer with no key (the empty claim) has nothing to prove.
+   //
+   // `current` is the consensus in force. While it has no producers (the
+   // chain's first block, which sets the first ones) nobody can have
+   // registered, and the producers are taken as they are given.
+   static void checkKeys(const std::vector<psibase::Producer>& producers, const Consensus& current)
+   {
+      const auto& inForce =
+          std::visit([](const auto& c) -> const std::vector<Producer>& { return c.producers; },
+                     current.data);
+      bool first = inForce.empty();
+      auto candidates =
+          Producers::Tables{Producers::service, KvMode::read}.open<CandidateInfoTable>();
+      std::vector<Claim> keys;
+      for (const auto& prod : producers)
+      {
+         if (prod.auth == Claim{})
+            continue;
+         keys.push_back(prod.auth);
+         if (first)
+            continue;
+         auto same = [&](const Producer& p) { return p.name == prod.name && p.auth == prod.auth; };
+         if (std::ranges::any_of(inForce, same))
+            continue;
+         auto candidate = candidates.get(prod.name);
+         check(candidate && candidate->proven && candidate->claim == prod.auth,
+               "The key of " + prod.name.str() + " is not one it registered with a proof");
+      }
+      std::ranges::sort(keys, compare_claim);
+      check(std::ranges::adjacent_find(keys) == keys.end(), "Two producers have the same key");
+   }
+
+   // The rules of the node for a change of consensus, as far as a service
+   // can see them, in the node's words (doc/consensus/header-v2.md, L5 and
+   // L6). `status` is the status row; `producers` the set asked for.
+   // - One change at a time: none while a change announced by an earlier
+   //   block is pending. (A change asked for earlier in this block is not
+   //   announced yet: this one replaces it.)
+   // - A change is of the producers or of the verify services, not both:
+   //   what is written here keeps the verify services of the current
+   //   consensus, and is refused if this block already asked for others.
+   // - Every claim names a verify service that the current consensus has.
+   // The chain's first block is held to none of them: it sets both sides.
+   static void checkChange(const StatusRow& status, const std::vector<psibase::Producer>& producers)
+   {
+      check(!status.consensus.next || status.consensus.next->blockNum == status.current.blockNum,
+            "a change of consensus is pending");
+      const auto& current = status.consensus.current;
+      bool        first =
+          std::visit([](const auto& c) { return c.producers.empty(); }, current.data);
+      if (first)
+         return;
+      if (status.consensus.next)
+      {
+         const auto& asked = status.consensus.next->consensus;
+         check(asked.services == current.services && asked.wasmConfig == current.wasmConfig,
+               "a change of consensus changes the producers or the verify services, not both");
+      }
+      auto has = [&](const Claim& claim)
+      {
+         return claim == Claim{} ||
+                std::ranges::contains(current.services, claim.service,
+                                      &BlockHeaderAuthAccount::codeNum);
+      };
+      for (const auto& prod : producers)
+         check(has(prod.auth) && (!prod.finality || has(*prod.finality)),
+               "a producer's claim names a verify service the chain does not have yet");
+   }
+
    // What a change of consensus made in this block starts from: the change
    // already made in this block, if there is one, or else the current
    // consensus. (setConsensus and setProducers replace `data`; they keep
@@ -176,46 +253,103 @@ namespace SystemService
           },
           consensus);
       check(!!status, "Missing status row");
-      check(!status->consensus.next || status->consensus.next->blockNum == status->current.blockNum,
-            "Consensus update pending");
+      std::visit([&](const auto& c) { checkChange(*status, c.producers); }, consensus);
       auto aggregateFinality = pendingOrCurrent(*status).aggregateFinality;
       check(!aggregateFinality || std::holds_alternative<BftConsensus>(consensus),
             "Finality by one aggregated signature needs BFT consensus");
-      std::visit([&](const auto& c) { checkFinality(c.producers, aggregateFinality); }, consensus);
+      std::visit(
+          [&](const auto& c)
+          {
+             checkFinality(c.producers, aggregateFinality);
+             checkKeys(c.producers, status->consensus.current);
+          },
+          consensus);
       status->consensus.next = {{std::move(consensus), status->consensus.current.services,
                                  status->consensus.current.wasmConfig, aggregateFinality},
                                 status->current.blockNum};
       table.put(*status);
    }
 
-   void Producers::setProducers(std::vector<psibase::Producer> prods)
+   // Asks for the producers `prods`, with the algorithm of `from` (the
+   // current consensus, or the change this block already asked for).
+   static void putProducers(StatusRow&                     status,
+                            const ConsensusData&           from,
+                            std::vector<psibase::Producer> prods,
+                            uint8_t                        maxProds)
    {
-      check(getSender() == getReceiver(), "sender must match service account");
-      auto table  = Native::tables().open<StatusRow>();
-      auto status = table.get({});
       check(!prods.empty(), "There must be at least one producer");
-
-      uint8_t maxProds = getMaxProds();
       check(prods.size() <= maxProds,
             "Maximum producers (" + std::to_string(maxProds) + ") exceeded");
       checkVerifyServices(prods);
-      check(!!status, "Missing status row");
-      check(!status->consensus.next || status->consensus.next->blockNum == status->current.blockNum,
-            "Consensus update pending");
-      auto aggregateFinality = pendingOrCurrent(*status).aggregateFinality;
+      checkChange(status, prods);
+      auto aggregateFinality = pendingOrCurrent(status).aggregateFinality;
       checkFinality(prods, aggregateFinality);
-      status->consensus.next = {
+      checkKeys(prods, status.consensus.current);
+      status.consensus.next = {
           {std::visit(
                [&](auto old)
                {
                   old.producers = std::move(prods);
                   return ConsensusData{std::move(old)};
                },
-               status->consensus.current.data),
-           status->consensus.current.services, status->consensus.current.wasmConfig,
+               from),
+           status.consensus.current.services, status.consensus.current.wasmConfig,
            aggregateFinality},
-          status->current.blockNum};
-      table.put(*status);
+          status.current.blockNum};
+      Native::tables().open<StatusRow>().put(status);
+   }
+
+   void Producers::setProducers(std::vector<psibase::Producer> prods)
+   {
+      check(getSender() == getReceiver(), "sender must match service account");
+      auto status = Native::tables().open<StatusRow>().get({});
+      check(!!status, "Missing status row");
+      putProducers(*status, status->consensus.current.data, std::move(prods), getMaxProds());
+   }
+
+   // The producers a change made by addProducer or removeProducer starts
+   // from: those of the current consensus, or of the change this block
+   // already asked for. A change announced by an earlier block is pending,
+   // and nothing is added to it or taken from it.
+   static std::vector<psibase::Producer> producersToChange(const StatusRow& status)
+   {
+      check(!status.consensus.next || status.consensus.next->blockNum == status.current.blockNum,
+            "a change of consensus is pending");
+      return std::visit([](const auto& c) { return c.producers; }, pendingOrCurrent(status).data);
+   }
+
+   void Producers::addProducer(psibase::AccountNumber name)
+   {
+      check(getSender() == getReceiver(), "sender must match service account");
+      auto status = Native::tables().open<StatusRow>().get({});
+      check(!!status, "Missing status row");
+      auto prods     = producersToChange(*status);
+      auto candidate = Tables{getReceiver(), KvMode::read}.open<CandidateInfoTable>().get(name);
+      check(!!candidate, name.str() + " is not a registered candidate");
+      // (A candidate's key is stored only with its proof checked.)
+      check(candidate->proven || candidate->claim == Claim{},
+            name.str() + " has not proven its key");
+      Producer prod{name, candidate->claim, candidate->finality};
+      if (auto pos = std::ranges::find(prods, name, &Producer::name); pos != prods.end())
+      {
+         check(*pos != prod, name.str() + " is already a producer, with the keys it has registered");
+         *pos = std::move(prod);
+      }
+      else
+         prods.push_back(std::move(prod));
+      putProducers(*status, pendingOrCurrent(*status).data, std::move(prods), getMaxProds());
+   }
+
+   void Producers::removeProducer(psibase::AccountNumber name)
+   {
+      check(getSender() == getReceiver(), "sender must match service account");
+      auto status = Native::tables().open<StatusRow>().get({});
+      check(!!status, "Missing status row");
+      auto prods = producersToChange(*status);
+      check(std::erase_if(prods, [&](const Producer& p) { return p.name == name; }) != 0,
+            name.str() + " is not a producer");
+      check(!prods.empty(), "The last producer cannot be removed");
+      putProducers(*status, pendingOrCurrent(*status).data, std::move(prods), getMaxProds());
    }
 
    void Producers::setFinality(std::optional<AccountNumber> service)
@@ -225,7 +359,7 @@ namespace SystemService
       auto status = table.get({});
       check(!!status, "Missing status row");
       check(!status->consensus.next || status->consensus.next->blockNum == status->current.blockNum,
-            "Consensus update pending");
+            "a change of consensus is pending");
       Consensus next = pendingOrCurrent(*status);
       if (service)
       {
@@ -252,12 +386,39 @@ namespace SystemService
       table.put(*status);
    }
 
-   void Producers::regCandidate(const std::string& endpoint, psibase::Claim claim)
+   void Producers::regCandidate(const std::string& endpoint,
+                                psibase::Claim     claim,
+                                std::vector<char>  proof)
    {
-      auto table = Tables().open<CandidateInfoTable>();
+      auto sender   = getSender();
+      auto table    = Tables().open<CandidateInfoTable>();
+      auto existing = table.get(sender);
       // The finality key is registered apart (regFinality) and stays.
-      auto finality = table.get(getSender()).and_then([](auto&& row) { return row.finality; });
-      table.put(CandidateInfo{getSender(), endpoint, claim, finality});
+      auto finality = existing.and_then([](auto&& row) { return row.finality; });
+      bool proven   = false;
+      if (claim == Claim{})
+      {
+         // No key: nothing to prove, and nothing is proven.
+         check(proof.empty(), "A candidate with no key has nothing to prove");
+      }
+      else if (existing && existing->proven && existing->claim == claim)
+      {
+         // The key it has proven already: another endpoint.
+         proven = true;
+      }
+      else
+      {
+         auto code = Native::tables(KvMode::read).open<CodeTable>().get(claim.service);
+         check(code && (code->flags & CodeRow::isVerify),
+               "Service account " + claim.service.str() + " cannot be used for block production");
+         // The proof that the account holds the key: the key's signature
+         // of a digest made here, for this account and this claim. The
+         // verify service aborts if it is not one.
+         Actor<VerifyK1>{getReceiver(), claim.service}.verifySys(candidateKeyDigest(sender, claim),
+                                                                 claim, std::move(proof));
+         proven = true;
+      }
+      table.put(CandidateInfo{sender, endpoint, std::move(claim), std::move(finality), proven});
    }
 
    static Checksum256 finalityKeyId(const Claim& claim)

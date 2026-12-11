@@ -56,6 +56,46 @@ struct CandidateLookupData {
     candidates_info: Vec<CandidateLookupCandidateInfo>,
 }
 
+#[derive(Deserialize)]
+struct ProducerName {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct ProducersData {
+    producers: Vec<ProducerName>,
+}
+
+#[derive(Deserialize)]
+struct ProducersResponse {
+    data: ProducersData,
+}
+
+/// What `change-producers` proposes: the names to add, in the order
+/// given, and the producers to remove, in their order. A name given twice
+/// is added once.
+fn producer_changes(current: &[String], wanted: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut add: Vec<String> = Vec::new();
+    for name in wanted {
+        if !current.contains(name) && !add.contains(name) {
+            add.push(name.clone());
+        }
+    }
+    let remove = current
+        .iter()
+        .filter(|name| !wanted.contains(name))
+        .cloned()
+        .collect();
+    (add, remove)
+}
+
+fn parse_account(name: &str) -> Result<psibase::AccountNumber, Error> {
+    if name.is_empty() {
+        return Err(InvalidAccount(name).into());
+    }
+    psibase::AccountNumber::from_exact(name).map_err(|_| InvalidAccount(name).into())
+}
+
 impl ProducersPlugin {
     fn candidates_claims(
         accounts: &Vec<String>,
@@ -134,6 +174,32 @@ impl ProducersPlugin {
             .collect())
     }
 
+    /// The names of the producers of the current consensus
+    fn current_producers() -> Result<Vec<String>, Error> {
+        let response = post_graphql_get_json("query { producers { name } }")?;
+        let response: ProducersResponse =
+            serde_json::from_str(&response).map_err(|e| InvalidResponse(e.to_string()))?;
+        Ok(response.data.producers.into_iter().map(|p| p.name).collect())
+    }
+
+    fn add_producer_action(name: &str) -> Result<(), Error> {
+        add_action_to_transaction(
+            <Actions::addProducer as psio::interface::Method>::NAME,
+            &psio::to_pssz(&Actions::addProducer {
+                name: parse_account(name)?,
+            }),
+        )
+    }
+
+    fn remove_producer_action(name: &str) -> Result<(), Error> {
+        add_action_to_transaction(
+            <Actions::removeProducer as psio::interface::Method>::NAME,
+            &psio::to_pssz(&Actions::removeProducer {
+                name: parse_account(name)?,
+            }),
+        )
+    }
+
     fn set_consensus_internal(consensus_data: psibase::ConsensusData) -> Result<(), Error> {
         let set_consensus = Actions::setConsensus {
             consensus: consensus_data,
@@ -168,7 +234,33 @@ impl Api for ProducersPlugin {
         )
     }
 
-    fn register_candidate(endpoint: String, claim: ClaimType) -> Result<(), Error> {
+    fn add_producer(name: String) -> Result<(), Error> {
+        assert!(Client::get_sender() == "config");
+        Self::add_producer_action(&name)
+    }
+
+    fn remove_producer(name: String) -> Result<(), Error> {
+        assert!(Client::get_sender() == "config");
+        Self::remove_producer_action(&name)
+    }
+
+    fn change_producers(prods: Vec<String>) -> Result<(), Error> {
+        assert!(Client::get_sender() == "config");
+        let (add, remove) = producer_changes(&Self::current_producers()?, &prods);
+        if add.is_empty() && remove.is_empty() {
+            return Err(NothingToChange().into());
+        }
+        // Additions first: the set is never left without a producer.
+        for name in &add {
+            Self::add_producer_action(name)?;
+        }
+        for name in &remove {
+            Self::remove_producer_action(name)?;
+        }
+        Ok(())
+    }
+
+    fn register_candidate(endpoint: String, claim: ClaimType, proof: Vec<u8>) -> Result<(), Error> {
         assert!(Client::get_sender() == "config");
         let claim = match claim {
             ClaimType::PubkeyPem(pem) => {
@@ -190,7 +282,11 @@ impl Api for ProducersPlugin {
 
         add_action_to_transaction(
             <Actions::regCandidate as psio::interface::Method>::NAME,
-            &psio::to_pssz(&Actions::regCandidate { endpoint, claim }),
+            &psio::to_pssz(&Actions::regCandidate {
+                endpoint,
+                claim,
+                proof: proof.into(),
+            }),
         )
     }
 
