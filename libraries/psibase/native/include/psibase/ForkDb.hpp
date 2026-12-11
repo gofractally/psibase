@@ -2334,9 +2334,12 @@ namespace psibase
          if (newCommitIndex != commitIndex)
          {
             pruneConfirms(newCommitIndex);
-            // (blocks of forks that were left behind)
+            // (Blocks below the irreversible one, and blocks of forks
+            // that were left behind. The mark of the irreversible block
+            // itself stays: its row is looked at once more at the next
+            // commit, and stands.)
             std::erase_if(verifiedBlockData, [&](const Checksum256& id)
-                          { return getBlockNum(id) <= newCommitIndex; });
+                          { return getBlockNum(id) < newCommitIndex; });
          }
          // ensure that only descendants of the committed block
          // are considered when searching for the best block.
@@ -2444,6 +2447,7 @@ namespace psibase
       {
          if (!blockDataVerifyFn)
             return {};
+         ++blockDataCheckCount;
          try
          {
             blockDataVerifyFn(state, data);
@@ -2459,6 +2463,9 @@ namespace psibase
       // node verified, and rows that did not pass and were removed.
       std::uint64_t blockDataReplaced() const { return blockDataReplacedCount; }
       std::uint64_t blockDataRemoved() const { return blockDataRemovedCount; }
+      // How often a row of consensus data stored under a block's id was
+      // held to the check (onBlockDataVerify).
+      std::uint64_t blockDataChecks() const { return blockDataCheckCount; }
 
       void removeBlockData(const Checksum256& id)
       {
@@ -2488,21 +2495,27 @@ namespace psibase
             }
          }
          setBlockData(id, std::move(data));
-         if (getBlockNum(id) > commitIndex)
+         // (The irreversible block's own row is looked at once more, at
+         // the next commit: its mark is kept until then.)
+         if (getBlockNum(id) >= commitIndex)
             verifiedBlockData.insert(id);
       }
 
       // A block becomes irreversible (commit). If the node wrote the row
-      // under its id from data it verified, the row stands. Any other row
-      // (one from before a restart, one that anything else put there) is
-      // held to the check again: kept if it passes, removed if not. Then,
-      // for a block that ends a change of the producers and has no row,
-      // the data the block came with is stored if it passes.
+      // under its id from data it verified in this run, the row stands
+      // and is not checked. Any other row (one from before a restart, one
+      // that anything else put there) is held to the check: if it passes
+      // it is from then on a row the node verified, if not it is removed.
+      // Then, for a block that ends a change of the producers and has no
+      // row, the data the block came with is stored if it passes.
+      //
+      // Called for a block more than once (commit looks again at the
+      // block that was irreversible already): a row that stands is not
+      // checked again.
       void settleBlockData(const BlockHeaderState* state)
       {
-         const Checksum256 id       = state->blockId();
-         const bool        verified = verifiedBlockData.erase(id) != 0;
-         if (!verified)
+         const Checksum256 id = state->blockId();
+         if (!verifiedBlockData.contains(id))
          {
             if (auto row = getBlockData(id))
             {
@@ -2513,6 +2526,10 @@ namespace psibase
                       << " does not verify; removed";
                   ++blockDataRemovedCount;
                   removeBlockData(id);
+               }
+               else
+               {
+                  verifiedBlockData.insert(id);
                }
             }
          }
@@ -2525,7 +2542,10 @@ namespace psibase
             {
                std::vector<char> aux = *pos->second->auxConsensusData().unpack();
                if (blockDataHolds(state, aux) != std::optional<bool>{false})
+               {
                   setBlockData(id, std::move(aux));
+                  verifiedBlockData.insert(id);
+               }
             }
          }
       }
@@ -2563,11 +2583,12 @@ namespace psibase
          }
       }
 
-      // The blocks above the irreversible one whose row was written, in
-      // this run, from data this node verified (its own count of the
-      // block's commits; data a block carried that passed the check as it
-      // came). In memory only: after a restart every row is checked again
-      // when its block becomes irreversible.
+      // The blocks at and above the irreversible one whose row is, in this
+      // run, data this node verified: written from its own count of the
+      // block's commits or from data a block carried that passed the
+      // check as it came, or a row that passed the check when its block
+      // became irreversible. In memory only: after a restart every row is
+      // checked again when its block becomes irreversible.
       std::set<Checksum256> verifiedBlockData;
 
       void setBlockData(const Checksum256& id, std::vector<char>&& data)
@@ -3227,6 +3248,7 @@ namespace psibase
       BlockDataVerifyFn                           blockDataVerifyFn;
       std::uint64_t                               blockDataReplacedCount = 0;
       std::uint64_t                               blockDataRemovedCount  = 0;
+      mutable std::uint64_t                       blockDataCheckCount    = 0;
       std::optional<std::map<BlockNum, BlockNum>> awaitingFinalityMap;
       std::optional<std::set<BlockNum>>           awaitingRevealSet;
       std::uint64_t                               deltaRevealsRecordedCount = 0;
