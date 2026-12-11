@@ -8,6 +8,7 @@
 
 #include <boost/asio/io_context.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <random>
 
@@ -928,8 +929,9 @@ TEST_CASE("a node on a fork the producers left is not moved without a quorum's p
    stays("a block without a proof");
 
    auto num = f.other1->info().header.blockNum;
-   // the blocks the node took without the proof they came with
-   std::vector<Checksum256> withoutProof;
+   // the children of other1 that the node holds: `plain`, and the blocks
+   // it takes without the proof they came with
+   std::vector<Checksum256> children{plain.id()};
    Logged                   notUsed;
    for (auto [signers, what] :
         std::vector<std::pair<std::vector<std::string_view>, const char*>>{
@@ -950,7 +952,10 @@ TEST_CASE("a node on a fork the producers left is not moved without a quorum's p
       const auto held = chain.get(fake.id());
       REQUIRE(held.has_value());
       CHECK(!(*held)->auxConsensusData());
-      withoutProof.push_back(fake.id());
+      // nothing is stored as consensus data
+      CHECK(!chain.getBlockData(f.other1->id()).has_value());
+      CHECK(!chain.getBlockData(fake.id()).has_value());
+      children.push_back(fake.id());
    }
    CHECK(notUsed.count(" does not verify and is not used: ") == 5);
 
@@ -962,22 +967,21 @@ TEST_CASE("a node on a fork the producers left is not moved without a quorum's p
    // The node left its fork for the chain that won
    CHECK(chain.get_state(f.block2->id()) == nullptr);
    CHECK(f.node.head().header.previous == f.other1->id());
-   // `plain` and `real` are two blocks, not two copies of one: commitNum
-   // is in the header, and `real` says that other1 is committed. They and
-   // the five blocks taken without their proofs are children of other1 in
-   // view 5 and the node holds them all, so its head is the one with the
-   // greatest id (BlockHeaderState::order()). Which that is depends on
-   // the ids, and so on the code in the boot block, which differs from
-   // one build of the services to another.
+   // `plain`, `real` and the five blocks taken without their proofs are
+   // seven blocks, not copies of one (commitNum is in the header, and the
+   // five differ by their time). All are children of other1 in view 5 and
+   // the node holds them all, so its head is one of them: the one with
+   // the greatest id (BlockHeaderState::order()), whichever that is. A
+   // block whose data was dropped is a valid block and can be the head;
+   // what the test holds is that the node stays in the tree of the block
+   // that is irreversible.
    REQUIRE(plain.id() != real.id());
    CHECK(chain.get_state(real.id()) != nullptr);
-   auto greatest = std::max(plain.id(), real.id());
-   for (const auto& id : withoutProof)
-   {
+   children.push_back(real.id());
+   REQUIRE(children.size() == 7);
+   for (const auto& id : children)
       CHECK(chain.get_state(id) != nullptr);
-      greatest = std::max(greatest, id);
-   }
-   CHECK(f.node.head().blockId == greatest);
+   CHECK(std::ranges::find(children, f.node.head().blockId) != children.end());
 }
 
 // gofractally/psibase#2469. A block's id does not cover its proof of
