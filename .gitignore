@@ -50,3 +50,9 @@ AGENTS.md
 /external/ucc/
 /external/psizam/
 /external/*.psibase-fetch.lock
+
+# Yarn's own files (the project's root is the repository's: package.json).
+# The editor SDK files are kept.
+/.yarn
+!/.yarn/sdks/
+!/.yarn/sdks/**
