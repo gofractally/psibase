@@ -6,6 +6,7 @@
 #include <services/system/Credentials.hpp>
 #include <services/system/PrivateKeyInfo.hpp>
 #include <services/system/Spki.hpp>
+#include <services/system/VirtualServer.hpp>
 #include <psibase/verifier.hpp>
 #include <services/system/commonErrors.hpp>
 #include <services/user/Invite.hpp>
@@ -289,6 +290,16 @@ SCENARIO("Accepting an invite")
                 "The invite can be accepted by the new account (tx also signed using credential)")
             {
                CHECK(r.accept(id).succeeded());
+            }
+            AND_THEN("The new account's inviter is the account that made the invite")
+            {
+               auto vserver = alice.to<VirtualServer>();
+               CHECK(vserver.get_inviter("alexandria"_a).returnVal() ==
+                     std::optional<AccountNumber>{alice.id});
+               // The inviter was invited by nobody.
+               CHECK(vserver.get_inviter(alice.id).returnVal() == std::nullopt);
+               // Only `invite` says who invited whom.
+               CHECK(vserver.set_inviter(bob.id, alice.id).failed("Unauthorized"));
             }
          }
          THEN("A normal user may not create a new account")

@@ -1,7 +1,7 @@
 //! A gift invite from end to end on a booted chain: the network's token
-//! (`Genesis`: PSI, 4 decimal places, billing on), the invite service and
-//! its credentials as packaged, this service and the invite service's pql
-//! door as built from this tree.
+//! (`Genesis`: PSI, 4 decimal places, billing on), the invite service
+//! (with its pql door, `invite+2`) and its credentials as packaged, this
+//! service as built from this tree.
 //!
 //! An inviter makes an invite of 100 PSI of fuel and a gift of 100 PSI and
 //! pays 200 PSI for it (and what the creating transaction is expected to
@@ -24,7 +24,6 @@ use psibase::*;
 
 const INVITER: AccountNumber = account!("dantheman");
 const INVITE: AccountNumber = account!("invite");
-const PQL: AccountNumber = account!("invite+2");
 const FAVOR_QUERIES: AccountNumber = account!("favor+1");
 /// One PSI in the token's smallest unit, and in this service's.
 const PSI: u64 = 1_0000;
@@ -66,8 +65,8 @@ fn rpc<T: psio::pssz::PsszUnpack<psio::Pssz> + psio::pssz::PsszPack<psio::Pssz>>
 
 impl World {
     fn new(chain: Chain) -> World {
-        // This service and the invite service's pql door, as built from
-        // this tree; before billing is on, so that nobody needs fuel for it.
+        // This service as built from this tree; before billing is on, so
+        // that nobody needs fuel for it.
         chain.deploy_service(Wrapper::SERVICE, include_bytes!(env!("FAVOR_TEST_SERVICE"))).unwrap();
         // Its queries (`favor+1`), registered as the package registers
         // them, and the key quotes are sealed with.
@@ -81,15 +80,8 @@ impl World {
             .unwrap();
         psibase::services::http_server::Wrapper::push_from(&chain, Wrapper::SERVICE).registerServer(FAVOR_QUERIES).get().unwrap();
         Wrapper::push(&chain).rotate_key(vec![7; 32].into()).get().unwrap();
-        // (A subaccount is created by its primary account.)
-        Accounts::push_from(&chain, INVITE)
-            .newAccount(PQL, account!("auth-any"), NewAccountMode::RequireNew)
-            .get()
-            .unwrap();
-        psibase::services::setcode::Wrapper::push_from(&chain, PQL)
-            .setCode(PQL, 0, 0, include_bytes!(env!("INVITE_TEST_PQL_SERVICE")).to_vec().into())
-            .get()
-            .unwrap();
+        // (The invite service's pql door, `invite+2`, is in the InviteService
+        // package the chain was made with: nothing of it is deployed here.)
         // The end of a boot: the treasury, fuel, billing on.
         // (`genesis::start`, sent as `vserver`: what the boot's last script does.)
         psibase::services::staged_tx::Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
@@ -327,6 +319,10 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
     println!("the creating transaction: {}", w.chain.trace_disk_usage(&created));
     assert_eq!((w.balance(INVITER), w.fuel(INVITER)), inviter_before, "the inviter paid when it made the invite, not now");
     assert_eq!(w.deposit(), 0, "nothing of the fuel or the gift goes back");
+    // The billing service knows who invited the account (the inviter's
+    // commission); the inviter itself was invited by nobody.
+    assert_eq!(rpc::<Option<AccountNumber>>(&w.chain, VirtualServer::pack_from(newcomer).get_inviter(newcomer)), Some(INVITER));
+    assert_eq!(rpc::<Option<AccountNumber>>(&w.chain, VirtualServer::pack_from(INVITER).get_inviter(INVITER)), None);
 
     // The account has ALL of the fuel, whatever a standard buffer costs.
     assert_eq!(w.fuel(newcomer), FUEL);

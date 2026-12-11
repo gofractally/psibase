@@ -409,6 +409,11 @@ void Invite::newAccount(AccountNumber newAccount, AuthSig::KeySpec owner, AuthSi
          needUniquePubkey.data());
    // `auth-sig` refuses a name that exists: the account below is new, made here.
    to<AuthSig::AuthSig>().newAccount(newAccount, owner, active);
+   // The new account's inviter, for the inviter's commission on the fees the
+   // account pays (`vserver`): told once, here, for a gift invite and a plain
+   // one alike, and whether or not billing is on. The inviter is the account
+   // that made the invite, so it exists and is never `vserver` itself.
+   to<VirtualServer>().set_inviter(newAccount, invite->inviter);
 
    auto giftTable = Tables().open<GiftTable>();
    auto gift      = giftTable.get(invite->id);
