@@ -56,20 +56,46 @@ int main(int argc, const char* const* argv)
 
    auto sign = [result = psio::to_pssz(sigdata)](std::span<const char>) { return result; };
 
+   // Finishes blocks until no change of consensus is pending
+   auto settle = [&]
+   {
+      for (int i = 0; i < 20; ++i)
+      {
+         chain.startBlock();
+         if (!chain.kvGet<StatusRow>(StatusRow::db, statusKey()).value().consensus.next)
+            return;
+      }
+      abortMessage("a change of consensus did not end in 20 blocks");
+   };
+
    chain.setAutoBlockStart(false);
    chain.startBlock();
    chain.startBlock();
    auto prod =
        chain.kvGet<StatusRow>(StatusRow::db, statusKey()).value().head.value().header.producer;
-   expect(chain.to<Producers>()
-              .setProducers(std::vector{Producer{prod, Claim{.service = VerifyWithCall::service}}})
+   // A producer's key is one it has registered with a proof
+   // (gofractally/psibase#2484). This verify service takes the empty proof.
+   Claim claim{.service = VerifyWithCall::service};
+   expect(chain.from(prod)
+              .to<Producers>()
+              .regCandidate(std::string{}, claim, std::vector<char>{})
               .trace());
+   // A change of consensus changes the producers or the verify services,
+   // not both, and one at a time: the producers in one block and, when that
+   // change has ended, the configuration the proofs run under in another.
+   // (Asked for in one block, the node announces the configuration only
+   // after the change of the producers, and the block signed below would
+   // be verified under the one before.)
+   expect(chain.to<Producers>().setProducers(std::vector{Producer{prod, claim}}).trace());
+   settle();
    auto wasmConfig =
        chain.kvGet<WasmConfigRow>(WasmConfigRow::db, WasmConfigRow::key(proofWasmConfigTable))
            .value_or(WasmConfigRow{});
    wasmConfig.numExecutionMemories = numMemories;
    expect(chain.to<SetWasmConfig>().setWasmCfg(proofWasmConfigTable, wasmConfig).trace());
-   chain.startBlock();
+   settle();
+   // The block that is signed is under the new producers and the new
+   // configuration.
    chain.startBlock();
    chain.finishBlock(sign);
    chain.startBlock();

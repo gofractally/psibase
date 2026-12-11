@@ -1,8 +1,10 @@
 #pragma once
 
 #include <optional>
+#include <string_view>
 #include <psibase/Service.hpp>
 #include <psibase/Table.hpp>
+#include <psibase/crypto.hpp>
 #include <psibase/nativeTables.hpp>
 #include <services/system/Transact.hpp>
 
@@ -19,8 +21,13 @@ namespace SystemService
       // (`regFinality`). Its proof of possession was checked when it was
       // registered.
       std::optional<psibase::Claim> finality;
+      // Whether the account has shown that it holds the key of `claim`
+      // (`regCandidate`, gofractally/psibase#2484). A candidate with a key
+      // is only ever stored with its proof checked, so this is false only
+      // for a candidate with no key (the empty claim).
+      bool proven = false;
    };
-   PSIO_REFLECT(CandidateInfo, account, attr(endpoint, utf8), claim, finality)
+   PSIO_REFLECT(CandidateInfo, account, attr(endpoint, utf8), claim, finality, proven)
    using CandidateInfoTable = psibase::Table<CandidateInfo, &CandidateInfo::account>;
    PSIO_REFLECT_TYPENAME(CandidateInfoTable)
 
@@ -86,9 +93,85 @@ namespace SystemService
 
       void init();
 
+      /// What begins the bytes a candidate's key signs to show that the
+      /// account holds it (`regCandidate`). ASCII, no terminator.
+      static constexpr std::string_view candidateKeyTag = "psibase:candidate-key:v1";
+
+      /// The digest a candidate's proof is a signature of:
+      /// sha256(candidateKeyTag ‖ the account's number as 8 bytes, least
+      /// significant first ‖ the PSSZ of the claim). The node that holds
+      /// the key makes the same one (`POST /native/admin/keys/prove`,
+      /// `psibase prove-key`); doc/consensus/vectors/candidate-key.json has
+      /// the bytes of an example.
+      static psibase::Checksum256 candidateKeyDigest(psibase::AccountNumber account,
+                                                     const psibase::Claim&  claim)
+      {
+         std::vector<char> bytes(candidateKeyTag.begin(), candidateKeyTag.end());
+         for (int i = 0; i < 8; ++i)
+            bytes.push_back(static_cast<char>(account.value >> (8 * i)));
+         auto packed = psio::to_pssz(claim);
+         bytes.insert(bytes.end(), packed.begin(), packed.end());
+         return psibase::sha256(bytes.data(), bytes.size());
+      }
+
+      /// Sets the consensus algorithm and the whole list of producers.
+      /// Sent by this service's own account, so by the producers.
+      ///
+      /// A producer with a key is either a producer of the current
+      /// consensus with that same key, or a registered candidate whose
+      /// proven key (`regCandidate`) is that key: no key enters the set
+      /// that its holder has not shown to hold. No two producers have the
+      /// same key. (The chain's first block, when there are no producers
+      /// yet, sets the first ones as they are given: nobody can have
+      /// registered.)
+      ///
+      /// The list is fixed when the action is written, so of two open
+      /// proposals the later one undoes the earlier: to add or remove one
+      /// producer use `addProducer` and `removeProducer`.
       void setConsensus(psibase::ConsensusData consensus);
+      /// Sets the whole list of producers and keeps the algorithm. See
+      /// `setConsensus`.
       void setProducers(std::vector<psibase::Producer> producers);
-      void regCandidate(const std::string& endpoint, psibase::Claim claim);
+
+      /// Adds the candidate `name` to the producers, with the key it has
+      /// proven and the finality key it has registered, as they are when
+      /// the action RUNS. Sent by this service's own account: it is
+      /// proposed and voted like any action of the producers.
+      ///
+      /// It changes the set that is current when it runs (or the set that
+      /// a change made earlier in the same block already asked for), so
+      /// two open proposals do not undo each other.
+      ///
+      /// For an account that is a producer already, it replaces the
+      /// producer's keys by the ones the candidate has registered since,
+      /// and is refused if there is nothing to replace.
+      void addProducer(psibase::AccountNumber name);
+
+      /// Removes `name` from the producers; the others stay as they are
+      /// when the action RUNS. Sent by this service's own account. The
+      /// last producer cannot be removed.
+      void removeProducer(psibase::AccountNumber name);
+
+      /// Registers the sender as a candidate, or replaces its registration.
+      ///
+      /// `claim` names a verify service and holds the public key the
+      /// account would sign blocks with. `proof` is the signature of
+      /// `candidateKeyDigest(sender, claim)` by that key, in the form the
+      /// verify service takes: the service is called here with (digest,
+      /// claim, proof) and aborts if it is not one. A key nobody holds
+      /// cannot be registered, and a proof made for one account is not a
+      /// proof for another.
+      ///
+      /// Registering the same claim again (another endpoint) needs no
+      /// proof. A candidate with no key (the empty claim, for chains whose
+      /// producers do not sign) gives no proof and has proven nothing.
+      ///
+      /// A producer that registers another key keeps the key the consensus
+      /// has for it until the producers vote for the new one
+      /// (`addProducer`).
+      void regCandidate(const std::string& endpoint,
+                        psibase::Claim     claim,
+                        std::vector<char>  proof);
       void unregCand();
 
       /// Registers the key the sender signs for a block's finality with
@@ -176,7 +259,9 @@ namespace SystemService
                 method(init),
                 method(setConsensus, consensus),
                 method(setProducers, producers),
-                method(regCandidate, attr(endpoint, utf8), claim),
+                method(addProducer, name),
+                method(removeProducer, name),
+                method(regCandidate, attr(endpoint, utf8), claim, proof),
                 method(unregCand),
                 method(regFinality, finality, proof),
                 method(setFinality, service),

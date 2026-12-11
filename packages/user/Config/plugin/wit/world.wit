@@ -76,13 +76,26 @@ interface producers {
     /// This also changes the current consensus mode to BFT (byzantine fault tolerant).
     set-bft-consensus: func(prods: list<string>) -> result<_, error>;
 
-    /// Set the producers for the current consensus mode.
+    /// Propose the additions and removals that make the producers this
+    /// list, in the current consensus mode: one addition for each name
+    /// that is not a producer now, one removal for each producer that is
+    /// not named. Each reads the producers and the candidate's proven key
+    /// when the proposal runs.
     set-producers: func(prods: list<string>) -> result<_, error>;
+
+    /// Propose that the candidate `name` becomes a producer, with the key
+    /// it has proven.
+    add-producer: func(name: string) -> result<_, error>;
+
+    /// Propose that `name` stops being a producer.
+    remove-producer: func(name: string) -> result<_, error>;
 
     /// Sets the maximum number of producers for the network
     set-max-prods: func(max-prods: u8) -> result<_, error>;
 
-    register-candidate: func(endpoint: string, claim: claim-type) -> result<_, error>;
+    /// `proof`: what the candidate's node printed for this account and
+    /// key (`psibase prove-key`), as bytes.
+    register-candidate: func(endpoint: string, claim: claim-type, proof: list<u8>) -> result<_, error>;
     unregister-candidate: func() -> result<_, error>;
     graphql: func(query: string) -> result<string, error>;
 }

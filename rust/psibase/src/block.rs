@@ -112,6 +112,27 @@ impl Claim {
     }
 }
 
+/// What begins the bytes a node signs to show that it holds the key of a
+/// claim, for the account that registers the key as a candidate
+/// (doc/consensus/vectors/candidate-key.json). ASCII, no terminator.
+pub const CANDIDATE_KEY_TAG: &str = "psibase:candidate-key:v1";
+
+/// The bytes whose SHA-256 is [`candidate_key_digest`]: the tag, the
+/// account as 8 bytes, least significant first, and the PSSZ of the claim.
+pub fn candidate_key_preimage(account: AccountNumber, claim: &Claim) -> Vec<u8> {
+    let mut bytes = CANDIDATE_KEY_TAG.as_bytes().to_vec();
+    bytes.extend_from_slice(&account.value.to_le_bytes());
+    bytes.extend_from_slice(&psio::to_pssz(claim));
+    bytes
+}
+
+/// The digest a proof of possession of a block key is a signature of:
+/// what the claim's verify service is given as the hash, with the claim
+/// and the proof.
+pub fn candidate_key_digest(account: AccountNumber, claim: &Claim) -> crate::Checksum256 {
+    crate::sha256(&candidate_key_preimage(account, claim))
+}
+
 /// Rules for TAPOS:
 /// * Reference block's number must be either:
 ///    * One of the most-recent 128 blocks. For this case, refBlockIndex = blockNum & 0x7f

@@ -174,6 +174,13 @@ impl TestChain {
     pub fn begin_change(&self, seed: u8) {
         self.settle();
         self.later.borrow_mut().push(seed);
+        // A producer's key is one it has registered with a proof that it
+        // holds it (gofractally/psibase#2484): the key's signature of the
+        // digest made for the account and the claim, as a node answers
+        // `psibase prove-key`.
+        let key = Key::new(seed);
+        let proof = key.sign(&psibase::candidate_key_digest(PRODUCER, &key.claim()));
+        self.as_producers(vec![producers::Wrapper::pack_from(PRODUCER).regCandidate("https://prod.example".into(), key.claim(), proof.into())]).ok().unwrap();
         let bft = ConsensusData::BftConsensus(BftConsensus { producers: vec![Producer { name: PRODUCER, auth: Key::new(seed).claim(), finality: None }] });
         self.as_producers_in_block(vec![producers::Wrapper::pack().setConsensus(bft)]).ok().unwrap();
     }
