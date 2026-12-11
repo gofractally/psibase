@@ -15,9 +15,17 @@
 // tools are then run on the directory as `psibase` runs them: wasm
 // programs in a psitest process.
 //
-// The last case is of a chain whose producer has no key: its state
-// signature is the empty one and no other (doc/consensus/header-v2.md,
-// L4), by the cases of doc/consensus/vectors/claim-without-service.json.
+// One case is of a chain whose producer has no key: its state signature is
+// the empty one and no other (doc/consensus/header-v2.md, L4), by the
+// cases of doc/consensus/vectors/claim-without-service.json.
+//
+// The last two cases are of a chain of four BFT producers, each with a key
+// of its own, whose producers change once more after the chain has
+// started. One is of the count of the producers that signed a state
+// against the threshold (psibase/SnapshotThreshold.hpp: two of four), in
+// the tool that writes a file and in the tool that loads one. The other is
+// of the headers of the second change in the tool that loads a file
+// (programs/snapshot/LightValidator.hpp; header-v2.md, L5 and L6).
 //
 // The tools are built by the wasm part of the build
 // (share/psibase/wasm/psibase-*-snapshot.wasm under the build directory),
@@ -25,7 +33,9 @@
 
 #include <psibase/OpenSSLProver.hpp>
 #include <psibase/SnapshotHeader.hpp>
+#include <psibase/bft.hpp>
 #include <psibase/cft.hpp>
+#include <psibase/headerValidation.hpp>
 #include <psibase/mock_routing.hpp>
 #include <psibase/mock_timer.hpp>
 #include <psibase/node.hpp>
@@ -46,6 +56,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -64,6 +75,7 @@ using namespace std::literals::chrono_literals;
 namespace
 {
    using cft_node = node<null_link, mock_routing, cft_consensus, ForkDb>;
+   using bft_node = node<null_link, mock_routing, bft_consensus, ForkDb>;
 
    const storage::database_config sizes{1ull << 27, 1ull << 27, 1ull << 27, 1ull << 27};
 
@@ -424,6 +436,229 @@ namespace
       CodeRow        row{.codeNum = AccountNumber{account}};
       return database.kvGetSubjective(*writer, DbId::nativeSubjective, psio::to_key(row.key()))
           .has_value();
+   }
+
+   // The four producers of the BFT chain
+   constexpr std::string_view four[] = {"a", "b", "c", "d"};
+
+   std::vector<std::shared_ptr<OpenSSLProver>> keysOfFour()
+   {
+      std::vector<std::shared_ptr<OpenSSLProver>> result;
+      for (std::size_t i = 0; i < std::size(four); ++i)
+         result.push_back(std::make_shared<OpenSSLProver>(verifierFor(KeyType::secp256k1)));
+      return result;
+   }
+
+   // A chain of four BFT producers, each with its key. The database of `a`
+   // is in `dir`; the others' are temporary. When the chain runs, the
+   // producers are given the reverse order: a second change of consensus,
+   // of the producers alone. When that has ended, the four sign the
+   // checksum of the state of one block, the chain goes on and the nodes
+   // are stopped. What `a` left of the snapshot.
+   Made makeChainOfFour(const std::filesystem::path&                       dir,
+                        const std::vector<std::shared_ptr<OpenSSLProver>>& keys)
+   {
+      Made                    result;
+      boost::asio::io_context ctx;
+      {
+         NodeSet<bft_node>     nodes{ctx};
+         std::vector<Producer> first;
+         for (std::size_t i = 0; i < std::size(four); ++i)
+         {
+            auto prover = std::make_shared<CompoundProver>();
+            prover->add(keys[i]);
+            nodes.nodes.push_back(std::make_unique<TestNode<bft_node>>(
+                ctx, AccountNumber{four[i]}, prover, i == 0 ? databaseIn(dir) : TempDatabase{},
+                std::filesystem::path{}, [](bft_node& node) { node.chain().stateDeltas = true; }));
+            first.push_back(Producer{AccountNumber{four[i]}, keys[i]->get()});
+         }
+         nodes.connect_all();
+         boot(nodes[0], ConsensusData{BftConsensus{first}}, true);
+         runFor(ctx, 15s);
+         auto& chain = nodes[0].chain();
+         REQUIRE(chain.commit_index() >= 3);
+         // The second change
+         auto second = first;
+         std::ranges::reverse(second);
+         const ConsensusData next{BftConsensus{second}};
+         {
+            auto* block = nodes.getBlockContext();
+            REQUIRE(block != nullptr);
+            setProducers(block, next);
+         }
+         bool ended = false;
+         for (int i = 0; i < 600 && !ended; ++i)
+         {
+            runFor(ctx, 100ms);
+            ended = std::ranges::all_of(nodes.nodes,
+                                        [&](auto& n)
+                                        {
+                                           const auto* head = n->node.chain().get_head_state();
+                                           return !head->nextProducers &&
+                                                  head->producers->consensus.data == next;
+                                        });
+         }
+         REQUIRE(ended);
+         // The state of one block is signed by the four, as a node does it
+         // for a block that has a snapshot scheduled (blocknet's onCommit
+         // and its StateChecksumMessage): each producer's node computes
+         // the checksum of the state and signs it, and `a` takes the
+         // others' signatures as they come. (A scheduled snapshot is a
+         // row of the state, which `transact` writes on a chain of
+         // psibase's services. The test's `transact` has no action for
+         // it, and a row put into the block one node builds is not in
+         // the state of the others.) The block is an irreversible one
+         // after the change, where the four are at the same block.
+         runFor(ctx, 5s);
+         bool agreed = false;
+         for (int i = 0; i < 100 && !agreed; ++i)
+         {
+            runFor(ctx, 100ms);
+            result.num = chain.commit_index();
+            result.id  = chain.get_block_id(result.num);
+            agreed     = std::ranges::all_of(nodes.nodes,
+                                             [&](auto& n)
+                                             {
+                                            auto& other = n->node.chain();
+                                            return other.commit_index() == result.num &&
+                                                   other.get_block_id(result.num) == result.id &&
+                                                   other.get_state(result.id) != nullptr;
+                                             });
+         }
+         REQUIRE(agreed);
+         std::vector<snapshot::StateSignature> signatures;
+         for (std::size_t i = 0; i < std::size(four); ++i)
+         {
+            auto& signer = nodes[i].chain();
+            auto* state  = signer.get_state(result.id);
+            REQUIRE(state != nullptr);
+            const auto checksum = signer.snapshot_builder(state)();
+            if (i == 0)
+               result.checksum = checksum;
+            else
+               REQUIRE(checksum == result.checksum);
+            auto signature = signer.on_state_checksum(result.id, checksum, AccountNumber{four[i]});
+            REQUIRE(signature.has_value());
+            signatures.push_back(std::move(*signature));
+         }
+         for (std::size_t i = 1; i < std::size(four); ++i)
+            CHECK(chain.on_state_signature(result.id, result.checksum, signatures[i]));
+         {
+            auto row = chain.get_snapshot_info(result.id);
+            REQUIRE(row.state.has_value());
+            REQUIRE(row.state->state == result.checksum);
+            result.signatures = row.state->signatures;
+         }
+         REQUIRE(result.signatures.size() == std::size(four));
+         CHECK(result.checksum.headDelta.has_value());
+         // The snapshot is not of the head: the chain goes on
+         const auto at = chain.commit_index();
+         runFor(ctx, 10s);
+         REQUIRE(chain.commit_index() >= at + 3);
+         result.head = chain.get_head_state()->blockNum();
+         for (auto& n : nodes.nodes)
+            n->node._record_timer.cancel();
+         ctx.restart();
+         ctx.poll();
+         ctx.restart();
+      }
+      return result;
+   }
+
+   // The headers of the blocks a snapshot file carries, in the file's
+   // order: the rows of the block log
+   std::vector<BlockHeader> headersOf(const std::vector<char>& file)
+   {
+      std::vector<BlockHeader> result;
+      for (const auto& row : rowsOf(file))
+         if (row.db == static_cast<std::uint32_t>(DbId::blockLog))
+            result.push_back(psio::from_pssz<Block>(row.value).header);
+      return result;
+   }
+
+   // The file with the header of block `num` changed, in its row of the
+   // block log (every other byte of the file as it is)
+   std::vector<char> withHeader(const std::vector<char>&                 file,
+                                BlockNum                                 num,
+                                const std::function<void(BlockHeader&)>& change)
+   {
+      std::vector<char> result{file.begin(), file.begin() + 8};
+      int               changed = 0;
+      for (const auto& row : rowsOf(file))
+      {
+         auto value = row.value;
+         if (row.db == static_cast<std::uint32_t>(DbId::blockLog))
+         {
+            auto block = psio::from_pssz<Block>(row.value);
+            if (block.header.blockNum == num)
+            {
+               change(block.header);
+               value = psio::to_pssz(block);
+               ++changed;
+            }
+         }
+         putLe32(result, row.db);
+         putLe32(result, row.key.size());
+         result.insert(result.end(), row.key.begin(), row.key.end());
+         putLe32(result, value.size());
+         result.insert(result.end(), value.begin(), value.end());
+      }
+      REQUIRE(changed == 1);
+      return result;
+   }
+
+   // `bytes` as a file is not loaded: into a directory of its own, which
+   // has the local services before. The tool says `text`, and nothing is
+   // left as a head there. What the tool said.
+   std::string refused(const std::filesystem::path& scratch,
+                       const std::string&           name,
+                       const std::vector<char>&     bytes,
+                       const std::string&           text)
+   {
+      using Catch::Matchers::ContainsSubstring;
+      INFO(name);
+      const auto target = scratch / name;
+      const auto file   = (scratch / (name + ".snapshot")).string();
+      write(file, bytes);
+      withLocalServices(target);
+      const auto before   = entriesOf(target);
+      auto [status, said] = tool(scratch, "load-snapshot", {target.string(), file});
+      INFO(said);
+      CHECK(status == 1);
+      CHECK_THAT(said, ContainsSubstring(text));
+      CHECK(said.find("Snapshot successfully loaded") == std::string::npos);
+      CHECK(entriesOf(target) == before);
+      CHECK(hasLocalService(target, "x-http"));
+      SharedDatabase database{target, sizes, storage::open_mode::read_only};
+      CHECK(database.headBlockNum() == 0);
+      return said;
+   }
+
+   // `bytes` as a file, loaded into a directory of its own
+   Ran loaded(const std::filesystem::path& scratch,
+              const std::string&           name,
+              const std::vector<char>&     bytes)
+   {
+      const auto file = (scratch / (name + ".snapshot")).string();
+      write(file, bytes);
+      return load(scratch, scratch / name, file);
+   }
+
+   // The directory's row of the snapshot of block `id`, with these
+   // signatures of its state
+   void setSignatures(const std::filesystem::path&                 dir,
+                      const Checksum256&                           id,
+                      const std::vector<snapshot::StateSignature>& signatures)
+   {
+      SharedDatabase database{dir, sizes};
+      auto           writer = database.createWriter();
+      const auto     key    = psio::to_key(snapshotKey(id));
+      auto           row    = database.kvGetSubjective(*writer, SnapshotRow::db, key);
+      REQUIRE(row.has_value());
+      auto snapshot = psio::from_pssz<SnapshotRow>(*row);
+      REQUIRE(snapshot.state.has_value());
+      snapshot.state->signatures = signatures;
+      database.kvPutSubjective(*writer, SnapshotRow::db, key, psio::to_pssz(snapshot));
    }
 }  // namespace
 
@@ -964,4 +1199,222 @@ TEST_CASE("a snapshot file of a chain whose producer has no key", "[snapshot-too
    }
    CHECK(accepted == 1);
    CHECK(refused == 2);
+}
+
+// How many producers have signed a state is a count of producers, not of
+// signatures: of a BFT set of n, (n + 2) / 3 (psibase/SnapshotThreshold.hpp;
+// doc/consensus/vectors/snapshot-signature-threshold.json), two of four. A
+// node keeps the signatures in the order they arrived, and a row or a file
+// can have one producer's twice. The tool that writes a file and the tool
+// that loads one count each producer once, as the node does
+// (ForkDb::verifySnapshotSignatures), so no file is written that is not
+// loaded.
+TEST_CASE("the snapshot tools count the producers that signed a state", "[snapshot-tools][four]")
+{
+   using Catch::Matchers::ContainsSubstring;
+   TEST_START(logger);
+   TempDir dir{"snapshot-tools"};
+   std::filesystem::create_directories(dir.path);
+   const auto keys = keysOfFour();
+   const auto made = makeChainOfFour(dir.path / "a", keys);
+   INFO("the snapshot is of block " << made.num << ", the head is block " << made.head);
+   REQUIRE(made.head > made.num);
+   REQUIRE(made.checksum.headDelta.has_value());
+   // Each of the four signed, with its key
+   REQUIRE(made.signatures.size() == 4);
+   auto of = [&](std::size_t i)
+   {
+      auto pos = std::ranges::find(made.signatures, AccountNumber{four[i]},
+                                   &snapshot::StateSignature::account);
+      REQUIRE(pos != made.signatures.end());
+      CHECK(pos->claim == keys[i]->get());
+      CHECK(!pos->rawData.empty());
+      return *pos;
+   };
+   const auto a = of(0), b = of(1), c = of(2), d = of(3);
+   auto       same = [](const std::vector<snapshot::StateSignature>& lhs,
+                        const std::vector<snapshot::StateSignature>& rhs)
+   {
+      return std::ranges::equal(
+          lhs, rhs, [](const auto& l, const auto& r)
+          { return l.account == r.account && l.claim == r.claim && l.rawData == r.rawData; });
+   };
+
+   // The file of the directory as the nodes left it: the four signatures
+   // in the order of the row. It is loaded.
+   const auto source = (dir.path / "a").string();
+   const auto file   = dir.path / "a.snapshot";
+   {
+      auto [status, said] = tool(dir.path, "create-snapshot", {source, file.string()});
+      INFO(said);
+      REQUIRE(status == 0);
+   }
+   const auto bytes  = bytesOf(file);
+   const auto footer = footerOf(bytes);
+   REQUIRE(footer.checksum.has_value());
+   CHECK(*footer.checksum == made.checksum);
+   CHECK(same(footer.signatures, made.signatures));
+   {
+      auto [status, said] = load(dir.path, dir.path / "b", file.string());
+      INFO(said);
+      CHECK(status == 0);
+      CHECK_THAT(said, ContainsSubstring("Verified signature"));
+      CHECK_THAT(said, ContainsSubstring("Snapshot successfully loaded"));
+      CHECK_THAT(said, ContainsSubstring("Head: " + hexOf(made.id)));
+      CHECK(storedReference(dir.path / "b", made.id) == made.checksum.headDelta);
+   }
+
+   // The tool that loads a file. One producer is not enough, and is not
+   // more when its signature is there twice.
+   for (const auto& [name, signatures] :
+        {std::pair{"load-once", std::vector{a}}, std::pair{"load-twice", std::vector{a, a}},
+         std::pair{"load-three-times", std::vector{c, c, c}}})
+   {
+      auto said = refused(dir.path, name, withFooter(bytes, footer.checksum, signatures),
+                          "Not enough block producer signatures on snapshot");
+      INFO(said);
+      CHECK_THAT(said, ContainsSubstring("Good signature from " + signatures[0].account.str()));
+      CHECK(said.find("Verified signature") == std::string::npos);
+   }
+   // Two producers are enough, in either order and with one of them twice
+   for (const auto& [name, signatures] :
+        {std::pair{"load-two", std::vector{a, b}}, std::pair{"load-two-other", std::vector{d, b}},
+         std::pair{"load-two-and-again", std::vector{a, a, b}}})
+   {
+      INFO(name);
+      auto [status, said] = loaded(dir.path, name, withFooter(bytes, footer.checksum, signatures));
+      INFO(said);
+      CHECK(status == 0);
+      CHECK_THAT(said, ContainsSubstring("Verified signature"));
+      CHECK_THAT(said, ContainsSubstring("Snapshot successfully loaded"));
+   }
+
+   // The tool that writes a file, on the directory with other signatures
+   // in the snapshot's row. No file of a state one producer signed, twice
+   // or not: no loader takes it.
+   for (const auto& signatures : {std::vector{a}, std::vector{a, a}, std::vector{c, c, c}})
+   {
+      INFO(signatures.size() << " signature(s) of " << signatures[0].account.str());
+      setSignatures(dir.path / "a", made.id, signatures);
+      const auto other    = dir.path / "none.snapshot";
+      auto [status, said] = tool(dir.path, "create-snapshot", {source, other.string()});
+      INFO(said);
+      CHECK(status == 1);
+      CHECK_THAT(said, ContainsSubstring("No verified snapshot available"));
+      CHECK(!std::filesystem::exists(other));
+   }
+   // A file of a state two producers signed, with the signatures the row
+   // has: the file that was loaded above
+   {
+      const std::vector signatures{a, a, b};
+      setSignatures(dir.path / "a", made.id, signatures);
+      const auto other    = dir.path / "two.snapshot";
+      auto [status, said] = tool(dir.path, "create-snapshot", {source, other.string()});
+      INFO(said);
+      REQUIRE(status == 0);
+      CHECK(bytesOf(other) == withFooter(bytes, footer.checksum, signatures));
+   }
+}
+
+// doc/consensus/header-v2.md, L5 and L6, where a snapshot file is loaded.
+// A file carries the headers of the chain's changes of consensus, and the
+// tool takes them through its validator
+// (programs/snapshot/LightValidator.hpp), which holds each header that
+// announces a change to both rules, L6 first.
+//
+// The chain's second change is of the producers alone (their order), and
+// its file is loaded: the headers of the change, with the proof that the
+// change became irreversible under both sets. The same file is not loaded
+// when the header that announces the change announces one of the verify
+// services with it, or a claim under a service the consensus does not list
+// (L5), or when a header that follows it, while the change is pending,
+// announces a change (L6).
+TEST_CASE("the loader of a snapshot file holds the headers of a change of consensus to L5 and L6",
+          "[snapshot-tools][four]")
+{
+   using Catch::Matchers::ContainsSubstring;
+   TEST_START(logger);
+   TempDir dir{"snapshot-tools"};
+   std::filesystem::create_directories(dir.path);
+   const auto keys = keysOfFour();
+   const auto made = makeChainOfFour(dir.path / "a", keys);
+   const auto file = (dir.path / "a.snapshot").string();
+   {
+      auto [status, said] = tool(dir.path, "create-snapshot", {(dir.path / "a").string(), file});
+      INFO(said);
+      REQUIRE(status == 0);
+   }
+   const auto bytes   = bytesOf(file);
+   const auto headers = headersOf(bytes);
+   // The headers the file has: of the chain's first block, which announces
+   // the four, and of the second change: the block that announces the
+   // other order, and what follows it until the change has ended.
+   std::vector<std::size_t> announce;
+   for (std::size_t i = 0; i < headers.size(); ++i)
+      if (headers[i].newConsensus)
+         announce.push_back(i);
+   REQUIRE(announce.size() == 2);
+   REQUIRE(announce[0] == 0);
+   CHECK(headers[0].blockNum == 2);
+   REQUIRE(announce[1] + 1 < headers.size());
+   const auto& start   = headers[announce[1]];
+   const auto& pending = headers[announce[1] + 1];
+   const auto& end     = headers.back();
+   INFO("the second change is announced by block " << start.blockNum << " and ends with block "
+                                                   << end.blockNum << "; the snapshot is of block "
+                                                   << made.num);
+   CHECK(end.commitNum >= start.blockNum);
+   CHECK(end.blockNum < made.num);
+   for (std::size_t i = announce[1] + 1; i + 1 < headers.size(); ++i)
+      CHECK(headers[i].commitNum < start.blockNum);
+   const Consensus first  = *headers[0].newConsensus;
+   const Consensus second = *start.newConsensus;
+   CHECK(consensusChange::producersDiffer(first, second));
+   CHECK(!consensusChange::servicesDiffer(first, second));
+   REQUIRE(!first.services.empty());
+
+   // (a header written again by this test is the bytes it was)
+   CHECK(withHeader(bytes, start.blockNum, [](BlockHeader&) {}) == bytes);
+   CHECK(withHeader(bytes, pending.blockNum, [](BlockHeader&) {}) == bytes);
+   // The file is loaded
+   {
+      auto [status, said] = load(dir.path, dir.path / "b", file);
+      INFO(said);
+      CHECK(status == 0);
+      CHECK_THAT(said, ContainsSubstring("Verified signature"));
+      CHECK_THAT(said, ContainsSubstring("Snapshot successfully loaded"));
+      CHECK_THAT(said, ContainsSubstring("Head: " + hexOf(made.id)));
+   }
+
+   // L5: the header announces the other order and another configuration
+   // of the verify services' code
+   refused(dir.path, "both",
+           withHeader(bytes, start.blockNum, [](BlockHeader& header)
+                      { header.newConsensus->wasmConfig.numExecutionMemories += 1; }),
+           consensusChange::changesBoth);
+   // ... or the other order and one verify service fewer
+   refused(dir.path, "both-fewer",
+           withHeader(bytes, start.blockNum,
+                      [](BlockHeader& header) { header.newConsensus->services.clear(); }),
+           consensusChange::changesBoth);
+   // L5: a producer's claim under a service the consensus does not list
+   refused(dir.path, "claim",
+           withHeader(bytes, start.blockNum,
+                      [](BlockHeader& header)
+                      {
+                         std::visit([](auto& c)
+                                    { c.producers[0].auth.service = AccountNumber{"nobody"}; },
+                                    header.newConsensus->data);
+                      }),
+           consensusChange::claimWithoutService);
+   // L6: a header announces while the change is pending, whatever it
+   // announces: the pending consensus again, or the current one
+   refused(dir.path, "pending-again",
+           withHeader(bytes, pending.blockNum,
+                      [&](BlockHeader& header) { header.newConsensus = second; }),
+           consensusChange::changePending);
+   refused(dir.path, "pending-current",
+           withHeader(bytes, pending.blockNum,
+                      [&](BlockHeader& header) { header.newConsensus = first; }),
+           consensusChange::changePending);
 }
