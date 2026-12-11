@@ -218,6 +218,18 @@ if(vm_default_engine STREQUAL "WASMTIME")
     target_link_libraries(GasVectorsTests psibase Catch2::Catch2WithMain Threads::Threads)
     add_test(NAME GasVectorsTests COMMAND GasVectorsTests)
     set_tests_properties(GasVectorsTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
+
+    # Index requests (INDEX-THREADS.md, "Index requests"): which indexEvent
+    # calls a node refuses, against the vectors the Rust node writes from
+    # its own rule, and the three host functions as a service calls them.
+    add_executable(IndexRefusalTests IndexRefusalTests.cpp)
+    target_compile_definitions(IndexRefusalTests PRIVATE
+        PSIBASE_INDEX_REFUSAL_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/index-refusal-vectors.txt"
+        PSIBASE_PSIZAM_INDEX_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-index-service.wasm")
+    target_link_directories(IndexRefusalTests PRIVATE ${ICU_LIBRARY_DIR})
+    target_link_libraries(IndexRefusalTests psibase Catch2::Catch2WithMain Threads::Threads)
+    add_test(NAME IndexRefusalTests COMMAND IndexRefusalTests)
+    set_tests_properties(IndexRefusalTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
 endif()
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)

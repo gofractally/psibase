@@ -228,10 +228,9 @@ TEST_CASE("The settings of index requests are a native row of their own")
              psio::to_pssz(IndexConfigRow{.maxCannotFailEventsPerBlock = maxBlockIndexEvents + 1})) ==
          "maxCannotFailEventsPerBlock is more than the index requests a block may hold");
 
-   // The flag of an index service that cannot fail is a flag of a chain
-   // service: it is kept when the service's code is loaded.
+   // The flag of an index service that cannot fail. What the node does
+   // with it is in IndexRefusalTests.cpp.
    CHECK(CodeRow::indexCannotFail == 1 << 4);
-   CHECK((CodeRow::chainServiceFlags & CodeRow::indexCannotFail) != 0);
 }
 
 TEST_CASE("The root of an events database")

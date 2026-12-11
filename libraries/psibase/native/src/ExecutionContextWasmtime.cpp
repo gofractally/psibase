@@ -587,6 +587,20 @@ namespace psibase::vm_wasmtime
             vmOptions{vmOptions},
             cache{cache}
       {
+         // A host function that takes a (pointer, length) pair of the
+         // caller's memory as two integers has it checked by the rule the
+         // engine has for a span argument, and no other.
+         callerSpan = [](NativeFunctions& self, std::uint32_t ptr,
+                         std::uint32_t len) -> std::span<const char>
+         {
+            auto               memory = static_cast<ExecutionContextImpl&>(self).instance->memory();
+            wt::abi::PzwtValue pair[2]{};
+            pair[0].i32 = static_cast<std::int32_t>(ptr);
+            pair[1].i32 = static_cast<std::int32_t>(len);
+            return wt::detail::value_traits<std::span<const char>>::load(
+                pair, wt::detail::memory_view{reinterpret_cast<std::uint8_t*>(memory.data()),
+                                              memory.size()});
+         };
          auto [ca, db] = getCode(service);
 
          code   = std::move(ca);

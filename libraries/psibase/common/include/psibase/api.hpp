@@ -390,6 +390,39 @@ namespace psibase
       PSIBASE_NATIVE(sha256)
       void sha256(const char* data, std::uint32_t size, char* out);
 
+      /// Asks for `key` and `value` to be given to the index service
+      /// `service` on index thread `thread` (1 to 3), with `gas` for the
+      /// work (rust/node/psinode-native/INDEX-THREADS.md, "Index
+      /// requests"). Bit 0 of `flags` makes the request a tombstone for
+      /// `key`: `value` is then not read. Returns the request's number among
+      /// the block's index requests. Only a transaction may ask, and what a
+      /// transaction that fails asked for is forgotten. `key` is at most
+      /// `maxIndexKey` bytes and `value` at most `maxUiEventSize`; thread 1
+      /// is for the index services that cannot fail, with `gas` 0.
+      ///
+      /// A service that imports this, or either of the two below, is refused
+      /// by a node that does not have the function.
+      PSIBASE_NATIVE(indexEvent)
+      std::uint32_t indexEvent(std::uint64_t gas,
+                               std::uint32_t thread,
+                               std::uint64_t service,
+                               const char*   key,
+                               std::uint32_t keySize,
+                               const char*   value,
+                               std::uint32_t valueSize,
+                               std::uint32_t flags);
+
+      /// For an index service that cannot fail, while it indexes: reports
+      /// the root (32 bytes) of what it keeps. The root the chain's root
+      /// service reports is the block's.
+      PSIBASE_NATIVE(indexSetRoot)
+      void indexSetRoot(const char* root, std::uint32_t size);
+
+      /// For a privileged service, in a transaction: the sum of the gas
+      /// stated in the transaction's index requests so far.
+      PSIBASE_NATIVE(indexGasStated)
+      std::uint64_t indexGasStated();
+
       /// For node-local services: sets which UI events a WebSocket is sent
       /// (gofractally/psibase#2311). `subscription` is a packed
       /// [UiSubscription]; it replaces the socket's previous one, and with

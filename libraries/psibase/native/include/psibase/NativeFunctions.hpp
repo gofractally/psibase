@@ -21,6 +21,14 @@ namespace psibase
       std::vector<char> result_key;
       std::vector<char> result_value;
 
+      // A (pointer, length) pair of the caller's memory, held to the check
+      // that the engine makes of every span argument before a host function
+      // runs: for a function that takes such a pair as two integers. Set by
+      // the engine that runs the code.
+      std::span<const char> (*callerSpan)(NativeFunctions&,
+                                          std::uint32_t ptr,
+                                          std::uint32_t len) = nullptr;
+
       BucketSet buckets;
 
       // TODO: delete range. Need some way for system services to enable/disable it
@@ -79,6 +87,34 @@ namespace psibase
       // The Rust node's twin is `sha256` in psinode-native's
       // native_functions.rs (INDEX-THREADS.md, "The sha256 host call").
       void sha256(std::span<const char> data, psizam::detail::argument_proxy<Checksum256*> out);
+
+      // Index requests (psibase/indexRequests.hpp; the Rust node's
+      // INDEX-THREADS.md, "Index requests"). A transaction asks for `key`
+      // and `value` (with bit 0 of `flags`: a tombstone for `key`) to be
+      // given to the index service `service` on index thread `thread`,
+      // with `gas` for the work. Returns the request's number among the
+      // block's index requests.
+      //
+      // The two (pointer, length) pairs are integers and not spans: the
+      // function holds them to the caller's memory itself (callerSpan), in
+      // the order of the Rust node's `index_event`: the numbers first, then
+      // the key, then the value, and the value only when it is read.
+      std::uint32_t indexEvent(std::uint64_t gas,
+                               std::uint32_t thread,
+                               std::uint64_t service,
+                               std::uint32_t keyPtr,
+                               std::uint32_t keyLen,
+                               std::uint32_t valuePtr,
+                               std::uint32_t valueLen,
+                               std::uint32_t flags);
+      // An index service that cannot fail reports the root of what it
+      // keeps (32 bytes). The root the chain's root service reports is the
+      // block's; what another service reports is not kept. The pair is
+      // integers for the order of the checks (`index_set_root`).
+      void indexSetRoot(std::uint32_t rootPtr, std::uint32_t rootLen);
+      // The sum of the gas stated in the index requests of the transaction
+      // so far. For a privileged service, in a transaction.
+      std::uint64_t indexGasStated();
 
       // Plain files of the calling node-local service (FileStore.hpp)
       std::int32_t  fileAppend(std::span<const char> name, std::span<const char> data);

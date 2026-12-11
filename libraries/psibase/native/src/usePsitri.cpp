@@ -43,11 +43,8 @@ namespace psibase
    };
    static_assert(static_cast<int>(DbId::events2) == static_cast<int>(DbId::events1) + 1);
    static_assert(static_cast<int>(DbId::events3) == static_cast<int>(DbId::events1) + 2);
-   // The index thread of an events database, and its tree.
-   static constexpr unsigned eventsThread(DbId db)
-   {
-      return 1 + (static_cast<unsigned>(db) - static_cast<unsigned>(DbId::events1));
-   }
+   // The tree of the events database of an index thread (1 to 3;
+   // eventsThread, psibase/indexRequests.hpp).
    static constexpr std::size_t eventsTree(unsigned thread)
    {
       return events1Tree + (thread - 1);
@@ -171,7 +168,7 @@ namespace psibase
             case DbId::events1:
             case DbId::events2:
             case DbId::events3:
-               return {eventsTree(eventsThread(db)), noPrefix};
+               return {eventsTree(*eventsThread(db)), noPrefix};
             case DbId::prevAuthServices:
                // No database of its own any more: the outgoing auth
                // services in the block's light tree.

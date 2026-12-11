@@ -322,9 +322,21 @@ namespace psibase
       bool isSync;
       bool sockets;
       bool verifyOnly;
+      // The index thread the code runs on for an index request
+      // (IndexThreads.hpp); none everywhere else. On thread n the code
+      // reads and writes the events database of thread n and no other
+      // database of the chain, and its host calls are held to
+      // index_gas::rules.
+      std::optional<std::uint8_t> indexThread = {};
       // If true, a write session for the database is not required
       constexpr bool          isReadOnly() const { return !isSubjective && !isSync && !sockets; }
       static constexpr DbMode transaction() { return {false, true, true, false}; }
+      // An index request on index thread `thread`: deterministic, and the
+      // one mode in which an events database is written.
+      static constexpr DbMode index(std::uint8_t thread)
+      {
+         return {false, true, false, false, thread};
+      }
       static constexpr DbMode speculative() { return {false, true, false, false}; }
       static constexpr DbMode verify() { return {false, false, false, true}; }
       static constexpr DbMode callback() { return {true, true, true, false}; }
