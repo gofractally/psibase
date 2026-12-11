@@ -85,12 +85,14 @@ fn db_read(db: u32) -> HostResult<Access> {
     }
 }
 
+const WRITE_WHILE_BUILDING: &str = "may not write this db while building a block";
+
 /// `getDbWrite`
 fn db_write(chain: &TestChain, db: u32) -> HostResult<Access> {
     match DbId::from_u32(db) {
         Some(id @ (DbId::Service | DbId::Native | DbId::PrevAuthServices)) => {
             if chain.block_context.is_some() {
-                return std_fail("may not write this db while building a block");
+                return std_fail(WRITE_WHILE_BUILDING);
             }
             Ok(Access::Plain(id))
         }
@@ -579,6 +581,68 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
             let access = db_write(chain, db)?;
             with_db(chain, access, |database, id| {
                 database.kv_remove_raw(id, &key)
+            })
+        },
+    )?;
+
+    // The `events` databases of index threads 1 to 3 (17, 18, 19), for a
+    // state that is not made by running its blocks (the loader of a
+    // snapshot file): `kvPut` and `kvRemove` refuse them, since on a
+    // chain only an index service writes them.
+    //
+    // clearEvents: leaves all three without a row.
+    linker.func_wrap(
+        M,
+        "clearEvents",
+        |mut caller: Caller<'_, State>, chain: u32| -> HostResult<()> {
+            let state = caller.data_mut();
+            state.result_key.clear();
+            state.result_value.clear();
+            let chain = chain_of(state, chain)?;
+            if chain.block_context.is_some() {
+                return std_fail(WRITE_WHILE_BUILDING);
+            }
+            for db in psinode_native::fork_db::SNAPSHOT_EVENTS_DBS {
+                with_db(chain, Access::Plain(db), |database, id| {
+                    while let Some(row) = database.kv_greater_equal_raw(id, &[], 0)? {
+                        database.kv_remove_raw(id, &row.key)?;
+                    }
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        },
+    )?;
+
+    // putEventsRow: writes one row of one of the three.
+    linker.func_wrap(
+        M,
+        "putEventsRow",
+        |mut caller: Caller<'_, State>,
+         chain: u32,
+         db: u32,
+         key: u32,
+         key_len: u32,
+         value: u32,
+         value_len: u32|
+         -> HostResult<()> {
+            let size = memory_size(&mut caller);
+            let key = check_span(size, key, key_len)?;
+            let value = check_span(size, value, value_len)?;
+            let (memory, state) = memory_and_state(&mut caller);
+            let key = slice(memory, key).to_vec();
+            let value = slice(memory, value).to_vec();
+            state.result_key.clear();
+            state.result_value.clear();
+            let chain = chain_of(state, chain)?;
+            if chain.block_context.is_some() {
+                return std_fail(WRITE_WHILE_BUILDING);
+            }
+            let Some(id @ (DbId::Events1 | DbId::Events2 | DbId::Events3)) = DbId::from_u32(db) else {
+                return std_fail("not the events database of an index thread");
+            };
+            with_db(chain, Access::Plain(id), |database, id| {
+                database.kv_put_raw(id, &key, &value)
             })
         },
     )?;

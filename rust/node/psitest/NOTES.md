@@ -60,6 +60,22 @@ All 48 host functions of the C++ tool are registered (`main.cpp:2033-2086`):
 `fd_tell`, `fd_write`, `path_filestat_get`, `path_open`, `proc_exit`,
 `random_get`, `sched_yield`. None is missing.
 
+Two more, for a state that is not made by running its blocks (the loader of
+a snapshot file). The `events` databases of index threads 1 to 3 (`DbId`
+17, 18, 19: `events1` to `events3`) are written on a chain by an index
+service only, so `kvPut` and `kvRemove` refuse them ("may not write this
+db, or must use another intrinsic"); a test reads them with the `kv*` calls.
+
+* **`psibase.clearEvents(chain: u32)`** leaves all three without a row.
+* **`psibase.putEventsRow(chain: u32, db: u32, key: ptr, keyLen: u32, value:
+  ptr, valueLen: u32)`** writes one row of one of them; with any other `db`
+  it fails with "not the events database of an index thread".
+
+Either fails while a block is being built, with "may not write this db while
+building a block". Like `kvPut`, what they write is in the chain's head after
+`commitState`, and then in the state checksum's `eventsRoots`
+(`tests/events_rows.rs`).
+
 ## The engine of the test module
 
 The C++ `psitest` runs the test module on **wasmtime**, not on psizam's own
