@@ -208,8 +208,33 @@ TEST_CASE("an unasked header of a block the node holds does not become that bloc
    const auto dataBefore = blockDataRows(context);
    INFO("the connection is in step before: " << peerIs<ConnectionStateReady>(a));
 
-   const auto data = chars("not what was committed");
-   node.send(headerMessage(block1.info().header, data));
+   // (what the node's check of a header's consensus state will see)
+   {
+      const auto  light  = chain.light_validate();
+      const auto* commit = chain.get_state(chain.get_block_id(chain.commit_index()));
+      INFO("commit index " << chain.commit_index() << ", its header's commitNum "
+                           << commit->info.header.commitNum << ", a change is pending there: "
+                           << commit->readState(context).next.has_value()
+                           << ", and for the validator: " << light.state.next.has_value());
+      INFO("the validator's hash is the commit block's consensusState: "
+           << (light.stateHash == commit->info.header.consensusState)
+           << ", is the block's: " << (light.stateHash == block1.info().header.consensusState)
+           << "; the two headers' are equal: "
+           << (commit->info.header.consensusState == block1.info().header.consensusState));
+      CHECK(light.stateHash == block1.info().header.consensusState);
+   }
+
+   const auto  data = chars("not what was committed");
+   std::string threw;
+   try
+   {
+      node.send(headerMessage(block1.info().header, data));
+   }
+   catch (std::exception& e)
+   {
+      threw = e.what();
+   }
+   INFO("the receive handler threw: " << (threw.empty() ? "(nothing)" : threw));
    INFO("the node is receiving a snapshot: " << peerIs<ConnectionStateReceiveFastForward>(a));
    const auto row = chain.getBlockData(block1.id());
    INFO("the data the node now has for the block: "
