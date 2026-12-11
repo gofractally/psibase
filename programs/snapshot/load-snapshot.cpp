@@ -404,8 +404,9 @@ int read(std::uint32_t          chain,
          }
          // The block that counts is the one the log now holds there: the
          // directory's own, if it had one.
-         const auto id = loggedBlockId(chain, key);
-         blockData[psio::to_key(psibase::blockDataKey(id))] = id;
+         const auto id      = loggedBlockId(chain, key);
+         const auto dataKey = psio::to_key(psibase::blockDataKey(id));
+         blockData[std::vector<char>{dataKey.begin(), dataKey.end()}] = id;
       }
       else if (db == static_cast<std::uint32_t>(DbId::blockProof))
       {

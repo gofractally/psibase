@@ -674,6 +674,13 @@ namespace
       return {text.begin(), text.end()};
    }
 
+   // The bytes of a key, as a list
+   std::vector<char> keyBytes(const auto& key)
+   {
+      const auto bytes = psio::to_key(key);
+      return {bytes.begin(), bytes.end()};
+   }
+
    // The root a state checksum has for a database with these rows; 32
    // zero bytes for a database without a row
    Checksum256 rootOf(const Rows& rows)
@@ -1398,7 +1405,7 @@ TEST_CASE("a snapshot file brings no row of the node's own database but the data
    REQUIRE(!ids.empty());
    REQUIRE(std::ranges::find(ids, made.id) == ids.end());
    const auto id        = ids.front();
-   const auto trueKey   = psio::to_key(blockDataKey(id));
+   const auto trueKey   = keyBytes(blockDataKey(id));
    const auto trueValue = psio::to_pssz(BlockDataRow{.blockId = id});
    const auto withData  = psio::to_pssz(BlockDataRow{.blockId = id, .auxConsensusData = chars("abc")});
 
@@ -1461,18 +1468,18 @@ TEST_CASE("a snapshot file brings no row of the node's own database but the data
    CodeRow    codeRow{.codeNum  = AccountNumber{"x-evil"},
                       .flags    = CodeRow::isPrivileged,
                       .codeHash = sha256(code.data(), code.size())};
-   one("code", psio::to_key(codeRow.key()), psio::to_pssz(codeRow));
+   one("code", keyBytes(codeRow.key()), psio::to_pssz(codeRow));
    CodeByHashRow codeByHashRow{.codeHash = codeRow.codeHash, .code = {code.begin(), code.end()}};
-   one("code-by-hash", psio::to_key(codeByHashRow.key()), psio::to_pssz(codeByHashRow));
+   one("code-by-hash", keyBytes(codeByHashRow.key()), psio::to_pssz(codeByHashRow));
    RunRow runRow{};
    runRow.id = 1;
-   one("run", psio::to_key(runRow.key()), psio::to_pssz(runRow));
+   one("run", keyBytes(runRow.key()), psio::to_pssz(runRow));
    // A row under a key the directory HAS is checked all the same: the
    // code row of a local service (every directory the tester opens has
    // x-http). The directory's own is as it was.
    {
       CodeRow    there{.codeNum = AccountNumber{"x-http"}};
-      const auto k = psio::to_key(there.key());
+      const auto k = keyBytes(there.key());
       there.flags    = CodeRow::isPrivileged;
       there.codeHash = codeRow.codeHash;
       refused(dir.path, "own-code-there", with({{k, psio::to_pssz(there)}}), text + hex(k) + "\n");
@@ -1483,12 +1490,12 @@ TEST_CASE("a snapshot file brings no row of the node's own database but the data
 
    // --- the data of a block the file does not have ---
    // (the block of the snapshot: a block of this chain)
-   one("block-not-in-file", psio::to_key(blockDataKey(made.id)),
+   one("block-not-in-file", keyBytes(blockDataKey(made.id)),
        psio::to_pssz(BlockDataRow{.blockId = made.id}));
    {
       auto other = id;
       other[31] ^= 1;
-      one("block-of-no-chain", psio::to_key(blockDataKey(other)),
+      one("block-of-no-chain", keyBytes(blockDataKey(other)),
           psio::to_pssz(BlockDataRow{.blockId = other}));
    }
 
@@ -1539,8 +1546,8 @@ TEST_CASE("a snapshot file brings no row of the node's own database but the data
    }
 
    // --- a true row does not carry another in ---
-   no("true-then-code", {{trueKey, trueValue}, {psio::to_key(codeRow.key()), psio::to_pssz(codeRow)}},
-      psio::to_key(codeRow.key()));
+   no("true-then-code", {{trueKey, trueValue}, {keyBytes(codeRow.key()), psio::to_pssz(codeRow)}},
+      keyBytes(codeRow.key()));
 
    // --- the true rows are taken ---
    // without data, as a node keeps the row of a block nothing was
@@ -1564,7 +1571,7 @@ TEST_CASE("a snapshot file brings no row of the node's own database but the data
    {
       OwnRows all;
       for (const auto& each : ids)
-         all.push_back({psio::to_key(blockDataKey(each)), psio::to_pssz(BlockDataRow{.blockId = each})});
+         all.push_back({keyBytes(blockDataKey(each)), psio::to_pssz(BlockDataRow{.blockId = each})});
       std::ranges::sort(all);
       auto [status, said] = loaded(dir.path, "own-true-all", with(all));
       INFO(said);
