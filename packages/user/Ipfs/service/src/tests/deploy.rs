@@ -535,6 +535,16 @@ fn the_whole_app_folder_is_the_site_pages_are_under_site_and_no_page_answers_for
         assert_eq!(header(&reply, "Content-Security-Policy"), "default-src 'self';frame-ancestors 'self' home.psibase.io;", "{target}");
         assert_eq!(header(&reply, "Psibase-Site-Version"), id.to_string(), "{target}: the version is the whole folder's id");
     }
+    // "NOT THERE" CAN BE READ FROM ANOTHER ORIGIN, as a file that is there can: the supervisor asks for an app's
+    // plugin from its own origin, and a 404 it cannot read is a failed fetch, not "it has none".
+    let found = fetch(&chain, APP, "/client/client-plugin.wasm");
+    for target in ["/cli.view.wasm", "/client/nope.wasm", "/notes.txt"] {
+        let missing = fetch(&chain, APP, target);
+        assert_eq!(missing.status, 404, "{target}");
+        for name in ["Access-Control-Allow-Origin", "Access-Control-Allow-Methods", "Access-Control-Allow-Headers"] {
+            assert_eq!((header(&missing, name), header(&missing, name).is_empty()), (header(&found, name), false), "{target}: {name}");
+        }
+    }
     // The address the plugin had before app folders is a page's address like any other here.
     assert_eq!(text("/client-plugin.wasm"), (200, "the old address, in the pages".into()));
 
