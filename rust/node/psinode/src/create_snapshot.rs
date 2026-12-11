@@ -352,7 +352,11 @@ fn choose(shared: &SharedDatabase) -> Result<Chosen> {
         };
         let threshold = create_threshold(&status.consensus.current.data);
         if let Some(state) = snapshot.state {
-            if state.signatures.len() >= threshold {
+            // The producers that signed, each once, as whoever loads the
+            // file counts them: the row holds the signatures as they
+            // came, and a producer's can be there twice.
+            let signers = crate::load_snapshot::producer_signers(&status.consensus.current, &state.signatures);
+            if signers.len() >= threshold {
                 // A state does not hold what names the delta of its
                 // block; the store does, and the file carries it
                 // (doc/consensus/state-deltas.md, section 6a). A file
@@ -610,6 +614,61 @@ mod tests {
         assert_eq!(create_threshold(&bft(4)), 2);
         assert_eq!(create_threshold(&bft(6)), 2);
         assert_eq!(create_threshold(&bft(7)), 3);
+    }
+
+    /// A store with the state of block `num` under BFT producers a to d,
+    /// and a snapshot row of it with `signers`' signatures. What
+    /// `choose` says of it.
+    fn chosen(num: BlockNum, signers: &[&str], reference: bool) -> std::result::Result<usize, String> {
+        use psinode_storage::{DatabaseConfig, OpenMode};
+        let dir = tempfile::tempdir().unwrap();
+        let shared = SharedDatabase::open(dir.path(), &DatabaseConfig::with_sizes(1 << 26), OpenMode::CreateNew).unwrap();
+        let writer = shared.create_writer();
+        let producer = |name: &str| Producer { name: name.parse().unwrap(), auth: Default::default(), finality: None };
+        let mut head = BlockInfo::default();
+        head.header.blockNum = num;
+        head.blockId[..4].copy_from_slice(&num.to_be_bytes());
+        let id = head.blockId;
+        let mut status = status(None);
+        status.head = Some(head);
+        status.consensus.current.data = ConsensusData::BftConsensus(BftConsensus { producers: ["a", "b", "c", "d"].map(producer).to_vec() });
+        let database = Database::new(shared.clone(), shared.empty_revision());
+        let session = database.start_write(writer.clone()).unwrap();
+        database.kv_put(StatusRow::DB, &nt::status_key(), &status).unwrap();
+        let revision = session.write_revision(&id).unwrap();
+        shared.set_head(&writer, revision).unwrap();
+        if reference {
+            assert!(shared.set_delta_reference(&writer, &id, &psibase::StateDeltaRef { id: [7; 32], size: 9 }).unwrap());
+        }
+        let row = SnapshotRow {
+            id,
+            state: Some(psibase::SnapshotStateItem {
+                state: StateChecksum { serviceRoot: [1; 32], nativeRoot: [2; 32], eventsRoots: None, headDelta: None },
+                signatures: signers
+                    .iter()
+                    .map(|name| psibase::StateSignature { account: name.parse().unwrap(), claim: Default::default(), rawData: Vec::new() })
+                    .collect(),
+            }),
+            other: Vec::new(),
+        };
+        shared
+            .kv_put_subjective(&writer, SnapshotRow::DB, &psio::to_key(&nt::snapshot_key(&id)), &psio::to_pssz(&row))
+            .unwrap();
+        choose(&shared).map(|chosen| chosen.footer.signatures.len()).map_err(|failed| failed.0)
+    }
+
+    /// The threshold is a number of producers (four under BFT: two), as
+    /// for whoever loads the file: one producer's signature twice, or the
+    /// signature of an account that is no producer, is not two.
+    #[test]
+    fn a_snapshot_is_made_when_enough_producers_signed() {
+        assert_eq!(chosen(5, &["a", "b"], true), Ok(2));
+        assert_eq!(chosen(5, &["a", "a", "b"], true), Ok(3));
+        let none = Err("No verified snapshot available".to_string());
+        assert_eq!(chosen(5, &["a", "a"], true), none);
+        assert_eq!(chosen(5, &["a", "a", "a"], true), none);
+        assert_eq!(chosen(5, &["a", "mallory"], true), none);
+        assert_eq!(chosen(5, &["a"], true), none);
     }
 
     fn status(next: Option<BlockNum>) -> StatusRow {

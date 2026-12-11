@@ -139,6 +139,23 @@ pub fn weak_threshold(consensus: &Consensus) -> usize {
     }
 }
 
+/// The producers of `consensus` that `signatures` are of, each once: a
+/// signature counts for the producer whose name and claim it carries.
+/// What the threshold of a snapshot's signatures is a number of, for
+/// whoever loads a snapshot and for whoever makes one (a node's row
+/// holds the signatures as they came, and a producer's can be there
+/// twice).
+pub fn producer_signers<'a>(consensus: &Consensus, signatures: impl IntoIterator<Item = &'a StateSignature>) -> Vec<Producer> {
+    let mut signers: Vec<Producer> = signatures
+        .into_iter()
+        .filter(|sig| is_producer(consensus, sig))
+        .map(|sig| Producer { name: sig.account, auth: sig.claim.clone(), finality: None })
+        .collect();
+    signers.sort_by(|a, b| (a.name, a.auth.service, &a.auth.rawData).cmp(&(b.name, b.auth.service, &b.auth.rawData)));
+    signers.dedup();
+    signers
+}
+
 fn is_producer(consensus: &Consensus, sig: &StateSignature) -> bool {
     producers_of(consensus)
         .iter()
@@ -738,18 +755,14 @@ fn verify_signatures(
     };
     let mut failed = false;
     let info = StateSignatureInfo::new(hash);
-    let mut producer_signatures: Vec<Producer> = Vec::new();
+    let mut verified: Vec<&StateSignature> = Vec::new();
     for sig in &footer.signatures {
         // A producer without a key signs a state as it signs a block:
         // with the empty signature and no other (L4).
         match verify_on(system_context, auth_services, info.as_ref(), &sig.claim, &sig.rawData) {
             Ok(()) => {
                 if is_producer(&consensus.current, sig) {
-                    producer_signatures.push(Producer {
-                        name: sig.account,
-                        auth: sig.claim.clone(),
-                        finality: None,
-                    });
+                    verified.push(sig);
                 } else {
                     notes.push(format!("Good signature from unverified key {}", key_id(&sig.claim)));
                 }
@@ -760,11 +773,8 @@ fn verify_signatures(
             }
         }
     }
+    let producer_signatures = producer_signers(&consensus.current, verified);
     if !producer_signatures.is_empty() {
-        producer_signatures.sort_by(|a, b| {
-            (a.name, a.auth.service, &a.auth.rawData).cmp(&(b.name, b.auth.service, &b.auth.rawData))
-        });
-        producer_signatures.dedup();
         if producer_signatures.len() >= weak_threshold(&consensus.current) {
             notes.push("Verified signature".to_string());
         } else {
