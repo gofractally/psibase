@@ -14,6 +14,7 @@
 #include <optional>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace psibase::net
@@ -1421,15 +1422,189 @@ namespace psibase::net
          }
       }
 
+      // For a leave of `leaving` (doc/consensus/leaving.md, section 3):
+      // whether the producers that stay and that this node is connected
+      // to are enough for the view change the leave asks for. In each BFT
+      // producer set (the next one too during a change), the producers of
+      // the set other than `leaving` that are this node or that this node
+      // has a route to must be a quorum of the set (two thirds and one).
+      // Returns nothing when they are, and otherwise the count and the
+      // quorum of the set that falls short.
+      //
+      // The measure is the routes: a leave goes out as one envelope for
+      // each producer there is a route to, so these are the producers the
+      // leave reaches, through relays too, and a route goes when the link
+      // it uses does.
+      //
+      // Without this a producer that is told of a leave when the others
+      // are gone moves to a term by itself and keeps it; a term is never
+      // lowered, so it signs nothing until the others' next view change
+      // (gofractally/psibase#2479).
+      std::optional<std::pair<std::size_t, std::size_t>> leave_short_of_quorum(
+          AccountNumber leaving)
+      {
+         for (const auto& set : active_producers)
+         {
+            if (!set || set->algorithm != ConsensusAlgorithm::bft)
+               continue;
+            std::size_t connected = 0;
+            for (const auto& [name, claim] : set->activeProducers)
+            {
+               if (name != leaving && (name == self || network().is_reachable(name)))
+                  ++connected;
+            }
+            auto quorum = set->activeProducers.size() * 2 / 3 + 1;
+            if (connected < quorum)
+               return std::pair{connected, quorum};
+         }
+         return {};
+      }
+
+      // Leaves of a leader this node did not act on because it was not
+      // connected to a quorum of the producers, and leaves it did not
+      // send, as a leader that stops, for the same reason.
+      std::uint64_t leaves_ignored  = 0;
+      std::uint64_t leaves_not_sent = 0;
+
       // The leader of this view has said that it is going
       // (doc/consensus/leaving.md): this producer moves to the next view
-      // now, as it would when its timer for the view ends.
-      void on_leave()
+      // now, as it would when its timer for the view ends. Only while it
+      // would not go there alone (leave_short_of_quorum); otherwise its
+      // timer covers a leader that is gone.
+      void on_leave(const LeaveMessage& msg)
       {
          if (active_producers[0] && active_producers[0]->algorithm == ConsensusAlgorithm::bft)
+         {
+            if (auto shortfall = leave_short_of_quorum(msg.producer))
+            {
+               ++leaves_ignored;
+               PSIBASE_LOG(logger, info)
+                   << "The leader of term " << msg.term << " (" << msg.producer.str()
+                   << ") is leaving: not acted on, since this node is connected to "
+                   << shortfall->first
+                   << " of the producers that stay (itself counted) and a view change takes "
+                   << shortfall->second << ". The timer covers a leader that is gone";
+               return;
+            }
+            PSIBASE_LOG(logger, info) << "The leader of term " << msg.term << " ("
+                                      << msg.producer.str() << ") is leaving";
             set_view(skip_advanced_leaders(current_term + 1));
+         }
          else
-            Base::on_leave();
+            Base::on_leave(msg);
+      }
+
+      // The stop path of a leader (blocknet::send_leave): under BFT the
+      // leave is sent only under the same count, with this node as the
+      // one that leaves.
+      bool can_send_leave()
+      {
+         if (active_producers[0] && active_producers[0]->algorithm == ConsensusAlgorithm::cft)
+            return Base::can_send_leave();
+         if (auto shortfall = leave_short_of_quorum(self))
+         {
+            ++leaves_not_sent;
+            PSIBASE_LOG(logger, info)
+                << "Stopping: the producers are not told that term " << current_term
+                << " has lost its leader: this node has a route to " << shortfall->first
+                << " of the producers that stay, and a view change takes " << shortfall->second
+                << ". Their timers cover it";
+            return false;
+         }
+         return true;
+      }
+
+      // A BFT producer signs only blocks of its own term, and a term is
+      // never lowered. A producer whose term is above the one the network
+      // commits in signs nothing until the others come to its term or
+      // past it (the next view change): gofractally/psibase#2479.
+      struct TermAhead
+      {
+         // This producer's term
+         TermNum term;
+         // The term of the newest irreversible block
+         TermNum committedTerm;
+         // The first block the network built in the lower term after this
+         // producer was seen in its term
+         BlockNum    since;
+         friend bool operator==(const TermAhead&, const TermAhead&) = default;
+      };
+      // Set while this producer's term is above the term of the blocks
+      // the network commits (note_term_ahead)
+      std::optional<TermAhead> term_ahead;
+      // The term note_term_ahead saw last, and the head this node had
+      // when it first saw it
+      std::optional<std::pair<TermNum, BlockNum>> term_ahead_mark;
+
+      // Notes whether this producer's term is above the term of the
+      // blocks the network commits, after anything that moved the head or
+      // the irreversible block. Such a producer can prepare and commit
+      // nothing (can_prepare, can_commit: the block's term must be its
+      // own). That is so when blocks that came after this producer took
+      // its term are irreversible with a lower term: two of them, since a
+      // block the old leader made as the view changed can still become
+      // irreversible. Said once when it begins and once when it ends, and
+      // in the status (node_status.hpp).
+      void note_term_ahead()
+      {
+         const bool signs =
+             (_state == producer_state::leader || _state == producer_state::follower) &&
+             active_producers[0] && active_producers[0]->algorithm == ConsensusAlgorithm::bft &&
+             active_producers[0]->isProducer(self);
+         const BlockNum head = chain().get_head()->blockNum;
+         if (!signs || !term_ahead_mark || term_ahead_mark->first != current_term)
+         {
+            if (term_ahead)
+            {
+               PSIBASE_LOG(logger, info)
+                   << "This producer was in term " << term_ahead->term
+                   << " while the network committed in term " << term_ahead->committedTerm
+                   << " (from block " << term_ahead->since << "): that is over, its term is "
+                   << current_term << " now";
+               term_ahead.reset();
+            }
+            if (signs)
+               term_ahead_mark = std::pair{current_term, head};
+            else
+               term_ahead_mark.reset();
+            return;
+         }
+         const BlockNum seenAt    = term_ahead_mark->second;
+         const BlockNum committed = chain().commit_index();
+         const auto*    state     = chain().get_state(chain().get_block_id(committed));
+         if (!state)
+            return;
+         const TermNum committedTerm = state->info.header.term;
+         if (committedTerm >= current_term)
+         {
+            if (term_ahead)
+            {
+               PSIBASE_LOG(logger, info)
+                   << "This producer was in term " << term_ahead->term
+                   << " while the network committed in term " << term_ahead->committedTerm
+                   << " (from block " << term_ahead->since << "): the network commits in term "
+                   << committedTerm << " now, and this producer signs again";
+               term_ahead.reset();
+            }
+            // (blocks of a lower term that become irreversible after
+            // this are not what the network builds now)
+            term_ahead_mark = std::pair{current_term, head};
+            return;
+         }
+         if (committed < seenAt + 2)
+            return;
+         if (term_ahead)
+            term_ahead->committedTerm = committedTerm;
+         else
+         {
+            term_ahead = TermAhead{current_term, committedTerm, seenAt + 1};
+            PSIBASE_LOG(logger, warning)
+                << "This producer is in term " << term_ahead->term
+                << " and the network commits blocks of term " << term_ahead->committedTerm
+                << " (from block " << term_ahead->since
+                << " on): it can prepare and commit nothing until the other producers come to "
+                   "its term, at their next view change. A term is never lowered";
+         }
       }
 
       void set_view(TermNum term)

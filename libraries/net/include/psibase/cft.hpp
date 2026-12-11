@@ -562,12 +562,15 @@ namespace psibase::net
       // The leader of this term has said that it is going
       // (doc/consensus/leaving.md): the wait for it is cut short. What
       // restarts the timer afterwards restarts it with its ordinary time.
-      void on_leave()
+      void on_leave(const LeaveMessage& msg)
       {
          if (is_cft())
+         {
+            PSIBASE_LOG(logger, info) << "The leader is leaving: " << msg.to_string();
             _election_timer.bring_forward(std::chrono::milliseconds(250));
+         }
          else
-            Base::on_leave();
+            Base::on_leave(msg);
       }
       void request_vote()
       {
