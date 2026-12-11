@@ -1,0 +1,230 @@
+//! THE POOL-FACING PROGRAM OF MERGED MINING (gofractally/psibase#2506;
+//! the design book's psi.md, "For pools", PS-R6). It runs beside a node
+//! and answers, as an auxiliary chain's daemon would, the calls pool
+//! software already makes: see `rpc.rs` for the calls and how this chain
+//! fits them. A pool adds this program's address where it lists its
+//! auxiliary chains' daemons.
+//!
+//! THE KEY. `submit` is a transaction, sent by the account given with
+//! `--sender`, which pays for it; whoever sends, the account in the
+//! commitment is credited. The key that signs is NOT read from a file and
+//! not kept under a password: it is taken from the environment variable
+//! `MINING_PROXY_KEY` (a private key's text, or a `pkcs11:` address of a
+//! key in a hardware module, which is the form to prefer), held in memory
+//! and written nowhere. With no key the transaction is sent unsigned,
+//! which an account that accepts any sender allows.
+//!
+//! The calls are answered to anyone who can reach `--listen` (the local
+//! machine by default) unless `MINING_PROXY_RPC_AUTH` is set to
+//! `user:password`, which a caller must then give as HTTP Basic
+//! credentials, as a daemon's `rpcuser` / `rpcpassword`.
+
+mod rpc;
+#[cfg(test)]
+mod tests;
+
+use anyhow::{anyhow, bail, Context};
+use clap::Parser;
+use mining_core::{hex, Hash, Proof};
+use psibase::{AccountNumber, ServiceWrapper, SignedTransaction, Tapos, TimePointSec, Transaction};
+use reqwest::Url;
+use rpc::{Chain, Rpc, Work};
+use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+#[derive(Parser, Debug)]
+#[command(about = "Answers a pool's auxiliary-chain calls (createauxblock, submitauxblock, getauxblock) from a psibase chain's mining service")]
+struct Args {
+    /// A node of the chain: its root address, e.g. https://psibase.localhost:8080/
+    node: Url,
+    /// The account that sends `submit` and pays for it
+    #[arg(long)]
+    sender: String,
+    /// The account credited when a call names none (default: the sender)
+    #[arg(long)]
+    account: Option<String>,
+    /// Where pool software reaches this program
+    #[arg(long, default_value = "127.0.0.1:8336")]
+    listen: String,
+    /// A certificate authority (PEM) the node's certificate is signed by
+    #[arg(long)]
+    ca: Option<std::path::PathBuf>,
+}
+
+struct Node {
+    root: Url,
+    client: reqwest::Client,
+    sender: AccountNumber,
+    key: Option<std::sync::Arc<dyn psibase::Signer>>,
+}
+
+impl Node {
+    fn service(&self, service: &str, path: &str) -> anyhow::Result<Url> {
+        let mut url = self.root.clone();
+        let host = self.root.host_str().ok_or_else(|| anyhow!("{} has no host", self.root))?;
+        url.set_host(Some(&format!("{service}.{host}")))?;
+        Ok(url.join(path)?)
+    }
+
+    async fn query(&self, query: &str) -> anyhow::Result<Value> {
+        let url = self.service("mining", "/graphql")?;
+        let reply: Value = self
+            .client
+            .post(url.clone())
+            .header("Content-Type", "application/graphql")
+            .body(format!("query {{ {query} }}"))
+            .send()
+            .await
+            .with_context(|| format!("{url} did not answer"))?
+            .json()
+            .await
+            .with_context(|| format!("{url} did not answer a query"))?;
+        if let Some(error) = reply["errors"].get(0) {
+            bail!("{url}: {}", error["message"].as_str().unwrap_or("the query failed"));
+        }
+        Ok(reply["data"].clone())
+    }
+
+    async fn tapos(&self) -> anyhow::Result<Tapos> {
+        let url = self.root.join("common/tapos/head")?;
+        let head: Value = self.client.get(url).send().await?.json().await?;
+        let now = TimePointSec::now().map_err(|_| anyhow!("the clock is before 1970"))?;
+        Ok(Tapos {
+            expiration: now + psibase::Seconds::from_ticks(30),
+            refBlockSuffix: head["refBlockSuffix"].as_u64().ok_or_else(|| anyhow!("no tapos"))? as u32,
+            refBlockIndex: head["refBlockIndex"].as_u64().ok_or_else(|| anyhow!("no tapos"))? as u8,
+            ..Default::default()
+        })
+    }
+
+    async fn push(&self, action: psibase::Action) -> anyhow::Result<()> {
+        let claims = self.key.iter().map(|key| key.get_claim()).collect();
+        let packed = psio::to_pssz(&Transaction { tapos: self.tapos().await?, actions: vec![action], claims });
+        let proofs = self.key.iter().map(|key| key.sign(&packed).into()).collect();
+        let signed = SignedTransaction { transaction: psio::pssz::Nested::unchecked(packed), proofs, subjectiveData: None };
+        let url = self.service("transact", "/push_transaction")?;
+        let reply = self.client.post(url.clone()).header("Content-Type", "application/octet-stream").header("Accept", "application/json").body(psio::to_pssz(&signed)).send().await?;
+        let status = reply.status();
+        let text = reply.text().await?;
+        let trace: Value = serde_json::from_str(&text).map_err(|_| anyhow!("{url} answered {status}: {text}"))?;
+        match trace["error"].as_str() {
+            Some(error) if !error.is_empty() => bail!("{error}"),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Chain for Node {
+    async fn work(&self, account: u64) -> Result<(Option<Work>, bool), String> {
+        let name = AccountNumber::new(account);
+        let fields = "chainId chainNumber blockId blockNum target commitment freshThrough pot";
+        let data = self.query(&format!("rules {{ pot }} noteDue work(account: \"{name}\") {{ {fields} }}")).await.map_err(|why| format!("{why:#}"))?;
+        Work::read(&data, account)
+    }
+
+    async fn note(&self) -> Result<(), String> {
+        self.push(mining::Wrapper::pack_from(self.sender).note()).await.map_err(|why| format!("{why:#}"))
+    }
+
+    async fn submit(&self, proof: Proof, block_id: Hash, account: u64) -> Result<(), String> {
+        let action = mining::Wrapper::pack_from(self.sender).submit(proof, block_id, AccountNumber::new(account));
+        self.push(action).await.map_err(|why| format!("{why:#}"))
+    }
+}
+
+/// The key, from the environment only.
+fn key() -> anyhow::Result<Option<std::sync::Arc<dyn psibase::Signer>>> {
+    let Ok(text) = std::env::var("MINING_PROXY_KEY") else {
+        return Ok(None);
+    };
+    if std::path::Path::new(&text).exists() {
+        bail!("MINING_PROXY_KEY names a file: a key is not read from disk. Give the key's text or a pkcs11: address");
+    }
+    psibase::load_private_key(&text).map(Some).map_err(|_| anyhow!("MINING_PROXY_KEY is not a private key or a pkcs11: address"))
+}
+
+const MAX_BODY: usize = 1 << 20;
+
+/// One HTTP request: its body, if it is a POST with the credentials asked for.
+async fn read_request(stream: &mut tokio::net::TcpStream, auth: Option<&str>) -> Result<Vec<u8>, &'static str> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let head_end = loop {
+        if let Some(at) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at + 4;
+        }
+        let n = stream.read(&mut chunk).await.map_err(|_| "400 Bad Request")?;
+        if n == 0 || bytes.len() > 16384 {
+            return Err("400 Bad Request");
+        }
+        bytes.extend_from_slice(&chunk[..n]);
+    };
+    let head = String::from_utf8_lossy(&bytes[..head_end]).to_string();
+    let mut lines = head.split("\r\n");
+    if !lines.next().unwrap_or("").starts_with("POST ") {
+        return Err("405 Method Not Allowed");
+    }
+    let header = |name: &str| head.split("\r\n").skip(1).find_map(|line| line.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string()));
+    if let Some(wanted) = auth {
+        use base64::Engine;
+        let given = header("authorization").and_then(|v| v.strip_prefix("Basic ").map(str::to_string)).and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok());
+        if given.as_deref() != Some(wanted.as_bytes()) {
+            return Err("401 Unauthorized");
+        }
+    }
+    let length: usize = header("content-length").and_then(|v| v.parse().ok()).ok_or("411 Length Required")?;
+    if length > MAX_BODY {
+        return Err("413 Payload Too Large");
+    }
+    let mut body = bytes[head_end..].to_vec();
+    while body.len() < length {
+        let n = stream.read(&mut chunk).await.map_err(|_| "400 Bad Request")?;
+        if n == 0 {
+            return Err("400 Bad Request");
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    body.truncate(length);
+    Ok(body)
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> anyhow::Result<()> {
+    let args = Args::parse();
+    let mut builder = reqwest::Client::builder();
+    if let Some(ca) = &args.ca {
+        let pem = std::fs::read(ca).with_context(|| format!("cannot read {}", ca.display()))?;
+        builder = builder.add_root_certificate(reqwest::Certificate::from_pem(&pem)?);
+    }
+    let name = |text: &str| AccountNumber::from_exact(text).map_err(|_| anyhow!("{text} is not an account name"));
+    let sender = name(&args.sender)?;
+    let account = args.account.as_deref().map(name).transpose()?.unwrap_or(sender);
+    let key = key()?;
+    if key.is_none() {
+        eprintln!("MINING_PROXY_KEY is not set: transactions are sent unsigned, as {sender}");
+    }
+    let auth = std::env::var("MINING_PROXY_RPC_AUTH").ok();
+    let mut rpc = Rpc::new(Node { root: args.node.clone(), client: builder.build()?, sender, key }, account.value);
+    // Said once at the start, so that a wrong node or a chain that does
+    // not mine is known before a pool asks.
+    match rpc.chain.work(account.value).await {
+        Ok((Some(work), _)) => eprintln!("block {} ({}), target {}, paying {account}", work.block_num, hex(&work.block_id), hex(&work.target)),
+        Ok((None, _)) => eprintln!("the mining service has noted no recent block: one is noted at the first call"),
+        Err(why) => eprintln!("the node does not give work yet: {why}"),
+    }
+    let listener = tokio::net::TcpListener::bind(&args.listen).await.with_context(|| format!("cannot listen on {}", args.listen))?;
+    eprintln!("listening on {}", args.listen);
+    // One call at a time: a pool makes few, and each is answered from the node.
+    loop {
+        let (mut stream, _) = listener.accept().await?;
+        let (status, body) = match tokio::time::timeout(std::time::Duration::from_secs(30), read_request(&mut stream, auth.as_deref())).await {
+            Ok(Ok(body)) => ("200 OK", rpc.answer(&body).await.to_string()),
+            Ok(Err(status)) => (status, String::new()),
+            Err(_) => continue,
+        };
+        let extra = if status.starts_with("401") { "WWW-Authenticate: Basic realm=\"jsonrpc\"\r\n" } else { "" };
+        let reply = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n{body}", body.len());
+        let _ = stream.write_all(reply.as_bytes()).await;
+        let _ = stream.shutdown().await;
+    }
+}
