@@ -35,6 +35,17 @@ use psinode_net::{DeltaCommitMessage, DeltaRevealMessage, Message};
 /// without this producer for good.)
 pub const OFFER_AGAIN: std::time::Duration = std::time::Duration::from_secs(4);
 
+/// A commit of this node's own that no irreversible block has yet.
+struct OwnCommit {
+    commit: DeltaCommit,
+    /// The id of the set it is to (the commit is a hash of it).
+    id: Checksum256,
+    /// The claim it is signed under.
+    claim: psibase::Claim,
+    /// When it was offered last.
+    offered: std::time::Instant,
+}
+
 /// What the node keeps of attesting delta sets besides what the fork
 /// database holds.
 #[derive(Default)]
@@ -62,10 +73,12 @@ pub struct DeltaAttestState {
     /// For tests (`PSINODE_RS_TEST_DELTA_COMMIT=old-key`): the key this
     /// process signed its first commit with.
     first_claim: Option<psibase::Claim>,
-    /// This node's own commits that no irreversible block has yet, and
-    /// when each was offered last.
-    own: Vec<(DeltaCommit, std::time::Instant)>,
+    /// This node's own commits that no irreversible block has yet.
+    own: Vec<OwnCommit>,
     pub commits_made: u64,
+    /// Commits of its own this node signed again because its key
+    /// changed before the commit was in the chain.
+    pub commits_signed_again: u64,
     /// Offers of an own commit after the first.
     pub commits_offered_again: u64,
     pub commits_received: u64,
@@ -143,7 +156,12 @@ impl Node {
                 if let Err(e) = self.chain.hold_delta_commit(commit.clone()) {
                     log::debug!(target: "consensus", "This node's delta commit for block {through} is not held: {e}");
                 }
-                self.delta_attest.own.push((commit.clone(), crate::clock::now()));
+                self.delta_attest.own.push(OwnCommit {
+                    commit: commit.clone(),
+                    id,
+                    claim: claim.clone(),
+                    offered: crate::clock::now(),
+                });
                 self.multicast_producers(&Message::DeltaCommit(DeltaCommitMessage { commit }));
             }
             Err(e) => log::debug!(target: "consensus", "No delta commit for block {through}: {e}"),
@@ -168,21 +186,60 @@ impl Node {
         let now = crate::clock::now();
         let own = std::mem::take(&mut self.delta_attest.own);
         let mut kept = Vec::with_capacity(own.len());
-        for (commit, offered) in own {
-            if self.chain.delta_commit_is_settled(commit.producer, commit.through).unwrap_or(false) {
+        // The claim a commit of this node is verified with in a block
+        // that follows the head. (For tests, `old-key`: the node goes on
+        // with the key of its first commit.)
+        let claim_now = if psinode_native::delta_attest::test_misbehaviour() == "old-key" {
+            None
+        } else {
+            self.chain.delta_commit_claim_at_head(self.self_)
+        };
+        for mut own in own {
+            if self.chain.delta_commit_is_settled(own.commit.producer, own.commit.through).unwrap_or(false) {
                 continue;
             }
-            if now.duration_since(offered) < OFFER_AGAIN {
-                kept.push((commit, offered));
+            // Its key changed before the commit was in the chain: what
+            // it signed verifies in no block any more. It signs again
+            // under the claim it has, and offers that at once.
+            if let Some(claim) = claim_now.as_ref().filter(|claim| **claim != own.claim) {
+                match self.chain.make_delta_commit(self.self_, claim, own.commit.through, &own.id) {
+                    Ok(mut commit) => {
+                        if psinode_native::delta_attest::test_misbehaviour().starts_with("bad-signature") {
+                            if let Some(byte) = commit.proof.last_mut() {
+                                *byte ^= 1;
+                            }
+                        }
+                        self.delta_attest.commits_signed_again += 1;
+                        log::info!(target: "consensus",
+                            "Delta commit: {} signs its commit to its set at block {} again, with the key it has now",
+                            self.self_, commit.through);
+                        if let Err(e) = self.chain.hold_delta_commit(commit.clone()) {
+                            log::debug!(target: "consensus", "This node's delta commit for block {} is not held: {e}", commit.through);
+                        }
+                        self.multicast_producers(&Message::DeltaCommit(DeltaCommitMessage { commit: commit.clone() }));
+                        kept.push(OwnCommit {
+                            commit,
+                            id: own.id,
+                            claim: claim.clone(),
+                            offered: now,
+                        });
+                        continue;
+                    }
+                    Err(e) => log::debug!(target: "consensus", "No delta commit for block {} under the key this node has now: {e}", own.commit.through),
+                }
+            }
+            if now.duration_since(own.offered) < OFFER_AGAIN {
+                kept.push(own);
                 continue;
             }
             // (held again too: a block of this node's own takes it, and
             // one refused before, when its key was not at the head yet,
             // verifies now)
-            let _ = self.chain.hold_delta_commit(commit.clone());
+            let _ = self.chain.hold_delta_commit(own.commit.clone());
             self.delta_attest.commits_offered_again += 1;
-            self.multicast_producers(&Message::DeltaCommit(DeltaCommitMessage { commit: commit.clone() }));
-            kept.push((commit, now));
+            self.multicast_producers(&Message::DeltaCommit(DeltaCommitMessage { commit: own.commit.clone() }));
+            own.offered = now;
+            kept.push(own);
         }
         // (bounded as the rows are)
         if kept.len() > psinode_native::delta_attest::MAX_OPEN_COMMITS {

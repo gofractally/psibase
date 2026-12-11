@@ -34,7 +34,15 @@ Phases (each boots a chain of its own):
          commits of one that signs wrongly, and the block in which it
          includes one itself
 
-  delta_attest_live.py --build <cmake build dir> --psinode-rs <binary> --work <empty dir> [--phases one,seven,keys,prune,prune7]
+  rotate three CFT producers (--rotate-producers, --rotate-algorithm)
+         that sign with keys of their own, and every key is changed in
+         one setConsensus (gofractally/psibase#2496): every checkpoint
+         around the change is attested on every node, but those whose
+         own block is within the change (C9), which the leaders' logs
+         name. A producer whose commit was not in the chain when its key
+         changed signs it again. Not one of the default phases
+
+  delta_attest_live.py --build <cmake build dir> --psinode-rs <binary> --work <empty dir> [--phases one,seven,keys,prune,prune7,rotate]
 
 Nothing listens on TCP. The interpreter needs the modules of
 programs/psinode/tests/requirements.txt.
@@ -214,7 +222,7 @@ class Live(delta_join_live.Live):
         status, text = ask(b, 'alice', keys['b'])
         self.check(status == 200, 'keys: b proves its own: %s' % status)
 
-    def set_keyed(self, node, producers, signed_by):
+    def set_keyed(self, node, producers, signed_by, algorithm='BftConsensus'):
         """setConsensus (BFT) signed with the keys of the claims `signed_by`.
         First each producer registers its key as a candidate, with the
         proof of the node that holds it (psinode.py, register_candidates):
@@ -222,8 +230,77 @@ class Live(delta_join_live.Live):
         node.api().register_candidates(producers, provers=[n.api() for n in self.nodes if n.running()],
                                        keys=[self.signers[c['rawData']] for c in signed_by])
         return node.api().push_action('producers', 'producers', 'setConsensus',
-                                      {'consensus': {'BftConsensus': {'producers': producers}}},
+                                      {'consensus': {algorithm: {'producers': producers}}},
                                       keys=[self.signers[c['rawData']] for c in signed_by])
+
+    def phase_rotate(self):
+        algorithm = self.args.rotate_algorithm
+        names = ['a', 'b', 'c', 'd', 'e', 'f', 'g'][:self.args.rotate_producers]
+        what = 'rotate (%d, %s)' % (len(names), algorithm)
+        self.chain('rotate')
+        self.packages = ['Minimal', 'Explorer', 'TestUsers', 'AuthSig']
+        a = self.node('a', producer=True)
+        a.start()
+        self.boot(a)
+        producers = [a]
+        for name in names[1:]:
+            producers.append(self.node(name, producer=True, peers=[q.socket for q in producers]).start())
+        wait("all at a's head", lambda: min(q.head()[0] for q in producers) >= a.head()[0] - 2, limit=300)
+        self.load(a)
+        self.signers = {}
+        keys = {q.name: self.new_key(q) for q in producers}
+        self.set_keyed(a, [{'name': n, 'auth': keys[n]} for n in names], [], algorithm)
+        wait('the producers', lambda: self.producers_are(a, names), limit=300)
+        keyed_at = a.head()[0]
+        wait('attested under the first keys',
+             lambda: min((attested_of(q) or (0,))[0] for q in producers) >= keyed_at + 5 * SPAN, limit=400)
+        # every key changed in one change
+        new = {q.name: self.new_key(q) for q in producers}
+        asked = a.head()[0]
+        producers_new = [{'name': n, 'auth': new[n]} for n in names]
+        signed = [self.signers[keys[n]['rawData']] for n in names]
+        a.api().register_candidates(producers_new, provers=[q.api() for q in producers], keys=signed)
+        if self.args.rotate_push_at is not None:
+            # (to place the change against the checkpoints: the block
+            # that announces it is the next one or the one after)
+            wait('the head to push at', lambda: a.head()[0] % SPAN == self.args.rotate_push_at % SPAN, limit=30)
+        pushed_at = a.head()[0]
+        a.api().push_action('producers', 'producers', 'setConsensus',
+                            {'consensus': {algorithm: {'producers': producers_new}}}, keys=signed)
+        pushed = a.head()[0]
+        wait('blocks after the change', lambda: a.head()[0] >= pushed + 12 * SPAN, limit=400)
+        first = (asked - 3 * SPAN) // SPAN * SPAN + SPAN - 1
+        last = (pushed + 8 * SPAN) // SPAN * SPAN + SPAN - 1
+        wanted = list(range(first, last + 1, SPAN))
+        try:
+            wait('the last checkpoint', lambda: all(last in attested_lines(q) for q in producers), limit=120)
+        except Exception:
+            pass
+        left_out = re.compile(r'Delta commits for block (\d+) are left out of this node\'s blocks .* a change of the producers that began at block (\d+)')
+        within = {}
+        for line in self.logged(producers, left_out.pattern):
+            found = left_out.search(line)
+            if int(found.group(1)) >= first:
+                within[int(found.group(1))] = int(found.group(2))
+        for q in producers:
+            lines = attested_lines(q)
+            missing = [c for c in wanted if c not in lines]
+            self.check(missing == sorted(c for c in within if first <= c <= last) and len(missing) <= 2,
+                       '%s: %s saw each of the %d checkpoints from %d to %d attested but those within the change of the keys (%s); not attested: %s'
+                       % (what, q.name, len(wanted), first, last,
+                          ', '.join('%d, in the change begun at block %d' % (c, within[c]) for c in sorted(within)) or 'none',
+                          missing or 'none'))
+        self.check(all(pushed_at < begun <= c < begun + SPAN for c, begun in within.items()) and len(within) <= 1,
+                   '%s: setConsensus was pushed at head %d; the checkpoints within the change, whose commits the leaders left out and said so (checkpoint, the block that announced the change): %s'
+                   % (what, pushed_at, sorted(within.items()) or 'none: no checkpoint was within it'))
+        again = self.logged(producers, r'signs its commit to its set at block \d+ again')
+        replaced = self.logged(producers, r'held under the key it had is replaced')
+        dropped = self.logged(producers, r'A delta commit of \S+ for block \d+ is dropped')
+        print('      %s: commits signed again: %d line(s); held commits replaced: %d; commits dropped on arrival: %d'
+              % (what, len(again), len(replaced), len(dropped)))
+        for line in again + dropped[:6]:
+            print('        ' + line)
+        self.same_attested(producers, what)
 
     def logged(self, nodes, pattern):
         """The lines of the nodes' logs that match."""
@@ -940,6 +1017,10 @@ def main():
     parser.add_argument('--phases', default='one,seven,keys')
     parser.add_argument('--pythonpath', default=os.path.join(ROOT, 'external', 'psio', 'python', 'src'),
                         help="where PSIO's Python package is")
+    parser.add_argument('--rotate-producers', type=int, default=3)
+    parser.add_argument('--rotate-push-at', type=int, default=None,
+                        help='phase rotate: push setConsensus when the head is this modulo the checkpoint span')
+    parser.add_argument('--rotate-algorithm', default='CftConsensus', choices=['CftConsensus', 'BftConsensus'])
     parser.add_argument('--rate', type=int, default=3000000)
     parser.add_argument('--prune-blocks', type=int, default=240,
                         help='phases prune and prune7: how many blocks of attested sets the curve covers')
@@ -960,7 +1041,7 @@ def main():
     signal.signal(signal.SIGTERM, bail)
     try:
         for name, run in [('one', live.phase_one), ('seven', live.phase_seven), ('keys', live.phase_keys),
-                          ('prune', live.phase_prune), ('prune7', live.phase_prune7)]:
+                          ('prune', live.phase_prune), ('prune7', live.phase_prune7), ('rotate', live.phase_rotate)]:
             if name not in phases:
                 continue
             try:

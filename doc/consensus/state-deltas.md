@@ -872,7 +872,12 @@ The joiner (`psinode-rs-delta-sync`, which asks for a set unless
    light tree's record of the outgoing producers' auth services is not
    in a delta), with "delta set: the checkpoint is within a change of
    consensus: such a set cannot be joined from, an older one can", and
-   nothing of it is applied. The joiner then falls back by itself: it
+   nothing of it is applied. (Within a change: the state after the
+   checkpoint's block has a change pending. That is every block from
+   the one that announces the change through the one whose header ends
+   it, since the block after that one is the one that promotes:
+   `delta-set-attestation.md`, section 9, "The blocks inside a
+   change".) The joiner then falls back by itself: it
    asks the same node for the newest set before that checkpoint (and
    again, if that one is within a change too), says so in its log
    ("Delta join: the delta set at block C is within a change of the

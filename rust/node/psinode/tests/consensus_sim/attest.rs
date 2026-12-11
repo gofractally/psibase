@@ -465,3 +465,273 @@ fn a_node_told_of_its_own_set_with_another_id_stays_committed_to_the_first() {
     assert!(wait_attested(&mut sim, through, secs(10)), "{}", sim.describe());
     assert_eq!(revealed(&sim, 0), Some(DeltaSetRef { through, id: id_of(through) }), "the first id is the one revealed");
 }
+
+// ---- a producer's key changes before its commit is in the chain ----
+// (https://github.com/gofractally/psibase/issues/2496)
+
+/// A verify service that tells keys apart. A claim holds four bytes
+/// 0xB1 (the first key) or four bytes 0xB2 (the second); the proof of
+/// the first key is bytes 0xA1 and of the second 0xA2. The service traps
+/// unless the proof is the one of the claim's key.
+const VERIFY_KEYS: &str = r#"
+(module
+  (import "env" "getCurrentAction" (func $size (result i32)))
+  (import "env" "getResult" (func $get (param i32 i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (func (export "start") (param i64))
+  (func (export "called") (param i64 i64)
+    (local $n i32) (local $i i32) (local $w i32) (local $proof i32) (local $claim i32)
+    (local.set $n (call $size))
+    (if (i32.gt_u (local.get $n) (i32.const 60000)) (then unreachable))
+    (drop (call $get (i32.const 0) (local.get $n) (i32.const 0)))
+    (block $done
+      (loop $next
+        (br_if $done (i32.gt_u (i32.add (local.get $i) (i32.const 4)) (local.get $n)))
+        (local.set $w (i32.load align=1 (local.get $i)))
+        (if (i32.eq (local.get $w) (i32.const 0xA1A1A1A1)) (then (local.set $proof (i32.or (local.get $proof) (i32.const 1)))))
+        (if (i32.eq (local.get $w) (i32.const 0xA2A2A2A2)) (then (local.set $proof (i32.or (local.get $proof) (i32.const 2)))))
+        (if (i32.eq (local.get $w) (i32.const 0xB1B1B1B1)) (then (local.set $claim (i32.or (local.get $claim) (i32.const 1)))))
+        (if (i32.eq (local.get $w) (i32.const 0xB2B2B2B2)) (then (local.set $claim (i32.or (local.get $claim) (i32.const 2)))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $next)))
+    (if (i32.eqz (local.get $proof)) (then unreachable))
+    (if (i32.ne (local.get $proof) (local.get $claim)) (then unreachable))))
+"#;
+
+/// A prover that holds both keys of every producer.
+struct BothKeys;
+
+impl psinode_prover::Prover for BothKeys {
+    fn prove(&self, _data: &[u8], claim: &psibase::Claim) -> Result<Vec<u8>, psinode_prover::Error> {
+        let has = |tag: u8| claim.rawData.windows(4).any(|w| w == [tag; 4]);
+        Ok(if claim.service != account("verify-k") {
+            Vec::new()
+        } else if has(0xB1) {
+            vec![0xA1; 8]
+        } else if has(0xB2) {
+            vec![0xA2; 8]
+        } else {
+            Vec::new()
+        })
+    }
+    fn remove(&self, _claim: &psibase::Claim) -> bool {
+        false
+    }
+    fn get_claims(&self, _out: &mut Vec<psibase::Claim>) {}
+    fn get_claim_keys(&self, _out: &mut Vec<psibase::ClaimKey>) {}
+}
+
+const KEYED: [&str; 3] = ["a", "b", "c"];
+
+fn key_of(name: &str, tag: u8) -> psibase::Claim {
+    let mut raw = vec![tag; 4];
+    raw.extend_from_slice(name.as_bytes());
+    psibase::Claim { service: account("verify-k"), rawData: raw }
+}
+
+fn with_keys(tag: u8) -> psibase::ConsensusData {
+    psibase::ConsensusData::CftConsensus(psibase::CftConsensus {
+        producers: KEYED.iter().map(|name| psibase::Producer { name: account(name), auth: key_of(name, tag), finality: None }).collect(),
+    })
+}
+
+/// Asks for the producers to take the keys `tag`, and runs until every
+/// node has them with no change pending. The block that announces it.
+fn change_keys(sim: &mut Sim, tag: u8) -> u32 {
+    sim.run_until(secs(10), millis(50), |sim| sim.producing().is_some());
+    let leader = sim.producing().expect("a block is being built");
+    sim.set_producers(leader, &with_keys(tag));
+    let announced = sim.nodes[leader].head().header.blockNum + 1;
+    let expected = key_of("a", tag);
+    let ended = sim.run_until(secs(120), millis(200), |sim| {
+        (0..KEYED.len()).all(|index| {
+            let state = sim.node(index).chain.get_head_state();
+            state.next_producers.is_none() && state.producers.get_claim(account("a")).as_ref() == Some(&expected)
+        })
+    });
+    assert!(ended, "the change to the keys {tag:#x} did not end:\n{}", sim.describe());
+    announced
+}
+
+/// Three CFT producers with their first keys under a verify service that
+/// tells keys apart, and no leader that puts commits in its blocks.
+fn three_with_first_keys(seed: u64) -> Sim {
+    let mut sim = Sim::new(seed_or(seed));
+    sim.add_all(&KEYED);
+    sim.connect_all();
+    sim.boot(0, &cft(&KEYED));
+    for index in 0..KEYED.len() {
+        sim.with_node(index, |node| {
+            let prover = psinode_prover::CompoundProver::new();
+            prover.add(std::sync::Arc::new(BothKeys));
+            node.set_prover(std::sync::Arc::new(prover));
+            node.chain.delta_attest_left_out = true;
+        });
+    }
+    sim.run_for(secs(5));
+    sim.run_until(secs(10), millis(50), |sim| sim.producing().is_some());
+    let leader = sim.producing().expect("a block is being built");
+    sim.set_verify(leader, "verify-k", wat::parse_str(VERIFY_KEYS).unwrap());
+    let there = sim.run_until(secs(60), millis(100), |sim| {
+        (0..KEYED.len()).all(|index| {
+            let state = sim.node(index).chain.get_head_state();
+            state.next_producers.is_none() && state.producers.consensus.services.iter().any(|s| s.codeNum == account("verify-k"))
+        })
+    });
+    assert!(there, "the verify service did not become one of the consensus:\n{}", sim.describe());
+    change_keys(&mut sim, 0xB1);
+    sim
+}
+
+/// Every producer commits to a checkpoint with its first key, and the
+/// keys change before any block has the commits. Each producer signs its
+/// commit again with its second key, and the checkpoint is attested.
+#[test]
+fn a_commit_is_signed_again_when_the_key_of_its_producer_changes() {
+    let mut sim = three_with_first_keys(311);
+    let through = a_checkpoint(&mut sim);
+    finish_all(&mut sim, &[0, 1, 2], through);
+    for index in 0..3 {
+        assert_eq!(sim.node(index).delta_attest.commits_made, 1, "node {index}");
+    }
+    let announced = change_keys(&mut sim, 0xB2);
+    assert!(through < announced);
+    sim.run_for(secs(3));
+    for index in 0..3 {
+        assert_eq!(sim.node(index).delta_attest.commits_signed_again, 1, "node {index}\n{}", sim.describe());
+        // each node holds the three, signed with the second keys
+        let held = &sim.node(index).chain.delta_commits_held;
+        assert_eq!(held.len(), 3, "node {index}: {held:?}");
+        assert!(held.iter().all(|c| c.through == through && c.proof == vec![0xA2; 8]), "node {index}: {held:?}");
+    }
+    for index in 0..3 {
+        sim.with_node(index, |node| node.chain.delta_attest_left_out = false);
+    }
+    assert!(wait_attested(&mut sim, through, secs(30)), "{}", sim.describe());
+    for index in 0..3 {
+        assert_eq!(revealed(&sim, index), Some(DeltaSetRef { through, id: id_of(through) }), "node {index}");
+        // signed again once, and not again when nothing changes
+        assert_eq!(sim.node(index).delta_attest.commits_signed_again, 1, "node {index}");
+    }
+    sim.assert_one_head();
+}
+
+/// What a node holds of a producer for a checkpoint gives way to another
+/// commit only when the held one was taken under a key the producer no
+/// longer has and the new one verifies.
+#[test]
+fn a_held_commit_gives_way_only_when_its_key_is_gone_and_the_new_one_verifies() {
+    let mut sim = three_with_first_keys(312);
+    let through = a_checkpoint(&mut sim);
+    let b = account("b");
+    let make = |sim: &Sim, tag: u8, id: u8| {
+        sim.node(1).chain.make_delta_commit(b, &key_of("b", tag), through, &psibase::sha256(&[id])).expect("signed")
+    };
+    let held_of_b = |sim: &Sim| -> Vec<psibase::DeltaCommit> {
+        sim.node(0).chain.delta_commits_held.iter().filter(|c| c.producer == b).cloned().collect()
+    };
+    let hold = |sim: &mut Sim, commit: &psibase::DeltaCommit| -> Result<bool, String> {
+        let mut out = None;
+        sim.with_node(0, |node| out = Some(node.chain.hold_delta_commit(commit.clone()).map_err(|e| e.to_string())));
+        out.unwrap()
+    };
+    let first = make(&sim, 0xB1, 1);
+    let first_other = make(&sim, 0xB1, 2);
+    assert!(hold(&mut sim, &first).unwrap());
+    // the same again, and another that verifies: the held one stays
+    assert!(!hold(&mut sim, &first).unwrap());
+    assert!(!hold(&mut sim, &first_other).unwrap());
+    assert_eq!(held_of_b(&sim), vec![first.clone()]);
+
+    change_keys(&mut sim, 0xB2);
+    sim.run_for(secs(2));
+    // one that does not verify under the key b has now is refused, and
+    // the held one stays
+    assert!(hold(&mut sim, &first_other).is_err());
+    assert_eq!(held_of_b(&sim), vec![first.clone()]);
+    // one that does takes its place
+    let second = make(&sim, 0xB2, 1);
+    assert!(hold(&mut sim, &second).unwrap());
+    assert_eq!(held_of_b(&sim), vec![second.clone()]);
+    // and is not replaced in its turn while it verifies
+    let second_other = make(&sim, 0xB2, 2);
+    assert!(!hold(&mut sim, &second_other).unwrap());
+    assert!(!hold(&mut sim, &first).unwrap());
+    assert_eq!(held_of_b(&sim), vec![second]);
+}
+
+/// Which blocks are within a change (C9), block by block: the change is
+/// announced by block A and ended by the header of block E (the first
+/// whose `commitNum` is at or above A). The state after each of A..E
+/// has the change pending, E included: the block after E is the one
+/// that promotes. `changes` is A..E. A checkpoint at E is not attested;
+/// one at E + 1 is.
+#[test]
+fn the_block_whose_header_ends_a_change_is_within_it_and_the_next_is_not() {
+    let mut sim = three_with_first_keys(313);
+    for index in 0..3 {
+        sim.with_node(index, |node| node.chain.delta_attest_left_out = false);
+    }
+    sim.run_until(secs(10), millis(50), |sim| sim.producing().is_some());
+    let leader = sim.producing().expect("a block is being built");
+    sim.set_producers(leader, &with_keys(0xB2));
+    // (block, commitNum of its header, the header state has a next set,
+    // the state after the block has consensus.next)
+    let mut seen: Vec<(u32, u32, bool, bool)> = Vec::new();
+    let mut after = 0;
+    while after < 4 {
+        sim.run_for(millis(50));
+        let node = sim.node(0);
+        let head = node.chain.get_head().clone();
+        if seen.last().is_some_and(|row| row.0 == head.blockNum) {
+            continue;
+        }
+        assert!(seen.last().is_none_or(|row| row.0 + 1 == head.blockNum), "a block was not seen: {seen:?} then {}", head.blockNum);
+        let (pending, _) = node.chain.delta_attest_changes_at_head().expect("the state");
+        seen.push((head.blockNum, head.commitNum, node.chain.head_state_pending_producers(), pending));
+        if seen.iter().any(|row| row.3) && !pending {
+            after += 1;
+        }
+        assert!(seen.len() < 60, "the change did not end: {seen:?}");
+    }
+    let (_, changes) = sim.node(0).chain.delta_attest_changes_at_head().expect("the state");
+    let announced = seen.iter().find(|row| row.3).expect("a block with the change pending").0;
+    let ended = seen.iter().rev().find(|row| row.3).expect("a block with the change pending").0;
+    let in_changes = |num: u32| changes.iter().any(|c| c.first <= num && num <= c.last);
+    for (num, commit_num, header_next, pending) in &seen {
+        println!(
+            "block {num}: commitNum {commit_num}{}; the header state {} a next set; the state after it {} consensus.next; {} `changes`",
+            if *num == announced { " (announces)" } else if *num == ended { " (its header ends the change)" } else { "" },
+            if *header_next { "has" } else { "has not" },
+            if *pending { "has" } else { "has not" },
+            if in_changes(*num) { "in" } else { "not in" },
+        );
+    }
+    println!("changes: {:?}", changes.iter().map(|c| (c.first, c.last)).collect::<Vec<_>>());
+    // the header of `ended` is the first whose commitNum reaches the announcing block
+    let commit_num = |num: u32| seen.iter().find(|row| row.0 == num).expect("seen").1;
+    assert!(commit_num(ended) >= announced, "{seen:?}");
+    assert!((announced + 1..ended).all(|num| commit_num(num) < announced), "{seen:?}");
+    // the header state and the status row agree on every block
+    assert!(seen.iter().all(|row| row.2 == row.3), "{seen:?}");
+    // `changes` has exactly the blocks announced..=ended of this change
+    assert!(changes.iter().any(|c| c.first == announced && c.last == ended), "{announced}..{ended}: {changes:?}");
+    assert!(!in_changes(announced - 1) && !in_changes(ended + 1));
+
+    // a checkpoint at the block whose header ends the change: its
+    // commits are held and never enter a block
+    assert!(sim.run_until(secs(30), millis(200), |sim| sim.min_commit() > ended + 1), "{}", sim.describe());
+    finish_all(&mut sim, &[0, 1, 2], ended);
+    sim.run_for(secs(8));
+    for index in 0..3 {
+        assert_eq!(attested(&sim, index), None, "node {index}\n{}", sim.describe());
+        assert!(open_commits(&sim, index).is_empty(), "node {index}: {:?}", open_commits(&sim, index));
+    }
+    // one at the block after it is attested
+    finish_all(&mut sim, &[0, 1, 2], ended + 1);
+    assert!(wait_attested(&mut sim, ended + 1, secs(30)), "{}", sim.describe());
+    for index in 0..3 {
+        assert_eq!(revealed(&sim, index), Some(DeltaSetRef { through: ended + 1, id: id_of(ended + 1) }), "node {index}");
+    }
+    sim.assert_one_head();
+}

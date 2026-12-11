@@ -117,6 +117,12 @@ fn put_attest_row(rows: &dyn Rows, row: &DeltaAttestRow) -> Result<()> {
 }
 
 /// The set the chain revealed last.
+/// The change of the producers that block `through` is within (C9: the
+/// state after the block had a change pending), if it is within one.
+pub fn change_around(rows: &dyn Rows, through: BlockNum) -> Result<Option<ProducerChangeBlocks>> {
+    Ok(attest_row(rows)?.changes.into_iter().find(|c| c.first <= through && through <= c.last))
+}
+
 pub fn revealed(rows: &dyn Rows) -> Result<Option<DeltaSetRef>> {
     Ok(attest_row(rows)?.revealed)
 }

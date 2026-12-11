@@ -1268,6 +1268,15 @@ pub struct ForkDb {
     /// those other producers sent it, until a set at or after their
     /// checkpoint is revealed.
     pub delta_commits_held: Vec<psibase::DeltaCommit>,
+    /// The claim each held commit verified with when it was taken (the
+    /// producer, the checkpoint, the claim). A producer whose key
+    /// changes signs its commits again: the one held under the claim it
+    /// had gives way to one that verifies under the claim it has
+    /// ([`Self::hold_delta_commit`]).
+    delta_commits_held_under: Vec<(AccountNumber, BlockNum, Claim)>,
+    /// The checkpoints within a change of the producers whose held
+    /// commits this node has said it leaves out of its blocks.
+    delta_within_change_said: Vec<BlockNum>,
     /// For tests: a leader that leaves out of its blocks what it holds
     /// (no commit, no reveal).
     pub delta_attest_left_out: bool,
@@ -1434,6 +1443,8 @@ impl ForkDb {
             proof_watchdog_limit: None,
             state_signatures_made: Vec::new(),
             delta_commits_held: Vec::new(),
+            delta_commits_held_under: Vec::new(),
+            delta_within_change_said: Vec::new(),
             delta_attest_left_out: false,
             delta_commits_unverified: Vec::new(),
             delta_attest_of_head: RefCell::new(None),
@@ -3464,12 +3475,32 @@ impl ForkDb {
     /// commit again until it is in an irreversible block
     /// (`psinode::delta_attest`), so nothing has to be kept on trust.
     ///
+    /// A producer signs a commit again when its key changes before the
+    /// commit is in the chain. So one held for the producer and the
+    /// checkpoint gives way to another only when the held one was
+    /// verified under a claim that is not the producer's at the head any
+    /// more (it can enter no block now) and the new one verifies. A held
+    /// commit that is still good is never replaced, whatever comes.
+    ///
     /// `Ok(true)`: held. `Ok(false)`: one of this producer for this
-    /// checkpoint is held already (it was verified; this one is not
-    /// looked at). `Err`: refused, and why.
+    /// checkpoint is held already and is still good, or this is the one
+    /// held (this one is not looked at). `Err`: refused, and why.
     pub fn hold_delta_commit(&mut self, commit: psibase::DeltaCommit) -> Result<bool> {
-        if self.delta_commits_held.iter().any(|c| c.producer == commit.producer && c.through == commit.through) {
-            return Ok(false);
+        let mut replaces = false;
+        if let Some(held) = self.delta_commits_held.iter().find(|c| c.producer == commit.producer && c.through == commit.through) {
+            if *held == commit {
+                return Ok(false);
+            }
+            let under = self
+                .delta_commits_held_under
+                .iter()
+                .find(|(producer, through, _)| *producer == commit.producer && *through == commit.through)
+                .map(|(_, _, claim)| claim);
+            let now = delta_commit_claim(self.head_state(), commit.producer);
+            if under.is_none() || now.is_none() || under == now.as_ref() {
+                return Ok(false);
+            }
+            replaces = true;
         }
         // The checks that cost nothing first. What a reveal has closed is
         // of no use to any block; a checkpoint is a block that is
@@ -3510,6 +3541,16 @@ impl ForkDb {
         // commits to its newest checkpoints. (While nothing is revealed
         // every checkpoint adds one of each producer.)
         let producer = commit.producer;
+        if replaces {
+            log::info!(target: "consensus",
+                "The delta commit of {producer} for block {} held under the key it had is replaced by one under the key it has",
+                commit.through);
+            self.delta_commits_held.retain(|c| !(c.producer == producer && c.through == commit.through));
+        }
+        self.delta_commits_held_under.retain(|(name, through, _)| !(*name == producer && *through == commit.through));
+        if let Some(claim) = delta_commit_claim(self.head_state(), producer) {
+            self.delta_commits_held_under.push((producer, commit.through, claim));
+        }
         self.delta_commits_held.push(commit);
         let mut own: Vec<BlockNum> = self.delta_commits_held.iter().filter(|c| c.producer == producer).map(|c| c.through).collect();
         if own.len() > crate::delta_attest::MAX_OPEN_COMMITS {
@@ -3620,6 +3661,9 @@ impl ForkDb {
         self.delta_sets_known.retain(|s| s.through > revealed);
         let head = self.head_state().clone();
         self.delta_commits_held.retain(|c| delta_commit_claim(&head, c.producer).is_some());
+        let held = &self.delta_commits_held;
+        self.delta_commits_held_under.retain(|(producer, through, _)| held.iter().any(|c| c.producer == *producer && c.through == *through));
+        self.delta_within_change_said.retain(|through| *through > revealed);
         Ok(())
     }
 
@@ -3670,6 +3714,18 @@ impl ForkDb {
         names
     }
 
+    /// What C9 goes by, at the head: whether the state after the head
+    /// block has a change of the producers pending (the status row as
+    /// the block left it, before a block that follows promotes), and the
+    /// ranges of blocks within a change that the state records.
+    pub fn delta_attest_changes_at_head(&self) -> Result<(bool, Vec<psibase::ProducerChangeBlocks>)> {
+        let revision = self.get_head_revision();
+        let pending = self.get_status(Some(revision.clone()))?.consensus.next.is_some();
+        let bc = BlockContext::new_read_only(&self.system_context, revision)?;
+        let rows: &dyn crate::delta_attest::Rows = &*bc.db;
+        Ok((pending, crate::delta_attest::state(rows)?.changes))
+    }
+
     /// Whether the head leaves a change of the producers pending.
     pub fn head_state_pending_producers(&self) -> bool {
         self.head_state().next_producers.is_some()
@@ -3711,7 +3767,31 @@ impl ForkDb {
         let head = self.head_state().clone();
         let mut commits = Vec::new();
         let mut refused = Vec::new();
+        // C9: a checkpoint within a change of the producers is not
+        // attested. The block would refuse a commit for it, so it is
+        // left out; said once a checkpoint.
+        let mut within: Vec<(BlockNum, psibase::ProducerChangeBlocks)> = Vec::new();
         for commit in &self.delta_commits_held {
+            if within.iter().any(|(through, _)| *through == commit.through) {
+                continue;
+            }
+            if let Some(change) = crate::delta_attest::change_around(rows, commit.through)? {
+                within.push((commit.through, change));
+            }
+        }
+        for (through, change) in &within {
+            if !self.delta_within_change_said.contains(through) {
+                let held = self.delta_commits_held.iter().filter(|c| c.through == *through).count();
+                log::info!(target: "consensus",
+                    "Delta commits for block {through} are left out of this node's blocks ({held} held): the block is within a change of the producers that began at block {}, so its set is not attested",
+                    change.first);
+                self.delta_within_change_said.push(*through);
+            }
+        }
+        for commit in &self.delta_commits_held {
+            if within.iter().any(|(through, _)| *through == commit.through) {
+                continue;
+            }
             // (one the chain has already: kept until a reveal closes it,
             // for another fork, and not verified again for this block)
             if rows.get(&psio::to_key(&nt::delta_commit_key(commit.through, commit.producer)))?.is_some() {
