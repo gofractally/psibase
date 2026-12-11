@@ -278,9 +278,23 @@ namespace psibase
                auto hash = makeSignatureHash(CommitMessage{*blockId, msg.producer, key->auth});
                if (!signatureHolds(services, hash, key->auth, msg.signature))
                {
-                  DBGX("signature of " << msg.producer.str());
+                  DBGX("signature of " << msg.producer.str() << " sig " << msg.signature.size()
+                                       << " claim " << key->auth.service.str() << " "
+                                       << key->auth.rawData.size() << " of " << commits.size()
+                                       << " block " << confirms.blockNum);
+                  for (const auto& m : commits)
+                     DBGX("  commit " << m.producer.str() << " " << m.signature.size());
+                  {
+                     psibase::VerifyArgs args{hash, key->auth, msg.signature};
+                     psibase::Action     act{.service = key->auth.service,
+                                             .method  = MethodNumber{"verifySys"},
+                                             .rawData = psio::to_pssz(args)};
+                     auto trace = tester::runAction(services, RunMode::verify, false, act);
+                     DBGX("  error " << (trace.error ? *trace.error : std::string("none")));
+                  }
                   return false;
                }
+               DBGX("ok " << msg.producer.str() << " block " << confirms.blockNum);
                prevAccount = msg.producer;
             }
             return true;
@@ -382,6 +396,8 @@ namespace psibase
             auto key  = getProducerKey(consensus.producers, msg.producer);
             auto hash = makeSignatureHash(CommitMessage{blockId, msg.producer, key});
             verifySignature(hash, key, msg.signature);
+            std::cerr << "DBGX end ok " << msg.producer.str() << " block " << confirms.blockNum
+                      << std::endl;
             prevAccount = msg.producer;
          }
          updateVerifyState();
