@@ -157,6 +157,25 @@ const STORE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 /// (`SharedDatabase database{db_path, {...}, open_mode::resize}`), and says
 /// what the C++ says about it. A store whose last writer did not close it
 /// is recovered by this open.
+/// The system context of a node on `shared`: with the store of state
+/// deltas (doc/consensus/state-deltas.md). Every block the node builds or
+/// runs has its delta made, on a thread of its own, and kept in a file
+/// beside the database's; what names a block's delta is in the header of
+/// the next block and in the state checksum producers sign. The node is
+/// made with this, and so are the nodes of the tests (`tests/common`):
+/// a context without the store computes other checksums.
+pub fn node_system_context(shared: &SharedDatabase, wasm_cache: WasmCache) -> Result<Rc<SystemContext>, String> {
+    let system_context = Rc::new(SystemContext::new(shared.clone(), wasm_cache));
+    *system_context.state_deltas.borrow_mut() = Some(Rc::new(
+        psinode_native::state_deltas::StateDeltas::new(
+            shared.share(),
+            Some(psinode_native::state_deltas::directory_of(&shared.directory())),
+        )
+        .map_err(|e| e.to_string())?,
+    ));
+    Ok(system_context)
+}
+
 pub fn open_database(settings: &Settings) -> Result<(Rc<SystemContext>, SharedDatabase), String> {
     let dir = &settings.database;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -208,17 +227,7 @@ pub fn open_database(settings: &Settings) -> Result<(Rc<SystemContext>, SharedDa
         .as_ref()
         .map(psizam::engine::ArtifactCache::in_directory);
     let wasm_cache = WasmCache::new(128, artifacts).map_err(|e| e.to_string())?;
-    let system_context = Rc::new(SystemContext::new(shared.clone(), wasm_cache.clone()));
-    // State deltas (doc/consensus/state-deltas.md): every block this node
-    // builds or runs has its delta made, on a thread of its own, and kept
-    // in a file beside the database's.
-    *system_context.state_deltas.borrow_mut() = Some(Rc::new(
-        psinode_native::state_deltas::StateDeltas::new(
-            shared.share(),
-            Some(psinode_native::state_deltas::directory_of(&shared.directory())),
-        )
-        .map_err(|e| e.to_string())?,
-    ));
+    let system_context = node_system_context(&shared, wasm_cache.clone())?;
     // History events are indexed by the node-local service x-index
     // (`main.cpp`: `system->eventIndexer`), in a system context of its own
     // on the same database that keeps no trace. It is made at the first

@@ -681,7 +681,13 @@ fn join_with(
         }
         let hash = match claimed {
             Some(claimed) => claimed.clone(),
-            None => build_state_checksum(&system_context, &loader.revision).map_err(|e| e.to_string())?,
+            // (What producers sign names the state delta of the block
+            // too. The state here is not one a block left, so there is
+            // no delta: the name is one the test makes up, and the node
+            // takes the signed checksum's word for it.)
+            None => build_state_checksum(&system_context, &loader.revision)
+                .map_err(|e| e.to_string())?
+                .with_head_delta(Some(psibase::StateDeltaRef { id: [0xd1; 32].into(), size: 1 })),
         };
         let signatures: Vec<StateSignature> = ["a", "e"]
             .iter()
@@ -856,7 +862,11 @@ fn a_snapshot_through_the_loader_brings_the_events_databases() {
             assert_eq!(head_rows(chain, db), expected, "{db:?}");
         }
         let head = chain.get_head_state().revision.clone().unwrap();
-        assert_eq!(build_state_checksum(chain.system_context(), &head).unwrap(), signed);
+        // (The roots are of the state; what names the state delta of the
+        // head is what the node holds for its head, here and after a
+        // restart.)
+        let head_delta = chain.head_delta_of(chain.get_head_state().block_id()).unwrap();
+        assert_eq!(build_state_checksum(chain.system_context(), &head).unwrap().with_head_delta(head_delta), signed);
     };
     check(&chain);
     drop(chain);
