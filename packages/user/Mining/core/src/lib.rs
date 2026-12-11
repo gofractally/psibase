@@ -475,6 +475,67 @@ pub fn roll(rules: &Rules, before: Option<Known>, at: Known, steps: u32) -> (Kno
 /// [`hash_rate`]: with the smallest row that is well under a megabyte.
 pub const MAX_KEEP: u32 = 4096;
 
+/// 320-bit numbers, least significant limb first.
+type Wide = [u64; 5];
+
+/// `a * b`, where the product is below 2^320.
+fn wide_mul(a: &Wide, b: u128) -> Wide {
+    let (low, high) = (b as u64, (b >> 64) as u64);
+    let mut out: Wide = [0; 5];
+    for (shift, factor) in [(0usize, low), (1, high)] {
+        let mut carry = 0u128;
+        for i in 0..5 - shift {
+            let sum = u128::from(a[i]) * u128::from(factor) + u128::from(out[i + shift]) + carry;
+            out[i + shift] = sum as u64;
+            carry = sum >> 64;
+        }
+    }
+    out
+}
+
+/// `target + 1`.
+fn above(target: &Target) -> Wide {
+    let l = limbs(target);
+    let mut out: Wide = [l[0], l[1], l[2], l[3], 0];
+    for limb in out.iter_mut() {
+        let (sum, over) = limb.overflowing_add(1);
+        *limb = sum;
+        if !over {
+            break;
+        }
+    }
+    out
+}
+
+/// `floor(n / d)` by long division, a bit at a time; nothing if `d` is 0.
+fn wide_div(n: &Wide, d: &Wide) -> Option<Wide> {
+    if *d == [0; 5] {
+        return None;
+    }
+    let less = |a: &Wide, b: &Wide| a.iter().rev().lt(b.iter().rev());
+    let (mut quotient, mut remainder): (Wide, Wide) = ([0; 5], [0; 5]);
+    for bit in (0..320).rev() {
+        let mut over = 0;
+        for limb in remainder.iter_mut() {
+            let next = *limb >> 63;
+            *limb = (*limb << 1) | over;
+            over = next;
+        }
+        remainder[0] |= (n[bit / 64] >> (bit % 64)) & 1;
+        if over == 1 || !less(&remainder, d) {
+            let mut borrow = 0u64;
+            for (r, d) in remainder.iter_mut().zip(d.iter()) {
+                let (x, b1) = r.overflowing_sub(*d);
+                let (y, b2) = x.overflowing_sub(borrow);
+                *r = y;
+                borrow = u64::from(b1 || b2);
+            }
+            quotient[bit / 64] |= 1 << (bit % 64);
+        }
+    }
+    Some(quotient)
+}
+
 /// THE HASH RATE OF A WINDOW (psi.md PS-R10), in HASHES PER BLOCK OF THIS
 /// CHAIN, rounded down: the hashes one proof takes on average at the
 /// window's target, `2^256 / (target + 1)`, times its proofs, over the
@@ -488,48 +549,41 @@ pub const MAX_KEEP: u32 = 4096;
 /// compares it with another chain's rate multiplies by this chain's
 /// blocks a second.
 pub fn hash_rate(target: &Target, proofs: u32, window_blocks: u32) -> Target {
-    // 320-bit numbers, least significant limb first.
-    type Wide = [u64; 5];
-    // (target + 1) * window_blocks: below 2^288.
-    let mut divisor: Wide = [0; 5];
-    let mut carry = u128::from(window_blocks);
-    for (i, limb) in limbs(target).iter().enumerate() {
-        let product = u128::from(*limb) * u128::from(window_blocks) + carry;
-        divisor[i] = product as u64;
-        carry = product >> 64;
+    let numerator: Wide = [0, 0, 0, 0, u64::from(proofs)];
+    match wide_div(&numerator, &wide_mul(&above(target), u128::from(window_blocks))) {
+        Some([a, b, c, d, 0]) => target_of([a, b, c, d]),
+        _ => MAX_TARGET,
     }
-    divisor[4] = carry as u64;
-    if divisor == [0; 5] {
-        return MAX_TARGET;
+}
+
+/// How often bitcoin aims to make a block, in seconds.
+pub const BITCOIN_BLOCK_SECONDS: u64 = 600;
+/// The time between two blocks of this chain, in seconds, as the node
+/// makes them (its `BLOCK_INTERVAL`): what turns [`hash_rate`]'s "per
+/// block" into "per second" for [`hash_share`].
+pub const BLOCK_SECONDS: u64 = 1;
+
+/// THIS CHAIN'S HASH RATE FOR A WINDOW OVER BITCOIN'S (psi.md "The hash
+/// rate as a signal"), in PARTS PER BILLION, rounded down: 1,000,000,000
+/// is as much hash power as mines bitcoin.
+///
+/// Ours: `proofs * 2^256 / (target + 1)` hashes over `window_blocks`
+/// blocks of [`BLOCK_SECONDS`] each. Bitcoin's: `2^256 / (bitcoin_target
+/// + 1)` hashes every [`BITCOIN_BLOCK_SECONDS`]. As one exact division:
+///
+/// `floor(proofs * (bitcoin_target + 1) * 600 * 10^9 /
+///        ((target + 1) * window_blocks * 1))`
+///
+/// `u64::MAX` if it does not fit (more than eighteen billion times
+/// bitcoin's).
+pub fn hash_share(target: &Target, proofs: u32, window_blocks: u32, bitcoin_target: &Target) -> u64 {
+    // proofs * 600 * 10^9 is below 2^72; a bitcoin target is below 2^224.
+    let numerator = wide_mul(&above(bitcoin_target), u128::from(proofs) * u128::from(BITCOIN_BLOCK_SECONDS) * 1_000_000_000);
+    let divisor = wide_mul(&above(target), u128::from(window_blocks) * u128::from(BLOCK_SECONDS));
+    match wide_div(&numerator, &divisor) {
+        Some([share, 0, 0, 0, 0]) => share,
+        _ => u64::MAX,
     }
-    let less = |a: &Wide, b: &Wide| a.iter().rev().lt(b.iter().rev());
-    // proofs * 2^256 is the limb 4 alone: long division, a bit at a time.
-    let (mut quotient, mut remainder): (Wide, Wide) = ([0; 5], [0; 5]);
-    for bit in (0..288).rev() {
-        let mut over = 0;
-        for limb in remainder.iter_mut() {
-            let next = *limb >> 63;
-            *limb = (*limb << 1) | over;
-            over = next;
-        }
-        if bit >= 256 {
-            remainder[0] |= u64::from(proofs >> (bit - 256)) & 1;
-        }
-        if over == 1 || !less(&remainder, &divisor) {
-            let mut borrow = 0u64;
-            for (r, d) in remainder.iter_mut().zip(divisor.iter()) {
-                let (x, b1) = r.overflowing_sub(*d);
-                let (y, b2) = x.overflowing_sub(borrow);
-                *r = y;
-                borrow = u64::from(b1 || b2);
-            }
-            quotient[bit / 64] |= 1 << (bit % 64);
-        }
-    }
-    if quotient[4] != 0 {
-        return MAX_TARGET;
-    }
-    target_of([quotient[0], quotient[1], quotient[2], quotient[3]])
 }
 
 /// A target as the compact 32-bit form bitcoin's `bits` is, ROUNDED DOWN
@@ -687,5 +741,56 @@ impl AuxPow {
 
     pub fn into_proof(self) -> Proof {
         Proof::Pool(PoolProof { header: self.header.to_vec(), coinbase: self.coinbase, txPath: self.tx_path, auxPath: self.aux_path })
+    }
+}
+
+// ---------------------------------------------------------------------
+// The bitcoin relay's rows, as the service's `hashShare` reads them.
+
+/// What `btcrelay` (apps/btc-relay/service) answers to `findState` and
+/// `findAt`: its `RelayTable` and `HeaderTable` rows, mirrored by hand.
+pub mod btcrelay {
+    /// The relay's state (its `RelayTable` row).
+    #[derive(Clone, Debug, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Relay {
+        pub network: String,
+        pub checkpoint: String,
+        pub checkpoint_height: u32,
+        /// The selected chain's newest header: its block hash (hex) and height.
+        pub tip: String,
+        pub height: u32,
+        pub required: u32,
+        pub protected_height: u32,
+        pub paused: bool,
+        pub reason: String,
+    }
+
+    /// A header the relay holds (its `HeaderTable` row).
+    #[derive(Clone, Debug, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct HeaderRow {
+        pub id: String,
+        pub parent: String,
+        pub height: u32,
+        /// The 80 bytes, as hex.
+        pub raw: String,
+        pub chainwork: String,
+        pub times: Vec<u32>,
+        pub epoch_start: u32,
+    }
+
+    /// The two reads, as another service calls them.
+    #[psibase::service(name = "btcrelay", dispatch = false)]
+    #[allow(non_snake_case, unused_variables)]
+    mod service {
+        /// The relay's state, or none before it is set up.
+        #[action]
+        fn findState() -> Option<crate::btcrelay::Relay> {
+            unimplemented!()
+        }
+        /// The header at a height of the selected chain, or none.
+        #[action]
+        fn findAt(height: u32) -> Option<crate::btcrelay::HeaderRow> {
+            unimplemented!()
+        }
     }
 }

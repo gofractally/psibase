@@ -47,6 +47,8 @@ members = [
     "Mining/miner",
     "Mining/client-plugin",
     "Mining/client-plugin/api",
+    "Mining/test",
+    "Mining/test/btcrelay",
     "Relay",
     "Relay/core",
     "Relay/service",

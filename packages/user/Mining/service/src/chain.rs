@@ -109,6 +109,11 @@ impl Rows {
     pub fn own() -> Rows {
         Rows { state: StateTable::new(), windows: WindowTable::new(), proofs: ProofTable::new() }
     }
+    /// The service's own, to read only: for the actions that write nothing
+    /// and may be called where nothing can be written (a query).
+    pub fn read() -> Rows {
+        Rows { state: StateTable::read(), windows: WindowTable::read(), proofs: ProofTable::read() }
+    }
     pub fn of(service: psibase::AccountNumber) -> Rows {
         Rows { state: StateTable::with_service(service), windows: WindowTable::with_service(service), proofs: ProofTable::with_service(service) }
     }
@@ -214,4 +219,35 @@ pub fn hash_rate(rows: &Rows, state: &State, block: u32, window: u32) -> Option<
         }
     };
     Some(Rate { hashesPerBlock: mining_core::hash_rate(&target, proofs, state.windowBlocks), target, proofs, closed: rules.closed(window, block) })
+}
+
+/// What `hashShare` answers.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct Share {
+    /// This chain's hash rate for the window over bitcoin's, in parts per
+    /// billion, rounded down.
+    pub partsPerBillion: u64,
+    /// The bitcoin header the comparison is with: the relay's newest.
+    pub bitcoinHeight: u32,
+    pub bitcoinTarget: Target,
+    pub proofs: u32,
+    pub closed: bool,
+}
+
+/// The height and the target of the newest header of the bitcoin relay's
+/// selected chain; nothing where no relay is installed, it is not set
+/// up, or it holds no header at its own tip's height.
+///
+/// THE RELAY IS NOT A DEPENDENCY OF THE PACKAGE: it is looked for when
+/// this is asked (an account with code), and only then called.
+pub fn bitcoin_target() -> Option<(u32, Target)> {
+    use psibase::ServiceWrapper;
+    let relay = crate::btcrelay::Wrapper::SERVICE;
+    let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+    kv_get::<psibase::CodeRow, _>(&native, &psibase::code_key(relay)).ok()??;
+    let state = crate::btcrelay::Wrapper::call().findState()?;
+    let header = mining_core::unhex(&crate::btcrelay::Wrapper::call().findAt(state.height)?.raw)?;
+    let bits = u32::from_le_bytes(header.get(72..76)?.try_into().ok()?);
+    let target = mining_core::expand(bits);
+    (target != [0u8; 32]).then_some((state.height, target))
 }

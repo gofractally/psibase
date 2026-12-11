@@ -389,3 +389,28 @@ fn the_hash_rate_is_exact() {
     assert_eq!(hash_rate(&MAX_TARGET, u32::MAX, u32::MAX), t(1));
     assert_eq!(hash_rate(&MAX_TARGET, 5, 6), t(0));
 }
+
+#[test]
+fn the_share_of_bitcoins_hash_rate_is_exact() {
+    let bitcoin = expand(0x170674fa);
+    // The same target as bitcoin's, one proof in 600 blocks of a second: as much hash power.
+    assert_eq!(hash_share(&bitcoin, 1, 600, &bitcoin), 1_000_000_000);
+    assert_eq!(hash_share(&bitcoin, 3, 600, &bitcoin), 3_000_000_000);
+    assert_eq!(hash_share(&bitcoin, 1, 601, &bitcoin), 998_336_106, "rounded down");
+    assert_eq!(hash_share(&bitcoin, 0, 600, &bitcoin), 0);
+    // A target 2^32 times easier, ten proofs in 600 blocks: ten parts in 2^32, in parts per billion.
+    let mut easier = [0u8; 32];
+    easier[5..9].copy_from_slice(&[0x06, 0x74, 0xfa, 0x00]);
+    easier[9..].fill(0);
+    assert_eq!(hash_share(&easier, 10, 600, &bitcoin), 2, "10 / 2^32 = 2.3 parts per billion");
+    // A browser's faucet beside bitcoin: nothing, and said as 0 parts per billion.
+    let mut faucet = [0xffu8; 32];
+    faucet[..3].fill(0);
+    faucet[2] = 0x03;
+    assert_eq!(hash_share(&faucet, 100, 20, &bitcoin), 0);
+    // More than fits: the largest.
+    assert_eq!(hash_share(&t(1), u32::MAX, 1, &MAX_TARGET), u64::MAX);
+    // Bitcoin's first target against itself with twice the proofs in half the time.
+    let first = expand(0x1d00ffff);
+    assert_eq!(hash_share(&first, 2, 300, &first), 4_000_000_000);
+}

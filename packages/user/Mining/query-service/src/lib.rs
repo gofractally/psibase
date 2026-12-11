@@ -118,6 +118,17 @@ mod service {
         closed: bool,
     }
 
+    #[derive(SimpleObject)]
+    struct Share {
+        /// This chain's hash rate for the window over bitcoin's, in parts
+        /// per billion, rounded down: decimal text.
+        parts_per_billion: String,
+        bitcoin_height: u32,
+        bitcoin_target: String,
+        proofs: u32,
+        closed: bool,
+    }
+
     struct Query;
 
     #[Object]
@@ -250,6 +261,13 @@ mod service {
             Ok(out)
         }
 
+        /// The part of bitcoin's hash power that mined a window (the
+        /// service's `hashShare`). Nothing: the window is not kept, or
+        /// this chain has no bitcoin relay with headers.
+        async fn hash_share(&self, window: u32) -> Option<Share> {
+            Query::share(window)
+        }
+
         /// The hash rate that mined a window (the service's `hashRate`).
         /// Nothing: the window is not kept.
         async fn hash_rate(&self, window: u32) -> Option<Rate> {
@@ -258,6 +276,23 @@ mod service {
             let rate = chain::hash_rate(&rows, &s, chain::now().block, window)?;
             let approx = rate.hashesPerBlock.iter().fold(0f64, |acc, b| acc * 256.0 + f64::from(*b));
             Some(Rate { hashes_per_block: hex(&rate.hashesPerBlock), approx, target: hex(&rate.target), proofs: rate.proofs, closed: rate.closed })
+        }
+    }
+
+    impl Query {
+        /// As the service's `hashShare`, from its rows as they are read here.
+        fn share(window: u32) -> Option<Share> {
+            let rows = Rows::of(MINING);
+            let s = state(&rows)?;
+            let rate = chain::hash_rate(&rows, &s, chain::now().block, window)?;
+            let (height, target) = chain::bitcoin_target()?;
+            Some(Share {
+                parts_per_billion: mining_core::hash_share(&rate.target, rate.proofs, s.windowBlocks, &target).to_string(),
+                bitcoin_height: height,
+                bitcoin_target: hex(&target),
+                proofs: rate.proofs,
+                closed: rate.closed,
+            })
         }
     }
 

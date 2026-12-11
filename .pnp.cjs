@@ -3336,7 +3336,7 @@ const RAW_RUNTIME_STATE =
           ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
           ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
           ["happy-dom", "npm:21.0.4"],\
-          ["lucide-react", "virtual:01ee05287d6858a2c3e84b3dc8d3cad92f0ee4cbe34135f5faad5b25e30e12b8b0d0e80db9ad954affe781a3d1a4ca1774a3ea10cf7ef4320550b603e0821ebc#npm:0.475.0"],\
+          ["lucide-react", "virtual:a94835fb699b84d6e16d5482aabe0233a373975153fd4d6e62177cc5ef9b75137cb5936cc8e6b0167a451f847424035b40b4ea681ef9e60553cc04c92c5496df#npm:0.475.0"],\
           ["react", "npm:19.2.7"],\
           ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\

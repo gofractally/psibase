@@ -786,3 +786,80 @@ fn what_a_proof_and_a_payment_write(chain: psibase::Chain) -> Result<(), psibase
     assert_eq!(paid.iter().filter(|(table, _, _)| *table == 2).count(), 1);
     Ok(())
 }
+
+/// A bitcoin header with these bits (nothing else of it is read).
+fn bitcoin_header(bits: u32) -> String {
+    let mut header = [0u8; 80];
+    header[72..76].copy_from_slice(&bits.to_le_bytes());
+    mining_core::hex(&header)
+}
+
+#[psibase::test_case(packages("Tokens", "Mining"))]
+fn with_no_bitcoin_relay_the_share_is_not_answered(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let m = setup(&chain)?;
+    let alice = account!("alice");
+    let a = m.window_start();
+    m.prove(alice);
+    // The rate is known; the share against bitcoin is NOT ANSWERED, which is not a share of 0.
+    assert_eq!(m.rate(a).unwrap().proofs, 1);
+    assert_eq!(Wrapper::push_from(&chain, alice).hashShare(a).get()?, None);
+    // An account named btcrelay with no service behind it changes nothing.
+    chain.new_account(account!("btcrelay"))?;
+    assert_eq!(Wrapper::push_from(&chain, alice).hashShare(a).get()?, None);
+    chain.finish_block();
+    let reply: serde_json::Value = chain.graphql(MINING, &format!("query {{ hashShare(window: {a}) {{ partsPerBillion }} hashRate(window: {a}) {{ proofs }} }}"))?;
+    assert_eq!(reply["data"], serde_json::json!({ "hashShare": null, "hashRate": { "proofs": 1 } }));
+    Ok(())
+}
+
+#[psibase::test_case(packages("Tokens", "MiningTest", "Mining"))]
+fn the_share_of_bitcoins_hash_rate(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use crate::chain::Share;
+    let m = setup(&chain)?;
+    let alice = account!("alice");
+    let relay = mining_test_btcrelay::Wrapper::push_from(&chain, alice);
+    let share = |window: u32| -> Option<Share> { Wrapper::push_from(&chain, account!("bob")).hashShare(window).get().unwrap() };
+    let a = m.window_start();
+    m.prove(alice);
+    m.prove(alice);
+    let e = easiest();
+
+    // A relay that is not set up, and one that holds no header at its tip: not answered.
+    assert_eq!(share(a), None);
+    relay.set(824_496, String::new()).get()?;
+    assert_eq!(share(a), None);
+
+    // The relay's newest header has bitcoin's bits of block 824,496. Two proofs at one hash in 16, in a
+    // window of 16 blocks: two hashes a second, against 2^256 / (target + 1) / 600.
+    relay.set(824_496, bitcoin_header(0x170674fa)).get()?;
+    let bitcoin = mining_core::expand(0x170674fa);
+    let got = share(a).unwrap();
+    assert_eq!((got.bitcoinHeight, got.bitcoinTarget, got.proofs, got.closed), (824_496, bitcoin, 2, false));
+    assert_eq!(got.partsPerBillion, mining_core::hash_share(&e, 2, WINDOW, &bitcoin));
+    assert_eq!(got.partsPerBillion, 0, "a faucet's two hashes a second beside bitcoin: below one part in a billion");
+
+    // A relay of a chain as easy as ours (a test network's): the figure is exact. Bitcoin's side is one
+    // block of 16 hashes in 600 seconds; ours 2 proofs of 16 hashes in 16 seconds: 75 times.
+    let easy_bits = mining_core::compact(&e);
+    assert_eq!(mining_core::expand(easy_bits), {
+        let mut t = [0u8; 32];
+        t[..3].copy_from_slice(&[0x0f, 0xff, 0xff]);
+        t
+    });
+    relay.set(7, bitcoin_header(easy_bits)).get()?;
+    let got = share(a).unwrap();
+    assert_eq!(got.bitcoinHeight, 7);
+    assert_eq!(got.partsPerBillion, mining_core::hash_share(&e, 2, WINDOW, &mining_core::expand(easy_bits)));
+    assert!((74_999_000_000..=75_000_000_000).contains(&got.partsPerBillion), "{}", got.partsPerBillion);
+
+    // A window with no proof: a share of 0, answered. A window not kept: not answered.
+    let b = m.window_start();
+    assert_eq!(share(b).unwrap().partsPerBillion, 0);
+    assert_eq!(share(b + 5), None);
+    assert_eq!(share(m.state().first - 1), None);
+
+    chain.finish_block();
+    let reply: serde_json::Value = chain.graphql(MINING, &format!("query {{ hashShare(window: {a}) {{ partsPerBillion bitcoinHeight proofs }} }}"))?;
+    assert_eq!(reply["data"]["hashShare"], serde_json::json!({ "partsPerBillion": got.partsPerBillion.to_string(), "bitcoinHeight": 7, "proofs": 2 }));
+    Ok(())
+}

@@ -20,7 +20,11 @@ pub mod chain;
 #[cfg(test)]
 mod tests;
 
-pub use mining_core as core;
+/// THE BITCOIN RELAY'S READS, as `hashShare` calls them: a mirror written
+/// by hand (`mining_core::btcrelay`). Mining must build and deploy where
+/// the relay is not installed, so it does not depend on the relay's
+/// crate; it calls the relay only after finding its code on the chain.
+pub use mining_core::btcrelay;
 
 #[psibase::service_tables]
 pub mod tables {
@@ -277,7 +281,34 @@ pub mod service {
     #[action]
     fn hashRate(window: u32) -> Option<chain::Rate> {
         let state = state();
-        chain::hash_rate(&chain::Rows::own(), &state, chain::now().block, window)
+        chain::hash_rate(&chain::Rows::read(), &state, chain::now().block, window)
+    }
+
+    /// THE PART OF BITCOIN'S HASH POWER THAT MINED A WINDOW (psi.md "The
+    /// hash rate as a signal"), in parts per billion, rounded down: see
+    /// `mining_core::hash_share` for the figure. Bitcoin's rate is that
+    /// of THE TARGET IN THE NEWEST HEADER OF THE BITCOIN RELAY'S SELECTED
+    /// CHAIN when this is asked (`btcrelay`'s `findState`, `findAt`):
+    /// never a header out of a proof, which nothing checks as bitcoin's.
+    /// Bitcoin's target moves once in 2016 of its blocks, so for a window
+    /// older than that the figure is against today's bitcoin, not the
+    /// window's.
+    ///
+    /// NOTHING, never a zero: where `hashRate` answers nothing for the
+    /// window, where no bitcoin relay is installed on this chain, and
+    /// where the relay holds no header.
+    #[action]
+    fn hashShare(window: u32) -> Option<chain::Share> {
+        let state = state();
+        let rate = chain::hash_rate(&chain::Rows::read(), &state, chain::now().block, window)?;
+        let (height, target) = chain::bitcoin_target()?;
+        Some(chain::Share {
+            partsPerBillion: mining_core::hash_share(&rate.target, rate.proofs, state.windowBlocks, &target),
+            bitcoinHeight: height,
+            bitcoinTarget: target,
+            proofs: rate.proofs,
+            closed: rate.closed,
+        })
     }
 
     /// A window opened: its target and what it pays.
