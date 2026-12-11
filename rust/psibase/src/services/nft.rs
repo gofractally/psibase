@@ -11,6 +11,7 @@ pub type NID = u32;
     Clone,
     SimpleObject,
     InputObject,
+    psio::GraphqlObject,
     psio::PsszPack,
     psio::PsszUnpack,
     psio::PsszView,

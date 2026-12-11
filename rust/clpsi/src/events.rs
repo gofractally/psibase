@@ -45,7 +45,10 @@ struct EventQueryRequest {
     target: String,
     method: Option<String>,
     content_type: Option<String>,
-    body: Option<String>,
+    /// The request's body as it is: GraphQL text, or a pql request's
+    /// bytes. (The node's record says a string, which it never reads as
+    /// text; a string and bytes are packed alike. The tests hold both.)
+    body: Option<Vec<u8>>,
     mask: Option<u64>,
     kinds: Option<u8>,
 }
@@ -152,8 +155,11 @@ pub enum Connection {
 
 #[derive(Debug, Clone)]
 pub enum Command {
-    /// A query of `service`, and its events after the answer, as number `sub`.
-    Subscribe { sub: u32, service: String, query: String, content_type: Option<String> },
+    /// A query of `service`, and its events after the answer, as number
+    /// `sub`: `query` posted to `target` on the service's host (`/graphql`
+    /// with GraphQL text, `/pql` with a pql request) as `content_type`
+    /// (none: the node's default, GraphQL text).
+    Subscribe { sub: u32, service: String, target: String, query: Vec<u8>, content_type: Option<String> },
     Unsubscribe { sub: u32 },
 }
 
@@ -169,7 +175,8 @@ pub enum Event {
 
 struct Wanted {
     service: String,
-    query: String,
+    target: String,
+    query: Vec<u8>,
     content_type: Option<String>,
     sent: bool,
 }
@@ -178,13 +185,14 @@ fn pack(request: &EventSocketRequest) -> Message {
     Message::Binary(psio::to_pssz(request).into())
 }
 
-async fn send_query(socket: &mut Socket, sub: u32, wanted: &mut Wanted) -> anyhow::Result<()> {
+/// What is sent for a subscription: the query as the node is to make it.
+fn query_request(sub: u32, wanted: &Wanted) -> anyhow::Result<EventSocketRequest> {
     let service = AccountNumber::from_exact(&wanted.service).map_err(|_| anyhow::anyhow!("not a service"))?;
-    let request = EventSocketRequest {
+    Ok(EventSocketRequest {
         query: Some(EventQueryRequest {
             sub,
             service,
-            target: "/graphql".to_string(),
+            target: wanted.target.clone(),
             method: None,
             content_type: wanted.content_type.clone(),
             body: Some(wanted.query.clone()),
@@ -192,7 +200,11 @@ async fn send_query(socket: &mut Socket, sub: u32, wanted: &mut Wanted) -> anyho
             kinds: None,
         }),
         ..EventSocketRequest::default()
-    };
+    })
+}
+
+async fn send_query(socket: &mut Socket, sub: u32, wanted: &mut Wanted) -> anyhow::Result<()> {
+    let request = query_request(sub, wanted)?;
     socket.send(pack(&request)).await?;
     wanted.sent = true;
     Ok(())
@@ -236,8 +248,8 @@ pub async fn run(node: Node, mut commands: mpsc::UnboundedReceiver<Command>, eve
                 _ = &mut sleep => break,
                 command = commands.recv() => match command {
                     None => return,
-                    Some(Command::Subscribe { sub, service, query, content_type }) => {
-                        wanted.insert(sub, Wanted { service, query, content_type, sent: false });
+                    Some(Command::Subscribe { sub, service, target, query, content_type }) => {
+                        wanted.insert(sub, Wanted { service, target, query, content_type, sent: false });
                     }
                     Some(Command::Unsubscribe { sub }) => { wanted.remove(&sub); }
                 },
@@ -293,7 +305,7 @@ async fn serve(
         tokio::select! {
             command = commands.recv() => match command {
                 None => return Ended::Shutdown,
-                Some(Command::Subscribe { sub, service, query, content_type }) => {
+                Some(Command::Subscribe { sub, service, target, query, content_type }) => {
                     // One subscription per service on a socket: a new one
                     // replaces the old, which is over.
                     let replaced: Vec<u32> =
@@ -302,7 +314,7 @@ async fn serve(
                         wanted.remove(&old);
                         let _ = events.send(Event::Ended { sub: old, reason: failure(kind::HOST, "replaced by a newer subscription") });
                     }
-                    let mut want = Wanted { service, query, content_type, sent: false };
+                    let mut want = Wanted { service, target, query, content_type, sent: false };
                     if let Err(error) = send_query(socket, sub, &mut want).await {
                         wanted.insert(sub, want);
                         return closed(&error);
@@ -403,5 +415,45 @@ mod tests {
         data.extend([0u8; 32]);
         let head = head_of(&data).unwrap();
         assert_eq!(head, Head { block: 300, ref_block_suffix: 0xdeadbeef, ref_block_index: (300 & 0x7f) as u8 });
+    }
+
+    /// The record as the node declares it (services/local/XEvents.hpp):
+    /// the body a string.
+    #[derive(PsszPack)]
+    struct NodesQueryRequest {
+        sub: u32,
+        service: AccountNumber,
+        target: String,
+        method: Option<String>,
+        content_type: Option<String>,
+        body: Option<String>,
+        mask: Option<u64>,
+        kinds: Option<u8>,
+    }
+
+    #[test]
+    fn a_text_query_is_sent_as_it_always_was_and_a_pql_query_to_the_pql_door() {
+        let text = Wanted { service: "forum".into(), target: "/graphql".into(), query: b"{ mine }".to_vec(), content_type: None, sent: false };
+        let sent = query_request(17, &text).unwrap().query.unwrap();
+        let nodes = NodesQueryRequest {
+            sub: 17,
+            service: AccountNumber::from_exact("forum").unwrap(),
+            target: "/graphql".into(),
+            method: None,
+            content_type: None,
+            body: Some("{ mine }".into()),
+            mask: None,
+            kinds: None,
+        };
+        assert_eq!(psio::to_pssz(&sent), psio::to_pssz(&nodes), "bytes are packed as the node's string is");
+
+        // A pql request is bytes that are no text: they arrive as they are.
+        let body = vec![0xff, 0x00, 0xc3, 0x28, 0x80];
+        let pql = Wanted { service: "forum".into(), target: "/pql".into(), query: body.clone(), content_type: Some("application/octet-stream".into()), sent: false };
+        let packed = psio::to_pssz(&query_request(18, &pql).unwrap());
+        let read: EventSocketRequest = psio::from_pssz(&packed).unwrap();
+        let query = read.query.unwrap();
+        assert_eq!((query.sub, query.target.as_str(), query.content_type.as_deref(), query.body), (18, "/pql", Some("application/octet-stream"), Some(body)));
+        assert!(query_request(19, &Wanted { service: "Not A Service".into(), ..pql }).is_err());
     }
 }

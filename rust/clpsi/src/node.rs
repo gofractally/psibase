@@ -42,6 +42,9 @@ pub struct Node {
     cacert: Option<Vec<u8>>,
     client: reqwest::Client,
     pub token: Option<String>,
+    /// Which services take compiled queries, and their schemas: one for
+    /// the session, whichever app asks ([`crate::pql`]).
+    pub doors: crate::pql::Doors,
 }
 
 /// A block as a push's reply names it: the Rust twin of
@@ -265,7 +268,7 @@ impl Node {
             headers.insert("x-psibase-local", reqwest::header::HeaderValue::from_static("1"));
             builder = builder.default_headers(headers);
         }
-        Ok(Node { api, proxy, cacert, client: builder.build()?, token: None })
+        Ok(Node { api, proxy, cacert, client: builder.build()?, token: None, doors: Default::default() })
     }
 
     pub fn root_host(&self) -> &str {
@@ -317,10 +320,122 @@ impl Node {
     /// A query's answer with the block it was read at: the node's reply
     /// headers `Psibase-Block` and `Psibase-Block-Id` (a node that does
     /// not send them: none).
+    ///
+    /// GraphQL text is compiled HERE for a service that publishes a pql
+    /// schema, sent to its `/pql`, and the answer written as the JSON a
+    /// GraphQL answer is ([`crate::pql`]); a service that publishes none is
+    /// posted the text at `/graphql`. The plugin sees no difference.
     pub async fn read(&self, service: &str, content_type: &str, body: Vec<u8>) -> Result<psibase_client_plugin::stamp::Stamped> {
-        // The service's query endpoint: `/graphql` for GraphQL text. The
-        // request and the answer are carried as they are.
-        let request = self.client.post(self.url(service, "/graphql")?).header("Content-Type", content_type).body(body);
+        if content_type == psibase_client_plugin::host::GRAPHQL {
+            if let Ok(text) = std::str::from_utf8(&body) {
+                return self.read_text(service, text).await;
+            }
+        }
+        self.send_query(service, content_type, body).await
+    }
+
+    /// How `service` takes a query, asked of it once: its `/pql-schema` is
+    /// a schema, or it has none (not found, or a file that is no schema)
+    /// and takes text. Whether it was asked just now. A request that did
+    /// not reach the service decides nothing.
+    pub async fn door(&self, service: &str) -> Result<(crate::pql::Door, bool)> {
+        if let Some(door) = self.doors.known(service) {
+            return Ok((door, false));
+        }
+        Ok((self.ask_door(service).await?, true))
+    }
+
+    async fn ask_door(&self, service: &str) -> Result<crate::pql::Door> {
+        let reply = self.authorized(self.client.get(self.url(service, "/pql-schema")?)).send().await?;
+        // A node that refuses this caller the path (a guest, who may ask
+        // some services' `/graphql` and nothing else of them) has not
+        // said: text this time, and asked again the next.
+        if matches!(reply.status().as_u16(), 401 | 403) {
+            return Ok(crate::pql::Door::Text);
+        }
+        let found = reply.status().is_success();
+        let bytes = reply.bytes().await?;
+        let door = match crate::pql::published(&bytes).filter(|_| found) {
+            Some(schema) => crate::pql::Door::Pql(schema),
+            None => crate::pql::Door::Text,
+        };
+        self.doors.set(service, door.clone());
+        Ok(door)
+    }
+
+    async fn read_text(&self, service: &str, text: &str) -> Result<psibase_client_plugin::stamp::Stamped> {
+        use crate::pql::{self, Answer, Door, Text};
+        use psibase_client_plugin::stamp::Stamped;
+        let (mut door, mut fresh) = self.door(service).await?;
+        loop {
+            let Door::Pql(schema) = &door else {
+                return self.send_query(service, psibase_client_plugin::host::GRAPHQL, text.as_bytes().to_vec()).await;
+            };
+            // The schema the service publishes now, once per query: when a
+            // text does not compile against one held from before, or the
+            // service says it has other definitions. `None`: it is the one held.
+            let held = schema.hash;
+            let compiled = match pql::compile(schema, text) {
+                Ok(Text::Answered(body)) => return Ok(Stamped { body, block: None }),
+                Ok(Text::Compiled(compiled)) => compiled,
+                Err(why) if fresh || self.doors.lacks(service, held) => return self.text_door(service, text, held, &why).await,
+                Err(why) => {
+                    door = self.ask_door(service).await?;
+                    fresh = true;
+                    if matches!(&door, Door::Pql(now) if now.hash == held) {
+                        return self.text_door(service, text, held, &why).await;
+                    }
+                    continue;
+                }
+            };
+            let reply = self.send_query(service, psibase_client_plugin::host::PQL, compiled.body.clone()).await?;
+            match compiled.answer(&reply.body).map_err(|why| anyhow!("{service}: {why}"))? {
+                Answer::Json(body) => return Ok(Stamped { body, block: reply.block }),
+                Answer::OtherSchema if fresh => return Ok(Stamped { body: pql::refused(pql::OTHER_DEFINITIONS), block: reply.block }),
+                Answer::OtherSchema => {
+                    door = self.ask_door(service).await?;
+                    fresh = true;
+                    if matches!(&door, Door::Pql(now) if now.hash == held) {
+                        return Ok(Stamped { body: pql::refused(pql::OTHER_DEFINITIONS), block: reply.block });
+                    }
+                }
+            }
+        }
+    }
+
+    /// A text the schema `service` publishes now (`held`) does not have.
+    /// A published schema is no promise that it holds every field: a
+    /// service on its way from text to pql answers both doors, and its
+    /// own `/graphql` may have what its pql schema lacks (Tokens, before
+    /// it was pql only: `history`). So the text goes to `/graphql`: the
+    /// service's own door where it has one, otherwise the node's, which
+    /// compiles it and says why it does not. Only where there is no text
+    /// door at all is the refusal this host's, in the compiler's words.
+    async fn text_door(&self, service: &str, text: &str, held: u32, why: &str) -> Result<psibase_client_plugin::stamp::Stamped> {
+        self.doors.set_lacking(service, held);
+        match self.send_query(service, psibase_client_plugin::host::GRAPHQL, text.as_bytes().to_vec()).await {
+            Err(unanswered) if unanswered.to_string().contains("query refused (404 ") => {
+                Ok(psibase_client_plugin::stamp::Stamped { body: crate::pql::not_compiled(why), block: None })
+            }
+            answered => answered,
+        }
+    }
+
+    /// A query as it is, to the door of its content type: `/graphql` for
+    /// GraphQL text and whatever else, and for a pql request or the pql
+    /// schema the door the plugin library names (`host::door`: `/pql`,
+    /// `/pql-schema`). The request and the answer are carried as they are.
+    async fn send_query(&self, service: &str, content_type: &str, body: Vec<u8>) -> Result<psibase_client_plugin::stamp::Stamped> {
+        let request = match psibase_client_plugin::host::door(content_type) {
+            None => self.client.post(self.url(service, "/graphql")?).header("Content-Type", content_type).body(body),
+            Some(door) if door.method == "GET" => {
+                if !body.is_empty() {
+                    bail!("{service}: a query for {content_type} has no body");
+                }
+                self.client.get(self.url(service, door.path)?)
+            }
+            Some(door) => self.client.post(self.url(service, door.path)?).header("Content-Type", door.content_type.unwrap_or("application/octet-stream")).body(body),
+        };
         let reply = self.authorized(request).send().await?;
         let status = reply.status();
         let block = stamp_of(reply.headers());
@@ -701,11 +816,29 @@ mod tests {
     /// A node that answers every push with `status` and `body`, and keeps
     /// the request line of each: how often it was pushed to, and where.
     async fn node_answering(status: &'static str, body: &'static str) -> (Node, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let (node, seen, _) = node_serving(status, "", body).await;
+        (node, seen)
+    }
+
+    /// The same, with `head` (header lines, each ended) in every reply; it
+    /// keeps each whole request too.
+    async fn node_serving(status: &'static str, head: &'static str, body: &'static str) -> (Node, std::sync::Arc<std::sync::Mutex<Vec<String>>>, std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>) {
+        node_playing(move |_, _| (status, head.to_string(), body.as_bytes().to_vec())).await
+    }
+
+    /// A node that answers each request with what `play` says for it
+    /// (given its request line and the whole of it): a status, header
+    /// lines (each ended) and a body.
+    pub(crate) async fn node_playing(
+        play: impl Fn(&str, &[u8]) -> (&'static str, String, Vec<u8>) + Send + 'static,
+    ) -> (Node, std::sync::Arc<std::sync::Mutex<Vec<String>>>, std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let lines = seen.clone();
+        let whole = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let requests = whole.clone();
         tokio::spawn(async move {
             loop {
                 let Ok((mut socket, _)) = listener.accept().await else { return };
@@ -730,13 +863,201 @@ mod tests {
                     }
                 }
                 let text = String::from_utf8_lossy(&request).to_string();
-                lines.lock().unwrap().push(text.lines().next().unwrap_or_default().to_string());
-                let reply = format!("HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let line = text.lines().next().unwrap_or_default().to_string();
+                let (status, head, body) = play(&line, &request);
+                lines.lock().unwrap().push(line);
+                requests.lock().unwrap().push(request);
+                let reply = format!("HTTP/1.1 {status}\r\nContent-Type: text/plain\r\n{head}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                 let _ = socket.write_all(reply.as_bytes()).await;
+                let _ = socket.write_all(&body).await;
                 let _ = socket.shutdown().await;
             }
         });
-        (Node::new(&format!("http://psibase.localhost:{port}/"), None, None, false).unwrap(), seen)
+        (Node::new(&format!("http://psibase.localhost:{port}/"), None, None, false).unwrap(), seen, whole)
+    }
+
+    /// A plugin's query goes to the door of its content type on the
+    /// service's own host, as the signed-in user, and its answer comes back
+    /// as it is with the block it was read at: GraphQL text to `/graphql`
+    /// as before, a pql request to `/pql`, the pql schema from `/pql-schema`.
+    #[tokio::test]
+    async fn a_query_goes_to_the_door_of_its_content_type_with_the_session() {
+        use psibase_client_plugin::host;
+        let (mut node, seen, whole) = node_serving("200 OK", "Psibase-Block: 60\r\nPsibase-Block-Id: ab\r\n", "the answer").await;
+        node.token = Some("the-session".into());
+        // (A service known to take text: how that is found out is the next tests'.)
+        node.doors.set("forum", crate::pql::Door::Text);
+        let pql = vec![0xffu8, 0x00, 0xc3, 0x28, 0x80];
+        let text = node.read("forum", host::GRAPHQL, b"{ mine }".to_vec()).await.unwrap();
+        let compiled = node.read("forum", host::PQL, pql.clone()).await.unwrap();
+        let schema = node.read("forum", host::PQL_SCHEMA, vec![]).await.unwrap();
+        assert_eq!(*seen.lock().unwrap(), ["POST /graphql HTTP/1.1", "POST /pql HTTP/1.1", "GET /pql-schema HTTP/1.1"]);
+        for answer in [text, compiled, schema] {
+            assert_eq!((answer.body.as_slice(), answer.block.map(|block| (block.number, block.id))), (&b"the answer"[..], Some((60, "ab".to_string()))));
+        }
+        // (A copy: the node keeps what it is asked next under the same lock.)
+        let whole = whole.lock().unwrap().clone();
+        let heads: Vec<String> = whole.iter().map(|request| String::from_utf8_lossy(request).to_ascii_lowercase()).collect();
+        for head in &heads {
+            assert!(head.contains("authorization: bearer the-session\r\n"), "{head}");
+            assert!(head.contains("\r\nhost: forum.psibase.localhost"), "{head}");
+        }
+        assert!(heads[0].contains("content-type: application/graphql\r\n"));
+        assert!(heads[1].contains("content-type: application/octet-stream\r\n"));
+        assert!(!heads[2].contains("content-type:"));
+        // The compiled query's bytes arrive as they are.
+        assert!(whole[1].ends_with(&pql));
+        // The schema is fetched with no body, and `query` is `read` without the stamp.
+        assert!(node.read("forum", host::PQL_SCHEMA, vec![1]).await.is_err());
+        assert_eq!(node.query("forum", host::PQL, pql).await.unwrap(), b"the answer");
+        assert_eq!(seen.lock().unwrap().len(), 4);
+    }
+
+    /// The body of a request the test node kept.
+    fn body_of(request: &[u8]) -> Vec<u8> {
+        let end = request.windows(4).position(|w| w == b"\r\n\r\n").map_or(request.len(), |at| at + 4);
+        request[end..].to_vec()
+    }
+    fn signed_in(request: &[u8]) -> Option<&'static str> {
+        String::from_utf8_lossy(request).to_ascii_lowercase().contains("authorization: bearer alices-session\r\n").then_some("alice")
+    }
+    const NOT_FOUND: (&str, &str) = ("404 Not Found", "The resource '/pql-schema' was not found");
+
+    /// A plugin's GraphQL text, of a service that publishes a pql schema,
+    /// is compiled here and answered through `/pql`: no text goes to the
+    /// node, the schema is fetched once for all queries, the session goes
+    /// with the query, and the answer is a GraphQL answer with its block.
+    #[tokio::test]
+    async fn text_for_a_service_with_a_schema_is_compiled_here_and_sent_as_pql() {
+        use crate::pql::tests::{answer_of_root, schema_of_root};
+        use psibase_client_plugin::host;
+        let (mut node, seen, _) = node_playing(|line, request| match line {
+            "GET /pql-schema HTTP/1.1" => ("200 OK", String::new(), schema_of_root()),
+            "POST /pql HTTP/1.1" => ("200 OK", "Psibase-Block: 61\r\nPsibase-Block-Id: cd\r\n".to_string(), answer_of_root(signed_in(request), &body_of(request))),
+            _ => ("404 Not Found", String::new(), b"no text door".to_vec()),
+        })
+        .await;
+        let ask = |node: Node, text: &'static str| async move {
+            let answer = node.read("forum", host::GRAPHQL, text.as_bytes().to_vec()).await.unwrap();
+            (serde_json::from_slice::<serde_json::Value>(&answer.body).unwrap(), answer.block.map(|block| block.number))
+        };
+        // Nobody signed in: the data, and the refusal as a field error beside it.
+        let (answer, block) = ask(node.clone(), "{ thing(id: 7) { id big } mine }").await;
+        assert_eq!(answer["data"]["thing"], serde_json::json!({ "id": 7, "big": u64::MAX }));
+        assert_eq!((answer["data"]["mine"].clone(), answer["errors"][0]["message"].as_str(), block), (serde_json::Value::Null, Some("sign in to read this"), Some(61)));
+        // Signed in: the same text, as the session's account. (The schema is not asked for again.)
+        node.token = Some("alices-session".into());
+        let (answer, _) = ask(node.clone(), "{ mine }").await;
+        assert_eq!(answer, serde_json::json!({ "data": { "mine": "alice" } }));
+        // A text the schema does not have is sent to the text door; this node has none for the
+        // service, so it is said here as a text door says it.
+        let (answer, block) = ask(node.clone(), "{ nothing }").await;
+        assert!(answer["errors"][0]["message"].as_str().unwrap().contains("does not meet the service's schema"), "{answer}");
+        assert_eq!((answer.get("data"), block), (None, None));
+        // A question about the schema: answered here.
+        let (answer, _) = ask(node.clone(), "{ __schema { queryType { name } } }").await;
+        assert!(answer.get("data").is_some(), "{answer}");
+        // (The text that did not compile asked once whether the schema is still the one held.)
+        assert_eq!(*seen.lock().unwrap(), ["GET /pql-schema HTTP/1.1", "POST /pql HTTP/1.1", "POST /pql HTTP/1.1", "GET /pql-schema HTTP/1.1", "POST /graphql HTTP/1.1"]);
+    }
+
+    /// A published schema is no promise that it holds every field: a
+    /// service that answers both doors may have at its own `/graphql`
+    /// what its pql schema lacks (the Tokens installed on 2026-12-10:
+    /// `history`, for which the Wallet's Activity read "could not be
+    /// loaded"). Such a text goes to the text door, and the schema is not
+    /// asked for again for each one; a text the schema has still goes to `/pql`.
+    #[tokio::test]
+    async fn a_text_the_published_schema_does_not_have_is_sent_to_the_text_door() {
+        use crate::pql::tests::{answer_of_root, schema_of_root};
+        use psibase_client_plugin::host;
+        let (node, seen, whole) = node_playing(|line, request| match line {
+            "GET /pql-schema HTTP/1.1" => ("200 OK", String::new(), schema_of_root()),
+            "POST /pql HTTP/1.1" => ("200 OK", String::new(), answer_of_root(signed_in(request), &body_of(request))),
+            "POST /graphql HTTP/1.1" => ("200 OK", "Psibase-Block: 9\r\n".to_string(), br#"{"data":{"nothing":[]}}"#.to_vec()),
+            _ => ("500 Internal Server Error", String::new(), vec![]),
+        })
+        .await;
+        for _ in 0..2 {
+            let answer = node.read("tokens", host::GRAPHQL, b"{ nothing }".to_vec()).await.unwrap();
+            assert_eq!((answer.body.as_slice(), answer.block.map(|block| block.number)), (&br#"{"data":{"nothing":[]}}"#[..], Some(9)));
+            let answer = node.read("tokens", host::GRAPHQL, br#"{ owner(account: "alice") }"#.to_vec()).await.unwrap();
+            assert_eq!(answer.body, br#"{"data":{"owner":"alice"}}"#);
+        }
+        assert_eq!(*seen.lock().unwrap(), ["GET /pql-schema HTTP/1.1", "POST /graphql HTTP/1.1", "POST /pql HTTP/1.1", "POST /graphql HTTP/1.1", "POST /pql HTTP/1.1"]);
+        assert_eq!(body_of(&whole.lock().unwrap()[1]), b"{ nothing }");
+    }
+
+    /// A service that publishes no schema is asked for one once, and is
+    /// sent text at `/graphql` as it always was; so is one whose site
+    /// answers `/pql-schema` with a file that is no schema.
+    #[tokio::test]
+    async fn a_service_without_a_schema_is_sent_text_and_asked_for_a_schema_once() {
+        use psibase_client_plugin::host;
+        for no_schema in [NOT_FOUND, ("200 OK", "<!doctype html><html></html>")] {
+            let (node, seen, whole) = node_playing(move |line, _| match line {
+                "GET /pql-schema HTTP/1.1" => (no_schema.0, String::new(), no_schema.1.as_bytes().to_vec()),
+                "POST /graphql HTTP/1.1" => ("200 OK", "Psibase-Block: 9\r\n".to_string(), br#"{"data":{"old":1}}"#.to_vec()),
+                _ => ("500 Internal Server Error", String::new(), vec![]),
+            })
+            .await;
+            for _ in 0..3 {
+                let answer = node.read("tokens", host::GRAPHQL, b"{ old }".to_vec()).await.unwrap();
+                assert_eq!((answer.body.as_slice(), answer.block.map(|block| block.number)), (&br#"{"data":{"old":1}}"#[..], Some(9)));
+            }
+            assert_eq!(*seen.lock().unwrap(), ["GET /pql-schema HTTP/1.1", "POST /graphql HTTP/1.1", "POST /graphql HTTP/1.1", "POST /graphql HTTP/1.1"]);
+            let whole = whole.lock().unwrap().clone();
+            assert_eq!(body_of(&whole[1]), b"{ old }");
+            assert!(String::from_utf8_lossy(&whole[1]).to_ascii_lowercase().contains("content-type: application/graphql\r\n"));
+            // Another service is another question.
+            assert!(node.doors.known("forum").is_none());
+        }
+        // A node that refuses the question has not answered it: text now, asked again later.
+        let (node, seen, _) = node_playing(|line, _| match line {
+            "GET /pql-schema HTTP/1.1" => ("401 Unauthorized", String::new(), br#"{"error":"sign-in required"}"#.to_vec()),
+            _ => ("200 OK", String::new(), br#"{"data":{"old":1}}"#.to_vec()),
+        })
+        .await;
+        for _ in 0..2 {
+            assert_eq!(node.read("accounts", host::GRAPHQL, b"{ old }".to_vec()).await.unwrap().body, br#"{"data":{"old":1}}"#);
+        }
+        assert!(node.doors.known("accounts").is_none());
+        assert_eq!(seen.lock().unwrap().len(), 4);
+    }
+
+    /// A service that was upgraded says a query was compiled for other
+    /// field definitions: the schema is fetched again and the query
+    /// compiled and sent again, once. One that says so of the schema it
+    /// publishes is not asked a third time.
+    #[tokio::test]
+    async fn a_query_compiled_for_other_definitions_is_compiled_again_once() {
+        use crate::pql::tests::{answer_of_upgraded, schema_of_root, schema_of_upgraded};
+        use psibase_client_plugin::host;
+        let (node, seen, _) = node_playing(|line, request| match line {
+            "GET /pql-schema HTTP/1.1" => ("200 OK", String::new(), schema_of_upgraded()),
+            _ => ("200 OK", String::new(), answer_of_upgraded(&body_of(request))),
+        })
+        .await;
+        // Held from before the upgrade.
+        node.doors.set("forum", crate::pql::Door::Pql(crate::pql::published(&schema_of_root()).unwrap()));
+        let answer = node.read("forum", host::GRAPHQL, b"{ thing(id: 7) { id } }".to_vec()).await.unwrap();
+        assert_eq!(answer.body, br#"{"data":{"thing":{"id":7}}}"#);
+        // And a text that only the new schema has: the same one more fetch.
+        node.doors.set("forum", crate::pql::Door::Pql(crate::pql::published(&schema_of_root()).unwrap()));
+        let answer = node.read("forum", host::GRAPHQL, b"{ thing(id: 7, more: 1) { id } }".to_vec()).await.unwrap();
+        assert_eq!(answer.body, br#"{"data":{"thing":{"id":8}}}"#);
+        assert_eq!(*seen.lock().unwrap(), ["POST /pql HTTP/1.1", "GET /pql-schema HTTP/1.1", "POST /pql HTTP/1.1", "GET /pql-schema HTTP/1.1", "POST /pql HTTP/1.1"]);
+
+        // A service that publishes one schema and answers by another.
+        let (node, seen, _) = node_playing(|line, request| match line {
+            "GET /pql-schema HTTP/1.1" => ("200 OK", String::new(), schema_of_root()),
+            _ => ("200 OK", String::new(), answer_of_upgraded(&body_of(request))),
+        })
+        .await;
+        let answer = node.read("forum", host::GRAPHQL, b"{ thing(id: 7) { id } }".to_vec()).await.unwrap();
+        let answer: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
+        assert!(answer["errors"][0]["message"].as_str().unwrap().contains("other field definitions"), "{answer}");
+        assert_eq!(seen.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]

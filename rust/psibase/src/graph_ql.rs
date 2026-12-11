@@ -42,7 +42,7 @@ pub struct TableQuery<Key: KeyPack, Record: TableRecord> {
     end: Option<RawKey>,
 }
 
-impl<Key: KeyPack, Record: TableRecord + OutputType> TableQuery<Key, Record> {
+impl<Key: KeyPack, Record: TableRecord> TableQuery<Key, Record> {
     /// Query a table's index
     pub fn new(table_index: TableIndex<Key, Record>) -> Self {
         Self {
@@ -308,6 +308,125 @@ impl<Key: KeyPack, Record: TableRecord + OutputType> TableQuery<Key, Record> {
         }
     }
 
+    /// One page of the range: its rows with their keys, in the index's
+    /// order, and whether the range has rows before and after them.
+    /// `after` and `before` are cursors already read as keys.
+    fn page(
+        mut self,
+        after: Option<RawKey>,
+        before: Option<RawKey>,
+        first: Option<usize>,
+        last: Option<usize>,
+    ) -> (Vec<(Vec<u8>, Record)>, bool, bool) {
+        let orig_begin = self.begin.clone();
+        let orig_end = self.end.clone();
+        if let Some(after) = after {
+            self = self.gt_raw(after);
+        }
+        if let Some(before) = before {
+            self = self.lt_raw(before);
+        }
+
+        let mut items = Vec::new();
+        if let Some(n) = last {
+            while items.len() < n {
+                if let Some((k, v)) = self.next_back() {
+                    items.push((k.to_owned(), v));
+                } else {
+                    break;
+                }
+            }
+            items.reverse();
+        } else {
+            let n = first.unwrap_or(usize::MAX);
+            while items.len() < n {
+                if let Some((k, v)) = self.next() {
+                    items.push((k.to_owned(), v));
+                } else {
+                    break;
+                }
+            }
+        }
+
+        let mut has_previous_page = false;
+        let mut has_next_page = false;
+        if let Some(item) = items.first() {
+            if kv_less_than_bytes(&self.index.db, &item.0, self.index.prefix.len() as u32)
+                .is_some()
+            {
+                let found_key = RawKey::new(get_key_bytes());
+                has_previous_page = orig_begin.is_none() || found_key >= orig_begin.unwrap();
+            }
+        }
+        if let Some(item) = items.last() {
+            let mut k = item.0.clone();
+            k.push(0);
+            if kv_greater_equal_bytes(&self.index.db, &k, self.index.prefix.len() as u32).is_some()
+            {
+                let found_key = RawKey::new(get_key_bytes());
+                has_next_page = orig_end.is_none() || found_key < orig_end.unwrap();
+            }
+        }
+        (items, has_previous_page, has_next_page)
+    }
+
+    /// The page as a connection of `psio::graphql`, for a service that
+    /// answers pql ([serve_pql](crate::serve_pql)): the same rows, the
+    /// same cursors (a row's key, in hex) and the same `pageInfo` as
+    /// [query](Self::query) gives, and the same refusals: a negative
+    /// `first` or `last`, a cursor that is not hex. (With both `first` and
+    /// `last`, `last` is answered, there as here.)
+    pub fn pql(mut self) -> Result<psio::graphql::Connection<Record>, String> {
+        let (after, before, first, last) = pql_page_args(
+            take(&mut self.after),
+            take(&mut self.before),
+            take(&mut self.first),
+            take(&mut self.last),
+            |cursor| {
+                psio::from_hex(cursor)
+                    .map(RawKey::new)
+                    .map_err(|error| error.what.to_string())
+            },
+        )?;
+        let (items, has_previous_page, has_next_page) = self.page(after, before, first, last);
+        Ok(psio::graphql::Connection::new(
+            items.into_iter().map(|(k, v)| (psio::to_hex(&k), v)),
+            has_previous_page,
+            has_next_page,
+        ))
+    }
+}
+
+/// The paging arguments of a connection as async-graphql's `query_with`
+/// reads them, with its words for what it refuses, so that a field answers
+/// the same whichever engine runs it.
+fn pql_page_args<Cursor>(
+    after: Option<String>,
+    before: Option<String>,
+    first: Option<i32>,
+    last: Option<i32>,
+    read: impl Fn(&str) -> Result<Cursor, String>,
+) -> Result<(Option<Cursor>, Option<Cursor>, Option<usize>, Option<usize>), String> {
+    let first = match first {
+        Some(first) if first < 0 => {
+            return Err("The \"first\" parameter must be a non-negative number".into())
+        }
+        Some(first) => Some(first as usize),
+        None => None,
+    };
+    let last = match last {
+        Some(last) if last < 0 => {
+            return Err("The \"last\" parameter must be a non-negative number".into())
+        }
+        Some(last) => Some(last as usize),
+        None => None,
+    };
+    let before = before.map(|before| read(&before)).transpose()?;
+    let after = after.map(|after| read(&after)).transpose()?;
+    Ok((after, before, first, last))
+}
+
+impl<Key: KeyPack, Record: TableRecord + OutputType> TableQuery<Key, Record> {
     pub async fn query(mut self) -> async_graphql::Result<Connection<RawKey, Record>> {
         query_with(
             take(&mut self.after),
@@ -315,58 +434,8 @@ impl<Key: KeyPack, Record: TableRecord + OutputType> TableQuery<Key, Record> {
             take(&mut self.first),
             take(&mut self.last),
             |after: Option<RawKey>, before, first, last| async move {
-                let orig_begin = self.begin.clone();
-                let orig_end = self.end.clone();
-                if let Some(after) = &after {
-                    self = self.gt_raw(after.clone());
-                }
-                if let Some(before) = &before {
-                    self = self.lt_raw(before.clone());
-                }
-
-                let mut items = Vec::new();
-                if let Some(n) = last {
-                    while items.len() < n {
-                        if let Some((k, v)) = self.next_back() {
-                            items.push((k.to_owned(), v));
-                        } else {
-                            break;
-                        }
-                    }
-                    items.reverse();
-                } else {
-                    let n = first.unwrap_or(usize::MAX);
-                    while items.len() < n {
-                        if let Some((k, v)) = self.next() {
-                            items.push((k.to_owned(), v));
-                        } else {
-                            break;
-                        }
-                    }
-                }
-
-                let mut has_previous_page = false;
-                let mut has_next_page = false;
-                if let Some(item) = items.first() {
-                    if kv_less_than_bytes(&self.index.db, &item.0, self.index.prefix.len() as u32)
-                        .is_some()
-                    {
-                        let found_key = RawKey::new(get_key_bytes());
-                        has_previous_page =
-                            orig_begin.is_none() || found_key >= orig_begin.unwrap();
-                    }
-                }
-                if let Some(item) = items.last() {
-                    let mut k = item.0.clone();
-                    k.push(0);
-                    if kv_greater_equal_bytes(&self.index.db, &k, self.index.prefix.len() as u32)
-                        .is_some()
-                    {
-                        let found_key = RawKey::new(get_key_bytes());
-                        has_next_page = orig_end.is_none() || found_key < orig_end.unwrap();
-                    }
-                }
-
+                let (items, has_previous_page, has_next_page) =
+                    self.page(after, before, first, last);
                 let mut conn = Connection::new(has_previous_page, has_next_page);
                 conn.edges
                     .extend(items.into_iter().map(|(k, v)| Edge::new(RawKey::new(k), v)));
@@ -415,7 +484,7 @@ impl<'de> Deserialize<'de> for SqlRow {
     }
 }
 /// Block context for an event row
-#[derive(SimpleObject, Default, Clone)]
+#[derive(SimpleObject, psio::GraphqlObject, Default, Clone)]
 pub struct EventBlockInfo {
     pub block_num: Option<BlockNum>,
     pub block_time: Option<BlockTime>,
@@ -449,6 +518,26 @@ impl<T: OutputType + ContainerType> TypeName for WithBlockContext<T> {
 /// Event history connection: each edge `node` is a [`WithBlockContext<T>`] (includes block context).
 pub type EventConnection<T> = Connection<u64, WithBlockContext<T>, EmptyFields, EmptyFields>;
 
+/// The same two types for a service that answers pql
+/// ([serve_pql](crate::serve_pql)) and has no async-graphql in it: an
+/// event's payload with its block, and a page of such events. They have
+/// the names and fields of the two above (`<T>WithBlockContext`,
+/// `<T>WithBlockContextConnection`); [EventQuery::pql] builds one.
+pub mod pql {
+    use super::EventBlockInfo;
+
+    /// `T`'s fields beside `block`. `T` must not have a field named `block`.
+    #[derive(psio::GraphqlObject, Clone)]
+    pub struct WithBlockContext<T> {
+        pub block: EventBlockInfo,
+        #[graphql(flatten)]
+        pub data: T,
+    }
+
+    /// A page of stored events; a cursor is the event's row number.
+    pub type EventConnection<T> = psio::graphql::Connection<WithBlockContext<T>>;
+}
+
 #[derive(Deserialize)]
 struct RowBlockStartRow {
     #[serde(
@@ -471,7 +560,7 @@ struct RowBlockStartRow {
 /// Fetches block metadata for each event rowid.
 fn fetch_block_start_rows(
     rows: impl IntoIterator<Item = (usize, u64)>,
-) -> async_graphql::Result<Vec<RowBlockStartRow>> {
+) -> Result<Vec<RowBlockStartRow>, String> {
     let mut values = String::new();
     for (i, rowid) in rows {
         if !values.is_empty() {
@@ -498,14 +587,13 @@ fn fetch_block_start_rows(
     );
 
     let json = crate::services::r_events::Wrapper::call().sqlQuery(sql, vec![]);
-    serde_json::from_slice(&json).map_err(|e| {
-        async_graphql::Error::new(format!("Failed to deserialize row block starts: {}", e))
-    })
+    serde_json::from_slice(&json)
+        .map_err(|e| format!("Failed to deserialize row block starts: {}", e))
 }
 
 fn fetch_block_context(
     rows: impl IntoIterator<Item = (usize, u64)>,
-) -> async_graphql::Result<HashMap<usize, EventBlockInfo>> {
+) -> Result<HashMap<usize, EventBlockInfo>, String> {
     let mut result = HashMap::new();
     for block_start in fetch_block_start_rows(rows)? {
         result.insert(
@@ -520,7 +608,7 @@ fn fetch_block_context(
     Ok(result)
 }
 
-fn add_block_context(rows: Vec<SqlRow>) -> async_graphql::Result<Vec<SqlRowWithBlockContext>> {
+fn add_block_context(rows: Vec<SqlRow>) -> Result<Vec<SqlRowWithBlockContext>, String> {
     let mut block_info = fetch_block_context(rows.iter().enumerate().map(|(i, r)| (i, r.rowid)))?;
 
     let mut events = Vec::with_capacity(rows.len());
@@ -549,7 +637,7 @@ fn add_block_context(rows: Vec<SqlRow>) -> async_graphql::Result<Vec<SqlRowWithB
 ///
 /// They conform to the Pagination Spec, except that simultaneous `first`
 /// and `last` arguments are forbidden, rather than simply discouraged.
-pub struct EventQuery<T: DeserializeOwned + OutputType + ContainerType> {
+pub struct EventQuery<T: DeserializeOwned> {
     table_name: String,
     condition: Option<String>,
     params: Vec<String>,
@@ -561,7 +649,7 @@ pub struct EventQuery<T: DeserializeOwned + OutputType + ContainerType> {
     _phantom: std::marker::PhantomData<T>,
 }
 
-impl<T: DeserializeOwned + OutputType + ContainerType> EventQuery<T> {
+impl<T: DeserializeOwned> EventQuery<T> {
     /// Create a new query for the given table
     pub fn new(table_name: impl Into<String>) -> Self {
         Self {
@@ -772,6 +860,35 @@ impl<T: DeserializeOwned + OutputType + ContainerType> EventQuery<T> {
         (rows, has_previous_page, has_next_page)
     }
 
+    /// Execute the query and return the page as a connection of
+    /// `psio::graphql`, for a service that answers pql
+    /// ([serve_pql](crate::serve_pql)): the same SQL, rows, cursors (an
+    /// event's row number, in digits) and `pageInfo` as
+    /// [query](Self::query), and the same refusals.
+    pub fn pql(&self) -> Result<pql::EventConnection<T>, String> {
+        let (rows, has_previous_page, has_next_page) = self.all_edges();
+        let rows = add_block_context(rows)?;
+        let mut edges = Vec::with_capacity(rows.len());
+        for row in rows {
+            let data = serde_json::from_value(row.data)
+                .map_err(|e| format!("Failed to deserialize row {}: {}", row.rowid, e))?;
+            edges.push((
+                row.rowid.to_string(),
+                pql::WithBlockContext {
+                    block: row.block,
+                    data,
+                },
+            ));
+        }
+        Ok(psio::graphql::Connection::new(
+            edges,
+            has_previous_page,
+            has_next_page,
+        ))
+    }
+}
+
+impl<T: DeserializeOwned + OutputType + ContainerType> EventQuery<T> {
     /// Execute the query and return an EventConnection containing the results
     ///
     /// Returns error if both first and last are specified.
@@ -794,5 +911,96 @@ impl<T: DeserializeOwned + OutputType + ContainerType> EventQuery<T> {
         }
 
         Ok(connection)
+    }
+}
+
+#[cfg(test)]
+mod pql_tests {
+    use super::*;
+
+    fn hex(cursor: &str) -> Result<Vec<u8>, String> {
+        psio::from_hex(cursor).map_err(|error| error.what.to_string())
+    }
+
+    #[test]
+    fn paging_arguments_are_read_as_async_graphql_reads_them() {
+        assert_eq!(pql_page_args(None, None, None, None, hex), Ok((None, None, None, None)));
+        assert_eq!(
+            pql_page_args(Some("0a".into()), Some("ff01".into()), Some(3), None, hex),
+            Ok((Some(vec![0x0a]), Some(vec![0xff, 1]), Some(3), None))
+        );
+        assert_eq!(
+            pql_page_args(None, None, Some(-1), None, hex),
+            Err("The \"first\" parameter must be a non-negative number".to_string())
+        );
+        assert_eq!(
+            pql_page_args(None, None, None, Some(-1), hex),
+            Err("The \"last\" parameter must be a non-negative number".to_string())
+        );
+        // A cursor that is not a key is refused, not taken for the start.
+        assert!(pql_page_args(Some("nope".into()), None, None, None, hex).is_err());
+        assert!(pql_page_args(None, Some("0".into()), None, None, hex).is_err());
+    }
+
+    #[derive(psio::GraphqlObject, serde::Deserialize, Clone)]
+    struct Moved {
+        token_id: u32,
+        by: crate::AccountNumber,
+    }
+
+    struct Root;
+    #[psio::graphql_object]
+    impl Root {
+        fn moves(&self, first: Option<i32>) -> Result<pql::EventConnection<Moved>, String> {
+            let rows = (0..first.unwrap_or(2) as u32).map(|n| {
+                (
+                    (n + 7).to_string(),
+                    pql::WithBlockContext {
+                        block: EventBlockInfo { block_num: Some(n + 100), block_time: None },
+                        data: Moved { token_id: n, by: crate::AccountNumber::from_exact("alice").unwrap() },
+                    },
+                )
+            });
+            Ok(psio::graphql::Connection::new(rows, false, true))
+        }
+    }
+
+    /// A page of events has the names and the shape the async-graphql
+    /// types give it: `<T>WithBlockContext` with `block` beside the
+    /// event's own fields, in a connection whose cursors are row numbers.
+    #[test]
+    fn an_event_page_has_the_shape_of_the_text_engines() {
+        let schema = psio::graphql::schema_of::<Root>().unwrap();
+        let sdl = psio::graphql::to_sdl(&schema);
+        for name in [
+            "type MovedWithBlockContext",
+            "type MovedWithBlockContextConnection",
+            "type MovedWithBlockContextEdge",
+            "type EventBlockInfo",
+            "blockNum: Int",
+            "tokenId: Int!",
+            "by: AccountNumber!",
+        ] {
+            assert!(sdl.contains(name), "{name}: {sdl}");
+        }
+        let handlers = crate::schema_handlers();
+        let answer = psio::graphql::run(
+            &Root,
+            &schema,
+            "{ moves(first: 2) { edges { cursor node { block { blockNum blockTime } tokenId by } } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } } }",
+            &psio::graphql::Variables::new(),
+            Some(&handlers),
+        );
+        let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(
+            answer,
+            serde_json::json!({ "data": { "moves": {
+                "edges": [
+                    { "cursor": "7", "node": { "block": { "blockNum": 100, "blockTime": null }, "tokenId": 0, "by": "alice" } },
+                    { "cursor": "8", "node": { "block": { "blockNum": 101, "blockTime": null }, "tokenId": 1, "by": "alice" } },
+                ],
+                "pageInfo": { "hasNextPage": true, "hasPreviousPage": false, "startCursor": "7", "endCursor": "8" },
+            } } })
+        );
     }
 }
