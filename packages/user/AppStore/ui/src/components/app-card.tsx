@@ -28,12 +28,11 @@ export const AppCard = ({ card, onOpen }: { card: Card; onOpen: (account: string
                 <ControlMark control={card.control} />
             </span>
             {card.line && <span className="text-muted-foreground line-clamp-2 text-sm leading-snug">{card.line}</span>}
-            <span className="text-muted-foreground/80 flex flex-wrap gap-x-2 pt-0.5 text-xs">
-                <span>{categoryName(card.category)}</span>
-                <span aria-hidden>·</span>
-                <span data-testid="card-added">{addedSays(card.added, card.pre_added)}</span>
-                <span aria-hidden>·</span>
-                <span>Updated {dateOf(card.updated)}</span>
+            <span className="text-muted-foreground/80 pt-0.5 text-xs leading-relaxed">
+                <span className="block">
+                    {categoryName(card.category)} <span aria-hidden>·</span> <span data-testid="card-added">{addedSays(card.added, card.pre_added)}</span>
+                </span>
+                <span className="block">Updated {dateOf(card.updated)}</span>
             </span>
         </span>
     </a>
@@ -53,12 +52,12 @@ export const FeatureBanner = ({ card, onOpen }: { card: Card; onOpen: (account: 
             <span aria-hidden className="store-banner-plain absolute inset-0" />
         )}
         <span aria-hidden className="absolute inset-0 bg-gradient-to-r from-black/55 via-black/25 to-transparent" />
-        <span className="absolute inset-0 flex flex-col justify-end gap-3 p-6 text-white">
-            <AppIcon name={card.name} icon={card.icon} size="banner" />
+        <span className="absolute inset-0 flex max-w-[58%] flex-col justify-end gap-3 p-6 text-white">
+            <AppIcon name={card.name} icon={card.icon} size="card" />
             <span>
                 <span className="block text-xs font-semibold tracking-widest uppercase opacity-80">Featured</span>
                 <span className="block text-2xl leading-tight font-semibold">{card.name}</span>
-                {card.line && <span className="mt-0.5 line-clamp-2 block max-w-md text-sm opacity-90">{card.line}</span>}
+                {card.line && <span className="mt-0.5 line-clamp-2 block text-sm opacity-90">{card.line}</span>}
             </span>
         </span>
     </a>

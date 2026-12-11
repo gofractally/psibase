@@ -80,7 +80,7 @@ describe("a description, drawn", () => {
 describe("a card", () => {
     it("shows the icon, name, line, category, how many added it and when it was updated", () => {
         const markup = renderToStaticMarkup(<AppCard card={card()} onOpen={() => {}} />);
-        expect(words(markup)).toBe("To do A list of things to do Productivity · Added by 2 · Updated 11 Dec 2026");
+        expect(words(markup)).toBe("To do A list of things to do Productivity · Added by 2 Updated 11 Dec 2026");
         expect(markup).toContain('src="/listing/todo/icon?v=1"');
         // It leads to the app's page in the store, not to the app.
         expect(markup).toContain('href="/app/todo"');
@@ -90,7 +90,7 @@ describe("a card", () => {
     it("marks an account with no key or more than one, and draws a letter where there is no icon", () => {
         const robot = renderToStaticMarkup(<AppCard card={card({ control: "robot", icon: "", pre_added: true })} onOpen={() => {}} />);
         expect(robot).toContain('data-control="robot"');
-        expect(words(robot)).toBe("T To do No key A list of things to do Productivity · On every dock · Updated 11 Dec 2026");
+        expect(words(robot)).toBe("T To do No key A list of things to do Productivity · On every dock Updated 11 Dec 2026");
         expect(renderToStaticMarkup(<AppCard card={card({ control: "lock" })} onOpen={() => {}} />)).toContain('data-control="lock"');
     });
 

@@ -2031,8 +2031,9 @@ async fn files_list(args: &FilesArgs) -> Result<(), anyhow::Error> {
     let api = &args.node_args.api;
     let folder = local_folder(args)?;
     let account = args.sender;
+    let dir = args.dir.as_deref().map(|dir| dir.display().to_string()).unwrap_or_default();
     let Some((_, bytes)) = folder.files.iter().find(|(name, _)| name.strip_prefix('/') == Some(APP_PROFILE)) else {
-        return Err(anyhow!("{} has no {APP_PROFILE}: the app's name, summary and category, as the store lists it", args.dir.display()));
+        return Err(anyhow!("{} has no {APP_PROFILE}: the app's name, summary and category, as the store lists it", dir));
     };
     let profile = AppProfile::parse(std::str::from_utf8(bytes).map_err(|_| anyhow!("{APP_PROFILE} is not text"))?)?;
     let id = folder.plan.id.to_string();
@@ -2043,7 +2044,7 @@ async fn files_list(args: &FilesArgs) -> Result<(), anyhow::Error> {
     let listed = if folder.manifest.is_some() {
         match folder_at(api, &mut client, account, "/site").await? {
             Some(site) if site == id => "/site".to_string(),
-            _ => return Err(anyhow!("{} is not what {account} has deployed (folder {id}): deploy it first (psibase files deploy)", args.dir.display())),
+            _ => return Err(anyhow!("{} is not what {account} has deployed (folder {id}): deploy it first (psibase files deploy)", dir)),
         }
     } else {
         match folder_at(api, &mut client, account, &folder.path).await? {
