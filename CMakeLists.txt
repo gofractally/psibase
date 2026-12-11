@@ -135,6 +135,21 @@ if(DEFINED WASI_SDK_PREFIX)
     # what an earlier version installed. Botan's makefile adds to an existing
     # libbotan-3.a, so building a new version in the old directory left
     # objects of both versions in the archive (duplicate symbols at link).
+    #
+    # Botan, BearSSL and blst are built by their own build systems or by a
+    # command written here, which CMake's launcher variables do not reach. The
+    # compiler launcher of this build (a compiler cache, if any) is handed to
+    # each of them, as it is to the other wasm projects.
+    set(wasm_botan_compiler_cache)
+    set(wasm_cc ${WASI_SDK_PREFIX}/bin/clang)
+    if(CMAKE_CXX_COMPILER_LAUNCHER)
+        list(JOIN CMAKE_CXX_COMPILER_LAUNCHER " " wasm_cxx_launcher)
+        set(wasm_botan_compiler_cache "--compiler-cache=${wasm_cxx_launcher}")
+    endif()
+    if(CMAKE_C_COMPILER_LAUNCHER)
+        list(JOIN CMAKE_C_COMPILER_LAUNCHER " " wasm_c_launcher)
+        set(wasm_cc "${wasm_c_launcher} ${wasm_cc}")
+    endif()
     set(WASM_BOTAN_VERSION 3.14.1)
     ExternalProject_Add(wasm-botan
         URL https://botan.randombit.net/releases/Botan-${WASM_BOTAN_VERSION}.tar.xz
@@ -143,7 +158,7 @@ if(DEFINED WASI_SDK_PREFIX)
         PREFIX ${CMAKE_CURRENT_BINARY_DIR}/wasm/botan-${WASM_BOTAN_VERSION}
         INSTALL_DIR ${CMAKE_CURRENT_BINARY_DIR}/wasm/deps
         PATCH_COMMAND ${CMAKE_COMMAND} -DTYPES_H=<SOURCE_DIR>/src/lib/utils/types.h -P ${CMAKE_CURRENT_SOURCE_DIR}/wasm/patch-botan-word64.cmake
-        CONFIGURE_COMMAND <SOURCE_DIR>/configure.py --cc-bin=${WASI_SDK_PREFIX}/bin/clang++ --cc=gcc --cpu=generic --os=none --ar-command=${WASI_SDK_PREFIX}/bin/llvm-ar --build-targets=static --with-sysroot-dir=${WASI_SDK_PREFIX}/share/wasi-sysroot --minimized-build --enable-modules=ecdsa,bcrypt,raw_hash,auto_rng,sha2_64,getentropy,pcurves_secp256r1,pcurves_secp256k1 --with-os-feature=getentropy "--cxxflags=--target=wasm32-wasip1 -O3 -msign-ext -mnontrapping-fptoint -mbulk-memory -mwide-arithmetic" --without-stack-protector --prefix=<INSTALL_DIR>
+        CONFIGURE_COMMAND <SOURCE_DIR>/configure.py --cc-bin=${WASI_SDK_PREFIX}/bin/clang++ --cc=gcc --cpu=generic --os=none --ar-command=${WASI_SDK_PREFIX}/bin/llvm-ar --build-targets=static --with-sysroot-dir=${WASI_SDK_PREFIX}/share/wasi-sysroot --minimized-build --enable-modules=ecdsa,bcrypt,raw_hash,auto_rng,sha2_64,getentropy,pcurves_secp256r1,pcurves_secp256k1 --with-os-feature=getentropy "--cxxflags=--target=wasm32-wasip1 -O3 -msign-ext -mnontrapping-fptoint -mbulk-memory -mwide-arithmetic" --without-stack-protector --prefix=<INSTALL_DIR> ${wasm_botan_compiler_cache}
         BUILD_COMMAND make -j${NUM_PROCS}
         INSTALL_COMMAND ${CMAKE_COMMAND} -E rm -rf <INSTALL_DIR>/lib/libbotan-3.a <INSTALL_DIR>/include/botan-3 <INSTALL_DIR>/include/botan-3-internal
         COMMAND make install
@@ -221,7 +236,7 @@ if(DEFINED WASI_SDK_PREFIX)
         TEST_EXCLUDE_FROM_MAIN 1
         CONFIGURE_COMMAND ""
         BUILD_COMMAND make -j${NUM_PROCS} lib
-            CC=${WASI_SDK_PREFIX}/bin/clang
+            "CC=${wasm_cc}"
             AR=${WASI_SDK_PREFIX}/bin/llvm-ar
             BUILD=build-wasm
             "CFLAGS=${wasm_crypto_c_flags} -DBR_64=1 -DBR_INT128=1 -DBR_USE_URANDOM=0 -DBR_USE_GETENTROPY=0 -DBR_USE_UNIX_TIME=0"
@@ -248,7 +263,7 @@ if(DEFINED WASI_SDK_PREFIX)
         BUILD_IN_SOURCE 1
         TEST_EXCLUDE_FROM_MAIN 1
         CONFIGURE_COMMAND ""
-        BUILD_COMMAND ${WASI_SDK_PREFIX}/bin/clang
+        BUILD_COMMAND ${CMAKE_C_COMPILER_LAUNCHER} ${WASI_SDK_PREFIX}/bin/clang
             --target=wasm32-wasip1 --sysroot=${WASI_SDK_PREFIX}/share/wasi-sysroot
             -O3 -msign-ext -mnontrapping-fptoint -mbulk-memory -mwide-arithmetic
             -ffreestanding -fno-builtin -Wno-unused-function
