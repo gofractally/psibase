@@ -174,6 +174,57 @@ int verifyHeaders(psibase::TestChain&          chain,
    return 0;
 }
 
+// The blocks the file gives are a chain wherever they are neighbours:
+// each builds on the block before it if the log has that block (one the
+// file gave or one the directory had), and a block at the number of the
+// state's head, or just before it, is that block or the one it builds on.
+// Blocks that are not neighbours cannot be held to one another: a header
+// names only the block before it (gofractally/psibase#2502). The twin of
+// verify_links in rust/node/psinode/src/load_snapshot.rs.
+int verifyLinks(psibase::ChainHandle         chain,
+                const std::vector<BlockNum>& blocks,
+                const psibase::StatusRow&    status)
+{
+   static constexpr std::string_view doesNotLink =
+       "a header of the snapshot does not link to the block after it: block ";
+   for (BlockNum num : blocks)
+   {
+      auto block = getBlock(chain, num);
+      if (!block)
+      {
+         std::cerr << "Missing block " << num << std::endl;
+         return 1;
+      }
+      psibase::BlockInfo info{block->header};
+      if (num > 0)
+      {
+         if (auto before = getBlock(chain, num - 1))
+         {
+            if (psibase::BlockInfo{before->header}.blockId != info.header.previous)
+            {
+               std::cerr << doesNotLink << (num - 1) << std::endl;
+               return 1;
+            }
+         }
+      }
+      if (status.head)
+      {
+         const auto& head   = *status.head;
+         bool        linked = true;
+         if (num == head.header.blockNum)
+            linked = info.blockId == head.blockId;
+         else if (num + 1 == head.header.blockNum && num + 1 != 0)
+            linked = info.blockId == head.header.previous;
+         if (!linked)
+         {
+            std::cerr << doesNotLink << num << std::endl;
+            return 1;
+         }
+      }
+   }
+   return 0;
+}
+
 BlockNum getBlockNum(const psibase::Checksum256& id)
 {
    BlockNum result;
@@ -691,6 +742,8 @@ int main(int argc, const char* const* argv)
       if (auto res = verifyChainId({handle}, blocks, *newStatus))
          return res;
    }
+   if (int res = verifyLinks({handle}, blocks, *newStatus))
+      return res;
    if (int res = verifyState(handle, *newStatus))
       return res;
    if (int res = verifyHeaders(chain, validator, blocks, *newStatus))

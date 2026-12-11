@@ -699,6 +699,21 @@ namespace psibase
        "the snapshot holds a row of the node's own database that is not the data of one of its "
        "blocks: key ";
 
+   // What a node says of a header given with a snapshot (a file's block
+   // log, the headers a peer sends before the parts, the headers of the
+   // proof a join by deltas comes with) that is the neighbour of another
+   // block it was given, or of one the node holds, or of the snapshot's
+   // block, and is not the block before it: the text is followed by the
+   // number of the block that the next one does not build on.
+   //
+   // Only neighbours can be held to this: a header carries the id of the
+   // block before it and nothing of the blocks further back, and the
+   // headers given are not every block (gofractally/psibase#2502). The
+   // twin of HEADER_DOES_NOT_LINK in
+   // rust/node/psinode-native/src/fork_db_snapshot.rs.
+   inline constexpr std::string_view snapshotHeaderDoesNotLink =
+       "a header of the snapshot does not link to the block after it: block ";
+
    struct LightHeaderState
    {
       PendingLightRecords records;
@@ -709,7 +724,8 @@ namespace psibase
             nextProducers(base->nextProducers),
             state(base->readState(context)),
             stateHash(sha256(state)),
-            revision(base->revision)
+            revision(base->revision),
+            lastHeader(std::pair{base->blockNum(), base->blockId()})
       {
          if (state.next && base->info.header.commitNum >= state.next->blockNum)
          {
@@ -729,6 +745,22 @@ namespace psibase
 
       ConstRevisionPtr revision;
 
+      // The last block the validator knows the id of (the block it
+      // started from, then the last header pushed): the header of the
+      // next number must build on it (snapshotHeaderDoesNotLink). None:
+      // nothing is known (a validator made for one record).
+      std::optional<std::pair<BlockNum, Checksum256>> lastHeader;
+
+      // Holds the header of block `num` whose `previous` is `previous`
+      // to the last block known, if it is the next number.
+      void checkLink(BlockNum num, const Checksum256& previous) const
+      {
+         if (lastHeader && lastHeader->first + 1 == num && lastHeader->first + 1 != 0 &&
+             lastHeader->second != previous)
+            throw std::runtime_error(std::string(snapshotHeaderDoesNotLink) +
+                                     std::to_string(lastHeader->first));
+      }
+
       template <typename Consensus>
       void push(SystemContext*                            systemContext,
                 const WriterPtr&                          writer,
@@ -747,6 +779,7 @@ namespace psibase
          // might be ahead of the point that the peer starts sending.
          if (info.header.blockNum <= prevBlockNum)
             return;
+         checkLink(info.header.blockNum, info.header.previous);
          maybeAdvance();
          if (info.header.newConsensus)
          {
@@ -809,6 +842,7 @@ namespace psibase
             records.holdRow(psio::to_key(changeRow.key()), psio::to_pssz(changeRow));
          }
          prevBlockNum         = info.header.blockNum;
+         lastHeader           = std::pair{info.header.blockNum, info.blockId};
          auto     blockNumKey = psio::encode(psio::key{}, info.header.blockNum);
          Database database(systemContext->sharedDatabase, revision);
          auto     session = database.startWrite(writer);
@@ -1963,6 +1997,21 @@ namespace psibase
          // (gofractally/psibase#2503).
          auto records = std::move(loader.validator->records);
          loader.validator->records = {};
+         // The last header given, if it is the snapshot's block or the
+         // one before it, is that block or the one it builds on.
+         if (const auto status = getStatus(revision);
+             loader.validator->lastHeader && status.head)
+         {
+            const auto& [last, lastId] = *loader.validator->lastHeader;
+            const auto& head           = *status.head;
+            const bool  linked =
+                last == head.header.blockNum
+                    ? lastId == head.blockId
+                    : !(last + 1 == head.header.blockNum && lastId != head.header.previous);
+            if (!linked)
+               throw std::runtime_error(std::string(snapshotHeaderDoesNotLink) +
+                                        std::to_string(last));
+         }
          if (records.firstBlock)
          {
             check(readLightHeader(*records.firstBlock).blockId == getStatus(revision).chainId,
@@ -2745,6 +2794,7 @@ namespace psibase
          auto lightState             = [&](std::optional<BlockNum> commit)
          {
             LightHeaderState light{systemContext, state};
+            light.lastHeader.reset();
             light.prevBlockNum = end - 1;
             light.pendingBlocks.push_back(xidOf(start));
             if (commit)

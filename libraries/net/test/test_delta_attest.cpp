@@ -1767,6 +1767,23 @@ TEST_CASE("delta attest: the proof a node gives a joiner", "[delta-attest][node]
                      std::to_string(changed.end) + ")",
                  "a reveal at the end of the change");
       }
+      // The revealing block as the next block after the last header of
+      // a change: it builds on that header (gofractally/psibase#2502).
+      // The chain's block there names no delta set; one that does not
+      // build on the header before it is refused for that first.
+      {
+         auto bad           = proof;
+         bad.reveal.reveal  = changed.end + 1;
+         bad.reveal.headers = {lightHeader(nodes[0], changed.end + 1)};
+         refused(bad, "does not name the delta set the proof is for",
+                 "a reveal at the block after the end of the change");
+         auto other     = psio::from_pssz<BlockHeader>(bad.reveal.headers[0]);
+         other.previous = sha256("another block", 13);
+         bad.reveal.headers[0] = psio::to_pssz(other);
+         refused(bad,
+                 std::string(snapshotHeaderDoesNotLink) + std::to_string(changed.end),
+                 "a reveal that does not build on the end of the change");
+      }
       // A header of the right number under other producers
       {
          auto bad             = proof;
