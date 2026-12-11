@@ -1,0 +1,14 @@
+[package]
+name = "forum-core"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+description = "Forum's rows, keys, bounds and rules, with no dependency on the chain: what the chain thread decides and what the index builds"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+psio.workspace = true
+event-wire = { path = "../../EventWire", version = "0.29.0" }

@@ -1,0 +1,43 @@
+[package]
+name = "forum"
+description = "Forum on chain: who may act, and (until index threads) the index"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+server = "r-forum"
+# The site (the page, ../ui; the client plugin, `/client-plugin.wasm`, and
+# the terminal view, `/cli.view.wasm`, which the build puts in
+# ../client-plugin/dist) is kept in Files: the folder `site` of this
+# account's files in `ipfs`, which the query service serves (`serve_site`).
+site-store = "files"
+data = [
+    { src = "../ui/dist", dst = "/" },
+    { src = "../client-plugin/dist", dst = "/" },
+    # The site's settings, which are files of the folder (Ipfs/SITES.md):
+    # `_spa` (one document for every address) and `_csp` (the default
+    # policy with `home.{{root}}` in `frame-ancestors`, so the dock may
+    # frame the pages).
+    { src = "../site-settings", dst = "/" },
+]
+
+[dependencies]
+forum-core = { path = "../core", version = "0.29.0" }
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase_macros.workspace = true
+async-graphql.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+psibase-user-workspace-hack.workspace = true
+
+[dev-dependencies]
+forum-pkg = { path = "..", version = "0.29.0" }
+# The client plugin's query text is compiled into the tests from its source
+# (tests.rs); the plugin itself imports its host and cannot be linked here.
+forum-client-api = { path = "../client-plugin/api", version = "0.29.0" }
+brotli = { version = "7.0.0" }
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
