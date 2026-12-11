@@ -1,6 +1,6 @@
 // The HOST of client plugins in a browser: what rust/clpsi/src/driver.rs is
 // in a terminal. One `ClientHost` is ONE USER on one network: one broker
-// (`supervisor.wasm`), one start of each app's `/client-plugin.wasm`, one
+// (`supervisor.wasm`), one start of each app's `/client/client-plugin.wasm`, one
 // event socket. Another account is another host; nothing is carried over.
 //
 // It has no policy of its own. Every message between a page, a plugin and
@@ -225,9 +225,9 @@ export type HostDeps = {
     session: number;
     /** `supervisor.wasm`, compiled. Asked for when the first plugin is (or before), so that both are on their way at once. */
     broker(): Promise<WebAssembly.Module>;
-    /** The app's `/client-plugin.wasm`; nothing if it has none. */
+    /** The app's `/client/client-plugin.wasm`; nothing if it has none. */
     loadPlugin(app: string): Promise<WebAssembly.Module | Response | undefined>;
-    /** The app's `/cli.view.wasm`, as the user (as its plugin is fetched); nothing if its site has none. Only asked for the terminal page. */
+    /** The app's `/cli/cli.wasm`, as the user (as its plugin is fetched); nothing if its site has none. Only asked for the terminal page. */
     loadView?(app: string): Promise<Uint8Array | undefined>;
     /**
      * POSTs `body` to the app's query endpoint as the user: the answer's bytes. Rejects with a failure's text.

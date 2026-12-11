@@ -12,7 +12,7 @@ const appDirectory = path.resolve(__dirname);
 verifyViteCache(appDirectory);
 
 // The Resources page: a view of the resource service's client plugin
-// (/client-plugin.wasm), drawn with the shared UI; its charts are SVG drawn here.
+// (/client/client-plugin.wasm), drawn with the shared UI; its charts are SVG drawn here.
 export default defineConfig((config) => ({
     plugins: [
         createSharedViteConfig({

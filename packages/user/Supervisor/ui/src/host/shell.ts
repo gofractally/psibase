@@ -16,7 +16,7 @@
 // network's own client, as this supervisor is: installed at boot as a
 // system package, its files shipped by the network, at an account no app
 // can take. It is the browser's `clpsi`: it runs each app's terminal view
-// (the app's own `/cli.view.wasm`) as a wasm module with no access to the
+// (the app's own `/cli/cli.wasm`) as a wasm module with no access to the
 // page, and carries what THAT view sends to THAT app's plugin, refusing
 // anything else itself (packages/user/Cli/host/src/shell.rs, `route`).
 // So for a page of `cli`, and of no other origin, the app a channel is
@@ -37,7 +37,7 @@
 //     evidence, and never an action of an account-control service
 //     (consent.ts DENYLIST): those stay with their own apps' pages.
 //   - It is given, on such a channel, the app's terminal view file
-//     (`/cli.view.wasm` of the app's own site, fetched by the host as the
+//     (`/cli/cli.wasm` of the app's own site, fetched by the host as the
 //     user, as the app's client plugin is) and the plugin's schema (its
 //     interface: what the page converts a view's packed messages by).
 //     Both are what the app publishes; neither is the user's data.

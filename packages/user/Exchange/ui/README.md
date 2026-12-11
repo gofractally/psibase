@@ -1,7 +1,7 @@
 # The exchange's web page
 
 A VIEW of the exchange's client plugin (`../client-plugin`, served as
-`/client-plugin.wasm`), through `clientPlugin()` of `/common/common-lib.js`.
+`/client/client-plugin.wasm`), through `clientPlugin()` of `/common/common-lib.js`.
 Plain JavaScript modules, no dependencies, no build step but a copy
 (`node build.mjs` -> `dist/`, which the package serves).
 

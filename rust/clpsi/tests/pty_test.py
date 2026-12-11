@@ -1034,8 +1034,8 @@ def main():
     own = os.path.realpath(os.path.expanduser('~'))
     if w.PORT in ('8573', '8593', '8603', '8613', '8713') or home.startswith(own + os.sep) or os.environ.get('CLPSI_HOME'):
         sys.exit('this test runs on a chain, a port and clpsi homes of its own: not port %s, not homes in %s, and with no CLPSI_HOME given' % (w.PORT, home))
-    for path in [w.CLPSI, os.path.join(os.path.dirname(w.CLPSI), 'vault.wasm'), w.PSIBASE, w.DEV + '/client-plugin.wasm', w.DEV + '/cli.view.wasm',
-                 w.APPS + '/profiles/cli.view.wasm', w.APPS + '/shop/cli.view.wasm', w.APPS + '/www/client-plugin.wasm', w.APPS + '/www/cli.view.wasm']:
+    for path in [w.CLPSI, os.path.join(os.path.dirname(w.CLPSI), 'vault.wasm'), w.PSIBASE, w.DEV + '/client/client-plugin.wasm', w.DEV + '/cli/cli.wasm',
+                 w.APPS + '/profiles/cli/cli.wasm', w.APPS + '/shop/cli/cli.wasm', w.APPS + '/www/client/client-plugin.wasm', w.APPS + '/www/cli/cli.wasm']:
         if not os.path.exists(path):
             sys.exit('missing: %s (rust/clpsi/dev-build.sh builds the modules; see the head of wallet_test.py)' % path)
     stand_in_for_the_opener()

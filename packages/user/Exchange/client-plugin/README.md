@@ -1,4 +1,4 @@
-# The exchange's client plugin (`/client-plugin.wasm`)
+# The exchange's client plugin (`/client/client-plugin.wasm`)
 
 The exchange's client side for any client that runs client plugins (`clpsi`
 today; see `doc/src/specifications/app-architecture/client-plugins.md`): the
@@ -243,10 +243,10 @@ commands are covered against a node (`exchange_test.py`), not natively.
 
 ```sh
 cd packages/user/Exchange/client-plugin
-cargo build --release --target wasm32-unknown-unknown          # -> exchange_client_plugin.wasm, served as /client-plugin.wasm
+cargo build --release --target wasm32-unknown-unknown          # -> exchange_client_plugin.wasm, served as /client/client-plugin.wasm
 cargo test --workspace --target "$(rustc -vV | sed -n 's/host: //p')"   # native: the arithmetic, the queries, the plugin against a scripted host
 cd ../cli-view
-cargo build --release --target wasm32-unknown-unknown          # -> exchange_cli_view.wasm, served as /cli.view.wasm
+cargo build --release --target wasm32-unknown-unknown          # -> exchange_cli_view.wasm, served as /cli/cli.wasm
 cargo test --target "$(rustc -vV | sed -n 's/host: //p')"      # native: the chart, the screens
 rust/clpsi/tests/exchange_test.py                               # against a real node: see its header
 clpsi --dev exchange=<dir with the two modules> exchange

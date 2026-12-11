@@ -261,7 +261,7 @@ await step(p, `a second app (${SHOP}, the test's asking app) is put on the chain
     const token = Number(fs.readFileSync(path.join(process.env.CHAIN_DIR, "psi-token"), "utf8").trim() || 1);
     const own = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "" };
     P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens", method: "transfer", data: { token_id: token, from: own, to: { trustee: "vserver", beneficiary: SHOP, kind: 31, tag: "" }, amount: { value: 50000000 }, memo: "fuel from the treasury", data: "", flags: 0, terms: 0 } }]));
-    P(["upload", "-S", SHOP, "-t", "application/wasm", shopPlugin, "/client-plugin.wasm"]);
+    P(["upload", "-S", SHOP, "-t", "application/wasm", shopPlugin, "/client/client-plugin.wasm"]);
     // (A front page, so that the network says the app is installed and the dock lists it.)
     const front = path.join(process.env.CHAIN_DIR, "shop-index.html");
     fs.writeFileSync(front, "<!doctype html><title>The test's asking app</title><p>The test's asking app.</p>");

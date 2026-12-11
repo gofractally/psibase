@@ -87,7 +87,7 @@ struct NodeOptions {
     /// An operator's allowance: say `x-psibase-local` to a node on this machine
     #[arg(long, global = true)]
     local: bool,
-    /// Load an app's modules (client-plugin.wasm, cli.view.wasm) from a directory: tokens=./dir
+    /// Load an app's modules (client/client-plugin.wasm, cli/cli.wasm) from a directory: tokens=./dir
     #[arg(long, global = true, value_name = "SERVICE=DIR")]
     dev: Vec<String>,
     /// Signing in through the browser: show the link, do not open a browser

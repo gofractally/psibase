@@ -1,8 +1,8 @@
 # The landing page's client side
 
 `www` is the network's landing page: an app like any other. Its client plugin
-(`/client-plugin.wasm`, this crate; the interface is `api/`) and its terminal
-view (`../cli-view`, `/cli.view.wasm`) are what `clpsi` opens when it is
+(`/client/client-plugin.wasm`, this crate; the interface is `api/`) and its terminal
+view (`../cli-view`, `/cli/cli.wasm`) are what `clpsi` opens when it is
 started with no app, and what F1 comes back to.
 
 | | |

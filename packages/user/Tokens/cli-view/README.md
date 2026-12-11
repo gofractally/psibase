@@ -1,4 +1,4 @@
-# tokens terminal view (`/cli.view.wasm`)
+# tokens terminal view (`/cli/cli.wasm`)
 
 The token wallet on a terminal, under `clpsi`. A view holds no logic: it
 shows pages of what the client plugin (`../client-plugin`) holds, asks for
@@ -64,7 +64,7 @@ to this view's screen for it (`/`, `/history`, `/settings`, `/issuer`,
 ```sh
 cd packages/user
 cargo build --release -p tokens-cli-view --target wasm32-unknown-unknown
-# -> <target>/wasm32-unknown-unknown/release/tokens_cli_view.wasm, served as /cli.view.wasm
+# -> <target>/wasm32-unknown-unknown/release/tokens_cli_view.wasm, served as /cli/cli.wasm
 ```
 
 It imports `psi.send`, `psi.log`, `psi.now_ms` and nothing else.

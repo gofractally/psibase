@@ -1,4 +1,4 @@
-//! The landing page on a terminal: `www`'s `/cli.view.wasm`.
+//! The landing page on a terminal: `www`'s `/cli/cli.wasm`.
 //!
 //! What `clpsi` opens when it is started with no app, and what F1 comes
 //! back to. Signed out: the network, its head block ticking, "Sign in"

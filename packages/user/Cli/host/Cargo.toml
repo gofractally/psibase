@@ -1,6 +1,6 @@
 [package]
 name = "cli-host"
-description = "The web terminal's shell (cli-host.wasm): clpsi's frame, navigation and view routing for a browser page that runs each app's cli.view.wasm"
+description = "The web terminal's shell (cli-host.wasm): clpsi's frame, navigation and view routing for a browser page that runs each app's cli/cli.wasm"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

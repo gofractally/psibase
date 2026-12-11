@@ -2,7 +2,7 @@
 # THE TERMINAL CLIENT ON THE TWO CHAINS OF two-chains.sh, after run.sh
 # (gofractally/psibase#2448): the relay app's plugin through a real host.
 #
-#   clpsi-run.sh <build-dir> <work-dir> <clpsi> [<dir of relay's client-plugin.wasm> <dir of rly-echo's>]
+#   clpsi-run.sh <build-dir> <work-dir> <clpsi> [<dir of relay's client/client-plugin.wasm> <dir of rly-echo's>]
 #
 # On chain B it makes an account `alice` with a key and fuel, signs the
 # terminal client in as her, and then:
