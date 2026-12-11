@@ -584,16 +584,24 @@ namespace
    // The file with the header of block `num` changed, in its row of the
    // block log. The block has another id then: the file's row of the
    // block's data (database 65), if it has one, is under the key of the
-   // new id and names it, unless `dataStays`. Every other byte of the file
-   // as it is.
+   // new id and names it, unless `dataStays`. The blocks the file has
+   // after it, as far as they follow one another, are made to build on
+   // it (each has another id then too, and its data goes with it), unless
+   // `linkStays`: then the next block names the id the block had. Every
+   // other byte of the file as it is.
    std::vector<char> withHeader(const std::vector<char>&                 file,
                                 BlockNum                                 num,
                                 const std::function<void(BlockHeader&)>& change,
-                                bool                                     dataStays = false)
+                                bool                                     dataStays = false,
+                                bool                                     linkStays = false)
    {
       std::vector<char>          result{file.begin(), file.begin() + 8};
       int                        changed = 0;
       std::optional<Checksum256> was, is;
+      // (the blocks after it that were made to build on it: the id each
+      // had, the id it has)
+      std::vector<std::pair<Checksum256, Checksum256>> moved;
+      BlockNum                                         last = num;
       for (const auto& row : rowsOf(file))
       {
          auto key   = row.key;
@@ -609,6 +617,15 @@ namespace
                value = psio::to_pssz(block);
                ++changed;
             }
+            else if (was && *was != *is && !linkStays && block.header.blockNum == last + 1 &&
+                     block.header.previous == (moved.empty() ? *was : moved.back().first))
+            {
+               const auto had        = BlockInfo{block.header}.blockId;
+               block.header.previous = moved.empty() ? *is : moved.back().second;
+               moved.emplace_back(had, BlockInfo{block.header}.blockId);
+               value = psio::to_pssz(block);
+               last  = block.header.blockNum;
+            }
          }
          else if (row.db == static_cast<std::uint32_t>(DbId::nativeSubjective) && was &&
                   *was != *is && !dataStays &&
@@ -620,6 +637,18 @@ namespace
             key.assign(k.begin(), k.end());
             value = psio::to_pssz(data);
          }
+         else if (row.db == static_cast<std::uint32_t>(DbId::nativeSubjective))
+         {
+            for (const auto& [had, has] : moved)
+               if (std::ranges::equal(row.key, psio::to_key(blockDataKey(had))))
+               {
+                  auto data    = psio::from_pssz<BlockDataRow>(row.value);
+                  data.blockId = has;
+                  const auto k = psio::to_key(blockDataKey(has));
+                  key.assign(k.begin(), k.end());
+                  value = psio::to_pssz(data);
+               }
+         }
          putLe32(result, row.db);
          putLe32(result, key.size());
          result.insert(result.end(), key.begin(), key.end());
@@ -627,6 +656,60 @@ namespace
          result.insert(result.end(), value.begin(), value.end());
       }
       REQUIRE(changed == 1);
+      return result;
+   }
+
+   // `file` with the headers of the blocks `nums` added to its block
+   // log, each where its number puts it, as `whole` (a file of the same
+   // chain made with the block log) has them. Every other byte of the
+   // file as it is.
+   std::vector<char> withBlocksOf(const std::vector<char>&     file,
+                                  const std::vector<char>&     whole,
+                                  const std::vector<BlockNum>& nums)
+   {
+      const auto            log = static_cast<std::uint32_t>(DbId::blockLog);
+      std::vector<FileRow>  add;
+      for (const auto& row : rowsOf(whole))
+         if (row.db == log)
+         {
+            const auto header = psio::from_pssz<Block>(row.value).header;
+            if (std::ranges::find(nums, header.blockNum) != nums.end())
+               add.push_back(FileRow{log, row.key, psio::to_pssz(Block{header}), 0});
+         }
+      REQUIRE(add.size() == nums.size());
+      auto numOf = [](const FileRow& row)
+      { return psio::from_pssz<Block>(row.value).header.blockNum; };
+      std::vector<char> result{file.begin(), file.begin() + 8};
+      auto              put = [&](const FileRow& row)
+      {
+         putLe32(result, row.db);
+         putLe32(result, row.key.size());
+         result.insert(result.end(), row.key.begin(), row.key.end());
+         putLe32(result, row.value.size());
+         result.insert(result.end(), row.value.begin(), row.value.end());
+      };
+      std::size_t next   = 0;
+      bool        inLog  = false;
+      bool        logged = false;
+      for (const auto& row : rowsOf(file))
+      {
+         if (row.db == log)
+         {
+            inLog = logged = true;
+            while (next < add.size() && numOf(add[next]) < numOf(row))
+               put(add[next++]);
+            REQUIRE((next == add.size() || numOf(add[next]) != numOf(row)));
+         }
+         else if (inLog)
+         {
+            inLog = false;
+            while (next < add.size())
+               put(add[next++]);
+         }
+         put(row);
+      }
+      REQUIRE(logged);
+      REQUIRE(next == add.size());
       return result;
    }
 
@@ -2291,6 +2374,75 @@ TEST_CASE("the loader of a snapshot file holds the headers of a change of consen
            withHeader(bytes, pending.blockNum,
                       [&](BlockHeader& header) { header.newConsensus = first; }),
            consensusChange::changePending);
+   // The blocks a file gives are a chain where they follow one another
+   // (gofractally/psibase#2502). The file above has no two such blocks
+   // (the first block, and of the second change the block that announces
+   // it and the one that ends it). So the headers of more blocks are put
+   // into its block log, from a file of the same chain made with the
+   // whole log: the block after the one that announces, the two before
+   // the snapshot's block, and the snapshot's block.
+   {
+      const auto whole = (dir.path / "a-blocks.snapshot").string();
+      auto [status, said] =
+          tool(dir.path, "create-snapshot", {"--blocks", (dir.path / "a").string(), whole});
+      INFO(said);
+      REQUIRE(status == 0);
+      const auto all  = bytesOf(whole);
+      const auto logs = headersOf(all);
+      REQUIRE(logs.size() >= 3);
+      INFO("the file with the block log has blocks " << logs.front().blockNum << " to "
+                                                     << logs.back().blockNum);
+      REQUIRE(logs.back().blockNum == made.num);
+      REQUIRE(start.blockNum + 1 < end.blockNum);
+      REQUIRE(end.blockNum + 3 < made.num);
+      const auto before = made.num - 1;
+      const auto more =
+          withBlocksOf(bytes, all, {start.blockNum + 1, before - 1, before, made.num});
+      {
+         const auto ran = loaded(dir.path, "more-blocks", more);
+         INFO(ran.said);
+         CHECK(ran.status == 0);
+         CHECK_THAT(ran.said, ContainsSubstring("Head: " + hexOf(made.id)));
+      }
+      auto       other = [](BlockHeader& header) { header.producer = AccountNumber{"nobody"}; };
+      const auto text  = [](BlockNum num)
+      {
+         return "a header of the snapshot does not link to the block after it: block " +
+                std::to_string(num) + "\n";
+      };
+      // A made-up block in the place of one the next block of the file
+      // builds on is refused, whatever it announces
+      refused(dir.path, "link-middle", withHeader(more, start.blockNum, other, false, true),
+              text(start.blockNum));
+      // ... and so is the block that announces the change with what L5
+      // refuses, where the next block was not made to build on it
+      refused(dir.path, "link-before-l5",
+              withHeader(more, start.blockNum,
+                         [](BlockHeader& header) { header.newConsensus->services.clear(); },
+                         false, true),
+              text(start.blockNum));
+      // (made to build on it, and the block that ends the change on that
+      // one, the same header is refused for what it announces)
+      refused(dir.path, "linked-l5",
+              withHeader(more, start.blockNum,
+                         [](BlockHeader& header) { header.newConsensus->services.clear(); }),
+              consensusChange::changesBoth);
+      // The block before the snapshot's is the one the snapshot's block
+      // builds on
+      refused(dir.path, "link-before-head", withHeader(more, before, other, false, true),
+              text(before));
+      // ... also where it was made to build on a made-up block before it
+      refused(dir.path, "link-two-before-head", withHeader(more, before - 1, other),
+              text(before));
+      // ... and a block at the number of the snapshot's block is that
+      // block
+      refused(dir.path, "link-at-head", withHeader(more, made.num, other, false, true),
+              text(made.num));
+      // (The file made with the whole block log is itself not loaded:
+      // the writer gives it no row of the data of a block, so the block
+      // that ends the second change comes without what proves it. That
+      // was so before this rule and is not held here.)
+   }
    // (The block these two change is one whose data the file has, when the
    // change ends with the block after the one that announces it. The
    // header changed and the data left under the id the block had: the
