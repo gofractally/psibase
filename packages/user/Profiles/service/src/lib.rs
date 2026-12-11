@@ -12,7 +12,7 @@ pub mod tables {
     #[table(name = "ProfileTable", index = 0)]
     #[derive(
         Default,
-        async_graphql::SimpleObject,
+        psio::GraphqlObject,
         Debug,
         Clone,
         psio::PsszPack,

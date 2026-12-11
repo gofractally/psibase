@@ -21,6 +21,8 @@ struct Host {
     store: Store,
     /// account -> (display name, bio), as the node has them now.
     profiles: Vec<(String, String, String)>,
+    /// The accounts that have a picture, as the node has them now.
+    pictures: Vec<String>,
     block: u32,
     /// The queries the plugin had the host read.
     reads: Vec<String>,
@@ -30,7 +32,7 @@ struct Host {
 impl Host {
     fn start() -> Host {
         broker::reset();
-        let mut host = Host { store: Store::default(), profiles: Vec::new(), block: 40, reads: Vec::new(), next: 10 };
+        let mut host = Host { store: Store::default(), profiles: Vec::new(), pictures: Vec::new(), block: 40, reads: Vec::new(), next: 10 };
         broker::login(plugin, "alice", "profiles", "c0ffee");
         host.serve(None);
         host
@@ -68,9 +70,11 @@ impl Host {
                         let a: args::read = psio::from_pssz(&envelope.body).unwrap();
                         let query = String::from_utf8(a.request.body.clone()).unwrap();
                         let found = self.profiles.iter().find(|(account, _, _)| query.contains(&format!("\"{account}\"")));
+                        // (As the service answers `avatar(account)`: the picture's path, or empty for none.)
+                        let avatar = self.pictures.iter().find(|account| query.contains(&format!("avatar(account: \"{account}\")"))).map(|account| format!("/avatar/{account}")).unwrap_or_default();
                         let answer = match found {
-                            Some((_, name, bio)) => format!(r#"{{"data":{{"profile":{{"displayName":"{name}","bio":"{bio}"}}}}}}"#),
-                            None => r#"{"data":{"profile":null}}"#.to_string(),
+                            Some((_, name, bio)) => format!(r#"{{"data":{{"profile":{{"displayName":"{name}","bio":"{bio}"}},"avatar":"{avatar}"}}}}"#),
+                            None => format!(r#"{{"data":{{"profile":null,"avatar":"{avatar}"}}}}"#),
                         };
                         self.reads.push(query);
                         psio::to_pssz(&Stamped { body: answer.into_bytes(), block: Some(Stamp { number: self.block, id: "ab".repeat(32) }) })
@@ -166,5 +170,24 @@ fn that_another_account_has_no_profile_is_held_for_a_minute_as_before() {
     assert_eq!(host.reads.len(), 1);
     broker::advance(30_100);
     assert_eq!(host.of("bob").map(|p| p.display_name), Some("Bob".to_string()));
+    assert_eq!(host.reads.len(), 2);
+}
+
+/// A NEW ACCOUNT HAS NO PICTURE, and the address of a picture that is not
+/// there answers "not found": a view that asked for `/avatar/<account>` for
+/// every account it showed logged an error for each (seen 2026-12-10 in
+/// Forum and the Wallet). So the plugin says where the picture is only
+/// when the service says there is one (`avatar(account)`), and says
+/// nothing (empty) otherwise: a view asks for no picture then.
+#[test]
+fn a_profile_names_a_picture_only_when_the_service_says_the_account_has_one() {
+    let mut host = Host::start();
+    host.node_has("alice", "Alice", "");
+    host.node_has("bob", "Bob", "");
+    host.pictures.push("bob".to_string());
+    assert_eq!(host.mine().avatar, "", "no picture: nothing to ask for");
+    assert_eq!(host.of("bob").map(|p| p.avatar), Some("/avatar/bob".to_string()));
+    // The one query asks for both, of the same account.
+    assert!(host.reads[0].contains(r#"profile(account: "alice")"#) && host.reads[0].contains(r#"avatar(account: "alice")"#), "{}", host.reads[0]);
     assert_eq!(host.reads.len(), 2);
 }

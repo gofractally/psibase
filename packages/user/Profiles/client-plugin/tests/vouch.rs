@@ -185,8 +185,10 @@ fn nothing_another_apps_view_started_gives_a_permission_or_vouches() {
     // Shop's plugin reads a profile, on a request shop's view started: the
     // question goes to the user; nothing is given, nothing vouched for.
     let asked = host.call_on("shop", "shop", 21, "profile", app("bob")).unwrap_err();
-    assert!(asked.starts_with("needs-user: profiles shop-"), "{asked}");
+    assert!(asked.starts_with("needs-user: profiles "), "{asked}");
     let id = asked.split(' ').nth(2).unwrap().trim_end_matches(':').to_string();
+    // (The id names a record and cannot be guessed: 128 random bits.)
+    assert!(id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit()), "{id}");
     assert_eq!(host.permissions(), 0);
     assert_eq!(host.told(), vec![]);
 
@@ -281,4 +283,126 @@ fn a_permission_taken_back_while_the_host_cannot_be_told_fails_with_a_kind_of_it
     host.told();
     host.view(13, "revoke", app("shop")).unwrap();
     assert_eq!(host.told(), vec![said("unvouch", "shop")]);
+}
+
+// ---- asked once (the Forum → Profiles flow in the dock, 2026-12-10) ----
+
+fn id_of(refusal: &str) -> String {
+    refusal.split(' ').nth(2).unwrap().trim_end_matches(':').to_string()
+}
+
+impl Host {
+    /// How often the plugin asked the host to present its view since last asked.
+    fn presented(&mut self) -> usize {
+        let n = self.other.iter().filter(|m| *m == "present").count();
+        self.other.clear();
+        n
+    }
+}
+
+#[test]
+fn the_calls_an_app_makes_together_are_one_request_and_one_question() {
+    let mut host = Host::start();
+    // A page that shows five accounts asks for five profiles at once.
+    let ids: Vec<String> = ["bob", "carol", "dave", "erin", "frank"]
+        .iter()
+        .enumerate()
+        .map(|(i, who)| id_of(&host.call_on("forum", "forum", 21 + i as u64, "profile", app(who)).unwrap_err()))
+        .collect();
+    assert!(ids.iter().all(|id| *id == ids[0]), "{ids:?}");
+    assert_eq!(host.store.len("Asked"), 1);
+    // Each joins the one question (the host holds them all for the one decision).
+    assert_eq!(host.presented(), 5);
+    assert_eq!(host.store.len("Raised"), 1);
+}
+
+#[test]
+fn a_question_that_was_put_off_is_not_raised_again_by_the_apps_next_calls() {
+    let mut host = Host::start();
+    let first = host.call_on("forum", "forum", 21, "profile", app("bob")).unwrap_err();
+    assert_eq!(host.presented(), 1);
+    // "Not now": the host ended the presentation, and the plugin hears
+    // nothing. The app asks again half a minute later, and later still.
+    for (i, wait) in [30_000u64, 60_000, 3_600_000].iter().enumerate() {
+        broker::advance(*wait);
+        let again = host.call_on("forum", "forum", 30 + i as u64, "profile", app("carol")).unwrap_err();
+        assert_eq!(id_of(&again), id_of(&first), "the same request waits");
+        assert!(again.starts_with("needs-user: profiles "), "{again}");
+        assert_eq!(host.presented(), 0, "after {wait} ms");
+    }
+    assert_eq!(host.store.len("Asked"), 1);
+    // A day later it comes up once more.
+    broker::advance(24 * 3_600_000);
+    host.call_on("forum", "forum", 40, "profile", app("bob")).unwrap_err();
+    assert_eq!(host.presented(), 1);
+    // Decided in Profiles meanwhile: nothing is left of the question.
+    host.view(41, "answer_request", psio::to_pssz(&(id_of(&first), true))).unwrap();
+    assert_eq!((host.store.len("Asked"), host.store.len("Raised")), (0, 0));
+}
+
+#[test]
+fn a_no_is_kept_and_the_app_is_not_asked_about_again() {
+    let mut host = Host::start();
+    let asked = host.call_on("forum", "forum", 21, "profile", app("bob")).unwrap_err();
+    host.view(22, "answer_request", psio::to_pssz(&(id_of(&asked), false))).unwrap();
+    assert!(host.other.iter().any(|m| m == "dismiss"), "the host is told it is decided: {:?}", host.other);
+    host.other.clear();
+    // Kept by the host: it is there for the next instance of the plugin.
+    assert_eq!(host.store.len("Declined"), 1);
+    assert_eq!((host.store.len("Asked"), host.store.len("Permission")), (0, 0));
+    // The app's next calls, now and much later: `declined`, at once, with no question.
+    for (i, wait) in [0u64, 31_000, 48 * 3_600_000].iter().enumerate() {
+        broker::advance(*wait);
+        let refused = host.call_on("forum", "forum", 30 + i as u64, "profile", app("bob")).unwrap_err();
+        assert!(refused.starts_with("declined: "), "{refused}");
+    }
+    assert_eq!(host.presented(), 0);
+    assert_eq!(host.store.len("Asked"), 0, "no request is written for it");
+
+    // Only Profiles' own view changes it.
+    assert!(host.call_on("forum", "forum", 40, "ask_again", app("forum")).is_err());
+    assert!(host.call_on("forum", VIEW, 41, "ask_again", app("forum")).is_err());
+    assert_eq!(host.store.len("Declined"), 1);
+    // "Ask me again": the next call raises the question.
+    host.view(42, "ask_again", app("forum")).unwrap();
+    assert_eq!(host.store.len("Declined"), 0);
+    let asked = host.call_on("forum", "forum", 43, "profile", app("bob")).unwrap_err();
+    assert!(asked.starts_with("needs-user: "), "{asked}");
+    assert_eq!(host.presented(), 1);
+    // Allowed this time: the no is gone and the yes is kept.
+    host.view(44, "answer_request", psio::to_pssz(&(id_of(&asked), false))).unwrap();
+    host.view(45, "grant", app("forum")).unwrap();
+    assert_eq!((host.store.len("Declined"), host.store.len("Permission")), (0, 1));
+}
+
+#[test]
+fn a_permission_taken_back_is_asked_about_again_at_once() {
+    let mut host = Host::start();
+    let asked = host.call_on("forum", "forum", 21, "profile", app("bob")).unwrap_err();
+    host.view(22, "answer_request", psio::to_pssz(&(id_of(&asked), true))).unwrap();
+    host.other.clear();
+    host.view(23, "revoke", app("forum")).unwrap();
+    let again = host.call_on("forum", "forum", 24, "profile", app("bob")).unwrap_err();
+    assert!(again.starts_with("needs-user: "), "{again}");
+    assert_eq!(host.presented(), 1);
+}
+
+#[test]
+fn a_list_of_accounts_asked_for_in_one_call_is_one_request_and_one_question() {
+    let mut host = Host::start();
+    // `profiles(accounts)`: what an app that shows a list of people asks.
+    let many = |names: &[&str]| psio::to_pssz(&(names.iter().map(|n| n.to_string()).collect::<Vec<_>>(),));
+    let asked = host.call_on("contacts", "contacts", 21, "profiles", many(&["bob", "carol", "dave"])).unwrap_err();
+    assert!(asked.starts_with("needs-user: profiles "), "{asked}");
+    assert_eq!(host.presented(), 1, "one question for the whole list");
+    // The app's next list, while the user has not decided: the same request, and no second question.
+    let again = host.call_on("contacts", "contacts", 22, "profiles", many(&["erin", "frank"])).unwrap_err();
+    assert_eq!(id_of(&again), id_of(&asked));
+    assert_eq!(host.store.len("Asked"), 1);
+    assert_eq!(host.store.len("Raised"), 1);
+    // An empty list asks nothing; more than the most is refused whole.
+    assert_eq!(psio::from_pssz::<Vec<profiles_client_plugin::api::Profile>>(&host.call_on("contacts", "contacts", 23, "profiles", many(&[])).unwrap()).unwrap().len(), 0);
+    let names: Vec<String> = (0..=profiles_client_plugin::api::MAX_PROFILES).map(|i| format!("acct{i}")).collect();
+    let too_many = host.call_on("contacts", "contacts", 24, "profiles", psio::to_pssz(&(names,))).unwrap_err();
+    assert!(too_many.contains("at most"), "{too_many}");
 }

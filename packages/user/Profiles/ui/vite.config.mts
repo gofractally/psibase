@@ -23,5 +23,16 @@ export default defineConfig((config) => ({
         minify: true,
         sourcemap: false,
         modulePreload: false,
+        rollupOptions: {
+            input: {
+                main: path.resolve(appDirectory, "index.html"),
+                // The approval page: the one question by itself, for the
+                // dock's panel (packages/user/Supervisor/DOCK-APPS.md, 6).
+                approve: path.resolve(appDirectory, "approve.html"),
+                // The welcome page: one step of a new account's welcome,
+                // shown by the dock (packages/user/Home/README.md, decision 21).
+                welcome: path.resolve(appDirectory, "welcome.html"),
+            },
+        },
     },
 }));

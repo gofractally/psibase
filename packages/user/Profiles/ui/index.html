@@ -11,8 +11,10 @@
     (doc/src/specifications/app-architecture/client-plugins.md).
 
     Everything needed for the first paint is in this file. A request of
-    another app is shown at #/request/<id>: only Profiles can explain what
-    is asked of Profiles, so this is where another app's page sends the user.
+    another app is shown in the list "Waiting for your decision", each with
+    its two answers (one press; the row goes when it is decided). The same
+    question by itself, for the dock's panel and for a page another app
+    sends the user to, is approve.html.
 -->
 <html lang="en">
     <head>
@@ -23,6 +25,8 @@
         <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%233b5bdb'/%3E%3Ccircle cx='16' cy='13' r='5' fill='%23fff'/%3E%3Cpath d='M7 27a9 9 0 0 1 18 0z' fill='%23fff'/%3E%3C/svg%3E" />
         <title>Profile</title>
         <!-- Asked for with the page's script, not after it has been read: the script's one import from outside the build. -->
+        <!-- The person's scheme before the first picture (common-lib `preferences.ts`). -->
+        <script src="/common/preferences.js"></script>
         <link rel="modulepreload" href="/common/common-lib.js" />
         <style>
             :root {
@@ -74,7 +78,9 @@
             .actions { display: flex; gap: 0.5rem; align-items: center; margin-top: 0.9rem; }
             .bad { color: var(--bad); }
             .empty { color: var(--muted); }
-            #request { border-color: var(--accent); }
+            #waiting { border-color: var(--accent); }
+            .row .answers { display: flex; gap: 0.5rem; flex: none; }
+            .account-name { color: var(--accent); font-weight: 650; white-space: nowrap; }
             [hidden] { display: none !important; }
         </style>
     </head>
@@ -88,18 +94,11 @@
             </header>
             <div id="banner" role="status" hidden></div>
 
-            <!-- One request of another app, at #/request/<id>. -->
-            <section id="request" hidden aria-labelledby="request-title">
-                <h2 id="request-title">An app asks to read profiles</h2>
-                <p id="request-text"></p>
-                <p class="note" id="request-note"></p>
-                <div class="actions">
-                    <button class="primary" id="request-allow">Allow</button>
-                    <button id="request-decline">Don't allow</button>
-                    <span class="note" id="request-status" aria-live="polite"></span>
-                </div>
+            <!-- What other apps ask: first, while something waits; each answered here in one press. -->
+            <section id="waiting" hidden aria-labelledby="requests-title">
+                <h2 id="requests-title">Waiting for your decision</h2>
+                <div id="requests"></div>
             </section>
-
             <section id="mine" aria-labelledby="mine-title">
                 <h2 id="mine-title">What you say of yourself</h2>
                 <form id="profile-form">
@@ -114,14 +113,15 @@
                 </form>
             </section>
 
-            <section aria-labelledby="requests-title">
-                <h2 id="requests-title">Waiting for your decision</h2>
-                <div id="requests"><p class="empty">Loading</p></div>
-            </section>
 
             <section aria-labelledby="granted-title">
                 <h2 id="granted-title">Apps you let read profiles</h2>
                 <div id="granted"><p class="empty">Loading</p></div>
+            </section>
+            <section id="refused" hidden aria-labelledby="declined-title">
+                <h2 id="declined-title">Apps you said no to</h2>
+                <p class="note">They show account names only, and do not ask again.</p>
+                <div id="declined"></div>
             </section>
         </main>
         <script type="module" src="/src/main.ts"></script>
