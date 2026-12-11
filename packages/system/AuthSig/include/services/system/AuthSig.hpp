@@ -217,14 +217,31 @@ namespace SystemService
          static constexpr std::size_t maxPriorOwners = 3;
 
          psibase::Checksum256 activeFingerprint() const { return active.key.fingerprint(); }
+         /// The partner, or the null account
+         psibase::AccountNumber partnerOrNone() const
+         {
+            return partner.value_or(psibase::AccountNumber{});
+         }
+         /// The partner if, as stored, the account is paused or frozen: what
+         /// a partner looks through to find the accounts waiting for it. The
+         /// null account otherwise.
+         psibase::AccountNumber waitingPartner() const
+         {
+            return state == AccountState::normal ? psibase::AccountNumber{} : partnerOrNone();
+         }
 
-         // THE ONE SECONDARY INDEX (gofractally/psibase#2476): by the active
-         // key, for a device that holds a key and asks which accounts it
-         // signs for (`accWithKey`). No action reads it. The indexes by
-         // owner key, by recovery partner and by waiting partner are gone:
-         // each cost every account a row whether or not it had a partner or
-         // was waiting, and only queries read them.
+         // THE SECONDARY INDEXES (gofractally/psibase#2476). By the active
+         // key (index 1), for a device that holds a key and asks which
+         // accounts it signs for (`accWithKey`). By recovery partner (2) and
+         // by waiting partner (3): the account that made or invited an
+         // account is its recovery partner, and finds the accounts it stands
+         // for, and those waiting for it, through these (`accountsByPartner`,
+         // `requestsForPartner`). No action reads any of them. The index by
+         // owner key is gone: only a query nothing called read it.
          using ByActiveKey = psibase::CompositeKey<&AuthRecord::activeFingerprint, &AuthRecord::account>;
+         using ByPartner   = psibase::CompositeKey<&AuthRecord::partnerOrNone, &AuthRecord::account>;
+         using ByWaitingPartner =
+             psibase::CompositeKey<&AuthRecord::waitingPartner, &AuthRecord::account>;
       };
       PSIO_REFLECT(AuthRecord,
                    account,
@@ -266,7 +283,9 @@ namespace SystemService
          static constexpr auto service = psibase::AccountNumber("auth-sig");
          using AuthTable = psibase::Table<AuthRecord,
                                           &AuthRecord::account,
-                                          AuthRecord::ByActiveKey{}>;
+                                          AuthRecord::ByActiveKey{},
+                                          AuthRecord::ByPartner{},
+                                          AuthRecord::ByWaitingPartner{}>;
          using RecoveryTable = psibase::Table<RecoveryRequest, RecoveryRequest::Key{}>;
          using Tables        = psibase::ServiceTables<AuthTable, RecoveryTable>;
 

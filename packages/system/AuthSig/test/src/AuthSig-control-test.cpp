@@ -102,6 +102,44 @@ namespace
       PSIO_REFLECT(AccountReply, data)
    };
 
+   struct PageInfo
+   {
+      bool                       hasNextPage;
+      std::optional<std::string> endCursor;
+      PSIO_REFLECT(PageInfo, hasNextPage, endCursor)
+   };
+   struct Edge
+   {
+      Status node;
+      PSIO_REFLECT(Edge, node)
+   };
+   struct Connection
+   {
+      std::vector<Edge> edges;
+      PageInfo          pageInfo;
+      PSIO_REFLECT(Connection, edges, pageInfo)
+   };
+   struct ByPartnerData
+   {
+      Connection accountsByPartner;
+      PSIO_REFLECT(ByPartnerData, accountsByPartner)
+   };
+   struct ByPartnerReply
+   {
+      ByPartnerData data;
+      PSIO_REFLECT(ByPartnerReply, data)
+   };
+   struct WaitingData
+   {
+      Connection requestsForPartner;
+      PSIO_REFLECT(WaitingData, requestsForPartner)
+   };
+   struct WaitingReply
+   {
+      WaitingData data;
+      PSIO_REFLECT(WaitingReply, data)
+   };
+
    struct Fixture
    {
       DefaultTestChain t;
@@ -917,11 +955,138 @@ TEST_CASE("auth-sig: transitions that are due are applied when the record is nex
    CHECK(f.status().state == AccountState::normal);
 }
 
+TEST_CASE("auth-sig: accounts by recovery partner, paginated")
+{
+   Fixture f;
+   // A few hundred accounts with one partner, and some with another
+   const int     count = 230;
+   Key           key;
+   std::set<AccountNumber> expected{f.alice};
+   transactor<AuthService> create{f.partner, AuthService::service};
+   for (int i = 0; i < count;)
+   {
+      std::vector<Action> actions;
+      for (int j = 0; j < 23 && i < count; ++j, ++i)
+      {
+         auto name = AccountNumber{"acct" + std::to_string(1000 + i)};
+         expected.insert(name);
+         actions.push_back(create.newAccount(name, key.spec(), key.spec()));
+      }
+      REQUIRE(f.push(std::move(actions), {}).succeeded());
+   }
+   transactor<AuthService> createOther{f.other, AuthService::service};
+   REQUIRE(f.push({createOther.newAccount(AccountNumber{"elsewhere1"}, key.spec(), key.spec()),
+                   createOther.newAccount(AccountNumber{"elsewhere2"}, key.spec(), key.spec())},
+                  {})
+               .succeeded());
+
+   auto page = [&](std::string_view queryName, AccountNumber partner, int first,
+                   const std::optional<std::string>& after)
+   {
+      auto afterArg = after ? std::format(R"(, after: "{}")", *after) : std::string{};
+      return f.graphql(std::format(
+          R"(query {{ {}(partner: "{}", first: {}{}) {{ edges {{ node {{ {} }} }} pageInfo {{ hasNextPage endCursor }} }} }})",
+          queryName, partner.str(), first, afterArg, statusFields));
+   };
+
+   const int               pageSize = 40;
+   std::set<AccountNumber> seen;
+   std::optional<std::string> cursor;
+   int                     pages = 0;
+   while (true)
+   {
+      auto reply = psio::from_ijson<ByPartnerReply>(
+          page("accountsByPartner", f.partner, pageSize, cursor));
+      auto& connection = reply.data.accountsByPartner;
+      ++pages;
+      CHECK(connection.edges.size() <= pageSize);
+      for (auto& edge : connection.edges)
+      {
+         CHECK(edge.node.partner == f.partner);
+         // No account twice
+         CHECK(seen.insert(edge.node.account).second);
+      }
+      if (!connection.pageInfo.hasNextPage)
+         break;
+      CHECK(connection.edges.size() == pageSize);
+      cursor = connection.pageInfo.endCursor;
+      REQUIRE(cursor.has_value());
+      REQUIRE(pages < 100);
+   }
+   CHECK(seen == expected);
+   CHECK(pages == (count + 1 + pageSize - 1) / pageSize);
+
+   // The other partner's accounts are its own.
+   auto others = psio::from_ijson<ByPartnerReply>(page("accountsByPartner", f.other, 10, {}))
+                     .data.accountsByPartner;
+   REQUIRE(others.edges.size() == 2);
+   CHECK(others.edges[0].node.account == AccountNumber{"elsewhere1"});
+   CHECK(!others.pageInfo.hasNextPage);
+
+   // What is waiting for the partner: nothing, until some of them need it.
+   auto waiting = [&](AccountNumber partner)
+   {
+      return psio::from_ijson<WaitingReply>(page("requestsForPartner", partner, 50, {}))
+          .data.requestsForPartner.edges;
+   };
+   CHECK(waiting(f.partner).empty());
+
+   auto paused  = AccountNumber{"acct1007"};
+   auto pending = AccountNumber{"acct1100"};
+   auto frozen  = AccountNumber{"acct1222"};
+   Key  o, a;
+   REQUIRE(f.push(transactor<AuthService>{paused, AuthService::service}.pause(), key).succeeded());
+   REQUIRE(f.push(transactor<AuthService>{pending, AuthService::service}.requestOwnerChange(
+                      o.spec(), a.spec()),
+                  key)
+               .succeeded());
+   REQUIRE(f.push(transactor<AuthService>{frozen, AuthService::service}.freeze(), key).succeeded());
+   REQUIRE(f.push(transactor<AuthService>{frozen, AuthService::service}.proposeRecovery(
+                      o.spec(), a.spec()),
+                  key)
+               .succeeded());
+   // One of the other partner's accounts too
+   REQUIRE(f.push(transactor<AuthService>{AccountNumber{"elsewhere2"}, AuthService::service}.pause(),
+                  key)
+               .succeeded());
+
+   auto list = waiting(f.partner);
+   REQUIRE(list.size() == 3);
+   CHECK(list[0].node.account == paused);
+   CHECK(list[0].node.state == AccountState::paused);
+   CHECK(!list[0].node.pending);
+   CHECK(list[1].node.account == pending);
+   CHECK(list[1].node.state == AccountState::paused);
+   REQUIRE(list[1].node.pending);
+   CHECK(list[1].node.pending->kind == ChangeKind::ownerKeys);
+   // When it takes effect by itself
+   CHECK(*list[1].node.stateUntil == list[1].node.pending->requested + Seconds{day});
+   CHECK(list[2].node.account == frozen);
+   CHECK(list[2].node.state == AccountState::frozen);
+   REQUIRE(list[2].node.recoveryRequests.size() == 1);
+   CHECK(list[2].node.recoveryRequests[0].owner.key == o.pub);
+
+   auto otherList = waiting(f.other);
+   REQUIRE(otherList.size() == 1);
+   CHECK(otherList[0].node.account == AccountNumber{"elsewhere2"});
+
+   // The partner deals with them and the list empties.
+   REQUIRE(f.t.from(f.partner).to<AuthService>().endPause(paused).succeeded());
+   REQUIRE(f.t.from(f.partner).to<AuthService>().confirm(pending).succeeded());
+   REQUIRE(f.t.from(f.partner)
+               .to<AuthService>()
+               .unfreeze(frozen, list[2].node.recoveryRequests[0].id)
+               .succeeded());
+   CHECK(waiting(f.partner).empty());
+}
+
 // WHAT AN ACCOUNT COSTS THE CHAIN'S STATE (gofractally/psibase#2476): its
-// record, and one row of the index by its active key. The indexes by owner
-// key, by recovery partner and by waiting partner are gone, with the queries
-// that were all that read them.
-TEST_CASE("auth-sig: an account is its record and one index row")
+// record, and a row of each of three indexes: by its active key, by its
+// recovery partner and by the partner it waits for (the account that made
+// or invited an account is its recovery partner, and finds its accounts
+// through the last two). The index by owner key is gone, with the query
+// that was all that read it.
+TEST_CASE("auth-sig: an account is its record and three index rows")
 {
    Fixture f;
    // Every row of auth-sig's table of accounts, by its key: the index a
@@ -952,18 +1117,22 @@ TEST_CASE("auth-sig: an account is its record and one index row")
    auto after = rows();
    CHECK(after.count[0] == before.count[0] + 1);
    CHECK(after.count[1] == before.count[1] + 1);
-   CHECK(after.count.size() == 2);
+   CHECK(after.count[2] == before.count[2] + 1);
+   CHECK(after.count[3] == before.count[3] + 1);
+   CHECK(after.count.size() == 4);
    INFO("bytes of key and value for one account with two keys: " << after.bytes - before.bytes);
-   // (With two keys and a recovery partner: 364. It was 505 with the three
-   // indexes that are gone: 63, 39 and 39 bytes more.)
-   CHECK(after.bytes - before.bytes <= 364);
-   // The queries that read the removed indexes are not there to be asked.
+   // (With two keys and a recovery partner: 442, of which the two partner
+   // indexes are 39 bytes each. It was 505 with the index by owner key, 63
+   // bytes more.)
+   CHECK(after.bytes - before.bytes <= 442);
+   // The partner's two lookups are there; the query by owner key is not.
    auto fields = f.t.post(AuthService::service, "/graphql",
                           GraphQLBody{std::string("{ __schema { queryType { fields { name } } } }")});
    auto text   = std::string(fields.body.begin(), fields.body.end());
    CHECK(text.find("\"accWithKey\"") != std::string::npos);
-   for (auto query : {"accWithOwnerKey", "accountsByPartner", "requestsForPartner"})
-      CHECK(text.find(std::string("\"") + query + "\"") == std::string::npos);
+   for (auto query : {"accountsByPartner", "requestsForPartner"})
+      CHECK(text.find(std::string("\"") + query + "\"") != std::string::npos);
+   CHECK(text.find("\"accWithOwnerKey\"") == std::string::npos);
 }
 
 TEST_CASE("auth-sig: the active key cannot reach a control action through another route")
