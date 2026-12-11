@@ -1391,6 +1391,26 @@ sent it was dropped, for a failure that was the node's.) Test:
 places `signature-arrival` and `signature-settle` with the kinds
 `!engine`, `!timeout`, `!deferred`, and `signature-arrival!full`).
 
+**Under the check of a block's consensus data** (the `BlockConfirm` a
+block arrives with, and the row stored under a block's id;
+`psinode/SNAPSHOT-AND-BLOCKLOG.md`, "The consensus data stored under a
+block of the node's own chain"). The same list, and the same rule: data
+is bad only where the check ANSWERS no. For kinds 3 to 6 nothing is
+known of the data:
+
+| Where | The node |
+|---|---|
+| A block arrives with data (`validate_aux_consensus_data`), any block, the end of a change too | The data is not checked: not used, not stored, the block is taken as it came (with its data, which an ordinary block may carry on, within the bound), the peer stays and nothing is counted against its connection. The end of a change whose data was not checked has its data checked when the block becomes irreversible |
+| A stored row is checked (`ForkDb::check_block_data`: at a commit, at start, where verified data or a kept proof meets a row) | The row is left as it is, not as one the node verified; no light record takes its confirm; it is checked again at the next commit (a block that became irreversible) or when its block becomes irreversible. Never removed and never reported as not verifying |
+
+For kinds 1 and 2 the node stops as it does anywhere (`block N ID: its
+stored consensus data was not checked` / `the consensus data it came
+with was not checked`). Tests, with a fault put under the check
+(`fork_db::block_data_fault`, of the test's thread):
+`psinode/tests/light_records.rs`,
+`a_row_the_node_could_not_check_is_left_and_checked_again` and
+`data_the_node_could_not_check_as_its_block_arrives_is_not_bad_data`.
+
 **What a C++ node takes from this:** the classification (a failure of
 its own while it executes a received block is never `invalid`), the two
 outcomes (stop for the store, with a line that names the block; leave

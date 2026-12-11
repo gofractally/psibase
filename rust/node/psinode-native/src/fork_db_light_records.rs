@@ -331,10 +331,14 @@ impl ForkDb {
         }
         let mut own_confirm = None;
         if state.producers.algorithm == ConsensusAlgorithm::Bft {
-            // (The row has been settled, `ForkDb::settle_block_data`: it
-            // is data this node verified, or it passed the check a stored
-            // row is held to; one that did not is gone.)
-            if let Some(confirm) = self.get_block_data(&id)? {
+            // A confirm is taken only from a row that is settled
+            // (`ForkDb::settle_block_data`, called for this block before
+            // this): data this node verified in this run, or a row that
+            // passed the check. A row that did not is gone; one the node
+            // could not check is left out, and gives the record its
+            // confirm when it has passed (`settle_block_data_left`).
+            let settled = self.verified_block_data.contains(&id);
+            if let Some(confirm) = self.get_block_data(&id)?.filter(|_| settled) {
                 // (The row of a block that ends a producer change can hold
                 // the confirm that block carried, of an earlier block.)
                 if confirm_block_num(&confirm) == Some(num) {

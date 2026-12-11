@@ -248,18 +248,42 @@ data passes.
 | a block becomes irreversible (`ForkDb::commit`, `settle_block_data`) and the node did not, in this run, write its row from data it verified (every block below the one a confirm names; one-producer BFT; CFT; any block after a restart) | the row is held to the check: kept if it passes, removed if not | `the stored consensus data of block <N> does not verify; removed` (`removed`) |
 | the same, a block that ends a change and has no row | the data the block came with is stored only if it passes the check (until now: whatever it came with) | |
 | start (`ForkDb::check_block_data_at_start`): the blocks after the irreversible one are read with their row as their data and are sent from that copy | a row that does not pass is removed and the block is held without it | `... does not verify; removed` |
+| any of these checks, and the node could not run it (the engine, a timeout, work put off: a failure of the node's own, `psinode-native/INDEX-THREADS.md`, the closed list) | the row is left as it is, NOT as a row the node verified: no light record takes its confirm, and it is checked again (a block that became irreversible with such a row: at the next commit; a block after the irreversible one: when it becomes irreversible). A failure of the store under the check stops the node as elsewhere (`block N ID: its stored consensus data was not checked`) | `block N ID: its stored consensus data was not checked, this node could not run the check: ...` (a warning; counted, `block_data_checks_put_off`) |
+| a block that never became irreversible is let go: a fork that died (`ForkDb::gc`), a block that is erased (`ForkDb::erase`: a block refused after it was held) | the row under its id is removed with it (gofractally/psibase#2469): a row is of a block the node holds or of a block of its chain | |
 
 The light record of a block's confirm (`record_irreversible`) is
-written after the row is settled, so only from a row that passed. Which
-rows the node wrote from verified data is kept in memory only (no mark
-on a row): after a restart every row is checked again when its block
+written only from a row that passed, by construction: the row of the
+block that becomes irreversible in a commit is settled in that commit,
+before the block's record is written, and the record takes a confirm
+only from a row that is marked as verified in this run (a row the node
+wrote from verified data, or one that passed the check when it was
+settled). A row the node could not check gives the record its confirm
+when it has passed.
+
+A row is checked once. Which rows the node verified is kept in memory
+only (no mark on a row), for the blocks at and after the irreversible
+one: the mark of the irreversible block itself stays until the next
+commit, where its row is looked at once more and stands (`commit`
+settles from the block that was irreversible to one below the new one,
+and then the new one before its record). In steady state, where each
+block comes with the confirm of the block before it, no stored row is
+held to the check at all: each was written from data that was verified
+as it came. After a restart every row is checked again when its block
 becomes irreversible. Rows of blocks at or below the block a snapshot or
 a join by deltas starts the node at never become irreversible here and
 are not looked at again (they were checked at that door). Tests:
 `tests/light_records.rs`,
 `a_row_that_does_not_verify_is_removed_when_its_block_becomes_irreversible`,
 `the_row_of_a_block_that_ends_a_change_is_kept`,
-`verified_data_replaces_the_row_and_reports_only_a_row_that_does_not_verify`.
+`verified_data_replaces_the_row_and_reports_only_a_row_that_does_not_verify`,
+`a_row_the_node_verified_is_not_checked_again`,
+`the_row_of_the_block_that_becomes_irreversible_now_is_settled_before_its_record`,
+`a_row_the_node_could_not_check_is_left_and_checked_again`,
+`data_the_node_could_not_check_as_its_block_arrives_is_not_bad_data`,
+`the_row_of_a_block_on_a_fork_that_dies_goes_with_the_block`; and through
+the node's own count of a block's commits,
+`tests/consensus_sim/bft.rs`,
+`the_nodes_own_count_of_a_blocks_commits_replaces_the_row_and_reports_it`.
 The id of the block a confirm names is taken from the checked block's
 OWN ancestry (`snapshot.rs`, `ancestor_id`): the states the node holds
 are walked back from the block; where the walk falls off at or below the

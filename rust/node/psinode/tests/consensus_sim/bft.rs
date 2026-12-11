@@ -244,6 +244,49 @@ fn commit_before_prepare() {
     }
 }
 
+/// The node's own count of a block's commits is data the node verified,
+/// and goes the way such data goes (`bft::save_commit_data`): a row that
+/// does not pass the check lies under the id of the block when the node
+/// has three commits of it; the row is the node's count afterwards, and
+/// the row it wrote over is reported, once. (C++: `test_block_data.cpp`,
+/// "the node's own count of a block's commits replaces the row and
+/// reports it".)
+#[test]
+fn the_nodes_own_count_of_a_blocks_commits_replaces_the_row_and_reports_it() {
+    let mut node = single();
+    let boot = node.head_arg();
+    let block = make_block(&boot, "b", 5);
+    node.send_block(&block);
+    let id = block.id();
+    let num = block.num();
+    assert!(node.node().chain.commit_index() < num);
+    let planted = psio::to_pssz(&make_block_confirm(&block, &["b"], None));
+    {
+        let chain = &mut node.sim.nodes[0].node_mut().chain;
+        assert_eq!(chain.get_block_data(&id).unwrap(), None);
+        chain.set_block_data(&id, planted.clone()).unwrap();
+        assert_eq!(chain.block_data_replaced, 0);
+    }
+    for producer in ["b", "c", "d"] {
+        node.send(make_commit(&block, producer));
+    }
+    assert_eq!(node.head_id(), id);
+    let chain = &node.node().chain;
+    assert_eq!(chain.commit_index(), num, "{}", node.sim.describe());
+    let row = chain.get_block_data(&id).unwrap().expect("the row under the block");
+    assert_ne!(row, planted);
+    let counted: BlockConfirm = psio::from_pssz(&row).unwrap();
+    assert_eq!(counted.blockNum, num);
+    let producers: Vec<String> = counted.commits.iter().map(|commit| commit.producer.to_string()).collect();
+    for producer in ["b", "c", "d"] {
+        assert!(producers.iter().any(|p| p == producer), "{producers:?}");
+    }
+    assert!(counted.nextCommits.is_none());
+    assert_eq!((chain.block_data_replaced, chain.block_data_removed), (1, 0));
+    assert_eq!(chain.light_record(psibase::DbId::BlockConfirm, num).unwrap(), Some(row));
+    assert_eq!(chain.light_record_errors, 0);
+}
+
 /// C++ "view change update head".
 #[test]
 fn view_change_update_head() {

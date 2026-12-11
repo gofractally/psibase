@@ -2325,6 +2325,185 @@ fn verified_data_replaces_the_row_and_reports_only_a_row_that_does_not_verify() 
     assert_eq!(common::logged().iter().filter(|(_, _, text)| text.contains(line)).count(), 1);
 }
 
+/// In steady state (each block comes with the confirm of the block
+/// before it) a row is written from data the node verified as it came,
+/// and is not held to the check again: not when its block becomes
+/// irreversible, and not at the commit after that one.
+#[test]
+fn a_row_the_node_verified_is_not_checked_again() {
+    let old = ["a", "b", "c"];
+    let mut s = bft_chain_with_block_4_at_the_head();
+    let before = s.chain().block_data_checks.get();
+    for num in 5..=12 {
+        s.block(Next { aux: Some(confirm(num - 1, &old, None)), ..commit(num - 1) });
+        assert_eq!(s.chain().commit_index(), num - 1);
+    }
+    assert_eq!(s.chain().block_data_checks.get() - before, 0, "checks of a stored row over eight blocks");
+    assert_eq!((s.chain().block_data_removed, s.chain().block_data_replaced), (0, 0));
+    for num in 4..=11 {
+        assert_eq!(s.chain().light_record(DbId::BlockConfirm, num).unwrap(), Some(confirm(num, &old, None)), "block {num}");
+    }
+    s.no_errors();
+}
+
+/// A block's confirm is in its light record only from a row that passed
+/// the check: the row under the block that becomes irreversible in THIS
+/// commit is settled before the record is written. Here a row the node
+/// did not verify (as one from before a restart) lies under block 5 when
+/// block 5 becomes irreversible, and nothing replaces it on the way.
+#[test]
+fn the_row_of_the_block_that_becomes_irreversible_now_is_settled_before_its_record() {
+    let mut s = bft_chain_with_block_4_at_the_head();
+    s.block(commit(3));
+    let id5 = psibase::block_id(s.header(5));
+    let planted = confirm(5, &["b"], None);
+    s.chain().set_block_data(&id5, planted.clone()).unwrap();
+    assert!(s.chain().commit(5).unwrap());
+    assert_eq!(s.chain().commit_index(), 5);
+    assert_eq!(s.chain().light_record(DbId::BlockConfirm, 5).unwrap(), None, "the record of block 5 has the row that was planted");
+    assert_eq!(s.chain().get_block_data(&id5).unwrap(), None);
+    assert_eq!((s.chain().block_data_removed, s.chain().block_data_replaced), (1, 0));
+
+    // And a row that passes is in the record, checked once.
+    let mut s = bft_chain_with_block_4_at_the_head();
+    s.block(commit(3));
+    let id5 = psibase::block_id(s.header(5));
+    let good = confirm(5, &["a", "b", "c"], None);
+    s.chain().set_block_data(&id5, good.clone()).unwrap();
+    let before = s.chain().block_data_checks.get();
+    assert!(s.chain().commit(5).unwrap());
+    assert_eq!(s.chain().light_record(DbId::BlockConfirm, 5).unwrap(), Some(good.clone()));
+    s.block(commit(5));
+    s.block(Next { aux: Some(confirm(6, &["a", "b", "c"], None)), ..commit(6) });
+    assert_eq!(s.chain().commit_index(), 6);
+    assert_eq!(s.chain().get_block_data(&id5).unwrap(), Some(good));
+    assert_eq!(s.chain().block_data_checks.get() - before, 1, "checks of the row of block 5");
+    assert_eq!((s.chain().block_data_removed, s.chain().block_data_replaced), (0, 0));
+}
+
+/// A row is removed only when the check ANSWERS no. Where the node could
+/// not run the check (the engine, a timeout, work put off) the row stays
+/// as it is, not as one the node verified: no light record is made of it,
+/// and it is checked again at the next commit. A failure of the store
+/// under the check stops the node as any failure of the store does.
+#[cfg(feature = "crash-points")]
+#[test]
+fn a_row_the_node_could_not_check_is_left_and_checked_again() {
+    use psinode_native::fork_db::block_data_fault;
+    let old = ["a", "b", "c"];
+    for kind in ["engine", "timeout", "deferred"] {
+        let mut s = bft_chain_with_block_4_at_the_head();
+        s.block(commit(3));
+        let id4 = psibase::block_id(s.header(4));
+        let row = confirm(4, &old, None);
+        // (not data the node verified in this run: as a row from before
+        // a restart)
+        s.chain().set_block_data(&id4, row.clone()).unwrap();
+        let before = s.chain().block_data_checks.get();
+        block_data_fault::arm(kind, 1);
+        assert!(s.chain().commit(5).unwrap(), "{kind}");
+        assert_eq!(s.chain().get_block_data(&id4).unwrap(), Some(row.clone()), "{kind}: the row");
+        assert_eq!((s.chain().block_data_removed, s.chain().block_data_replaced), (0, 0), "{kind}");
+        assert_eq!(s.chain().block_data_checks_put_off, 1, "{kind}");
+        assert_eq!(s.chain().light_record(DbId::BlockConfirm, 4).unwrap(), None, "{kind}: a record from a row that was not checked");
+        assert_eq!(s.chain().store_failed(), None, "{kind}");
+        // The next commit: the row is checked, passes, and its record is made.
+        s.block(Next { aux: Some(confirm(5, &old, None)), ..commit(5) });
+        s.block(Next { aux: Some(confirm(6, &old, None)), ..commit(6) });
+        assert_eq!(s.chain().commit_index(), 6, "{kind}");
+        assert_eq!(s.chain().get_block_data(&id4).unwrap(), Some(row.clone()), "{kind}");
+        assert_eq!(s.chain().light_record(DbId::BlockConfirm, 4).unwrap(), Some(row), "{kind}: the record after the row was checked");
+        assert_eq!(s.chain().block_data_checks.get() - before, 2, "{kind}: checks of the row of block 4");
+        assert_eq!((s.chain().block_data_removed, s.chain().block_data_replaced), (0, 0), "{kind}");
+        s.no_errors();
+    }
+
+    // The store fails under the check: the commit fails, the node is told
+    // to stop, and the row is as it was.
+    let mut s = bft_chain_with_block_4_at_the_head();
+    s.block(commit(3));
+    let id4 = psibase::block_id(s.header(4));
+    let row = confirm(4, &old, None);
+    s.chain().set_block_data(&id4, row.clone()).unwrap();
+    block_data_fault::arm("store", 1);
+    assert!(s.chain().commit(5).is_err());
+    let (what, why) = s.chain().store_failed().cloned().expect("the node was not told that its store failed");
+    assert!(what.contains("block 4") && what.contains("its stored consensus data was not checked"), "{what}");
+    assert!(why.contains("the store fails"), "{why}");
+    assert_eq!(s.chain().get_block_data(&id4).unwrap(), Some(row));
+    assert_eq!(s.chain().block_data_removed, 0);
+}
+
+/// The same where a block arrives: data the node could not check is not
+/// data that does not hold. The block is taken as it came, nothing is
+/// stored or used from its data, the peer is not counted against and
+/// stays; for the block that ends a change too.
+#[cfg(feature = "crash-points")]
+#[test]
+fn data_the_node_could_not_check_as_its_block_arrives_is_not_bad_data() {
+    use psinode_native::fork_db::block_data_fault;
+    let old = ["a", "b", "c"];
+    let new = ["a", "b", "e"];
+    for kind in ["engine", "timeout", "deferred"] {
+        // a block that does not end a change
+        let mut s = bft_chain_with_block_4_at_the_head();
+        let id4 = psibase::block_id(s.header(4));
+        block_data_fault::arm(kind, 1);
+        let block = s.try_block(Next { aux: Some(confirm(4, &old, None)), ..commit(4) }).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        assert_eq!(held(&mut s, &block), Some((psio::to_pssz(&block), Some(confirm(4, &old, None)))), "{kind}: the block as the node holds it");
+        assert_eq!(s.harness.node.peers[0].data_failures, 0, "{kind}");
+        assert_eq!(s.chain().get_block_data(&id4).unwrap(), None, "{kind}: a row from data that was not checked");
+        assert_eq!(s.chain().commit_index(), 3, "{kind}");
+        // the block that ends a change
+        let mut s = bft_chain_with_a_change_pending();
+        let of_6 = confirm(6, &old, Some(&new));
+        block_data_fault::arm(kind, 1);
+        let end = s.try_block(Next { aux: Some(of_6.clone()), ..commit(6) }).unwrap_or_else(|e| panic!("{kind}: the end of a change: {e}"));
+        let id7 = psibase::block_id(&end.block.header);
+        assert!(s.chain().get_state(&id7).is_some(), "{kind}: the end of a change is not held");
+        assert_eq!(s.harness.node.peers[0].data_failures, 0, "{kind}");
+        assert_eq!(s.chain().get_block_data(&id7).unwrap(), None, "{kind}: a row from data that was not checked");
+        assert!(!s.chain().verified_block_data.contains(&id7), "{kind}");
+    }
+}
+
+/// The row under a block that never becomes irreversible goes with the
+/// block: here the end of a change on a fork, stored with the data it
+/// came with (which the node verified), when the chain passes the fork.
+#[test]
+fn the_row_of_a_block_on_a_fork_that_dies_goes_with_the_block() {
+    let old = ["a", "b", "c"];
+    let new = ["a", "b", "e"];
+    let mut maker = Script::new();
+    maker.block(Next { new_consensus: Some(consensus(true, &["a", "b", "c", "d"])), ..commit(2) });
+    maker.block(commit(2));
+    maker.block(Next { aux: Some(confirm(3, &old, None)), ..commit(3) });
+    maker.block(Next { aux: Some(confirm(4, &old, None)), new_consensus: Some(consensus(true, &["a", "b", "c", "e"])), ..commit(4) });
+    let six = maker.block(commit(3));
+    let of_6 = confirm(6, &old, Some(&new));
+    let end = maker.block(Next { aux: Some(of_6.clone()), ..commit(6) });
+    let (id6_fork, id7_fork) = (psibase::block_id(&six.block.header), psibase::block_id(&end.block.header));
+
+    // The node has the end of the change on its own block 6, with the
+    // data that end came with (a confirm of block 5, which both have).
+    let mut s = bft_chain_with_a_change_pending();
+    let of_5 = confirm(5, &old, Some(&new));
+    let own_end = s.block(Next { aux: Some(of_5.clone()), ..commit(5) });
+    let (id6, id7) = (psibase::block_id(s.header(6)), psibase::block_id(&own_end.block.header));
+    assert_eq!(s.chain().commit_index(), 5);
+    assert_eq!(s.chain().get_block_data(&id7).unwrap(), Some(of_5), "the data the end came with");
+    // The other block 6 is the one that becomes irreversible: the node's
+    // own blocks 6 and 7 are a fork that died.
+    give(&mut s, &six).unwrap();
+    give(&mut s, &end).unwrap();
+    assert_eq!(s.chain().commit_index(), 6);
+    assert_eq!(s.chain().get_block_id(6).unwrap(), id6_fork);
+    assert!(s.chain().get_state(&id7).is_none() && s.chain().get_state(&id6).is_none(), "the fork that died is still held");
+    assert_eq!(s.chain().get_block_data(&id7).unwrap(), None, "the row under the end of the fork that died");
+    // (the row of the end that lives stays)
+    assert_eq!(s.chain().get_block_data(&id7_fork).unwrap(), Some(of_6));
+}
+
 // ---- the consensus data a block arrives with (gofractally/psibase#2504) ----
 
 fn give_from(node: &mut Script, peer: psinode_net::PeerId, block: &SignedBlock) -> Result<(), String> {

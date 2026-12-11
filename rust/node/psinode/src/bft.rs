@@ -1514,7 +1514,21 @@ impl Node {
     pub(crate) fn validate_aux_consensus_data(&mut self, state: &BlockHeaderState, aux: &[u8]) -> ForkResult<BlockData> {
         use crate::snapshot::{confirm_counts, too_many_signatures, verify_block_data_of};
         let header = &state.info.header;
-        let failed = |e: psinode_native::Error| Ok(BlockData::Failed(e.to_string()));
+        // Data fails only where a check ANSWERS no. A failure of the
+        // node's own under a check (the engine, a timeout, work put off)
+        // says nothing of the data or of the peer: the data is not
+        // checked, so not used and not kept, the block is taken as it
+        // came, and nothing is counted against the connection. A failure
+        // of the store stops the node, as anywhere.
+        fn answer(chain: &mut ForkDb, state: &BlockHeaderState, e: psinode_native::Error) -> ForkResult<BlockData> {
+            match e {
+                psinode_native::Error::Other(_) => Ok(BlockData::Failed(e.to_string())),
+                e => {
+                    chain.block_data_not_checked(state, "the consensus data it came with was not checked", e)?;
+                    Ok(BlockData::NotChecked)
+                }
+            }
+        }
         // L1: the block that ends a change (and is not a one-producer
         // block) is the one block that needs its data, and the data is
         // held to the whole check as the block arrives, against the
@@ -1524,8 +1538,9 @@ impl Node {
         // of the block named.
         let end = state.needs_irreversible_signature() && !state.single_producer();
         if end {
-            if let Err(e) = verify_block_data_of(&self.chain, state, aux) {
-                return failed(e);
+            let checked = psinode_native::fork_db::block_data_fault::take().and_then(|()| verify_block_data_of(&self.chain, state, aux));
+            if let Err(e) = checked {
+                return answer(&mut self.chain, state, e);
             }
         }
         // L2, the part that needs no state. First of all, before anything
@@ -1543,7 +1558,7 @@ impl Node {
         // `commitNum` to the carrier.
         let (named, commits, next_commits) = match confirm_counts(aux) {
             Ok(counts) => counts,
-            Err(e) => return failed(e),
+            Err(e) => return answer(&mut self.chain, state, e),
         };
         if !(named >= header.commitNum && named <= header.blockNum) {
             return Ok(BlockData::Failed("blockNum out of range".to_string()));
@@ -1573,8 +1588,9 @@ impl Node {
             Err(e) => return Ok(BlockData::Failed(e.to_string())),
         };
         if !end {
-            if let Err(e) = self.verify_irreversible_signature(&data, &committed) {
-                return failed(e);
+            let checked = psinode_native::fork_db::block_data_fault::take().and_then(|()| self.verify_irreversible_signature(&data, &committed));
+            if let Err(e) = checked {
+                return answer(&mut self.chain, state, e);
             }
         }
         self.add_block_confirm(&data, &committed)?;
