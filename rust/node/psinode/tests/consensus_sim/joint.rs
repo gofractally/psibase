@@ -673,15 +673,13 @@ fn claim_under(service: &str, name: &str, key: &str) -> psibase::Producer {
     }
 }
 
-/// CFT counts what a producer confirms for a set when it is signed under
-/// the claim that set has for the producer. Two of three producers are
-/// given claims that no node holds a key for: what they sign under the
-/// claims they have does not count for the next set, and the change does
-/// not end.
-#[test]
-fn a_cft_change_to_claims_whose_keys_no_node_holds_does_not_end() {
+/// Three CFT producers a, b, c with keys for verify-x; verify-y is made
+/// a verify service, and then the producers are asked to change to a
+/// set in which b and c have claims under verify-y, which no node holds
+/// a key for. The sim, and the block that announces the change.
+fn a_change_to_claims_whose_keys_no_node_holds(seed: u64) -> (Sim, u32) {
     let names = ["a", "b", "c"];
-    let mut sim = Sim::new(seed_or(507));
+    let mut sim = Sim::new(seed_or(seed));
     sim.add_all(&names);
     sim.connect_all();
     sim.boot(0, &cft(&names));
@@ -709,6 +707,18 @@ fn a_cft_change_to_claims_whose_keys_no_node_holds_does_not_end() {
     });
     sim.set_producers(leader, &next);
     let changed_at = sim.nodes[leader].head().header.blockNum + 1;
+    (sim, changed_at)
+}
+
+/// CFT counts what a producer confirms for a set when it is signed under
+/// the claim that set has for the producer. Two of three producers are
+/// given claims that no node holds a key for: what they sign under the
+/// claims they have does not count for the next set, and the change does
+/// not end.
+#[test]
+fn a_cft_change_to_claims_whose_keys_no_node_holds_does_not_end() {
+    let names = ["a", "b", "c"];
+    let (mut sim, changed_at) = a_change_to_claims_whose_keys_no_node_holds(507);
     sim.run_for(secs(40));
     let rows: Vec<String> = (0..names.len())
         .map(|index| {
@@ -727,6 +737,37 @@ fn a_cft_change_to_claims_whose_keys_no_node_holds_does_not_end() {
         let state = sim.node(index).chain.get_head_state();
         assert!(state.next_producers.is_some(), "the change ended:\n{}", rows.join("\n"));
         assert!(sim.nodes[index].commit_index() < changed_at, "{}", rows.join("\n"));
+    }
+}
+
+/// The same for votes. When the leader has given up (it stops building
+/// blocks: the change does not end), the producers hold elections, and
+/// nobody is elected: a vote counts for the next set when it is signed
+/// under the claim that set has for the voter, and no node can sign under
+/// the claims b and c have there.
+#[test]
+fn nobody_is_elected_under_claims_whose_keys_no_node_holds() {
+    let names = ["a", "b", "c"];
+    let (mut sim, changed_at) = a_change_to_claims_whose_keys_no_node_holds(509);
+    sim.run_for(secs(40));
+    eprintln!("after 40 s:\n{}", sim.describe());
+    let terms = |sim: &Sim| -> Vec<u32> { (0..names.len()).map(|index| sim.node(index).current_term).collect() };
+    let before = terms(&sim);
+    let heads: Vec<u32> = (0..names.len()).map(|index| sim.nodes[index].head().header.blockNum).collect();
+    let mut leaders = 0;
+    for _ in 0..240 {
+        sim.run_for(millis(500));
+        leaders += (0..names.len()).filter(|&index| sim.is_leader(index)).count();
+    }
+    let after = terms(&sim);
+    eprintln!("after 120 s more: terms {before:?} -> {after:?}, a leader was seen {leaders} times\n{}", sim.describe());
+    let elections = after.iter().max().unwrap() - before.iter().max().unwrap();
+    assert!(elections >= 3, "{elections} elections: terms {before:?} -> {after:?}");
+    assert_eq!(leaders, 0, "a producer was elected");
+    for index in 0..names.len() {
+        assert_eq!(sim.nodes[index].head().header.blockNum, heads[index], "a block was made");
+        assert!(sim.node(index).chain.get_head_state().next_producers.is_some());
+        assert!(sim.nodes[index].commit_index() < changed_at);
     }
 }
 
