@@ -2321,26 +2321,9 @@ TEST_CASE("the loader of a snapshot file holds the headers of a change of consen
                       [&](BlockHeader& header) { header.newConsensus = first; }),
            consensusChange::changePending);
    // The blocks a file gives are a chain where they follow one another
-   // (gofractally/psibase#2502): a made-up block in the place of one the
-   // next block of the file builds on is refused, whatever it announces.
-   REQUIRE(pending.blockNum == start.blockNum + 1);
-   refused(dir.path, "link-middle",
-           withHeader(bytes, start.blockNum,
-                      [](BlockHeader& header) { header.producer = AccountNumber{"nobody"}; },
-                      false, true),
-           "a header of the snapshot does not link to the block after it: block " +
-               std::to_string(start.blockNum) + "\n");
-   // ... and so is the block that announces the change with what L5
-   // refuses, where the next block was not made to build on it
-   refused(dir.path, "link-before-l5",
-           withHeader(bytes, start.blockNum,
-                      [](BlockHeader& header) { header.newConsensus->services.clear(); }, false,
-                      true),
-           "a header of the snapshot does not link to the block after it: block " +
-               std::to_string(start.blockNum) + "\n");
-   // A file with the whole block log: the block before the snapshot's is
-   // the one the snapshot's block builds on, and a block at the number of
-   // the snapshot's block is that block.
+   // (gofractally/psibase#2502). The file above has no two such blocks
+   // (the first block, and of the second change the block that announces
+   // it and the one that ends it); a file with the whole block log has.
    {
       const auto whole = (dir.path / "a-blocks.snapshot").string();
       auto [status, said] =
@@ -2353,6 +2336,33 @@ TEST_CASE("the loader of a snapshot file holds the headers of a change of consen
       INFO("the file with the block log has blocks " << logs.front().blockNum << " to "
                                                      << logs.back().blockNum);
       CHECK(loaded(dir.path, "whole", all).status == 0);
+      // A made-up block in the place of one the next block of the file
+      // builds on is refused, whatever it announces
+      REQUIRE(std::ranges::any_of(logs, [&](const auto& h)
+                                  { return h.blockNum == start.blockNum + 1; }));
+      refused(dir.path, "link-middle",
+              withHeader(all, start.blockNum,
+                         [](BlockHeader& header) { header.producer = AccountNumber{"nobody"}; },
+                         false, true),
+              "a header of the snapshot does not link to the block after it: block " +
+                  std::to_string(start.blockNum) + "\n");
+      // ... and so is the block that announces the change with what L5
+      // refuses, where the next block was not made to build on it
+      refused(dir.path, "link-before-l5",
+              withHeader(all, start.blockNum,
+                         [](BlockHeader& header) { header.newConsensus->services.clear(); },
+                         false, true),
+              "a header of the snapshot does not link to the block after it: block " +
+                  std::to_string(start.blockNum) + "\n");
+      // (made to build on it, the same header is refused for what it
+      // announces, as in the file without the log)
+      refused(dir.path, "linked-l5",
+              withHeader(all, start.blockNum,
+                         [](BlockHeader& header) { header.newConsensus->services.clear(); }),
+              consensusChange::changesBoth);
+      // The block before the snapshot's is the one the snapshot's block
+      // builds on, and a block at the number of the snapshot's block is
+      // that block.
       const bool hasHead = logs.back().blockNum == made.num;
       const auto before  = made.num - 1;
       REQUIRE(std::ranges::any_of(logs, [&](const auto& h) { return h.blockNum == before; }));

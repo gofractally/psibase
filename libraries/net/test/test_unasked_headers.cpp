@@ -220,13 +220,23 @@ TEST_CASE("headers nobody asked for leave nothing in the node's own database",
       CHECK(!chain.getBlockData(id).has_value());
    }
 
-   // --- a hundred more, each of another block number, each with a
-   // thousand bytes ---
+   // --- a hundred more, each of the next block number and built on the
+   // one before (neighbours have to be a chain), each with a thousand
+   // bytes ---
    std::size_t bytes = 0;
    for (int i = 1; i <= 100; ++i)
    {
+      header.previous = BlockInfo{header}.blockId;
       header.blockNum = commitBefore + 1000 + i;
       node.send(headerMessage(header, std::vector<char>(1000, static_cast<char>('a' + i % 26))));
+   }
+   // (one that does not build on the one before is refused)
+   {
+      auto loose     = header;
+      loose.previous = Checksum256{};
+      loose.blockNum = header.blockNum + 1;
+      CHECK(refusal([&] { node.send(headerMessage(loose, data)); }) ==
+            std::string(snapshotHeaderDoesNotLink) + std::to_string(header.blockNum));
    }
    {
       const auto rows = blockDataRows(context);
