@@ -2499,6 +2499,35 @@ TEST_CASE("the loader of a snapshot file holds the headers of a change of consen
                        psio::to_pssz(BlockConfirm{start.blockNum, {},
                                                   std::vector<ProducerConfirm>{}})),
               "Not enough confirmations");
+      // The block the data of the end names is from the block the end
+      // commits to the end itself, as for a block that arrives. A block
+      // after it:
+      refused(dir.path, "data-end-after",
+              withData(bytes, endId,
+                       psio::to_pssz(BlockConfirm{end.blockNum + 1, {},
+                                                  std::vector<ProducerConfirm>{}})),
+              "blockNum out of range");
+      // The true confirm of the block that announces the change, as the
+      // data of the end: a confirm of a block of the change by both sets.
+      // If the end commits a later block it is of a block before the
+      // range; if the end commits that block, it is what proves the end.
+      INFO("the end commits block " << end.commitNum);
+      if (end.commitNum > start.blockNum)
+      {
+         refused(dir.path, "data-end-before", withData(bytes, endId, trueAux),
+                 "blockNum out of range");
+      }
+      else
+      {
+         const auto ran = loaded(dir.path, "data-end-before", withData(bytes, endId, trueAux));
+         INFO(ran.said);
+         CHECK(ran.status == 0);
+         CHECK(ownRow(dir.path / "data-end-before", keyOfData(endId)) ==
+               std::optional{psio::to_pssz(BlockDataRow{endId, trueAux})});
+      }
+      std::cout << "MEASURE the four-chain: the second change is announced by block "
+                << start.blockNum << " and ended by block " << end.blockNum << ", which commits block "
+                << end.commitNum << std::endl;
    }
 
    // L5: the header announces the other order and another configuration
