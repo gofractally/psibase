@@ -12,6 +12,7 @@
 #include <services/system/HttpServer.hpp>
 #include <services/system/HttpServerRequest.hpp>
 #include <services/system/RTransact.hpp>
+#include <services/system/GraphqlProxy.hpp>
 #include <services/system/Transact.hpp>
 
 static constexpr bool enable_print = false;
@@ -137,7 +138,12 @@ namespace SystemService
       {
          std::erase_if(result.headers, [](const auto& h) { return h.matches("Set-Cookie"); });
          auto status = static_cast<std::uint16_t>(result.status);
-         if (status >= 300 && status < 400)
+         // (304 Not Modified is not a redirect: it answers a conditional
+         // request, names no other address, and the browser then uses the
+         // copy it has. Turned into 502, every picture a page loads through
+         // its own host (`/proxy/profiles/avatar/<account>`) broke the
+         // second time the browser asked for it. Seen 2026-12-10.)
+         if (status >= 300 && status < 400 && status != 304)
          {
             std::string_view msg = R"({"error":"the service answered with a redirect, which a proxied request does not follow"})";
             auto             hdrs = allowCors();
@@ -339,6 +345,24 @@ namespace SystemService
          // Shared library, root-domain lookup and the cookie-install endpoint.
          if (service == HttpServer::commonApiService)
             return true;
+         // A SIGNED TRANSACTION PUSHED THROUGH AN APP'S OWN HOST
+         // (`POST /proxy/transact/push_transaction`) is the request that is
+         // exempt at `transact`'s own host, below, for the same reason: it
+         // carries its own signature, which `transact` verifies, and the
+         // signer pays. A page does not ask another app's host
+         // (gofractally/psibase#2328), so a page with a transaction to send
+         // for somebody who is signed in to NOTHING has only this address
+         // for it: an invite's accept page, whose visitor has no account,
+         // no session and maybe no billing identity, and whose transaction
+         // is signed by the invite's key (packages/user/Invite/ui/src/
+         // accept.ts). Without this, `servedSignedOut` refused it with every
+         // other `/proxy/…` and an invite could not be accepted on a network
+         // that gates (2026-12-10; proved on the gate chain,
+         // demo/e2e/gate-walk.mjs). NOTHING ELSE OF `/proxy/` IS LET
+         // THROUGH: this one service, this one path, a POST. It exposes
+         // nothing that the same request at `transact`'s host did not.
+         if (req.method == "POST" && req.path() == "/proxy/transact/push_transaction")
+            return true;
          if (service == transactService)
          {
             auto path = req.path();
@@ -362,8 +386,15 @@ namespace SystemService
          // They are code, the same for everyone.
          if (req.method == "GET" && path.ends_with(".wasm"))
             return true;
-         if (req.method != "POST")
+         // The doors of a service's queries: GraphQL text, the same query
+         // compiled (pql), and the schema it is compiled against, which is
+         // the same for everyone. A guest's host that compiles the text
+         // itself asks what it would have asked at `/graphql`.
+         bool schema = req.method == "GET" && path == "/pql-schema";
+         if (req.method != "POST" && !schema)
             return false;
+         if (schema || path == "/pql")
+            path = "/graphql";
          // Which service provides each plugin import.
          if (app == AccountNumber{"dyn-ld"})
             return path == "/graphql";
@@ -619,6 +650,192 @@ namespace SystemService
       }
    }  // namespace
 
+   namespace
+   {
+      // THE VIRTUAL `/graphql` OF A SERVICE THAT ANSWERS PQL.
+      //
+      // A service that answers pql (a GraphQL query compiled against the
+      // schema it publishes: `POST /pql`, `GET /pql-schema`) parses no
+      // GraphQL text. A client's host compiles the text itself and asks
+      // `/pql`. For what has no host (curl, a script), such a service has
+      // a `/graphql` too, and it is here, for all of them: the text is
+      // compiled by the one service that has the compiler (GraphqlProxy),
+      // the service's `/pql` is asked AS THIS REQUEST WOULD HAVE BEEN
+      // (`ask`: the same host, headers and user), and the pssz answer is
+      // written as the JSON of a GraphQL response by the same service.
+      //
+      // nullopt: the request is not for `/graphql`, or the service
+      // publishes no schema; it is then the service's own, as it always
+      // was.
+      //
+      // A SERVICE THAT ANSWERS BOTH DOORS (one on its way from text to
+      // pql) may have at its own `/graphql` fields its pql schema lacks
+      // (Tokens, before it was pql only: `history`, `tokenHistory`,
+      // `accepted`). A text that does not compile against the published
+      // schema is therefore asked of the service's own `/graphql` as the
+      // request came; only a service that has none (no answer, "not
+      // found", or something that is no GraphQL response) is answered
+      // here with what the compiler said. Without this the virtual door
+      // hid those fields from every client, the hosts included, which
+      // send such a text here for the same reason (seen 2026-12-10: the
+      // Wallet's Activity could not load any account's history).
+      //
+      // WHETHER A SERVICE PUBLISHES A SCHEMA is asked of it once for each
+      // version of its code, and the answer (the schema's bytes, or that
+      // there is none) is kept in this node's session database under the
+      // hash of that code: a schema is made from the service's types, so
+      // it changes when the code does. After the first request, a service
+      // with a schema is asked for nothing but the query, and one without
+      // is asked nothing at all before its own `/graphql`. (Should a
+      // schema ever differ under one code, the service says so when it is
+      // sent a query, pql's "compiled for other field definitions", and
+      // the schema is fetched again, once.)
+      using AskServer = std::function<std::optional<HttpReply>(HttpRequest&&)>;
+
+      // A request to another door of the same host, from the same caller:
+      // the headers the request came with, and none of its body.
+      HttpRequest doorOf(const HttpRequest& req,
+                         std::string_view   method,
+                         std::string_view   target,
+                         std::string_view   contentType = {},
+                         std::vector<char>  body        = {})
+      {
+         return HttpRequest{.host        = req.host,
+                            .method      = std::string{method},
+                            .target      = std::string{target},
+                            .contentType = std::string{contentType},
+                            .headers     = req.headers,
+                            .body        = std::move(body)};
+      }
+
+      // The bytes of the schema the server publishes; empty: none.
+      std::vector<char> publishedSchema(const HttpRequest& req, const AskServer& ask)
+      {
+         auto reply = ask(doorOf(req, "GET", "/pql-schema"));
+         if (!reply || reply->status != HttpStatus::ok ||
+             reply->contentType != "application/octet-stream")
+            return {};
+         return std::move(reply->body);
+      }
+
+      HttpReply badGateway(std::string_view message)
+      {
+         // (The messages are this file's own: nothing in them needs escaping.)
+         std::string body = "{\"errors\":[{\"message\":\"" + std::string{message} + "\"}]}";
+         return HttpReply{.status      = HttpStatus::badGateway,
+                          .contentType = "application/json",
+                          .body        = {body.begin(), body.end()},
+                          .headers     = allowCors()};
+      }
+
+      std::optional<HttpReply> serveVirtualGraphql(AccountNumber      server,
+                                                   const HttpRequest& req,
+                                                   const AskServer&   ask)
+      {
+         if (req.method != "POST" && req.method != "GET")
+            return std::nullopt;
+         if (std::string_view{req.target}.substr(0, req.target.find('?')) != "/graphql")
+            return std::nullopt;
+         // WHAT IS POSTED HERE AS SOMETHING ELSE THAN A GRAPHQL QUERY is not a
+         // query at all: a door of the service's own behind this path (a
+         // client's host posts "whatever else" a plugin asks of its service
+         // to `/graphql` with its content type as it is; Files' chunk request,
+         // `application/x-ipfs-chunk`, is one). It is the service's own, as it
+         // always was. (Before this, a service that began to publish a pql
+         // schema lost every such door: the request was answered 415 here.)
+         if (req.method == "POST" && req.target.find("?query=") == std::string::npos &&
+             req.contentType != "application/graphql" && req.contentType != "application/json")
+            return std::nullopt;
+
+         auto code = Native::tables(KvMode::read).open<CodeTable>().get(server);
+         if (!code || code->codeHash == Checksum256{})
+            return std::nullopt;
+         std::optional<PqlSchemaRow> kept;
+         PSIBASE_SUBJECTIVE_TX
+         {
+            kept = HttpServer::Session{}.open<PqlSchemaTable>().get(server);
+         }
+         auto keep = [&](std::vector<char> schema)
+         {
+            kept = PqlSchemaRow{.server   = server,
+                                .codeHash = code->codeHash,
+                                .schema   = std::move(schema)};
+            PSIBASE_SUBJECTIVE_TX
+            {
+               HttpServer::Session{}.open<PqlSchemaTable>().put(*kept);
+            }
+         };
+         if (!kept || kept->codeHash != code->codeHash)
+            keep(publishedSchema(req, ask));
+         if (kept->schema.empty())
+            return std::nullopt;
+         // The compiler, if this chain has it (the two are one package;
+         // while only this service has been upgraded, there is no
+         // virtual path yet).
+         auto proxy = Native::tables(KvMode::read).open<CodeTable>().get(GraphqlProxy::service);
+         if (!proxy || proxy->codeHash == Checksum256{})
+            return std::nullopt;
+
+         for (int attempt = 0;; ++attempt)
+         {
+            GraphqlProxy::Compiled compiled =
+                to<GraphqlProxy>(GraphqlProxy::service).compile(kept->schema, req);
+            if (compiled.noSchema)
+            {
+               // What the service has at `/pql-schema` is no schema.
+               keep({});
+               return std::nullopt;
+            }
+            if (compiled.reply)
+            {
+               if (compiled.notInSchema)
+               {
+                  auto own = ask(HttpRequest{req});
+                  if (own && own->status != HttpStatus::notFound &&
+                      own->contentType.starts_with("application/json"))
+                     return own;
+               }
+               return std::move(compiled.reply);
+            }
+
+            auto reply = ask(doorOf(req, "POST", "/pql", "application/octet-stream",
+                                    std::move(compiled.request)));
+            if (!reply)
+               return badGateway("the service publishes a pql schema and has no /pql");
+            // A refusal of the request itself (not of the query) is the
+            // service's to word.
+            if (reply->status != HttpStatus::ok)
+               return reply;
+            if (reply->body.size() == 1 && reply->body[0] == 2)
+            {
+               // "Compiled for other field definitions": the schema kept
+               // is not the one the service has. Fetched again and
+               // compiled again, once; a service that says so of the
+               // schema it publishes is not asked a third time.
+               if (attempt == 0)
+               {
+                  auto fresh = publishedSchema(req, ask);
+                  if (!fresh.empty() && fresh != kept->schema)
+                  {
+                     keep(std::move(fresh));
+                     continue;
+                  }
+               }
+               return badGateway("the service refused the query as compiled for other field "
+                                 "definitions than the ones it publishes");
+            }
+            HttpReply json = to<GraphqlProxy>(GraphqlProxy::service)
+                                 .read(kept->schema, compiled.reader, reply->body);
+            // The service's own headers (what it lets other origins read)
+            // stay on the answer.
+            reply->status      = json.status;
+            reply->contentType = std::move(json.contentType);
+            reply->body        = std::move(json.body);
+            return reply;
+         }
+      }
+   }  // namespace
+
    void HttpServer::serve(std::int32_t sock, HttpRequest req)
    {
       check(getSender() == XHttp::service, "Wrong sender");
@@ -689,6 +906,11 @@ namespace SystemService
       if (givenUp && service_opt && *service_opt == Transact::service)
          recurse().to<RTransact>().retireToken(std::move(*givenUp));
 
+      // Whether this request is the document of a frame that the dock's page
+      // (`home`) asks an app's host for: set below, where the source of the
+      // request is read, and used where the identity gate is applied.
+      bool dockFrameDocument = false;
+
       // No requests between app subdomains. A link from one app to another
       // is a page navigation and is let through; so is the supervisor's
       // frame, which every app embeds. Everything else a page asks of
@@ -738,6 +960,7 @@ namespace SystemService
             // not known, and the request is refused.)
             bool dockFrame = iequal(cross.from, dockApp) && isNavigation(req) && dest &&
                              *dest == "iframe";
+            dockFrameDocument = dockFrame;
             if (!topLevel && !enterFrame && !dockFrame)
             {
                std::string_view msg =
@@ -810,10 +1033,42 @@ namespace SystemService
       //
       // An app that made itself public is the exception: it answers whoever
       // comes, and what they ask for is the app's own to pay for.
+      //
+      // AND THE DOCK'S SESSION SERVES A FRAME OF THE DOCK (2026-12-10; the
+      // owner: "I shouldn't have to sign in to every app with a redirect").
+      // The session cookie is this host's alone (`__Host-SESSION`), so an
+      // app's host has none for somebody who signed in at `home`, and the
+      // document of the app's frame was sent to the sign-in page, which no
+      // frame shows: one round per app, per account. What every host of the
+      // network does receive is the billing identity (`__Secure-VISITOR`:
+      // who signed in on this browser, never somebody an app may act for),
+      // and that is what the gate is for: "every request is paid for by
+      // somebody". So the document of a frame asked for by the dock's page
+      // (dockFrameDocument: a GET navigation whose destination is a frame,
+      // from `home`'s origin as the browser reports it) is served whenever
+      // the request is billable, charged to that identity, AS NOBODY: the
+      // service behind the host is told no user, exactly as for what the
+      // framed page then loads from its own host (a request that is
+      // billable and not a navigation has always been served so; the
+      // document adds nothing to what such a browser could already ask
+      // for). WHICH billing identity: whichever the browser has. Measured
+      // 2026-12-10: after a sign-up it still names the GUEST the passkey was
+      // before it had an account (the account's own token replaces it at
+      // the next sign-in), which is "billable" as this gate has always read
+      // it; an account's name is therefore not required here, and it is the
+      // dock, not this service, that shows no app to somebody without an
+      // account. What does not change: the app's host gets no session from
+      // this (nothing is set); the same address at the top of a tab, or in
+      // a frame of any other page, goes to the sign-in page as before; so
+      // does the dock's frame for a browser with no billing identity, or
+      // whose session at the app's host is a guest's; and what an app's
+      // page may DO as the account is the supervisor's to allow, not this
+      // service's.
       bool navigation = isNavigation(req);
       bool guestOnly  = !session.user && !session.guest.empty();
+      bool dockServed = dockFrameDocument && session.billable();
       if (requireIdentity && !session.user && !gateExempt(service, req) &&
-          (!session.billable() || navigation ||
+          (!session.billable() || (navigation && !dockServed) ||
            (guestOnly && !guestMayRequest(*service_opt, req))) &&
           !servedSignedOut(*service_opt, req))
       {
@@ -987,7 +1242,28 @@ namespace SystemService
 
       if (registered)
       {
-         result = checkServer(*registered);
+         // A service that answers pql has a `/graphql` too, which is here
+         // (serveVirtualGraphql): the text is compiled, and its `/pql` is asked as
+         // this request would have been. Any other request, and every
+         // request of a service without a pql schema, is the service's own.
+         server = *registered;
+         auto translated = serveVirtualGraphql(
+             server, req,
+             [&](HttpRequest&& asked)
+             {
+                return recurse().to<ServerInterface>(server).serveSys(
+                    asked, std::optional<std::int32_t>{},
+                    proxied ? std::optional<AccountNumber>{} : user);
+             });
+         if (translated)
+         {
+            owned.put({.socket  = sock,
+                       .owner   = server,
+                       .proxied = proxied ? std::optional{true} : std::nullopt});
+            result = std::move(translated);
+         }
+         else
+            result = checkServer(*registered);
       }
 
       // Otherwise, check the sites service
@@ -1100,8 +1376,19 @@ namespace SystemService
       std::optional<HttpReply> result;
       auto                     registered = getServer(service);
       if (registered)
-         result = recurse().to<ServerInterface>(*registered)
-                      .serveSys(req, std::optional<std::int32_t>{}, user);
+      {
+         // The virtual `/graphql` of a service that answers pql, as in serve
+         result = serveVirtualGraphql(
+             *registered, req,
+             [&](HttpRequest&& asked)
+             {
+                return recurse().to<ServerInterface>(*registered)
+                    .serveSys(asked, std::optional<std::int32_t>{}, user);
+             });
+         if (!result)
+            result = recurse().to<ServerInterface>(*registered)
+                         .serveSys(req, std::optional<std::int32_t>{}, user);
+      }
       if (!result)
          result = recurse().to<ServerInterface>("sites"_a)
                       .serveSys(req, std::optional<std::int32_t>{}, user);

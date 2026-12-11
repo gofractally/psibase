@@ -70,6 +70,21 @@ namespace SystemService
    ///
    /// `psinode` calls this function on the `http-server` service whenever it receives
    /// an HTTP request that services may serve. This function does the actual routing.
+   // The pql schema a service's server publishes (its `GET /pql-schema`),
+   // as this node last read it, for the code the server had then; an empty
+   // schema: it publishes none. A cache and nothing else: it is in the
+   // session database, and is read again when the code's hash is another
+   // (src/Graphql.cpp, the virtual `/graphql`).
+   struct PqlSchemaRow
+   {
+      psibase::AccountNumber server;
+      psibase::Checksum256   codeHash;
+      std::vector<char>      schema;
+   };
+   PSIO_REFLECT(PqlSchemaRow, server, codeHash, schema)
+   using PqlSchemaTable = psibase::Table<PqlSchemaRow, &PqlSchemaRow::server>;
+   PSIO_REFLECT_TYPENAME(PqlSchemaTable)
+
    struct HttpServer : psibase::Service
    {
       static constexpr auto service          = psibase::AccountNumber("http");
@@ -78,7 +93,7 @@ namespace SystemService
       static constexpr auto frontPageDefault = psibase::AccountNumber("www");
       using Tables                           = psibase::ServiceTables<RegServTable, RedirectTable, PublicTable, FrontPageTable>;
 
-      using Session = psibase::SessionTables<PendingRequestTable>;
+      using Session = psibase::SessionTables<PendingRequestTable, PqlSchemaTable>;
 
       void sendProds(const psibase::Action& action);
 
