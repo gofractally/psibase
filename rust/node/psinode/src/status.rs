@@ -28,6 +28,9 @@ pub struct Status {
     pub producers: String,
     pub peers: usize,
     pub ready_peers: usize,
+    /// BFT: this producer's term is above the term the network commits
+    /// in, so it signs nothing (`bft::TermAhead`).
+    pub term_ahead: Option<crate::bft::TermAhead>,
     pub blocks_received: u64,
     pub blocks_executed: u64,
     pub messages_received: u64,
@@ -86,6 +89,7 @@ impl Status {
             irreversible_num,
             irreversible_id,
             term: node.current_term,
+            term_ahead: node.bft.term_ahead,
             algorithm,
             producers,
             peers: node.peers.len(),
@@ -155,7 +159,7 @@ impl Status {
                 "{{\"implementation\":\"psinode-rs\",",
                 "\"head\":{{\"blockNum\":{},\"id\":\"{}\"}},",
                 "\"irreversible\":{{\"blockNum\":{},\"id\":\"{}\"}},",
-                "\"term\":{},\"algorithm\":{},\"producers\":{},",
+                "\"term\":{},\"termAhead\":{},\"algorithm\":{},\"producers\":{},",
                 "\"peers\":{},\"readyPeers\":{},",
                 "\"blocksReceived\":{},\"blocksExecuted\":{},",
                 "\"messagesReceived\":{},\"messagesSent\":{},",
@@ -172,6 +176,13 @@ impl Status {
             self.irreversible_num,
             hex(&self.irreversible_id),
             self.term,
+            match &self.term_ahead {
+                Some(ahead) => format!(
+                    "{{\"term\":{},\"committedTerm\":{},\"since\":{}}}",
+                    ahead.term, ahead.committed_term, ahead.since
+                ),
+                None => "null".to_string(),
+            },
             json_string(&self.algorithm),
             json_string(&self.producers),
             self.peers,

@@ -1028,6 +1028,7 @@ impl Node {
         // C++ sends them from inside `commit`: `peer_has_block` must still
         // see the block as part of the best chain).
         self.publish_state_signatures()?;
+        self.note_term_ahead();
         self.delta_attest_tick();
         for id in self.chain.gc()? {
             // consensus().on_erase_block

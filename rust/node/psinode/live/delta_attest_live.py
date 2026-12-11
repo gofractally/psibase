@@ -42,7 +42,13 @@ Phases (each boots a chain of its own):
          name. A producer whose commit was not in the chain when its key
          changed signs it again. Not one of the default phases
 
-  delta_attest_live.py --build <cmake build dir> --psinode-rs <binary> --work <empty dir> [--phases one,seven,keys,prune,prune7,rotate]
+  stopall seven BFT producers are stopped cleanly, the leader second to
+         last, and started again (gofractally/psibase#2479,
+         doc/consensus/leaving.md section 3): the leader's leave moves no
+         producer by itself, all seven come back in one term and none is
+         ahead of the network. Not one of the default phases
+
+  delta_attest_live.py --build <cmake build dir> --psinode-rs <binary> --work <empty dir> [--phases one,seven,keys,prune,prune7,rotate,stopall]
 
 Nothing listens on TCP. The interpreter needs the modules of
 programs/psinode/tests/requirements.txt.
@@ -301,6 +307,60 @@ class Live(delta_join_live.Live):
         for line in again + dropped[:6]:
             print('        ' + line)
         self.same_attested(producers, what)
+
+    def phase_stopall(self):
+        print('--- stopall: seven BFT producers stopped one by one, the leader second to last', flush=True)
+        self.chain('stopall')
+        a = self.node('a', producer=True).start()
+        self.boot(a)
+        producers = [a]
+        for name in ['b', 'c', 'd', 'e', 'f', 'g']:
+            producers.append(self.node(name, producer=True, peers=[p.socket for p in producers]).start())
+        wait("all at a's head", lambda: min(p.head()[0] for p in producers) >= a.head()[0] - 2, limit=300)
+        a.api().set_producers(['a', 'b', 'c'], 'bft')
+        wait('three producers', lambda: self.producers_are(a, ['a', 'b', 'c']), limit=240)
+        names = [p.name for p in producers]
+        a.api().set_producers(names, 'bft')
+        wait('seven producers', lambda: self.producers_are(a, names), limit=300)
+        at = a.head()[0]
+        wait('blocks under seven', lambda: min(p.status()['irreversible']['blockNum'] for p in producers) >= at + 8, limit=120)
+        for round in range(self.args.stopall_rounds):
+            what = 'stopall, round %d' % (round + 1)
+            up = [p for p in producers if p.running()]
+            terms = {p.name: p.status()['term'] for p in up}
+            head = up[0].head()[0]
+            leader_name = up[0].api().get_block_header(head)['producer']
+            leader = [p for p in producers if p.name == leader_name][0]
+            last = [p for p in producers if p is not leader][-1]
+            first = [p for p in producers if p is not leader and p is not last]
+            self.check(len(set(terms.values())) == 1 and len(up) == 7,
+                       '%s: before the stop all seven are in term %s; the leader is %s' % (what, sorted(set(terms.values())), leader_name))
+            # (quickly: within the 10 s of the view timer, as an operator's
+            # script stops a network)
+            for p in first:
+                p.child.terminate()
+            for p in first:
+                p.stop()
+            leader.stop()
+            time.sleep(0.5)
+            still = last.status()
+            last.stop()
+            said = self.logged([leader], r'are not told that term') + self.logged([last], r'is leaving: not acted on')
+            self.check(still['term'] == terms[last.name] and bool(said),
+                       '%s: %s stopped with %s alone up; %s stayed in term %d. %s'
+                       % (what, leader_name, last.name, last.name, still['term'], said[-1] if said else 'NO LINE'))
+            for i, p in enumerate(producers):
+                p.spawn(peers=[q.socket for q in producers[:i]] if i else [q.socket for q in producers[1:]])
+            for p in producers:
+                wait('%s answers' % p.name, lambda: p.status() is not None, limit=240)
+            before = max(p.head()[0] for p in producers)
+            wait('blocks after the start', lambda: min(p.status()['irreversible']['blockNum'] for p in producers) >= before + 10, limit=240)
+            now = {p.name: (p.status()['term'], p.status()['termAhead']) for p in producers}
+            self.check(len(set(t for t, _ in now.values())) == 1 and all(ahead is None for _, ahead in now.values()),
+                       '%s: after the start all seven are in one term and none is ahead of the network (term, termAhead): %s; irreversible %d'
+                       % (what, now, min(p.status()['irreversible']['blockNum'] for p in producers)))
+            warned = self.logged(producers, r'can prepare and commit nothing')
+            self.check(not warned, '%s: no producer said it signs nothing%s' % (what, ': ' + warned[0] if warned else ''))
 
     def logged(self, nodes, pattern):
         """The lines of the nodes' logs that match."""
@@ -1017,6 +1077,7 @@ def main():
     parser.add_argument('--phases', default='one,seven,keys')
     parser.add_argument('--pythonpath', default=os.path.join(ROOT, 'external', 'psio', 'python', 'src'),
                         help="where PSIO's Python package is")
+    parser.add_argument('--stopall-rounds', type=int, default=2)
     parser.add_argument('--rotate-producers', type=int, default=3)
     parser.add_argument('--rotate-push-at', type=int, default=None,
                         help='phase rotate: push setConsensus when the head is this modulo the checkpoint span')
@@ -1041,7 +1102,8 @@ def main():
     signal.signal(signal.SIGTERM, bail)
     try:
         for name, run in [('one', live.phase_one), ('seven', live.phase_seven), ('keys', live.phase_keys),
-                          ('prune', live.phase_prune), ('prune7', live.phase_prune7), ('rotate', live.phase_rotate)]:
+                          ('prune', live.phase_prune), ('prune7', live.phase_prune7), ('rotate', live.phase_rotate),
+                          ('stopall', live.phase_stopall)]:
             if name not in phases:
                 continue
             try:

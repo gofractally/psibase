@@ -202,6 +202,33 @@ pub struct BftState {
     /// C++ `_recall_probe`: a test makes the look at an own view change
     /// fail.
     pub recall_probe: Option<fn() -> ForkResult<()>>,
+    /// Set while this producer's term is above the term of the blocks
+    /// the network commits ([`Node::note_term_ahead`]).
+    pub term_ahead: Option<TermAhead>,
+    /// The term [`Node::note_term_ahead`] saw last, and the head this
+    /// node had when it first saw it.
+    pub term_ahead_mark: Option<(TermNum, psibase::BlockNum)>,
+    /// Leaves of a leader this node did not act on because it was not
+    /// connected to a quorum of the producers (`doc/consensus/leaving.md`).
+    pub leaves_ignored: u64,
+    /// Leaves this node did not send, as a leader that stops, for the
+    /// same reason.
+    pub leaves_not_sent: u64,
+}
+
+/// A BFT producer signs only blocks of its own term, and a term is never
+/// lowered. A producer whose term is above the one the network commits
+/// in signs nothing until the others come to its term or past it (the
+/// next view change): https://github.com/gofractally/psibase/issues/2479
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TermAhead {
+    /// This producer's term.
+    pub term: TermNum,
+    /// The term of the newest irreversible block.
+    pub committed_term: TermNum,
+    /// The first block the network built in the lower term after this
+    /// producer was seen in its term.
+    pub since: psibase::BlockNum,
 }
 
 /// C++ `recall_pending_limit`.
@@ -222,6 +249,10 @@ impl Default for BftState {
             accepted: Vec::new(),
             recall_pending: BTreeMap::new(),
             recall_probe: None,
+            term_ahead: None,
+            term_ahead_mark: None,
+            leaves_ignored: 0,
+            leaves_not_sent: 0,
         }
     }
 }
@@ -1675,6 +1706,65 @@ impl Node {
             self.increase_view()?;
         }
         Ok(())
+    }
+
+    /// Notes whether this producer's term is above the term of the blocks
+    /// the network commits, after anything that moved the head or the
+    /// irreversible block. Such a producer can prepare and commit nothing
+    /// (`can_prepare`, `can_commit`: the block's term must be its own).
+    /// That is so when blocks that came after this producer took its term
+    /// are irreversible with a lower term: two of them, since a block the
+    /// old leader made as the view changed can still become irreversible.
+    /// Said once when it begins and once when it ends, and in the status.
+    pub(crate) fn note_term_ahead(&mut self) {
+        let signs = (self.state == ProducerState::Leader || self.state == ProducerState::Follower)
+            && self.active_producers[0]
+                .as_ref()
+                .is_some_and(|p| p.algorithm == ConsensusAlgorithm::Bft && p.is_producer(self.self_));
+        let head = self.chain.get_head().blockNum;
+        if !signs || self.bft.term_ahead_mark.is_none_or(|(term, _)| term != self.current_term) {
+            if let Some(was) = self.bft.term_ahead.take() {
+                log::info!(target: "consensus",
+                    "This producer was in term {} while the network committed in term {} (from block {}): that is over, its term is {} now",
+                    was.term, was.committed_term, was.since, self.current_term);
+            }
+            self.bft.term_ahead_mark = signs.then_some((self.current_term, head));
+            return;
+        }
+        let (_, seen_at) = self.bft.term_ahead_mark.expect("checked");
+        let committed = self.chain.commit_index();
+        let Some(committed_term) = self
+            .chain
+            .get_block_id(committed)
+            .ok()
+            .and_then(|id| self.chain.get_state(&id).map(|state| state.info.header.term))
+        else {
+            return;
+        };
+        if committed_term >= self.current_term {
+            if let Some(was) = self.bft.term_ahead.take() {
+                log::info!(target: "consensus",
+                    "This producer was in term {} while the network committed in term {} (from block {}): the network commits in term {committed_term} now, and this producer signs again",
+                    was.term, was.committed_term, was.since);
+            }
+            // (blocks of a lower term that become irreversible after
+            // this are not what the network builds now)
+            self.bft.term_ahead_mark = Some((self.current_term, head));
+            return;
+        }
+        if committed < seen_at + 2 {
+            return;
+        }
+        match &mut self.bft.term_ahead {
+            Some(ahead) => ahead.committed_term = committed_term,
+            None => {
+                let ahead = TermAhead { term: self.current_term, committed_term, since: seen_at + 1 };
+                log::warn!(target: "consensus",
+                    "This producer is in term {} and the network commits blocks of term {} (from block {} on): it can prepare and commit nothing until the other producers come to its term, at their next view change. A term is never lowered",
+                    ahead.term, ahead.committed_term, ahead.since);
+                self.bft.term_ahead = Some(ahead);
+            }
+        }
     }
 
     /// C++ `increase_view`.

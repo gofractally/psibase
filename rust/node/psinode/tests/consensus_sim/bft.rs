@@ -735,3 +735,138 @@ fn snapshot_signatures_count_distinct_producers() {
     assert!(verify(&["c", "b"]));
     assert!(verify(&["c", "b", "c"]));
 }
+
+// ---- a leave only while a quorum is connected ----
+// (https://github.com/gofractally/psibase/issues/2479)
+
+const SEVEN: [&str; 7] = ["a", "b", "c", "d", "e", "f", "g"];
+
+fn terms(sim: &Sim) -> Vec<u32> {
+    (0..sim.nodes.len()).map(|i| sim.node(i).current_term).collect()
+}
+
+/// The issue: a network of seven is stopped node by node, and the leader
+/// stops while one other producer is still up. That producer must not be
+/// moved to a term by the leader's leave: no other producer would be
+/// there with it, a term is never lowered, and after the start it would
+/// sign nothing until the others' next view change.
+#[test]
+fn bft_a_leader_that_stops_when_one_producer_is_left_does_not_move_it() {
+    let mut sim = Sim::new(seed_or(41));
+    sim.setup(&bft(&SEVEN));
+    sim.run_for(secs(20));
+    let term = sim.node(0).current_term;
+    let leader = sim.index_of(sim.nodes[0].head().header.producer).unwrap();
+    assert!(sim.is_leader(leader));
+    let last = (leader + 1) % 7;
+    // (all of it well within the 10 s of the view timer)
+    for index in (0..7).filter(|&i| i != leader && i != last) {
+        sim.shutdown(index);
+        sim.crash(index);
+        sim.run_for(millis(300));
+    }
+    sim.shutdown(leader);
+    sim.run_for(millis(500));
+    sim.crash(leader);
+    sim.shutdown(last);
+    sim.crash(last);
+    for index in 0..7 {
+        sim.restart(index, Record::Kept);
+    }
+    sim.connect_all();
+    sim.run_for(secs(8));
+    // all seven are in one term, and the seventh signs
+    assert_eq!(terms(&sim), vec![term; 7], "{}", sim.describe());
+    for index in 0..7 {
+        assert_eq!(sim.node(index).bft.term_ahead, None, "node {index}\n{}", sim.describe());
+    }
+    sim.assert_progress(secs(30), 5);
+    sim.assert_one_head();
+}
+
+/// A leader that leaves while a quorum of the others is up still moves
+/// them at once: six of seven up, the leader stops, the five that stay
+/// are a quorum.
+#[test]
+fn bft_a_leader_that_leaves_a_quorum_behind_is_replaced_at_once() {
+    let mut sim = Sim::new(seed_or(42));
+    sim.setup(&bft(&SEVEN));
+    sim.run_for(secs(20));
+    let head = sim.nodes[0].head().header;
+    let leader = sim.index_of(head.producer).unwrap();
+    assert!(sim.is_leader(leader));
+    // (not the leader of the next term)
+    let down = (leader + 3) % 7;
+    sim.shutdown(down);
+    sim.crash(down);
+    sim.run_for(secs(3));
+    let head = sim.nodes[leader].head().header;
+    assert_eq!(sim.index_of(head.producer), Some(leader), "{}", sim.describe());
+    sim.shutdown(leader);
+    // Less than any timeout that would notice a leader that is gone
+    sim.run_for(secs(2));
+    for index in (0..7).filter(|&i| i != leader && i != down) {
+        let after = sim.nodes[index].head().header;
+        assert!(sim.node(index).current_term > head.term, "node {index}\n{}", sim.describe());
+        assert!(after.term > head.term && after.blockNum > head.blockNum, "node {index}\n{}", sim.describe());
+        assert_eq!(sim.node(index).bft.leaves_ignored, 0, "node {index}");
+    }
+    assert_eq!(sim.node(leader).bft.leaves_not_sent, 0);
+}
+
+/// A producer that was cut off long enough for its own timer to move its
+/// view comes back above the term the network commits in. It says so, in
+/// its status too, signs nothing, and is back with the others at their
+/// next view change.
+#[test]
+fn bft_a_producer_ahead_of_the_network_says_so_and_rejoins_at_the_next_view_change() {
+    let mut sim = Sim::new(seed_or(43));
+    sim.setup(&bft(&SEVEN));
+    sim.run_for(secs(20));
+    let term = sim.node(0).current_term;
+    let leader = sim.index_of(sim.nodes[0].head().header.producer).unwrap();
+    let alone = (leader + 3) % 7;
+    sim.partition_by(|i| Some(usize::from(i == alone)));
+    assert!(
+        sim.run_until(secs(60), millis(500), |sim| sim.node(alone).current_term > term),
+        "the timer of the producer that is cut off did not move its view:\n{}",
+        sim.describe()
+    );
+    let ahead = sim.node(alone).current_term;
+    assert_eq!(sim.node(alone).bft.term_ahead, None);
+    sim.connect_all();
+    assert!(
+        sim.run_until(secs(30), millis(500), |sim| sim.node(alone).bft.term_ahead.is_some()),
+        "{}",
+        sim.describe()
+    );
+    let said = sim.node(alone).bft.term_ahead.unwrap();
+    assert_eq!((said.term, said.committed_term), (ahead, term), "{said:?}");
+    assert!(said.since > 1 && said.since <= sim.node(alone).chain.commit_index(), "{said:?}");
+    let status = psinode::status::Status::of(sim.node(alone)).json();
+    let expected = format!("\"termAhead\":{{\"term\":{ahead},\"committedTerm\":{term},\"since\":{}}}", said.since);
+    assert!(status.contains(&expected), "{status}");
+    for index in (0..7).filter(|&i| i != alone) {
+        assert_eq!(sim.node(index).current_term, term, "node {index}");
+        assert_eq!(sim.node(index).bft.term_ahead, None, "node {index}");
+        assert!(psinode::status::Status::of(sim.node(index)).json().contains("\"termAhead\":null"));
+    }
+    // it stays so while the network runs in the lower term
+    sim.run_for(secs(10));
+    assert_eq!(sim.node(alone).bft.term_ahead.map(|a| a.since), Some(said.since));
+    assert_eq!(sim.node(alone).current_term, ahead);
+    // the next view change of the others: their leader leaves
+    let leader = sim.index_of(sim.nodes[0].head().header.producer).unwrap();
+    assert_ne!(leader, alone);
+    sim.shutdown(leader);
+    assert!(
+        sim.run_until(secs(60), millis(500), |sim| {
+            sim.node(alone).bft.term_ahead.is_none()
+                && (0..7).filter(|&i| i != leader).all(|i| sim.node(i).current_term == sim.node(alone).current_term)
+        }),
+        "{}",
+        sim.describe()
+    );
+    assert!(sim.node(alone).current_term >= ahead);
+    sim.assert_progress(secs(30), 5);
+}
