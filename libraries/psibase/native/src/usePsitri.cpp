@@ -3,6 +3,8 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <system_error>
+#include <utility>
 #include <psibase/db.hpp>
 
 #include <boost/filesystem/operations.hpp>
@@ -1089,9 +1091,14 @@ namespace psibase
          // No store work happens here, but every storage call is a point
          // where an exhausted budget stops the caller.
          accounting::check();
-         auto& changes = pending[chainPlace(work, db).tree];
+         const auto tree    = chainPlace(work, db).tree;
+         auto&      changes = pending[tree];
          changes.put(key, value);
-         if (changes.bytes() > foldBytes)
+         // (Folding early only bounds memory. The trees of a database
+         // with a writer of its own are made when its revision is asked
+         // for, outside every nested session: an index thread's events
+         // run in nested sessions, and fold() refuses those for it.)
+         if (changes.bytes() > foldBytes && !owned[tree])
             fold();
       }
       void erase(storage::write_session& session, DbId db, std::span<const char> key)
@@ -1128,6 +1135,35 @@ namespace psibase
       // Databases whose trees are edited by a writer of this thread's own
       // (Database::setOwnedWriter)
       std::array<std::shared_ptr<storage::owned_writer>, numTrees> owned;
+      // A call of the store under a read or a write of a row ended in an
+      // exception (Database::storeFailed)
+      bool storeFailed = false;
+      // For a test: the next call through `stored` fails as the store
+      // would
+      bool failNextStoreCall = false;
+      // What a read or a write of a row asks of the store. An exception
+      // from here is the store's (an I/O error, a damaged file, no room, a
+      // budget that ran out) and not a refusal of what the caller asked:
+      // those are made before the store is asked.
+      template <typename F>
+      decltype(auto) stored(F&& f)
+      {
+         try
+         {
+            if (failNextStoreCall) [[unlikely]]
+            {
+               failNextStoreCall = false;
+               throw std::system_error(std::make_error_code(std::errc::io_error),
+                                       "the store failed (as a test asked)");
+            }
+            return f();
+         }
+         catch (...)
+         {
+            storeFailed = true;
+            throw;
+         }
+      }
       void fold(bool all = false)
       {
          check((bool)writeSession, "writeSession is missing");
@@ -1647,6 +1683,15 @@ namespace psibase
    {
       return impl->commitSubjective(sockets, closing);
    }
+   bool Database::storeFailed() const
+   {
+      return impl->storeFailed;
+   }
+   void Database::failNextStoreCall(bool on)
+   {
+      impl->failNextStoreCall = on;
+   }
+
    void Database::logWrites(bool on)
    {
       impl->logWrites = on;
@@ -1750,10 +1795,14 @@ namespace psibase
              if (isIndependent(db))
                 impl->subjectiveWrite();
              const auto k = impl->key(revision, db, key);
-             if (impl->keptAside(db))
-                impl->put(session, db, k, value);
-             else
-                session.upsert(impl->db(revision, db), k, value);
+             impl->stored(
+                 [&]
+                 {
+                    if (impl->keptAside(db))
+                       impl->put(session, db, k, value);
+                    else
+                       session.upsert(impl->db(revision, db), k, value);
+                 });
           });
    }
 
@@ -1771,10 +1820,14 @@ namespace psibase
              if (isIndependent(db))
                 impl->subjectiveWrite();
              const auto k = impl->key(revision, db, key);
-             if (impl->keptAside(db))
-                impl->erase(session, db, k);
-             else
-                session.remove(impl->db(revision, db), k);
+             impl->stored(
+                 [&]
+                 {
+                    if (impl->keptAside(db))
+                       impl->erase(session, db, k);
+                    else
+                       session.remove(impl->db(revision, db), k);
+                 });
           });
    }
 
@@ -1785,8 +1838,14 @@ namespace psibase
           {
              const auto* pending = impl->pendingFor(db);
              const auto  k       = impl->key(revision, db, key);
-             if (!(pending ? session.get(impl->db(revision, db), *pending, k, &impl->valueBuffer)
-                           : session.get(impl->db(revision, db), k, &impl->valueBuffer, nullptr)))
+             if (!impl->stored(
+                     [&]
+                     {
+                        return pending ? session.get(impl->db(revision, db), *pending, k,
+                                                     &impl->valueBuffer)
+                                       : session.get(impl->db(revision, db), k,
+                                                     &impl->valueBuffer, nullptr);
+                     }))
              {
                 return {};
              }
@@ -1801,9 +1860,13 @@ namespace psibase
           [&](auto& session, auto& revision) -> bool
           {
              const auto k = impl->key(revision, db, key);
-             if (const auto* pending = impl->pendingFor(db))
-                return session.get(impl->db(revision, db), *pending, k, nullptr);
-             return session.get(impl->db(revision, db), k, nullptr, nullptr);
+             return impl->stored(
+                 [&]() -> bool
+                 {
+                    if (const auto* pending = impl->pendingFor(db))
+                       return session.get(impl->db(revision, db), *pending, k, nullptr);
+                    return session.get(impl->db(revision, db), k, nullptr, nullptr);
+                 });
           });
    }
 
@@ -1816,10 +1879,15 @@ namespace psibase
           {
              const auto* pending = impl->pendingFor(db);
              const auto  k       = impl->key(revision, db, key);
-             if (!(pending ? session.get_greater_equal(impl->db(revision, db), *pending, k, &impl->keyBuffer,
-                                          &impl->valueBuffer)
-                           : session.get_greater_equal(impl->db(revision, db), k, &impl->keyBuffer,
-                                          &impl->valueBuffer, nullptr)))
+             if (!impl->stored(
+                     [&]
+                     {
+                        return pending ? session.get_greater_equal(impl->db(revision, db), *pending, k,
+                                                    &impl->keyBuffer, &impl->valueBuffer)
+                                       : session.get_greater_equal(impl->db(revision, db), k,
+                                                    &impl->keyBuffer, &impl->valueBuffer,
+                                                    nullptr);
+                     }))
                 return {};
              auto result = impl->found(revision, db);
              if (result && (result->key.size() < matchKeySize ||
@@ -1838,10 +1906,15 @@ namespace psibase
           {
              const auto* pending = impl->pendingFor(db);
              const auto  k       = impl->key(revision, db, key);
-             if (!(pending ? session.get_less_than(impl->db(revision, db), *pending, k, &impl->keyBuffer,
-                                          &impl->valueBuffer)
-                           : session.get_less_than(impl->db(revision, db), k, &impl->keyBuffer,
-                                          &impl->valueBuffer, nullptr)))
+             if (!impl->stored(
+                     [&]
+                     {
+                        return pending ? session.get_less_than(impl->db(revision, db), *pending, k,
+                                                    &impl->keyBuffer, &impl->valueBuffer)
+                                       : session.get_less_than(impl->db(revision, db), k,
+                                                    &impl->keyBuffer, &impl->valueBuffer,
+                                                    nullptr);
+                     }))
                 return {};
              auto result = impl->found(revision, db);
              if (result && (result->key.size() < matchKeySize ||
@@ -1858,10 +1931,15 @@ namespace psibase
           {
              const auto* pending = impl->pendingFor(db);
              const auto  k       = impl->key(revision, db, key);
-             if (!(pending ? session.get_max(impl->db(revision, db), *pending, k, &impl->keyBuffer,
-                                             &impl->valueBuffer)
-                           : session.get_max(impl->db(revision, db), k, &impl->keyBuffer,
-                                             &impl->valueBuffer, nullptr)))
+             if (!impl->stored(
+                     [&]
+                     {
+                        return pending ? session.get_max(impl->db(revision, db), *pending, k,
+                                                         &impl->keyBuffer, &impl->valueBuffer)
+                                       : session.get_max(impl->db(revision, db), k,
+                                                         &impl->keyBuffer, &impl->valueBuffer,
+                                                         nullptr);
+                     }))
                 return {};
              return impl->found(revision, db);
           });

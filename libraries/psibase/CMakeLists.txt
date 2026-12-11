@@ -234,6 +234,7 @@ function(add suffix)
         target_sources(psibase${suffix} PRIVATE native/src/VmEngine.cpp ${vm_engine_sources})
         target_sources(psibase${suffix} PRIVATE
             native/src/BlockContext.cpp
+            native/src/IndexThreads.cpp
             native/src/ActivityLog.cpp
             native/src/BucketSet.cpp
             native/src/ConfigFile.cpp

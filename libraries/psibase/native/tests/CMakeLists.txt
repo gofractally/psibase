@@ -230,6 +230,21 @@ if(vm_default_engine STREQUAL "WASMTIME")
     target_link_libraries(IndexRefusalTests psibase Catch2::Catch2WithMain Threads::Threads)
     add_test(NAME IndexRefusalTests COMMAND IndexRefusalTests)
     set_tests_properties(IndexRefusalTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
+
+    # Index events (INDEX-THREADS.md, "Vectors"): the index requests of a
+    # block as an index thread runs them, what each comes to and the gas it
+    # uses, against the vectors the Rust node writes from its own run; and
+    # what the thread does around them (the record and the table of failed
+    # events, its removals, the end of the block, the root).
+    add_executable(IndexEventVectorsTests IndexEventVectorsTests.cpp)
+    target_compile_definitions(IndexEventVectorsTests PRIVATE
+        PSIBASE_INDEX_EVENT_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/index-event-vectors.txt"
+        PSIBASE_PSIZAM_INDEX_ROOT_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-index-root-service.wasm"
+        PSIBASE_PSIZAM_INDEX_CALL_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-index-call-service.wasm")
+    target_link_directories(IndexEventVectorsTests PRIVATE ${ICU_LIBRARY_DIR})
+    target_link_libraries(IndexEventVectorsTests psibase Catch2::Catch2WithMain Threads::Threads)
+    add_test(NAME IndexEventVectorsTests COMMAND IndexEventVectorsTests)
+    set_tests_properties(IndexEventVectorsTests PROPERTIES TIMEOUT 300 PROCESSORS 2)
 endif()
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)

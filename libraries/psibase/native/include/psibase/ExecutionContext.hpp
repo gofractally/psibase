@@ -1,4 +1,5 @@
 #pragma once
+#include <stdexcept>
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
@@ -315,6 +316,27 @@ namespace psibase
    {
       const char* what() const noexcept override { return "transaction timed out"; }
    };
+
+   // The engine itself failed under a call into a service: it could not
+   // make an instance (the module does not link, the pool has no free
+   // slot), or it reported something that is neither a trap, a host
+   // function's failure nor a missing export. Not what the code that ran
+   // did, and not the same on every node. Thrown where the node has to
+   // tell the two apart: for an index service (IndexThreads.hpp,
+   // isNodeFailure). Everywhere else the engine's own exception goes on
+   // as it is.
+   struct EngineFailure : std::runtime_error
+   {
+      using std::runtime_error::runtime_error;
+   };
+   // The exception in flight (call it in a handler), as an index thread
+   // must see what a call into a service ended with: the engine's own
+   // failure as EngineFailure, everything else as it is. A trap, a pointer
+   // outside the service's memory and an export that is missing or is not
+   // the function the node calls are what the code is or did; an exception
+   // of a host function is neither the engine's nor changed here. (Of the
+   // wasmtime engine: no other runs an index service.)
+   [[noreturn]] void rethrowForIndexThread();
 
    struct DbMode
    {

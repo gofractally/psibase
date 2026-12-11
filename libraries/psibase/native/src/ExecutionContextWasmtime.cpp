@@ -811,6 +811,12 @@ namespace psibase::vm_wasmtime
                if (entered && transactionContext.fuel)
                   instance->set_fuel(*transactionContext.fuel);
             }
+            // (a test's: TransactionContext::engineFailsNext)
+            if (transactionContext.engineFailsNext) [[unlikely]]
+            {
+               transactionContext.engineFailsNext = false;
+               throw wt::error("the engine failed (as a test asked)");
+            }
             f();
          }
          catch (const accounting::Cancelled&)
@@ -825,6 +831,8 @@ namespace psibase::vm_wasmtime
             logFailureBacktrace();
             if (timedOut)
                throw TimeoutException{};
+            if (dbMode.indexThread)
+               rethrowForIndexThread();
             throw;
          }
       }
@@ -1044,3 +1052,39 @@ namespace psibase::vm_wasmtime
       return result;
    }
 }  // namespace psibase::vm_wasmtime
+
+namespace psibase
+{
+   void rethrowForIndexThread()
+   {
+      try
+      {
+         throw;
+      }
+      catch (const wt::trap&)
+      {
+         throw;
+      }
+      catch (const wt::host_memory_error&)
+      {
+         throw;
+      }
+      catch (const wt::instantiation_error& e)
+      {
+         throw EngineFailure(e.what());
+      }
+      catch (const wt::compile_cancelled& e)
+      {
+         throw EngineFailure(e.what());
+      }
+      catch (const wt::error& e)
+      {
+         // (the texts of the wrapper for an export it cannot call:
+         // psizam/wasmtime_backend.hpp)
+         const std::string_view what = e.what();
+         if (what.starts_with("no callable export named ") || what.starts_with("export "))
+            throw;
+         throw EngineFailure(e.what());
+      }
+   }
+}  // namespace psibase
