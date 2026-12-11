@@ -67,10 +67,22 @@ StateDeltaRef {
    No way of getting a state leaves a node there; it is a fault of the
    node's store.
 
-   **A leader that cannot start a block**, for this or for *any* other
-   error of starting one (the store, a service the start calls, the
-   state): it makes no block, abandons what it had begun, stays up, and
-   tries again at the next block time, for as long as it is the leader.
+   **A leader that cannot start a block**, for this or for any other
+   error of starting one but one (a service the start calls, the state,
+   the engine, a store that is full): it makes no block, abandons what
+   it had begun, stays up, and tries again at the next block time, for
+   as long as it is the leader.
+
+   The one error that is not tried again: **the store failed under the
+   start, and not for lack of room** (an I/O error, a damaged file, a
+   store that is closed or read-only). The node stops, as it does when
+   its store fails under a block it executes or finishes: one critical
+   line `The store failed (<error>); block <N>: not started. Stopping: a node whose store fails does not go on.`,
+   everything is stopped in order, and the exit status is 1. No
+   `blockStartFailure` is reported for it. (Rust node:
+   `psinode-native/INDEX-THREADS.md`, "A node's own failure: the closed
+   list".)
+
    Nothing else is done about it: it does not stand down, and the other
    producers' timers treat it as they treat any leader that makes no
    blocks. The error is not hidden and not repeated every second:
@@ -95,11 +107,15 @@ StateDeltaRef {
      then on, with no line in the log; if it leads again and fails
      again, that is a new failure with its own `since` and count.
 
-   Both nodes retry; the log schedule (as promised above) and the status member
-   `blockStartFailure` (`error`, `since`, `attempts`) are what the C++
-   node takes from here. Tests: `consensus_sim`,
-   `cft::a_leader_that_cannot_start_a_block_tries_again_and_says_so_less_and_less`
-   and `cft::a_node_that_stops_leading_reports_no_block_start_failure`.
+   Both nodes retry; the log schedule (as promised above), the status member
+   `blockStartFailure` (`error`, `since`, `attempts`) and the stop for a
+   store that failed are what the C++ node takes from here. Tests:
+   `consensus_sim`,
+   `cft::a_leader_that_cannot_start_a_block_tries_again_and_says_so_less_and_less`,
+   `cft::a_leader_whose_store_fails_at_the_start_of_a_block_names_it_for_the_stop`
+   and `cft::a_node_that_stops_leading_reports_no_block_start_failure`;
+   the stop itself on a real node: `psinode/live/delta_join_live.py`,
+   phase `s`.
 7. The status row holds the header (`StatusRow::current`, `head`), so the
    member is in the state from the block that carries it.
 

@@ -574,11 +574,19 @@ impl Node {
             // start_leader. Here the block timer stays armed and
             // `on_block_timer` tries again; see NOTES.md, "Production".)
             //
-            // Whatever the error: no block, the node stays up, and the
-            // next block time tries again (state-deltas.md, section 1,
-            // rule 6). Logged at the first failure and then at
-            // lengthening intervals, and in the status.
+            // Whatever the error but one: no block, the node stays up,
+            // and the next block time tries again (state-deltas.md,
+            // section 1, rule 6). Logged at the first failure and then
+            // at lengthening intervals, and in the status.
             self.chain.abort_block();
+            // The one: the store failed, and not for lack of room. The
+            // fork database has noted what it failed under and the run
+            // loop stops the node at the end of this turn (`run.rs`,
+            // `Exit::StoreFailed`): a bad disk is not tried again.
+            if self.chain.store_failed().is_some() {
+                log::error!(target: "consensus", "Failed to start a block: {e}. The store failed: the node stops");
+                return Ok(());
+            }
             let now = crate::clock::now();
             if StartFailure::note(&mut self.production.start_failure, e.to_string(), now, crate::clock::system_now()) {
                 let failure = self.production.start_failure.as_ref().expect("noted");

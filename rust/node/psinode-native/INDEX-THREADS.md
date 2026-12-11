@@ -1346,7 +1346,7 @@ node try another fork: nothing is known about the block.
 | Kind | The node |
 |---|---|
 | 1, no room | Stops, as before: the block is named in the log at severity `critical`, the run loop is left at the end of the turn, everything is stopped in order, the store is closed, exit status 1 (`psinode/src/storage_full.rs`). The block is executed after the restart with room |
-| 2, another error of the store | **Stops the same way** (the owner's rule: a node with a bad disk must stop): `The store failed (<error>); block N ID: not executed. Stopping: a node whose store fails does not go on.` at severity `critical`, then `Stopped because the store failed while a block was executed; see the error above`, exit status 1. A producer stops the same way when the store fails under the block it is making, on the chain thread or under an index thread's write (`block N: not produced`); before, it made no block and tried again at the next block time |
+| 2, another error of the store | **Stops the same way** (the owner's rule: a node with a bad disk must stop): `The store failed (<error>); block N ID: not executed. Stopping: a node whose store fails does not go on.` at severity `critical`, then `Stopped because the store failed; see the error above`, exit status 1. A producer stops the same way when the store fails under the block it is making, on the chain thread or under an index thread's write (`block N: not produced`), and when it fails under the start of a block (`block N: not started`; `doc/consensus/state-deltas.md`, section 1, rule 6: the one error of starting a block that is not tried again) |
 | 3 to 6: the engine, the node's clock or queue, a thread that could not begin the block | **The block is left untaken.** The call ends with the head on the block before, and the node goes on (it answers peers, takes blocks that build on the untaken one into the fork database, and, if it is a producer, is one whose head is behind). The block is executed again: when a block that builds on it has arrived, a second after the last attempt at the soonest; and whether or not anything arrives, after 1 s, then 2 s, 4 s and so on, doubling up to 60 s (the schedule of a block that cannot be started, `doc/consensus/state-deltas.md`, section 1, rule 6). Never twice in one turn of the node's loop, and a call that comes sooner executes nothing. The block stays in the fork database, so it is not asked for again from peers. There is no count after which the block becomes invalid: an engine that fails every time on an admitted module is a defect of this node, to be seen in its status, not a reason to call a valid block invalid |
 
 What is promised of the log and the status for kinds 3 to 6:
@@ -1381,6 +1381,9 @@ error, the engine, a thread that cannot begin: on threads and on the chain
 thread), and `psinode/tests/consensus_sim`,
 `cft::a_follower_that_cannot_run_a_block_leaves_it_and_takes_it_later`
 and `cft::a_follower_whose_store_fails_under_a_block_names_it_for_the_stop`.
+`consensus_sim` also has the leader whose store fails at the start of a
+block
+(`cft::a_leader_whose_store_fails_at_the_start_of_a_block_names_it_for_the_stop`).
 Not tested: the node's exit itself after a store failure (the run loop),
 the producer's stop, and the two signature paths.
 

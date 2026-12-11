@@ -431,7 +431,7 @@ pub fn store_failed_message(what: &str, why: &str) -> String {
 }
 
 /// The node's last line after such a stop.
-pub const STORE_FAILED: &str = "Stopped because the store failed while a block was executed; see the error above";
+pub const STORE_FAILED: &str = "Stopped because the store failed; see the error above";
 
 /// A block the fork database did not execute because the store failed
 /// under it stops the node, as one it had no room for does

@@ -162,7 +162,7 @@ fn a_leader_that_cannot_start_a_block_tries_again_and_says_so_less_and_less() {
     sim.run_for(secs(5));
     let status = |sim: &Sim| psinode::status::Status::of(sim.node(0)).json();
     assert!(status(&sim).contains("\"blockStartFailure\":null"), "{}", status(&sim));
-    sim.with_node(0, |node| node.chain.start_block_fails = Some("the store said \"no\"".to_string()));
+    sim.with_node(0, |node| node.chain.start_block_fails = Some(psinode_native::Error::msg("the service said \"no\"")));
     let head = sim.nodes[0].head().header.blockNum;
     sim.run_for(secs(20));
     // (the block that was open when the failure began is finished)
@@ -177,7 +177,7 @@ fn a_leader_that_cannot_start_a_block_tries_again_and_says_so_less_and_less() {
     let text = status(&sim);
     let since = failure.since.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let expected = format!(
-        "\"blockStartFailure\":{{\"error\":\"the store said \\\"no\\\"\",\"since\":{since},\"attempts\":{}}}",
+        "\"blockStartFailure\":{{\"error\":\"the service said \\\"no\\\"\",\"since\":{since},\"attempts\":{}}}",
         failure.attempts
     );
     assert!(text.contains(&expected), "{text}\n{expected}");
@@ -198,6 +198,36 @@ fn a_leader_that_cannot_start_a_block_tries_again_and_says_so_less_and_less() {
     let _ = StartFailure::FIRST_WAIT;
 }
 
+/// Every kind of error of this node's own but the store's is tried again
+/// like any other; the store's (not for lack of room) is not: the leader
+/// names what the store failed under, for the stop, and reports no
+/// failure to start a block.
+#[test]
+fn a_leader_whose_store_fails_at_the_start_of_a_block_names_it_for_the_stop() {
+    use psinode_native::Error;
+    for retried in [Error::Engine("no instance".into()), Error::Timeout, Error::Deferred("later".into()), Error::StorageFull("no room".into())] {
+        let mut sim = Sim::new(seed_or(66));
+        sim.setup(&cft(&["a"]));
+        sim.run_for(secs(5));
+        sim.with_node(0, |node| node.chain.start_block_fails = Some(retried.clone()));
+        sim.run_for(secs(5));
+        let failure = sim.node(0).production.start_failure.clone().expect("the failure is noted");
+        assert!(failure.attempts >= 3, "{retried:?}: {failure:?}");
+        assert_eq!(sim.node(0).chain.store_failed(), None, "{retried:?}");
+    }
+    let mut sim = Sim::new(seed_or(66));
+    sim.setup(&cft(&["a"]));
+    sim.run_for(secs(5));
+    sim.with_node(0, |node| node.chain.start_block_fails = Some(Error::Storage("data file: input/output error".into())));
+    sim.run_for(secs(3));
+    let head = sim.nodes[0].head().header.blockNum;
+    let (what, why) = sim.node(0).chain.store_failed().cloned().expect("what the store failed under");
+    assert_eq!(what, format!("block {}: not started", head + 1));
+    assert_eq!(why, "data file: input/output error");
+    assert_eq!(sim.node(0).production.start_failure, None, "{}", sim.describe());
+    assert!(psinode::status::Status::of(sim.node(0)).json().contains("\"blockStartFailure\":null"));
+}
+
 /// The failure to start a block is the leader's to report: a node that
 /// stops leading reports none, though the cause is still there.
 #[test]
@@ -207,7 +237,7 @@ fn a_node_that_stops_leading_reports_no_block_start_failure() {
     sim.run_for(secs(5));
     let leader = (0..3).find(|&i| sim.is_leader(i)).expect("a leader");
     let status = |sim: &Sim| psinode::status::Status::of(sim.node(leader)).json();
-    sim.with_node(leader, |node| node.chain.start_block_fails = Some("no".to_string()));
+    sim.with_node(leader, |node| node.chain.start_block_fails = Some(psinode_native::Error::msg("no")));
     sim.run_for(secs(3));
     if sim.is_leader(leader) {
         assert!(sim.node(leader).production.start_failure.is_some(), "{}", sim.describe());

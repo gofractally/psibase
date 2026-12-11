@@ -1328,7 +1328,7 @@ pub struct ForkDb {
     /// (no commit, no reveal).
     pub delta_attest_left_out: bool,
     /// For tests: starting a block fails with this error.
-    pub start_block_fails: Option<String>,
+    pub start_block_fails: Option<Error>,
     /// For a test: the execution of a received block fails with this
     /// error, as this node's own execution would give it.
     #[doc(hidden)]
@@ -4088,9 +4088,28 @@ impl ForkDb {
         term: psibase::TermNum,
         irreversible: BlockNum,
     ) -> Result<()> {
+        let result = self.start_block_now(time, producer, term, irreversible);
+        // The store failed under the start of the block, and not for
+        // lack of room: a node with a bad disk stops, a leader that
+        // starts a block as one that finishes it
+        // ([`ForkDb::store_failed`]). Every other failure is the
+        // caller's to try again.
+        if let Err(e @ Error::Storage(_)) = &result {
+            self.store_failed = Some((format!("block {}: not started", self.head_state().block_num() + 1), e.to_string()));
+        }
+        result
+    }
+
+    fn start_block_now(
+        &mut self,
+        time: psibase::BlockTime,
+        producer: AccountNumber,
+        term: psibase::TermNum,
+        irreversible: BlockNum,
+    ) -> Result<()> {
         debug_assert!(self.block_context.is_none());
         if let Some(error) = &self.start_block_fails {
-            return Err(Error::msg(error.clone()));
+            return Err(error.clone());
         }
         let bc = BlockContext::new(
             &self.system_context,
