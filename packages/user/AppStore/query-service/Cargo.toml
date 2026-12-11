@@ -16,5 +16,4 @@ psibase.workspace = true
 psibase_service.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-async-graphql.workspace = true
 psibase-user-workspace-hack.workspace = true

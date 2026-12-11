@@ -74,6 +74,14 @@ interface! {
         /// One app's page. None: it is not in the store.
         fn app(account: String) -> Option<AppPage>;
 
+        /// The signed-in account's own apps, in a dock's order: the
+        /// pre-added ones it did not remove, then the ones it added. An
+        /// app of them that has no listing in the store has its account
+        /// and `pre_added` only (its `name` is ""). Nobody signed in:
+        /// none. FOR THE DOCK, which is this app's view where it asks
+        /// (Home's README, decision 17).
+        fn my_apps() -> Vec<Card>;
+
         /// Adds the app to the signed-in account's dock, or removes it:
         /// one transaction each. The answer is a sentence saying what was
         /// done.

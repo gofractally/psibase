@@ -11,7 +11,11 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <meta name="referrer" content="no-referrer" />
         <meta name="psibase-plugins" content="host-only" />
+        <!-- Both schemes: which one is the person's choice (Settings, Appearance), not this page's. -->
+        <meta name="color-scheme" content="dark light" />
         <title>App Store</title>
+        <!-- The person's scheme before the first picture (common-lib `preferences.ts`; Supervisor/DOCK-APPS.md, 10). -->
+        <script src="/common/preferences.js"></script>
         <link rel="modulepreload" href="/common/common-lib.js" />
     </head>
     <body>

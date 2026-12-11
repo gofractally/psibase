@@ -53,6 +53,8 @@ export type Methods = {
     featured: { args: Record<string, never>; result: Card[] };
     apps: { args: { category: string; search: string; page: Page }; result: Connection<Card> };
     app: { args: { account: string }; result: AppPage | null };
+    /** The signed-in account's own apps, in a dock's order (the dock asks this; the page does not). */
+    my_apps: { args: Record<string, never>; result: Card[] };
     add: { args: { account: string }; result: string };
     remove: { args: { account: string }; result: string };
 };

@@ -212,7 +212,7 @@ pub fn display_name(account: AccountNumber) -> String {
 }
 
 /// How an app's account is controlled, as the chain has it.
-#[derive(async_graphql::SimpleObject, Clone, Debug, PartialEq, Eq)]
+#[derive(psio::GraphqlObject, Clone, Debug, PartialEq, Eq)]
 pub struct Control {
     /// "": an ordinary account, one key: nothing is shown.
     /// "robot": no key: nobody can act as the account.
@@ -220,9 +220,9 @@ pub struct Control {
     /// "other": anything else; `owner` and `service` say what is known.
     pub kind: String,
     /// "other": the account that controls it, where one does.
-    pub owner: Option<AccountNumber>,
+    pub owner: Option<String>,
     /// The auth service of the account.
-    pub service: AccountNumber,
+    pub service: String,
 }
 
 /// - `auth-none` (its check always fails): "robot".
@@ -244,11 +244,11 @@ pub fn control(account: AccountNumber) -> Control {
             None => ("other", None),
         }
     } else if service == auth_delegate::Wrapper::SERVICE {
-        ("other", auth_delegate::Wrapper::call().getOwner(account))
+        ("other", auth_delegate::Wrapper::call().getOwner(account).map(|owner| owner.to_string()))
     } else {
         ("other", None)
     };
-    Control { kind: kind.to_string(), owner, service }
+    Control { kind: kind.to_string(), owner, service: service.to_string() }
 }
 
 fn auth_none() -> AccountNumber {

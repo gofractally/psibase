@@ -239,6 +239,20 @@ impl ApiHandler for Store {
         }))
     }
 
+    async fn my_apps(&self) -> Result<Vec<Card>> {
+        own_view_only()?;
+        if host::user().is_empty() {
+            return Ok(Vec::new());
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Data {
+            my_cards: Vec<CardJson>,
+        }
+        let data: Data = ask(format!("query {{ myCards {{ {CARD} }} }}")).await?;
+        Ok(data.my_cards.into_iter().map(card).collect())
+    }
+
     async fn add(&self, account: String) -> Result<String> {
         own_view_only()?;
         change(&account, true).await
