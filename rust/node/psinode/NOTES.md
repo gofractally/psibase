@@ -2759,7 +2759,7 @@ capture replays that print SKIPPED without a capture), `psinode-native` 33
 | `follower_of_a_cluster_on_link_b_a` | the same on link `a-b` (head 50, the last block that link carried) |
 | `a_proof_of_one_producer_repeated_advances_irreversibility_as_in_the_cpp` | "In the C++", 1: 21 proofs rewritten, 22 prepares and commits withheld, irreversibility advances through the BFT phase |
 | `blocks_served_from_the_block_log_are_the_blocks_received` | a second peer with an empty chain is served while the node syncs, its writes completing late: 207 blocks served, 203 of them from the block log, every one byte-identical to the block as it was received |
-| `a_block_with_a_changed_transaction_ends_in_a_consensus_failure` | "In the C++", 2, on the three-producer chain: block 18 rejected ("blockId does not match"), the head stays on 17, then "invalid block made irreversible by a subsequent block" |
+| `a_block_with_a_changed_transaction_is_refused_when_it_arrives` | With header v2 the header's `trxHash` covers the body: the changed block is refused when it arrives ("block body does not match trxHash"), its peer is dropped, nothing is held under its id, and the genuine block is taken afterwards; the node follows the chain to its end. (Before `trxHash`, "In the C++", 2: the block was kept, rejected at execution, and the chain ended in "invalid block made irreversible by a subsequent block"; the test was `..._ends_in_a_consensus_failure` and asserted that) |
 
 `cargo clippy --no-deps --all-targets -- -D warnings` is clean for
 `psinode`, `psinode-native` and `psinode-difftest`.
@@ -2991,6 +2991,10 @@ Most serious first.
    block before for as long as it runs; a restart forgets the bad copy.
    Verified live on both nodes ("Results", 5). The C++ has a TODO about the
    signature variant of this (`ForkDb.hpp:1154`).
+   **Closed by header v2** for a changed body: `trxHash` covers it and
+   the block is refused when it arrives, before it is stored
+   (`replay_capture.rs`,
+   `a_block_with_a_changed_transaction_is_refused_when_it_arrives`).
 3. **Envelopes that carry a `WasmProducerMessage` or a `ViewChangeMessage`
    are not forwarded** (`shortest_path_routing.hpp:597-642`: no
    `validate_message` overload, so "Wrong message type", a warning). View
