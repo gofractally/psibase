@@ -33,3 +33,12 @@ lose both your passkey and your recovery phrase, the bitcoin is lost.
   browser asks about.
 
 It has no service on the chain and keeps nothing there.
+
+## Screenshots
+
+Taken from the app running on a test chain, on Testnet4, by its browser walk
+(`tests/browser.mjs`); the coins are test coins.
+
+![The balance and activity of a wallet that has received a payment](img/1-balance.png)
+![Receiving: an address as a QR code and as text](img/2-receive.png)
+![A payment that has been sent](img/3-sent.png)
