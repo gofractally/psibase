@@ -713,7 +713,7 @@ fn rust_and_cpp_declare_the_same_services() {
             $(same_arguments::<$service::psio_actions::args::$method>(&f, &mut checked);)*
         };
     }
-    arguments!(setcode: init, setCode, stageCode, unstageCode, setCodeStaged, setFlags, verifySeq,
+    arguments!(setcode: init, setCode, authCode, stageCode, unstageCode, setCodeStaged, setFlags, verifySeq,
                defaultVmVersion, setDefaultVmVersion);
     arguments!(auth_delegate: checkAuthSys, canAuthUserSys, getDlgsSys, isAuthSys, isRejectSys,
                setOwner, newAccount, getOwner, checkOwner);

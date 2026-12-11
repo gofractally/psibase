@@ -268,6 +268,11 @@ std::uint32_t Events::merkleLeaf(Checksum256 leaf)
    return index;
 }
 
+bool Events::merkleOpen()
+{
+   return open<EventMerkleTable>(KvMode::read).get({}).has_value();
+}
+
 void Events::deliver(std::uint32_t blockNum, std::uint32_t first, std::vector<IndexedEvent> batch)
 {
    // The node's indexer (a node-local service: no account of the chain can

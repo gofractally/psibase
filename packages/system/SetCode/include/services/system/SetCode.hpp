@@ -76,6 +76,46 @@ namespace SystemService
       PSIO_REFLECT(CodeChanged, service, codeHash, vmType, vmVersion)
    };
 
+   /// THE MERKLE EVENT OF A CHANGE OF CODE (gofractally/psibase#2482): its
+   /// value, packed. Emitted by this service through the `merkle` service
+   /// every time the code an account runs changes, whichever action changed
+   /// it (`setCode`, by the account or with its consent; `setCodeStaged`),
+   /// so nothing that sets code goes round it. Code that is set to what the
+   /// account already runs is no change and emits nothing.
+   ///
+   /// The leaf is (emitter `setcode`, key, value): the key is the account,
+   /// 8 bytes, little-endian (`codeSetKey`), so the latest event of an
+   /// account is asked of `merkle+1` by that key; its proof is kept
+   /// `codeSetDays` days.
+   ///
+   /// Code is content-addressed: `codeHash` is the SHA256 of the module's
+   /// bytes as `setCode` was given them. Whoever holds a proof of this event
+   /// can check a wasm it is served for the account against it.
+   ///
+   /// Emitted only where a merkle event can be: the `merkle` and `events`
+   /// services are installed (they are user packages, installed after this
+   /// one) and `events` has opened its tree (`events.merkleOpen`). So the
+   /// code a boot sets before that, and code on a chain without them, has
+   /// no merkle event. Nor has a change of the code of `merkle` and `events`
+   /// themselves: the emit would run the code being set, and a faulty one
+   /// could never be replaced.
+   struct CodeSet
+   {
+      psibase::AccountNumber account;
+      /// All zeros: the account no longer has code
+      psibase::Checksum256 codeHash = {};
+      PSIO_REFLECT(CodeSet, definitionWillNotChange(), account, codeHash)
+   };
+   /// How long the proof of a CodeSet event is kept: the most `merkle` keeps one.
+   inline constexpr std::uint16_t codeSetDays = 30;
+   inline std::vector<char>       codeSetKey(psibase::AccountNumber account)
+   {
+      std::vector<char> key(sizeof(account.value));
+      for (std::size_t i = 0; i < key.size(); ++i)
+         key[i] = static_cast<char>(account.value >> (8 * i));
+      return key;
+   }
+
    /// All compiled code is uploaded to the chain through this service
    struct SetCode : psibase::Service
    {
@@ -96,7 +136,9 @@ namespace SystemService
       ///
       /// Uploaded code is automatically uploaded to the account that calls the action.
       ///
-      /// * `service`   - Must match the sender account
+      /// * `service`   - The account the code is for. Either the sender itself, or an
+      ///                 account that pre-authorised exactly this code in this
+      ///                 transaction (`authCode`); the authorisation is used up.
       /// * `vmType`    - Specifies the type of the WebAssembly VM. Currently must be equal to 0.
       /// * `vmVersion` - The execution policy version the code runs under until it is next
       ///                 deployed. 0 asks for the chain's default (see `defaultVmVersion`),
@@ -106,6 +148,21 @@ namespace SystemService
                    uint8_t                vmType,
                    uint8_t                vmVersion,
                    std::vector<char>      code);
+
+      /// An account's consent, for the rest of this transaction, to ONE `setCode`
+      /// of `service` by any sender, with code whose SHA256 is `codeHash`
+      /// (gofractally/psibase#2482). The `setCode` that uses it removes it.
+      ///
+      /// The sender must be `service` or, where `service` is a numbered
+      /// sub-account (`app+1`), its primary account (`app`).
+      ///
+      /// Nothing is stored: the consent is held in this service's memory, which
+      /// lasts until the transaction ends and is never seen by another one. A
+      /// consent that no `setCode` used is gone with the transaction.
+      ///
+      /// * `service`   - The account whose code may be set
+      /// * `codeHash`  - SHA256 of the compiled code, as `setCode` records it
+      void authCode(psibase::AccountNumber service, psibase::Checksum256 codeHash);
 
       /// This action is called in order to upload compiled service code to the chain
       ///
@@ -157,6 +214,7 @@ namespace SystemService
    PSIO_REFLECT(SetCode,
                 method(init),
                 method(setCode, service, vmType, vmVersion, code),
+                method(authCode, service, codeHash),
                 method(stageCode, service, id, vmType, vmVersion, code),
                 method(unstageCode, service, id),
                 method(setCodeStaged, from, id, vmType, vmVersion, codeHash),
