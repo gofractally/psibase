@@ -68,6 +68,8 @@ namespace psibase::vm
       {
          return false;
       }
+      // Whether the modules of this cache count gas (WasmCache::metered).
+      virtual bool           isMetered() const { return false; }
       virtual WasmCacheStats stats() const { return {}; }
       // Whether a compile of this code that compileAhead ran or started has
       // ended without a module, and none has been made since: this node's
@@ -220,6 +222,11 @@ namespace psibase::vm
       // Whether the engine can run services with debugging support (see
       // serviceDebugging). Its caches read that setting when they are made.
       bool serviceDebugging = false;
+      // As makeCache, for a cache whose modules count gas
+      // (WasmCache::metered). Null in an engine that cannot count it.
+      std::shared_ptr<Cache> (*makeMeteredCache)(std::uint32_t                   cacheSize,
+                                                 std::shared_ptr<NativeAotCache> artifacts) =
+          nullptr;
    };
 
    // The engines in this build. The first is the default.
