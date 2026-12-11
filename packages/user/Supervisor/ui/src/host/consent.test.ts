@@ -511,7 +511,7 @@ describe("the auto-fill setting is the DEVICE'S, and its level an INTEGER of the
         expect(asked).toEqual([]);
     });
     it("a row that is not the plugin's row, or cannot be read, is refused: never the defaults in its place", async () => {
-        for (const row of ["", "00", ROW.slice(2), ROW + "00", ROW.replace("0123", "0100"), ROW.replace("0123", "0165"), ROW.replace("130001", "130101"), "zz", ROW.toUpperCase()]) {
+        for (const row of ["", "00", ROW.slice(2), ROW + "00", ROW.replace("0123", "0100"), ROW.replace("0123", "0165"), ROW.replace("130001", "130101"), "zz"]) {
             const read = await readAutoFill("alice", node().ask, kept(row));
             expect(!read.ok && read.why, row).toMatch(/is not one: it is not guessed/);
         }
@@ -565,6 +565,9 @@ describe("the auto-fill setting is the DEVICE'S, and its level an INTEGER of the
         expect(AUTO_FILL_TABLE).toBe("AutoFill");
         expect(autoFillRowOf(ROW)).toEqual({ on: true, thresholdPercent: 35, topUp: 405000n });
         expect(autoFillRowOf(OFF)).toEqual({ on: false, thresholdPercent: 35, topUp: 405000n });
+        // (As the plugin's runtime writes it into the host's table: capitals. Read from a browser's table on a chain.)
+        expect(autoFillRowOf("13000164E0C8100000000000CA62EC66A2010000")).toEqual({ on: true, thresholdPercent: 100, topUp: 1100000n });
+        expect(autoFillRowOf(ROW.toUpperCase())).toEqual({ on: true, thresholdPercent: 35, topUp: 405000n });
     });
 });
 
