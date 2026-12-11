@@ -2112,6 +2112,13 @@ interface! {
         /// asked: the user's auto-fill setting on the chain is their word,
         /// and the resource app's plugin acts on it.
         fn refuel(tx: u64, token: u32, at_most_units: String, memo: String) -> String;
+        /// For the network's resource app (`vserver`) only: THE FIRST FUEL
+        /// the signed-in account was given, in `token`'s smallest unit,
+        /// as digits: the oldest movement into what the resource service
+        /// holds for it, which is what the account was created with (an
+        /// invite's fuel, a sign-up's standard buffer). Read from the
+        /// stored history of that one address. Empty: none is kept.
+        fn first_fuel(token: u32) -> String;
     }
 }
 

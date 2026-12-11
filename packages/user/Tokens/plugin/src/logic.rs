@@ -838,6 +838,41 @@ pub fn address_history_query(user: &str, token: u32, at: &Addr, first: u32, afte
     history_of_query(user, token, Some(at), first, after, true)
 }
 
+/// THE FIRST FUEL AN ACCOUNT WAS GIVEN: the OLDEST movement of the one
+/// address the billing service holds the user's fuel at
+/// (`vserver/<user>`, its fuel kind), of the billing token `token`. It is
+/// what the account was created with: an invite's fuel, a sign-up's
+/// standard buffer, whatever its creator moved there. The chain keeps it
+/// as the transfer's stored event, and this reads that one row from the
+/// index of addresses (`first: 1`). Nothing else on the chain records it.
+pub fn first_fuel_query(user: &str, token: u32) -> Result<String> {
+    if token == 0 {
+        return Err(query_error("an account's fuel is of one token"));
+    }
+    let user = account(user)?;
+    Ok(format!(
+        "query {{ history(trustee: \"{BILLING_SERVICE}\", beneficiary: \"{user}\", kind: {FUEL_KIND}, tag: \"\", user: \"{user}\", first: 1, tokenId: {token}) \
+         {{ edges {{ cursor node {{ block {{ blockTime }} {HISTORY_FIELDS} }} }} pageInfo {{ hasPreviousPage }} }} headBlock }}"
+    ))
+}
+
+/// The amount of that first movement, in the token's smallest unit (as
+/// the stored event has it), where the row is what it must be: INTO the user's fuel
+/// (to the billing service, for `user`, of the fuel kind) and of `token`.
+/// None: the address has no movement the node still keeps, or its oldest
+/// is not one into it. Nothing is guessed in its place.
+pub fn first_fuel_from_json(json: &str, user: &str, token: u32) -> Result<Option<u64>> {
+    let data: HistoryData = data(json)?;
+    let Some(edge) = data.history.edges.into_iter().next() else {
+        return Ok(None);
+    };
+    let node = edge.node;
+    if node.token_id != token || node.c != BILLING_SERVICE || node.d != user || node.to_kind != FUEL_KIND || !node.to_tag.chars().all(|c| c == '0') {
+        return Ok(None);
+    }
+    Ok(Some(raw_amount(&node.amount)?))
+}
+
 fn history_of_query(user: &str, token: u32, at: Option<&Addr>, first: u32, after: &str, fuel_use: bool) -> Result<String> {
     let user = account(user)?;
     let mut args = format!("user: \"{user}\", last: {}", page_size(first));
