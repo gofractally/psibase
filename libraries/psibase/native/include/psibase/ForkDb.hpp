@@ -2414,9 +2414,10 @@ namespace psibase
       // held to (bft.hpp, verifyBlockDataOf): exactly a BlockConfirm; of a
       // block from the row's block's commitNum to the row's block; signed
       // by the producers, and the next producers, of the row's block's own
-      // state, over the id the node's chain has at the number the confirm
-      // names. Under CFT no data passes. It throws if the data does not
-      // pass, and returns the number of the block the data confirms.
+      // state, over the id of the block of that number in the row's
+      // block's own ancestry. Under CFT no data passes. It throws if the
+      // data does not pass, and returns the number of the block the data
+      // confirms.
       using BlockDataVerifyFn =
           std::function<BlockNum(const BlockHeaderState*, std::span<const char>)>;
       void onBlockDataVerify(BlockDataVerifyFn fn) { blockDataVerifyFn = std::move(fn); }
