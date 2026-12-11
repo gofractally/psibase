@@ -1323,10 +1323,28 @@ namespace psibase
       void erase(const BlockHeaderState* state)
       {
          assert(!in_best_chain(state->xid()));
+         const Checksum256 id  = state->blockId();
+         const BlockNum    num = state->blockNum();
          byOrderIndex.erase(state->order());
-         blocks.erase(state->blockId());
-         storedRows.erase(state->blockId());
-         states.erase(state->blockId());
+         blocks.erase(id);
+         storedRows.erase(id);
+         states.erase(id);
+         // (The row under its id goes with it, as in gc; never the row
+         // of a block of the node's chain. The Rust node: erase.)
+         const bool marked = verifiedBlockData.erase(id) != 0;
+         if (marked || get_block_id(num) != id)
+         {
+            try
+            {
+               removeBlockData(id);
+            }
+            catch (std::exception& e)
+            {
+               PSIBASE_LOG(logger, warning)
+                   << "the consensus data stored under block " << num << " "
+                   << loggers::to_string(id) << " was not removed: " << e.what();
+            }
+         }
       }
       // ---- state deltas (doc/consensus/state-deltas.md) ----
       //
@@ -3435,6 +3453,7 @@ namespace psibase
          {
             auto        blockNum = getBlockNum(iter->first);
             bool        remove   = false;
+            bool        forked   = false;
             const char* msg      = nullptr;
             if (blockNum < commitIndex)
             {
@@ -3448,11 +3467,28 @@ namespace psibase
             {
                msg    = "forked block";
                remove = true;
+               forked = true;
             }
             if (remove)
             {
                PSIBASE_LOG_CONTEXT_BLOCK(blockLogger, iter->second->block().header().unpack(), iter->first);
                PSIBASE_LOG(blockLogger, debug) << "GC " << msg;
+               // A block that never became irreversible takes the row
+               // under its id with it: the row of a block is of a block
+               // the node holds or of a block of its chain, never of a
+               // fork that died (gofractally/psibase#2469). A block
+               // before the irreversible one is such a block when it is
+               // not the chain's block at its number. The Rust node: gc.
+               if (!forked)
+               {
+                  const Checksum256 onChain = get_block_id(blockNum);
+                  forked = onChain != Checksum256{} && onChain != iter->first;
+               }
+               if (forked)
+               {
+                  removeBlockData(iter->first);
+                  verifiedBlockData.erase(iter->first);
+               }
                f(iter->first);
                storedRows.erase(iter->first);
                deltaRefs.erase(iter->first);
