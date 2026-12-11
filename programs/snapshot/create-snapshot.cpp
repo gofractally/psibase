@@ -371,10 +371,21 @@ int main(int argc, const char* const* argv)
             // A state does not hold what names the delta of its block;
             // the block's entry in the fork database does, and the file
             // carries it (doc/consensus/state-deltas.md, section 6a, rule
-            // 7). A file without it is refused by every node.
+            // 7). A file without it is refused by every node, so none is
+            // made: not of block 1 either, the state before the chain's
+            // first block, of which there is no delta.
             headDelta = delta_reference(handle, snapshot.id);
-            if (!headDelta && block_num(snapshot.id) >= 2)
+            if (!headDelta)
             {
+               if (block_num(snapshot.id) < 2)
+               {
+                  std::cerr << "No snapshot is made of block " << block_num(snapshot.id)
+                            << ": it is before the chain's first block, so there is no state "
+                               "delta for the file to name, and a node takes no snapshot that "
+                               "names none"
+                            << std::endl;
+                  return 1;
+               }
                std::cerr << "This database has no reference of the state delta of block "
                          << psio::to_hex(snapshot.id.begin(), snapshot.id.end()) << std::endl;
                return 1;
