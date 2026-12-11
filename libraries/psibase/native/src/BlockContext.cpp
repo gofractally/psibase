@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <limits>
 #include <psibase/EventIndexer.hpp>
 #include <psibase/HealthCounters.hpp>
 #include <psibase/TransactionContext.hpp>
@@ -301,6 +302,31 @@ namespace psibase
          maxBlockSize    = config.maxBlockSize;
          maxEvents       = {config.maxUiEvents, config.maxHistoryEvents};
          eventCount      = {};
+         // Index requests: none yet, and for the thread of the services
+         // that cannot fail the limits the block before left
+         // (IndexConfigRow, a row of its own; absent, the defaults).
+         indexEventCount     = 0;
+         indexTxStart        = 0;
+         indexGasStated      = 0;
+         cannotFailCount     = 0;
+         cannotFailTxStart   = 0;
+         transactionsApplied = 0;
+         cannotFailServices.clear();
+         for (auto& requests : indexRequests)
+            requests.clear();
+         {
+            auto indexConfig =
+                db.kvGetOrDefault<IndexConfigRow>(IndexConfigRow::db, indexConfigKey());
+            maxCannotFailPerBlock       = indexConfig.maxCannotFailEventsPerBlock;
+            maxCannotFailPerTransaction = indexConfig.maxCannotFailEventsPerTransaction;
+            // (read before the block's first transaction: what the block
+            // before left)
+            indexRootService = indexConfig.eventRootService == AccountNumber{}
+                                   ? std::nullopt
+                                   : std::optional{indexConfig.eventRootService};
+            indexRoot.reset();
+            indexCannotFail = false;
+         }
          hashes          = {};
          receivedBody    = false;
          uiEvents.reset();
@@ -1438,6 +1464,18 @@ namespace psibase
    {
       auto id = sha256(trx.transaction.data(), trx.transaction.size());
       BOOST_LOG_SCOPED_THREAD_TAG("TransactionId", id);
+      // The index requests of a transaction that is not in the block are
+      // forgotten, and their numbers are the next transaction's.
+      const auto indexBefore   = indexMark();
+      bool       reachedCommit = false;
+      indexTxStart             = indexBefore.events;
+      indexGasStated           = 0;
+      cannotFailTxStart        = indexBefore.cannotFail;
+      finally forgetIndexRequests{[&]
+                                  {
+                                     if (!reachedCommit)
+                                        rollbackIndexRequests(indexBefore);
+                                  }};
       try
       {
          checkActive();
@@ -1477,6 +1515,8 @@ namespace psibase
          if (commit)
          {
             session.commit();
+            reachedCommit = true;
+            ++transactionsApplied;
             publishEvents();
             callOnTransaction(id, trace);
             active = true;
@@ -1613,6 +1653,121 @@ namespace psibase
       if (uiEvents)
          uiEvents->rollback(streamed);
       eventCount = mark;
+   }
+
+   std::uint32_t BlockContext::emitIndexEvent(AccountNumber                        emitter,
+                                              std::uint64_t                        gas,
+                                              std::uint32_t                        thread,
+                                              AccountNumber                        service,
+                                              std::span<const char>                key,
+                                              std::optional<std::span<const char>> value)
+   {
+      const auto count = indexEventCount;
+      if (count >= maxBlockIndexEvents)
+      {
+         // As for the other events: a producer offers the transaction
+         // again in a later block unless it is over the limit alone.
+         if (deferUncompiledCode && count - indexTxStart < maxBlockIndexEvents)
+         {
+            deferral = "the block has no room for the transaction's index requests";
+            throw TransactionDeferred{*deferral};
+         }
+         throw std::runtime_error("transaction exceeds the index requests a block may hold");
+      }
+      // One thread is for the services that cannot fail, and they are
+      // indexed nowhere else. What a service is, is what it was when the
+      // block began: the state its index work reads its code from. So a
+      // flag set or taken away in a block holds from the next block on,
+      // like the code itself.
+      auto known = cannotFailServices.find(service);
+      if (known == cannotFailServices.end())
+      {
+         Database parent{systemContext.sharedDatabase, db.getBaseRevision()};
+         auto     reading = parent.startRead();
+         auto     row     = parent.kvGet<CodeRow>(CodeRow::db, codeKey(service));
+         known            = cannotFailServices
+                     .emplace(service, row && (row->flags & CodeRow::indexCannotFail) != 0)
+                     .first;
+      }
+      const bool trusted = known->second;
+      if (thread == cannotFailIndexThread)
+      {
+         check(trusted,
+               "only an index service that cannot fail is indexed on the thread of the "
+               "services that cannot fail");
+         const auto made          = cannotFailCount;
+         const auto byTransaction = made - cannotFailTxStart;
+         if (byTransaction >= maxCannotFailPerTransaction)
+            throw std::runtime_error(
+                "transaction exceeds maxCannotFailEventsPerTransaction (" +
+                std::to_string(maxCannotFailPerTransaction) +
+                "): the index requests a transaction may make to the services that cannot fail");
+         if (made >= maxCannotFailPerBlock)
+         {
+            // As above: a producer offers it again in a later block,
+            // unless it is over the limit alone.
+            if (deferUncompiledCode && byTransaction < maxCannotFailPerBlock)
+            {
+               deferral =
+                   "the block has no room for the transaction's index requests to the "
+                   "services that cannot fail";
+               throw TransactionDeferred{*deferral};
+            }
+            throw std::runtime_error(
+                "block exceeds maxCannotFailEventsPerBlock (" +
+                std::to_string(maxCannotFailPerBlock) +
+                "): the index requests a block may make to the services that cannot fail");
+         }
+         cannotFailCount = made + 1;
+      }
+      else
+      {
+         check(!trusted,
+               "an index service that cannot fail is indexed on the thread of the "
+               "services that cannot fail only");
+      }
+      indexRequests.at(thread).push_back(IndexRequest{
+          .eventNum = count,
+          .trxNum   = transactionsApplied,
+          .emitter  = emitter,
+          .service  = service,
+          .gas      = gas,
+          .key      = {key.begin(), key.end()},
+          .value    = value ? std::optional{std::vector<char>{value->begin(), value->end()}}
+                            : std::nullopt});
+      indexEventCount = count + 1;
+      // (thread 1 states none: `gas` is 0 there)
+      indexGasStated = gas > std::numeric_limits<std::uint64_t>::max() - indexGasStated
+                           ? std::numeric_limits<std::uint64_t>::max()
+                           : indexGasStated + gas;
+      return count;
+   }
+
+   BlockContext::IndexMark BlockContext::indexMark() const
+   {
+      IndexMark mark{.events = indexEventCount, .cannotFail = cannotFailCount};
+      for (std::size_t thread = 0; thread < indexRequests.size(); ++thread)
+         mark.requests[thread] = indexRequests[thread].size();
+      return mark;
+   }
+
+   void BlockContext::rollbackIndexRequests(const IndexMark& mark)
+   {
+      indexEventCount = mark.events;
+      cannotFailCount = mark.cannotFail;
+      for (std::size_t thread = 0; thread < indexRequests.size(); ++thread)
+         indexRequests[thread].resize(mark.requests[thread]);
+   }
+
+   void BlockContext::indexCountsForTest(std::uint32_t events,
+                                         std::uint32_t eventsByTransaction,
+                                         std::uint32_t cannotFail,
+                                         std::uint32_t cannotFailByTransaction)
+   {
+      indexEventCount   = events;
+      indexTxStart      = events - eventsByTransaction;
+      cannotFailCount   = cannotFail;
+      cannotFailTxStart = cannotFail - cannotFailByTransaction;
    }
 
    std::vector<char> BlockContext::blockEvent(const BlockHeader& header, const Checksum256& blockId)
