@@ -23,6 +23,7 @@
 #include <psibase/node.hpp>
 #include <psibase/node_status.hpp>
 #include <psibase/prefix.hpp>
+#include <psibase/proveKey.hpp>
 #include <psibase/serviceEntry.hpp>
 #include <psibase/storageDiagnostics.hpp>
 #include <psibase/verifier.hpp>
@@ -2631,6 +2632,22 @@ void run(const std::string&              db_path,
                               callback([result = std::move(result)]() mutable
                                        { return jsonBody(result); });
                            });
+      };
+
+      // The proof that this node holds the key of a claim, for the
+      // account that registers it as a candidate (psibase/proveKey.hpp).
+      // Any key the node signs with: one of its configuration, one of an
+      // unlocked PKCS #11 token. On the chain's thread, where the node's
+      // keys are added and removed and where it signs.
+      http_config->prove_key = [&chainContext, &prover](std::vector<char> json, auto callback)
+      {
+         boost::asio::post(
+             chainContext,
+             [&prover, callback = std::move(callback), json = std::move(json)]()
+             {
+                auto answer = answerProveKey(*prover, json);
+                callback(psibase::http::status_json_result{answer.status, std::move(answer.body)});
+             });
       };
 
       http_config->new_key = [&chainContext, &node, &prover, &db_path, &runResult, getPKCS11Slot](
