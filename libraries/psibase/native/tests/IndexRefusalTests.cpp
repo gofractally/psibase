@@ -1004,6 +1004,17 @@ TEST_CASE("The header has the root the chain's root service last reported in the
       return status->head->header.eventMerkleRoot;
    };
    auto rootOfBlock = [&] { return chain.endBlock().header.eventMerkleRoot; };
+   // The status row of the state the last block left (the block that is
+   // open has put its own header in the row it reads)
+   auto stateAfter = [&]
+   {
+      Database db{chain.database, chain.database.getHead()};
+      auto     session = db.startRead();
+      auto     status  = db.kvGet<StatusRow>(StatusRow::db, statusKey());
+      REQUIRE(status.has_value());
+      REQUIRE(status->head.has_value());
+      return *status;
+   };
    auto events = [&](std::uint32_t count)
    {
       for (std::uint32_t i = 0; i < count; ++i)
@@ -1040,6 +1051,10 @@ TEST_CASE("The header has the root the chain's root service last reported in the
    events(1);
    CHECK(rootOfBlock() == rootOf(2));
    CHECK(inStatus() == rootOf(2));
+   // (the state has it twice: in the header of the head, and in the
+   // header the row shows until the next block begins)
+   CHECK(stateAfter().head->header.eventMerkleRoot == rootOf(2));
+   CHECK(stateAfter().current.eventMerkleRoot == rootOf(2));
    // Nothing is carried over: a block in which nothing is reported has
    // zeros, whatever the block before had
    CHECK(rootOfBlock() == zeros);
@@ -1075,15 +1090,17 @@ TEST_CASE("The header has the root the chain's root service last reported in the
    }
    // A chain that names no root service any more: the block that removes
    // the name still has the service (the row is read as the block before
-   // left it) and its root; from the next block on the header has the
-   // root of the status row, which is that last one, with or without an
-   // event for the service that was the root service
+   // left it) and its root. From the next block on the header has the
+   // root of the status row, as before there were index threads: that
+   // is the root of the header the block began with, zeros, whatever the
+   // service that was the root service reports
    chain.block->db.kvPut(IndexConfigRow::db, indexConfigKey(), IndexConfigRow{});
    events(1);
    CHECK(rootOfBlock() == rootOf(2));
    CHECK(!chain.block->indexRootService);
-   CHECK(rootOfBlock() == rootOf(2));
+   CHECK(rootOfBlock() == zeros);
    events(2);
-   CHECK(rootOfBlock() == rootOf(2));
-   CHECK(inStatus() == rootOf(2));
+   CHECK(rootOfBlock() == zeros);
+   CHECK(inStatus() == zeros);
+   CHECK(stateAfter().current.eventMerkleRoot == zeros);
 }
