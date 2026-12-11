@@ -2,10 +2,16 @@
 #
 #   cmake -DPARAMS=<file> -P cargo-psibase-package.cmake
 #
-# <file> sets CARGO_PSIBASE, MANIFEST, TARGET_DIR, STAMP, DEPFILE,
-# DEPFILE_TARGET, CRATES and DATA. Runs `cargo-psibase package`, then
-# writes for ninja (DEPFILE) what the run read that could not be listed
-# before it:
+# <file> sets CARGO_PSIBASE, MANIFEST, TARGET_DIR, PACKAGE, OUTPUT, STAMP,
+# DEPFILE, DEPFILE_TARGET, CRATES and DATA. Runs `cargo-psibase package`
+# and copies the package it leaves in the target directory (PACKAGE) to
+# OUTPUT, if it differs. The copy is made here, in the same step, because
+# the target directory is not this step's alone: `cargo-psibase test`
+# (the rs-test-* tests) builds and packs into it too, and what a test run
+# left there must not be taken for the package.
+#
+# Then writes for ninja (DEPFILE) what the run read that could not be
+# listed before it:
 #
 # - what rustc read, from cargo's dep-info files of the package's crates
 #   (a file a source includes from outside its crate's directory is only
@@ -20,6 +26,7 @@ execute_process(
     COMMAND ${CARGO_PSIBASE} package --manifest-path ${MANIFEST} --target-dir ${TARGET_DIR}
     COMMAND_ERROR_IS_FATAL ANY
 )
+file(COPY_FILE ${PACKAGE} ${OUTPUT} ONLY_IF_DIFFERENT)
 
 # A build script's output is in the target directory and is listed with
 # the sources. It is made by the run, not read from outside it.
