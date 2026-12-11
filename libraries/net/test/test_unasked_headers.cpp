@@ -220,13 +220,23 @@ TEST_CASE("headers nobody asked for leave nothing in the node's own database",
       CHECK(!chain.getBlockData(id).has_value());
    }
 
-   // --- a hundred more, each of another block number, each with a
-   // thousand bytes ---
+   // --- a hundred more, each of the next block number and built on the
+   // one before (neighbours have to be a chain), each with a thousand
+   // bytes ---
    std::size_t bytes = 0;
    for (int i = 1; i <= 100; ++i)
    {
+      header.previous = BlockInfo{header}.blockId;
       header.blockNum = commitBefore + 1000 + i;
       node.send(headerMessage(header, std::vector<char>(1000, static_cast<char>('a' + i % 26))));
+   }
+   // (one that does not build on the one before is refused)
+   {
+      auto loose     = header;
+      loose.previous = Checksum256{};
+      loose.blockNum = header.blockNum + 1;
+      CHECK(refusal([&] { node.send(headerMessage(loose, data)); }) ==
+            std::string(snapshotHeaderDoesNotLink) + std::to_string(header.blockNum));
    }
    {
       const auto rows = blockDataRows(context);
@@ -567,6 +577,112 @@ TEST_CASE("the rows the headers of a snapshot give are written when it is applie
          CHECK(!loaded);
          CHECK(everyOwnRow(system.get()) == before);
       }
+   }
+   WasmMemoryCache::instance().cleanup(*system);
+   db.sharedState->addSystemContext(std::move(system));
+}
+
+// The headers a peer sends before the parts of a snapshot are a chain
+// wherever they are neighbours (gofractally/psibase#2502): a header of the
+// next number after the last one the node was given, or after the block
+// the node starts from, builds on it; and the last header, if it is of the
+// snapshot's block or of the one before, is that block or the one it
+// builds on. Headers that are not neighbours cannot be held to one another.
+TEST_CASE("the headers of a snapshot that are neighbours are a chain", "[unasked-headers][link]")
+{
+   TEST_START(logger);
+   SingleNode<node_type> node({"a"});
+   auto&                 chain   = node.nodes[0].chain();
+   auto*                 context = node.nodes.nodes[0]->system.get();
+   runFor(node.ctx, 6s);
+   const auto* head = chain.get_head_state();
+   REQUIRE(head->blockNum() >= 6);
+   REQUIRE(head->revision);
+   const auto id       = head->blockId();
+   const auto num      = head->blockNum();
+   const auto parts    = partsOf(context, head->revision);
+   const auto checksum = BuildStateChecksum{head->revision, context->sharedDatabase}();
+   std::vector<snapshot::StateSignature> signatures;
+   for (const auto& [name, claim] : head->producers->activeProducers)
+      signatures.push_back({name, claim});
+   const auto first = headerAsSent(chain, 2);
+   // A header of the chain's making with something changed: another
+   // block of that number, under the producers the chain has
+   auto madeUp = [&](BlockNum n, auto&& change)
+   {
+      auto header = (*chain.get_block_by_num(n))->block().header().unpack();
+      change(header);
+      return psio::shared_pssz<SignedBlock>(SignedBlock{Block{header}, {}, {}});
+   };
+   auto other = [](BlockHeader& header) { header.producer = AccountNumber{"nobody"}; };
+   const std::string text{snapshotHeaderDoesNotLink};
+
+   TempDatabase db;
+   auto         system = db.getSystemContext();
+   WasmMemoryCache::instance().init(*system);
+   {
+      ForkDb                joiner{system.get()};
+      LightVerifier<ForkDb> verifier{joiner};
+      auto                  fresh = [&]
+      { return std::make_unique<LightHeaderState>(joiner.light_validate()); };
+      auto push = [&](LightHeaderState& state, const psio::shared_pssz<SignedBlock>& block)
+      { return refusal([&] { joiner.push_light_header(state, block, verifier); }); };
+      // What the node says to the snapshot that the headers `given` come
+      // before; whether it took it
+      auto applied = [&](const std::vector<psio::shared_pssz<SignedBlock>>& given)
+      {
+         auto validator = fresh();
+         for (const auto& block : given)
+            REQUIRE(push(*validator, block) == taken);
+         auto loader = joiner.start_snapshot(std::move(validator), id);
+         for (const auto& part : parts)
+            joiner.add_to_snapshot(loader, part.db, part.low, part.high, part.rows);
+         return refusal([&] { joiner.apply_snapshot(std::move(loader), checksum, signatures); });
+      };
+
+      // --- the first header builds on the block the node starts from ---
+      {
+         auto validator = fresh();
+         CHECK(push(*validator, madeUp(2, [](BlockHeader& header)
+                                       { header.previous = sha256("another block", 13); })) ==
+               text + "1");
+         CHECK(validator->records.ownRows.empty());
+      }
+      // --- a header of the next number builds on the one before it ---
+      {
+         auto validator = fresh();
+         REQUIRE(push(*validator, first) == taken);
+         CHECK(push(*validator, madeUp(3, [](BlockHeader& header)
+                                       { header.previous = sha256("another block", 13); })) ==
+               text + "2");
+         // the chain's block 3 is taken, and block 4 on it
+         CHECK(push(*validator, headerAsSent(chain, 3)) == taken);
+         CHECK(push(*validator, madeUp(4, [](BlockHeader& header)
+                                       { header.previous = sha256("another block", 13); })) ==
+               text + "3");
+         CHECK(push(*validator, headerAsSent(chain, 4)) == taken);
+      }
+      // --- headers that are not neighbours are not held to one another:
+      // a made-up block 4 after block 2 is pushed ---
+      {
+         auto validator = fresh();
+         REQUIRE(push(*validator, first) == taken);
+         CHECK(push(*validator, madeUp(4, other)) == taken);
+         // ... and the block after it has to build on it
+         CHECK(push(*validator, headerAsSent(chain, 5)) == text + "4");
+      }
+      CHECK(everyOwnRow(system.get()).empty());
+      // --- the last header and the snapshot's block ---
+      // another block at the number of the snapshot's block
+      CHECK(applied({first, madeUp(num, other)}) == text + std::to_string(num));
+      // another block before it than the one it builds on
+      CHECK(applied({first, madeUp(num - 1, other)}) == text + std::to_string(num - 1));
+      // nothing of them is left
+      CHECK(everyOwnRow(system.get()).empty());
+      CHECK(joiner.get_head_state()->blockNum() == 1);
+      // a made-up block further back cannot be told
+      CHECK(applied({first, madeUp(num - 2, other)}) == taken);
+      CHECK(joiner.get_head_state()->blockId() == id);
    }
    WasmMemoryCache::instance().cleanup(*system);
    db.sharedState->addSystemContext(std::move(system));
