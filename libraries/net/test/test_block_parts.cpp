@@ -230,75 +230,86 @@ TEST_CASE("block parts: the record of failed events, the vectors", "[parts][fail
 }
 
 // M4 on a node: a block with a record of failed events is held to its
-// header on arrival (R7) with the section, executed with it and kept with
-// it, in parts and whole
-TEST_CASE("block parts: a node takes a block with a record of failed events",
+// header on arrival (R7) with the section, in parts and whole. And the
+// record is held to the block's index requests (header-v2.md, section
+// 10): this node makes none, so a block that has the section is refused
+// when it is to be executed, whatever the section holds. The Rust node
+// refuses the same blocks (tests/index_threads.rs, "A record on a block
+// without index requests"; its text for a section that is no record is
+// "the block's record of failed events is not valid").
+TEST_CASE("block parts: a node refuses a block with a record of failed events",
           "[parts][failed-events]")
 {
    TEST_START(logger);
-   const std::vector<char> record{0, 12, 0, 0b11, 0b0100'0100, 0b0100};
-   for (bool inParts : {true, false})
-   {
-      INFO((inParts ? "in parts" : "whole"));
-      SingleNode<bft_node> node({"a", "b", "c", "d"});
-      node.nodes[0].network().ask_compressed = inParts;
-      auto root                              = node.headState();
-      auto good                              = makeBlock(root, "b", 5);
-      auto rootId                            = node.head().blockId;
-      auto send                              = [&](const SignedBlock& block)
+   const std::string why = "the block's record of failed events does not match its index requests";
+   // A record of twelve requests of which three failed; the Rust test's
+   // record of one request that failed; bytes that are no record
+   const std::vector<std::vector<char>> records{
+       {0, 12, 0, 0b11, 0b0100'0100, 0b0100}, {1, 1, 0, 0, 0}, {7}};
+   for (const auto& record : records)
+      for (bool inParts : {true, false})
       {
-         if (inParts)
-            node.send(BlockPartsMessage{.block            = toStored(block.block),
-                                        .signature        = block.signature,
-                                        .auxConsensusData = block.auxConsensusData});
-         else
-            node.send(BlockMessage{block});
-      };
+         INFO("record of " << record.size() << " bytes, " << (inParts ? "in parts" : "whole"));
+         SingleNode<bft_node> node({"a", "b", "c", "d"});
+         node.nodes[0].network().ask_compressed = inParts;
+         auto root                              = node.headState();
+         auto good                              = makeBlock(root, "b", 5);
+         auto rootId                            = node.head().blockId;
+         auto send                              = [&](const SignedBlock& block)
+         {
+            if (inParts)
+               node.send(BlockPartsMessage{.block            = toStored(block.block),
+                                           .signature        = block.signature,
+                                           .auxConsensusData = block.auxConsensusData});
+            else
+               node.send(BlockMessage{block});
+         };
 
-      // The section on a block whose header was made without it
-      auto block               = good.block.block->unpack();
-      block.block.failedEvents = record;
-      CHECK_THROWS_WITH(send(block), ContainsSubstring("block body does not match trxHash"));
-      CHECK(node.head().blockId == rootId);
-
-      // The block its producer made with the section: M3
-      block.block.header.trxHash =
-          BlockHashes::trxHashOf(block.block.executionHash(), block.block.proofHash);
-      REQUIRE(block.block.bodyMatchesHeader());
-      const auto id = BlockInfo{block.block.header}.blockId;
-      CHECK(id != good.id());
-      // and the same header with the record changed, or left off
-      {
-         auto changed = block;
-         (*changed.block.failedEvents)[4] ^= 1;
-         CHECK_THROWS_WITH(send(changed), ContainsSubstring("block body does not match trxHash"));
-         changed = block;
-         changed.block.failedEvents.reset();
-         CHECK_THROWS_WITH(send(changed), ContainsSubstring("block body does not match trxHash"));
+         // The section on a block whose header was made without it
+         auto block               = good.block.block->unpack();
+         block.block.failedEvents = record;
+         CHECK_THROWS_WITH(send(block), ContainsSubstring("block body does not match trxHash"));
          CHECK(node.head().blockId == rootId);
-      }
 
-      send(block);
-      node.send(makeViewChange("b", 5));
-      node.send(makeViewChange("d", 5));
-      // It was executed: the header the node built from the sections has
-      // the block's id
-      CHECK(node.head().blockId == id);
-      // The block it holds and the row it keeps have the section
-      auto kept = node.nodes[0].chain().get(id);
-      REQUIRE(kept);
-      CHECK(psio::to_pssz((*kept)->block().unpack()) == psio::to_pssz(block.block));
-      auto row = node.nodes[0].chain().getStored(id);
-      REQUIRE(row);
-      CHECK(storedParts(*row)[3] == StoredPart{storedPartPlain, record.size()});
-      CHECK(psio::to_pssz(fromStored(*row)) == psio::to_pssz(block.block));
-      if (inParts)
-         CHECK(*row == toStored(block.block));
-      // W6: the block again, in either form, changes nothing
-      send(block);
-      node.send(BlockMessage{block});
-      CHECK(node.head().blockId == id);
-   }
+         // The block its producer made with the section: M3
+         block.block.header.trxHash =
+             BlockHashes::trxHashOf(block.block.executionHash(), block.block.proofHash);
+         REQUIRE(block.block.bodyMatchesHeader());
+         const auto id = BlockInfo{block.block.header}.blockId;
+         CHECK(id != good.id());
+         // and the same header with the record changed, or left off
+         {
+            auto changed = block;
+            changed.block.failedEvents->back() ^= 1;
+            CHECK_THROWS_WITH(send(changed),
+                              ContainsSubstring("block body does not match trxHash"));
+            changed = block;
+            changed.block.failedEvents.reset();
+            CHECK_THROWS_WITH(send(changed),
+                              ContainsSubstring("block body does not match trxHash"));
+            CHECK(node.head().blockId == rootId);
+         }
+
+         // It passes the checks of arrival, and is refused when the node
+         // comes to execute it: the head stays
+         Logged logged;
+         send(block);
+         node.send(makeViewChange("b", 5));
+         node.send(makeViewChange("d", 5));
+         CHECK(node.head().blockId == rootId);
+         CHECK(logged.count(why) == 1);
+         // the block again, in either form, changes nothing
+         send(block);
+         node.send(BlockMessage{block});
+         CHECK(node.head().blockId == rootId);
+
+         // The same block without the section, under its own header, is
+         // taken
+         node.send(good.block);
+         node.send(makeViewChange("b", 5));
+         node.send(makeViewChange("d", 5));
+         CHECK(node.head().blockId == good.id());
+      }
 }
 
 // W2, W4 and W5 on a node: parts it did not ask for, parts that are not a

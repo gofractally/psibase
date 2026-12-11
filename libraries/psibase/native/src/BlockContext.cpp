@@ -388,6 +388,18 @@ namespace psibase
       // 10; delta-set-attestation.md, section 3): the block keeps them as
       // it came, and trxHash is over them. They are no transaction's
       // bytes and are not counted as such.
+      //
+      // The record is held to the block's index requests: its count is
+      // their number (header-v2.md, section 10, the checks; the Rust
+      // node's write_revision in block_context.rs). This node makes no
+      // index request, since it has no indexEvent for a service to
+      // call, so the number is 0 for every block it executes, and a
+      // record is of one request at least. A block that has the section
+      // is therefore refused, whatever the section holds, and before
+      // anything of it runs. (The member itself stays: it is read,
+      // hashed, stored and sent on as it came.)
+      check(!src.failedEvents,
+            "the block's record of failed events does not match its index requests");
       current.failedEvents = std::move(src.failedEvents);
       current.deltaCommits = std::move(src.deltaCommits);
       for (const auto& trx : current.transactions)
