@@ -1111,13 +1111,15 @@ fn execute_checked_block_state(
 pub mod store_fault {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Mutex;
-    static PLACE: Mutex<Option<String>> = Mutex::new(None);
-    static AT: AtomicU64 = AtomicU64::new(0);
-    static SEEN: AtomicU64 = AtomicU64::new(0);
+    /// What is armed: the place (with its kind), the number of the visit
+    /// that fails, the visits so far.
+    static ARMED: Mutex<Vec<(String, u64, u64)>> = Mutex::new(Vec::new());
     pub fn arm(place: &str, n: u64) {
-        SEEN.store(0, Ordering::SeqCst);
-        AT.store(n, Ordering::SeqCst);
-        *PLACE.lock().unwrap() = Some(place.to_string());
+        *ARMED.lock().unwrap() = vec![(place.to_string(), n, 0)];
+    }
+    /// One more place, beside what is armed.
+    pub fn arm_also(place: &str, n: u64) {
+        ARMED.lock().unwrap().push((place.to_string(), n, 0));
     }
     pub fn arm_from_env() {
         if let Ok(value) = std::env::var("PSINODE_RS_STORE_FAULT") {
@@ -1128,23 +1130,30 @@ pub mod store_fault {
             }
         }
     }
-    /// (`<where>!engine` and `<where>!full` arm the same place with
-    /// another failure of the node's own: the engine could not run, the
-    /// store had no room.)
+    /// (`<where>!engine`, `<where>!timeout`, `<where>!deferred` and
+    /// `<where>!full` arm the same place with another failure of the
+    /// node's own: the engine could not run, the time ran out, the work
+    /// was put off, the store had no room.)
     pub(super) fn take(place: &str) -> super::Result<()> {
-        let mut armed = PLACE.lock().unwrap();
-        let (at, kind) = match armed.as_deref() {
-            Some(text) => text.split_once('!').map_or((text, ""), |(at, kind)| (at, kind)),
-            None => return Ok(()),
-        };
-        if at == place && SEEN.fetch_add(1, Ordering::SeqCst) + 1 == AT.load(Ordering::SeqCst) {
-            let error = match kind {
-                "engine" => super::Error::Engine(format!("test fault: the engine fails at {place}")),
-                "full" => super::Error::StorageFull(format!("test fault: the store has no room at {place}")),
-                _ => super::Error::Storage(format!("test fault: the store fails at {place}")),
-            };
-            *armed = None;
-            return Err(error);
+        let mut armed = ARMED.lock().unwrap();
+        for i in 0..armed.len() {
+            let text = armed[i].0.clone();
+            let (at, kind) = text.split_once('!').map_or((text.as_str(), ""), |(at, kind)| (at, kind));
+            if at != place {
+                continue;
+            }
+            armed[i].2 += 1;
+            if armed[i].2 == armed[i].1 {
+                let error = match kind {
+                    "engine" => super::Error::Engine(format!("test fault: the engine fails at {place}")),
+                    "full" => super::Error::StorageFull(format!("test fault: the store has no room at {place}")),
+                    "timeout" => super::Error::Timeout,
+                    "deferred" => super::Error::Deferred(format!("test fault: put off at {place}")),
+                    _ => super::Error::Storage(format!("test fault: the store fails at {place}")),
+                };
+                armed.remove(i);
+                return Err(error);
+            }
         }
         Ok(())
     }
@@ -2722,11 +2731,21 @@ impl ForkDb {
     /// is stood for by a settled block that builds on it if neither
     /// changes the consensus; every other block is verified. A block whose
     /// signature does not verify is erased with the blocks of `ids` that
-    /// build on it. Returns the blocks that are settled, in order.
-    pub fn settle_signatures(&mut self, ids: &[Checksum256]) -> Vec<Checksum256> {
+    /// build on it.
+    ///
+    /// A block whose check this node could not run (the engine, a
+    /// timeout, work put off) is neither: it stays as it is, not settled,
+    /// and is the block this node could not take ([`Untaken`]), tried
+    /// again on that schedule, here and where a path is executed
+    /// ([`ForkDb::verify_path`]). Returns the blocks that are settled, in
+    /// order, up to the first such block, and then that block and what
+    /// came after it, which the caller gives again: what a header asks
+    /// for is done in the order the blocks came.
+    pub fn settle_signatures(&mut self, ids: &[Checksum256]) -> (Vec<Checksum256>, Vec<Checksum256>) {
         // Blocks that a settled block builds on without changing anything.
         let mut stood_for_by_a_child: BTreeSet<Checksum256> = BTreeSet::new();
         let mut bad: BTreeSet<Checksum256> = BTreeSet::new();
+        let mut put_off: BTreeSet<Checksum256> = BTreeSet::new();
         for id in ids.iter().rev() {
             let Some(state) = self.states.get(id) else { continue };
             let previous = state.info.header.previous;
@@ -2736,6 +2755,10 @@ impl ForkDb {
                 if quiet && stood_for_by_a_child.contains(id) {
                     log::debug!(target: "block", "{}: the producer's signature is not verified: the settled block that builds on it stands for it", block_text(&state.info.header, id));
                     self.signatures_by_link += 1;
+                } else if self.untaken_waits(id, id) {
+                    // (too soon after the last attempt)
+                    put_off.insert(*id);
+                    continue;
                 } else {
                     let signature = &self.blocks[id].block.signature;
                     if let Err(e) = store_fault_at("signature-settle")
@@ -2754,9 +2777,14 @@ impl ForkDb {
                                 self.store_failed = Some((format!("{text}: its signature was not checked"), e.to_string()));
                             }
                             // This node could not run the check: the block
-                            // goes and comes again from a peer; it is not
-                            // a rejected block.
-                            Error::Engine(_) | Error::Timeout | Error::Deferred(_) => {}
+                            // stays, not settled, and is tried again as a
+                            // block that could not be executed is.
+                            Error::Engine(_) | Error::Timeout | Error::Deferred(_) => {
+                                self.signature_checks_put_off += 1;
+                                self.note_untaken(id, id, e);
+                                put_off.insert(*id);
+                                continue;
+                            }
                             Error::Other(_) => self.last_rejected = Some((*id, e.to_string())),
                         }
                         bad.insert(*id);
@@ -2793,8 +2821,12 @@ impl ForkDb {
                 self.erase(id);
             }
         }
-        let settled: Vec<Checksum256> = ids.iter().filter(|id| !bad.contains(*id) && self.states.contains_key(*id)).copied().collect();
-        settled
+        let mut left: Vec<Checksum256> = ids.iter().filter(|id| !bad.contains(*id) && self.states.contains_key(*id)).copied().collect();
+        let again = match left.iter().position(|id| put_off.contains(id)) {
+            Some(at) => left.split_off(at),
+            None => Vec::new(),
+        };
+        (left, again)
     }
 
     // TODO (C++): run this in a separate thread and make it interruptable

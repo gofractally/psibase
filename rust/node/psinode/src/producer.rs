@@ -1136,7 +1136,9 @@ impl Node {
         if self.chain.untaken_retry_at().is_some_and(|at| at <= crate::clock::now()) {
             // (Whatever the call did, the time that has passed is not
             // asked for again: the next attempt is a wait away.)
-            let result = self.switch_fork();
+            // (with blocks whose signatures are not settled: those first,
+            // and what their headers ask for)
+            let result = if self.catch_up_unsettled.is_empty() { self.switch_fork() } else { self.execute_what_waits() };
             self.chain.untaken_retry_done();
             result?;
         }

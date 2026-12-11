@@ -1367,10 +1367,15 @@ What is promised of the log and the status for kinds 3 to 6:
   not have been pruned. If its branch becomes the best again it is
   executed as any block is, and a failure then is a new one.
 
-A block whose signature cannot be checked for one of these causes when it
-is inserted in catch-up (`settle_signatures`) is dropped without a mark,
-as one the store had no room for is: it comes again from a peer. For kind
-2 the node stops there too, and also when the store fails under the check
+A block whose signature cannot be checked for one of these causes when
+the signatures of blocks taken on their hash links are settled
+(`settle_signatures`) stays as it is, not settled, and is the block the
+node could not take (`untaken`), with that block's waits: the check is
+made again when the wait has passed and when a path through the block is
+executed, and nothing its header asks for is done before; the blocks that
+came after it wait behind it. A block the store had no room for there is
+dropped without a mark and comes again from a peer. For kind 2 the node
+stops there too, and also when the store fails under the check
 of the signature of a block as it arrives (`insert`; `block N ID: its
 signature was not checked`). At arrival the other kinds are classified
 too (`insert`): where the engine could not run the check, or it timed
@@ -1383,7 +1388,8 @@ does for a block it had no room to execute, and the block is not kept
 and not rejected. (Until this the block was not taken and the peer that
 sent it was dropped, for a failure that was the node's.) Test:
 `psinode/tests/arrival_fault.rs` (feature `crash-points`; the fault
-places `signature-arrival!engine` and `signature-arrival!full`).
+places `signature-arrival` and `signature-settle` with the kinds
+`!engine`, `!timeout`, `!deferred`, and `signature-arrival!full`).
 
 **What a C++ node takes from this:** the classification (a failure of
 its own while it executes a received block is never `invalid`), the two

@@ -928,7 +928,10 @@ impl Node {
         // disconnected for it: who sent it is not known any more.
         let unsettled = std::mem::take(&mut self.catch_up_unsettled);
         if !unsettled.is_empty() {
-            let settled = self.chain.settle_signatures(&unsettled);
+            let (settled, again) = self.chain.settle_signatures(&unsettled);
+            // (a block this node could not check, and what came after
+            // it: again at the next call, before whatever comes then)
+            self.catch_up_unsettled = again;
             for id in settled {
                 if self.chain.get_state(&id).is_none() {
                     // went with a block before it whose header was refused
