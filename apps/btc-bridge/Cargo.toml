@@ -1,0 +1,64 @@
+# The Bitcoin bridge: one Cargo workspace holding its Rust that runs on the
+# chain (service, query). Its rules that need no chain are the crate
+# btcbridge-core, in ../btc-relay/core, which the relay is built on too.
+
+[workspace]
+resolver = "2"
+members = ["service", "query"]
+
+[workspace.package]
+version = "0.29.0"
+edition = "2021"
+rust-version = "1.86"
+publish = false
+
+# The psibase crates are NOT taken from crates.io: `./build.sh` writes
+# `.cargo/config.toml`, which points each of them at a psibase checkout.
+[workspace.dependencies]
+psibase = "0.29.0"
+psibase_macros = "0.29.0"
+psibase_service = "0.29.0"
+psio = "0.1.0"
+async-graphql = "=7.0.17"
+serde = { version = "1.0.208", features = ["derive"] }
+serde_json = "1.0.120"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
+# ---------------------------------------------------------------------------
+# The package: what the TESTS install on their simulated chain, beside the
+# packages of the two apps the bridge depends on (BtcRelay, Signing). The
+# app itself is deployed as a folder (btc-bridge.app/).
+# ---------------------------------------------------------------------------
+[package]
+name = "btcbridge-pkg"
+description = "Bitcoin bridge: bitcoin in a 2-of-3 wallet, a token here, each deposit and payment proven"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+package-name = "BtcBridge"
+services = ["btcbridge"]
+
+[package.metadata.psibase.dependencies]
+BtcRelay = "0.29.0"
+Signing = "0.29.0"
+Tokens = "0.29.0"
+Events = "0.29.0"
+HttpServer = "0.29.0"
+Transact = "0.29.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+btcbridge = { path = "service" }
+btcbridge-query = { path = "query" }
+btcrelay-pkg = { path = "../btc-relay" }
+signing-pkg = { path = "../signing" }

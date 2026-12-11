@@ -1,0 +1,6 @@
+# Everything a build makes.
+/target/
+/btc-bridge.app/
+/btc-bridge.app.new/
+# Written by tools/configure.mjs: it holds a path of this computer.
+/.cargo/config.toml

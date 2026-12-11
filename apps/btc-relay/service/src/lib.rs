@@ -376,6 +376,12 @@ pub mod service {
     fn findHeader(block: String) -> Option<HeaderRow> {
         HeaderTable::read().get_index_pk().get(&block)
     }
+    /// The header at a height of the selected chain, or none.
+    #[action]
+    fn findAt(height: u32) -> Option<HeaderRow> {
+        let id = CanonicalTable::read().get_index_pk().get(&height)?.id;
+        HeaderTable::read().get_index_pk().get(&id)
+    }
     #[action]
     fn assertLive() {
         live();

@@ -1,0 +1,19 @@
+[package]
+name = "btcbridge-query"
+description = "btcbridge+1: the bridge's state, deposits, withdrawals and batches, and the explorer's lookups"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_macros.workspace = true
+psibase_service.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+btcbridge = { path = "../service" }
+btcrelay = { path = "../../btc-relay/service" }
+btcbridge-core = { path = "../../btc-relay/core" }
+signing = { path = "../../signing/service" }
