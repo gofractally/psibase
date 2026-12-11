@@ -136,6 +136,9 @@ enum Load {
     Three,
     /// A request to `idxa` alone, with a key of this many bytes.
     Key(u32),
+    /// A request to `idxa` alone whose value argument is this pointer and
+    /// this length, with these flags (`transact` has one page of memory).
+    Span(u32, u32, u32),
     /// A request to `idxforge` on thread 1, which writes to the table of
     /// failed events.
     Forge,
@@ -184,6 +187,12 @@ fn transact(load: Load) -> Vec<u8> {
         Load::Bench(_) => request(1 << 50, 3, "idxbench", (32, 2), (40, 5)),
         Load::SlowIfAction => request(0, 1, "idxroot", (32, 2), (40, 5)),
         Load::Key(len) => request(second, 3, "idxa", (1024, len), (40, 5)),
+        Load::Span(ptr, len, flags) => {
+            let call = request(second, 3, "idxa", (32, 2), (ptr, len));
+            let end = "(i32.const 0))";
+            assert!(call.ends_with(end));
+            format!("{}(i32.const {flags}))", &call[..call.len() - end.len()])
+        }
         _ => request(second, 3, "idxa", (32, 2), (40, 5)),
     };
     let (reader, reader_len) = escaped(&psio::to_pssz(&Action {
@@ -242,7 +251,7 @@ fn transact(load: Load) -> Vec<u8> {
         // node that produces stops it, after 1 ms)
         rest += "(if (i32.gt_u (call $getCurrentAction) (i32.const 1800)) (then (call $setMaxCpuTime (i64.const 1000000)) (loop $l (br $l))))\n";
         rest += "(if (i32.gt_u (call $getCurrentAction) (i32.const 800)) (then unreachable))\n";
-    } else if !matches!(load, Load::One | Load::Key(_) | Load::Forge | Load::Slow | Load::Calls | Load::Expiry | Load::Fails(_) | Load::RootValue(_) | Load::Tree(..) | Load::Rooting(_) | Load::Open | Load::Outside(_) | Load::Requests(..) | Load::Bench(_) | Load::SlowIfAction) {
+    } else if !matches!(load, Load::One | Load::Key(_) | Load::Span(..) | Load::Forge | Load::Slow | Load::Calls | Load::Expiry | Load::Fails(_) | Load::RootValue(_) | Load::Tree(..) | Load::Rooting(_) | Load::Open | Load::Outside(_) | Load::Requests(..) | Load::Bench(_) | Load::SlowIfAction) {
         // B: its key is A's event number, its value what was read
         rest += &format!("(drop {})\n", request(second, 2, "idxb", (208, 4), (200, 4)));
         if load != Load::Three {
@@ -3551,6 +3560,7 @@ fn index_refusal_vectors() {
 
     let mut text = String::new();
     let (mut calls, mut refused, mut postponed) = (0, 0, 0);
+    let mut spans = 0;
     for (at, line) in recorded.lines().enumerate() {
         let at = at + 1;
         if line.starts_with('#') || line.is_empty() {
@@ -3609,6 +3619,34 @@ fn index_refusal_vectors() {
                     assert_eq!(comment.unwrap_or(""), error, "line {at}: the error's text (PSINODE_WRITE_INDEX_VECTORS=1 writes it)");
                 }
             }
+            "span" => {
+                // The host function itself, in a transaction of a block:
+                // `transact` has one page of memory and makes the call.
+                assert_eq!(f.len(), 8, "line {at}");
+                let n = |i: usize| -> u32 { f[i].parse().unwrap_or_else(|_| panic!("line {at}, field {}", i + 1)) };
+                assert_eq!(n(1), 65536, "line {at}: the test's transact has one page");
+                assert_eq!((n(2), n(3)), (32, 2), "line {at}: the test's key");
+                let mut node = Node::new(&format!("refusal-span-{at}"), Mode::None);
+                node.produce_genesis(Load::Span(n(4), n(5), n(6)));
+                let bc = node.begin();
+                let (_, result) = bc.push_transaction(transaction(1), true, true);
+                let (applies, error) = match result {
+                    Ok(_) => ("accept", String::new()),
+                    Err(e) => ("refuse", e.to_string().lines().next().unwrap_or("").to_string()),
+                };
+                assert_eq!(applies, f[7], "line {at}: {line}\n{error}");
+                spans += 1;
+                if write {
+                    text += fields;
+                    if !error.is_empty() {
+                        text += "\t# ";
+                        text += &error;
+                    }
+                    text.push('\n');
+                } else {
+                    assert_eq!(comment.unwrap_or(""), error, "line {at}: the error's text (PSINODE_WRITE_INDEX_VECTORS=1 writes it)");
+                }
+            }
             "code" => {
                 match f[1] {
                     "row" => {
@@ -3651,5 +3689,6 @@ fn index_refusal_vectors() {
     }
     // (the file has every rule: see its sections)
     assert!(calls >= 140 && refused >= 60 && postponed >= 10, "{calls} calls, {refused} refused, {postponed} postponed");
+    assert!(spans >= 4, "{spans} span lines");
     println!("index-refusal-vectors: {calls} calls, {refused} refused on every node, {postponed} postponed by a producer");
 }

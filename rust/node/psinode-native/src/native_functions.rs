@@ -1696,6 +1696,10 @@ impl Host for NativeFunctions {
             "index requests can only be made by a transaction",
         )?;
         crate::index_threads::check_index_request(thread, gas, key.len, value.len, flags)?;
+        // Both spans were held to the caller's memory when the arguments
+        // were taken (`HostArg for Span`, as for every host function): the
+        // value's for a tombstone too, whose value is not read
+        // (index-refusal-vectors.txt, the `span` lines).
         let (memory, host) = cx.memory_and_host();
         let key = memory.slice(key)?;
         let value = if flags & 1 != 0 { None } else { Some(memory.slice(value)?) };
