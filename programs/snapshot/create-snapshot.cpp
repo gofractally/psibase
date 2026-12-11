@@ -228,21 +228,28 @@ void write_block_data(std::uint32_t                   chain,
                       const std::vector<Checksum256>& commit_required,
                       auto&                           stream)
 {
+   // The only rows of the node's own database (65) a file has: the data
+   // of blocks of which the file has the header. The row under exactly
+   // the key of the block's data, and only if its value is exactly the
+   // packing of a row of that block's id: the loader takes no other row
+   // of this database and refuses the file that has one.
    std::vector<char> key;
    std::vector<char> value;
    for (auto id : commit_required)
    {
       key.clear();
       psio::to_key(psibase::blockDataKey(id), key);
-      auto size =
-          raw::kvGreaterEqual(chain, DbId::nativeSubjective, key.data(), key.size(), key.size());
+      auto size = raw::kvGet(chain, DbId::nativeSubjective, key.data(), key.size());
       if (size != -1)
       {
          value.resize(size);
          raw::getResult(value.data(), value.size(), 0);
-         key.clear();
-         key.resize(raw::getKey(nullptr, 0));
-         raw::getKey(key.data(), key.size());
+         if (!psibase::isExactPssz<psibase::BlockDataRow>(value) ||
+             psio::from_pssz<psibase::BlockDataRow>(value).blockId != id)
+            psibase::abortMessage(
+                "the node's own database has, under the key of a block's data, a row that is "
+                "not the data of that block: key " +
+                psio::to_hex(key.begin(), key.end()));
          write_row(static_cast<std::uint32_t>(DbId::nativeSubjective), key, value, stream);
       }
    }
