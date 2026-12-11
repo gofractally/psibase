@@ -21,6 +21,11 @@ namespace psibase::net
    // are disjoint from block signatures.
    // message types 1-31 are used for routing messages
    // message types 32-63 are used for consensus messages
+   // message type 112 is never given out. What a node signs for a message
+   // is the byte of its type and then the message; what it signs to prove
+   // a candidate's key (psibase/candidateKey.hpp) begins with the byte 112
+   // (the 'p' of its tag). While no message has that type, no proof of a
+   // key is a signed message and no signed message is such a proof.
    // The first message of a connection: the protocol version and the form
    // the node takes blocks in (doc/consensus/block-sections.md, sections 4
    // and 12)

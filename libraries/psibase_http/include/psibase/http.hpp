@@ -68,6 +68,16 @@ namespace psibase::http
 
    using get_pkcs11_tokens_t = std::function<void(generic_json_callback)>;
 
+   // The answer of a call that chooses its status: the JSON body of a 200,
+   // or another status with the reason as text
+   struct status_json_result
+   {
+      unsigned          status = 200;
+      std::vector<char> body;
+   };
+   using status_json_callback = std::function<void(status_json_result)>;
+   using status_json_t        = std::function<void(std::vector<char>, status_json_callback)>;
+
    struct http_status
    {
       std::optional<bool> slow;
@@ -273,6 +283,10 @@ namespace psibase::http
       get_config_t        get_metrics       = {};
       get_config_t        get_keys          = {};
       generic_json_t      new_key           = {};
+      // POST /native/admin/keys/prove: the proof that this node holds the
+      // key of a claim (psibase/proveKey.hpp). Null: the target is not
+      // found.
+      status_json_t       prove_key         = {};
       unlock_keyring_t    unlock_keyring    = {};
       lock_keyring_t      lock_keyring      = {};
       get_pkcs11_tokens_t get_pkcs11_tokens = {};
