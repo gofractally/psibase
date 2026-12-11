@@ -205,6 +205,19 @@ if(vm_default_engine STREQUAL "WASMTIME")
     target_link_libraries(ServiceDebugTests psibase Catch2::Catch2WithMain Threads::Threads)
     add_test(NAME ServiceDebugTests COMMAND ServiceDebugTests)
     set_tests_properties(ServiceDebugTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
+
+    # Gas (INDEX-THREADS.md, "Gas is the engine's count of operators"): the
+    # node's engine against the vectors the Rust node writes from its own,
+    # and a service run by the node with the gas it is given. Only wasmtime
+    # counts gas.
+    add_executable(GasVectorsTests GasVectorsTests.cpp)
+    target_compile_definitions(GasVectorsTests PRIVATE
+        PSIBASE_GAS_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psizam/tests/engine-data/gas-vectors.txt"
+        PSIBASE_PSIZAM_DEBUG_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-debug-service.wasm")
+    target_link_directories(GasVectorsTests PRIVATE ${ICU_LIBRARY_DIR})
+    target_link_libraries(GasVectorsTests psibase Catch2::Catch2WithMain Threads::Threads)
+    add_test(NAME GasVectorsTests COMMAND GasVectorsTests)
+    set_tests_properties(GasVectorsTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
 endif()
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)

@@ -47,4 +47,12 @@ namespace psibase::vm_wasmtime
    // below its own frames: a service entered from it runs on the caller's
    // native stack.
    inline constexpr std::uint64_t serviceNativeStackBytes = std::uint64_t(256) << 20;
+
+   // The options of the node's service engines (ExecutionContextWasmtime.cpp),
+   // for a test that holds the engine itself to vectors and so makes one of
+   // its own. `metered`: the engine counts gas (WasmCache::metered).
+   psizam::wasmtime::engine_options serviceEngineOptions(psizam::wasmtime::float_profile profile,
+                                                         bool                            debug,
+                                                         bool                            pooled,
+                                                         bool                            metered);
 }  // namespace psibase::vm_wasmtime
