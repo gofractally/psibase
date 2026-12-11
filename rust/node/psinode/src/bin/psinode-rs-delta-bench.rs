@@ -9,11 +9,12 @@
 //!
 //!   psinode-rs-delta-bench --source NODE-DIR --work DIR --mode MODE
 //!       [--sync none|flush|full] [--artifacts DIR] [--make-deltas]
-//!       [--batch N] [--csv FILE] [--ranges A-B,C-D,...]
+//!       [--batch N] [--csv FILE] [--ranges A-B,C-D,...] [--without-proofs]
 //!
 //! | Mode | |
 //! |---|---|
 //! | `replay` | Every block is run as a received block is (`ForkDb`, one block at a time, its state stored and made the head): the producer's signature, the proofs of the transactions, the transactions, the close. `--make-deltas`: with the state delta service, as a node has it |
+//! | `replay --without-proofs`, `replay-run --without-proofs` | The same with every block given without its proofs section to a context that takes the producers' word for the proofs of the transactions (what a node started with `--block-proofs none` does, doc/consensus/block-sections.md): no signature of a transaction is verified; the producer's signature of the block still is. The store is one no producer may run on; here it is thrown away |
 //! | `replay-run` | The same blocks given to `ForkDb` as a peer that is behind gets them, in runs (catch-up): the total only |
 //! | `set` | The chain's delta sets are made first (not timed; `--fan-out`, `--lowest-level`, `--rate`, as `psinode-rs-delta-merge`). Then, timed: the deltas of the last set, each chunk hashed and each file's id checked against the set, applied in one transaction (`state_deltas::apply_set`); then the block deltas after the checkpoint as in `deltas` |
 //! | `deltas` | Every delta applied (`state_deltas::apply_block_deltas`), `--batch` of them to a publication of the store, each checked against the header after it |
@@ -50,6 +51,7 @@ fn main() {
     let mut sync = Durability::None;
     let mut artifacts: Option<PathBuf> = None;
     let mut make_deltas = false;
+    let mut without_proofs = false;
     let mut batch = 1usize;
     let mut csv: Option<PathBuf> = None;
     let mut ranges: Vec<(u32, u32)> = Vec::new();
@@ -71,6 +73,7 @@ fn main() {
             }
             "--artifacts" => artifacts = Some(PathBuf::from(value())),
             "--make-deltas" => make_deltas = true,
+            "--without-proofs" => without_proofs = true,
             "--batch" => batch = value().parse().unwrap_or_else(|_| fail("--batch")),
             "--csv" => csv = Some(PathBuf::from(value())),
             "--fan-out" => params.fan_out = value().parse().unwrap_or_else(|_| fail("--fan-out")),
@@ -127,6 +130,12 @@ fn main() {
     let started = Instant::now();
     match mode.as_str() {
         "replay" | "replay-run" => {
+            if without_proofs {
+                system_context.trust_producers_for_transaction_proofs();
+                for (block, _, _) in chain.iter_mut() {
+                    block.block.proofs = None;
+                }
+            }
             let mut db = ForkDb::new(system_context.clone()).unwrap_or_else(|e| fail(e));
             db.set_term(u32::MAX - 1);
             let run = mode == "replay-run";
@@ -273,7 +282,7 @@ fn main() {
     if ranges.is_empty() {
         ranges.push((first, last));
     }
-    println!("mode {mode}{} sync {sync:?} batch {batch}; wall {:.3} s, closing the store {:.3} s", if make_deltas { " +deltas" } else { "" }, wall.as_secs_f64(), closing.as_secs_f64());
+    println!("mode {mode}{}{} sync {sync:?} batch {batch}; wall {:.3} s, closing the store {:.3} s", if make_deltas { " +deltas" } else { "" }, if without_proofs { " without proofs" } else { "" }, wall.as_secs_f64(), closing.as_secs_f64());
     if let Some(totals) = delta_totals {
         println!(
             "state deltas made: {} blocks, {} bytes; the delta thread worked {:.3} s; the executing thread waited for it {:.3} s",
