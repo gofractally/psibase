@@ -1,5 +1,5 @@
 //! Only evidence binding, committee progression and bounded root storage execute
-//! sequentially. BLS, SSZ, RLP and MPT are verified by verify-eth proofs first.
+//! sequentially. BLS, SSZ, RLP and MPT are verified by the validator (ethrelay+255) first.
 use ethrelay_core as eth;
 use psibase::*;
 #[psibase::service_tables]
@@ -77,6 +77,10 @@ pub fn live() -> Relay {
 }
 /// Proofs establish this commitment before objective execution. A proof may be
 /// replayed as evidence; application state still controls whether facts apply.
+/// The validator's account: this account's sub-account 255.
+pub fn validator() -> AccountNumber {
+    AccountNumber::from_exact(eth::VALIDATOR).unwrap()
+}
 pub fn evidence(fact_json: &str) -> eth::Fact {
     assert!(fact_json.len() <= 32768, "Ethereum fact size limit");
     let fact: eth::Fact = serde_json::from_str(fact_json).expect("Invalid Ethereum fact");
@@ -85,7 +89,7 @@ pub fn evidence(fact_json: &str) -> eth::Fact {
     assert!(
         trx.claims
             .iter()
-            .any(|c| c.service == account!("verify-eth") && c.rawData.as_slice() == expected),
+            .any(|c| c.service == validator() && c.rawData.as_slice() == expected),
         "Missing verified Ethereum evidence claim"
     );
     fact
@@ -297,3 +301,6 @@ pub mod service {
         config()
     }
 }
+
+#[cfg(test)]
+mod tests;
