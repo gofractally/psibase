@@ -3457,6 +3457,17 @@ impl ApiHandler for Tokens {
         Ok(units.to_string())
     }
 
+    async fn first_fuel(&self, token: u32) -> Result<String> {
+        let app = calling_app()?;
+        if app != logic::RESOURCE_APP {
+            return Err(Error::new("an account's first fuel is told to the network's resource app only"));
+        }
+        signed_in()?;
+        let user = host::user();
+        let answer = host::query(logic::first_fuel_query(&user, token)?).await?;
+        Ok(logic::first_fuel_from_json(&answer, &user, token)?.map_or(String::new(), |units| units.to_string()))
+    }
+
     async fn accept_into(&self, tx: u64, token: u32, back: String) -> Result<String> {
         // Who asks is the broker's word, as for a payment. The acceptance
         // is the signed-in account's own: there is no argument for whose.
