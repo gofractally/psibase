@@ -188,7 +188,7 @@ const ownTab = (href: string) => {
  */
 const openFor = (asker: string, app: string, path: string | undefined) => {
     if (isListed(app)) return show(app, path, true);
-    if (storeOn === true && carry && !storeAskedOf.has(app)) {
+    if (carry && !storeAskedOf.has(app)) {
         storeAskedOf.add(app);
         const as = who;
         const then = () => void (who === as && active === asker && show(app, path, true));
