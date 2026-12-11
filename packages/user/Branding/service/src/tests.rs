@@ -28,6 +28,32 @@ mod tests {
         Ok(())
     }
 
+    /// WHETHER THE NETWORK HAS A LOGO IS ANSWERED AS DATA: a page asks
+    /// `logo` before it asks for the logo's file, which answers "not
+    /// found" on a network without one (an error in every page's console
+    /// on every load, seen 2026-12-10). Empty: none; otherwise its path
+    /// on this service's site.
+    #[psibase::test_case(packages("Branding"))]
+    fn whether_the_network_has_a_logo_is_answered_as_data(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        use psibase::services::sites::Wrapper as Sites;
+        let logo = |chain: &psibase::Chain| chain.graphql::<serde_json::Value>(Wrapper::SERVICE, "{ networkName logo }").unwrap()["data"]["logo"].clone();
+        let served = |chain: &psibase::Chain| chain.get(Wrapper::SERVICE, "/network_logo").map(|reply| reply.status).unwrap_or(0);
+        assert_eq!(logo(&chain), "");
+        assert_eq!(served(&chain), 404);
+        // (As the plugin's `set_logo` stores it: a file of this account's site.)
+        let png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        Sites::push_from(&chain, Wrapper::SERVICE).storeSys("/network_logo".to_string().into(), "image/png".into(), None, png).get()?;
+        chain.finish_block();
+        chain.start_block();
+        assert_eq!(logo(&chain), "/network_logo");
+        assert_eq!(served(&chain), 200);
+        Sites::push_from(&chain, Wrapper::SERVICE).remove("/network_logo".to_string().into()).get()?;
+        chain.finish_block();
+        chain.start_block();
+        assert_eq!(logo(&chain), "");
+        Ok(())
+    }
+
     fn publish(chain: &psibase::Chain) -> Result<(), psibase::Error> {
         Wrapper::push_from(chain, account!("alice")).publishName().get()
     }

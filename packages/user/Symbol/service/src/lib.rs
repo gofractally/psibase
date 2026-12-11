@@ -8,7 +8,6 @@ pub const PAYMENT: u8 = 16;
 
 #[psibase::service_tables]
 pub mod tables {
-    use async_graphql::{ComplexObject, SimpleObject};
     use psibase::services::diff_adjust::Wrapper as DiffAdjust;
     use psibase::services::nft::{notify, Nft as NftRecord, Wrapper as Nft, NID};
     use psibase::services::token_types::{Decimal, Quantity};
@@ -26,7 +25,7 @@ pub mod tables {
     }
 
     #[table(name = "SymbolLengthTable", index = 1)]
-    #[derive(Debug, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     #[graphql(complex)]
     pub struct SymbolLength {
         #[primary_key]
@@ -133,11 +132,14 @@ pub mod tables {
         }
     }
 
-    #[ComplexObject]
+    // What a query is told of a row beside its stored fields
+    // (`psio::graphql`, answered as pql by `symbol+1`).
+    #[psio::graphql_object(complex)]
     impl SymbolLength {
         /// The price of the moment, written with the decimal places of the
-        /// token symbols are sold for (`billingToken`).
-        pub async fn current_price(&self) -> Decimal {
+        /// token symbols are sold for (`billingToken`): a decimal number
+        /// as text.
+        pub fn current_price(&self) -> String {
             let places = tokens::Wrapper::call()
                 .getToken(SaleRow::token())
                 .map_or(0, |token| token.precision);
@@ -145,17 +147,18 @@ pub mod tables {
                 self.price(),
                 psibase::services::token_types::Precision::new(places).expect("a token's decimal places"),
             )
+            .to_string()
         }
 
         /// The token of the `tokens` service that symbols are sold for,
         /// which the price is in; 0 if this service has named none.
-        pub async fn billing_token(&self) -> u32 {
+        pub fn billing_token(&self) -> u32 {
             SaleRow::token()
         }
     }
 
     #[table(name = "SymbolTable", index = 2)]
-    #[derive(Default, Debug, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Default, Debug, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     #[graphql(complex)]
     pub struct Symbol {
         #[primary_key]
@@ -235,9 +238,9 @@ pub mod tables {
         }
     }
 
-    #[ComplexObject]
+    #[psio::graphql_object(complex)]
     impl Symbol {
-        pub async fn owner_nft(&self) -> Option<NftRecord> {
+        pub fn owner_nft(&self) -> Option<NftRecord> {
             Nft::call().getNft(self.ownerNft)
         }
     }
@@ -272,7 +275,7 @@ pub mod tables {
     /// is told (owned) and what the account alone is told (offered too)
     /// are each one range.
     #[table(name = "HeldTable", index = 5)]
-    #[derive(Debug, Clone, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, Clone, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Held {
         #[graphql(skip)]
         pub account: AccountNumber,
@@ -353,7 +356,7 @@ pub mod tables {
     /// token offers the NFT back. One symbol per token, one token per
     /// symbol.
     #[table(name = "AssignedTable", index = 3)]
-    #[derive(Debug, Clone, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Assigned {
         #[primary_key]
         pub tokenId: u32,

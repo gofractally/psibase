@@ -1,11 +1,23 @@
+//! The symbol service's queries.
+//!
+//! One GraphQL schema, served as pql and nothing else (`psibase::serve_pql`:
+//! `POST /pql`, `GET /pql-schema`). No query text is parsed here: a
+//! client's host compiles it against the published schema, and a tool that
+//! posts text to `/graphql` is answered by the node's virtual door.
+
 #[psibase::service(name = "symbol+1")]
 #[allow(non_snake_case)]
 mod service {
-    use async_graphql::{connection::Connection, *};
+    use psibase::pql::EventConnection;
+    use psio::graphql::Connection;
     use psibase::*;
     use serde::Deserialize;
     use serde_aux::prelude::*;
     use symbol::tables::{Assigned, Held, HeldTable, Symbol, SymbolLength};
+
+    /// What a field that can refuse answers: the refusal is the field's
+    /// error, in these words, and the field is null.
+    type Answer<T> = Result<T, String>;
 
     /// The most symbols one page of a list holds.
     const MAX_LIST: i32 = 100;
@@ -13,13 +25,11 @@ mod service {
     /// Refuses when the symbol service's record of who holds which symbol
     /// is not whole (the service was started by a version that did not
     /// keep it): an answer from it would leave symbols out without saying.
-    fn whole_record() -> async_graphql::Result<()> {
+    fn whole_record() -> Answer<()> {
         if Held::is_whole() {
             return Ok(());
         }
-        Err(async_graphql::Error::new(
-            "the symbol service on this chain was started before it kept who holds which symbol, so its record is incomplete: this needs a chain started with this version",
-        ))
+        Err("the symbol service on this chain was started before it kept who holds which symbol, so its record is incomplete: this needs a chain started with this version".into())
     }
 
     /// The size of a page as it is read: what was asked for, at most
@@ -32,7 +42,7 @@ mod service {
     }
 
     /// What it takes to buy a symbol now.
-    #[derive(SimpleObject)]
+    #[derive(psio::GraphqlObject)]
     struct Quote {
         /// It exists already: it cannot be bought.
         taken: bool,
@@ -53,7 +63,7 @@ mod service {
     /// What is public of a token of the `tokens` service, as that
     /// service's declared `getToken` answers it: what a symbol's buyer is
     /// shown of the token it goes on, and of the token it is paid in.
-    #[derive(SimpleObject)]
+    #[derive(psio::GraphqlObject)]
     struct TokenFacts {
         id: u32,
         precision: u8,
@@ -65,7 +75,7 @@ mod service {
     }
 
     /// A symbol and the NFT that carries it.
-    #[derive(SimpleObject)]
+    #[derive(psio::GraphqlObject)]
     struct HeldSymbol {
         symbol: AccountNumber,
         nft: u32,
@@ -74,7 +84,7 @@ mod service {
         offered: bool,
     }
 
-    #[derive(Deserialize, SimpleObject)]
+    #[derive(Deserialize, psio::GraphqlObject)]
     #[graphql(complex)]
     struct SymbolEvent {
         symbol: AccountNumber,
@@ -84,9 +94,9 @@ mod service {
         action: u8,
     }
 
-    #[ComplexObject]
+    #[psio::graphql_object(complex)]
     impl SymbolEvent {
-        pub async fn action(&self) -> String {
+        pub fn action(&self) -> String {
             match self.action {
                 symbol::service::CREATED => "created".to_string(),
                 _ => "unknown".to_string(),
@@ -100,15 +110,18 @@ mod service {
         user: Option<AccountNumber>,
     }
 
-    #[Object]
+    // The query root, on psio's engine alone: each method is a field
+    // (named in camelCase), its parameters the field's arguments, an `Err`
+    // the field's error.
+    #[psio::graphql_object]
     impl Query {
         /// Fetch price information according to symbol length
-        async fn symbol_length(&self, length: u8) -> Option<SymbolLength> {
+        fn symbol_length(&self, length: u8) -> Option<SymbolLength> {
             SymbolLength::get(length)
         }
 
         /// Fetch symbol information, returns null if it does not exist
-        async fn symbol(&self, symbol: String) -> Option<Symbol> {
+        fn symbol(&self, symbol: String) -> Option<Symbol> {
             Symbol::get(symbol.parse().unwrap())
         }
 
@@ -125,14 +138,14 @@ mod service {
         ///
         /// Read from the symbol service's own record of who holds which
         /// symbol, one range of it: no symbol but the account's is read.
-        async fn free_symbols(
+        fn free_symbols(
             &self,
             user: AccountNumber,
             first: Option<i32>,
             last: Option<i32>,
             before: Option<String>,
             after: Option<String>,
-        ) -> async_graphql::Result<Connection<RawKey, Held>> {
+        ) -> Answer<Connection<Held>> {
             whole_record()?;
             let (first, last) = page_size(first, last);
             let table = HeldTable::with_service(symbol::SERVICE);
@@ -142,16 +155,14 @@ mod service {
                     .last(last)
                     .before(before)
                     .after(after)
-                    .query()
-                    .await
+                    .pql()
             } else {
                 TableQuery::subindex::<AccountNumber>(table.get_index_pk(), &(user, false))
                     .first(first)
                     .last(last)
                     .before(before)
                     .after(after)
-                    .query()
-                    .await
+                    .pql()
             }
         }
 
@@ -159,7 +170,7 @@ mod service {
         /// it on a token; null otherwise. Told as `freeSymbols` is: a
         /// symbol `user` owns to anybody, one offered to `user` to
         /// `user`'s own session.
-        async fn free_symbol(&self, user: AccountNumber, symbol: AccountNumber) -> async_graphql::Result<Option<Held>> {
+        fn free_symbol(&self, user: AccountNumber, symbol: AccountNumber) -> Answer<Option<Held>> {
             whole_record()?;
             let table = HeldTable::with_service(symbol::SERVICE);
             let rows = table.get_index_pk();
@@ -170,7 +181,7 @@ mod service {
 
         /// What `symbol` would cost to buy now with `buyFor`, and whether
         /// it can be bought at all. Public.
-        async fn quote(&self, symbol: String) -> Quote {
+        fn quote(&self, symbol: String) -> Quote {
             let token = symbol::tables::SaleRow::token();
             let open = token != 0
                 && tokens::Wrapper::call()
@@ -194,7 +205,7 @@ mod service {
         /// named. Its `symbol` follows this service's `assigned` and
         /// `unassigned` events (this service's own record is read, not
         /// the token service's copy).
-        async fn token(&self, id: u32) -> Option<TokenFacts> {
+        fn token(&self, id: u32) -> Option<TokenFacts> {
             let row = tokens::Wrapper::call().getToken(id)?;
             Some(TokenFacts {
                 id: row.id,
@@ -206,7 +217,7 @@ mod service {
 
         /// The symbol on a token of the `tokens` service, with the NFT
         /// the symbol service holds for it; null if the token has none.
-        async fn assigned(&self, token_id: u32) -> Option<HeldSymbol> {
+        fn assigned(&self, token_id: u32) -> Option<HeldSymbol> {
             let row = Assigned::of_token(token_id)?;
             let symbol = Symbol::get(row.symbolId)?;
             Some(HeldSymbol { symbol: symbol.symbolId, nft: symbol.ownerNft, offered: false })
@@ -215,7 +226,7 @@ mod service {
         /// Returns a paginated subset of all historical events (that haven't yet been pruned
         /// from this node) related to symbol creation and mapping. Can be filtered by symbol
         /// and/or actor.
-        async fn symbol_events(
+        fn symbol_events(
             &self,
             symbol: Option<AccountNumber>,
             actor: Option<AccountNumber>,
@@ -223,7 +234,7 @@ mod service {
             last: Option<i32>,
             before: Option<String>,
             after: Option<String>,
-        ) -> async_graphql::Result<EventConnection<SymbolEvent>> {
+        ) -> Answer<EventConnection<SymbolEvent>> {
             let mut query = EventQuery::new("history.symbol.symEvent");
 
             // Build conditions if filters are provided
@@ -249,7 +260,7 @@ mod service {
                 .last(last)
                 .before(before)
                 .after(after)
-                .query()
+                .pql()
         }
     }
 
@@ -282,10 +293,8 @@ mod service {
         .then_some(user)
         .flatten();
 
-        // Services graphql queries
-        None.or_else(|| serve_graphql(&request, Query { user }))
-            // Serves a GraphiQL UI interface at the /graphiql endpoint
-            .or_else(|| serve_graphiql(&request))
+        // `POST /pql` and `GET /pql-schema`: the whole of what is served.
+        serve_pql(&request, &Query { user })
     }
 }
 

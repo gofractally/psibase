@@ -247,6 +247,17 @@ fn a_symbol_is_bought_in_the_networks_token_and_put_on_a_token(chain: psibase::C
     // payments in that token.
     assert!(refusal(a.buyFor(mine, cfe, 5000.into())).contains("not for sale"));
     Wrapper::push_from(&chain, Wrapper::SERVICE).sellLength(3, 5000.into(), 24, 5000.into()).get()?;
+    // The length as a query tells it, as pql and as text through the node:
+    // its price is a decimal number, as text, in the sale token's places.
+    chain.finish_block();
+    chain.start_block();
+    let length = asked_both_ways(&chain, None, "{ symbolLength(length: 3) { symbolLength priceNftId currentPrice billingToken } }");
+    assert!(length.get("errors").is_none(), "{length}");
+    let length = &length["data"]["symbolLength"];
+    assert_eq!(length["symbolLength"], 3, "{length}");
+    assert!(length["priceNftId"].as_u64().is_some_and(|nft| nft > 0) && length["billingToken"].as_u64().is_some_and(|token| token > 0), "{length}");
+    let price = length["currentPrice"].as_str().unwrap_or_else(|| panic!("{length}"));
+    assert!(price.parse::<f64>().is_ok_and(|price| price > 0.0), "{length}");
     // With a length priced in it, the token cannot be changed: its price
     // is an amount of that token. Naming the same token is still nothing.
     assert!(refusal(own.setSaleToken(mine)).contains("priced in token #"));
@@ -632,5 +643,140 @@ fn a_symbol_on_offer_is_listed_for_the_account_it_is_offered_to(chain: psibase::
     for asker in [Some(alice), Some(bob), None] {
         assert_eq!(listed(asker, Wrapper::SERVICE, "")?, owned, "{asker:?}");
     }
+    Ok(())
+}
+
+/// One request of the query service's pql doors, with `login` (empty: as
+/// nobody): the reply's bytes.
+fn pql_door(chain: &Chain, login: &str, post: psio::graphql::Post) -> Result<Vec<u8>, String> {
+    let service = account!("symbol");
+    let reply = match post {
+        psio::graphql::Post::Schema => chain.get_auth(service, "/pql-schema", login),
+        psio::graphql::Post::Query(body) => chain.post_auth(service, "/pql", HttpBody { contentType: "application/octet-stream".into(), body: body.to_vec().into() }, login),
+    }
+    .map_err(|error| error.to_string())?;
+    if reply.status != 200 {
+        return Err(format!("status {}: {}", reply.status, String::from_utf8_lossy(&reply.body)));
+    }
+    Ok(reply.body.to_vec())
+}
+
+/// A query as `user` (nobody, for `None`), sent as pql, the only form the
+/// query service takes (psio's client compiles the text against the schema
+/// the service publishes and reads the pssz answer); and the same text
+/// POSTed to `/graphql`, which the node's virtual door answers by asking
+/// `/pql`. The two replies must be the same, word for word.
+fn asked_both_ways(chain: &Chain, user: Option<AccountNumber>, query: &str) -> serde_json::Value {
+    let login = user.map(|user| chain.login(user, account!("symbol")).unwrap()).unwrap_or_default();
+    let handlers = psibase::schema_handlers();
+    let answer = psio::graphql::Client::plain_json()
+        .graphql::<String>(query, &psio::graphql::Variables::new(), Some(&handlers), |post| pql_door(chain, &login, post))
+        .unwrap_or_else(|error| panic!("{query}: {error}"));
+    let compiled: serde_json::Value = serde_json::from_str(&answer).unwrap_or_else(|error| panic!("{query}: {error}: {answer}"));
+    let as_text: serde_json::Value = chain.graphql_auth(account!("symbol"), query, &login).unwrap_or_else(|error| panic!("{query}: {error}"));
+    assert_eq!(as_text, compiled, "{query}");
+    compiled
+}
+
+/// The query service answers pql and nothing else: every query its plugin,
+/// its pages and other tools ask is answered from `/pql`, and the same
+/// text sent to `/graphql` gets the same answer through the node's virtual
+/// door. The service has no GraphQL code of its own.
+#[psibase::test_case(packages("Symbol"))]
+fn every_query_is_answered_as_pql_and_as_text_through_the_node(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    let (abc, own, zed) = (account!("abc"), account!("own"), account!("zed"));
+    chain.new_account(alice)?;
+    chain.new_account(bob)?;
+    for symbol in [zed, abc, own] {
+        Wrapper::push_from(&chain, Wrapper::SERVICE).admin_create(symbol, alice).get()?;
+    }
+    let nft_of = |symbol: AccountNumber| Wrapper::push(&chain).getSymbol(symbol).get().unwrap().ownerNft;
+    nft::Wrapper::push_from(&chain, alice).debit(nft_of(own), "".into()).get()?;
+    chain.finish_block();
+    chain.start_block();
+
+    assert!(
+        chain.kv_get::<CodeRow, _>(CodeRow::DB, &psibase::code_key(account!("http+2"))).unwrap().is_some_and(|row| row.codeHash != [0u8; 32]),
+        "this test needs an http package with the virtual /graphql (http+2)"
+    );
+    let data = |user: Option<AccountNumber>, query: &str| {
+        let reply = asked_both_ways(&chain, user, query);
+        assert!(reply.get("errors").is_none(), "{query}: {reply}");
+        reply["data"].clone()
+    };
+
+    // The plugins' and the pages' queries, as they write them.
+    let list = r#"query { freeSymbols(user: "alice", first: 100) { edges { node { symbol nft offered } cursor } pageInfo { hasNextPage hasPreviousPage } } }"#;
+    let hers = data(Some(alice), list);
+    let edges = hers["freeSymbols"]["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 3, "{hers}");
+    assert_eq!(edges[0]["node"], serde_json::json!({ "symbol": "own", "nft": nft_of(own), "offered": false }));
+    assert_eq!(hers["freeSymbols"]["pageInfo"], serde_json::json!({ "hasNextPage": false, "hasPreviousPage": false }));
+    // A cursor is the row's key, in hex.
+    let cursor = edges[0]["cursor"].as_str().unwrap();
+    assert!(!cursor.is_empty() && cursor.bytes().all(|b| b.is_ascii_hexdigit()), "{cursor}");
+    // Anybody else is told what she owns only.
+    assert_eq!(data(Some(bob), list)["freeSymbols"]["edges"].as_array().unwrap().len(), 1);
+    assert_eq!(data(None, list)["freeSymbols"]["edges"].as_array().unwrap().len(), 1);
+
+    // Pages: forward from a cursor, and back from the end.
+    let page = data(Some(alice), r#"{ freeSymbols(user: "alice", first: 2) { edges { cursor node { symbol } } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } } }"#)["freeSymbols"].clone();
+    assert_eq!((page["edges"].as_array().unwrap().len(), &page["pageInfo"]["hasNextPage"], &page["pageInfo"]["hasPreviousPage"]), (2, &serde_json::json!(true), &serde_json::json!(false)));
+    assert_eq!(page["pageInfo"]["startCursor"], cursor);
+    let end = page["pageInfo"]["endCursor"].as_str().unwrap();
+    let rest = data(Some(alice), &format!(r#"{{ freeSymbols(user: "alice", first: 2, after: "{end}") {{ edges {{ node {{ symbol offered }} }} pageInfo {{ hasNextPage hasPreviousPage }} }} }}"#))["freeSymbols"].clone();
+    assert_eq!(rest["edges"].as_array().unwrap().len(), 1, "{rest}");
+    assert_eq!(rest["pageInfo"], serde_json::json!({ "hasNextPage": false, "hasPreviousPage": true }));
+    let last = data(Some(alice), r#"{ freeSymbols(user: "alice", last: 1) { edges { node { symbol } } pageInfo { hasNextPage hasPreviousPage } } }"#)["freeSymbols"].clone();
+    assert_eq!(last["edges"][0]["node"], rest["edges"][0]["node"].as_object().map(|node| serde_json::json!({ "symbol": node["symbol"] })).unwrap());
+    assert_eq!(last["pageInfo"], serde_json::json!({ "hasNextPage": false, "hasPreviousPage": true }));
+    let before = data(Some(alice), &format!(r#"{{ freeSymbols(user: "alice", last: 5, before: "{end}") {{ edges {{ cursor }} }} }}"#));
+    assert_eq!(before["freeSymbols"]["edges"], serde_json::json!([{ "cursor": cursor }]));
+    // What is not a cursor, and a page of a negative size, are refused.
+    for bad in [r#"{ freeSymbols(user: "alice", after: "nope") { edges { cursor } } }"#, r#"{ freeSymbols(user: "alice", first: -1) { edges { cursor } } }"#] {
+        let refused = asked_both_ways(&chain, Some(alice), bad);
+        assert!(refused["errors"][0]["message"].is_string() && refused["data"]["freeSymbols"].is_null(), "{bad}: {refused}");
+    }
+
+    let one = data(Some(alice), r#"query { freeSymbol(user: "alice", symbol: "abc") { symbol nft offered } }"#);
+    assert_eq!(one["freeSymbol"], serde_json::json!({ "symbol": "abc", "nft": nft_of(abc), "offered": true }));
+    assert!(data(Some(bob), r#"query { freeSymbol(user: "alice", symbol: "abc") { symbol nft offered } }"#)["freeSymbol"].is_null());
+
+    let quote = data(None, r#"query { quote(symbol: "abc") { taken onSale price token open } }"#);
+    assert_eq!(quote["quote"]["taken"], true, "{quote}");
+    assert!(quote["quote"]["price"].is_string() && quote["quote"]["token"].is_u64(), "{quote}");
+    let free = data(None, r#"query { quote(symbol: "qqq") { taken onSale price token open } }"#);
+    assert_eq!(free["quote"]["taken"], false, "{free}");
+
+    assert!(data(None, "query { assigned(tokenId: 1) { symbol nft offered } }")["assigned"].is_null());
+    assert!(data(None, "query { token(id: 9999) { precision issuer symbol } }")["token"].is_null());
+
+    // What other tools ask: a symbol with its NFT, a length with its
+    // price (a decimal number as text), and the stored history.
+    let symbol = data(None, r#"{ symbol(symbol: "own") { symbolId ownerNft { id issuer owner } } }"#);
+    assert_eq!(symbol["symbol"], serde_json::json!({ "symbolId": "own", "ownerNft": { "id": nft_of(own), "issuer": "symbol", "owner": "alice" } }));
+    assert!(data(None, r#"{ symbol(symbol: "nosuch") { symbolId } }"#)["symbol"].is_null());
+    // (A length that is for sale, with its price: asked where one is
+    // sold, in `a_symbol_is_bought_in_the_networks_token_and_put_on_a_token`.)
+    assert!(data(None, "{ symbolLength(length: 200) { symbolLength } }")["symbolLength"].is_null());
+
+    let events = data(None, r#"{ symbolEvents(symbol: "abc", last: 5) { edges { cursor node { block { blockNum blockTime } symbol actor action } } pageInfo { hasPreviousPage hasNextPage } } }"#);
+    let rows = events["symbolEvents"]["edges"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{events}");
+    assert_eq!((&rows[0]["node"]["symbol"], &rows[0]["node"]["action"]), (&serde_json::json!("abc"), &serde_json::json!("created")), "{events}");
+    assert!(rows[0]["cursor"].as_str().is_some_and(|cursor| cursor.parse::<u64>().is_ok()) && rows[0]["node"]["block"]["blockTime"].is_string(), "{events}");
+    let all = data(None, "{ symbolEvents(first: 2) { edges { node { symbol } } pageInfo { hasNextPage } } }");
+    assert_eq!((all["symbolEvents"]["edges"].as_array().unwrap().len(), &all["symbolEvents"]["pageInfo"]["hasNextPage"]), (2, &serde_json::json!(true)), "{all}");
+
+    // The doors: the schema and pql, and nothing of GraphQL of its own.
+    let schema = chain.get(Wrapper::SERVICE, "/pql-schema")?;
+    assert_eq!((schema.status, schema.contentType.as_str()), (200, "application/octet-stream"));
+    let sdl = String::from_utf8_lossy(&chain.get(Wrapper::SERVICE, "/graphql")?.body).to_string();
+    for field in ["symbolLength(", "symbol(", "freeSymbols(", "freeSymbol(", "quote(", "token(", "assigned(", "symbolEvents(", "type HeldConnection", "type SymbolEventWithBlockContextConnection"] {
+        assert!(sdl.contains(field), "{field}: {sdl}");
+    }
+    let graphiql = chain.get(Wrapper::SERVICE, "/graphiql.html")?;
+    assert!(graphiql.status != 200 || !String::from_utf8_lossy(&graphiql.body).contains("GraphiQL"), "no GraphiQL page is served");
     Ok(())
 }
