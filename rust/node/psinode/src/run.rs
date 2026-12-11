@@ -84,6 +84,10 @@ pub enum Exit {
     LinkGone,
     /// A write was refused because the store is full (`storage_full.rs`).
     StorageFull,
+    /// The store failed under a block the node was executing, and not for
+    /// lack of room (`ForkDb::store_failed`): a node with a bad disk
+    /// stops.
+    StoreFailed,
     /// The merge thread ended by itself: without it the node makes no
     /// delta set, commits to none and removes no file.
     MergeThreadStopped,
@@ -419,6 +423,31 @@ fn note_block_refused_for_space(node: &Node, storage_full: &crate::storage_full:
     }
 }
 
+/// The line for a store that failed under a block (an I/O error, a
+/// damaged file; not a full store). `what`: "block N ID: not executed",
+/// "block N: not produced".
+pub fn store_failed_message(what: &str, why: &str) -> String {
+    format!("The store failed ({why}); {what}. Stopping: a node whose store fails does not go on.")
+}
+
+/// The node's last line after such a stop.
+pub const STORE_FAILED: &str = "Stopped because the store failed while a block was executed; see the error above";
+
+/// A block the fork database did not execute because the store failed
+/// under it stops the node, as one it had no room for does
+/// (`note_block_refused_for_space`): the loop is left at once, everything
+/// is stopped in order, the store is closed, and the exit status is 1.
+/// Says so once, at severity `critical`.
+fn store_failed(node: &Node, said: &mut bool) -> bool {
+    let Some((what, why)) = node.chain.store_failed() else {
+        return false;
+    };
+    if !std::mem::replace(said, true) {
+        crate::logging::critical("psinode", &store_failed_message(what, why));
+    }
+    true
+}
+
 async fn event_loop(
     node: &mut Node,
     settings: &Settings,
@@ -537,6 +566,7 @@ async fn event_loop(
     usage_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut usage_prepare: Option<tokio::task::JoinHandle<usize>> = None;
     let mut usage_writing = false;
+    let mut store_failure_said = false;
 
     let exit = loop {
         // A deadline that has passed is looked at here, against the clock,
@@ -650,6 +680,9 @@ async fn event_loop(
             log::error!(target: "psinode", "Stopping: the merge thread has stopped, and a node does not run without it: {e}");
             break Exit::MergeThreadStopped;
         }
+        if store_failed(node, &mut store_failure_said) {
+            break Exit::StoreFailed;
+        }
         publish_health(node);
         if let Some(http) = &http {
             if http.shutdown_requested() {
@@ -737,6 +770,11 @@ async fn event_loop(
         }
         if storage_full.seen() {
             break Exit::StorageFull;
+        }
+        // (at the end of the turn in which the block was tried: nothing
+        // else is handled first)
+        if store_failed(node, &mut store_failure_said) {
+            break Exit::StoreFailed;
         }
         if settings
             .stop_at_block
@@ -1330,6 +1368,10 @@ fn run_node(
         Exit::LinkGone => 1,
         // (the line is `Watch::finish`'s, after the store's last writes)
         Exit::StorageFull => 1,
+        Exit::StoreFailed => {
+            crate::logging::critical("psinode", STORE_FAILED);
+            1
+        }
         Exit::MergeThreadStopped => 1,
     };
     // C++ `reportModules`

@@ -1227,6 +1227,19 @@ impl Node {
         })
     }
 
+    /// Applies a block, with the error as the node's fork database is
+    /// given it.
+    fn apply_typed(&mut self, block: &Block) -> Result<Checksum256, psinode_native::error::Error> {
+        let bc = self.context(false, Some(block));
+        bc.start_block(block.clone())?;
+        bc.exec_all_in_block()?;
+        let (revision, id) = bc.write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)?;
+        self.revision = revision;
+        self.head_id = Some(id);
+        self.last_root = bc.index_result.borrow().as_ref().and_then(|(root, _)| *root);
+        Ok(id)
+    }
+
     /// Applies a block at whose start `change` was made to the chain's
     /// state (as the node, not by a transaction).
     fn apply_changing(&mut self, block: &Block, change: &dyn Fn(&BlockContext)) -> Result<Checksum256, String> {
@@ -2095,6 +2108,58 @@ fn a_failure_of_the_node_is_not_the_events() {
         assert!(error.contains("index thread 2 could not run") && error.contains("the store failed"), "{error}");
         follower.threads().storage_fails_at.set(None);
         assert_eq!(follower.apply(&block).unwrap(), id);
+        assert_eq!(follower.events(), producer.events());
+    }
+}
+
+/// What an index thread's own failure is when it reaches the chain thread
+/// (gofractally/psibase#2500): it keeps its kind. The fork database tells
+/// the kinds apart by the error's type, not by its text: no room, another
+/// error of the store, and everything else of the closed list
+/// (`fork_db.rs`, `execute_block`). The block is taken when the cause is
+/// gone.
+#[test]
+fn a_threads_failure_keeps_its_kind_through_the_join() {
+    use psinode_native::error::Error;
+    use psinode_native::index_threads::is_node_failure;
+    for mode in [Mode::Threads, Mode::Inline] {
+        let mut producer = Node::new("kind", mode);
+        let mut follower = Node::new("kind-follower", mode);
+        let (genesis_block, _) = producer.produce_genesis(Load::Standard);
+        follower.apply(&genesis_block).unwrap();
+        let (block, id) = producer.produce(1);
+        let before = follower.events();
+
+        // The store has no room under an event's write
+        follower.threads().store_full_at.set(Some(1));
+        let error = follower.apply_typed(&block).unwrap_err();
+        follower.threads().store_full_at.set(None);
+        assert!(error.is_storage_full(), "{mode:?}: {error:?}");
+        assert!(error.to_string().contains("index thread 2 could not run"), "{error}");
+
+        // The store fails otherwise (an I/O error)
+        follower.threads().storage_fails_at.set(Some(1));
+        let error = follower.apply_typed(&block).unwrap_err();
+        follower.threads().storage_fails_at.set(None);
+        assert!(matches!(error, Error::Storage(_)), "{mode:?}: {error:?}");
+        assert!(error.to_string().contains("index thread 2 could not run"), "{error}");
+
+        // The engine fails under an event
+        follower.threads().engine_fails_at.set(Some(1));
+        let error = follower.apply_typed(&block).unwrap_err();
+        follower.threads().engine_fails_at.set(None);
+        assert!(matches!(error, Error::Engine(_)), "{mode:?}: {error:?}");
+
+        // A thread cannot begin the block
+        follower.threads().begin_fails.set(true);
+        let error = follower.apply_typed(&block).unwrap_err();
+        follower.threads().begin_fails.set(false);
+        assert!(is_node_failure(&error) && !error.is_storage_full() && !matches!(error, Error::Storage(_)), "{mode:?}: {error:?}");
+        assert!(error.to_string().contains("could not run"), "{error}");
+
+        // Nothing was marked or written, and the block is taken
+        assert_eq!(follower.events(), before);
+        assert_eq!(follower.apply_typed(&block).unwrap(), id);
         assert_eq!(follower.events(), producer.events());
     }
 }

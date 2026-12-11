@@ -1229,6 +1229,53 @@ enum Executed {
     /// ([`Error::StorageFull`]), carried here by the block's failure
     /// ([`BlockFailure`]). Nothing is known about the block.
     NoRoom(Error),
+    /// The store failed under this block's own execution, and not for lack
+    /// of room ([`Error::Storage`]: an I/O error, a damaged file). Nothing
+    /// is known about the block; a node with a bad disk stops.
+    StoreFailed(Error),
+    /// This node could not run the block for another cause of its own
+    /// ([`Error::Engine`], which is also how an index thread that could
+    /// not do its work comes back, [`Error::Timeout`],
+    /// [`Error::Deferred`]). Nothing is known about the block: it is left
+    /// as it was and tried again ([`Untaken`]).
+    Untaken(Error),
+}
+
+/// A block this node could not execute for a cause that is the node's
+/// and not the store's ([`Executed::Untaken`]). It is not invalid and is
+/// not in `last_rejected`; the head stays on the block before it. It is
+/// executed again by a later `async_switch_fork`: when a block has
+/// arrived that builds on it (no sooner than [`Untaken::FIRST_WAIT`] after
+/// the last attempt), and when [`ForkDb::untaken_retry_at`] has passed,
+/// which whoever runs the fork database waits for. The waits are the
+/// block-start failure's (psinode `StartFailure`): 1 s, then twice the
+/// wait before, 60 s at most. There is no count after which the block
+/// becomes invalid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Untaken {
+    pub id: Checksum256,
+    pub block_num: BlockNum,
+    /// The error of the last attempt.
+    pub error: String,
+    /// When the first attempt failed.
+    pub since: std::time::SystemTime,
+    /// Attempts that failed, one after another.
+    pub attempts: u64,
+    /// Lines logged for them.
+    pub logged: u64,
+    first: std::time::Instant,
+    last_attempt: std::time::Instant,
+    /// The time from the last line to the next, and to the next attempt
+    /// that nothing else causes.
+    wait: std::time::Duration,
+    retry_at: std::time::Instant,
+    /// The end of the path the last attempt was made for.
+    target: Checksum256,
+}
+
+impl Untaken {
+    pub const FIRST_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+    pub const LONGEST_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 }
 
 /// C++ `ForkDb`. Block production (plan T23) is the section "Block
@@ -1282,6 +1329,10 @@ pub struct ForkDb {
     pub delta_attest_left_out: bool,
     /// For tests: starting a block fails with this error.
     pub start_block_fails: Option<String>,
+    /// For a test: the execution of a received block fails with this
+    /// error, as this node's own execution would give it.
+    #[doc(hidden)]
+    pub execute_block_fails: Option<Error>,
     /// Commits in a producer's name that came and did not verify since
     /// the last block (`delta_attest::MAX_UNVERIFIED_A_BLOCK`).
     delta_commits_unverified: Vec<(AccountNumber, u32)>,
@@ -1324,6 +1375,17 @@ pub struct ForkDb {
     /// whoever runs the fork database stops (psinode `storage_full.rs`).
     /// Read with [`ForkDb::refused_for_space`].
     refused_for_space: Option<(Checksum256, String)>,
+    /// What the store last failed under, not for lack of room
+    /// (`Error::Storage`): the execution of a received block, the check
+    /// of its signature, or the block this node was producing ("block N
+    /// ID was not executed", "block N was not produced"), and the store's
+    /// text. A received block is not invalid for it; the node does not go
+    /// on: whoever runs the fork database stops (psinode `run.rs`). Read
+    /// with [`ForkDb::store_failed`].
+    store_failed: Option<(String, String)>,
+    /// The block this node could not execute for a cause of its own, if
+    /// there is one. Read with [`ForkDb::untaken`].
+    untaken: Option<Untaken>,
     /// Counters for whoever reports on the node.
     pub blocks_executed: u64,
     /// Rust only: catch-up (see [`ForkDb::execute_fork`]). On unless a
@@ -1449,6 +1511,7 @@ impl ForkDb {
             delta_within_change_said: Vec::new(),
             delta_attest_left_out: false,
             start_block_fails: None,
+            execute_block_fails: None,
             delta_commits_unverified: Vec::new(),
             delta_attest_of_head: RefCell::new(None),
             delta_sets_known: Vec::new(),
@@ -1461,6 +1524,8 @@ impl ForkDb {
             block_id_cache: RefCell::new(BTreeMap::new()),
             last_rejected: None,
             refused_for_space: None,
+            store_failed: None,
+            untaken: None,
             blocks_executed: 0,
             catch_up: true,
             unstored: BTreeSet::new(),
@@ -2319,6 +2384,7 @@ impl ForkDb {
         };
         let started = std::time::Instant::now();
         let result: Result<BlockHeaderState> = match &self.test_executor {
+            _ if self.execute_block_fails.is_some() => Err(self.execute_block_fails.clone().expect("checked")),
             Some(executor) => executor(&prev_state, &stored.block).map(|revision| {
                 let mut state = state.clone();
                 // (a state a test made, of this block from here on: the
@@ -2367,6 +2433,12 @@ impl ForkDb {
                 }
                 self.states.get_mut(id).expect("state").revision = executed.revision.clone();
                 self.blocks_executed += 1;
+                if self.untaken.as_ref().is_some_and(|untaken| untaken.id == *id) {
+                    let untaken = self.untaken.take().expect("checked");
+                    log::info!(target: "block",
+                        "{text}: executed, after {} attempts failed in {} s. The last error was: {}",
+                        untaken.attempts, crate::clock::now().saturating_duration_since(untaken.first).as_secs(), untaken.error);
+                }
                 self.execute_time += started.elapsed();
                 if !store_revision && self.test_executor.is_none() {
                     // A block with a scheduled snapshot is kept after
@@ -2410,17 +2482,31 @@ impl ForkDb {
                 Ok(Executed::Accepted)
             }
             Err(e) => {
-                log::warn!(target: "block", "{text}: {e}");
                 // The error is this block's own (`BlockFailure::error`, or
-                // the test executor's), and whether the store had no room
-                // is its type: not a flag of the store, which a refused
+                // the test executor's), and what it says of the block is
+                // its type: not a flag of the store, which a refused
                 // write of anything else on any thread would set, and not
-                // its text, which a service can make.
-                if e.is_storage_full() {
-                    return Ok(Executed::NoRoom(e));
+                // its text, which a service can make. Every kind of the
+                // node's own failures (`index_threads::is_node_failure`,
+                // the closed list) is kept apart from a block's failure:
+                // such an error says nothing of the block.
+                match e {
+                    Error::StorageFull(_) => {
+                        log::warn!(target: "block", "{text}: {e}");
+                        Ok(Executed::NoRoom(e))
+                    }
+                    Error::Storage(_) => {
+                        log::warn!(target: "block", "{text}: {e}");
+                        Ok(Executed::StoreFailed(e))
+                    }
+                    // (logged where it is counted: `note_untaken`)
+                    Error::Engine(_) | Error::Timeout | Error::Deferred(_) => Ok(Executed::Untaken(e)),
+                    Error::Other(_) => {
+                        log::warn!(target: "block", "{text}: {e}");
+                        self.last_rejected = Some((*id, e.to_string()));
+                        Ok(Executed::Invalid)
+                    }
                 }
-                self.last_rejected = Some((*id, e.to_string()));
-                Ok(Executed::Invalid)
             }
         }
     }
@@ -2476,7 +2562,10 @@ impl ForkDb {
                         log::warn!(target: "block", "{}: {e}", block_text(&state.info.header, &id));
                         // What was to be stood for by this block or what
                         // follows it is not settled.
-                        if !e.is_storage_full() {
+                        // (Only a failure of the block's own is a
+                        // rejection: the caller keeps the node's own
+                        // failures apart, as for an execution.)
+                        if matches!(e, Error::Other(_)) {
                             self.last_rejected = Some((id, e.to_string()));
                         }
                         return Some((num, id, e));
@@ -2527,13 +2616,22 @@ impl ForkDb {
                     let signature = &self.blocks[id].block.signature;
                     if let Err(e) = validate_block_signature(&self.system_context, prev, &state.info, signature) {
                         log::warn!(target: "block", "{}: {e}", block_text(&state.info.header, id));
-                        if e.is_storage_full() {
+                        match &e {
                             // Not a bad signature: the block goes (it is
                             // not marked, and comes again from a peer) and
                             // the node is told that it has no room.
-                            self.refused_for_space = Some((*id, e.to_string()));
-                        } else {
-                            self.last_rejected = Some((*id, e.to_string()));
+                            Error::StorageFull(_) => self.refused_for_space = Some((*id, e.to_string())),
+                            // The same for a store that failed otherwise:
+                            // the node stops.
+                            Error::Storage(_) => {
+                                let text = block_text(&state.info.header, id);
+                                self.store_failed = Some((format!("{text}: its signature was not checked"), e.to_string()));
+                            }
+                            // This node could not run the check: the block
+                            // goes and comes again from a peer; it is not
+                            // a rejected block.
+                            Error::Engine(_) | Error::Timeout | Error::Deferred(_) => {}
+                            Error::Other(_) => self.last_rejected = Some((*id, e.to_string())),
                         }
                         bad.insert(*id);
                         continue;
@@ -2606,11 +2704,23 @@ impl ForkDb {
             return Ok(true);
         };
         debug_assert!(self.states[&prev].revision.is_some());
-        let path: Vec<(BlockNum, Checksum256)> = self
+        let mut path: Vec<(BlockNum, Checksum256)> = self
             .by_blocknum_index
             .range(from + 1..)
             .map(|(num, id)| (*num, *id))
             .collect();
+        // The end of the path: a block this node could not execute is
+        // tried again when the path has grown ([`Untaken`]).
+        let target = path.last().map_or(prev, |(_, id)| *id);
+        // The path ends before a block this node could not run and that
+        // it is too soon to try again: `cut` is that block's number. What
+        // is before it is executed as always, and the call ends with the
+        // head there, as the end of a slice does.
+        let mut cut: Option<BlockNum> = None;
+        if let Some(at) = path.iter().position(|(_, id)| self.untaken_waits(id, &target)) {
+            cut = Some(path[at].0);
+            path.truncate(at);
+        }
         // The last block of the path that is irreversible by the path's own
         // last header. Catch-up is for a run of them, not for the one block
         // a node at the head executes.
@@ -2637,14 +2747,32 @@ impl ForkDb {
         let last_moving = if moving >= CATCH_UP_MIN { irreversible } else { 0 };
         // Signatures (catch-up): settled for the whole path before any of
         // it is executed.
-        if let Some((num, id, error)) = self.verify_path(&prev, &path) {
-            self.by_blocknum_index.split_off(&num);
-            if error.is_storage_full() {
-                // (nothing of the path was executed: the head is as it was)
-                return Err(self.no_room(&id, error));
+        while let Some((num, id, error)) = self.verify_path(&prev, &path) {
+            // (nothing of the path was executed: the head is as it was)
+            match error {
+                Error::StorageFull(_) => {
+                    self.by_blocknum_index.split_off(&num);
+                    return Err(self.no_room(&id, error));
+                }
+                Error::Storage(_) => {
+                    self.by_blocknum_index.split_off(&num);
+                    return Err(self.store_failed_under(&id, "its signature was not checked", error));
+                }
+                // This node could not run the check: the block is left
+                // as an execution that failed so leaves it, and the path
+                // before it is settled without it.
+                Error::Engine(_) | Error::Timeout | Error::Deferred(_) => {
+                    self.note_untaken(&id, &target, error);
+                    let at = path.iter().position(|(_, on_path)| *on_path == id).expect("a block of the path");
+                    cut = Some(num);
+                    path.truncate(at);
+                }
+                Error::Other(_) => {
+                    self.by_blocknum_index.split_off(&num);
+                    self.blacklist_subtree(&id);
+                    return Ok(false);
+                }
             }
-            self.blacklist_subtree(&id);
-            return Ok(false);
         }
         let mut events: Vec<(Checksum256, Vec<crate::block_context::EmittedEvent>)> = Vec::new();
         let run = self.catch_up && self.test_executor.is_none() && path.len() > 1;
@@ -2671,6 +2799,34 @@ impl ForkDb {
             self.stream_executed = store && prev_published;
             match self.execute_block(&prev, &id, on_accept_block, store)? {
                 Executed::Accepted => {}
+                // The store failed under the block's own execution, and
+                // not for lack of room: as for no room, the block is not
+                // marked and no other fork is tried; the typed error goes
+                // back to the node, which stops (psinode `run.rs`).
+                Executed::StoreFailed(error) => {
+                    self.by_blocknum_index.split_off(&num);
+                    self.head = prev;
+                    if !prev_published {
+                        let _ = self.publish_unstored(&prev, &mut events);
+                    }
+                    return Err(self.store_failed_under(&id, "not executed", error));
+                }
+                // This node could not run the block, for a cause that is
+                // neither the block's nor the store's: the block is left
+                // as it is (not invalid, not rejected, no other fork
+                // tried) and the call ends with the head on the block
+                // before, as the end of a slice does. The node goes on;
+                // the block is tried again later ([`Untaken`]).
+                Executed::Untaken(error) => {
+                    if !prev_published {
+                        self.publish_unstored(&prev, &mut events)?;
+                    }
+                    self.by_blocknum_index.split_off(&num);
+                    self.note_untaken(&id, &target, error);
+                    self.executing = None;
+                    self.slice_end = Some(prev);
+                    return Ok(true);
+                }
                 // A block whose own execution the store refused for lack
                 // of room is not known to be a bad block: it is not marked
                 // invalid and no other fork is tried; the typed error goes
@@ -2729,7 +2885,26 @@ impl ForkDb {
             prev = id;
             prev_published = store;
         }
+        if let Some(num) = cut {
+            // The path was ended before a block that waits to be tried
+            // again: the head is the block before it.
+            if !prev_published {
+                self.publish_unstored(&prev, &mut events)?;
+            }
+            self.by_blocknum_index.split_off(&num);
+            self.executing = None;
+            self.slice_end = Some(prev);
+        }
         Ok(true)
+    }
+
+    /// The end of a call that met a block the store failed under (not for
+    /// lack of room): what failed is remembered ([`ForkDb::store_failed`])
+    /// and the error that goes back is typed ([`Error::Storage`]).
+    fn store_failed_under(&mut self, id: &Checksum256, what: &str, error: Error) -> ForkError {
+        let text = block_text(&self.states[id].info.header, id);
+        self.store_failed = Some((format!("{text}: {what}"), error.to_string()));
+        ForkError::Other(Error::Storage(format!("{text}: {what}, the store failed: {error}")))
     }
 
     /// The end of a call that met a block the store had no room for: the
@@ -2748,6 +2923,93 @@ impl ForkDb {
     /// stops.
     pub fn refused_for_space(&self) -> Option<&(Checksum256, String)> {
         self.refused_for_space.as_ref()
+    }
+
+    /// What the store last failed under (not for lack of room), and the
+    /// store's text. A received block it failed under is not invalid and
+    /// is not skipped: a node with a bad disk stops.
+    pub fn store_failed(&self) -> Option<&(String, String)> {
+        self.store_failed.as_ref()
+    }
+
+    /// The block this node could not execute for a cause of its own, while
+    /// the fork database still holds it as a block that is not invalid.
+    pub fn untaken(&self) -> Option<&Untaken> {
+        self.untaken
+            .as_ref()
+            .filter(|untaken| self.states.get(&untaken.id).is_some_and(|state| !state.invalid && state.revision.is_none()))
+    }
+
+    /// When `async_switch_fork` is to be called for [`ForkDb::untaken`]
+    /// whether or not anything else asks for it.
+    pub fn untaken_retry_at(&self) -> Option<std::time::Instant> {
+        self.untaken().map(|untaken| untaken.retry_at)
+    }
+
+    /// The caller has called `async_switch_fork` because
+    /// [`ForkDb::untaken_retry_at`] had passed. If that made no attempt
+    /// (the block is not on the best chain now), the next call is a wait
+    /// away: the time that has passed is never asked for again.
+    pub fn untaken_retry_done(&mut self) {
+        let now = crate::clock::now();
+        if let Some(untaken) = &mut self.untaken {
+            if untaken.retry_at <= now {
+                untaken.retry_at = now + untaken.wait;
+            }
+        }
+    }
+
+    /// Whether `id` is the block this node could not execute and it is
+    /// too soon to try it again for the path that ends in `target`.
+    fn untaken_waits(&self, id: &Checksum256, target: &Checksum256) -> bool {
+        let now = crate::clock::now();
+        self.untaken.as_ref().is_some_and(|untaken| {
+            untaken.id == *id
+                && now < untaken.retry_at
+                && !(untaken.target != *target && now >= untaken.last_attempt + Untaken::FIRST_WAIT)
+        })
+    }
+
+    /// Counts a failed attempt to execute `id`, and logs it at the first
+    /// and then at lengthening intervals.
+    fn note_untaken(&mut self, id: &Checksum256, target: &Checksum256, error: Error) {
+        let now = crate::clock::now();
+        let state = &self.states[id];
+        let text = block_text(&state.info.header, id);
+        let block_num = state.block_num();
+        match &mut self.untaken {
+            Some(untaken) if untaken.id == *id => {
+                untaken.error = error.to_string();
+                untaken.attempts += 1;
+                untaken.last_attempt = now;
+                untaken.target = *target;
+                if now >= untaken.retry_at {
+                    untaken.logged += 1;
+                    untaken.wait = (untaken.wait * 2).min(Untaken::LONGEST_WAIT);
+                    untaken.retry_at = now + untaken.wait;
+                    log::error!(target: "block",
+                        "{text}: not executed, this node could not run it: {error} ({} attempts failed in {} s; the block is not invalid and is tried again)",
+                        untaken.attempts, now.saturating_duration_since(untaken.first).as_secs());
+                }
+            }
+            _ => {
+                log::error!(target: "block",
+                    "{text}: not executed, this node could not run it: {error}. The block is not invalid; it is tried again when a block that builds on it arrives and at lengthening intervals");
+                self.untaken = Some(Untaken {
+                    id: *id,
+                    block_num,
+                    error: error.to_string(),
+                    since: crate::clock::system_now(),
+                    attempts: 1,
+                    logged: 1,
+                    first: now,
+                    last_attempt: now,
+                    wait: Untaken::FIRST_WAIT,
+                    retry_at: now + Untaken::FIRST_WAIT,
+                    target: *target,
+                });
+            }
+        }
     }
 
     /// Block `head` has just been published as the head: what its
@@ -3983,6 +4245,13 @@ impl ForkDb {
             Ok(state) => Some(state),
             Err(e) => {
                 log::error!(target: "chain", "{e}");
+                // The store failed under the block (on the chain thread
+                // or under an index thread's write), and not for lack of
+                // room: a node with a bad disk stops, a producer as a
+                // node that follows.
+                if matches!(e, Error::Storage(_)) {
+                    self.store_failed = Some((format!("block {}: not produced", self.head_state().block_num() + 1), e.to_string()));
+                }
                 None
             }
         }

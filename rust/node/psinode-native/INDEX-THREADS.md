@@ -1315,7 +1315,7 @@ store itself did not fail.
 | 3 | `Error::Engine` | The engine could not make an instance (the module does not link, the pool has no free slot), or it reported something that is neither a trap, a host function's failure nor a missing export (the engine's `Instantiation` and `Engine` errors) |
 | 4 | `Error::Timeout` | This node's clock. Nothing raises it for an index event: threads 1 to 3 have no watchdog |
 | 5 | `Error::Deferred` | This node's queue. Nothing raises it for an index event |
-| 6 | The thread could not begin the block at all: no context, no storage session, a thread that is gone | "index thread N could not run: ..." |
+| 6 | The thread could not begin the block at all: no context, no storage session, a thread that is gone | "index thread N could not run: ..."; it reaches the chain thread as `Error::Engine` (`index_threads::thread_failure`), as kinds 3 to 5 from a thread do |
 
 Then: the thread stops, no event is marked, no row is written, and the
 block is not valid **on this node**. A producer does not produce it. A
@@ -1331,6 +1331,58 @@ later. The same test holds each kind of storage error to the node's
 list, and the database's own refusal (`Message`) to the event's. In the
 vector file such an outcome would be the word `node`; no case has it (a
 second implementation cannot be handed a broken disk by a file).
+
+**What a node does with each kind when the block is one it received**
+([issue 2500](https://github.com/gofractally/psibase/issues/2500);
+`fork_db.rs`, `execute_block` and `execute_fork`). The rule is the same
+for a failure on the chain thread (a transaction of the block, the
+check of the block's signature in catch-up) and for one that comes back
+from an index thread: the thread's error keeps its kind through the join
+(`index_threads::thread_failure`; its text begins "index thread N could
+not run:"), and the fork database reads the kind, never the text. None of
+them marks the block invalid, puts it in `lastRejected`, or makes the
+node try another fork: nothing is known about the block.
+
+| Kind | The node |
+|---|---|
+| 1, no room | Stops, as before: the block is named in the log at severity `critical`, the run loop is left at the end of the turn, everything is stopped in order, the store is closed, exit status 1 (`psinode/src/storage_full.rs`). The block is executed after the restart with room |
+| 2, another error of the store | **Stops the same way** (the owner's rule: a node with a bad disk must stop): `The store failed (<error>); block N ID: not executed. Stopping: a node whose store fails does not go on.` at severity `critical`, then `Stopped because the store failed while a block was executed; see the error above`, exit status 1. A producer stops the same way when the store fails under the block it is making, on the chain thread or under an index thread's write (`block N: not produced`); before, it made no block and tried again at the next block time |
+| 3 to 6: the engine, the node's clock or queue, a thread that could not begin the block | **The block is left untaken.** The call ends with the head on the block before, and the node goes on (it answers peers, takes blocks that build on the untaken one into the fork database, and, if it is a producer, is one whose head is behind). The block is executed again: when a block that builds on it has arrived, a second after the last attempt at the soonest; and whether or not anything arrives, after 1 s, then 2 s, 4 s and so on, doubling up to 60 s (the schedule of a block that cannot be started, `doc/consensus/state-deltas.md`, section 1, rule 6). Never twice in one turn of the node's loop, and a call that comes sooner executes nothing. The block stays in the fork database, so it is not asked for again from peers. There is no count after which the block becomes invalid: an engine that fails every time on an admitted module is a defect of this node, to be seen in its status, not a reason to call a valid block invalid |
+
+What is promised of the log and the status for kinds 3 to 6:
+
+- the log has `block N ID: not executed, this node could not run it: <error>`
+  at the first failure and then at the lengthening intervals above, each
+  later line with `(<K> attempts failed in <S> s; the block is not invalid and is tried again)`;
+  and `block N ID: executed, after <K> attempts failed in <S> s. The last error was: <error>`
+  when it is taken;
+- the node's status (`/native/admin/rs/status`) has
+  `"blockNotExecuted": {"blockNum": N, "id": "<ID>", "error": "<the last error>", "since": <seconds since 1970 of the first failure>, "attempts": <K>}`
+  while it lasts and `"blockNotExecuted": null` otherwise; `lastRejected`
+  does not name the block.
+
+A block whose signature cannot be checked for one of these causes when it
+is inserted in catch-up (`settle_signatures`) is dropped without a mark,
+as one the store had no room for is: it comes again from a peer. For kind
+2 the node stops there too.
+
+**What a C++ node takes from this:** the classification (a failure of
+its own while it executes a received block is never `invalid`), the two
+outcomes (stop for the store, with a line that names the block; leave
+the block and try again for the rest), the retry bound (no second
+attempt in the same turn; lengthening waits of 60 s at most), and the
+status member `blockNotExecuted` with its five members. The exact
+instants and the wording of the log lines are not promised.
+
+Tests: `psinode-native/tests/fork_db_node_failure.rs` (each kind at the
+fork database; the schedule), `tests/index_threads.rs`,
+`a_threads_failure_keeps_its_kind_through_the_join` (no room, an I/O
+error, the engine, a thread that cannot begin: on threads and on the chain
+thread), and `psinode/tests/consensus_sim`,
+`cft::a_follower_that_cannot_run_a_block_leaves_it_and_takes_it_later`
+and `cft::a_follower_whose_store_fails_under_a_block_names_it_for_the_stop`.
+Not tested: the node's exit itself after a store failure (the run loop),
+the producer's stop, and the two signature paths.
 
 ### Trial runs, records and the budget (steps C and D)
 

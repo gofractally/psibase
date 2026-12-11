@@ -1113,11 +1113,21 @@ impl Node {
         // Catch-up (`blocknet::recv_block`): blocks of the past that wait
         // for more of them, or for the rest of their run.
         take(self.catch_up_deadline());
+        // A block this node could not execute for a cause of its own is
+        // tried again (`ForkDb::untaken`).
+        take(self.chain.untaken_retry_at());
         next
     }
 
     /// Runs every timer that is due.
     pub fn on_deadline(&mut self) -> ForkResult<()> {
+        if self.chain.untaken_retry_at().is_some_and(|at| at <= crate::clock::now()) {
+            // (Whatever the call did, the time that has passed is not
+            // asked for again: the next attempt is a wait away.)
+            let result = self.switch_fork();
+            self.chain.untaken_retry_done();
+            result?;
+        }
         if self.catch_up_deadline().is_some_and(|at| at <= crate::clock::now()) {
             self.execute_what_waits()?;
         }

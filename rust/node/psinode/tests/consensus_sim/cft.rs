@@ -220,3 +220,76 @@ fn a_node_that_stops_leading_reports_no_block_start_failure() {
     assert_eq!(sim.node(leader).production.start_failure, None, "{}", sim.describe());
     assert!(status(&sim).contains("\"blockStartFailure\":null"), "{}", status(&sim));
 }
+
+/// A node that follows and cannot run a block for a cause of its own
+/// (gofractally/psibase#2500) does not call the block invalid: it stays
+/// up on the block before, says so in its status, tries again when
+/// blocks arrive (a second apart at the soonest) and follows the chain
+/// when the cause is gone. The others go on without it.
+#[test]
+fn a_follower_that_cannot_run_a_block_leaves_it_and_takes_it_later() {
+    let mut sim = Sim::new(seed_or(63));
+    sim.setup(&cft(&["a", "b", "c"]));
+    sim.run_for(secs(5));
+    let follower = (0..3).find(|&i| !sim.is_leader(i)).expect("a follower");
+    let status = |sim: &Sim| psinode::status::Status::of(sim.node(follower)).json();
+    assert!(status(&sim).contains("\"blockNotExecuted\":null"), "{}", status(&sim));
+    let head = sim.nodes[follower].head().header.blockNum;
+    sim.with_node(follower, |node| {
+        node.chain.execute_block_fails = Some(psinode_native::Error::Engine("no free instance slot".into()))
+    });
+    sim.run_for(secs(20));
+    assert!(sim.nodes[follower].up(), "{}", sim.describe());
+    assert_eq!(sim.nodes[follower].head().header.blockNum, head, "{}", sim.describe());
+    let others = (0..3).filter(|&i| i != follower).map(|i| sim.nodes[i].head().header.blockNum).max().unwrap();
+    assert!(others >= head + 15, "the others go on: {}", sim.describe());
+    let untaken = sim.node(follower).chain.untaken().cloned().expect("the block is named");
+    assert_eq!(untaken.block_num, head + 1);
+    // A block a second arrives: an attempt a second at the most
+    assert!((5..=21).contains(&untaken.attempts), "{untaken:?}");
+    // lines at 0, 1, 3, 7 and 15 s
+    assert!((4..=5).contains(&untaken.logged), "{untaken:?}");
+    assert!(sim.node(follower).chain.last_rejected.is_none());
+    let since = untaken.since.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let text = status(&sim);
+    let expected = format!(
+        "\"blockNotExecuted\":{{\"blockNum\":{},\"id\":\"{}\",\"error\":\"no free instance slot\",\"since\":{since},\"attempts\":{}}}",
+        untaken.block_num,
+        untaken.id.iter().map(|byte| format!("{byte:02X}")).collect::<String>(),
+        untaken.attempts
+    );
+    assert!(text.contains(&expected), "{text}\n{expected}");
+    assert!(text.contains("\"lastRejected\":null"), "{text}");
+    // The cause goes: the node follows again
+    sim.with_node(follower, |node| node.chain.execute_block_fails = None);
+    sim.run_for(secs(5));
+    let now = (0..3).filter(|&i| i != follower).map(|i| sim.nodes[i].head().header.blockNum).max().unwrap();
+    assert!(sim.nodes[follower].head().header.blockNum + 2 >= now, "{}", sim.describe());
+    assert!(sim.node(follower).chain.untaken().is_none());
+    assert!(status(&sim).contains("\"blockNotExecuted\":null"));
+}
+
+/// The same when it is the store that failed under the block (not for
+/// lack of room): the block is not invalid, and the fork database names
+/// what failed, which is what the node stops on (`run.rs`).
+#[test]
+fn a_follower_whose_store_fails_under_a_block_names_it_for_the_stop() {
+    let mut sim = Sim::new(seed_or(64));
+    sim.setup(&cft(&["a", "b", "c"]));
+    sim.run_for(secs(5));
+    let follower = (0..3).find(|&i| !sim.is_leader(i)).expect("a follower");
+    let head = sim.nodes[follower].head().header.blockNum;
+    sim.with_node(follower, |node| {
+        node.chain.execute_block_fails = Some(psinode_native::Error::Storage("data file: input/output error".into()))
+    });
+    sim.run_for(secs(3));
+    assert_eq!(sim.nodes[follower].head().header.blockNum, head, "{}", sim.describe());
+    let (what, why) = sim.node(follower).chain.store_failed().cloned().expect("what the store failed under");
+    assert!(what.starts_with(&format!("block {} ", head + 1)) && what.ends_with(": not executed"), "{what}");
+    assert_eq!(why, "data file: input/output error");
+    assert!(sim.node(follower).chain.last_rejected.is_none() && sim.node(follower).chain.untaken().is_none());
+    assert_eq!(
+        psinode::run::store_failed_message(&what, &why),
+        format!("The store failed (data file: input/output error); {what}. Stopping: a node whose store fails does not go on.")
+    );
+}
