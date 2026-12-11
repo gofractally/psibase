@@ -192,9 +192,14 @@ fn cpp_snapshot_files_load_into_an_empty_database() {
         let state = row.state.expect("snapshot row state");
         assert_eq!(Some(state.state), footer.hash, "{name}: snapshot row checksum");
         assert_eq!(state.signatures, footer.signatures, "{name}: snapshot row signatures");
-        // The checksum of what was loaded is the signed one.
-        let checksum =
-            psinode_native::fork_db::build_state_checksum(&system_context, &chain.get_head_revision()).unwrap();
+        // The checksum of what was loaded is the signed one: the roots
+        // of the rows, and what the store names as the state delta of
+        // the head (as whoever makes a file of this database reads it).
+        let head_delta = shared.get_delta_reference(&shared.create_writer(), &head.blockId).unwrap();
+        assert!(head_delta.is_some(), "{name}: the head's entry names no state delta");
+        let checksum = psinode_native::fork_db::build_state_checksum(&system_context, &chain.get_head_revision())
+            .unwrap()
+            .with_head_delta(head_delta);
         assert_eq!(Some(checksum), footer.hash, "{name}: state checksum");
         // What the C++ `load-snapshot` left in its directory for the same
         // file (the capture's node `e`, dumped after it had served `g`):
@@ -329,7 +334,9 @@ fn corruptions() -> Vec<Corruption> {
                 file.rows.retain(|r| r.db != FOOTER);
                 None
             },
-            reason: "Snapshot is not signed",
+            // (No checksum is the reason; "not signed" is a checksum
+            // without the signatures.)
+            reason: "Snapshot does not include a checksum",
         },
         Corruption {
             name: "the header that starts the last consensus change removed",

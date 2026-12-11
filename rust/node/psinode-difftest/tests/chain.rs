@@ -267,6 +267,21 @@ fn check_native_row(name: &str, db: DbId, row: &Row) -> u16 {
             key_round_trip::<(u16, u8, u32)>(&what, k);
             assert_eq!(psio::to_key(&r.key()), *k, "{}", what);
         }
+        (DbId::Native, INDEX_CONFIG_TABLE) => {
+            let _: IndexConfigRow = round_trip(&what, v);
+            key_round_trip::<(u16, u8)>(&what, k);
+            assert_eq!(psio::to_key(&index_config_key()), *k, "{}", what);
+        }
+        (DbId::Native, DELTA_COMMIT_TABLE) => {
+            let r: DeltaCommitRow = round_trip(&what, v);
+            key_round_trip::<(u16, u8, u32, AccountNumber)>(&what, k);
+            assert_eq!(psio::to_key(&delta_commit_key(r.through, r.producer)), *k, "{}", what);
+        }
+        (DbId::Native, DELTA_ATTEST_TABLE) => {
+            let _: DeltaAttestRow = round_trip(&what, v);
+            key_round_trip::<(u16, u8)>(&what, k);
+            assert_eq!(psio::to_key(&delta_attest_key()), *k, "{}", what);
+        }
         (DbId::NativeSubjective, BLOCK_DATA_TABLE) => {
             let r: BlockDataRow = round_trip(&what, v);
             key_round_trip::<(u16, u8, Checksum256)>(&what, k);
@@ -392,7 +407,9 @@ fn state_root_matches_the_signed_checksum() {
             serviceRoot: root(DbId::Service),
             nativeRoot: root(DbId::Native),
             eventsRoots: None,
-            headDelta: None,
+            // (Not of the rows: what names the state delta of the
+            // file's block is the footer's word.)
+            headDelta: expected.headDelta,
         };
         assert_eq!(actual, expected, "{}", name);
         println!(

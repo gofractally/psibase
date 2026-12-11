@@ -157,7 +157,7 @@ fn check_file(path: &Path, totals: &mut Totals) {
         }
         if let Some(expected) = &signed {
             assert_eq!(
-                &state_checksum(&database),
+                &state_checksum(&database).with_head_delta(expected.headDelta),
                 expected,
                 "{name}: state checksum through pending changes"
             );
@@ -186,7 +186,7 @@ fn check_file(path: &Path, totals: &mut Totals) {
         );
         if let Some(expected) = &signed {
             assert_eq!(
-                &state_checksum(&database),
+                &state_checksum(&database).with_head_delta(expected.headDelta),
                 expected,
                 "{name}: state checksum"
             );

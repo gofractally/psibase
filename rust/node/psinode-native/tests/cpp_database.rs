@@ -182,7 +182,9 @@ fn check_node(capture: &Path, node: &str, snapshot: &str, mode: OpenMode) {
         rows += expected.len();
     }
     assert_eq!(
-        state_checksum(&database),
+        // (The roots are of the rows; what names the state delta of
+        // the block is the signed checksum's own word.)
+        state_checksum(&database).with_head_delta(signed.headDelta),
         signed,
         "node {node}: state checksum of the snapshot block"
     );
