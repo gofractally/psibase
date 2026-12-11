@@ -1763,7 +1763,7 @@ async fn files_upload(args: &FilesArgs) -> Result<(), anyhow::Error> {
     println!("{shown}: {} files, {} bytes, folder id {}", plan.files, plan.bytes, plan.id);
     if let Some(manifest) = &folder.manifest {
         let code: Vec<String> = manifest.code_files().into_iter().map(|(_, name)| name).collect();
-        println!("app.json: {} ({}); code files, stored where a transaction can read them: {}", manifest.name, account, if code.is_empty() { "none".to_string() } else { code.join(", ") });
+        println!("psibase.json: an app folder of {account}; code files, stored where a transaction can read them: {}", if code.is_empty() { "none".to_string() } else { code.join(", ") });
     }
     println!("to upload (nothing is sent yet): {} of {} chunks ({} of {} bytes), {} file trees, {} folders", size.chunks_sent, size.chunks, size.chunk_bytes_sent, size.chunk_bytes, size.nodes_sent, size.folders_sent);
 
@@ -1867,9 +1867,12 @@ struct AppFolder {
     path: String,
     id: String,
     manifest: psibase::app_folder::AppManifest,
-    /// (sub, name, the sha-256 of the file's bytes)
+    /// (sub, path in the folder, the sha-256 of the file's bytes)
     code: Vec<(u8, String, [u8; 32])>,
-    site_id: Option<String>,
+    /// The folder carries `server/nodelocal.wasm`.
+    node_local: bool,
+    /// The folder has a `terms-of-service.md`.
+    terms: bool,
 }
 
 /// An app folder that is in the account's files already, read from the chain.
@@ -1901,18 +1904,17 @@ async fn stored_app_folder(args: &FilesArgs, client: &mut reqwest::Client, path:
         if kind != "file" {
             return Err(anyhow!("{path}/{name} is not a file"));
         }
+        let schema = psibase::app_folder::schema_file(&name);
+        if stored_entry(api, client, account, &path, &schema).await?.is_none() {
+            return Err(anyhow!("the code file {name} has no schema beside it: the folder {path} must hold {schema}, extracted from that wasm when it was built"));
+        }
         // (Raw .wasm: the hash setCode records is the hash of the file's bytes. Compressed code, #2480, changes this line.)
         let hash: [u8; 32] = Sha256::digest(stored_bytes(api, client, &handle).await?).into();
         code.push((sub, name, hash));
     }
-    let site_id = match manifest.site_folder() {
-        Some(site) => match stored_entry(api, client, account, &path, site).await? {
-            Some((kind, handle)) if kind == "folder" => Some(handle),
-            _ => return Err(anyhow!("{APP_MANIFEST} names the site folder {site}, and the folder {path} has none")),
-        },
-        None => None,
-    };
-    Ok(AppFolder { path, id, manifest, code, site_id })
+    let node_local = stored_entry(api, client, account, &path, psibase::app_folder::NODE_LOCAL_FILE).await?.is_some();
+    let terms = stored_entry(api, client, account, &path, psibase::files_format::APP_TERMS).await?.is_some();
+    Ok(AppFolder { path, id, manifest, code, node_local, terms })
 }
 
 /// An app folder of this computer, which must be in the account's files as it is here.
@@ -1948,13 +1950,9 @@ async fn local_app_folder(args: &FilesArgs, client: &mut reqwest::Client) -> Res
         // (Raw .wasm: the hash setCode records is the hash of the file's bytes. Compressed code, #2480, changes this line.)
         code.push((sub, name, Sha256::digest(bytes).into()));
     }
-    let site_id = manifest.site_folder().and_then(|site| {
-        // The site's id, as the store has it: the folder of the files under it.
-        let prefix = format!("/{site}");
-        let files: Vec<(String, Vec<u8>)> = folder.files.iter().filter(|(path, _)| path.starts_with(&format!("{prefix}/"))).map(|(path, bytes)| (path[prefix.len()..].to_string(), bytes.clone())).collect();
-        psibase::SitePlan::new(account, files).ok().map(|plan| plan.id.to_string())
-    });
-    Ok(AppFolder { path: folder.path, id, manifest, code, site_id })
+    let node_local = folder.files.iter().any(|(path, _)| path[1..] == *psibase::app_folder::NODE_LOCAL_FILE);
+    let terms = folder.files.iter().any(|(path, _)| path[1..] == *psibase::files_format::APP_TERMS);
+    Ok(AppFolder { path: folder.path, id, manifest, code, node_local, terms })
 }
 
 async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
@@ -1973,11 +1971,7 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
         let runs = code_running(api, &mut client, code_account(account, sub)).await?;
         code.push(CodeState { sub, name, hash, runs });
     }
-    let site_before = match manifest.site_folder() {
-        Some(_) => folder_at(api, &mut client, account, "/site").await?,
-        None => None,
-    };
-    let site_id = folder.site_id.clone();
+    let site_before = folder_at(api, &mut client, account, "/site").await?;
 
     let actions = deploy_actions(account, &folder.path, manifest, &code);
     if let Err(error) = send_actions(args, &client, actions).await {
@@ -1985,7 +1979,7 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
         return Err(error);
     }
 
-    println!("{}: {} deployed from {account}{} (folder {id}), in one transaction", manifest.name, account, folder.path);
+    println!("{account} deployed from {account}{} (folder {id}), in one transaction", folder.path);
     for file in &code {
         let target = code_account(account, file.sub);
         if file.changed() {
@@ -1994,10 +1988,23 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
             println!("  code   {target}: unchanged, skipped ({})", file.name);
         }
     }
-    match (manifest.site_folder(), site_id) {
-        (Some(site), Some(site_id)) if site_before.as_deref() == Some(site_id.as_str()) => println!("  site   unchanged, skipped ({site}, {site_id})"),
-        (Some(site), Some(site_id)) => println!("  site   {account}/site is now {site} of this folder ({site_id})"),
-        _ => println!("  site   not named in {APP_MANIFEST}: left as it is"),
+    if site_before.as_deref() == Some(id.as_str()) {
+        println!("  site   unchanged, skipped (this folder is the account's site already)");
+    } else {
+        println!("  site   {account}/site is now this folder: its pages are under site/, the rest is served from its own place");
+    }
+    if code.iter().any(|file| file.sub == psibase::app_folder::VALIDATOR_SUB) {
+        println!(
+            "  note   {} is now the code of {}. It is not a validator yet: a claim is checked only by a service that has the verify flag, which only the network's own authority can set (setcode.setFlags), and no deploy does",
+            psibase::app_folder::VALIDATOR_FILE,
+            code_account(account, psibase::app_folder::VALIDATOR_SUB)
+        );
+    }
+    if !folder.terms {
+        println!("  note   the folder has no {}: an app is to carry its terms of service there (not required yet)", psibase::files_format::APP_TERMS);
+    }
+    if folder.node_local {
+        println!("  note   {} is in the folder and was not installed: it runs on a node, and a node's operator installs it", psibase::app_folder::NODE_LOCAL_FILE);
     }
     println!("  at     {}", app_address(api, account));
     println!("         (a node that asks who is asking answers 401 to a fetch with no session: open it in a browser and sign in)");
@@ -2060,19 +2067,12 @@ async fn files_ls(args: &FilesLsArgs) -> Result<(), anyhow::Error> {
             let mut notes = Vec::new();
             if entry.kind == "folder" {
                 let inside = format!("{}/{}", path.trim_end_matches('/'), entry.name);
-                if let Some((kind, handle)) = stored_entry(api, &mut client, account, &inside, APP_MANIFEST).await? {
+                if let Some((kind, _)) = stored_entry(api, &mut client, account, &inside, APP_MANIFEST).await? {
                     if kind == "file" {
                         notes.push("app folder".to_string());
-                        // Live: its site folder is the account's site now.
-                        let site = match stored_bytes(api, &client, &handle).await.ok().and_then(|text| psibase::app_folder::AppManifest::parse(std::str::from_utf8(&text).ok()?).ok()) {
-                            Some(manifest) => match manifest.site_folder() {
-                                Some(site) => stored_entry(api, &mut client, account, &inside, site).await?.map(|(_, handle)| handle),
-                                None => None,
-                            },
-                            None => None,
-                        };
-                        if site.is_some() && site == site_now {
-                            notes.push("its site is live".to_string());
+                        // Live: it is the account's site now (the same folder under the name /site).
+                        if entry.name != "site" && Some(&entry.handle) == site_now.as_ref() {
+                            notes.push("live".to_string());
                         }
                     }
                 }

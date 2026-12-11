@@ -273,10 +273,11 @@ pub struct EntryIn {
     pub id: String,
 }
 
-/// One code file of an app folder, as `deploy` takes it: the file `name`
-/// of the folder is the code of the sender's account (`sub` 0) or of its
-/// numbered sub-account `sub` (1: the query service `<account>+1`; 2 and
-/// up: index services).
+/// One code file of an app folder, as `deploy` takes it: the file at
+/// `name` in the folder (a path within it: `server/service.wasm`) is the
+/// code of the sender's account (`sub` 0) or of its numbered sub-account
+/// `sub` (1: the query service `<account>+1`; 2 and up: index services;
+/// 255: a validator).
 #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct CodeFile {
     pub sub: u8,
@@ -364,16 +365,18 @@ pub mod service {
     /// sender's app (gofractally/psibase#2482; `../APP.md`), in this one
     /// action:
     ///
-    /// 1. For each of `code`: the file `name` of that folder is the code
+    /// 1. For each of `code`: the file at `name` in that folder is the code
     ///    of the sender (`sub` 0) or of its sub-account `sub`. Where the
     ///    account already runs that code, nothing is done for it: nothing
     ///    is read, copied or billed. Otherwise the file's bytes are read
     ///    and `setcode.setCode` is called for the account, which the
     ///    sender must have consented to in this transaction, for exactly
     ///    that code: `setcode.authCode(account, sha-256 of the file)`.
-    /// 2. With `site`: the sub-folder `site` of the folder becomes the
-    ///    folder `/site` of the sender's files, as `setPath("/site", id)`
-    ///    does. Without: `/site` is left as it is.
+    /// 2. With `site`: THE FOLDER ITSELF becomes the folder `/site` of the
+    ///    sender's files, as `setPath("/site", id)` does: the whole folder
+    ///    is the site, its pages are its sub-folder `site`, and its other
+    ///    parts are served from their own places (`../APP.md`). Without:
+    ///    `/site` is left as it is.
     ///
     /// A release that changes only pages sets no code. Deploying an
     /// earlier folder again is the roll-back.
@@ -386,8 +389,8 @@ pub mod service {
     /// The client reads the folder's `app.json` and passes what it says:
     /// no JSON is read here. Answers the `sub`s whose code was set.
     #[action]
-    fn deploy(folder: String, code: Vec<CodeFile>, site: Option<String>) -> Vec<u8> {
-        store::deploy(get_sender(), &folder, code, site.as_deref())
+    fn deploy(folder: String, code: Vec<CodeFile>, site: bool) -> Vec<u8> {
+        store::deploy(get_sender(), &folder, code, site)
     }
 
     /// Makes an empty folder at `path` in the sender's files. The folder
