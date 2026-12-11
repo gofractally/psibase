@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <iostream>
 #include <iterator>
 #include <optional>
 #include <ranges>
@@ -224,14 +225,21 @@ namespace psibase
       // services), and what does not hold is `false` here where
       // verifyIrreversible ends the program. The twin of data_holds in
       // rust/node/psinode/src/load_snapshot.rs.
+#define DBGX(x) (std::cerr << "DBGX " << x << std::endl)
       bool dataHolds(const SignedBlock& block)
       {
          const auto* consensus = std::get_if<BftConsensus>(&state.current.data);
          if (!consensus || !state.next || !block.auxConsensusData)
+         {
+            DBGX("pre " << !!consensus << !!state.next << !!block.auxConsensusData);
             return false;
+         }
          const std::span<const char> aux{*block.auxConsensusData};
          if (!psibase::isExactPssz<BlockConfirm>(aux))
+         {
+            DBGX("not exact");
             return false;
+         }
          const auto         confirms = psibase::exactPssz<BlockConfirm>(aux);
          const Checksum256* blockId  = nullptr;
          for (const auto& pending : pendingBlocks)
@@ -243,13 +251,19 @@ namespace psibase
             }
          }
          if (!blockId)
+         {
+            DBGX("not pending " << confirms.blockNum);
             return false;
+         }
          auto holds = [&](std::uint32_t                       services,
                           const std::vector<Producer>&        producers,
                           const std::vector<ProducerConfirm>& commits, std::size_t threshold)
          {
             if (commits.size() < threshold)
+            {
+               DBGX("threshold " << commits.size() << " < " << threshold);
                return false;
+            }
             AccountNumber prevAccount{};
             for (const auto& msg : commits)
             {
@@ -257,10 +271,16 @@ namespace psibase
                   return false;
                const auto key = std::ranges::find(producers, msg.producer, &Producer::name);
                if (key == producers.end())
+               {
+                  DBGX("not a producer " << msg.producer.str());
                   return false;
+               }
                auto hash = makeSignatureHash(CommitMessage{*blockId, msg.producer, key->auth});
                if (!signatureHolds(services, hash, key->auth, msg.signature))
+               {
+                  DBGX("signature of " << msg.producer.str());
                   return false;
+               }
                prevAccount = msg.producer;
             }
             return true;
@@ -271,7 +291,10 @@ namespace psibase
          const auto& next = state.next->consensus;
          if (!confirms.nextCommits ||
              !canUpdateServices(state.current.services, next.services, pendingCode))
+         {
+            DBGX("next " << !!confirms.nextCommits);
             return false;
+         }
          ScopedChain after{tester::raw::cloneChain(authServices.id)};
          updateServices(after.base(), state.current.services, state.current.wasmConfig,
                         next.services, next.wasmConfig, pendingCode);
