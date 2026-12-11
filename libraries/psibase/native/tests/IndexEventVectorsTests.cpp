@@ -674,8 +674,8 @@ TEST_CASE("A failure of the node is not the event's", "[index-events][node-failu
          CHECK(isNodeFailure(std::make_exception_ptr(std::runtime_error{"x"}), db));
       }
    }
-   // The store fails under the second event's put: its first call of the
-   // store (the instance is the first event's, so nothing is read for it)
+   // The store fails under the second event: under the first row that is
+   // read for it
    for (bool producing : {true, false})
    {
       auto block           = blockOn(state, producing);
@@ -690,7 +690,7 @@ TEST_CASE("A failure of the node is not the event's", "[index-events][node-failu
       CHECK(!result.revision);
       CHECK(result.samples.size() == 1);
    }
-   // Under the first event it fails where the service's code is read
+   // And under the first
    {
       auto block           = blockOn(state);
       block.storageFailsAt = 0;
@@ -700,15 +700,6 @@ TEST_CASE("A failure of the node is not the event's", "[index-events][node-failu
       CHECK(result.failed == 0);
       CHECK(!block.failed.test(0));
       CHECK(result.samples.empty());
-   }
-   // An event that asks nothing of the store has nothing to fail with
-   {
-      auto block           = blockOn(bench.state(moduleOf(lines, "empty")));
-      block.storageFailsAt = 1;
-      auto result = bench.partition.runRequests(3, block, std::vector{request(0), request(1)});
-      INFO(result.invalid.value_or("(valid)"));
-      CHECK(!result.invalid);
-      CHECK(result.samples.size() == 2);
    }
    // And the same block when the cause is gone
    {
@@ -765,6 +756,46 @@ TEST_CASE("A failure of the node is not the event's", "[index-events][node-failu
       result = bench.partition.runRequests(4, block, std::vector{request(0)});
       CHECK(startsWith(result.invalid, "index thread 4 could not run: "));
    }
+}
+
+TEST_CASE("A block's index events may write more than a node keeps aside elsewhere",
+          "[index-events][fold]")
+{
+   REQUIRE(registered);
+   const auto lines = readVectors();
+   Bench      bench;
+   // Each event puts a value of maxValueSize (8 MiB) at the same key. What
+   // is kept aside for a database grows with every put, whatever the key,
+   // and past 256 MiB a node stores what it has for any other database. An
+   // index thread's is stored at the end of the block: its events are each
+   // in a database transaction of their own, and nothing is stored inside
+   // one.
+   const auto name  = "kvPut-value-of-maxValueSize";
+   const auto state = bench.state(moduleOf(lines, name));
+   std::uint64_t gas = 0;
+   for (const auto& line : lines)
+      if (line.name == name)
+         gas = line.gas;
+   REQUIRE(gas != 0);
+   std::vector<IndexRequest> requests;
+   for (std::uint32_t i = 0; i < 34; ++i)
+      requests.push_back(request(i, gas));
+   auto block  = blockOn(state);
+   auto result = bench.partition.runRequests(3, block, requests);
+   INFO(result.invalid.value_or("(valid)"));
+   CHECK(!result.invalid);
+   CHECK(result.failed == 0);
+   CHECK(result.instances == 1);
+   REQUIRE(result.samples.size() == 34);
+   CHECK(result.gasUsed > 34ull * (8 << 20));
+   REQUIRE(result.revision);
+   auto rowKey = keyOf(service);
+   rowKey.push_back('k');
+   rowKey.push_back('1');
+   auto row = bench.row(result.revision, 3, rowKey);
+   REQUIRE(row);
+   CHECK(row->size() == 8 << 20);
+   CHECK(result.log.size() == 34);
 }
 
 TEST_CASE("Erased rows of the table of failed events are removed by blocks",

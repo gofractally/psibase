@@ -394,13 +394,12 @@ namespace psibase
                std::rethrow_exception(error);
             else
             {
-               const auto why = textOf(error);
-               running.erase(service);
+               // (its instance ends with the block's others, below)
                block.indexRoot = rootBefore;
                PSIBASE_LOG(loggers::generic::get(), error)
                    << "Block " << shared.blockNum
                    << ": the end of the block failed in root service " << service.str() << ": "
-                   << why;
+                   << textOf(error);
             }
          }
          // The block's instances end with the block.

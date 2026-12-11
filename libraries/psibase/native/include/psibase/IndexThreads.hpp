@@ -69,7 +69,7 @@ namespace psibase
       /// (TransactionContext::engineFailsNext).
       std::optional<std::uint32_t> engineFailsAt;
       /// For a test: the store fails under the first read or write of a
-      /// row that this event makes (Database::failNextStoreCall).
+      /// row that is made for this event (Database::failNextStoreCall).
       std::optional<std::uint32_t> storageFailsAt;
    };
 

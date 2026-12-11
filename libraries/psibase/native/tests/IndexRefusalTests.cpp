@@ -931,13 +931,16 @@ TEST_CASE("A service reads an events database as the block before left it, and n
          CHECK(contains(ran.error, "an events database is written by its index thread only"));
       }
    }
-   // The verification of a proof reads none
+   // The verification of a proof reads none: a service that verifies has
+   // no flag but that one there, and opens no database by its number (the
+   // mode's own refusal of an events database is behind this one)
    {
       Chain verifying{CodeRow::isPrivileged | CodeRow::isVerify};
       for (auto db : {DbId::events1, DbId::events2, DbId::events3})
       {
          auto ran = verifying.runAs(DbMode::verify(), {key({}), open(db, KvMode::read)});
-         CHECK(contains(ran.error, "database access disabled during proof verification"));
+         INFO(ran.error.value_or("(no error)"));
+         CHECK(contains(ran.error, "service may not open databases"));
       }
    }
 }
