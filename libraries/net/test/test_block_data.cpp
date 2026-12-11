@@ -875,6 +875,104 @@ TEST_CASE("data the node could not check as its block arrives is not bad data",
    }
 }
 
+// Only "the check answered no" removes or replaces a row, at every place
+// a stored row is held to the check. The case above is the commit; these
+// are the other three: where verified data meets a row
+// (setVerifiedBlockData), where the data an end of a change came with
+// meets a row (keepProof), and at start (checkBlockDataAtStart). A row
+// the node could not check is left, or written over without a report:
+// nothing is known of it. (No twins: the Rust tests are of the commit and
+// of a block's arrival.)
+TEST_CASE("a row the node could not check is not reported and not removed", "[block-data]")
+{
+   TEST_START(logger);
+   using Fault = ForkDb::BlockDataFault;
+   // Verified data meets a row that would not pass: with the check not
+   // run, the row is written over (the data is verified) and nothing is
+   // reported of the row.
+   {
+      Logged          log;
+      Block4AtTheHead f;
+      auto&           chain = f.node.nodes[0].chain();
+      const auto      id4   = f.block4->id();
+      const auto      one   = confirm(4, {"a", "b", "c"});
+      chain.setBlockData(id4, confirm(4, {"b"}));
+      chain.blockDataFault = Fault{Fault::engine, 1};
+      chain.setVerifiedBlockData(id4, std::vector<char>{one});
+      CHECK(chain.getBlockData(id4) == one);
+      CHECK(chain.verifiedBlockData.contains(id4));
+      CHECK(chain.blockDataReplaced() == 0);
+      CHECK(chain.blockDataRemoved() == 0);
+      CHECK(chain.blockDataChecksPutOff() == 1);
+      CHECK(log.count(replacedLine) == 0);
+      CHECK(log.count(blockText(4, id4) + rowNotChecked) == 1);
+   }
+   // The end of a change arrives with data that holds, and another row
+   // lies under its id (one that would pass). The check of that row
+   // cannot be run: the row is left as it is, not as a row the node
+   // verified.
+   {
+      Logged                log;
+      SingleNode<node_type> node(std::vector<std::string_view>{"a", "b", "c", "d"});
+      auto&                 chain = node.nodes[0].chain();
+      auto block3 =
+          makeBlock(node.headState(), "b", 5, setProducers(bft("a", "b", "c", "e")));
+      node.send(makeViewChange("b", 5));
+      node.send(makeViewChange("c", 5));
+      node.send(block3);
+      auto block4 = makeBlock(block3, "b", 5);
+      node.send(block4);
+      REQUIRE(chain.get_head_state()->blockId() == block4.id());
+      const BlockConfirm of4{4, by({"b", "c", "d"}), by({"b", "c", "e"})};
+      auto               end = makeBlock(block4, "b", 5, of4);
+      const auto         id5 = end.id();
+      // (another confirm of block 4 by both sets: it would pass)
+      const auto other =
+          psio::to_pssz(BlockConfirm{4, by({"a", "b", "c"}), by({"a", "b", "c"})});
+      REQUIRE(other != psio::to_pssz(of4));
+      chain.setBlockData(id5, std::vector<char>{other});
+      // (the first check is of the data as the block arrives; the second
+      // is of the row under the block)
+      chain.blockDataFault = Fault{Fault::timeout, 2};
+      node.send(end);
+      REQUIRE(chain.get_head_state()->blockId() == id5);
+      REQUIRE(chain.commit_index() == 4);
+      REQUIRE(!chain.blockDataFault.has_value());
+      {
+         const auto row = chain.getBlockData(id5);
+         INFO("the row under the end is the one that lay there: " << (row == other));
+         CHECK(row == other);
+      }
+      CHECK(!chain.verifiedBlockData.contains(id5));
+      CHECK(chain.blockDataReplaced() == 0);
+      CHECK(chain.blockDataRemoved() == 0);
+      CHECK(chain.blockDataChecksPutOff() == 1);
+      CHECK(log.count(replacedLine) == 0);
+      CHECK(log.count(blockText(5, id5) + rowNotChecked) == 1);
+   }
+   // At start: a row above the irreversible block that would not pass
+   // stays while the check cannot be run, and is removed when it can.
+   {
+      Logged          log;
+      Block4AtTheHead f;
+      auto&           chain = f.node.nodes[0].chain();
+      const auto      id4   = f.block4->id();
+      const auto      row   = confirm(4, {"b"});
+      chain.setBlockData(id4, std::vector<char>{row});
+      chain.blockDataFault = Fault{Fault::deferred, 1};
+      chain.checkBlockDataAtStart();
+      CHECK(chain.getBlockData(id4) == row);
+      CHECK(chain.blockDataRemoved() == 0);
+      CHECK(chain.blockDataChecksPutOff() == 1);
+      CHECK(log.count(removedLine) == 0);
+      CHECK(log.count(blockText(4, id4) + rowNotChecked) == 1);
+      chain.checkBlockDataAtStart();
+      CHECK(!chain.getBlockData(id4).has_value());
+      CHECK(chain.blockDataRemoved() == 1);
+      CHECK(log.count(storedDataOf(4) + removedLine) == 1);
+   }
+}
+
 // The row under a block that never becomes irreversible goes with the
 // block (gofractally/psibase#2469): a row is of a block the node holds or
 // of a block of its chain. Here the end of a change on the node's own
