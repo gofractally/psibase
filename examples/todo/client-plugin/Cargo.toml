@@ -1,6 +1,6 @@
 [package]
 name = "todo-client-plugin"
-description = "The to-do app's client plugin (/client-plugin.wasm): the app's logic on the person's own device"
+description = "The to-do app's client plugin (/client/client-plugin.wasm): the app's logic on the person's own device"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

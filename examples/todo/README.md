@@ -42,18 +42,21 @@ The folder:
 
 ```
 todo/
-  app.json            the app's account name, and what the folder to deploy holds
+  psibase.json        the manifest: the app's account, which file is the code of which account
+  profile.json        the app's name, one line about it, its links
+  terms-of-service.md
+  appstore/listing.md the store's description
   build.sh            builds everything; ./build.sh test runs every test
   Cargo.toml          the Rust workspace, and the package description
-  service/            the service              -> service.wasm
+  service/            the service              -> server/service.wasm
     src/lib.rs          the table, the three actions, the events
     src/tests.rs        tests on a simulated chain
-  query/              the query service        -> query.wasm
-  client-plugin/      the client plugin        -> site/client-plugin.wasm
+  query/              the query service        -> server/query.wasm
+  client-plugin/      the client plugin        -> client/client-plugin.wasm.br
     api/src/lib.rs      its interface: what a view can ask of it
     src/lib.rs          the plugin
     tests/host.rs       tests with a played host
-  cli/                the terminal view        -> site/cli.view.wasm
+  cli/                the terminal view        -> cli/cli.wasm.br
     src/lib.rs
     tests/screen.rs     tests of the screen
   site/               the page
@@ -61,19 +64,36 @@ todo/
   tools/              two small scripts build.sh uses
 ```
 
-`./build.sh` makes `todo.app/`, the folder to deploy:
+`./build.sh` makes `todo.app/`, the folder to deploy. It is laid out by
+where each part runs:
 
 ```
 todo.app/
-  app.json              what the folder is
-  service.wasm          the service: the code of the account
-  query.wasm            the query service: the code of the account +1
-  site/                 what is served at the app's host
+  psibase.json              what the folder is
+  profile.json
+  terms-of-service.md
+  appstore/listing.md
+  server/                   runs on the chain
+    service.wasm            the service: the code of the account
+    service.schema.json     its schema: actions, events, tables
+    query.wasm              the query service: the code of the account +1
+    query.schema.json
+  client/
+    client-plugin.wasm.br   runs in the browser (and under clpsi)
+  cli/
+    cli.wasm.br             the terminal view: runs under clpsi
+  site/                     the pages
     index.html  style.css  todo.js
-    client-plugin.wasm
-    cli.view.wasm       the terminal view
-    _csp                the site's content policy
+    _csp                    the site's content policy
 ```
+
+The whole folder becomes the account's site. A page's address is looked up
+under `site/` (`/` is `site/index.html`); `/server/…`, `/client/…`,
+`/cli/…`, `/appstore/…`, `/psibase.json`, `/profile.json` and
+`/terms-of-service.md` are served from their own places, so a page can
+never stand in for one of them. The plugin and the terminal view are
+stored compressed (`.br`) and asked for without it
+(`/client/client-plugin.wasm`).
 
 How a press of **Add** travels:
 
@@ -159,7 +179,7 @@ page. You will make your own account there in step 5.
 An app runs as an account. The name of the account is the name of the app's
 host: the account `todo` is served at `todo.<your network>`.
 
-Open [`app.json`](app.json) and change one line:
+Open [`psibase.json`](psibase.json) and change one line:
 
 ```json
 "account": "todo",
@@ -235,11 +255,13 @@ NODE="-a http://mynet.localhost/ --proxy unix:/tmp/mynet/socket"
    ```
 
    ```
-   ./todo-1: 9 files, 1885707 bytes, folder id bafybeidyew…
-   app.json: To do (todo); code files, stored where a transaction can read them: service.wasm, query.wasm
-   to upload: 10 of 10 chunks (1885707 of 1885707 bytes), 1 file trees, 2 folders
-   todo/todo-1 is now folder bafybeidyew…
+   ./todo-1: 14 files, 1422464 bytes, folder id bafybeicqxl…
+   psibase.json: an app folder of todo; code files, stored where a transaction can read them: server/service.wasm, server/query.wasm
+   to upload (nothing is sent yet): 15 of 15 chunks (1422464 of 1422464 bytes), 1 file trees, 6 folders
+   Uploaded. todo/todo-1 is now folder bafybeicqxl…
    ```
+
+   If it fails, its last lines say `UPLOAD FAILED` and what was stored.
 
 5. **Deploy it.** One transaction:
 
@@ -248,11 +270,13 @@ NODE="-a http://mynet.localhost/ --proxy unix:/tmp/mynet/socket"
    ```
 
    ```
-   To do: todo deployed from todo/todo-1 (folder bafybeidyew…), in one transaction
-     code   todo: set from service.wasm (075c542a…)
-     code   todo+1: set from query.wasm (c57bdb3c…)
-     site   todo/site is now site of this folder (bafybeidagk…)
-     note   5 dependencies are listed in app.json; nothing checks them yet
+   todo deployed from todo/todo-1 (folder bafybeicqxl…), in one transaction
+     code   todo: set from server/service.wasm (f9b16126…)
+     code   todo+1: set from server/query.wasm (184bccd6…)
+     site   todo/site is now this folder: its pages are under site/, the rest is served from its own place
+     at     http://todo.mynet.localhost/
+            (a node that asks who is asking answers 401 to a fetch with no session: open it in a browser and sign in)
+     note   5 dependencies are listed in psibase.json; nothing checks them yet
    ```
 
    The first deploy also makes the account `todo+1` and names it as the
@@ -265,10 +289,16 @@ What to know:
 - **Code and pages change together or not at all.** If anything in the
   transaction is refused, nothing changed.
 - **`deploy` deploys what is on your disk.** It refuses unless the folder in
-  the account's files is exactly the directory you name.
+  the account's files is exactly the directory you name. (`deploy --stored
+  /todo-1` deploys a folder that is already in the account's files, with no
+  directory: step 8.)
+- **Each code file has its schema beside it** (`server/service.schema.json`).
+  The build takes it from what `cargo psibase` made with the service; a
+  deploy refuses a code file without one.
 - **Only the app's own account can deploy it.** The account is in
-  `app.json`, and the code only runs as that account.
-- **Code files are plain `.wasm` for now.** Compressed code is coming
+  `psibase.json`, and the code only runs as that account.
+- **Code under `server/` is plain `.wasm` for now.** A `.wasm.br` there is
+  refused. The plugin and the terminal view are `.br` already. Compressed code is coming
   ([gofractally/psibase#2480](https://github.com/gofractally/psibase/issues/2480)).
 - **Anyone can check what they are served.** Every change of an account's
   code and of its site is recorded as an event with a proof: the hash of the
@@ -277,8 +307,8 @@ What to know:
   page it is given, from any node, against the chain. A second event is there
   so that an open page can be told that a new version is live.
 - **`psibase push` with JSON arguments does not know this app's actions.**
-  It answers `404 … packages…/schema?service=todo`: a deploy registers no
-  schema yet. The page, the client plugin and the terminal do not need one;
+  It says `no schema is registered for todo`: a deploy carries the schema
+  in the folder and registers none yet. The page, the client plugin and the terminal do not need one;
   they pack an action's arguments themselves. (Interim: until the deploy
   carries a schema, use the app's own clients to send its actions.)
 
@@ -404,12 +434,12 @@ psibase files deploy ./todo-2 -S todo $NODE
 ```
 
 ```
-to upload: 2 of 10 chunks (261123 of 1885699 bytes), 0 file trees, 2 folders
+to upload (nothing is sent yet): 1 of 15 chunks (2142 of 1422460 bytes), 0 file trees, 2 folders
 …
-To do: todo deployed from todo/todo-2 (folder bafybeicrz3…), in one transaction
-  code   todo: unchanged, skipped (service.wasm)
-  code   todo+1: unchanged, skipped (query.wasm)
-  site   todo/site is now site of this folder (bafybeiftui…)
+todo deployed from todo/todo-2 (folder bafybeign6c…), in one transaction
+  code   todo: unchanged, skipped (server/service.wasm)
+  code   todo+1: unchanged, skipped (server/query.wasm)
+  site   todo/site is now this folder: its pages are under site/, the rest is served from its own place
 ```
 
 No code was set: the account already runs exactly those two files, so they
@@ -427,9 +457,9 @@ psibase files deploy ./todo-3 -S todo $NODE
 ```
 
 ```
-  code   todo: set from service.wasm (8ab9e8a1…)
-  code   todo+1: unchanged, skipped (query.wasm)
-  site   todo/site is now site of this folder (bafybeieqwl…)
+  code   todo: set from server/service.wasm (8ab9e8a1…)
+  code   todo+1: unchanged, skipped (server/query.wasm)
+  site   todo/site is now this folder: its pages are under site/, the rest is served from its own place
 ```
 
 The service was set, and the site with it (the client plugin has the same
@@ -442,30 +472,33 @@ use.
 
 ## 8. Roll back
 
-Deploy the earlier folder again:
+Every release is still in the account's files. List them, and deploy the
+earlier one by its path there:
 
 ```sh
-psibase files deploy ./todo-2 -S todo $NODE
+psibase files ls -S todo $NODE
+psibase files deploy --stored /todo-2 -S todo $NODE
 ```
 
 ```
-To do: todo deployed from todo/todo-2 (folder bafybeicrz3…), in one transaction
-  code   todo: set from service.wasm (075c542a…)
-  code   todo+1: unchanged, skipped (query.wasm)
-  site   todo/site is now site of this folder (bafybeiftui…)
+todo/: 4 entries, folder id bafybeib5n7…
+  folder      1423658  bafybeicqxl…  todo-1/  (app folder)
+  folder      1423654  bafybeign6c…  todo-2/  (app folder)
+  folder      1423700  bafybeieqwl…  todo-3/  (app folder; live)
+  …
+todo deployed from todo/todo-2 (folder bafybeign6c…), in one transaction
+  code   todo: set from server/service.wasm (f9b16126…)
+  code   todo+1: unchanged, skipped (server/query.wasm)
+  site   todo/site is now this folder: its pages are under site/, the rest is served from its own place
 ```
 
-Nothing is uploaded: the folder is still in the account's files. The code
-and the pages are again those of release 2, and the 133-byte item is refused
-again.
+Nothing is uploaded, and no old build is needed: `psibase.json` and the code
+are read from the folder in the account's files. The code and the pages are
+again those of release 2, and the 133-byte item is refused again.
 
 A roll-back changes code, not data. The long item that release 3 stored is
 still in the list. If a release changes what a row means, the older code
 must still be able to read it: think about that before you release.
-
-You need the directory `todo-2` on disk (or any directory with the same
-files, such as a build of that commit): `deploy` checks it against what the
-account holds.
 
 ## How it works
 
@@ -534,7 +567,7 @@ own for questions the service has no need to answer: for this app, the
 items you finished and removed.
 
 The chain this example was written against has no index service that an
-ordinary app can write, so there is no code for it here and `app.json`
+ordinary app can write, so there is no code for it here and `psibase.json`
 names none. (The deploy already takes the file: `"index-2.wasm": "+2"` in
 `code`.) When index services exist, this section becomes their how-to, with
 an `index/` crate and `index-2.wasm` in `todo.app/`.
@@ -576,17 +609,21 @@ an `index/` crate and `index-2.wasm` in `todo.app/`.
 - The page calls `clientPlugin()` and nothing else. It has no `fetch`.
 - It shows a change only after the transaction is in a block.
 
-### `app.json`
+### `psibase.json`
 
 | Field | Meaning |
 |---|---|
 | `account` | The account the app runs as. **The one place to change it.** |
-| `name`, `description` | What people are shown. |
-| `code` | Which file is the code of which account: `""` is the account itself, `"+1"` its query service. |
-| `client-plugin`, `cli` | Where the client plugin and the terminal view are in the folder. Clients fetch them from the site by fixed names, so they are `site/client-plugin.wasm` and `site/cli.view.wasm`. |
-| `site.folder` | The sub-folder that becomes the account's site. |
-| `site.content-policy`, `site.single-page` | The site's settings. The settings that count are files of the site: `site/_csp` holds the policy (one line), and a file `site/_spa` would turn single-page mode on. `./build.sh` writes `_csp` from this field; a deploy is refused when the two disagree. The policy here lets the network's home page show the app in a frame. |
+| `code` | Which file is the code of which account. The file's name says it, and the value must say the same: `server/service.wasm` is `""` (the account itself), `server/query.wasm` is `"+1"` (its query service). |
+| `site.content-policy`, `site.single-page` | The site's settings. The settings that count are files of the pages folder: `site/_csp` holds the policy (one line), and a file `site/_spa` would turn single-page mode on. `./build.sh` writes `_csp` from this field; a deploy is refused when the two disagree. The policy here lets the network's home page show the app in a frame. |
 | `dependencies` | The accounts this app needs on the chain, and why. Nothing checks them yet. |
+
+The app's name and the line about it are in [`profile.json`](profile.json)
+(its members are an interim choice: the store that reads them is not built
+here), its terms in [`terms-of-service.md`](terms-of-service.md), and the
+store's description in [`appstore/listing.md`](appstore/listing.md). Where
+the client plugin and the terminal view are is fixed by the layout
+(`client/`, `cli/`), so nothing names them.
 
 A field that is not in this table is refused, so a mistyped one is not
 passed over. The format is described in the psibase checkout,
@@ -612,21 +649,21 @@ something".
 
 - **Deploying code built for one account to another.** A service opens its
   tables under the name compiled into it. `psibase files deploy` refuses
-  when the sender is not `app.json`'s account (`app.json says this app was
+  when the sender is not `psibase.json`'s account (`psibase.json says this app was
   built for the account todo, not walt`). The chain itself cannot check it:
   set such code some other way and its first read of a table fails
   ("cannot read from another service's prefix"). To move the app to another
-  account, change `app.json` and build again.
+  account, change `psibase.json` and build again.
 - **Leaving `serve_site` out of the query service.** Every page answers
   "not found".
 - **Deploying before uploading, or after changing the directory.** `deploy`
   answers `there is no folder /todo-1 in the files of todo: upload it first`.
 - **An account with no fuel.** The upload stops with `insufficient resource
   balance` (step 4.2).
-- **Writing a service's name where an account is meant.** In `app.json`'s
+- **Writing a service's name where an account is meant.** In `psibase.json`'s
   `dependencies` the HTTP service is the account `http`; a name that is not
   an account is refused.
-- **Changing the account name in the source.** Change `app.json` only; the
+- **Changing the account name in the source.** Change `psibase.json` only; the
   two lines marked `ACCOUNT` are rewritten by `./build.sh`.
 - **Trusting an argument for "who".** `get_sender()` in the service and
   `user` in the query service are the only things that say who is acting.
@@ -672,7 +709,7 @@ else changes.
 The account name has one more limit worth knowing. `#[psibase::service(name = "...")]`
 accepts only a text written in place. So two lines carry the name at compile
 time (the service's and the query service's), and `./build.sh` rewrites them
-from `app.json`. Nothing else in the source names the account.
+from `psibase.json`. Nothing else in the source names the account.
 
 `cargo psibase package` is still used, for two things: it compiles the two
 services, and the tests install its package on their simulated chain. The
@@ -682,8 +719,20 @@ app is not installed as a package.
 
 Everything in this README was run on macOS (Apple silicon), with the node
 `psinode-rs`, against the psibase branch `bytemaster/head` at `3f0d6e7e65`
-with the deploy branch `claude/deploy-flow` (`6463a38935`) merged, except what
-is marked "not run". In detail:
+with the deploy branch `claude/deploy-flow` merged, except what is marked
+"not run". THE FOLDER'S LAYOUT CHANGED AFTER MOST OF THIS WAS RUN (the
+settled layout: `psibase.json`, `server/`, `client/`, `cli/`, `site/`). Run
+again in that layout: `./build.sh`, `./build.sh test`, and on one chain the
+first deploy, a release that changes only a page, `files ls` and the
+roll-back with `--stored`, with every part fetched from the app's address
+(the pages, `/psibase.json`, `/profile.json`, `/terms-of-service.md`,
+`/appstore/listing.md`, `/client/client-plugin.wasm`, `/cli/cli.wasm`,
+`/server/service.wasm` and its schema). NOT run again in that layout: the
+browser (step 5), the terminal (step 6), the copy outside the repository,
+and the change of the service (step 7's second part). The outputs of steps
+4, 7 (first part) and 8 are of the new run, with ids shortened; step 7's
+second part and step 8's listing are edited from them. In detail, as first
+run:
 
 - `./build.sh` and `./build.sh test`, in the repository and in a copy of this
   directory outside it with `"account": "mytasks"`.

@@ -1,0 +1,8 @@
+{
+    "name": "To do",
+    "summary": "A list of things to do, private to each account.",
+    "category": "productivity",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/examples/todo"
+    }
+}
