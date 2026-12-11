@@ -7,6 +7,32 @@
 
 namespace psibase
 {
+   static_assert(sizeof(SHA256_CTX) <= sizeof(Sha256Stream) && alignof(SHA256_CTX) <= 8);
+
+   Sha256Stream::Sha256Stream()
+   {
+      SHA256_CTX ctx;
+      SHA256_Init(&ctx);
+      std::memcpy(state, &ctx, sizeof(ctx));
+   }
+
+   void Sha256Stream::update(std::span<const char> data)
+   {
+      SHA256_CTX ctx;
+      std::memcpy(&ctx, state, sizeof(ctx));
+      SHA256_Update(&ctx, reinterpret_cast<const unsigned char*>(data.data()), data.size());
+      std::memcpy(state, &ctx, sizeof(ctx));
+   }
+
+   Checksum256 Sha256Stream::digest() const
+   {
+      SHA256_CTX ctx;
+      std::memcpy(&ctx, state, sizeof(ctx));
+      Checksum256 result;
+      SHA256_Final(reinterpret_cast<unsigned char*>(result.data()), &ctx);
+      return result;
+   }
+
    Checksum256 sha256(const char* data, size_t length)
    {
       //std::array<unsigned char, 256 / 8> result;

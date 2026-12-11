@@ -21,14 +21,31 @@ namespace psibase::net
    // are disjoint from block signatures.
    // message types 1-31 are used for routing messages
    // message types 32-63 are used for consensus messages
+   // message type 112 is never given out. What a node signs for a message
+   // is the byte of its type and then the message; what it signs to prove
+   // a candidate's key (psibase/candidateKey.hpp) begins with the byte 112
+   // (the 'p' of its tag). While no message has that type, no proof of a
+   // key is a signed message and no signed message is such a proof.
+   // The first message of a connection: the protocol version and the form
+   // the node takes blocks in (doc/consensus/block-sections.md, sections 4
+   // and 12)
    struct InitMessage
    {
       static constexpr unsigned type = 1;
       std::uint32_t             version;
+      // The node has the proofs sections: it is sent blocks with them
+      bool proofs = true;
+      // The node asks for blocks as BlockPartsMessage
+      bool compressed = false;
 
-      std::string to_string() const { return "init: version=" + std::to_string(version); }
+      std::string to_string() const
+      {
+         return "init: version=" + std::to_string(version) +
+                " proofs=" + (proofs ? "true" : "false") +
+                " compressed=" + (compressed ? "true" : "false");
+      }
    };
-   PSIO_REFLECT(InitMessage, version);
+   PSIO_REFLECT(InitMessage, version, proofs, compressed);
 
    template <typename T>
    concept has_block_id = requires(T& t) { t.block_id; };
@@ -49,7 +66,17 @@ namespace psibase::net
       // Usage metering: who owns the connection a message arrived on
       auto connectionUsage(peer_id peer) { return peers().usage(peer); }
       explicit routing_base(boost::asio::io_context& ctx) {}
-      static const std::uint32_t protocol_version = 0;
+      static const std::uint32_t protocol_version = 2;
+      // What this node says of itself, the same on all its connections.
+      // It verifies proofs, so it has the sections.
+      static constexpr bool has_proofs = true;
+      // The signed messages this node did not take, or did not carry on
+      // as a relay: the signature did not verify, or the message was not
+      // its producer's by the schedule (verify_signature)
+      std::uint64_t signedDropped = 0;
+      // W1: it asks for every block in compressed parts
+      bool ask_compressed = true;
+      bool asks_compressed() const { return ask_compressed; }
       // This is used solely for type deduction
       auto get_message_impl()
       {
@@ -87,7 +114,12 @@ namespace psibase::net
          return async_send(id, msg, [](const std::error_code&) {});
       }
       struct connection;
-      void connect(peer_id id) { async_send(id, InitMessage{.version = protocol_version}); }
+      void connect(peer_id id)
+      {
+         async_send(id, InitMessage{.version    = protocol_version,
+                                    .proofs     = has_proofs,
+                                    .compressed = ask_compressed});
+      }
       void disconnect(peer_id id) {}
       template <template <typename...> class L, typename... T>
       static constexpr bool check_message_uniqueness(L<T...>*)
@@ -110,8 +142,8 @@ namespace psibase::net
       {
          try
          {
-            using message_type = std::conditional_t<NeedsSignature<T>, SignedMessage<T>, T>;
-            return derived().recv(peer, psio::from_pssz<message_type>(s));
+            // (exactly the packing of the message, or it is not one)
+            return derived().recv(peer, unpackMessage<T>(s));
          }
          catch (std::exception& e)
          {
@@ -146,8 +178,7 @@ namespace psibase::net
       template <typename T, typename F>
       void handle_message_impl(std::span<const char> s, F&& f)
       {
-         using message_type = std::conditional_t<NeedsSignature<T>, SignedMessage<T>, T>;
-         f(psio::from_pssz<message_type>(s));
+         f(unpackMessage<T>(s));
       }
       template <typename F, template <typename...> class L, typename... T>
       void handle_message_impl(int key, const std::vector<char>& msg, F&& f, L<T...>*)
@@ -172,6 +203,10 @@ namespace psibase::net
             peers().disconnect(peer);
             return;
          }
+         // No block is sent before this: a block follows a hello message,
+         // which follows it
+         if constexpr (requires { consensus().set_block_form(peer, msg.proofs, msg.compressed); })
+            consensus().set_block_form(peer, msg.proofs, msg.compressed);
       }
       template <typename T>
       void verify_signature(const SignedMessage<T>& msg)
@@ -193,7 +228,22 @@ namespace psibase::net
          }
          else
          {
-            chain().verify({raw.data(), raw.size()}, claim, msg.signature);
+            // A message that names no block (a confirmation, a vote
+            // request, a vote, a view change, a service's message for
+            // the producers) is verified at the head, in the auth state
+            // of the producer set in which the producer it names has the
+            // claim it names: the current set or the one that is coming
+            // (ForkDb::verifyAtHead), as a message with a block is at
+            // its block. What the consensus holds the message to before
+            // its signature is looked at comes first (check_claim).
+            const AccountNumber producer = T::namedProducer(msg.data);
+            if constexpr (requires {
+                             consensus().check_claim(std::type_identity<T>{}, producer, claim);
+                          })
+            {
+               consensus().check_claim(std::type_identity<T>{}, producer, claim);
+            }
+            chain().verifyAtHead({raw.data(), raw.size()}, producer, claim, msg.signature);
          }
       }
       template <typename T>
@@ -211,6 +261,7 @@ namespace psibase::net
             // drop the message. TODO: When verifying a signature with an
             // associated block, we can strictly enforce the signature as long
             // as we have the correct block header state.
+            ++signedDropped;
             PSIBASE_LOG(peers().logger(peer), debug) << "Message dropped: " << e.what();
             return;
          }

@@ -262,6 +262,105 @@ namespace
                            {WasmConfigRow{}, WasmConfigRow{32, VMOptions{1, 2, 3, 4}}});
       f.add<ConsensusChangeRow>("ConsensusChangeRow",
                                 {ConsensusChangeRow{}, ConsensusChangeRow{1, 2, 0xfffffffe}});
+      // The block header (doc/consensus/header-v2.md): neither optional
+      // at the end, the code alone, the delta alone (the code's place
+      // stays and holds 00), and both; then with the delta set
+      // (doc/consensus/delta-set-attestation.md, section 3): the set
+      // alone (two places stay and hold 00) and all three. With it the
+      // records that hold a header.
+      {
+         StateDeltaRef delta{.size = 0x0102030405060708ull};
+         delta.id[0]  = 0xd1;
+         delta.id[31] = 0x1d;
+         f.add<StateDeltaRef>("StateDeltaRef", {StateDeltaRef{}, delta});
+         BlockHeader plain{};
+         plain.blockNum   = 7;
+         plain.producer   = AccountNumber{"prod"};
+         plain.term       = 3;
+         plain.commitNum  = 5;
+         plain.trxHash[0] = 0x7a;
+         auto withCode     = plain;
+         withCode.authCode = std::vector{BlockHeaderCode{1, 2, {0x00, 0x61, 0x73, 0x6d}}};
+         auto withDelta          = plain;
+         withDelta.previousDelta = delta;
+         auto withBoth          = withCode;
+         withBoth.previousDelta = delta;
+         DeltaSetRef set{.through = 255};
+         set.id[0]  = 0x5e;
+         set.id[31] = 0xe5;
+         f.add<DeltaSetRef>("DeltaSetRef", {DeltaSetRef{}, set});
+         auto withSet     = plain;
+         withSet.deltaSet = set;
+         auto withAll     = withBoth;
+         withAll.deltaSet = set;
+         f.add<BlockHeader>("BlockHeader", {BlockHeader{}, plain, withCode, withDelta, withBoth,
+                                            withSet, withAll});
+         f.add<BlockInfo>("BlockInfo", {BlockInfo{}, BlockInfo{plain}, BlockInfo{withBoth},
+                                        BlockInfo{withSet}, BlockInfo{withAll}});
+         StatusRow status{};
+         status.chainId[0] = 0xc1;
+         status.current    = withDelta;
+         status.head       = BlockInfo{plain};
+         f.add<StatusRow>("StatusRow", {StatusRow{}, status});
+         // The block: no transactions; two, with and without the proofs
+         // section (doc/consensus/block-sections.md, section 1)
+         Block empty{};
+         empty.header = plain;
+         empty.proofs.emplace();
+         Block two{};
+         two.header = withDelta;
+         for (int i = 0; i < 2; ++i)
+         {
+            Transaction t{};
+            t.tapos.refBlockIndex = static_cast<std::uint8_t>(i + 1);
+            two.transactions.push_back(psio::shared_pssz<Transaction>{t});
+         }
+         two.subjectiveData = {{}, {{'\x51', '\x52'}, {}}};
+         two.proofHash[0]   = 0x9f;
+         two.proofs         = {{{{'\xa1'}}, {}}};
+         auto bare          = two;
+         bare.proofs.reset();
+         // The record of failed events and the commits to delta sets
+         // (doc/consensus/header-v2.md, section 10;
+         // delta-set-attestation.md, section 3): each alone, and both on
+         // a block without its proofs section, where the place of the
+         // proofs stays
+         DeltaCommit commit{.producer = AccountNumber{"prod"}, .through = 255};
+         commit.commit[0]  = 0xc0;
+         commit.commit[31] = 0x0c;
+         commit.proof      = {'\x09', '\x08', '\x07'};
+         DeltaCommit unsignedCommit{.producer = AccountNumber{"other"}, .through = 255};
+         f.add<DeltaCommit>("DeltaCommit", {DeltaCommit{}, commit, unsignedCommit});
+         // The rows of native that a block's commits and a header's set
+         // leave (tables 25 and 26): the row of table 26 before anything
+         // is revealed, with a set revealed, and with one attested too
+         f.add<DeltaCommitRow>("DeltaCommitRow",
+                               {DeltaCommitRow{},
+                                DeltaCommitRow{commit.producer, commit.through, commit.commit}});
+         f.add<ProducerChangeBlocks>("ProducerChangeBlocks",
+                                     {ProducerChangeBlocks{}, ProducerChangeBlocks{300, 302}});
+         DeltaAttestRow within{.changes = {{2, 2}}};
+         DeltaAttestRow revealed{.revealed = set, .revealedAt = 260, .changes = {{300, 302}}};
+         DeltaSetRef    next{.through = 511};
+         next.id[7] = 0x77;
+         DeltaAttestRow attested{.revealed   = next,
+                                 .revealedAt = 520,
+                                 .attested   = set,
+                                 .attestedAt = 260,
+                                 .changes    = {{300, 302}, {400, 400}}};
+         f.add<DeltaAttestRow>("DeltaAttestRow", {DeltaAttestRow{}, within, revealed, attested});
+         auto withRecord           = two;
+         withRecord.failedEvents   = std::vector<char>{0, 12, 0, 3, 0x44, 4};
+         auto withCommits          = two;
+         withCommits.deltaCommits  = std::vector{commit};
+         auto bareWithBoth         = bare;
+         bareWithBoth.failedEvents = std::vector<char>{};
+         bareWithBoth.deltaCommits = std::vector{commit, unsignedCommit};
+         f.add<Block>("Block", {Block{}, empty, two, bare, withRecord, withCommits, bareWithBoth});
+         f.add<SignedBlock>("SignedBlock",
+                            {SignedBlock{}, SignedBlock{two, {'\x5b', '\x5b'}, {}},
+                             SignedBlock{bare, {'\x5b'}, std::vector<char>{'\x0a'}}});
+      }
       // The node's records for a light client: one record without the
       // finality part (a fixed part of 29 bytes) and one with it (33).
       f.add<ProducerChangeFinality>(
@@ -290,6 +389,21 @@ namespace
                .proof        = {'\xcc', '\xcc', '\xcc', '\xcc'},
                .finality     = ProducerChangeFinality{
                    9, {{'\x08', '\x08'}, {'\x09'}}, {'\xdd', '\xdd', '\xdd'}}}});
+      {
+         DeltaRevealRecord unproven{.reveal = 13, .through = 9};
+         unproven.id[0]  = 0x99;
+         unproven.id[31] = 0x09;
+         auto byConfirm      = unproven;
+         byConfirm.headers   = {{'\x0d', '\x0d', '\x0d'}, {'\x0e'}};
+         byConfirm.proofKind = DeltaRevealRecord::blockConfirm;
+         byConfirm.proof     = {'\xcc', '\xcc', '\xcc', '\xcc'};
+         auto bySignature      = unproven;
+         bySignature.headers   = {{'\x0d', '\x0d', '\x0d'}};
+         bySignature.proofKind = DeltaRevealRecord::endSignature;
+         bySignature.proof     = {'\x5b', '\x5b'};
+         f.add<DeltaRevealRecord>("DeltaRevealRecord",
+                                  {DeltaRevealRecord{}, unproven, byConfirm, bySignature});
+      }
       f.add<ScheduledSnapshotRow>("ScheduledSnapshotRow",
                                   {ScheduledSnapshotRow{}, ScheduledSnapshotRow{77}});
       f.add<LogTruncateRow>("LogTruncateRow", {LogTruncateRow{}, LogTruncateRow{9}});
@@ -377,7 +491,23 @@ namespace
       const snapshot::StateChecksum  stateChecksum{digest, Checksum256{}};
       const snapshot::StateSignature stateSignature{AccountNumber{"prod1"}, claim, bytes};
       const SnapshotStateItem        stateItem{stateChecksum, {stateSignature}};
-      f.add<snapshot::StateChecksum>("StateChecksum", {snapshot::StateChecksum{}, stateChecksum});
+      // What producers sign for a state (doc/consensus/state-deltas.md,
+      // section 6a): the two roots alone, then with the delta of the
+      // head, with the roots of the events databases, and with both
+      snapshot::EventsRoots eventsRoots{};
+      eventsRoots.events3[0] = 0xe3;
+      StateDeltaRef headDelta{.size = 805};
+      headDelta.id[0]            = 0xa9;
+      auto checksumWithDelta     = stateChecksum;
+      checksumWithDelta.headDelta = headDelta;
+      auto checksumWithEvents    = stateChecksum;
+      checksumWithEvents.eventsRoots = eventsRoots;
+      auto checksumWithBoth      = checksumWithEvents;
+      checksumWithBoth.headDelta = headDelta;
+      f.add<snapshot::EventsRoots>("EventsRoots", {snapshot::EventsRoots{}, eventsRoots});
+      f.add<snapshot::StateChecksum>("StateChecksum",
+                                     {snapshot::StateChecksum{}, stateChecksum, checksumWithDelta,
+                                      checksumWithEvents, checksumWithBoth});
       f.add<snapshot::StateSignature>("StateSignature",
                                       {snapshot::StateSignature{}, stateSignature});
       f.add<SnapshotStateItem>("SnapshotStateItem", {SnapshotStateItem{}, stateItem});

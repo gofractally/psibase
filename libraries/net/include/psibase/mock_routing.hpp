@@ -137,16 +137,20 @@ namespace psibase::net
          }
          deferredMessages.erase(r.first, r.second);
       }
+      // False: no peer is that producer, and nothing was sent.
       template <typename Msg>
-      void sendto(producer_id producer, const Msg& msg)
+      bool sendto(producer_id producer, const Msg& msg)
       {
+         bool sent = false;
          for (const auto& [id, peer] : _peers)
          {
             if (static_cast<Derived*>(peer.ptr)->producer_name() == producer)
             {
                send(peer, msg);
+               sent = true;
             }
          }
+         return sent;
       }
       bool is_reachable(producer_id producer) const
       {
@@ -166,7 +170,15 @@ namespace psibase::net
          std::swap(*p1, *p2);
          static_cast<Derived*>(this)->consensus().connect(*p2);
          static_cast<Derived*>(other)->consensus().connect(*p1);
+         // What the InitMessage of each would have said
+         static_cast<Derived*>(this)->consensus().set_block_form(*p2, true, other->ask_compressed);
+         static_cast<Derived*>(other)->consensus().set_block_form(*p1, true, ask_compressed);
       }
+      // Whether this node asks for blocks in parts
+      // (doc/consensus/block-sections.md, W1). A test sets it before the
+      // node has peers.
+      bool ask_compressed = false;
+      bool asks_compressed() const { return ask_compressed; }
       void remove_peer(mock_routing* other)
       {
          for (auto [id, data] : _peers)

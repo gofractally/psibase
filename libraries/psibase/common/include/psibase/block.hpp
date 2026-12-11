@@ -6,6 +6,7 @@
 #include <psibase/MethodNumber.hpp>
 #include <psibase/check.hpp>
 #include <psibase/crypto.hpp>
+#include <psibase/exactPssz.hpp>
 #include <psibase/time.hpp>
 #include <psio/buffer.hpp>
 #include <psio/invariant.hpp>
@@ -69,6 +70,14 @@ namespace psibase
       friend bool       operator==(const Claim&, const Claim&) = default;
       PSIO_REFLECT(Claim, service, rawData)
    };
+
+   // A claim that names no service (service 0: what a producer without a
+   // key has in the producers' set) has exactly the empty proof
+   // (doc/consensus/header-v2.md, section 4, L4): no service is asked,
+   // and a proof of one byte or more is refused with this, wherever a
+   // proof is held to a claim. Rust: psibase::NO_SERVICE_PROOF.
+   inline constexpr std::string_view noServiceProof =
+       "a claim that names no service has the empty proof";
 
    struct ClaimKey
    {
@@ -383,15 +392,15 @@ namespace psibase
    // TODO: Protocol Activation? Main reason to put here is to support light-client validation.
    // TODO: Are we going to attempt to support light-client validation? Didn't seem to work out easy last time.
    // TODO: Consider placing consensus alg in a service; might affect how header is laid out.
-   /// The state delta of a block, by its id and its size
-   /// (doc/consensus/header-v2.md): what a header's `previousDelta` names.
-   /// Rust: `psibase::StateDeltaRef`.
+   // Names a state delta: the bytes that take the state after one block to
+   // the state after the next (doc/consensus/state-deltas.md, section 4).
+   // 40 bytes.
    struct StateDeltaRef
    {
       Checksum256   id   = {};
       std::uint64_t size = 0;
-      friend bool   operator==(const StateDeltaRef&, const StateDeltaRef&) = default;
       PSIO_REFLECT(StateDeltaRef, definitionWillNotChange(), id, size)
+      friend bool operator==(const StateDeltaRef&, const StateDeltaRef&) = default;
    };
 
    /// A delta set, as a header reveals it
@@ -418,6 +427,22 @@ namespace psibase
       PSIO_REFLECT(DeltaCommit, producer, through, commit, proof)
    };
 
+   // `commit` of a DeltaCommit: sha256(set id, producer, through), the
+   // producer as the 8 bytes of its number and the checkpoint as 4, both
+   // little-endian (44 bytes are hashed). The twin of delta_commit_hash
+   // in rust/psibase/src/block.rs.
+   Checksum256 deltaCommitHash(const Checksum256& set, AccountNumber producer, BlockNum through);
+   // The bytes a DeltaCommit's proof signs: the 16 bytes
+   // "psibase.dcommit\0", then producer (8 bytes) and through (4 bytes),
+   // both little-endian, and commit (32 bytes): 60 bytes. The first 16
+   // keep the signature from being one of anything else the key signs.
+   // The verify service is given the sha256 of these, as it is for a
+   // block's signature. The twin of delta_commit_signed.
+   std::vector<char> deltaCommitSigned(AccountNumber      producer,
+                                       BlockNum           through,
+                                       const Checksum256& commit);
+
+   // doc/consensus/header-v2.md
    struct BlockHeader
    {
       Checksum256   previous = {};
@@ -430,11 +455,11 @@ namespace psibase
       // Holds a sha256 of the current JointConsensus
       Checksum256 consensusState;
 
-      // What the header commits to of the block's body
-      // (doc/consensus/header-v2.md): SHA-256(executionHash ‖ proofHash).
-      // It stands where the merkle root of the transactions stood and is
-      // as long. (The C++ node of this tree still writes that root here:
-      // its own header-v2 work is not in this tree.)
+      // SHA-256(executionHash ‖ proofHash): the block's transactions
+      // with their subjective data, and their proofs
+      // (doc/consensus/block-sections.md, section 2). It does not depend
+      // on execution, so that it can be verified early. It is where the
+      // Merkle root of the transactions was, and as long.
       Checksum256 trxHash;
       // The merkle root of events generated while processing the block.
       // It is zero-initialized at the start of a block and
@@ -451,9 +476,11 @@ namespace psibase
       // It MAY contain code that is unchanged from the previous block
       // authCode MUST NOT be included when calculating a block hash.
       std::optional<std::vector<BlockHeaderCode>> authCode;
-      // The state delta of the block before (doc/consensus/header-v2.md).
-      // The last member. A service that hands a header on, or answers
-      // one, carries it; nothing in this tree's C++ sets it.
+      // The state delta of the block before
+      // (doc/consensus/state-deltas.md, section 1): absent in the first
+      // block of a chain, present in every other. It IS in the block
+      // hash, so the hashed bytes of a header that has it hold the place
+      // of authCode (headerWithoutAuthCode).
       std::optional<StateDeltaRef> previousDelta;
       // The delta set this block reveals
       // (doc/consensus/delta-set-attestation.md): absent in every other
@@ -475,6 +502,78 @@ namespace psibase
                    deltaSet)
    };
 
+   // The bytes a block's id is the hash of, from a header's packed bytes
+   // (doc/consensus/header-v2.md, section 2; rule L1: a light-record
+   // header is exactly these bytes): the header with authCode absent and
+   // every other member as it is. Not "the code cut out": with
+   // previousDelta or deltaSet present the place of authCode stays and
+   // holds one byte 00. Nothing is unpacked and packed again: the answer
+   // is made of the bytes given. They must be exactly the packing of the
+   // header (isExactPssz, L3): a member this program does not know (a
+   // place after deltaSet) is refused, as a place at the end that holds
+   // nothing is. Throws if the bytes are not that.
+   // The twin of header_without_auth_code in rust/psibase/src/block_id.rs.
+   std::vector<char> headerWithoutAuthCode(std::span<const char> packed);
+   // The same bytes without a copy where they are `packed` itself (a
+   // header with no place for authCode, as a light record's and the
+   // first block's; one whose place holds 00): the answer is `packed` or
+   // lies in `storage`.
+   std::span<const char> headerWithoutAuthCode(std::span<const char> packed,
+                                               std::vector<char>&    storage);
+   // The block number of a packed header, and its id (the hash of the
+   // bytes above, the number over the first four bytes). L2: this is the
+   // id of a header that came as bytes, wherever they lie.
+   BlockNum    packedHeaderBlockNum(std::span<const char> packed);
+   Checksum256 packedHeaderBlockId(std::span<const char> packed);
+   // Where the header's bytes lie in a packed Block (its first member,
+   // up to where `transactions` begins), where the block's lie in a
+   // packed SignedBlock (up to where `signature` begins), and the
+   // header's in a packed SignedBlock. Nothing is copied; the bytes are
+   // not held to anything but their own offsets. The twins of
+   // packed_block_header_bytes, packed_signed_block_block_bytes and
+   // packed_signed_block_header_bytes.
+   std::span<const char> packedBlockHeaderBytes(std::span<const char> block);
+   std::span<const char> packedSignedBlockBlockBytes(std::span<const char> signedBlock);
+   std::span<const char> packedSignedBlockHeaderBytes(std::span<const char> signedBlock);
+
+   // The head block of a packed StatusRow as it lies in the row's bytes:
+   // the header's bytes and the id the row gives it. Nothing: the row has
+   // no head. For bytes that are exactly a status row's packing; nothing
+   // is copied but the id. Throws ("the bytes are not those of a status
+   // row") where the row's own offsets do not lie in its bytes. The twin
+   // of packed_status_head.
+   struct PackedStatusHead
+   {
+      std::span<const char> header;
+      Checksum256           blockId;
+   };
+   std::optional<PackedStatusHead> packedStatusHead(std::span<const char> row);
+
+   // The members of a packed Block as they lie in its bytes
+   // (packedBlockParts). Nothing is copied. The twin of PackedBlockParts.
+   struct PackedBlockParts
+   {
+      std::span<const char> header;
+      // The packing of the list of transactions
+      std::span<const char> transactions;
+      // The packing of the list of subjective data
+      std::span<const char> subjectiveData;
+      std::span<const char> proofHash;
+      // The packing of the list of proofs, where the block has the section
+      std::optional<std::span<const char>> proofs;
+      // The record of failed events, where the block has one
+      std::optional<std::span<const char>> failedEvents;
+      // The packing of the list of commits to delta sets, where the block
+      // has them: what trxHash covers (P of doc/consensus/header-v2.md:
+      // the bytes received)
+      std::optional<std::span<const char>> deltaCommits;
+   };
+   // Where the members of a packed Block lie. For bytes that are exactly
+   // a block's packing (isExactPssz: members in order, nothing between
+   // them); anything else that is found on the way is refused. Nothing is
+   // unpacked. The twin of packed_block_parts.
+   PackedBlockParts packedBlockParts(std::span<const char> block);
+
    struct TransactionInfo
    {
       TransactionInfo(const SignedTransaction& trx)
@@ -491,12 +590,117 @@ namespace psibase
       PSIO_REFLECT(TransactionInfo, transactionId, signatureHash, subjectiveDataHash)
    };
 
-   // TODO: switch fields to shared_view_ptr?
+   // The hashes of a block's body (doc/consensus/block-sections.md,
+   // section 2), fed one transaction at a time in the order the
+   // transactions are applied:
+   //
+   //   executionHash = SHA-256(for each: le32(length of T) T list(S))
+   //   proofHash     = SHA-256(for each: list(P))
+   //   trxHash       = SHA-256(executionHash proofHash)
+   //
+   // where list(v) is le32(number of items) and then, for each item,
+   // le32(its length) and the item. The twin of BlockHashes in
+   // rust/psibase/src/block_id.rs.
+   struct BlockHashes
+   {
+      void pushTransaction(std::span<const char>                 transaction,
+                           const std::vector<std::vector<char>>& subjectiveData);
+      // The same of a packed block: the items are fed from where they
+      // lie in its bytes and nothing is unpacked. It feeds what the form
+      // above feeds for the list the view unpacks to.
+      void pushTransaction(std::span<const char>                           transaction,
+                           psio::pssz_view<std::vector<std::vector<char>>> subjectiveData);
+      // The block's record of failed events, after its last transaction
+      // (doc/consensus/header-v2.md, section 10): ff ff ff ff, where the
+      // length of a further transaction would stand and no transaction
+      // has that length, then le32(length) and the record. A block
+      // without the section feeds nothing.
+      void pushFailedEvents(std::span<const char> record);
+      // The block's commits to delta sets, after its last transaction and
+      // its record of failed events: fe ff ff ff, then le32(length) and
+      // the PSSZ of the list. A block without the section feeds nothing.
+      void pushDeltaCommits(std::span<const char> packed);
+      void pushProofs(const std::vector<std::vector<char>>& proofs);
+      // (of a packed block, as pushTransaction)
+      void pushProofs(psio::pssz_view<std::vector<std::vector<char>>> proofs);
+      // Both, of a transaction that has its subjective data (absent
+      // counts as none)
+      void        push(const SignedTransaction& trx);
+      Checksum256 executionHash() const { return execution.digest(); }
+      Checksum256 proofHash() const { return proofs.digest(); }
+      Checksum256 trxHash() const { return trxHashOf(executionHash(), proofHash()); }
+      static Checksum256 trxHashOf(const Checksum256& executionHash, const Checksum256& proofHash);
+
+     private:
+      Sha256Stream execution;
+      Sha256Stream proofs;
+   };
+
+   // doc/consensus/block-sections.md, section 1. The three sections have
+   // one entry for each transaction of the block, in the order the
+   // transactions were applied: entry i of each is what a
+   // SignedTransaction holds for transaction i.
    struct Block
    {
-      BlockHeader                    header;
-      std::vector<SignedTransaction> transactions;
-      PSIO_REFLECT(Block, header, transactions)
+      BlockHeader header;
+      // The packed transactions, as they were signed
+      std::vector<psio::shared_pssz<Transaction>> transactions;
+      // What each transaction's subjective calls returned, one item a
+      // call. Every transaction has an entry: one that made no call has
+      // the empty list.
+      std::vector<std::vector<std::vector<char>>> subjectiveData;
+      // The hash of the proofs section, whether or not it is there
+      Checksum256 proofHash = {};
+      // One proof for each claim of each transaction. Last and optional:
+      // a block without its proofs section is the block's bytes without
+      // it.
+      std::optional<std::vector<std::vector<std::vector<char>>>> proofs;
+      // The block's record of failed events (index requests that an
+      // index service did not index): a section of its own, written when
+      // the index threads have finished the block. Present exactly when
+      // an index request of the block failed. The header's trxHash
+      // covers it through the execution hash (header-v2.md, section 10).
+      std::optional<std::vector<char>> failedEvents;
+      // The commits to delta sets this block includes
+      // (delta-set-attestation.md, C2), in the order the block applies
+      // them. Present exactly when the block includes one. The header's
+      // trxHash covers the section through the execution hash, after the
+      // record of failed events.
+      std::optional<std::vector<DeltaCommit>> deltaCommits;
+      PSIO_REFLECT(Block,
+                   header,
+                   transactions,
+                   subjectiveData,
+                   proofHash,
+                   proofs,
+                   failedEvents,
+                   deltaCommits)
+
+      // Transaction i as a SignedTransaction (with its subjective data;
+      // with its proofs if the block has the section)
+      SignedTransaction signedTransaction(std::size_t i) const;
+      // The execution hash: of the two sections that are always there
+      // and, where the block has them, of its record of failed events
+      // and of its commits to delta sets
+      Checksum256 executionHash() const;
+      // The hash of a proofs section
+      static Checksum256 proofHashOf(const std::vector<std::vector<std::vector<char>>>& proofs);
+      // The body check (block-sections.md, section 3 and R7): the three
+      // sections have one length, proofHash is the hash of the proofs
+      // section if it is there, and the header's trxHash is the hash of
+      // the two. Needs nothing but the block.
+      bool bodyMatchesHeader() const;
+      // The same check of a packed block, read through its view: for
+      // bytes that are exactly a block's packing it says what
+      // bodyMatchesHeader() says of the block they unpack to, and it
+      // unpacks no part of it. Every part is hashed as it lies in the
+      // bytes given (P of doc/consensus/header-v2.md): the transactions,
+      // the subjective data, the record of failed events and the commits
+      // to delta sets, which executionHash() packs again. A node holds
+      // each block it receives to its header with this
+      // (received_body_matches_header in the Rust node), and a block of
+      // many transactions is not unpacked for it.
+      static bool bodyMatchesHeader(psio::pssz_view<Block> packed);
    };
 
    /// TODO: you have signed block headers, not signed blocks
@@ -507,6 +711,61 @@ namespace psibase
       // Contains additional signatures if required by the consensus algorithm
       std::optional<std::vector<char>> auxConsensusData;
       PSIO_REFLECT(SignedBlock, block, signature, auxConsensusData)
+   };
+
+   // What the exactness of a block's bytes is that of (exactPssz.hpp):
+   // the block with each transaction as the list of bytes it is on the
+   // wire. The inside of a transaction is held to its own validation,
+   // and its id and signatures are over its bytes as carried; the lists
+   // around the transactions, the header and every other part are held
+   // to their packing. Member for member the records above.
+   namespace detail
+   {
+      struct BlockExactShape
+      {
+         BlockHeader                                                header;
+         std::vector<std::vector<char>>                             transactions;
+         std::vector<std::vector<std::vector<char>>>                subjectiveData;
+         Checksum256                                                proofHash = {};
+         std::optional<std::vector<std::vector<std::vector<char>>>> proofs;
+         std::optional<std::vector<char>>                           failedEvents;
+         std::optional<std::vector<DeltaCommit>>                    deltaCommits;
+         PSIO_REFLECT(BlockExactShape,
+                      header,
+                      transactions,
+                      subjectiveData,
+                      proofHash,
+                      proofs,
+                      failedEvents,
+                      deltaCommits)
+      };
+      struct SignedBlockExactShape
+      {
+         BlockExactShape                  block;
+         std::vector<char>                signature;
+         std::optional<std::vector<char>> auxConsensusData;
+         PSIO_REFLECT(SignedBlockExactShape, block, signature, auxConsensusData)
+      };
+      static_assert(psio::reflect<BlockExactShape>::member_count ==
+                    psio::reflect<Block>::member_count);
+      static_assert(psio::reflect<SignedBlockExactShape>::member_count ==
+                    psio::reflect<SignedBlock>::member_count);
+   }  // namespace detail
+   template <>
+   struct ExactShape<Block>
+   {
+      using type = detail::BlockExactShape;
+   };
+   template <>
+   struct ExactShape<SignedBlock>
+   {
+      using type = detail::SignedBlockExactShape;
+   };
+   // (a block's transactions as a part of their own: a stored block's)
+   template <>
+   struct ExactShape<std::vector<psio::shared_pssz<Transaction>>>
+   {
+      using type = std::vector<std::vector<char>>;
    };
 
    struct BlockInfo
@@ -526,6 +785,13 @@ namespace psibase
       }
 
       BlockInfo(const Block& b) : BlockInfo{b.header} {}
+      // L2: the header and id of a header that came as bytes (a block's,
+      // a stored row's, a record's). The id is the hash of THOSE bytes,
+      // with authCode cut out of them if it is there
+      // (packedHeaderBlockId); the header is read from them and never
+      // packed again. Refused unless the bytes are exactly a packed
+      // header (L3). The twin of BlockInfo::from_packed.
+      static BlockInfo   fromPacked(std::span<const char> header);
       static Checksum256 makeBlockId(BlockHeader header);
       PSIO_REFLECT(BlockInfo, header, blockId)
    };

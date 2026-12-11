@@ -1,25 +1,29 @@
-#include <csignal>
 #include <boost/asio/steady_timer.hpp>
+#include <csignal>
+#include <psibase/ActivityLog.hpp>
 #include <psibase/ConfigFile.hpp>
+#include <psibase/EventIndexer.hpp>
+#include <psibase/HealthSampler.hpp>
 #include <psibase/LogSocket.hpp>
 #include <psibase/Mount.hpp>
 #include <psibase/OpenSSLProver.hpp>
 #include <psibase/PKCS11Prover.hpp>
 #include <psibase/PsizamPolicy.hpp>
 #include <psibase/RunQueue.hpp>
-#include <psibase/EventIndexer.hpp>
-#include <psibase/ActivityLog.hpp>
-#include <psibase/HealthSampler.hpp>
 #include <psibase/Secrets.hpp>
 #include <psibase/TransactionContext.hpp>
+#include <psibase/UiEvents.hpp>
 #include <psibase/UsageMeter.hpp>
+#include <psibase/deltaJoin.hpp>
+#include <psibase/deltaProofVerify.hpp>
 #include <psibase/fileUtil.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/http.hpp>
-#include <psibase/UiEvents.hpp>
 #include <psibase/log.hpp>
 #include <psibase/node.hpp>
+#include <psibase/node_status.hpp>
 #include <psibase/prefix.hpp>
+#include <psibase/proveKey.hpp>
 #include <psibase/serviceEntry.hpp>
 #include <psibase/storageDiagnostics.hpp>
 #include <psibase/verifier.hpp>
@@ -1436,6 +1440,13 @@ struct storage_full_stop
 {
 };
 
+// Leaves the run loop when the merge thread has ended by itself
+// (doc/consensus/state-deltas.md, section 12): a node does not run
+// without it. Not a std::exception, as storage_full_stop is not.
+struct merge_thread_stop
+{
+};
+
 struct TLSConfig
 {
    std::string              certificate;
@@ -1799,6 +1810,7 @@ void run(const std::string&              db_path,
          std::chrono::seconds            confirm_retention,
          std::uint32_t                   health_span,
          bool&                           health_recorder,
+         const psibase::http::DeltaSync& delta_sync,
          RestartInfo&                    runResult)
 {
    ExecutionContext::registerHostFunctions();
@@ -1811,12 +1823,25 @@ void run(const std::string&              db_path,
           << "The database is still locked after 2 s; another process may be using it";
    }
 
+   // A database that holds a join by deltas that did not finish is not
+   // one a node starts on: the open refuses it (state_delta::joinMark),
+   // unless the node is started to join, and then the join continues it
+   // before anything else of the node uses the database.
+   const psibase::storage::database_config storeConfig{
+       db_conf.hot_bytes,  db_conf.warm_bytes, db_conf.cool_bytes,    db_conf.cold_bytes,
+       db_conf.sync,       db_conf.max_bytes,  db_conf.min_free_bytes};
    // TODO: configurable WasmCache size
-   SharedDatabase database{
-       db_path,
-       {db_conf.hot_bytes, db_conf.warm_bytes, db_conf.cool_bytes, db_conf.cold_bytes,
-        db_conf.sync, db_conf.max_bytes, db_conf.min_free_bytes},
-       psibase::storage::open_mode::resize};
+   SharedDatabase database =
+       delta_sync.from ? SharedDatabase{db_path, storeConfig, psibase::storage::open_mode::resize,
+                                        SharedDatabase::ToJoin{}}
+                       : SharedDatabase{db_path, storeConfig, psibase::storage::open_mode::resize};
+   // A node that joins by state deltas itself (--delta-sync-from, with
+   // --trusted-genesis or --trusted-head; psibase/deltaJoin.hpp): its
+   // database is brought to the block before the trusted one (the
+   // revealing block of the attested set) before anything else of the node
+   // uses it, and the node then starts on it as on any other. No service
+   // runs. A failure is the node's: it does not start, and says why.
+   psibase::http::deltaJoin(database, delta_sync);
    // Compiled modules are kept under a root of the node's database that is
    // no part of the chain (PsizamPolicy.hpp).
    WasmCache wasmCache{128, psibase::nodeNativeAotCache(database.cacheRoot())};
@@ -2163,6 +2188,66 @@ void run(const std::string&              db_path,
        [&chainContext, &node]
        { boost::asio::post(chainContext, [&node] { node.retry_deferred_transactions(); }); });
    auto clearCompilesFinished = psibase::finally{[&wasmCache] { wasmCache.onCompilesFinished({}); }};
+   // The node makes each block's state delta, names it in the next header
+   // and refuses a block whose header names another
+   // (doc/consensus/state-deltas.md)
+   node.chain().stateDeltas = true;
+   // The merge thread (doc/consensus/state-deltas.md, section 12): it
+   // merges block deltas as their blocks become irreversible and writes
+   // the delta set of each checkpoint. Nothing of the node waits for it.
+   // What it finished last is read by the node after each block: a
+   // producer commits to it (doc/consensus/delta-set-attestation.md).
+   // PROVISIONAL: the three parameters are the node's (the design has
+   // them in chain state), and the rate's default is not approved.
+   // PSINODE_STATE_DELTA_MERGE=F,L,R gives others (tests: small ranges).
+   // A node started with other parameters than its merged deltas were
+   // made with does not start.
+   psibase::state_delta::Parameters mergeParameters;
+   if (const char* text = std::getenv("PSINODE_STATE_DELTA_MERGE"))
+      mergeParameters = psibase::state_delta::parametersOf(text);
+   // PROVISIONAL: the slowest supported rate, bits a second, is the
+   // node's until the chain has the parameter. A file an attested set has
+   // replaced is kept for the size of that set at this rate, so that a
+   // joiner that began to fetch it can finish
+   // (doc/consensus/delta-set-attestation.md, section 11). 0: no wait.
+   std::uint64_t slowestRate = psibase::state_delta::prune::defaultRate;
+   if (const char* text = std::getenv("PSINODE_STATE_DELTA_SLOWEST_RATE"))
+   {
+      std::string_view word{text};
+      while (!word.empty() && (word.front() == ' ' || word.front() == '\t'))
+         word.remove_prefix(1);
+      while (!word.empty() && (word.back() == ' ' || word.back() == '\t' || word.back() == '\n'))
+         word.remove_suffix(1);
+      if (word.size() > 1 && word.front() == '+')
+         word.remove_prefix(1);
+      auto [end, ec] = std::from_chars(word.data(), word.data() + word.size(), slowestRate);
+      if (word.empty() || ec != std::errc{} || end != word.data() + word.size())
+         throw std::runtime_error("PSINODE_STATE_DELTA_SLOWEST_RATE=" + std::string(text) +
+                                  ": not bits a second");
+   }
+   // (Other parameters than the files were made with are refused by the
+   // constructor, before there is a thread: the node does not start.) A
+   // merge thread that ends by itself later, on an error of a file or of
+   // the database, stops the node: without it the node would make no set,
+   // commit to none and remove no file. The thread tells this loop, which
+   // is left from a handler of its own, as when the store is full. The
+   // thread is declared after chainContext and is joined before it goes.
+   psibase::state_delta::MergeThread mergeThread{
+       system->sharedDatabase,
+       psibase::state_delta::deltasDirectory(system->sharedDatabase.directory()), mergeParameters,
+       slowestRate, [&chainContext](const std::string& why)
+       {
+          boost::asio::post(chainContext,
+                            [why]
+                            {
+                               PSIBASE_LOG(psibase::loggers::generic::get(), error)
+                                   << "Stopping: the merge thread has stopped, and a node does "
+                                      "not run without it: "
+                                   << why;
+                               throw merge_thread_stop{};
+                            });
+       }};
+   node.delta_set_slot = mergeThread.slot;
    node.chain().setProofWatchdogLimit(std::chrono::milliseconds(proof_timeout_ms));
    // What this node's producers have voted for and signed. It is not chain
    // state (it is not in the state checksum or in a snapshot, and a fork
@@ -2498,6 +2583,28 @@ void run(const std::string&              db_path,
       http_config->get_perf = [sharedState](auto callback)
       { callback([result = get_perf(*sharedState)]() mutable { return jsonBody(result); }); };
 
+      // State deltas for a node that joins (doc/consensus/state-deltas.md,
+      // "The stream"): the stream and the reads beside it, from this
+      // node's block log and its delta files. A stream runs on a thread
+      // of the streams' own, with a handle of its own on the database;
+      // nothing of the node waits for a joiner.
+      http_config->delta_stream = http::deltaStreamConfig(
+          system->sharedDatabase,
+          psibase::state_delta::deltasDirectory(system->sharedDatabase.directory()));
+
+      // What the node says about itself, with the Rust node's names:
+      // read on the node's thread, between two events (not while a block
+      // executes).
+      http_config->get_rs_status = [&chainContext, &node](auto callback)
+      {
+         boost::asio::post(chainContext,
+                           [&node, callback = std::move(callback)]()
+                           {
+                              callback([text = psibase::net::rsStatus(node)]() mutable
+                                       { return std::vector<char>(text.begin(), text.end()); });
+                           });
+      };
+
       http_config->get_metrics = [sharedState](auto callback)
       {
          callback(
@@ -2525,6 +2632,22 @@ void run(const std::string&              db_path,
                               callback([result = std::move(result)]() mutable
                                        { return jsonBody(result); });
                            });
+      };
+
+      // The proof that this node holds the key of a claim, for the
+      // account that registers it as a candidate (psibase/proveKey.hpp).
+      // Any key the node signs with: one of its configuration, one of an
+      // unlocked PKCS #11 token. On the chain's thread, where the node's
+      // keys are added and removed and where it signs.
+      http_config->prove_key = [&chainContext, &prover](std::vector<char> json, auto callback)
+      {
+         boost::asio::post(
+             chainContext,
+             [&prover, callback = std::move(callback), json = std::move(json)]()
+             {
+                auto answer = answerProveKey(*prover, json);
+                callback(psibase::http::status_json_result{answer.status, std::move(answer.body)});
+             });
       };
 
       http_config->new_key = [&chainContext, &node, &prover, &db_path, &runResult, getPKCS11Slot](
@@ -3026,14 +3149,51 @@ int main(int argc, char* argv[])
    // the operator's word about one start, and left in a file it would
    // skip the wait after a record that is lost later.)
    bool skip_consensus_record_wait = false;
-   auto add_cmdonly = [&skip_consensus_record_wait](auto& opts)
+   // (A node that joins by state deltas itself: psibase/deltaJoin.hpp.
+   // The operator's word about one start too, and so not in the config
+   // file. The Rust node has the same five.)
+   std::string   delta_sync_from;
+   std::string   trusted_head;
+   std::string   trusted_genesis;
+   std::string   delta_sync_host;
+   std::uint32_t delta_sync_threshold = 256;
+   auto          add_cmdonly = [&skip_consensus_record_wait, &delta_sync_from, &trusted_head,
+                       &trusted_genesis, &delta_sync_host, &delta_sync_threshold](auto& opts)
    {
       opts.add_options()("help,h", "Show this message")("version,V", "Print version information")(
           "skip-consensus-record-wait", po::bool_switch(&skip_consensus_record_wait),
           "The producer this node is started as signs at once if it has no consensus record on "
           "its chain, instead of waiting 5 to 10 minutes (consensus-record-wait-min, "
           "consensus-record-wait-max). Only if it has signed nothing that is still undecided. "
-          "Command line only");
+          "Command line only")(
+          "delta-sync-from", po::value(&delta_sync_from)->value_name("address"),
+          "Before the node starts, bring its database to the block before --trusted-head by "
+          "state deltas taken from the node at this address (host:port of its HTTP listener, or "
+          "the path of its unix socket; this node must be allowed that node's admin targets): a "
+          "database with no state takes that node's delta set and the block deltas after it, one "
+          "with a state the block deltas after its head if it is more than "
+          "--delta-sync-threshold blocks behind. No service runs. The node then runs blocks from "
+          "its peers. Needs --trusted-genesis or --trusted-head. Command line only")(
+          "trusted-head", po::value(&trusted_head)->value_name("block id"),
+          "With --delta-sync-from: the id of a block of the chain that the operator vouches for, "
+          "64 hexadecimal digits. The headers that come with the deltas must lead to it, and no "
+          "delta of that block or a later one is applied. Command line only")(
+          "trusted-genesis", po::value(&trusted_genesis)->value_name("block id"),
+          "With --delta-sync-from: the id of the chain's first block, 64 hexadecimal digits. A "
+          "database with no state takes only a delta set the producers attested: that node's "
+          "proof of it is checked from this block, and the join is to the block before the one "
+          "whose header names the set. A database with a state takes nothing and catches up by "
+          "running blocks. With --trusted-head as well, a node that has no proof is joined from "
+          "as with --trusted-head alone, unattested. Command line only")(
+          "delta-sync-threshold",
+          po::value(&delta_sync_threshold)->default_value(256, "256")->value_name("blocks"),
+          "With --delta-sync-from: a database that has a state takes deltas only if its head is "
+          "more than this many blocks before the block before --trusted-head; otherwise it "
+          "catches up by running blocks. Command line only")(
+          "delta-sync-host", po::value(&delta_sync_host)->value_name("name"),
+          "With --delta-sync-from: the host name of x-admin on that node. Default: "
+          "x-admin.<address> for host:port, x-admin.psibase.localhost for a unix socket. Command "
+          "line only");
    };
    add_cmdonly(desc);
    po::options_description engine_opts("Execution engine");
@@ -3180,6 +3340,49 @@ int main(int argc, char* argv[])
    {
       psibase::loggers::set_path(db_path);
       psibase::loggers::configure(vm);
+      // A node that joins by state deltas itself (psibase/deltaJoin.hpp)
+      psibase::http::DeltaSync delta_sync;
+      if (!delta_sync_from.empty())
+         delta_sync.from = delta_sync_from;
+      if (!delta_sync_host.empty())
+         delta_sync.host = delta_sync_host;
+      delta_sync.threshold = delta_sync_threshold;
+      auto block_id        = [](const char* option, const std::string& text)
+      {
+         auto digit = [](char ch) -> int
+         {
+            if (ch >= '0' && ch <= '9')
+               return ch - '0';
+            if (ch >= 'a' && ch <= 'f')
+               return ch - 'a' + 10;
+            if (ch >= 'A' && ch <= 'F')
+               return ch - 'A' + 10;
+            return -1;
+         };
+         Checksum256 id{};
+         bool        good = text.size() == 64;
+         for (std::size_t i = 0; good && i < 32; ++i)
+         {
+            const int high = digit(text[2 * i]), low = digit(text[2 * i + 1]);
+            good = high >= 0 && low >= 0;
+            if (good)
+               id[i] = static_cast<Checksum256::value_type>(high * 16 + low);
+         }
+         if (!good)
+            throw std::runtime_error(std::string(option) + " is \"" + text +
+                                     "\": a block id is 64 hexadecimal digits. The node does "
+                                     "not start");
+         return id;
+      };
+      if (!trusted_head.empty())
+         delta_sync.trustedHead = block_id("trusted-head", trusted_head);
+      if (!trusted_genesis.empty())
+      {
+         delta_sync.trustedGenesis = block_id("trusted-genesis", trusted_genesis);
+         // (the check of the proof of an attested set, on a fork database
+         // of its own: psibase/deltaProofVerify.hpp)
+         delta_sync.verifyProof = psibase::net::verifyDeltaProofOn;
+      }
       RestartInfo restart;
       while (true)
       {
@@ -3236,7 +3439,7 @@ int main(int argc, char* argv[])
              std::chrono::seconds{consensus_record_wait_min},
              std::chrono::seconds{consensus_record_wait_max},
              std::chrono::seconds{confirm_retention}, health_span, health_recorder,
-             restart);
+             delta_sync, restart);
          // (a soft restart, which runs this again in the same process, is
          // another start too)
          skip_consensus_record_wait = false;
@@ -3306,6 +3509,10 @@ int main(int argc, char* argv[])
          }
       }
       return 0;
+   }
+   catch (merge_thread_stop&)
+   {
+      // (said when the loop was left)
    }
    catch (storage_full_stop&)
    {

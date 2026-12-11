@@ -11,9 +11,10 @@
 #include <psibase/UiEvent.hpp>
 #include <psibase/UiEvents.hpp>
 #include <psibase/UsageMeter.hpp>
+#include <psibase/finally.hpp>
+#include <psibase/headerValidation.hpp>
 #include <psibase/saturating.hpp>
 #include <psibase/serviceEntry.hpp>
-#include <psibase/finally.hpp>
 #include <psio/to_hex.hpp>
 
 #include <sys/stat.h>
@@ -59,6 +60,7 @@ namespace psibase
          case DbId::blockConfirm:
          case DbId::producerChange:
          case DbId::firstBlock:
+         case DbId::deltaReveal:
             check(!isWrite, "database is written by the node only");
             check(!isRead || dbMode.isSubjective,
                   "service may not read this db, or must use another intrinsic");
@@ -192,6 +194,66 @@ namespace psibase
                "StatusRow has incorrect key");
       }
 
+      // A service writes the status row: what it may ask of the consensus
+      // (doc/consensus/header-v2.md, L5). A change it asks for is one of the
+      // producers: the verify services are the node's to announce, from the
+      // state. Its claims are under verify services that the consensus has
+      // and the state still has. In a block that announces the verify
+      // services, no change of the producers is asked for. While a change
+      // is pending nothing is asked (L6): the pending consensus stays as it
+      // is until it is the current one. The genesis block sets both.
+      void verifyStatusChange(TransactionContext&                  ctx,
+                              std::span<const char>                value,
+                              std::optional<std::span<const char>> oldValue)
+      {
+         using namespace consensusChange;
+         auto& bc = ctx.blockContext;
+         if (bc.isGenesisBlock)
+            return;
+         auto                     status = psio::from_pssz<StatusRow>(psio::trusted{value});
+         std::optional<StatusRow> old;
+         if (oldValue && psio::validate_strict<StatusRow>(psio::pssz{}, *oldValue).ok())
+            old = psio::from_pssz<StatusRow>(psio::trusted{*oldValue});
+         const PendingConsensus* oldNext =
+             old && old->consensus.next ? &*old->consensus.next : nullptr;
+         const PendingConsensus* next = status.consensus.next ? &*status.consensus.next : nullptr;
+         if ((!oldNext && !next) || (oldNext && next && oldNext->blockNum == next->blockNum &&
+                                     oldNext->consensus == next->consensus))
+            return;
+         // (One asked for in this block is not announced yet: it may be
+         // asked for again, or not at all.)
+         check(!(oldNext && oldNext->blockNum != status.current.blockNum), changePending);
+         if (!next)
+            return;
+         const auto& current = status.consensus.current;
+         check(!servicesDiffer(current, next->consensus), changesBoth);
+         check(!(bc.servicesChangeDue && producersDiffer(current, next->consensus)), changesBoth);
+         checkClaims(next->consensus);
+         for (auto service : claimedServices(next->consensus))
+         {
+            auto row = bc.db.kvGet<CodeRow>(CodeRow::db, codeKey(service));
+            check(row && (row->flags & CodeRow::isVerify), claimWithoutService);
+         }
+      }
+
+      // A verify service that a producer's claim names, of the consensus or
+      // of the change that is pending, stays one (header-v2.md, L5).
+      void checkNoClaimNames(TransactionContext& ctx, AccountNumber service)
+      {
+         using namespace consensusChange;
+         auto& bc = ctx.blockContext;
+         if (bc.isGenesisBlock)
+            return;
+         auto status = bc.db.kvGet<StatusRow>(StatusRow::db, statusKey());
+         if (!status)
+            return;
+         auto named = [&](const Consensus& consensus)
+         { return std::ranges::binary_search(claimedServices(consensus), service); };
+         check(!named(status->consensus.current) &&
+                   !(status->consensus.next && named(status->consensus.next->consensus)),
+               serviceOfAClaim);
+      }
+
       void verifyCodeRow(TransactionContext&               ctx,
                          std::span<const char>                key,
                          std::span<const char>                value,
@@ -210,6 +272,8 @@ namespace psibase
             //ctx.incCode(oldCode.codeHash(), oldCode.vmType(), oldCode.vmVersion(), -1);
          }
          bool isAuth = code.flags() & CodeRow::isVerify;
+         if (oldIsAuth && !isAuth)
+            checkNoClaimNames(ctx, code.codeNum());
          if (oldIsAuth || isAuth)
          {
             ctx.blockContext.modifiedAuthAccounts.insert(code.codeNum());
@@ -228,6 +292,7 @@ namespace psibase
          auto code = psio::pssz_view<CodeRow>(value);
          if (code.flags() & CodeRow::isVerify)
          {
+            checkNoClaimNames(ctx, code.codeNum());
             ctx.blockContext.modifiedAuthAccounts.insert(code.codeNum());
          }
          //ctx.incCode(code.codeHash(), code.vmType(), code.vmVersion(), -1);
@@ -533,7 +598,10 @@ namespace psibase
          check(key.size() >= sizeof(table), "Unrecognized key in nativeConstrained");
          table = nativeTableOf(key);
          if (table == statusTable)
+         {
             verifyStatusRow(key, value, existing);
+            verifyStatusChange(context, value, existing);
+         }
          else if (table == codeTable)
             verifyCodeRow(context, key, value, existing);
          else if (table == codeByHashTable)
@@ -664,6 +732,24 @@ namespace psibase
          return true;
       }
 
+      // The tables of `native` a service writes: the ones
+      // verifyWriteConstrained has a check for. Every other table is the
+      // node's alone (the rows of the commits to delta sets, 25 and 26:
+      // doc/consensus/delta-set-attestation.md, section 9) or is not a
+      // table of this database: a service neither puts nor removes there.
+      bool serviceWrittenNativeTable(NativeTableNum table)
+      {
+         return table == statusTable || table == codeTable || table == codeByHashTable ||
+                table == configTable || table == transactionWasmConfigTable ||
+                table == proofWasmConfigTable || table == notifyTable ||
+                table == scheduledSnapshotTable;
+      }
+
+      // The removal of a row of `native` (of a key with no row nothing is
+      // asked, and nothing is removed). A table a service does not write
+      // is refused as a put there is: this looked at the code tables
+      // only, so a service holding a write handle to `native` could
+      // remove a row the node alone writes.
       void verifyRemoveConstrained(TransactionContext& context,
                                    std::span<const char>  key,
                                    std::span<const char>  value)
@@ -671,6 +757,7 @@ namespace psibase
          NativeTableNum table;
          check(key.size() >= sizeof(table), "Unrecognized key in nativeConstrained");
          table = nativeTableOf(key);
+         check(serviceWrittenNativeTable(table), "Unrecognized key in nativeConstrained");
          if (table == codeTable)
             verifyRemoveCodeRow(context, key, value);
          else if (table == codeByHashTable)
@@ -709,6 +796,77 @@ namespace psibase
          return self.result_value.size();
       }
    }  // namespace
+
+   namespace
+   {
+      // The rows of `native` the node alone writes (the commits to delta
+      // sets and what is attested, doc/consensus/delta-set-attestation.md,
+      // section 9): no service puts them, so no write in a block checks
+      // them. They are checked where they come as a peer's bytes.
+      void verifyDeltaCommitRow(std::span<const char> key, std::span<const char> value)
+      {
+         check(psio::validate_strict<DeltaCommitRow>(psio::pssz{}, value).ok(),
+               "DeltaCommitRow has invalid format");
+         auto row          = psio::from_pssz<DeltaCommitRow>(psio::trusted{value});
+         auto expected_key = psio::to_key(row.key());
+         check(key.size() == expected_key.size() &&
+                   !std::memcmp(key.data(), expected_key.data(), key.size()),
+               "DeltaCommitRow has incorrect key");
+      }
+
+      void verifyDeltaAttestRow(std::span<const char> key, std::span<const char> value)
+      {
+         check(psio::validate_strict<DeltaAttestRow>(psio::pssz{}, value).ok(),
+               "DeltaAttestRow has invalid format");
+         auto expected_key = psio::to_key(deltaAttestKey());
+         check(key.size() == expected_key.size() &&
+                   !std::memcmp(key.data(), expected_key.data(), key.size()),
+               "DeltaAttestRow has incorrect key");
+      }
+   }  // namespace
+
+   // A row of `native` that reaches the store without a block that writes
+   // it (NativeFunctions.hpp). The tables are those of
+   // verifyWriteConstrained and the two the node alone writes; each is
+   // held to the write check of its table, whose text this throws as it
+   // is. Of the code table that is the form and the key (what
+   // verifyCodeRow adds needs the block: which auth services it changed).
+   void verifyNativeRowOfDelta(std::span<const char> key, std::span<const char> value)
+   {
+      NativeTableNum table;
+      check(key.size() >= sizeof(table), "Unrecognized key in nativeConstrained");
+      table = nativeTableOf(key);
+      if (table == statusTable)
+         verifyStatusRow(key, value, std::nullopt);
+      else if (table == codeTable)
+         verifySubjectiveCodeRow(key, value);
+      else if (table == codeByHashTable)
+         verifyCodeByHashRow(key, value);
+      else if (table == configTable)
+         verifyConfigRow(key, value);
+      else if (table == transactionWasmConfigTable || table == proofWasmConfigTable)
+         verifyWasmConfigRow(table, key, value);
+      else if (table == notifyTable)
+         verifyNotifyTableRow(key, value);
+      else if (table == scheduledSnapshotTable)
+         verifyScheduledSnapshotRow(key, value);
+      else if (table == deltaCommitTable)
+         verifyDeltaCommitRow(key, value);
+      else if (table == deltaAttestTable)
+         verifyDeltaAttestRow(key, value);
+      else
+         throw std::runtime_error("Unrecognized key in nativeConstrained");
+   }
+
+   void verifyNativeRemovalOfDelta(std::span<const char> key)
+   {
+      NativeTableNum table;
+      check(key.size() >= sizeof(table), "Unrecognized key in nativeConstrained");
+      table = nativeTableOf(key);
+      check(serviceWrittenNativeTable(table) || table == deltaCommitTable ||
+                table == deltaAttestTable,
+            "Unrecognized key in nativeConstrained");
+   }
 
    uint32_t NativeFunctions::getResult(std::span<char> dest, uint32_t offset)
    {
@@ -1088,13 +1246,14 @@ namespace psibase
                     {
                        if (auto existing = database.kvGetRaw(bucketDb, fullKey))
                        {
-                          transactionContext.storageUsage.objectiveRemoved +=
-                              transactionContext.config.storageCost(fullKey.size(),
-                                                                    existing->size());
+                          // (refused before it is counted)
                           if (bucketDb == DbId::native)
                           {
                              verifyRemoveConstrained(transactionContext, fullKey, *existing);
                           }
+                          transactionContext.storageUsage.objectiveRemoved +=
+                              transactionContext.config.storageCost(fullKey.size(),
+                                                                    existing->size());
                        }
                     }
                     if (bucketDb == DbId::nativeSubjective)

@@ -13,8 +13,9 @@ from http.server import *
 import urllib3
 import websockets
 
-# Since this test stops psinode with an error, we want
-# sanitizer errors to cause a signal instead to fail the test.
+# These tests read the code psinode exits with: an error of a sanitizer
+# is to be a signal, which no test takes for an exit code it expects.
+# (It was set when a case here expected the node to end with code 1.)
 ENV = {'ASAN_OPTIONS': 'abort_on_error=1'}
 
 expected = "Lorem ipsum dolor sit amet"
@@ -142,8 +143,49 @@ class TestShutdown(unittest.TestCase):
         code = node.child.wait(timeout=20)
         self.assertEqual(code, 0)
 
-class TestExceptionExit(TestShutdown):
+class TestBlockCannotStart(TestShutdown):
+    '''
+    The five connections of TestShutdown, open while the node cannot start
+    a block.
+
+    The transact service is replaced with code whose startBlock fails. The
+    node finishes the block that holds the change and can start none after
+    it. It logs that and tries again at each block time: it stays up, its
+    head does not move, it still answers its administrator, and when it is
+    asked to stop it ends with code 0 as any node does. Its status says so
+    while it lasts (doc/consensus/state-deltas.md, section 1, rule 6):
+    blockStartFailure, null on a node that starts its blocks, holds the
+    error, when the first attempt failed and how many have.
+
+    (This class was TestExceptionExit. Until the node took an error of the
+    start of a block that way, the exception left the handler of the block
+    timer and the process ended with code 1, which is what the class
+    expected.)
+    '''
+    # Seconds from the push to a head that is final: the block that holds
+    # the change is made at its time, a second at most after the push
+    SETTLE = 3
+    # Seconds over which the head must then not move, and the node not end
+    QUIET = 3
+
+    def status(self, node):
+        # Answered by the node itself, once its admin service has let the
+        # request through: the transact service is not asked
+        with node.get('/native/admin/rs/status', service='x-admin') as reply:
+            reply.raise_for_status()
+            return reply.json()
+
+    def head(self, node):
+        return self.status(node)['head']['blockNum']
+
+    def start_failure(self, node):
+        status = self.status(node)
+        self.assertIn('blockStartFailure', status)
+        return status['blockStartFailure']
+
     def do_shutdown(self, node):
+        self.assertIsNone(self.start_failure(node), 'the node starts its blocks')
+        pushed = time.time()
         # Break the chain: replace transact with code that cannot process a
         # transaction. Code is checked when it is stored and must export
         # start: (i64) -> () and called: (i64, i64) -> (), so this is the
@@ -154,13 +196,48 @@ class TestExceptionExit(TestShutdown):
                   + bytes.fromhex('0303020001')                # two functions
                   + bytes.fromhex('07120205') + b'start' + bytes.fromhex('000006') + b'called' + bytes.fromhex('0001')
                   + bytes.fromhex('0a09020300000b0300000b'))   # each body: unreachable
-        try:
-            node.push_action('transact', 'setcode', 'setcode', {"service":"transact","vmType":0, "vmVersion":0, "code": broken.hex().upper()})
-        except ConnectionError:
-            pass
+        # Not waited for. The node answers this push when it has taken the
+        # transaction, before it applies it. A push that waits for its block
+        # is answered by a callback that runs the transact service, and
+        # after this transaction that fails: such a push is never answered.
+        packed = node.pack_signed_transaction(Transaction(node.get_tapos(), actions=[
+            Action('transact', 'setcode', 'setcode', {"service":"transact","vmType":0, "vmVersion":0, "code": broken.hex().upper()})],
+            claims=[]), [])
+        with node.post('/push_transaction?wait_for=none', service='transact',
+                       headers={'Content-Type': 'application/octet-stream'}, data=packed) as accepted:
+            accepted.raise_for_status()
 
-        code = node.child.wait(timeout=10)
-        self.assertEqual(code, 1)
+        time.sleep(self.SETTLE)
+        stopped = self.head(node)
+        # The status has the failure: the error, when the first attempt
+        # failed (seconds since 1970, by the clock of this machine) and
+        # how many attempts have failed
+        first = self.start_failure(node)
+        self.assertIsNotNone(first, 'the status does not say that no block starts')
+        self.assertEqual(sorted(first), ['attempts', 'error', 'since'])
+        self.assertIsInstance(first['error'], str)
+        self.assertNotEqual(first['error'], '')
+        self.assertGreaterEqual(first['attempts'], 1)
+        self.assertGreaterEqual(first['since'], int(pushed) - 1)
+        self.assertLessEqual(first['since'], int(time.time()) + 1)
+        last = first
+        deadline = time.monotonic() + self.QUIET
+        while time.monotonic() < deadline:
+            time.sleep(0.5)
+            self.assertIsNone(node.child.poll(), 'the node ended')
+            self.assertEqual(self.head(node), stopped, 'the node made a block')
+            failure = self.start_failure(node)
+            self.assertIsNotNone(failure, 'the status no longer says that no block starts')
+            self.assertEqual(failure['since'], first['since'])
+            self.assertGreaterEqual(failure['attempts'], last['attempts'])
+            last = failure
+        # an attempt at each block time: the count grew while the head stood
+        self.assertGreater(last['attempts'], first['attempts'])
+        # It still answers its administrator
+        with node.get('/native/admin/status', service='x-admin') as reply:
+            self.assertEqual(reply.status_code, 200)
+        # and ends when it is asked to, with each of the connections open
+        super().do_shutdown(node)
 
 STATUS_REQUEST = b'GET /native/admin/status HTTP/1.1\r\nHost: x-admin.psibase.localhost\r\n\r\n'
 

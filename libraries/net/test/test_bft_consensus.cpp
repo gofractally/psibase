@@ -4,6 +4,7 @@
 #include <psibase/mock_routing.hpp>
 #include <psibase/mock_timer.hpp>
 #include <psibase/node.hpp>
+#include <psibase/node_status.hpp>
 
 #include <boost/asio/io_context.hpp>
 
@@ -243,6 +244,47 @@ TEST_CASE("fork before invalid 1", "[bft]")
    node.send(makeViewChange("b", 7));
    node.send(makeViewChange("d", 7));
    CHECK(node.head().blockId == block2.id());
+}
+
+// A block whose body is not the one its header names is refused when it
+// arrives (doc/consensus/block-sections.md, R7), and it is not kept: the
+// same id with its right body is still taken afterwards.
+TEST_CASE("a block with an altered body is refused on arrival", "[bft]")
+{
+   TEST_START(logger);
+   SingleNode<node_type> node({"a", "b", "c", "d"});
+   auto                  root = node.headState();
+   auto                  good = makeBlock(root, "b", 5);
+   auto                  rootId = node.head().blockId;
+
+   auto altered = [&](auto&& change)
+   {
+      SignedBlock copy = good.block.block->unpack();
+      change(copy.block);
+      BlockMessage result{copy};
+      // The header is untouched, so the id is the same
+      REQUIRE(BlockInfo{result.block->block().header().unpack()}.blockId == good.id());
+      return result;
+   };
+
+   using Catch::Matchers::ContainsSubstring;
+   // no proofs section
+   CHECK_THROWS_WITH(node.send(altered([](Block& b) { b.proofs.reset(); })),
+                     ContainsSubstring("block has no proofs section"));
+   CHECK(node.head().blockId == rootId);
+   // a proofs hash that the header's trxHash does not cover
+   CHECK_THROWS_WITH(node.send(altered([](Block& b) { b.proofHash[0] ^= 1; })),
+                     ContainsSubstring("block body does not match trxHash"));
+   CHECK(node.head().blockId == rootId);
+   // sections that differ in length
+   CHECK_THROWS_WITH(node.send(altered([](Block& b) { b.subjectiveData.emplace_back(); })),
+                     ContainsSubstring("block body does not match trxHash"));
+   CHECK(node.head().blockId == rootId);
+
+   node.send(good);
+   node.send(makeViewChange("b", 5));
+   node.send(makeViewChange("d", 5));
+   CHECK(node.head().blockId == good.id());
 }
 
 //     ------- B
@@ -1178,4 +1220,371 @@ TEST_CASE("bft a leader that leaves is replaced at once", "[bft]")
    CHECK(after.term > head.term);
    CHECK(after.producer != leader);
    CHECK(after.blockNum > head.blockNum);
+}
+
+// ---- a leave only while a quorum is connected ----
+// doc/consensus/leaving.md, section 3 (gofractally/psibase#2479). The
+// twins of the tests of the Rust node: bft_a_leave_moves_the_view in
+// rust/node/psinode/tests/leaving.rs for the receiver, and the three
+// cases at the end of rust/node/psinode/tests/consensus_sim/bft.rs.
+
+namespace
+{
+   const std::vector<std::string_view> seven{"a", "b", "c", "d", "e", "f", "g"};
+
+   std::size_t indexOf(NodeSet<node_type>& nodes, AccountNumber producer)
+   {
+      for (std::size_t i = 0; i < nodes.nodes.size(); ++i)
+      {
+         if (nodes[i].producer_name() == producer)
+            return i;
+      }
+      FAIL("no node of producer " << producer.str());
+      return 0;
+   }
+
+   // Cuts every link of a node: what the others have of a process that
+   // has ended. (With these nodes a route to a producer is a link to it.)
+   void cutOff(NodeSet<node_type>& nodes, std::size_t index)
+   {
+      for (std::size_t i = 0; i < nodes.nodes.size(); ++i)
+      {
+         if (i != index)
+            NodeSet<node_type>::adjust_connection(nodes[index], nodes[i], false, {});
+      }
+   }
+
+   // A node that is neither `leader` nor the leader of the term after `term`
+   std::size_t notNextLeader(NodeSet<node_type>& nodes, std::size_t leader, TermNum term)
+   {
+      for (std::size_t i = 0; i < nodes.nodes.size(); ++i)
+      {
+         if (i != leader && !node_type::is_leader(*nodes[leader].active_producers[0], term + 1,
+                                                  nodes[i].producer_name()))
+            return i;
+      }
+      FAIL("every node leads term " << term + 1);
+      return 0;
+   }
+
+   bool runUntil(boost::asio::io_context& ctx, mock_clock::duration limit, auto&& done)
+   {
+      for (auto left = limit; !done(); left -= 500ms)
+      {
+         if (left <= mock_clock::duration{})
+            return false;
+         runFor(ctx, 500ms);
+      }
+      return true;
+   }
+
+   // Every node gets `blocks` more irreversible blocks in the time given
+   void checkProgress(boost::asio::io_context&        ctx,
+                      NodeSet<node_type>&             nodes,
+                      const std::vector<std::size_t>& which,
+                      mock_clock::duration            time,
+                      BlockNum                        blocks)
+   {
+      std::vector<BlockNum> before;
+      for (auto i : which)
+         before.push_back(nodes[i].chain().commit_index());
+      runFor(ctx, time);
+      for (std::size_t k = 0; k < which.size(); ++k)
+      {
+         INFO("node " << nodes[which[k]].producer_name().str());
+         CHECK(nodes[which[k]].chain().commit_index() >= before[k] + blocks);
+      }
+   }
+
+   // Producers that keep their consensus records, as psinode does: one
+   // that is stopped and started again comes back in the view it was in.
+   struct KeptNodes
+   {
+      explicit KeptNodes(const std::vector<std::string_view>& names)
+      {
+         std::filesystem::create_directories(dir.path);
+         for (auto name : names)
+            nodes.nodes.push_back(make(AccountNumber{name}, TempDatabase{}));
+         nodes.connect_all();
+         boot<BftConsensus>(nodes[0], names);
+      }
+      std::unique_ptr<TestNode<node_type>> make(AccountNumber name, TempDatabase db)
+      {
+         return std::make_unique<TestNode<node_type>>(
+             ctx, name, std::make_shared<CompoundProver>(), std::move(db),
+             dir.path / ("record-" + name.str()),
+             // (the chain is new: none of them has signed anything on it
+             // before its record begins)
+             [](node_type& node) { node._skip_record_wait = true; });
+      }
+      // Ends the process of a node that has no links any more, and
+      // starts it again on its database and its record.
+      void restart(std::size_t index)
+      {
+         auto& held = nodes.nodes[index];
+         held->node.async_shutdown(false);
+         held->node.consensus().cancel();
+         held->node._record_timer.cancel();
+         ctx.poll();
+         ctx.restart();
+         auto         name = held->node.producer_name();
+         TempDatabase db   = held->db;
+         held.reset();
+         held = make(name, std::move(db));
+      }
+      boost::asio::io_context ctx;
+      TempDir                 dir{"psibase-bft-leave"};
+      NodeSet<node_type>      nodes{ctx};
+   };
+}  // namespace
+
+// The receiver. Four producers: a view change takes three, and the leader
+// that leaves is not one of them, so a producer acts on the leave only
+// when it has a route to both of the others that stay.
+TEST_CASE("bft a leave moves a producer only while it is connected to a quorum", "[bft][leave]")
+{
+   TEST_START(logger);
+   // The producers that stay, other than the receiver, that the receiver
+   // has a route to when the leave comes
+   auto others = GENERATE(0, 1, 2);
+   INFO("connected to " << others << " of the other producers that stay");
+
+   boost::asio::io_context ctx;
+   NodeSet<node_type>      nodes(ctx);
+   setup<BftConsensus>(nodes, {"a", "b", "c", "d"});
+   runFor(ctx, 30s);
+
+   auto              head   = nodes[0].chain().get_head_state()->info.header;
+   const std::size_t leader = indexOf(nodes, head.producer);
+   REQUIRE(nodes[leader]._state == node_type::producer_state::leader);
+   const std::size_t receiver = (leader + 1) % 4;
+   const std::size_t first    = (leader + 2) % 4;
+   const std::size_t second   = (leader + 3) % 4;
+   const auto        term     = nodes[receiver].current_term;
+   REQUIRE(term == head.term);
+   // (a route to the leader that leaves is not one to a producer that
+   // stays: the receiver keeps its link to the leader throughout)
+   if (others < 2)
+      NodeSet<node_type>::adjust_connection(nodes[receiver], nodes[second], false, {});
+   if (others < 1)
+      NodeSet<node_type>::adjust_connection(nodes[receiver], nodes[first], false, {});
+
+   Logged logged;
+   nodes[leader].async_shutdown();
+   // Less than any timeout that would notice a leader that is gone
+   runFor(ctx, 2s);
+
+   // The leader has a route to all three: it has said that it goes
+   CHECK(nodes[leader].leaves_not_sent == 0);
+   const auto said = "The leader of term " + std::to_string(term) + " (" +
+                     nodes[leader].producer_name().str() + ") is leaving";
+   if (others == 2)
+   {
+      CHECK(nodes[receiver].current_term > term);
+      CHECK(nodes[receiver].leaves_ignored == 0);
+      CHECK(logged.count(said + ": not acted on") == 0);
+      // (the three of them)
+      CHECK(logged.count(said) == 3);
+   }
+   else
+   {
+      CHECK(nodes[receiver].current_term == term);
+      CHECK(nodes[receiver].leaves_ignored == 1);
+      CHECK(logged.count(said + ": not acted on, since this node is connected to " +
+                         std::to_string(others + 1) +
+                         " of the producers that stay (itself counted) and a view change "
+                         "takes 3. The timer covers a leader that is gone") >= 1);
+   }
+}
+
+// The issue: a network of seven is stopped node by node, and the leader
+// stops while one other producer is still up. That producer must not be
+// moved to a term by the leader's leave: no other producer would be there
+// with it, a term is never lowered, and after the start it would sign
+// nothing until the others' next view change.
+TEST_CASE("bft a leader that stops when one producer is left does not move it", "[bft][leave]")
+{
+   TEST_START(logger);
+   KeptNodes net(seven);
+   auto&     ctx   = net.ctx;
+   auto&     nodes = net.nodes;
+   runFor(ctx, 20s);
+
+   const auto        term   = nodes[0].current_term;
+   const std::size_t leader = indexOf(nodes, nodes[0].chain().get_head()->producer);
+   REQUIRE(nodes[leader]._state == node_type::producer_state::leader);
+   const std::size_t last = (leader + 1) % 7;
+   // (all of it well within the 10 s of the view timer)
+   for (std::size_t i = 0; i < 7; ++i)
+   {
+      if (i != leader && i != last)
+      {
+         nodes[i].async_shutdown();
+         cutOff(nodes, i);
+         runFor(ctx, 300ms);
+      }
+   }
+   Logged logged;
+   nodes[leader].async_shutdown();
+   runFor(ctx, 500ms);
+   // The leader has a route to one producer that stays, of the five a
+   // view change takes: it has said nothing, and the producer that is
+   // left has heard nothing and is where it was
+   CHECK(nodes[leader].leaves_not_sent == 1);
+   CHECK(logged.count("Stopping: the producers are not told that term " + std::to_string(term) +
+                      " has lost its leader: this node has a route to 1 of the producers that "
+                      "stay, and a view change takes 5. Their timers cover it") == 1);
+   CHECK(nodes[last].leaves_ignored == 0);
+   CHECK(nodes[last].current_term == term);
+   cutOff(nodes, leader);
+   nodes[last].async_shutdown();
+
+   for (std::size_t i = 0; i < 7; ++i)
+      net.restart(i);
+   nodes.connect_all();
+   runFor(ctx, 8s);
+   // all seven are in one term, and the seventh signs
+   for (std::size_t i = 0; i < 7; ++i)
+   {
+      INFO("node " << nodes[i].producer_name().str());
+      CHECK(nodes[i].current_term == term);
+      CHECK(!nodes[i].term_ahead);
+   }
+   checkProgress(ctx, nodes, {0, 1, 2, 3, 4, 5, 6}, 30s, 5);
+   for (std::size_t i = 1; i < 7; ++i)
+   {
+      CHECK(nodes[i].chain().get_head_state()->blockId() ==
+            nodes[0].chain().get_head_state()->blockId());
+   }
+}
+
+// A leader that leaves while a quorum of the others is up still moves
+// them at once: six of seven up, the leader stops, the five that stay are
+// a quorum.
+TEST_CASE("bft a leader that leaves a quorum behind is replaced at once", "[bft][leave]")
+{
+   TEST_START(logger);
+   boost::asio::io_context ctx;
+   NodeSet<node_type>      nodes(ctx);
+   setup<BftConsensus>(nodes, seven);
+   runFor(ctx, 20s);
+
+   auto              head   = nodes[0].chain().get_head_state()->info.header;
+   const std::size_t leader = indexOf(nodes, head.producer);
+   REQUIRE(nodes[leader]._state == node_type::producer_state::leader);
+   const std::size_t down = notNextLeader(nodes, leader, head.term);
+   nodes[down].async_shutdown();
+   cutOff(nodes, down);
+   runFor(ctx, 3s);
+   head = nodes[leader].chain().get_head_state()->info.header;
+   REQUIRE(indexOf(nodes, head.producer) == leader);
+
+   nodes[leader].async_shutdown();
+   // Less than any timeout that would notice a leader that is gone
+   runFor(ctx, 2s);
+   for (std::size_t i = 0; i < 7; ++i)
+   {
+      if (i != leader && i != down)
+      {
+         INFO("node " << nodes[i].producer_name().str());
+         auto after = nodes[i].chain().get_head_state()->info.header;
+         CHECK(nodes[i].current_term > head.term);
+         CHECK(after.term > head.term);
+         CHECK(after.blockNum > head.blockNum);
+         CHECK(nodes[i].leaves_ignored == 0);
+      }
+   }
+   CHECK(nodes[leader].leaves_not_sent == 0);
+}
+
+// A producer that was cut off long enough for its own timer to move its
+// view comes back above the term the network commits in. It says so, in
+// its status too, signs nothing, and is back with the others at their
+// next view change.
+TEST_CASE("bft a producer ahead of the network says so and rejoins at the next view change",
+          "[bft][leave]")
+{
+   TEST_START(logger);
+   boost::asio::io_context ctx;
+   NodeSet<node_type>      nodes(ctx);
+   setup<BftConsensus>(nodes, seven);
+   runFor(ctx, 20s);
+
+   const auto        term   = nodes[0].current_term;
+   std::size_t       leader = indexOf(nodes, nodes[0].chain().get_head()->producer);
+   const std::size_t alone  = notNextLeader(nodes, leader, term);
+   NetworkPartition  cut;
+   for (std::size_t i = 0; i < 7; ++i)
+      cut.groups.insert({nodes[i].producer_name(), i == alone ? 1 : 0});
+   nodes.partition(cut);
+   Logged logged;
+   // the timer of the producer that is cut off moves its view
+   REQUIRE(runUntil(ctx, 60s, [&] { return nodes[alone].current_term > term; }));
+   const auto ahead = nodes[alone].current_term;
+   CHECK(!nodes[alone].term_ahead);
+   CHECK(rsTermAhead(nodes[alone].consensus()) == "null");
+
+   nodes.connect_all();
+   REQUIRE(runUntil(ctx, 30s, [&] { return !!nodes[alone].term_ahead; }));
+   const auto said = *nodes[alone].term_ahead;
+   CHECK(said.term == ahead);
+   CHECK(said.committedTerm == term);
+   CHECK(said.since > 1);
+   CHECK(said.since <= nodes[alone].chain().commit_index());
+   CHECK(rsTermAhead(nodes[alone].consensus()) ==
+         "{\"term\":" + std::to_string(ahead) + ",\"committedTerm\":" + std::to_string(term) +
+             ",\"since\":" + std::to_string(said.since) + "}");
+   const auto warning =
+       "This producer is in term " + std::to_string(ahead) +
+       " and the network commits blocks of term " + std::to_string(term) + " (from block " +
+       std::to_string(said.since) +
+       " on): it can prepare and commit nothing until the other producers come to its term, at "
+       "their next view change. A term is never lowered";
+   CHECK(logged.count(warning) == 1);
+   for (std::size_t i = 0; i < 7; ++i)
+   {
+      if (i != alone)
+      {
+         INFO("node " << nodes[i].producer_name().str());
+         CHECK(nodes[i].current_term == term);
+         CHECK(!nodes[i].term_ahead);
+         CHECK(rsTermAhead(nodes[i].consensus()) == "null");
+      }
+   }
+   // it stays so while the network runs in the lower term, and says it once
+   runFor(ctx, 10s);
+   REQUIRE(!!nodes[alone].term_ahead);
+   CHECK(nodes[alone].term_ahead->since == said.since);
+   CHECK(nodes[alone].current_term == ahead);
+   CHECK(logged.count("it can prepare and commit nothing until") == 1);
+   CHECK(logged.count("This producer was in term") == 0);
+
+   // the next view change of the others: their leader leaves
+   leader = indexOf(nodes, nodes[0].chain().get_head()->producer);
+   REQUIRE(leader != alone);
+   nodes[leader].async_shutdown();
+   REQUIRE(runUntil(ctx, 60s,
+                    [&]
+                    {
+                       if (nodes[alone].term_ahead)
+                          return false;
+                       for (std::size_t i = 0; i < 7; ++i)
+                       {
+                          if (i != leader && nodes[i].current_term != nodes[alone].current_term)
+                             return false;
+                       }
+                       return true;
+                    }));
+   CHECK(nodes[alone].current_term >= ahead);
+   CHECK(logged.count("it can prepare and commit nothing until") == 1);
+   CHECK(logged.count("This producer was in term " + std::to_string(ahead) +
+                      " while the network committed in term " + std::to_string(term) +
+                      " (from block " + std::to_string(said.since) + "): ") == 1);
+   std::vector<std::size_t> up;
+   for (std::size_t i = 0; i < 7; ++i)
+   {
+      if (i != leader)
+         up.push_back(i);
+   }
+   checkProgress(ctx, nodes, up, 30s, 5);
 }

@@ -49,6 +49,7 @@ namespace psibase::storage::layout
    //
    //   0x00                      -> the head: the 32-byte id of the head block
    //   0x01 ++ id[32] ++ part[1] -> a subtree: one part of that block's state
+   //                                (part deltaRef is a value, not a subtree)
    //
    // A block id begins with its block number, big-endian, so the entries are
    // in height order: every block of one height is the range of
@@ -75,6 +76,10 @@ namespace psibase::storage::layout
       eventIndex0 = 0x10,
       // Reserved: a block-log part.
       blockLog = 0x20,
+      // What names the block's state delta (doc/consensus/state-deltas.md,
+      // section 6). A value of deltaRefSize bytes, not a tree: see
+      // deltaRefValue(). It goes when the entry goes.
+      deltaRef = 0x21,
    };
 
    inline constexpr unsigned maxEventIndexes = 16;
@@ -123,6 +128,32 @@ namespace psibase::storage::layout
          key[1 + i] = static_cast<char>(id[i]);
       key[1 + blockIdSize] = static_cast<char>(part);
       return key;
+   }
+
+   // The value of a block's deltaRef part: the id of the delta, then its
+   // size as a little-endian u64 (the bytes of a packed StateDeltaRef).
+   inline constexpr std::size_t deltaIdSize  = 32;
+   inline constexpr std::size_t deltaRefSize = deltaIdSize + 8;
+   using DeltaIdBytes                        = std::array<std::uint8_t, deltaIdSize>;
+   using DeltaRefValue                       = std::array<char, deltaRefSize>;
+
+   constexpr DeltaRefValue deltaRefValue(const DeltaIdBytes& id, std::uint64_t size)
+   {
+      DeltaRefValue value{};
+      for (std::size_t i = 0; i < deltaIdSize; ++i)
+         value[i] = static_cast<char>(id[i]);
+      for (std::size_t i = 0; i < 8; ++i)
+         value[deltaIdSize + i] = static_cast<char>(size >> (8 * i));
+      return value;
+   }
+
+   // The size a deltaRef value names.
+   constexpr std::uint64_t deltaRefSizeOf(const DeltaRefValue& value)
+   {
+      std::uint64_t size = 0;
+      for (std::size_t i = 0; i < 8; ++i)
+         size |= std::uint64_t{static_cast<std::uint8_t>(value[deltaIdSize + i])} << (8 * i);
+      return size;
    }
 
    // The block number an id begins with.

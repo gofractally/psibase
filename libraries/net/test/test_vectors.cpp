@@ -355,11 +355,29 @@ namespace
                   {"prepares", fields(m.prepares)},
                   {"nextPrepares", m.nextPrepares ? fields(*m.nextPrepares) : json{}}});
    }
+   // The two last members of a StateChecksum
+   // (doc/consensus/state-deltas.md, section 6a), as a capture has them
+   json eventsRootsOf(const snapshot::StateChecksum& checksum)
+   {
+      if (!checksum.eventsRoots)
+         return json{};
+      return obj({{"events1", str(hex(checksum.eventsRoots->events1))},
+                  {"events2", str(hex(checksum.eventsRoots->events2))},
+                  {"events3", str(hex(checksum.eventsRoots->events3))}});
+   }
+   json headDeltaOf(const snapshot::StateChecksum& checksum)
+   {
+      if (!checksum.headDelta)
+         return json{};
+      return obj({{"id", str(hex(checksum.headDelta->id))}, {"size", num(checksum.headDelta->size)}});
+   }
    json fields(const StateChecksumMessage& m)
    {
       return obj({{"blockId", str(hex(m.blockId))},
                   {"serviceRoot", str(hex(m.state.serviceRoot))},
                   {"nativeRoot", str(hex(m.state.nativeRoot))},
+                  {"eventsRoots", eventsRootsOf(m.state)},
+                  {"headDelta", headDeltaOf(m.state)},
                   {"signature", fields(m.signature)}});
    }
    json fields(const SnapshotPartMessage& m)
@@ -378,6 +396,8 @@ namespace
       return obj({{"blockId", str(hex(m.blockId))},
                   {"serviceRoot", str(hex(m.hash.serviceRoot))},
                   {"nativeRoot", str(hex(m.hash.nativeRoot))},
+                  {"eventsRoots", eventsRootsOf(m.hash)},
+                  {"headDelta", headDeltaOf(m.hash)},
                   {"signatures", json{std::move(signatures)}}});
    }
    json fields(const WasmProducerMessage& m)
@@ -775,6 +795,12 @@ TEST_CASE("peer vectors: state signature preimage", "[vectors]")
       CHECK(hex(message.blockId) == text(v, "blockId"));
       CHECK(hex(message.state.serviceRoot) == text(v, "serviceRoot"));
       CHECK(hex(message.state.nativeRoot) == text(v, "nativeRoot"));
+      // The delta of the block the state is of is under the signature,
+      // and this chain made no index request
+      CHECK(eventsRootsOf(message.state) == member(v, "eventsRoots"));
+      CHECK(headDeltaOf(message.state) == member(v, "headDelta"));
+      CHECK(message.state.headDelta.has_value());
+      CHECK(message.state.isCanonical());
       std::vector<char> packed;
       psio::to_pssz(message.state, packed);
       CHECK(hex(packed) == text(v, "state"));

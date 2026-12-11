@@ -20,6 +20,8 @@ target_link_libraries(saturatingTests psibase)
 # The store's root numbers and fork-database keys, byte for byte: the Rust
 # node's psinode_storage::layout asserts the same hex.
 add_executable(StorageLayoutTests StorageLayoutTests.cpp)
+target_compile_definitions(StorageLayoutTests PRIVATE
+    PSIBASE_STATE_DELTA_REFERENCE_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/state-delta-reference.json")
 target_link_directories(StorageLayoutTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(StorageLayoutTests PRIVATE psibase Catch2::Catch2WithMain)
 add_test(NAME StorageLayoutTests COMMAND StorageLayoutTests)
@@ -28,6 +30,26 @@ add_executable(LightRecordsTests LightRecordsTests.cpp)
 target_link_directories(LightRecordsTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(LightRecordsTests PRIVATE psibase Catch2::Catch2WithMain)
 add_test(NAME LightRecordsTests COMMAND LightRecordsTests)
+
+# State deltas: the canonical form, the merge, the delta set, the schedule
+# (doc/consensus/state-deltas.md and its vectors, which the Rust node reads too).
+add_executable(StateDeltaTests StateDeltaTests.cpp StateDeltaPruneTests.cpp)
+target_compile_definitions(StateDeltaTests PRIVATE
+    PSIBASE_STATE_DELTA_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/state-deltas.json"
+    PSIBASE_STATE_DELTA_MERGE_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/state-delta-merge.json")
+target_link_directories(StateDeltaTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(StateDeltaTests PRIVATE psibase Catch2::Catch2WithMain)
+add_test(NAME StateDeltaTests COMMAND StateDeltaTests)
+
+# Attesting a delta set: the rules a block is held to, over the cases of
+# doc/consensus/vectors/delta-attest-rules.json (the Rust node runs the
+# same file: rust/node/psinode-native/tests/delta_attest_rules.rs).
+add_executable(DeltaAttestRulesTests DeltaAttestRulesTests.cpp)
+target_compile_definitions(DeltaAttestRulesTests PRIVATE
+    PSIBASE_DELTA_ATTEST_RULES_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/delta-attest-rules.json")
+target_link_directories(DeltaAttestRulesTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(DeltaAttestRulesTests PRIVATE psibase Catch2::Catch2WithMain)
+add_test(NAME DeltaAttestRulesTests COMMAND DeltaAttestRulesTests)
 
 add_executable(MountTests MountTests.cpp)
 target_compile_definitions(MountTests PUBLIC -DCATCH_CONFIG_ENABLE_ALL_STRINGMAKERS=1)
@@ -84,7 +106,8 @@ add_test(NAME ExecutionMemoriesTests COMMAND ExecutionMemoriesTests)
 set_tests_properties(ExecutionMemoriesTests PROPERTIES TIMEOUT 120 PROCESSORS 6)
 
 add_executable(PsitriDatabaseTests PsitriDatabaseTests.cpp)
-target_compile_definitions(PsitriDatabaseTests PRIVATE PSIBASE_STORAGE_TEST_ROOT="${ROOT_BINARY_DIR}/storage-contract-databases")
+target_compile_definitions(PsitriDatabaseTests PRIVATE PSIBASE_STORAGE_TEST_ROOT="${ROOT_BINARY_DIR}/storage-contract-databases"
+    PSIBASE_STATE_DELTA_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/state-deltas.json")
 target_link_directories(PsitriDatabaseTests PRIVATE ${ICU_LIBRARY_DIR})
 # psibase::storage_engine: for the engine's own header with its testing seam
 # (sal::block_allocator::testing_refuse_address_space_above); the library is
@@ -135,7 +158,8 @@ add_executable(PsizamTests PsizamTests.cpp)
 target_compile_definitions(PsizamTests PRIVATE
     PSIBASE_PSIZAM_POLICY_WASM="${PSIZAM_POLICY_WASM}"
     PSIBASE_PSIZAM_SERVICE_WASM="${PSIZAM_SERVICE_WASM}"
-    PSIBASE_STORAGE_BILLING_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/storage-billing.json")
+    PSIBASE_STORAGE_BILLING_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/storage-billing.json"
+    PSIBASE_DELTA_ATTEST_RULES_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/delta-attest-rules.json")
 target_link_directories(PsizamTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(PsizamTests psibase Catch2::Catch2WithMain Threads::Threads)
 add_test(NAME PsizamTests COMMAND PsizamTests "~[limits]~[storage-billing]")

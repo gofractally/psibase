@@ -1,5 +1,7 @@
 #include "http_session_base.hpp"
 #include "websocket.hpp"
+#include "websocket_delta_stream_session.hpp"
+#include <psibase/deltaJoin.hpp>
 #include "websocket_health_session.hpp"
 #include "websocket_log_session.hpp"
 
@@ -965,6 +967,11 @@ namespace psibase::http
          session->pause_read = false;
 
          constexpr std::string_view healthPrefix = "/native/admin/health/";
+         // State deltas for a node that joins (psibase/deltaJoin.hpp)
+         constexpr std::string_view deltaStreamTarget  = stateDeltaStreamTarget;
+         constexpr std::string_view deltaStreamsTarget = stateDeltaStreamsTarget;
+         constexpr std::string_view deltaPrefix        = stateDeltaTarget;
+         constexpr std::string_view deltaProofPrefix   = deltaSetProofTarget;
 
          // Used for requests that are not subject to CORS such as websockets
          auto forbidCrossOrigin = [this, &req_host, &send, &builder]()
@@ -1058,6 +1065,111 @@ namespace psibase::http
                     server.register_connection(session);
                     websocket_log_session<stream_type>::run(std::shared_ptr{session});
                  });
+         }
+         else if (req_target == deltaStreamTarget && server.http_config->delta_stream)
+         {
+            // The stream of state deltas for a node that joins
+            // (doc/consensus/state-deltas.md, "The stream"). An admin
+            // target like every /native/admin target.
+            if (req.method() != bhttp::verb::get)
+               return send(builder.methodNotAllowed(req.target(), req.method_string(), "GET"));
+            if (!websocket::is_upgrade(req))
+               return send(builder.error(
+                   bhttp::status::bad_request,
+                   "The stream of state deltas is a WebSocket: an upgrade is required"));
+            if (forbidCrossOrigin())
+               return;
+            send.pause_read = true;
+            send(websocket_upgrade{}, std::move(req),
+                 [&server, config = server.http_config->delta_stream](auto&& stream)
+                 {
+                    using stream_type = std::decay_t<decltype(stream)>;
+                    auto session = std::make_shared<websocket_delta_stream_session<stream_type>>(
+                        std::move(stream), config);
+                    server.register_connection(session);
+                    websocket_delta_stream_session<stream_type>::run(std::move(session));
+                 });
+         }
+         else if (req_target == deltaStreamsTarget && server.http_config->delta_stream)
+         {
+            if (req.method() != bhttp::verb::get)
+               return send(builder.methodNotAllowed(req.target(), req.method_string(), "GET"));
+            // The streams' threads that have not ended, and the delta
+            // messages read from the files for all of them so far
+            const auto&       deltas = *server.http_config->delta_stream;
+            const std::string text   = "{\"threads\":" + std::to_string(deltas.threads->now()) +
+                                       ",\"read\":" + std::to_string(deltas.read ? deltas.read() : 0) +
+                                       "}";
+            send(builder.ok(std::vector<char>(text.begin(), text.end()), "application/json"));
+         }
+         else if (req_target == stateDeltaSetTarget && server.http_config->delta_stream &&
+                  server.http_config->delta_stream->set)
+         {
+            if (req.method() != bhttp::verb::get)
+               return send(builder.methodNotAllowed(req.target(), req.method_string(), "GET"));
+            // A read of one file on this thread: nothing waits for the
+            // merge thread.
+            const std::string text = server.http_config->delta_stream->set();
+            send(builder.ok(std::vector<char>(text.begin(), text.end()), "application/json"));
+         }
+         else if (req_target == deltaSetAttestedTarget && server.http_config->delta_stream &&
+                  server.http_config->delta_stream->attested)
+         {
+            if (req.method() != bhttp::verb::get)
+               return send(builder.methodNotAllowed(req.target(), req.method_string(), "GET"));
+            // Read on this thread, from the state at the head: neither
+            // the chain nor a stream waits.
+            const std::string text = server.http_config->delta_stream->attested();
+            send(builder.ok(std::vector<char>(text.begin(), text.end()), "application/json"));
+         }
+         else if (req_target == rsStatusTarget && server.http_config->get_rs_status)
+         {
+            if (req.method() != bhttp::verb::get)
+               return send(builder.methodNotAllowed(req.target(), req.method_string(), "GET"));
+            runNativeHandlerGenericNoFail(server.http_config->get_rs_status, "application/json");
+         }
+         else if (req_target.starts_with(deltaPrefix) && server.http_config->delta_stream &&
+                  server.http_config->delta_stream->get)
+         {
+            if (req.method() != bhttp::verb::get)
+               return send(builder.methodNotAllowed(req.target(), req.method_string(), "GET"));
+            // Read on this thread: neither the chain nor a stream waits.
+            std::optional<std::vector<char>> body;
+            try
+            {
+               body = server.http_config->delta_stream->get(
+                   std::string_view{req_target.data() + deltaPrefix.size(),
+                                    req_target.size() - deltaPrefix.size()});
+            }
+            catch (std::exception& e)
+            {
+               return send(builder.error(bhttp::status::internal_server_error, e.what()));
+            }
+            if (!body)
+               return send(builder.notFound(req.target()));
+            send(builder.ok(std::move(*body), "application/octet-stream"));
+         }
+         else if (req_target.starts_with(deltaProofPrefix) && server.http_config->delta_stream &&
+                  server.http_config->delta_stream->proof)
+         {
+            if (req.method() != bhttp::verb::get)
+               return send(builder.methodNotAllowed(req.target(), req.method_string(), "GET"));
+            // Made on this thread, from the node's records and its block
+            // log: neither the chain nor a stream waits.
+            std::optional<std::vector<char>> body;
+            try
+            {
+               body = server.http_config->delta_stream->proof(
+                   std::string_view{req_target.data() + deltaProofPrefix.size(),
+                                    req_target.size() - deltaProofPrefix.size()});
+            }
+            catch (std::exception& e)
+            {
+               return send(builder.error(bhttp::status::internal_server_error, e.what()));
+            }
+            if (!body)
+               return send(builder.notFound(req.target()));
+            send(builder.ok(std::move(*body), "application/octet-stream"));
          }
          else if (req_target.starts_with(healthPrefix) && server.http_config->health)
          {
@@ -1207,6 +1319,34 @@ namespace psibase::http
                send(builder.methodNotAllowed(req.target(), req.method_string(), "GET, POST"));
             }
             return;
+         }
+         else if (req_target == "/native/admin/keys/prove")
+         {
+            if (req.method() != bhttp::verb::post)
+            {
+               return send(builder.methodNotAllowed(req.target(), req.method_string(), "POST"));
+            }
+            if (req[bhttp::field::content_type] != "application/json")
+            {
+               return send(builder.error(bhttp::status::unsupported_media_type,
+                                         "Content-Type must be application/json\n"));
+            }
+            if (!server.http_config->prove_key)
+            {
+               return send(builder.notFound(req.target()));
+            }
+            // The handler chooses the status: a node that does not hold
+            // the key answers 404 with the reason
+            runNativeHandler(
+                server.http_config->prove_key,
+                [builder =
+                     HttpReplyBuilder{session->server, req, session->is_secure()}](auto&& result)
+                {
+                   if (result.status == 200)
+                      return builder.ok(std::move(result.body), "application/json");
+                   return builder.error(static_cast<bhttp::status>(result.status),
+                                        std::string_view{result.body.data(), result.body.size()});
+                });
          }
          else if (req_target == "/native/admin/keys/devices")
          {

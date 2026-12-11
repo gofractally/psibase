@@ -7,6 +7,7 @@
 #include <vector>
 
 #include <psibase/KvMerkle.hpp>
+#include <psibase/blockStore.hpp>
 #include <psibase/SnapshotHeader.hpp>
 #include <psibase/SnapshotThreshold.hpp>
 #include <psibase/db.hpp>
@@ -16,6 +17,9 @@
 #include "LightValidator.hpp"
 #include "cli.hpp"
 
+#include <psio/to_hex.hpp>
+
+#include <optional>
 #include <tuple>
 
 using psibase::BlockNum;
@@ -55,7 +59,7 @@ void write_row(std::uint32_t         db,
 
 void write_db(std::uint32_t chain, DbId db, auto& stream, KvMerkle& merkle)
 {
-   KvMerkle::Item item{{}, {}};
+   KvMerkle::Item item{std::span<const char>{}, {}};
    while (true)
    {
       auto          key        = item.key();
@@ -81,6 +85,28 @@ void write_rows(std::uint32_t chain, DbId db, std::span<const char> prefix, auto
          return;
       item.fromResult(value_size);
       write_row(static_cast<std::uint32_t>(db), item.key(), item.value(), stream);
+      item.nextKey();
+   }
+}
+
+// A row of the block log as a snapshot file carries it: the PSSZ of the
+// block, not the form it is stored in
+// (doc/consensus/block-sections.md, S7). The stored form is each node's
+// own, and a file one node writes is read, and compared byte for byte,
+// by another.
+void write_block_log(std::uint32_t chain, auto& stream)
+{
+   KvMerkle::Item item{std::span<const char>{}, {}};
+   while (true)
+   {
+      auto          key = item.key();
+      std::uint32_t value_size =
+          raw::kvGreaterEqual(chain, DbId::blockLog, key.data(), key.size(), 0);
+      if (value_size == 0xffffffffu)
+         return;
+      item.fromResult(value_size);
+      write_row(static_cast<std::uint32_t>(DbId::blockLog), item.key(),
+                psio::to_pssz(psibase::fromStored(item.value())), stream);
       item.nextKey();
    }
 }
@@ -115,9 +141,10 @@ void write_consensus_change_blocks(std::uint32_t             chain,
          psibase::abortMessage("Block " + std::to_string(num) + " is not in the block log");
       block.resize(size);
       raw::getResult(block.data(), size, 0);
-      auto block_view = psio::pssz_view<psibase::Block>(block);
-      auto header     = block_view.header().unpack();
-      lastId          = psibase::BlockInfo{header}.blockId;
+      // A row of the block log, in the stored form. Only the header is
+      // read: nothing is inflated.
+      auto header = psibase::storedHeader(block);
+      lastId      = psibase::BlockInfo{header}.blockId;
       // Drop transactions. We don't need them
       {
          block = psio::to_pssz(psibase::Block{header});
@@ -217,6 +244,25 @@ void write_block_data(std::uint32_t                   chain,
    }
 }
 
+// What names the state delta of a block: a member of its entry in the
+// fork database (doc/consensus/state-deltas.md, section 6)
+std::optional<psibase::StateDeltaRef> delta_reference(std::uint32_t chain, const Checksum256& id)
+{
+   auto size = raw::getDeltaRef(chain, id);
+   if (size == 0xffffffffu)
+      return std::nullopt;
+   return psio::from_pssz<psibase::StateDeltaRef>(psibase::getResult(size));
+}
+
+// A block's id starts with its number
+BlockNum block_num(const Checksum256& id)
+{
+   BlockNum result = 0;
+   for (int i = 0; i < 4; ++i)
+      result = (result << 8) | static_cast<std::uint8_t>(id[i]);
+   return result;
+}
+
 void write_header(const SnapshotHeader& header, auto& stream)
 {
    write_u32(header.magic, stream);
@@ -281,6 +327,8 @@ int main(int argc, const char* const* argv)
    }
    psibase::TestChain chain(database_file, O_RDONLY);
    auto               handle = chain.nativeHandle();
+   // A member of the checksum the producers signed
+   std::optional<psibase::StateDeltaRef> headDelta;
    {
       auto key       = psio::encode(psio::key{}, psibase::snapshotPrefix());
       auto size      = raw::kvMax(handle, psibase::SnapshotRow::db, key.data(), key.size());
@@ -320,6 +368,28 @@ int main(int argc, const char* const* argv)
          }
          if (snapshot.state && signers >= threshold)
          {
+            // A state does not hold what names the delta of its block;
+            // the block's entry in the fork database does, and the file
+            // carries it (doc/consensus/state-deltas.md, section 6a, rule
+            // 7). A file without it is refused by every node, so none is
+            // made: not of block 1 either, the state before the chain's
+            // first block, of which there is no delta.
+            headDelta = delta_reference(handle, snapshot.id);
+            if (!headDelta)
+            {
+               if (block_num(snapshot.id) < 2)
+               {
+                  std::cerr << "No snapshot is made of block " << block_num(snapshot.id)
+                            << ": it is before the chain's first block, so there is no state "
+                               "delta for the file to name, and a node takes no snapshot that "
+                               "names none"
+                            << std::endl;
+                  return 1;
+               }
+               std::cerr << "This database has no reference of the state delta of block "
+                         << psio::to_hex(snapshot.id.begin(), snapshot.id.end()) << std::endl;
+               return 1;
+            }
             footer.signatures = std::move(snapshot.state->signatures);
             break;
          }
@@ -358,6 +428,7 @@ int main(int argc, const char* const* argv)
    }
    write_header({}, out);
    footer.hash.emplace();
+   footer.hash->headDelta = headDelta;
    KvMerkle merkle;
    write_db(handle, DbId::service, out, merkle);
    footer.hash->serviceRoot = std::move(merkle).root();
@@ -372,7 +443,7 @@ int main(int argc, const char* const* argv)
    }
    if (blocks)
    {
-      write_rows(handle, DbId::blockLog, {}, out);
+      write_block_log(handle, out);
    }
 
    write_block_signatures(handle, need_signatures, out);

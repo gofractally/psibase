@@ -183,7 +183,9 @@ namespace psibase
          check(header.blockNum > current.blockNum, "Blocks must be added in order");
          if (header.newConsensus)
          {
-            check(!state.next, "Already in joint consensus");
+            // doc/consensus/header-v2.md, L6 and L5
+            check(!state.next, psibase::consensusChange::changePending);
+            psibase::checkConsensusChange(state.current, *header.newConsensus);
             state.next = {*header.newConsensus, header.blockNum};
             stateHash  = sha256(state);
             if (header.authCode)
@@ -239,7 +241,10 @@ namespace psibase
                                   const SignedBlock&    block)
       {
          check(!!block.auxConsensusData, "BFT requires auxConsensusData to prove irreversibility");
-         auto confirms = psio::from_pssz<BlockConfirm>(*block.auxConsensusData);
+         // (exactly a packed BlockConfirm: L3 of
+         // doc/consensus/header-v2.md)
+         auto confirms =
+             psibase::exactPssz<BlockConfirm>(std::span<const char>{*block.auxConsensusData});
          auto blockId  = getBlockId(confirms.blockNum);
 
          check(confirms.commits.size() >= strongThreshold(consensus), "Not enough confirmations");
@@ -299,8 +304,13 @@ namespace psibase
                            const Claim&             claim,
                            const std::vector<char>& signature)
       {
+         // A claim that names no service has exactly the empty proof
+         // (L4 of doc/consensus/header-v2.md)
          if (claim.service == psibase::AccountNumber{})
+         {
+            psibase::check(signature.empty(), psibase::noServiceProof);
             return;
+         }
          psibase::VerifyArgs args{hash, claim, signature};
          psibase::Action     act{.service = claim.service,
                                  .method  = MethodNumber{"verifySys"},

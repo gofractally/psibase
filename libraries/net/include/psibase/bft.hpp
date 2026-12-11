@@ -3,6 +3,7 @@
 #include <psibase/ForkDb.hpp>
 #include <psibase/SignedMessage.hpp>
 #include <psibase/blocknet.hpp>
+#include <psibase/message_serializer.hpp>
 
 #include <boost/dynamic_bitset/dynamic_bitset.hpp>
 
@@ -13,6 +14,7 @@
 #include <optional>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace psibase::net
@@ -88,6 +90,9 @@ namespace psibase::net
       std::optional<std::vector<ProducerConfirm>> nextPrepares;
 
       auto by_best_prepared() const { return std::tie(best_prepared_term, best_prepared); }
+
+      // The producer the message says it is from
+      static AccountNumber namedProducer(const auto& packed) { return packed->producer(); }
 
       friend bool operator==(const ViewChangeMessage&, const ViewChangeMessage&) = default;
       std::string to_string() const
@@ -166,6 +171,100 @@ namespace psibase::net
    };
    PSIO_REFLECT(BlockConfirm, blockNum, commits, nextCommits, aggregate, nextAggregate)
 
+   // Checks that `confirms` holds valid signatures of M{id, producer, claim}
+   // from at least a threshold of *distinct* producers of `prods`, on a
+   // chain alone: for a consensus (basic_bft_consensus::verifyMsig is
+   // this) and for code that has no node (deltaProofVerify.hpp). The twin
+   // of verify_msig in rust/node/psinode/src/bft.rs.
+   //
+   // The list must be ordered by producer, which is what every honest
+   // sender produces (save_commit_data and make_view_change sort) and
+   // what puts a repeated producer next to its first entry.
+   //
+   // Commits: a producer may appear once, as in LightValidator. No
+   // honest node has ever listed one twice (the commits of a block are
+   // stored once per producer).
+   //
+   // Prepares: a repeated producer is verified like any other entry and
+   // counted once, not refused. A node that predates the fix to
+   // block_info::confirm can list one producer's prepare twice in a
+   // view change during a BFT -> CFT joint consensus, and refusing it
+   // would cost that node its view changes in a mixed network.
+   //
+   // What must never happen is that one producer's signature, repeated,
+   // reaches the threshold.
+   template <typename M>
+   void verifyMsigOn(auto&              chain,
+                     const auto&        revision,
+                     const Checksum256& id,
+                     const auto&        confirms,
+                     const ProducerSet& prods)
+   {
+      constexpr bool repeatsAllowed = std::is_same_v<M, PrepareMessage>;
+      AccountNumber  prevAccount{};
+      std::size_t    distinct = 0;
+      // A list this short cannot hold a threshold of producers; don't
+      // verify any signature for it.
+      if (confirms.size() < prods.threshold())
+         check(false, "Not enough confirmations: " + std::to_string(confirms.size()) + "/" +
+                          std::to_string(prods.threshold()) + " (" + prods.to_string() + ")");
+      for (const ProducerConfirm& confirm : psio::value_of(confirms))
+      {
+         const auto& [prod, sig] = confirm;
+         if (!repeatsAllowed || distinct == 0 || prod != prevAccount)
+         {
+            check(prevAccount < prod, "Confirmations must be ordered by producer");
+            prevAccount = prod;
+            ++distinct;
+         }
+         auto claim = prods.getClaim(prod);
+         if (!claim)
+            check(false, "Not a valid producer: " + prod.str() + " (" + prods.to_string() + ")");
+         M    originalMsg{id, prod, *claim};
+         auto msg = serializeUnsignedMessage(originalMsg);
+         chain.verify(revision, {msg.data(), msg.size()}, *claim, sig);
+      }
+      if (distinct < prods.threshold())
+         check(false, "Not enough confirmations: " + std::to_string(distinct) +
+                          " distinct producers/" + std::to_string(prods.threshold()) + " (" +
+                          prods.to_string() + ")");
+   }
+
+   // The light check of a header that ends a change of BFT producers, on
+   // a chain alone (basic_bft_consensus::light_verify is this for such
+   // producers): the BlockConfirm the header came with is of a block of
+   // the change, by a threshold of the producers before it and of those
+   // after it. The block it is of. The twin of the BFT part of
+   // light_verify in rust/node/psinode/src/snapshot.rs.
+   BlockNum bftLightVerify(auto&                                 chain,
+                           const LightHeaderState&               state,
+                           const BlockInfo&                      info,
+                           const psio::shared_pssz<SignedBlock>& block)
+   {
+      if (!block->auxConsensusData())
+         throw std::runtime_error("Consensus data missing for producer change");
+      auto commits = exactPssz<BlockConfirm>(std::span<const char>{*block->auxConsensusData()});
+
+      const ExtendedBlockId* committed = nullptr;
+      for (auto& xid : state.pendingBlocks)
+      {
+         if (xid.num() == commits.blockNum)
+         {
+            committed = &xid;
+         }
+      }
+      if (!committed)
+         throw std::runtime_error("Missing committed block");
+
+      verifyMsigOn<CommitMessage>(chain, state.producers->authState->revision, committed->id(),
+                                  commits.commits, *state.producers);
+      check(!!state.nextProducers, "nextProducers required during joing consensus");
+      check(!!commits.nextCommits, "nextCommits required during joint consensus");
+      verifyMsigOn<CommitMessage>(chain, state.nextProducers->authState->revision, committed->id(),
+                                  *commits.nextCommits, *state.nextProducers);
+      return commits.blockNum;
+   }
+
    template <typename Base, typename Timer>
    struct basic_bft_consensus : Base
    {
@@ -191,58 +290,15 @@ namespace psibase::net
       };
 
       // Checks that `confirms` holds valid signatures of M{id, producer, claim}
-      // from at least a threshold of *distinct* producers of `prods`.
-      //
-      // The list must be ordered by producer, which is what every honest
-      // sender produces (save_commit_data and make_view_change sort) and
-      // what puts a repeated producer next to its first entry.
-      //
-      // Commits: a producer may appear once, as in LightValidator. No
-      // honest node has ever listed one twice (the commits of a block are
-      // stored once per producer).
-      //
-      // Prepares: a repeated producer is verified like any other entry and
-      // counted once, not refused. A node that predates the fix to
-      // block_info::confirm can list one producer's prepare twice in a
-      // view change during a BFT -> CFT joint consensus, and refusing it
-      // would cost that node its view changes in a mixed network.
-      //
-      // What must never happen is that one producer's signature, repeated,
-      // reaches the threshold.
+      // from at least a threshold of *distinct* producers of `prods`
+      // (verifyMsigOn, which says what a list must be).
       template <typename M>
       void verifyMsig(const auto&        revision,
                       const Checksum256& id,
                       const auto&        confirms,
                       const ProducerSet& prods)
       {
-         constexpr bool repeatsAllowed = std::is_same_v<M, PrepareMessage>;
-         AccountNumber  prevAccount{};
-         std::size_t    distinct = 0;
-         // A list this short cannot hold a threshold of producers; don't
-         // verify any signature for it.
-         if (confirms.size() < prods.threshold())
-            check(false, "Not enough confirmations: " + std::to_string(confirms.size()) + "/" +
-                             std::to_string(prods.threshold()) + " (" + prods.to_string() + ")");
-         for (const ProducerConfirm& confirm : psio::value_of(confirms))
-         {
-            const auto& [prod, sig] = confirm;
-            if (!repeatsAllowed || distinct == 0 || prod != prevAccount)
-            {
-               check(prevAccount < prod, "Confirmations must be ordered by producer");
-               prevAccount = prod;
-               ++distinct;
-            }
-            auto claim = prods.getClaim(prod);
-            if (!claim)
-               check(false, "Not a valid producer: " + prod.str() + " (" + prods.to_string() + ")");
-            M    originalMsg{id, prod, *claim};
-            auto msg = network().serialize_unsigned_message(originalMsg);
-            chain().verify(revision, {msg.data(), msg.size()}, *claim, sig);
-         }
-         if (distinct < prods.threshold())
-            check(false, "Not enough confirmations: " + std::to_string(distinct) +
-                             " distinct producers/" + std::to_string(prods.threshold()) + " (" +
-                             prods.to_string() + ")");
+         verifyMsigOn<M>(chain(), revision, id, confirms, prods);
       }
 
       // (for the node's light records, ForkDb::onConfirmVerify)
@@ -250,7 +306,7 @@ namespace psibase::net
       {
          if (state->producers->algorithm != ConsensusAlgorithm::bft)
             return Base::verify_block_confirm(state, confirm);
-         auto data = psio::from_pssz<BlockConfirm>(confirm);
+         auto data = exactPssz<BlockConfirm>(confirm);
          check(data.blockNum == state->blockNum(), "BlockConfirm of another block");
          verifyIrreversibleSignature(data, state);
       }
@@ -518,8 +574,15 @@ namespace psibase::net
       }
 
       // TODO: reduce code bloat by passing msg through as const void*
+      //
+      // \p claim is the signer of \p msg. Every caller has it already (it
+      // made the message, or it unpacked the signer to check the
+      // producer), so it is passed in and the message's signer is not
+      // unpacked again here: an unpack of a Claim allocates and copies
+      // the key.
       bool confirm(const BlockHeaderState* state,
                    AccountNumber           producer,
+                   const Claim&            claim,
                    confirm_type            type,
                    const auto&             msg)
       {
@@ -528,8 +591,8 @@ namespace psibase::net
          {
             return true;
          }
-         auto idx0 = p0->getIndex(producer, msg.data->signer().unpack());
-         auto idx1 = p1 ? p1->getIndex(producer, msg.data->signer().unpack()) : std::optional<std::size_t>();
+         auto idx0 = p0->getIndex(producer, claim);
+         auto idx1 = p1 ? p1->getIndex(producer, claim) : std::optional<std::size_t>();
          if (idx0 || idx1)
          {
             auto [iter, inserted] =
@@ -544,14 +607,20 @@ namespace psibase::net
          }
       }
 
-      bool prepare(const BlockHeaderState* state, AccountNumber producer, const auto& msg)
+      bool prepare(const BlockHeaderState* state,
+                   AccountNumber           producer,
+                   const Claim&            claim,
+                   const auto&             msg)
       {
-         return confirm(state, producer, confirm_type::prepare, msg);
+         return confirm(state, producer, claim, confirm_type::prepare, msg);
       }
 
-      bool commit(const BlockHeaderState* state, AccountNumber producer, const auto& msg)
+      bool commit(const BlockHeaderState* state,
+                  AccountNumber           producer,
+                  const Claim&            claim,
+                  const auto&             msg)
       {
-         return confirm(state, producer, confirm_type::commit, msg);
+         return confirm(state, producer, claim, confirm_type::commit, msg);
       }
 
       void addIrreversibleCommits(const BlockHeaderState*             state,
@@ -565,7 +634,8 @@ namespace psibase::net
             if (!claim)
                check(false, "Not a valid producer: " + prod.str() + " (" + prods.to_string() + ")");
             CommitMessage originalMsg{state->blockId(), prod, *claim};
-            commit(state, prod, SignedMessage<CommitMessage>{std::move(originalMsg), sig});
+            commit(state, prod, *claim,
+                   SignedMessage<CommitMessage>{std::move(originalMsg), sig});
          }
       }
 
@@ -1072,7 +1142,7 @@ namespace psibase::net
             auto claim              = prods.getClaim(prod);
             check(!!claim, "Not a valid producer");
             PrepareMessage originalPrepare{state->blockId(), prod, *claim};
-            on_prepare(state, prod, SignedMessage<PrepareMessage>{originalPrepare, sig});
+            on_prepare(state, prod, *claim, SignedMessage<PrepareMessage>{originalPrepare, sig});
          }
       }
 
@@ -1352,15 +1422,189 @@ namespace psibase::net
          }
       }
 
+      // For a leave of `leaving` (doc/consensus/leaving.md, section 3):
+      // whether the producers that stay and that this node is connected
+      // to are enough for the view change the leave asks for. In each BFT
+      // producer set (the next one too during a change), the producers of
+      // the set other than `leaving` that are this node or that this node
+      // has a route to must be a quorum of the set (two thirds and one).
+      // Returns nothing when they are, and otherwise the count and the
+      // quorum of the set that falls short.
+      //
+      // The measure is the routes: a leave goes out as one envelope for
+      // each producer there is a route to, so these are the producers the
+      // leave reaches, through relays too, and a route goes when the link
+      // it uses does.
+      //
+      // Without this a producer that is told of a leave when the others
+      // are gone moves to a term by itself and keeps it; a term is never
+      // lowered, so it signs nothing until the others' next view change
+      // (gofractally/psibase#2479).
+      std::optional<std::pair<std::size_t, std::size_t>> leave_short_of_quorum(
+          AccountNumber leaving)
+      {
+         for (const auto& set : active_producers)
+         {
+            if (!set || set->algorithm != ConsensusAlgorithm::bft)
+               continue;
+            std::size_t connected = 0;
+            for (const auto& [name, claim] : set->activeProducers)
+            {
+               if (name != leaving && (name == self || network().is_reachable(name)))
+                  ++connected;
+            }
+            auto quorum = set->activeProducers.size() * 2 / 3 + 1;
+            if (connected < quorum)
+               return std::pair{connected, quorum};
+         }
+         return {};
+      }
+
+      // Leaves of a leader this node did not act on because it was not
+      // connected to a quorum of the producers, and leaves it did not
+      // send, as a leader that stops, for the same reason.
+      std::uint64_t leaves_ignored  = 0;
+      std::uint64_t leaves_not_sent = 0;
+
       // The leader of this view has said that it is going
       // (doc/consensus/leaving.md): this producer moves to the next view
-      // now, as it would when its timer for the view ends.
-      void on_leave()
+      // now, as it would when its timer for the view ends. Only while it
+      // would not go there alone (leave_short_of_quorum); otherwise its
+      // timer covers a leader that is gone.
+      void on_leave(const LeaveMessage& msg)
       {
          if (active_producers[0] && active_producers[0]->algorithm == ConsensusAlgorithm::bft)
+         {
+            if (auto shortfall = leave_short_of_quorum(msg.producer))
+            {
+               ++leaves_ignored;
+               PSIBASE_LOG(logger, info)
+                   << "The leader of term " << msg.term << " (" << msg.producer.str()
+                   << ") is leaving: not acted on, since this node is connected to "
+                   << shortfall->first
+                   << " of the producers that stay (itself counted) and a view change takes "
+                   << shortfall->second << ". The timer covers a leader that is gone";
+               return;
+            }
+            PSIBASE_LOG(logger, info) << "The leader of term " << msg.term << " ("
+                                      << msg.producer.str() << ") is leaving";
             set_view(skip_advanced_leaders(current_term + 1));
+         }
          else
-            Base::on_leave();
+            Base::on_leave(msg);
+      }
+
+      // The stop path of a leader (blocknet::send_leave): under BFT the
+      // leave is sent only under the same count, with this node as the
+      // one that leaves.
+      bool can_send_leave()
+      {
+         if (active_producers[0] && active_producers[0]->algorithm == ConsensusAlgorithm::cft)
+            return Base::can_send_leave();
+         if (auto shortfall = leave_short_of_quorum(self))
+         {
+            ++leaves_not_sent;
+            PSIBASE_LOG(logger, info)
+                << "Stopping: the producers are not told that term " << current_term
+                << " has lost its leader: this node has a route to " << shortfall->first
+                << " of the producers that stay, and a view change takes " << shortfall->second
+                << ". Their timers cover it";
+            return false;
+         }
+         return true;
+      }
+
+      // A BFT producer signs only blocks of its own term, and a term is
+      // never lowered. A producer whose term is above the one the network
+      // commits in signs nothing until the others come to its term or
+      // past it (the next view change): gofractally/psibase#2479.
+      struct TermAhead
+      {
+         // This producer's term
+         TermNum term;
+         // The term of the newest irreversible block
+         TermNum committedTerm;
+         // The first block the network built in the lower term after this
+         // producer was seen in its term
+         BlockNum    since;
+         friend bool operator==(const TermAhead&, const TermAhead&) = default;
+      };
+      // Set while this producer's term is above the term of the blocks
+      // the network commits (note_term_ahead)
+      std::optional<TermAhead> term_ahead;
+      // The term note_term_ahead saw last, and the head this node had
+      // when it first saw it
+      std::optional<std::pair<TermNum, BlockNum>> term_ahead_mark;
+
+      // Notes whether this producer's term is above the term of the
+      // blocks the network commits, after anything that moved the head or
+      // the irreversible block. Such a producer can prepare and commit
+      // nothing (can_prepare, can_commit: the block's term must be its
+      // own). That is so when blocks that came after this producer took
+      // its term are irreversible with a lower term: two of them, since a
+      // block the old leader made as the view changed can still become
+      // irreversible. Said once when it begins and once when it ends, and
+      // in the status (node_status.hpp).
+      void note_term_ahead()
+      {
+         const bool signs =
+             (_state == producer_state::leader || _state == producer_state::follower) &&
+             active_producers[0] && active_producers[0]->algorithm == ConsensusAlgorithm::bft &&
+             active_producers[0]->isProducer(self);
+         const BlockNum head = chain().get_head()->blockNum;
+         if (!signs || !term_ahead_mark || term_ahead_mark->first != current_term)
+         {
+            if (term_ahead)
+            {
+               PSIBASE_LOG(logger, info)
+                   << "This producer was in term " << term_ahead->term
+                   << " while the network committed in term " << term_ahead->committedTerm
+                   << " (from block " << term_ahead->since << "): that is over, its term is "
+                   << current_term << " now";
+               term_ahead.reset();
+            }
+            if (signs)
+               term_ahead_mark = std::pair{current_term, head};
+            else
+               term_ahead_mark.reset();
+            return;
+         }
+         const BlockNum seenAt    = term_ahead_mark->second;
+         const BlockNum committed = chain().commit_index();
+         const auto*    state     = chain().get_state(chain().get_block_id(committed));
+         if (!state)
+            return;
+         const TermNum committedTerm = state->info.header.term;
+         if (committedTerm >= current_term)
+         {
+            if (term_ahead)
+            {
+               PSIBASE_LOG(logger, info)
+                   << "This producer was in term " << term_ahead->term
+                   << " while the network committed in term " << term_ahead->committedTerm
+                   << " (from block " << term_ahead->since << "): the network commits in term "
+                   << committedTerm << " now, and this producer signs again";
+               term_ahead.reset();
+            }
+            // (blocks of a lower term that become irreversible after
+            // this are not what the network builds now)
+            term_ahead_mark = std::pair{current_term, head};
+            return;
+         }
+         if (committed < seenAt + 2)
+            return;
+         if (term_ahead)
+            term_ahead->committedTerm = committedTerm;
+         else
+         {
+            term_ahead = TermAhead{current_term, committedTerm, seenAt + 1};
+            PSIBASE_LOG(logger, warning)
+                << "This producer is in term " << term_ahead->term
+                << " and the network commits blocks of term " << term_ahead->committedTerm
+                << " (from block " << term_ahead->since
+                << " on): it can prepare and commit nothing until the other producers come to "
+                   "its term, at their next view change. A term is never lowered";
+         }
       }
 
       void set_view(TermNum term)
@@ -2034,10 +2278,14 @@ namespace psibase::net
          }
          return !is_forbidden_fork(state);
       }
-      void on_prepare(const BlockHeaderState* state, AccountNumber producer, const auto& msg)
+      // \p claim is the signer of \p msg (see confirm)
+      void on_prepare(const BlockHeaderState* state,
+                      AccountNumber           producer,
+                      const Claim&            claim,
+                      const auto&             msg)
       {
          const auto& id = state->blockId();
-         if (prepare(state, producer, msg))
+         if (prepare(state, producer, claim, msg))
          {
             if (state->order() > best_prepared)
             {
@@ -2075,7 +2323,7 @@ namespace psibase::net
                          {
                             auto message = network().sign_message(
                                 PrepareMessage{.block_id = id, .producer = self, .signer = key});
-                            on_prepare(state, self, message);
+                            on_prepare(state, self, key, message);
                             network().multicast_producers(id, message);
                          }
                          catch (std::exception& e)
@@ -2149,12 +2397,14 @@ namespace psibase::net
             throw consensus_failure{};
          }
       }
+      // \p claim is the signer of \p msg (see confirm)
       void on_commit(const BlockHeaderState*             state,
                      AccountNumber                       producer,
+                     const Claim&                        claim,
                      const SignedMessage<CommitMessage>& msg)
       {
          const auto& id = state->blockId();
-         if (commit(state, producer, msg))
+         if (commit(state, producer, claim, msg))
          {
             save_commit_data(state);
             if (!chain().in_best_chain(state->xid()))
@@ -2194,7 +2444,7 @@ namespace psibase::net
                          {
                             auto message = network().sign_message(
                                 CommitMessage{.block_id = id, .producer = self, .signer = key});
-                            on_commit(state, self, message);
+                            on_commit(state, self, key, message);
                             network().multicast_producers(id, message);
                          }
                          catch (std::exception& e)
@@ -2277,7 +2527,10 @@ namespace psibase::net
       void validate_aux_consensus_data(const BlockHeaderState*             state,
                                        psio::pssz_view<std::vector<char>> aux)
       {
-         auto        data   = psio::from_pssz<BlockConfirm>(aux);
+         // (exactly a packed BlockConfirm: L3 of
+         // doc/consensus/header-v2.md. The bytes are stored and sent on
+         // as they came.)
+         auto        data   = exactPssz<BlockConfirm>(std::span<const char>{aux});
          const auto& header = state->info.header;
          check(data.blockNum >= header.commitNum && data.blockNum <= header.blockNum,
                "blockNum out of range");
@@ -2401,10 +2654,13 @@ namespace psibase::net
          {
             return;
          }
-         validate_producer(state, msg.data->producer(), msg.data->signer().unpack());
-         recall_own_confirm(state, msg.data->producer(), msg.data->signer().unpack());
-         do_view_change(msg.data->producer(), msg.data->signer().unpack(), state->info.header.term);
-         on_prepare(state, msg.data->producer(), msg);
+         // The signer is unpacked once here and passed on
+         const AccountNumber producer = msg.data->producer();
+         const Claim         signer   = msg.data->signer().unpack();
+         validate_producer(state, producer, signer);
+         recall_own_confirm(state, producer, signer);
+         do_view_change(producer, signer, state->info.header.term);
+         on_prepare(state, producer, signer, msg);
          //Base::switch_fork();
       }
       void recv(peer_id peer, const SignedMessage<CommitMessage>& msg)
@@ -2418,10 +2674,13 @@ namespace psibase::net
          {
             return;
          }
-         validate_producer(state, msg.data->producer(), msg.data->signer().unpack());
-         recall_own_confirm(state, msg.data->producer(), msg.data->signer().unpack());
-         do_view_change(msg.data->producer(), msg.data->signer().unpack(), state->info.header.term);
-         on_commit(state, msg.data->producer(), msg);
+         // The signer is unpacked once here and passed on
+         const AccountNumber producer = msg.data->producer();
+         const Claim         signer   = msg.data->signer().unpack();
+         validate_producer(state, producer, signer);
+         recall_own_confirm(state, producer, signer);
+         do_view_change(producer, signer, state->info.header.term);
+         on_commit(state, producer, signer, msg);
          Base::switch_fork();
       }
 
@@ -2488,28 +2747,7 @@ namespace psibase::net
       {
          if (state.producers->algorithm == ConsensusAlgorithm::bft)
          {
-            if (!block->auxConsensusData())
-               throw std::runtime_error("Consensus data missing for producer change");
-            auto commits = psio::from_pssz<BlockConfirm>(*block->auxConsensusData());
-
-            const ExtendedBlockId* committed = nullptr;
-            for (auto& xid : state.pendingBlocks)
-            {
-               if (xid.num() == commits.blockNum)
-               {
-                  committed = &xid;
-               }
-            }
-            if (!committed)
-               throw std::runtime_error("Missing committed block");
-
-            verifyMsig<CommitMessage>(state.producers->authState->revision, committed->id(),
-                                      commits.commits, *state.producers);
-            check(!!state.nextProducers, "nextProducers required during joing consensus");
-            check(!!commits.nextCommits, "nextCommits required during joint consensus");
-            verifyMsig<CommitMessage>(state.nextProducers->authState->revision, committed->id(),
-                                      *commits.nextCommits, *state.nextProducers);
-            return commits.blockNum;
+            return bftLightVerify(chain(), state, info, block);
          }
          else
          {

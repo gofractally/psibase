@@ -190,7 +190,7 @@ TestBlock makeBlock(const BlockInfo&                   info,
                     TermNum                            view,
                     std::vector<SignedTransaction>     trxs,
                     BlockNum                           commitNum,
-                    const std::optional<BlockConfirm>& auxData = {})
+                    const std::optional<BlockConfirm>& auxData)
 {
    SignedBlock    newBlock;
    JointConsensus newState{state};
@@ -200,7 +200,6 @@ TestBlock makeBlock(const BlockInfo&                   info,
    newBlock.block.header.producer  = AccountNumber{producer};
    newBlock.block.header.term      = view;
    newBlock.block.header.commitNum = commitNum;
-   Merkle m;
    if (newState.next && newState.next->blockNum <= info.header.commitNum)
    {
       newState.current = std::move(newState.next->consensus);
@@ -230,11 +229,22 @@ TestBlock makeBlock(const BlockInfo&                   info,
       //
       // Therefore, for any rpc calls made by the system during tx execution, subjective data must be provided here.
       trx.subjectiveData.emplace();
-      m.push(TransactionInfo{trx});
    }
    newBlock.block.header.consensusState  = sha256(newState);
-   newBlock.block.transactions           = std::move(trxs);
-   newBlock.block.header.trxHash         = m.root();
+   // The three sections and their hashes (doc/consensus/block-sections.md)
+   {
+      BlockHashes hashes;
+      newBlock.block.proofs.emplace();
+      for (auto& trx : trxs)
+      {
+         hashes.push(trx);
+         newBlock.block.transactions.push_back(std::move(trx.transaction));
+         newBlock.block.subjectiveData.push_back(std::move(*trx.subjectiveData));
+         newBlock.block.proofs->push_back(std::move(trx.proofs));
+      }
+      newBlock.block.proofHash      = hashes.proofHash();
+      newBlock.block.header.trxHash = hashes.trxHash();
+   }
    newBlock.block.header.eventMerkleRoot = Checksum256{};
    if (auxData)
    {

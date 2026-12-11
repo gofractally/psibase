@@ -114,6 +114,32 @@ namespace psibase::tester::raw
    TESTER_NATIVE(commitState)
    void commitState(std::uint32_t chain);
 
+   /// What names the state delta of a block, as the block's entry in the
+   /// fork database of the chain holds it
+   /// (doc/consensus/state-deltas.md, sections 6 and 6a): a packed
+   /// StateDeltaRef, read with getResult. Returns its size, or -1 when
+   /// the block has no entry or its entry has no reference.
+   TESTER_NATIVE(getDeltaRef)
+   std::uint32_t getDeltaRef(std::uint32_t chain, const psibase::Checksum256& id);
+
+   /// commitState for a state that was not made by running its block (a
+   /// snapshot): `ref` is the packed StateDeltaRef of the state's head
+   /// block. It is written as the reference of the head's entry in the
+   /// fork database, with the entry, before the head moves to it
+   /// (section 6a, rule 9).
+   TESTER_NATIVE(commitStateWithDelta)
+   void commitStateWithDelta(std::uint32_t chain, const char* ref, std::uint32_t refLen);
+
+   /// Asks that this program, if it does not end with success, leave
+   /// nothing of its own at `path`, the place of a database. When the
+   /// program has ended and its chains are closed, the directory is
+   /// removed if it was not there at this call; if it was, every entry
+   /// that was not in it at this call is removed. Call it before a chain
+   /// is opened there. A program that ends with success (its main returns
+   /// 0) leaves the place as it made it.
+   TESTER_NATIVE(removeOnFailure)
+   void removeOnFailure(const char* path, std::uint32_t pathLen);
+
 #undef TESTER_NATIVE
 
 }  // namespace psibase::tester::raw

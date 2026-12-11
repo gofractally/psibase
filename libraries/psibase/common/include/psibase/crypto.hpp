@@ -16,6 +16,18 @@ namespace psibase
 
    Checksum256 sha256(const char* data, size_t length);
 
+   // SHA-256 of bytes given a piece at a time. It can be copied, and
+   // asked for the hash of what it was given so far any number of times.
+   struct Sha256Stream
+   {
+      Sha256Stream();
+      void        update(std::span<const char> data);
+      Checksum256 digest() const;
+
+     private:
+      alignas(8) unsigned char state[128];
+   };
+
    inline Checksum256 sha256(const unsigned char* data, size_t length)
    {
       return sha256(reinterpret_cast<const char*>(data), length);

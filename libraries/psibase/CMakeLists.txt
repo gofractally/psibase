@@ -12,6 +12,7 @@ function(add suffix)
         common/src/api.cpp
         common/src/base64.cpp
         common/src/block.cpp
+        common/src/blockStore.cpp
         common/src/crypto.cpp
         common/src/db.cpp
         common/src/KvMerkle.cpp
@@ -232,6 +233,14 @@ function(add suffix)
             native/src/BucketSet.cpp
             native/src/ConfigFile.cpp
             native/src/ForkDb.cpp
+            native/src/stateDelta.cpp
+            native/src/stateDeltaMerger.cpp
+            native/src/stateDeltaJoin.cpp
+            native/src/stateDeltaPrune.cpp
+            native/src/stateDeltaStream.cpp
+            native/src/stateDeltaSync.cpp
+            native/src/deltaAttest.cpp
+            native/src/deltaProof.cpp
             native/src/log.cpp
             native/src/LogSocket.cpp
             native/src/Mount.cpp
@@ -250,6 +259,7 @@ function(add suffix)
             native/src/PKCS11Prover.cpp
             native/src/prefix.cpp
             native/src/Prover.cpp
+            native/src/proveKey.cpp
             native/src/RunQueue.cpp
             native/src/Secrets.cpp
             native/src/Socket.cpp
