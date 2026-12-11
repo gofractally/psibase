@@ -660,28 +660,42 @@ namespace
    }
 
    // The file with the data of the block `id` (its row of database 65)
-   // replaced by `data`. Every other byte of the file as it is.
+   // replaced by `data`; a file that has no such row gets one, where the
+   // key puts it among the rows of 65 (before the footer if it is the
+   // last). Every other byte of the file as it is.
    std::vector<char> withData(const std::vector<char>& file,
                               const Checksum256&       id,
                               const std::vector<char>& data)
    {
       std::vector<char> result{file.begin(), file.begin() + 8};
       int               changed = 0;
+      const auto        own     = static_cast<std::uint32_t>(DbId::nativeSubjective);
       const auto        k       = psio::to_key(blockDataKey(id));
-      for (const auto& row : rowsOf(file))
+      const auto        mine    = psio::to_pssz(BlockDataRow{id, data});
+      auto put = [&](std::uint32_t db, std::span<const char> key, std::span<const char> value)
       {
-         auto value = row.value;
-         if (row.db == static_cast<std::uint32_t>(DbId::nativeSubjective) &&
-             std::ranges::equal(row.key, k))
-         {
-            value = psio::to_pssz(BlockDataRow{id, data});
-            ++changed;
-         }
-         putLe32(result, row.db);
-         putLe32(result, row.key.size());
-         result.insert(result.end(), row.key.begin(), row.key.end());
+         putLe32(result, db);
+         putLe32(result, key.size());
+         result.insert(result.end(), key.begin(), key.end());
          putLe32(result, value.size());
          result.insert(result.end(), value.begin(), value.end());
+      };
+      for (const auto& row : rowsOf(file))
+      {
+         if (row.db == own && std::ranges::equal(row.key, k))
+         {
+            put(row.db, row.key, mine);
+            ++changed;
+            continue;
+         }
+         if (!changed &&
+             ((row.db == own && std::ranges::lexicographical_compare(k, row.key)) ||
+              row.db == snapshot::SnapshotFooter::id))
+         {
+            put(own, k, mine);
+            ++changed;
+         }
+         put(row.db, row.key, row.value);
       }
       REQUIRE(changed == 1);
       return result;
@@ -1502,7 +1516,10 @@ TEST_CASE("the snapshot tools carry an events database that alone has rows",
 // a block the log holds at a number the file names, with a value that is
 // exactly the packing of a row of that block's id. Any other row refuses
 // the whole file, by the key; and the writer puts no other row in a file
-// (gofractally/psibase#2284).
+// (gofractally/psibase#2284). A row that passes is stored only if its
+// data is verified with the file's headers (gofractally/psibase#2502; the
+// cases of that are with the change of consensus, in the case of L5 and
+// L6 below).
 TEST_CASE("a snapshot file brings no row of the node's own database but the data of its blocks",
           "[snapshot-tools][own-rows]")
 {
@@ -1686,23 +1703,27 @@ TEST_CASE("a snapshot file brings no row of the node's own database but the data
    no("true-then-code", {{trueKey, trueValue}, {keyBytes(codeRow.key()), psio::to_pssz(codeRow)}},
       keyBytes(codeRow.key()));
 
-   // --- the true rows are taken ---
+   // --- the true rows pass, and are not stored ---
+   // A row that passes is stored only if its data is verified with the
+   // headers (gofractally/psibase#2502): as the data of the block that
+   // ends a change of consensus, or as a confirm of a block of a change
+   // that is pending. This chain's file has no such header, so the file
+   // is loaded and the directory has no row.
    // without data, as a node keeps the row of a block nothing was
    // committed of
    {
       auto [status, said] = loaded(dir.path, "own-true", with({{trueKey, trueValue}}));
       INFO(said);
       REQUIRE(status == 0);
-      CHECK(ownRow(dir.path / "own-true", trueKey) == trueValue);
+      CHECK(!ownRow(dir.path / "own-true", trueKey).has_value());
       CHECK(headChecksum(dir.path / "own-true") == made.checksum);
    }
-   // with data: of a block that ends no change of consensus the loader
-   // reads nothing of it, and it is stored as it is
+   // with data
    {
       auto [status, said] = loaded(dir.path, "own-true-data", with({{trueKey, withData}}));
       INFO(said);
       REQUIRE(status == 0);
-      CHECK(ownRow(dir.path / "own-true-data", trueKey) == withData);
+      CHECK(!ownRow(dir.path / "own-true-data", trueKey).has_value());
    }
    // a byte after the row with data is the row of that block with a byte
    // more of data
@@ -1715,7 +1736,7 @@ TEST_CASE("a snapshot file brings no row of the node's own database but the data
       auto [status, said] = loaded(dir.path, "own-true-data-longer", with({{trueKey, longer}}));
       INFO(said);
       REQUIRE(status == 0);
-      CHECK(ownRow(dir.path / "own-true-data-longer", trueKey) == longer);
+      CHECK(!ownRow(dir.path / "own-true-data-longer", trueKey).has_value());
    }
    // one for each block the file has
    {
@@ -1727,7 +1748,7 @@ TEST_CASE("a snapshot file brings no row of the node's own database but the data
       INFO(said);
       REQUIRE(status == 0);
       for (const auto& [k, v] : all)
-         CHECK(ownRow(dir.path / "own-true-all", k) == v);
+         CHECK(!ownRow(dir.path / "own-true-all", k).has_value());
    }
 
    // --- a directory that has the row ---
@@ -1756,7 +1777,7 @@ TEST_CASE("a snapshot file brings no row of the node's own database but the data
          CHECK(ownRow(target, trueKey) == mine);
          CHECK(headOf(target) == head);
       }
-      // a true row: taken, and the directory's own is kept
+      // a true row: it passes, and the directory's own is kept
       {
          auto [status, said] = loaded(dir.path, "own-true", with({{trueKey, withData}}));
          INFO(said);
@@ -2410,26 +2431,41 @@ TEST_CASE("the loader of a snapshot file holds the headers of a change of consen
             CHECK(*has == value);
       }
       REQUIRE(data.contains(end.blockNum));
-      REQUIRE(data.contains(start.blockNum));
+      // The writer gives the data of the block that ends a change and of
+      // no other
+      REQUIRE(!data.contains(start.blockNum));
       const auto startId = BlockInfo{start}.blockId;
       const auto endId   = BlockInfo{end}.blockId;
-      // The data of the block that announces the change, made up: the
-      // file is loaded, and the directory has no row of it; the data of
-      // the block that ends the change is there as it was
-      // (what the file has of it: a confirm of that block by both sets,
-      // which is why it is kept)
-      const auto true17 = psio::from_pssz<BlockConfirm>(
-          psio::from_pssz<BlockDataRow>(data[start.blockNum]).auxConsensusData.value());
-      CHECK(true17.blockNum == start.blockNum);
+      // What the file has for the block that ends the change is a
+      // confirm of the block that announces it, by both sets
+      const auto trueAux = psio::from_pssz<BlockDataRow>(data[end.blockNum]).auxConsensusData.value();
+      const auto true17  = psio::from_pssz<BlockConfirm>(trueAux);
+      REQUIRE(true17.blockNum == start.blockNum);
       REQUIRE(true17.nextCommits.has_value());
       REQUIRE(!true17.commits.empty());
       REQUIRE(!true17.commits[0].signature.empty());
+      // That confirm as the data of the block that announces the change
+      // (a header of a change that is pending when it is pushed): it
+      // holds, and the directory has the row
+      {
+         const auto ran = loaded(dir.path, "data-true", withData(bytes, startId, trueAux));
+         INFO(ran.said);
+         CHECK(ran.status == 0);
+         CHECK(ownRow(dir.path / "data-true", keyOfData(startId)) ==
+               std::optional{psio::to_pssz(BlockDataRow{startId, trueAux})});
+         CHECK(ownRow(dir.path / "data-true", keyOfData(endId)) == std::optional{data[end.blockNum]});
+      }
+      // The data of the block that announces the change, made up: the
+      // file is loaded, and the directory has no row of it; the data of
+      // the block that ends the change is there as it was
       auto noNext = true17;
       noNext.nextCommits.reset();
       auto flipped = true17;
       flipped.commits[0].signature.back() ^= 1;
       auto flippedNext = true17;
       flippedNext.nextCommits->back().signature.back() ^= 1;
+      auto other = true17;
+      other.blockNum = end.blockNum;
       const std::vector<std::pair<std::string, std::vector<char>>> madeUp = {
           {"bytes", {'b', 'y', 't', 'e', 's'}},
           {"nobody",
@@ -2437,6 +2473,9 @@ TEST_CASE("the loader of a snapshot file holds the headers of a change of consen
           {"no-next", psio::to_pssz(noNext)},
           {"flipped", psio::to_pssz(flipped)},
           {"flipped-next", psio::to_pssz(flippedNext)},
+          // (of a block that is not one of the change's when the header
+          // is pushed)
+          {"other-block", psio::to_pssz(other)},
       };
       for (const auto& [name, aux] : madeUp)
       {
