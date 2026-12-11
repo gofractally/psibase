@@ -289,8 +289,22 @@ TEST_CASE("an unasked header of a block the node holds does not become that bloc
    }
 
    // --- reader: what the node gives a peer for that block ---
+   // A later head block: the node drops from memory what is irreversible,
+   // and block 4 is from then on read from the log.
+   auto block6 = makeBlock(block5, "b", 5);
+   node.send(block6);
+   REQUIRE(chain.get_head_state()->blockId() == block6.id());
+   {
+      auto sent = chain.get(block4.id());
+      REQUIRE(sent.has_value());
+      auto data = (*sent)->auxConsensusData();
+      INFO("block 4 as the node gives it has data: " << data.has_value()
+                                                     << ", and it is the peer's bytes: "
+                                                     << (data && data->unpack() == planted));
+      CHECK(!(data && data->unpack() == planted));
+   }
    // A node that connects now and has nothing is sent the chain. It must
-   // come to block 5.
+   // come to the node's head.
    {
       // (the first peer goes: what it plays would otherwise be asked of it)
       NodeSet<node_type>::adjust_connection(node.nodes[0], node.nodes[1], false, {});
@@ -309,13 +323,6 @@ TEST_CASE("an unasked header of a block the node holds does not become that bloc
       INFO("the new peer's head is block " << node.clientHead().header.blockNum
                                            << ", the node's is block "
                                            << node.head().header.blockNum);
-      if (auto sent = chain.get(block4.id()))
-      {
-         auto data = (*sent)->auxConsensusData();
-         INFO("the node gives block 4 with the peer's bytes as its data: "
-              << (data && data->unpack() == planted));
-         CHECK(!(data && data->unpack() == planted));
-      }
       CHECK(node.clientHead().blockId == node.head().blockId);
    }
 }
