@@ -469,7 +469,7 @@ ExternalProject_Add(SupervisorWasm
 # Each app's `/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client-plugin.wasm`.
-set(CLIENT_PLUGIN_APPS Tokens:tokens Symbol:symbol Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs Contacts:contacts Relay:relay Bridge:bridge)
+set(CLIENT_PLUGIN_APPS Tokens:tokens Symbol:symbol Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs Contacts:contacts Relay:relay Bridge:bridge Forum:forum Invite:invite Favor:favor Home:home)
 set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
@@ -505,7 +505,7 @@ set(IPFS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ipfs/client-plu
 # each app's site, and what the web terminal (`cli`, below) runs, the same
 # file. Each goes beside its app's client plugin
 # (gofractally/psibase#2439).
-set(CLI_VIEW_APPS Tokens:tokens Symbol:symbol Profiles:profiles Bridge:bridge)
+set(CLI_VIEW_APPS Tokens:tokens Symbol:symbol Profiles:profiles Bridge:bridge Forum:forum Invite:invite Favor:favor)
 set(CLI_VIEW_BUILD cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLI_VIEW_COPIES "")
 set(CLI_VIEW_FILES "")
@@ -844,7 +844,7 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Favor.psi
     PATH packages/user/Favor
     TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Favor_js_DEP}
+    DEPENDS ${Favor_js_DEP} ClientPlugins
 )
 
 cargo_psibase_package(
@@ -930,6 +930,13 @@ cargo_psibase_package(
     PATH packages/user/Ipfs
     TARGET_DIR ${USER_WORKSPACE_TARGET}
     DEPENDS ${Ipfs_js_DEP} ClientPlugins
+)
+
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/Forum.psi
+    PATH packages/user/Forum
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ${Forum_js_DEP} ClientPlugins
 )
 
 # The escrow demo over tokens (gofractally/psibase#2410).
@@ -1151,6 +1158,7 @@ psibase_package(
         SERVER common-api
         DATA      ${COMMON_API}/common/packages/common-lib/dist/common-lib.js common/common-lib.js
         DATA      ${COMMON_API}/common/packages/common-lib/dist/account.js    common/account.js
+        DATA      ${COMMON_API}/common/packages/common-lib/dist/preferences.js common/preferences.js
         DATA GLOB ${COMMON_API}/common/resources/*.mjs                        common/
         DATA GLOB ${THIRD_FILES}                                              common
         DATA      ${COMPONENT_BIN_DIR}/${ComponentParser_OUTPUT_FILE}         /common/${ComponentParser_OUTPUT_FILE}
@@ -1318,9 +1326,11 @@ psibase_package(
     DESCRIPTION "The dock: your account and your apps on one page, each app in a frame"
     SERVICE home
         DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/ui/dist/*  /
+        # The dock's client plugin: its settings file in the user's own files, through the Files app's plugin.
+        DATA ${ClientPlugin_FILE_home} /client-plugin.wasm
         POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/postinstall.json
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Www(^${PSIBASE_VERSION}.0)"
-    DEPENDS ${Home_js_DEP}
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Www(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
+    DEPENDS ${Home_js_DEP} ClientPlugins
 )
 
 # The key vault, served at vault.<root> (gofractally/psibase#2334): the
@@ -1418,6 +1428,10 @@ psibase_package(
     SERVICE http+1
         WASM ${CMAKE_CURRENT_BINARY_DIR}/RHttpServer.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RHttpServer-schema.json
+    # GraphQL text to pql and back, for http's virtual /graphql
+    SERVICE http+2
+        WASM ${CMAKE_CURRENT_BINARY_DIR}/GraphqlProxy.wasm
+        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/GraphqlProxy-schema.json
     DEPENDS wasm
 )
 
@@ -1495,6 +1509,30 @@ psibase_package(
     PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "AuthDelegate(^${PSIBASE_VERSION}.0)" "AuthDyn(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)" "Branding(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Packages(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Producers(^${PSIBASE_VERSION}.0)" "Registry(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
 )
 
+# `invite+2`: the invite service's pql queries, and each invite's own address
+# (`/i/<id>`: the document a link preview reads, and its picture). It is a
+# Rust service (packages/user/Invite/query-service) beside the two C++ ones,
+# in the invite service's own package as `http+2` and `events+2` are in
+# theirs: `invite+1` hands it `/pql`, `/pql-schema` and `/i/`.
+set(INVITE_PQL_WASM ${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/r-invite-pql.wasm)
+set(INVITE_PQL_SCHEMA ${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/r-invite-pql.schema.json)
+add_custom_command(
+    OUTPUT ${INVITE_PQL_WASM} ${INVITE_PQL_SCHEMA}
+    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/rust/release/cargo-psibase build
+        --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/query-service/Cargo.toml
+        --target-dir ${USER_WORKSPACE_TARGET}
+        --psitest ${CMAKE_CURRENT_BINARY_DIR}/psitest
+    DEPENDS cargo-psibase psitest
+        ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/query-service/Cargo.toml
+        ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/query-service/src/lib.rs
+        ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/query-service/src/card.rs
+        ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/query-service/src/page.rs
+        ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/query-service/src/png.rs
+        ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/query-service/font/atlas.bin
+    VERBATIM
+)
+add_custom_target(InvitePql DEPENDS ${INVITE_PQL_WASM} ${INVITE_PQL_SCHEMA})
+
 psibase_package(
     OUTPUT ${SERVICE_DIR}/InviteService.psi
     NAME InviteService
@@ -1509,18 +1547,35 @@ psibase_package(
     SERVICE invite+1
         WASM ${CMAKE_CURRENT_BINARY_DIR}/RInvite.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RInvite-schema.json
-    DEPENDS wasm
+    SERVICE invite+2
+        WASM ${INVITE_PQL_WASM}
+        SCHEMA ${INVITE_PQL_SCHEMA}
+    DEPENDS wasm InvitePql
 )
 
+# The app: its page and the accept page's script and style (ui/dist), its
+# client plugin, its terminal view, and the legacy plugin other apps'
+# plugins still import. The accept page is for somebody who is signed in to
+# nothing: the app is public (postinstall.json), and the dock may frame its
+# own page (site-settings/_csp).
+# THE SITE IS KEPT IN FILES (`SITE`: the folder `site` of `invite`'s files in
+# `ipfs`, which the service's server names, RInvite.cpp `serveSite`), as
+# Forum's is; `sites` is deprecated and nothing is put there
+# (packages/user/Ipfs/SITES.md).
 psibase_package(
     OUTPUT ${SERVICE_DIR}/Invite.psi
     NAME Invite
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Create invite links to apps. An invite can facilitate the creation of one or more new accounts."
-    PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "Aes(^${PSIBASE_VERSION}.0)" "Base64(^${PSIBASE_VERSION}.0)" "Credentials(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "InviteService(^${PSIBASE_VERSION}.0)" "Nft(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "Aes(^${PSIBASE_VERSION}.0)" "Base64(^${PSIBASE_VERSION}.0)" "Credentials(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "InviteService(^${PSIBASE_VERSION}.0)" "Nft(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
     SERVICE invite
-        DATA ${Plugins_OUTPUT_FILE_invite} /plugin.wasm
-    DEPENDS ${Plugins_DEP}
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/ui/dist/* /
+        SITE ${ClientPlugin_FILE_invite} /client-plugin.wasm
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/client-plugin/dist/cli.view.wasm /cli.view.wasm
+        SITE ${Plugins_OUTPUT_FILE_invite} /plugin.wasm
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/site-settings/_csp /_csp
+        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/postinstall.json
+    DEPENDS ${Invite_js_DEP} ${Plugins_DEP} ClientPlugins
 )
 
 psibase_package(
@@ -1682,6 +1737,7 @@ psibase_package(
         SERVER x-common
         DATA      ${COMMON_API}/common/packages/common-lib/dist/common-lib.js common/common-lib.js
         DATA      ${COMMON_API}/common/packages/common-lib/dist/account.js    common/account.js
+        DATA      ${COMMON_API}/common/packages/common-lib/dist/preferences.js common/preferences.js
         DATA GLOB ${COMMON_API}/common/resources/*.mjs                        common/
         DATA GLOB ${THIRD_FILES}                                              common
         DATA      ${COMPONENT_BIN_DIR}/${ComponentParser_OUTPUT_FILE}         /common/${ComponentParser_OUTPUT_FILE}
@@ -2045,6 +2101,7 @@ install(
           ${SERVICE_DIR}/Permissions.psi
           ${SERVICE_DIR}/Producers.psi
           ${SERVICE_DIR}/Profiles.psi
+          ${SERVICE_DIR}/Forum.psi
           ${SERVICE_DIR}/Contacts.psi
           ${SERVICE_DIR}/Registry.psi
           ${SERVICE_DIR}/ReservedNames.psi

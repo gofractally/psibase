@@ -71,6 +71,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:user/Explorer/ui"\
     },\
     {\
+      "name": "@psibase/forum-ui",\
+      "reference": "workspace:user/Forum/ui"\
+    },\
+    {\
       "name": "@psibase/home-ui",\
       "reference": "workspace:user/Home/ui"\
     },\
@@ -81,6 +85,10 @@ const RAW_RUNTIME_STATE =
     {\
       "name": "@psibase/identity-ui",\
       "reference": "workspace:user/Identity/ui"\
+    },\
+    {\
+      "name": "@psibase/invite-ui",\
+      "reference": "workspace:user/Invite/ui"\
     },\
     {\
       "name": "@psibase/ipfs-ui",\
@@ -128,9 +136,11 @@ const RAW_RUNTIME_STATE =
     ["@psibase/escrow-ui", ["workspace:user/Escrow/ui"]],\
     ["@psibase/evaluations-ui", ["workspace:user/Evaluations/ui"]],\
     ["@psibase/explorer-ui", ["workspace:user/Explorer/ui"]],\
+    ["@psibase/forum-ui", ["workspace:user/Forum/ui"]],\
     ["@psibase/home-ui", ["workspace:user/Home/ui"]],\
     ["@psibase/host-login-prompt-ui", ["workspace:user/Host/LoginPrompt/ui"]],\
     ["@psibase/identity-ui", ["workspace:user/Identity/ui"]],\
+    ["@psibase/invite-ui", ["workspace:user/Invite/ui"]],\
     ["@psibase/ipfs-ui", ["workspace:user/Ipfs/ui"]],\
     ["@psibase/permissions-ui", ["workspace:user/Permissions/ui"]],\
     ["@psibase/plugin-tester-ui", ["workspace:user/CommonApi/common/packages/plugin-tester/ui"]],\
@@ -3207,6 +3217,27 @@ const RAW_RUNTIME_STATE =
         "linkType": "SOFT"\
       }]\
     ]],\
+    ["@psibase/forum-ui", [\
+      ["workspace:user/Forum/ui", {\
+        "packageLocation": "./user/Forum/ui/",\
+        "packageDependencies": [\
+          ["@psibase/forum-ui", "workspace:user/Forum/ui"],\
+          ["@tanstack/react-query", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.101.0"],\
+          ["@types/node", "npm:22.19.21"],\
+          ["@types/react", "npm:19.2.17"],\
+          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
+          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
+          ["lucide-react", "virtual:529da78ee9bbad35b13439475ca33f5401b9121f799d4c60e9de66600b411c43755e83652b7a77638cfb7619392b8f0665243a01d9aeed8d87cb42d3382284db#npm:0.475.0"],\
+          ["react", "npm:19.2.7"],\
+          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
+          ["react-router-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:6.30.4"],\
+          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
+          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
+          ["vitest", "virtual:aa1347aedddc77a0522f7ec3425f394508a635d93b8aa178a717fd7a3271ec1e0ce5e0fea911f79c68efe0fa0d31ffad8a54a516e619c8e62e0ae6ffec600aad#npm:2.1.9"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
     ["@psibase/home-ui", [\
       ["workspace:user/Home/ui", {\
         "packageLocation": "./user/Home/ui/",\
@@ -3262,6 +3293,20 @@ const RAW_RUNTIME_STATE =
           ["react-router-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:6.30.4"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
+    ["@psibase/invite-ui", [\
+      ["workspace:user/Invite/ui", {\
+        "packageLocation": "./user/Invite/ui/",\
+        "packageDependencies": [\
+          ["@psibase/invite-ui", "workspace:user/Invite/ui"],\
+          ["@types/node", "npm:22.19.21"],\
+          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
+          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
+          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
+          ["vitest", "virtual:aa1347aedddc77a0522f7ec3425f394508a635d93b8aa178a717fd7a3271ec1e0ce5e0fea911f79c68efe0fa0d31ffad8a54a516e619c8e62e0ae6ffec600aad#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\

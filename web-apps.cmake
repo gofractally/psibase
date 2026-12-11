@@ -56,6 +56,7 @@ set(UI_PROJECTS
     user/Contacts/ui:Contacts_js
     system/VirtualServer/ui:VServer_js
     user/Profiles/ui:Profiles_js
+    user/Forum/ui:Forum_js
     user/Www/ui:Www_js
     user/Cli/ui:Cli_js
     user/Home/ui:Home_js

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { proxyUrl } from "@psibase/common-lib";
 
 import { AvatarType, generateAvatar } from "@shared/lib/create-identicon";
+import { avatarPathOf } from "@shared/lib/pictures";
 
 import { useCacheBust } from "./use-cache-bust";
 import { useChainId } from "./use-chain-id";
@@ -66,7 +67,19 @@ export const useAvatar = ({
 
         const check = async () => {
             setIsCheckingImageExists(true);
-            const exists = await checkImageExists(initialUrl, false);
+            // Whether the account has a picture is asked as data first
+            // (lib/pictures.ts): most accounts have none, and asking for a
+            // picture that is not there is an error in the console for
+            // each. Only a profiles service that does not say is asked for
+            // the picture itself, as before.
+            const said = await avatarPathOf(
+                account,
+                bustedUser === account ? bustData : "",
+            );
+            const exists =
+                said === undefined
+                    ? await checkImageExists(initialUrl, false)
+                    : said !== "";
             if (cancelled) return;
             setExistingImageUrl(exists ? initialUrl : null);
             setIsCheckingImageExists(false);

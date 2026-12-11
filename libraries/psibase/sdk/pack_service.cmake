@@ -158,11 +158,20 @@ endfunction()
 #   SERVER <name>           - The service that handles HTTP requests
 #   DATA <path> <dest>      - Uploads a file or directory to the target location
 #   DATA GLOB <path>... <dir> - Uploads multiple files to a directory
+#   SITE <path> <dest>      - As DATA, but the file is part of the account's site KEPT IN FILES (the folder
+#   SITE GLOB <path>... <dir>   `site` of the account's files in `ipfs`; packages/user/Ipfs/SITES.md) and not in
+#                             `sites`, which is deprecated. The package then needs the package Ipfs
+#                             (PACKAGE_DEPENDS), and the account's server, if it has one, serves the folder
+#                             (`psibase::serveSite(request, "site")`). The files are carried as they are, under
+#                             `site/<account>/`: what cargo-psibase does for `site-store = "files"`, less its
+#                             compression (a file it would carry as `<name>.br` is carried plain here; an
+#                             install stores the bytes a package carries, so such a site is stored and sent
+#                             uncompressed).
 #   INIT                    - The service has an init action that should be run with no arguments
 #   POSTINSTALL <filename>  - Additional actions that should be run at the end of installation
 #   EXPORT <name>           - Define a name that can be used to refer to the service
 function(psibase_package)
-    set(keywords NAME VERSION LOCAL NETWORK DESCRIPTION OUTPUT PACKAGE_DEPENDS DEPENDS ACCOUNTS SERVICE DATA TARGET WASM FLAGS SERVER INIT POSTINSTALL SCHEMA EXPORT)
+    set(keywords NAME VERSION LOCAL NETWORK DESCRIPTION OUTPUT PACKAGE_DEPENDS DEPENDS ACCOUNTS SERVICE DATA SITE TARGET WASM FLAGS SERVER INIT POSTINSTALL SCHEMA EXPORT)
     foreach(keyword IN LISTS keywords)
         set(_${keyword})
     endforeach()
@@ -178,6 +187,8 @@ function(psibase_package)
         if(my_keyword)
             if(current_keyword STREQUAL "DATA")
                 list(APPEND _DATA_${_SERVICE} DATA)
+            elseif(current_keyword STREQUAL "SITE")
+                list(APPEND _SITE_${_SERVICE} DATA)
             endif()
             if (my_keyword STREQUAL "INIT")
                 set(_INIT_${_SERVICE} TRUE)
@@ -208,12 +219,15 @@ function(psibase_package)
                 set(_SERVICE ${arg})
                 list(APPEND _SERVICES ${_SERVICE})
                 set(_DATA_${_SERVICE})
+                set(_SITE_${_SERVICE})
                 set(_WASM_${_SERVICE})
                 set(_FLAGS_${_SERVICE})
                 set(_SERVER_${_SERVICE})
                 set(_INIT_${_SERVICE})
             elseif(current_keyword STREQUAL "DATA")
                 list(APPEND _DATA_${_SERVICE} ${arg})
+            elseif(current_keyword STREQUAL "SITE")
+                list(APPEND _SITE_${_SERVICE} ${arg})
             elseif(current_keyword STREQUAL "TARGET")
                 set(_TARGET_${_SERVICE} ${arg})
             elseif(current_keyword STREQUAL "WASM")
@@ -252,6 +266,7 @@ function(psibase_package)
     set(zip-deps ${outdir}/meta.json)
     set(init-services)
     set(wasm-services)
+    set(has-site)
     foreach(service IN LISTS _SERVICES)
         check_account_names(${service})
         if(_WASM_${service} OR _TARGET_${service})
@@ -293,7 +308,10 @@ function(psibase_package)
                 COMMAND ln ${wasm} ${outdir}/service/${service-basename}.wasm)
             list(APPEND contents service/${service-basename}.wasm service/${service-basename}.json)
         endif()
-        if(_DATA_${service})
+        # `data/<account>/`: the account's site in `sites`. `site/<account>/`: its site kept in Files.
+        foreach(store IN ITEMS data site)
+        string(TOUPPER ${store} STORE)
+        if(_${STORE}_${service})
             set(commands)
             set(dirs)
             set(last)
@@ -304,12 +322,12 @@ function(psibase_package)
             else()
                 set(hardlink-opt -l)
             endif()
-            foreach(item IN ITEMS ${_DATA_${service}} DATA)
+            foreach(item IN ITEMS ${_${STORE}_${service}} DATA)
                 if(item STREQUAL "DATA")
                     if (last MATCHES "^/")
-                        set(dest ${outdir}/data/${service}${last})
+                        set(dest ${outdir}/${store}/${service}${last})
                     else()
-                        set(dest ${outdir}/data/${service}/${last})
+                        set(dest ${outdir}/${store}/${service}/${last})
                     endif()
                     list(LENGTH last n)
                     if(n GREATER 0)
@@ -338,14 +356,23 @@ function(psibase_package)
             list(APPEND copy-contents
                 COMMAND ${CMAKE_COMMAND} -E make_directory ${dirs}
                 ${commands})
-            list(APPEND contents data/${service})
+            list(APPEND contents ${store}/${service})
+            if(store STREQUAL "site")
+                set(has-site TRUE)
+            endif()
         endif()
+        endforeach()
         if (_EXPORT_${service})
             list(APPEND exports "${_EXPORT_${service}}=${service}")
         elseif (NOT ( "${service}" MATCHES "[+]" ) )
             list(APPEND exports ${service})
         endif()
     endforeach()
+
+    # A site kept in Files is put there by the installer through the `ipfs` service: the package Ipfs comes first.
+    if(has-site AND NOT "${_PACKAGE_DEPENDS}" MATCHES "(^|;)Ipfs([(-]|;|$)")
+        message(FATAL_ERROR "${_NAME} keeps a site in Files (SITE) and must depend on the package Ipfs: add it to PACKAGE_DEPENDS")
+    endif()
 
     if(init-services)
         if(_POSTINSTALL)
@@ -394,6 +421,7 @@ function(psibase_package)
         COMMAND ${CMAKE_COMMAND} -E make_directory ${output-dir}
         COMMAND ${CMAKE_COMMAND} -E remove -f ${_OUTPUT}
         COMMAND ${CMAKE_COMMAND} -E remove_directory ${outdir}/data
+        COMMAND ${CMAKE_COMMAND} -E remove_directory ${outdir}/site
         ${copy-contents}
         COMMAND cd ${outdir} && ${CMAKE_COMMAND} -E tar cf ${_OUTPUT} --format=zip ${contents}
     )

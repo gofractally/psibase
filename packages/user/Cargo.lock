@@ -971,7 +971,6 @@ dependencies = [
 name = "contacts"
 version = "0.29.0"
 dependencies = [
- "async-graphql",
  "contacts-pkg",
  "psibase",
  "psibase-user-workspace-hack",
@@ -1602,11 +1601,13 @@ checksum = "37909eebbb50d72f9059c3b6d82c0463f2ff062c9e95845c43a6c9c0355411be"
 name = "favor"
 version = "0.29.0"
 dependencies = [
- "async-graphql",
  "chacha20poly1305",
+ "favor-client-api",
  "hmac",
  "p256",
+ "pem",
  "psibase",
+ "psibase_client_plugin",
  "psibase_service",
  "psio",
  "serde",
@@ -1615,32 +1616,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "favor-cli-view"
+version = "0.29.0"
+dependencies = [
+ "favor-client-api",
+ "psibase_client_plugin",
+ "psio",
+ "ratatui",
+]
+
+[[package]]
+name = "favor-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "favor-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "favor",
+ "favor-client-api",
+ "profiles-client-api",
+ "psibase",
+ "psibase_client_plugin",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "favor-pkg"
 version = "0.29.0"
 dependencies = [
  "favor",
- "favor-plugin",
  "r-favor",
-]
-
-[[package]]
-name = "favor-plugin"
-version = "0.29.0"
-dependencies = [
- "favor",
- "psibase",
- "psio",
- "wit-bindgen-rt",
-]
-
-[[package]]
-name = "favor-plugin-legacy"
-version = "0.29.0"
-dependencies = [
- "favor",
- "psibase",
- "psio",
- "wit-bindgen-rt",
 ]
 
 [[package]]
@@ -1707,6 +1719,76 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "forum"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "brotli",
+ "forum-client-api",
+ "forum-core",
+ "forum-pkg",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_client_plugin",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "forum-cli-view"
+version = "0.29.0"
+dependencies = [
+ "forum-client-api",
+ "psibase_client_plugin",
+ "psio",
+ "ratatui",
+]
+
+[[package]]
+name = "forum-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "forum-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "brotli",
+ "event-wire",
+ "forum-client-api",
+ "forum-core",
+ "profiles-client-api",
+ "psibase",
+ "psibase_client_plugin",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "forum-core"
+version = "0.29.0"
+dependencies = [
+ "event-wire",
+ "psio",
+]
+
+[[package]]
+name = "forum-pkg"
+version = "0.29.0"
+dependencies = [
+ "forum",
+ "psibase-user-workspace-hack",
+ "r-forum",
 ]
 
 [[package]]
@@ -2035,6 +2117,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
 dependencies = [
  "digest 0.10.7",
+]
+
+[[package]]
+name = "home-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "home-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "home-client-api",
+ "ipfs-client-api",
+ "psibase_client_plugin",
+ "psio",
 ]
 
 [[package]]
@@ -2388,6 +2488,40 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "invite-cli-view"
+version = "0.29.0"
+dependencies = [
+ "aes-gcm",
+ "invite-client-api",
+ "p256",
+ "psibase_client_plugin",
+ "psio",
+ "ratatui",
+ "sha2",
+]
+
+[[package]]
+name = "invite-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "invite-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "invite-client-api",
+ "psibase",
+ "psibase_client_plugin",
+ "psio",
+ "serde",
+ "serde_json",
+ "tokens-client-api",
 ]
 
 [[package]]
@@ -3676,9 +3810,34 @@ dependencies = [
 name = "r-favor"
 version = "0.29.0"
 dependencies = [
- "async-graphql",
  "favor",
  "psibase",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "r-forum"
+version = "0.29.0"
+dependencies = [
+ "forum",
+ "forum-core",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "r-invite-pql"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
  "psibase_service",
  "psio",
  "serde",
@@ -3720,7 +3879,6 @@ dependencies = [
 name = "r-nft"
 version = "0.29.0"
 dependencies = [
- "async-graphql",
  "nft",
  "psibase",
  "psibase-user-workspace-hack",
@@ -3735,7 +3893,6 @@ dependencies = [
 name = "r-profiles"
 version = "0.29.0"
 dependencies = [
- "async-graphql",
  "profiles",
  "psibase",
  "psibase-user-workspace-hack",
@@ -3805,7 +3962,6 @@ dependencies = [
 name = "r-symbol"
 version = "0.29.0"
 dependencies = [
- "async-graphql",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_service",
@@ -3821,6 +3977,7 @@ dependencies = [
 name = "r-ti-hold"
 version = "0.29.0"
 dependencies = [
+ "async-graphql",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_service",
@@ -3835,7 +3992,6 @@ dependencies = [
 name = "r-tokens"
 version = "0.29.0"
 dependencies = [
- "async-graphql",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_service",

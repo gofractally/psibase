@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { proxyUrl } from "@psibase/common-lib";
 
 import { brandingNotAsked, useBranding } from "@shared/hooks/use-branding";
+import { logoPath } from "@shared/lib/pictures";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
 interface Props extends React.ComponentProps<"div"> {
@@ -18,6 +19,10 @@ interface Props extends React.ComponentProps<"div"> {
      */
     fallbackName?: string;
 }
+
+/** Whether the logo's file is asked for, by what branding said of it (lib/pictures.ts): not before it has answered, and not when it has none. */
+export const logoIsAskedFor = (said: string | undefined): boolean =>
+    said !== "pending" && said !== "";
 
 /** Intentionally crude placeholder — encourages networks to upload their own logo. */
 const PlaceholderNetworkIcon = () => (
@@ -50,7 +55,22 @@ export const NetworkLogo = ({
     const [failedSrc, setFailedSrc] = useState<string>();
 
     // (Where branding was not asked for the name, no chain account being entered, its logo is not asked for either.)
-    const logoSrc = enableBranding && (!quiet || isSuccess) && !(isSuccess && brandingNotAsked())
+    const asksLogo = enableBranding && (!quiet || isSuccess) && !(isSuccess && brandingNotAsked());
+    // Whether the network HAS a logo is asked as data first (lib/pictures.ts):
+    // most have none, and asking for a logo that is not there was an error
+    // in the console of every page, on every load. "pending": not answered
+    // yet; "": none, nothing is asked for; undefined: a branding service
+    // that does not say, which is asked for the logo itself, as before.
+    const [said, setSaid] = useState<string | undefined>("pending");
+    useEffect(() => {
+        if (!asksLogo) return;
+        let cancelled = false;
+        void logoPath(logoHash ?? "").then((path) => !cancelled && setSaid(path));
+        return () => {
+            cancelled = true;
+        };
+    }, [asksLogo, logoHash]);
+    const logoSrc = asksLogo && logoIsAskedFor(said)
         ? proxyUrl(
               "branding",
               logoHash ? `/network_logo?v=${logoHash}` : "/network_logo",
