@@ -1,4 +1,4 @@
-//! The nft service's client plugin: `nft`'s `/client-plugin.wasm`.
+//! The nft service's client plugin: `nft`'s `/client/client-plugin.wasm`.
 //!
 //! It adds the nft service's two user actions to a transaction it is
 //! handed, and lists what is on offer. It keeps nothing.

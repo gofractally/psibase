@@ -1,4 +1,4 @@
-//! The bridge app's client plugin: `bridge`'s `/client-plugin.wasm`
+//! The bridge app's client plugin: `bridge`'s `/client/client-plugin.wasm`
 //! (gofractally/psibase#2449; `services/bridge.md`; `../MOCK.md`).
 //!
 //! WHAT IT ASKS OF OTHERS.

@@ -7,7 +7,7 @@
 // the browser's rounds of signing in, and the browser's file chooser.
 // Everything a person sees is composed by `cli-host.wasm`, which is
 // clpsi's own screen code; every app's screen is drawn by that app's own
-// `/cli.view.wasm`, the file clpsi runs.
+// `/cli/cli.wasm`, the file clpsi runs.
 import { type Scheme, account, dock, preferences } from "@psibase/common-lib/account";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { type ITheme, Terminal } from "@xterm/xterm";

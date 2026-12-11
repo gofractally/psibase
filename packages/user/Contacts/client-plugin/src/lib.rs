@@ -1,4 +1,4 @@
-//! The contacts app's client plugin: `contacts`'s `/client-plugin.wasm`.
+//! The contacts app's client plugin: `contacts`'s `/client/client-plugin.wasm`.
 //!
 //! WHERE THE LIST LIVES. In the persistent table `Contact`, kept by the
 //! host for this device and this user (the host keys what it keeps by

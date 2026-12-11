@@ -1,6 +1,6 @@
 [package]
 name = "relay-client-plugin"
-description = "The relay app's client plugin (/client-plugin.wasm): how far a message between chains is, and its carrying, with the proofs fetched from a provider the user entered"
+description = "The relay app's client plugin (/client/client-plugin.wasm): how far a message between chains is, and its carrying, with the proofs fetched from a provider the user entered"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

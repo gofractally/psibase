@@ -1,4 +1,4 @@
-//! Contacts on a terminal: `contacts`'s `/cli.view.wasm`.
+//! Contacts on a terminal: `contacts`'s `/cli/cli.wasm`.
 //!
 //! The user's list (a page at a time), adding, changing and removing a
 //! contact, finding by nickname, bringing a saved list in and showing the

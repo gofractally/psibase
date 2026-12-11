@@ -908,7 +908,7 @@ pub mod compress {
                 assert!(!candidate(&format!("site/media/A.{}", ending.to_uppercase())), "{ending}");
             }
             assert_eq!(NOT_COMPRESSED.len(), 22);
-            for name in ["index.html", "app.js", "site.css", "client-plugin.wasm", "data.json", "draw.svg", "notes.txt", "README", "font.ttf", "a.tar", "icon.ico", "song.wav"] {
+            for name in ["index.html", "app.js", "site.css", "client/client-plugin.wasm", "data.json", "draw.svg", "notes.txt", "README", "font.ttf", "a.tar", "icon.ico", "song.wav"] {
                 assert!(candidate(name), "{name}");
             }
             // The settings of a site are read by the service, which does not decompress.
@@ -1411,7 +1411,7 @@ mod tests {
     fn a_files_type_is_read_from_the_end_of_its_name() {
         assert_eq!(content_type_of("index.html"), "text/html");
         assert_eq!(content_type_of("APP.JS"), "text/javascript");
-        assert_eq!(content_type_of("client-plugin.wasm"), "application/wasm");
+        assert_eq!(content_type_of("client/client-plugin.wasm"), "application/wasm");
         assert_eq!(content_type_of("manifest.webmanifest"), "application/manifest+json");
         assert_eq!(content_type_of("sw.js"), "text/javascript");
         assert_eq!(content_type_of("a.tar.unknown"), "application/octet-stream");

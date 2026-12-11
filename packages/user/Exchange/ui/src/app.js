@@ -1,5 +1,5 @@
 // The exchange's page: a VIEW of the exchange's client plugin
-// (`/client-plugin.wasm`, through `clientPlugin()` of common-lib).
+// (`/client/client-plugin.wasm`, through `clientPlugin()` of common-lib).
 //
 // It draws what the plugin answers and tells it what the user did. It holds
 // no credential, makes no request of its own (no fetch, no GraphQL, no REST,

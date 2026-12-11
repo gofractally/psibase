@@ -1,6 +1,6 @@
 [package]
 name = "exchange-client-plugin"
-description = "The exchange's client plugin (exchange's /client-plugin.wasm): markets, books, executions, bars and the user's positions for any view"
+description = "The exchange's client plugin (exchange's /client/client-plugin.wasm): markets, books, executions, bars and the user's positions for any view"
 version = "0.29.0"
 edition = "2021"
 publish = false

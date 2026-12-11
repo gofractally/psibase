@@ -1,6 +1,6 @@
 [package]
 name = "profiles-cli-view"
-description = "Profiles on a terminal (cli.view.wasm): the user's own profile, and which apps were let read profiles"
+description = "Profiles on a terminal (cli/cli.wasm): the user's own profile, and which apps were let read profiles"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

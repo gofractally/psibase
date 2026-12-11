@@ -70,19 +70,16 @@ back (SITES.md, "Who answers"). The query service ends its `serveSys` with
 (C++): `"site"` there is the account's folder `/site`, which is the whole
 app folder, and the rule above applies. An app of pages only needs nothing.
 
-### Where the loaders fetch the plugin and the terminal view
+### Where the plugin and the terminal view are
 
-| | first (a package's site) | then (an app folder) |
-|---|---|---|
-| client plugin | `/client-plugin.wasm` | `/client/client-plugin.wasm` |
-| terminal view | `/cli.view.wasm` | `/cli/cli.wasm` |
-
-Both loaders (the browser host, `packages/user/Supervisor/ui/src/host/deps.ts`;
-`clpsi`, `rust/clpsi/src/apps.rs`) ask the first address and, only if it is
-not there, the second. The first is asked first because every app of the
-network's own packages is there today (they keep paying one request; an
-app folder pays two). When the packages have moved to app folders, the
-first address goes.
+One address each, for every app, however it reached the chain: the client
+plugin at `/client/client-plugin.wasm`, the terminal view at
+`/cli/cli.wasm`. An app folder serves them from its `client/` and `cli/`;
+a package's site holds them as the files `client/client-plugin.wasm` and
+`cli/cli.wasm`. Stored compressed they are `client/client-plugin.wasm.br`
+and `cli/cli.wasm.br`, and are asked for without the `.br`. The browser
+host (`packages/user/Supervisor/ui/src/host/deps.ts`) and `clpsi`
+(`rust/clpsi/src/apps.rs`) ask those addresses and no other.
 
 ## `psibase.json`
 

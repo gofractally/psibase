@@ -25,8 +25,8 @@ const CLI = `https://cli.${ROOT}`;
 const SUPERVISOR = `https://supervisor.${ROOT}`;
 
 const read = (file) => fs.readFileSync(file);
-const viewWasm = read(path.join(USER, "Www/client-plugin/dist/cli.view.wasm"));
-const pluginWasm = read(path.join(USER, "Www/client-plugin/dist/client-plugin.wasm"));
+const viewWasm = read(path.join(USER, "Www/client-plugin/dist/cli/cli.wasm"));
+const pluginWasm = read(path.join(USER, "Www/client-plugin/dist/client/client-plugin.wasm"));
 /** The landing page's plugin's packed schema, as its `schema` export gives it. */
 const schema = await (async () => {
     let memory;

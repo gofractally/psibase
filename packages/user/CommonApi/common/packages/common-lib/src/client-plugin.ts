@@ -1,4 +1,4 @@
-// The view API of an app's CLIENT PLUGIN (`/client-plugin.wasm`).
+// The view API of an app's CLIENT PLUGIN (`/client/client-plugin.wasm`).
 //
 // A client plugin is the app's client side: its state, its logic, its
 // commands. It runs under the supervisor (in a browser) or under `clpsi`

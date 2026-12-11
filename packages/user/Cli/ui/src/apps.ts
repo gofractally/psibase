@@ -1,8 +1,8 @@
-// WHICH APPS THE TERMINAL OFFERS: those of these names whose site serves a text screen (`/cli.view.wasm`), as the
+// WHICH APPS THE TERMINAL OFFERS: those of these names whose site serves a text screen (`/cli/cli.wasm`), as the
 // supervisor's host answers (`views`: it asks each site, and starts no plugin to learn it).
 //
 // A FIXED LIST OF NAMES, STILL: an app that is installed and serves a text screen is not offered until its name is
-// added here. The proper form has no names: the terminal would ask which accounts' sites serve `/cli.view.wasm`,
+// added here. The proper form has no names: the terminal would ask which accounts' sites serve `/cli/cli.wasm`,
 // and nothing answers that today (the sites service says whether ONE named account has a file; the host's `views`
 // is asked about names, 32 at most). It needs a query that lists them.
 

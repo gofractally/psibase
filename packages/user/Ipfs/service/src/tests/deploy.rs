@@ -500,7 +500,6 @@ fn the_whole_app_folder_is_the_site_pages_are_under_site_and_no_page_answers_for
         ("site/cli/cli.wasm", b"a page", core::REPLICATED),
         ("site/server/service.wasm", b"a page", core::REPLICATED),
         ("site/appstore/listing.md", b"a page", core::REPLICATED),
-        ("site/client-plugin.wasm", b"the old address, in the pages", core::REPLICATED),
     ];
     let id = upload(&chain, alice, "/v1", &files);
     sent(&chain, vec![auth(alice, alice, &service1), auth(alice, query, &query1), deploy(alice, "/v1", true)]);
@@ -538,15 +537,13 @@ fn the_whole_app_folder_is_the_site_pages_are_under_site_and_no_page_answers_for
     // "NOT THERE" CAN BE READ FROM ANOTHER ORIGIN, as a file that is there can: the supervisor asks for an app's
     // plugin from its own origin, and a 404 it cannot read is a failed fetch, not "it has none".
     let found = fetch(&chain, APP, "/client/client-plugin.wasm");
-    for target in ["/cli.view.wasm", "/client/nope.wasm", "/notes.txt"] {
+    for target in ["/cli/nope.wasm", "/client/nope.wasm", "/notes.txt"] {
         let missing = fetch(&chain, APP, target);
         assert_eq!(missing.status, 404, "{target}");
         for name in ["Access-Control-Allow-Origin", "Access-Control-Allow-Methods", "Access-Control-Allow-Headers"] {
             assert_eq!((header(&missing, name), header(&missing, name).is_empty()), (header(&found, name), false), "{target}: {name}");
         }
     }
-    // The address the plugin had before app folders is a page's address like any other here.
-    assert_eq!(text("/client-plugin.wasm"), (200, "the old address, in the pages".into()));
 
     // AN ACCOUNT WITH NO SERVER (bob, pages only): the same rule, by the http service's own.
     let pages = upload(&chain, bob, "/home-1", &[("psibase.json", b"{}", core::REPLICATED), ("profile.json", b"bob", core::REPLICATED), ("site/index.html", b"<p>bob</p>", core::REPLICATED), ("site/profile.json", b"a page", core::REPLICATED)]);

@@ -110,7 +110,7 @@ registerOwnEvents(
 registerLiveApps(callHandlers, (origin, app, run) =>
     supervisor.asPage(origin, app, run),
 );
-// The host of client plugins (host/): an app's `/client-plugin.wasm` under
+// The host of client plugins (host/): an app's `/client/client-plugin.wasm` under
 // `supervisor.wasm`, for the pages that ask for it. It is fetched when the
 // first page asks, and it loads no legacy plugin to answer a page. Its
 // messages do not wait in the queue of the calls above.

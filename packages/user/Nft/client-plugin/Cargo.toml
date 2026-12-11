@@ -1,6 +1,6 @@
 [package]
 name = "nft-client-plugin"
-description = "The nft service's client plugin (/client-plugin.wasm)"
+description = "The nft service's client plugin (/client/client-plugin.wasm)"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

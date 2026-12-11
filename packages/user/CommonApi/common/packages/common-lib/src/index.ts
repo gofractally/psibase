@@ -16,7 +16,7 @@ export {
     type AutoRedirectConfig,
 } from "./supervisor";
 
-// The view API of an app's client plugin (`/client-plugin.wasm`).
+// The view API of an app's client plugin (`/client/client-plugin.wasm`).
 export * from "./client-plugin";
 // The account, for an app's page: who is signed in, and the rounds that
 // sign in, switch and sign out.

@@ -1,6 +1,6 @@
 [package]
 name = "vserver-client-plugin"
-description = "The resource service's client plugin (vserver's /client-plugin.wasm): the user's fuel, and keeping it up before a transaction is signed"
+description = "The resource service's client plugin (vserver's /client/client-plugin.wasm): the user's fuel, and keeping it up before a transaction is signed"
 version = "0.29.0"
 edition = "2021"
 publish = false

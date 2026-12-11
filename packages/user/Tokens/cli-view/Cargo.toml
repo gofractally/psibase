@@ -1,6 +1,6 @@
 [package]
 name = "tokens-cli-view"
-description = "The token wallet's terminal view (cli.view.wasm): what clpsi shows of the tokens client plugin"
+description = "The token wallet's terminal view (cli/cli.wasm): what clpsi shows of the tokens client plugin"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

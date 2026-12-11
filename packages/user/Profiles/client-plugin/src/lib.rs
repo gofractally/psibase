@@ -1,4 +1,4 @@
-//! The profiles service's client plugin: `profiles`'s `/client-plugin.wasm`.
+//! The profiles service's client plugin: `profiles`'s `/client/client-plugin.wasm`.
 //!
 //! It owns the user's decisions about who reads profiles: the persistent
 //! table `Permission` (kept by the host, for this device and this user),

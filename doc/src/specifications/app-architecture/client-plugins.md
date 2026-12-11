@@ -23,9 +23,9 @@ terminal view under the same rules, a principle is being broken somewhere.
 
 | File at the app's domain | What it is | Runs under |
 |---|---|---|
-| `/client-plugin.wasm` | the app's client side: state, logic, permissions, commands. One per app; the same bytes on every client. | any host |
+| `/client/client-plugin.wasm` | the app's client side: state, logic, permissions, commands. One per app; the same bytes on every client. | any host |
 | `/` (HTML, JS, CSS) | the web view | a browser tab |
-| `/cli.view.wasm` | the terminal view | `clpsi` |
+| `/cli/cli.wasm` | the terminal view | `clpsi` |
 | `/gui.view.wasm` | the native window view (future) | `gupsi` |
 | `supervisor.wasm` | the broker: the policy of who may talk to whom. One, shared by every host (`rust/psibase_broker`). | inside every host |
 | `vault.wasm` | holds the user's keys and signs | its own security domain |
@@ -728,7 +728,7 @@ transpiling in a browser. The typed interface is the psio schema.
     of block N was answered at N−1 and nothing asked again: a page did not show another
     account's transaction until it was reloaded. With the floor the read asks for N: one
     request against a node that waits, one more a moment later against one that does not.
-  - *What does not carry it:* an app's `/client-plugin.wasm` (a file, not a query), the
+  - *What does not carry it:* an app's `/client/client-plugin.wasm` (a file, not a query), the
     head's stamp (asked to learn where the node is), a subscription (its answer is the
     socket's), and the legacy plugins' requests, which are synchronous: a parked one would
     stop the supervisor's frame for the node's whole wait.
@@ -808,7 +808,7 @@ Every host follows the same rule: the browser host checks the same export.
 - **Browser** (`packages/user/Supervisor/ui/src/host/`; the first part is built): one code
   base, written against the things a host is given (`HostDeps`), so that where it runs is a
   choice and not a rewrite. It instantiates `supervisor.wasm` (the broker, the same bytes of
-  policy `clpsi` links) and each app's `/client-plugin.wasm`, owns the one event socket and the
+  policy `clpsi` links) and each app's `/client/client-plugin.wasm`, owns the one event socket and the
   persistent tables, and answers the pages through the supervisor's frame. Two modes, chosen
   by feature detection:
   - ***Plan A, built:* a shared worker per signed-in user** (`host/worker.ts`, named for the
@@ -1160,7 +1160,7 @@ const receipt = await tokens.call("send", { token: 1, to: "bob", amount: "1.5000
   "done".
 - **Stale is shown as stale.** `state().status` other than `"live"` means what is on screen may
   be behind; the page says so and does not hide it.
-- **An app without `/client-plugin.wasm`** gets the state `stale` with the reason "no client
+- **An app without `/client/client-plugin.wasm`** gets the state `stale` with the reason "no client
   plugin", and every call fails as `unavailable`. Nothing else on the page is affected: the
   legacy supervisor and its plugins work beside the host, in the same frame.
   A 404 is the ONLY answer that means "this app has no client plugin": a refused token (401,
@@ -1223,7 +1223,7 @@ not.**
 
 (gofractally/psibase#2439; `packages/user/Cli`.) The network's terminal page is `clpsi` for a
 browser: the same landing screen, the same keys, and each app's screen drawn by THE SAME
-`/cli.view.wasm` file `clpsi` loads from the app's site, byte for byte. A view is a wasm
+`/cli/cli.wasm` file `clpsi` loads from the app's site, byte for byte. A view is a wasm
 module in the page with the three imports of the wasm boundary and nothing else; it cannot
 reach the page, the network or another view.
 
@@ -1299,7 +1299,7 @@ and tested, and is on no chain yet.
 
 ## While legacy plugins exist
 
-The file name selects (`/plugin.wasm` is legacy; `/client-plugin.wasm` is this), the module's
+The file name selects (`/plugin.wasm` is legacy; `/client/client-plugin.wasm` is this), the module's
 imports confirm, and a view's API decides which it talks to. An app may ship both. A legacy
 plugin may call a client plugin. **A client plugin never calls a legacy plugin**: legacy
 plugins block. Apps move one at a time; an app that a client plugin depends on gets a client
@@ -1515,7 +1515,7 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   the same as the fuel app's path today (`load_fuel` / `fuel_loaded`): when a request is
   addressed to an app whose plugin is not loaded, the broker PARKS that request (a bounded
   number, for a bounded time) and tells the host by the notification host call `load`
-  { app }; the host asks `sites` for the version of that app's `/client-plugin.wasm`,
+  { app }; the host asks `sites` for the version of that app's `/client/client-plugin.wasm`,
   fetches it by version with the user's token, starts it under the SAME user's host, and
   answers `loaded(app, added)`; the broker then delivers the parked request, or fails it
   "no client plugin <app>". The condition that comes in the same change: before another
@@ -1544,7 +1544,7 @@ Also on head, terminal only (every item is covered by `wallet_test.py` against a
   `screen.rs`), and `clpsi <app> <command> <file>…` (`reflect.rs`, `command.rs`). The first
   app on them is `ipfs`: its plugin's `api::local` (`choose`, `send_chosen`, `keep`, `work`,
   the commands `ls`, `upload`, `publish`, `download`) and its terminal view
-  (`packages/user/Ipfs/cli-view`, installed as `/cli.view.wasm`). Tests: `files::tests` (the
+  (`packages/user/Ipfs/cli-view`, installed as `/cli/cli.wasm`). Tests: `files::tests` (the
   chooser's keys, completion, marking; the rule) and three in `driver::tests` (a number that
   was not given, another app's, a request another app's view started, nobody at a screen,
   files named on the command line), `tui::tests` (the chooser on a terminal: clpsi's bar,
@@ -1794,7 +1794,7 @@ tests):
   `rust/clpsi/tests/exchange_test.py` against a node, by native tests and, for the page, by
   `packages/user/Exchange/e2e/page.mjs` in a browser; a CANDIDATE stack with the service's
   port to `tokens`, not on head). The build makes `Exchange.psi` with the page and both
-  modules (`/client-plugin.wasm`, `/cli.view.wasm`) on the exchange's site; the package is
+  modules (`/client/client-plugin.wasm`, `/cli/cli.wasm`) on the exchange's site; the package is
   in the index, so it can be installed, and in none of the sets a chain boots with. What
   the plugin does: an opened market followed by
   the service's events (relay, book, the user's trading balances), every action a command,
@@ -1824,7 +1824,7 @@ Known shortcuts and gaps in the prototype:
   for `transact` and `auth-sig`).
 - A refill takes up to what is missing from the user's balance of the billing token, as the
   legacy path does: the transaction it travels with can then find less than it meant to spend.
-  Nothing serves `vserver`'s `/client-plugin.wasm` from a package yet (`--dev vserver=<dir>`
+  Nothing serves `vserver`'s `/client/client-plugin.wasm` from a package yet (`--dev vserver=<dir>`
   meanwhile; without it clpsi says once that fuel is not kept up).
 - The client plugins that pack a service's actions are built for `wasm32-wasip1` with six
   inert WASI imports because the `psibase` crate needs them.

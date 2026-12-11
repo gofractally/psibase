@@ -10,7 +10,7 @@
   <rect width="1600" height="1300" fill="#ffffff"/>
 
   <text x="30" y="40" font-size="23" font-weight="700" fill="#0f172a">psibase client architecture: one client plugin, any view</text>
-  <text x="30" y="64" font-size="14" fill="#475569">An app's client logic is one wasm, client-plugin.wasm. Views only show and ask. Every message, without exception, passes through supervisor.wasm.</text>
+  <text x="30" y="64" font-size="14" fill="#475569">An app's client logic is one wasm, client/client-plugin.wasm. Views only show and ask. Every message, without exception, passes through supervisor.wasm.</text>
 
   <!-- ============ VIEWS ============ -->
   <text x="30" y="104" font-size="14" font-weight="700" fill="#334155">VIEWS</text>
@@ -23,7 +23,7 @@
 
   <rect x="30" y="330" width="230" height="84" rx="8" fill="#f1f5f9" stroke="#94a3b8"/>
   <text x="44" y="353" font-weight="700" fill="#0f172a">Terminal view</text>
-  <text x="44" y="373" fill="#334155">/cli.view.wasm  under clpsi</text>
+  <text x="44" y="373" fill="#334155">/cli/cli.wasm  under clpsi</text>
   <text x="44" y="392" fill="#64748b">a grid of cells in, keys out</text>
 
   <rect x="30" y="428" width="230" height="62" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-dasharray="5 4"/>
@@ -39,14 +39,14 @@
   <text x="320" y="142" font-size="12" font-weight="700" fill="#475569">CLIENT PLUGINS: one live instance per app, for the signed-in user; they never block and never call each other</text>
 
   <rect x="320" y="152" width="390" height="118" rx="8" fill="#ecfdf5" stroke="#10b981"/>
-  <text x="334" y="175" font-size="14" font-weight="700" fill="#064e3b">tokens  /client-plugin.wasm</text>
+  <text x="334" y="175" font-size="14" font-weight="700" fill="#064e3b">tokens  /client/client-plugin.wasm</text>
   <text x="334" y="195" fill="#065f46">methods  summary · balances(page) · send · history …</text>
   <text x="334" y="213" fill="#065f46">tables   Token · Balance · Waiting · Request …</text>
   <text x="334" y="231" fill="#065f46">events   synced · balance_changed · request_changed …</text>
   <text x="334" y="253" fill="#047857">async Rust behind typed proxies; psio-packed messages</text>
 
   <rect x="730" y="152" width="390" height="118" rx="8" fill="#ecfdf5" stroke="#10b981"/>
-  <text x="744" y="175" font-size="14" font-weight="700" fill="#064e3b">profiles  /client-plugin.wasm</text>
+  <text x="744" y="175" font-size="14" font-weight="700" fill="#064e3b">profiles  /client/client-plugin.wasm</text>
   <text x="744" y="195" fill="#065f46">methods  profile(account) · set_profile …</text>
   <text x="744" y="213" fill="#065f46">tables   Profile (mirror) · Permission (kept by host)</text>
   <text x="744" y="231" fill="#065f46">decides which app may read what; its view asks the user</text>

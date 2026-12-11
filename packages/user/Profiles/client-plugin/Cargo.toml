@@ -1,6 +1,6 @@
 [package]
 name = "profiles-client-plugin"
-description = "The profiles service's client plugin (/client-plugin.wasm): decides which app may read profiles, asks the user once, and remembers"
+description = "The profiles service's client plugin (/client/client-plugin.wasm): decides which app may read profiles, asks the user once, and remembers"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

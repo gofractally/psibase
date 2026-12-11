@@ -1,5 +1,5 @@
 // @vitest-environment node
-// What the host is given (deps.ts): how an app's `/client-plugin.wasm` is
+// What the host is given (deps.ts): how an app's `/client/client-plugin.wasm` is
 // asked for, and what each answer of the node means.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -36,25 +36,17 @@ describe("an app's client plugin is asked for (`loadPlugin`)", () => {
         const { deps, asked, refused } = await made(200);
         const answer = await deps.loadPlugin("shop");
         expect((answer as unknown as { status: number }).status).toBe(200);
-        expect(asked).toEqual([{ url: "https://shop.example/client-plugin.wasm", authorization: "Bearer a-token" }]);
+        expect(asked).toEqual([{ url: "https://shop.example/client/client-plugin.wasm", authorization: "Bearer a-token" }]);
         expect(refused).not.toHaveBeenCalled();
     });
-    it("ONLY `404` says the app has none: at its address in a package's site, and then at its place in an app folder", async () => {
+    it("ONLY `404` says the app has none", async () => {
         const { deps, asked, refused } = await made(404);
         expect(await deps.loadPlugin("shop")).toBeUndefined();
-        expect(asked.map((one) => one.url)).toEqual(["https://shop.example/client-plugin.wasm", "https://shop.example/client/client-plugin.wasm"]);
+        expect(asked.map((one) => one.url)).toEqual(["https://shop.example/client/client-plugin.wasm"]);
         expect(refused).not.toHaveBeenCalled();
     });
-    it("an app folder's plugin is found at `/client/client-plugin.wasm`, asked with the same token", async () => {
-        const asked: { url: string; authorization: string | undefined }[] = [];
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (url: string, init?: { headers?: Record<string, string> }) => {
-                asked.push({ url, authorization: init?.headers?.Authorization });
-                const status = url.endsWith("/client/client-plugin.wasm") ? 200 : 404;
-                return { ok: status === 200, status, text: async () => "" };
-            }),
-        );
+    it("an answer the browser could not read (the fetch throws) fails the load: that is not `no plugin`", async () => {
+        vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("Failed to fetch"); }));
         const deps = await makeDeps({
             user: "alice",
             token: () => "a-token",
@@ -65,12 +57,7 @@ describe("an app's client plugin is asked for (`loadPlugin`)", () => {
             outside: () => Promise.reject(new Error("no outside request in this test")),
             log: () => undefined,
         } as Environment);
-        const answer = await deps.loadPlugin("todo");
-        expect((answer as unknown as { status: number }).status).toBe(200);
-        expect(asked).toEqual([
-            { url: "https://todo.example/client-plugin.wasm", authorization: "Bearer a-token" },
-            { url: "https://todo.example/client/client-plugin.wasm", authorization: "Bearer a-token" },
-        ]);
+        await expect(deps.loadPlugin("todo")).rejects.toThrow();
     });
     it("a token the node no longer takes is a refusal, not `no plugin`: the load fails (the next page that asks tries again) and the token is asked for again", async () => {
         for (const status of [401, 403]) {
