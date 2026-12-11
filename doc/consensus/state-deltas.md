@@ -66,6 +66,30 @@ StateDeltaRef {
 
    No way of getting a state leaves a node there; it is a fault of the
    node's store.
+
+   **A leader that cannot start a block**, for this or for *any* other
+   error of starting one (the store, a service the start calls, the
+   state): it makes no block, abandons what it had begun, stays up, and
+   tries again at the next block time, for as long as it is the leader.
+   Nothing else is done about it: it does not stand down, and the other
+   producers' timers treat it as they treat any leader that makes no
+   blocks. The error is not hidden and not repeated every second:
+
+   - the log has `Failed to start a block: <error>` at the first
+     failure, then no sooner than 1 s after that line, then 2 s, 4 s and
+     so on, doubling up to 60 s, each with
+     `(<K> attempts failed in <S> s; the node tries again at each block time)`;
+     and when a block starts again, one line
+     `A block starts again (block <N>), after <K> attempts failed in <S> s. The last error was: <error>`;
+   - the node's status has
+     `"blockStartFailure": {"error": "<the last error>", "since": <seconds since 1970 of the first failure>, "attempts": <K>}`
+     while it lasts, and `"blockStartFailure": null` otherwise
+     (`/native/admin/rs/status` on the Rust node).
+
+   Both nodes retry; the log schedule and the status member
+   `blockStartFailure` (`error`, `since`, `attempts`) are what the C++
+   node takes from here. Test: `consensus_sim`,
+   `cft::a_leader_that_cannot_start_a_block_tries_again_and_says_so_less_and_less`.
 7. The status row holds the header (`StatusRow::current`, `head`), so the
    member is in the state from the block that carries it.
 

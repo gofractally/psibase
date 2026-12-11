@@ -31,6 +31,10 @@ pub struct Status {
     /// BFT: this producer's term is above the term the network commits
     /// in, so it signs nothing (`bft::TermAhead`).
     pub term_ahead: Option<crate::bft::TermAhead>,
+    /// This node is the leader and cannot start a block
+    /// (`producer::StartFailure`): the error of the last attempt, when
+    /// the first one failed (seconds since 1970), how many failed.
+    pub block_start_failure: Option<(String, u64, u64)>,
     pub blocks_received: u64,
     pub blocks_executed: u64,
     pub messages_received: u64,
@@ -90,6 +94,10 @@ impl Status {
             irreversible_id,
             term: node.current_term,
             term_ahead: node.bft.term_ahead,
+            block_start_failure: node.production.start_failure.as_ref().map(|failure| {
+                let since = failure.since.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                (failure.error.clone(), since, failure.attempts)
+            }),
             algorithm,
             producers,
             peers: node.peers.len(),
@@ -159,7 +167,7 @@ impl Status {
                 "{{\"implementation\":\"psinode-rs\",",
                 "\"head\":{{\"blockNum\":{},\"id\":\"{}\"}},",
                 "\"irreversible\":{{\"blockNum\":{},\"id\":\"{}\"}},",
-                "\"term\":{},\"termAhead\":{},\"algorithm\":{},\"producers\":{},",
+                "\"term\":{},\"termAhead\":{},\"blockStartFailure\":{},\"algorithm\":{},\"producers\":{},",
                 "\"peers\":{},\"readyPeers\":{},",
                 "\"blocksReceived\":{},\"blocksExecuted\":{},",
                 "\"messagesReceived\":{},\"messagesSent\":{},",
@@ -180,6 +188,13 @@ impl Status {
                 Some(ahead) => format!(
                     "{{\"term\":{},\"committedTerm\":{},\"since\":{}}}",
                     ahead.term, ahead.committed_term, ahead.since
+                ),
+                None => "null".to_string(),
+            },
+            match &self.block_start_failure {
+                Some((error, since, attempts)) => format!(
+                    "{{\"error\":{},\"since\":{since},\"attempts\":{attempts}}}",
+                    json_string(error)
                 ),
                 None => "null".to_string(),
             },

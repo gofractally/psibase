@@ -1280,6 +1280,8 @@ pub struct ForkDb {
     /// For tests: a leader that leaves out of its blocks what it holds
     /// (no commit, no reveal).
     pub delta_attest_left_out: bool,
+    /// For tests: starting a block fails with this error.
+    pub start_block_fails: Option<String>,
     /// Commits in a producer's name that came and did not verify since
     /// the last block (`delta_attest::MAX_UNVERIFIED_A_BLOCK`).
     delta_commits_unverified: Vec<(AccountNumber, u32)>,
@@ -1446,6 +1448,7 @@ impl ForkDb {
             delta_commits_held_under: Vec::new(),
             delta_within_change_said: Vec::new(),
             delta_attest_left_out: false,
+            start_block_fails: None,
             delta_commits_unverified: Vec::new(),
             delta_attest_of_head: RefCell::new(None),
             delta_sets_known: Vec::new(),
@@ -3824,6 +3827,9 @@ impl ForkDb {
         irreversible: BlockNum,
     ) -> Result<()> {
         debug_assert!(self.block_context.is_none());
+        if let Some(error) = &self.start_block_fails {
+            return Err(Error::msg(error.clone()));
+        }
         let bc = BlockContext::new(
             &self.system_context,
             self.get_head_revision(),

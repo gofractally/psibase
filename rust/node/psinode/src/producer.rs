@@ -100,7 +100,70 @@ impl psinode_native::socket::Socket for ProducerMulticastSocket {
 pub const BLOCK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The producer's part of the node's state (C++ members of `blocknet`).
+/// The leader could not start a block. It makes no block, stays up and
+/// tries again at the next block time (`Node::start_leader`); this is
+/// what it remembers of the failures, for its log and its status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartFailure {
+    /// The error of the last attempt.
+    pub error: String,
+    /// When the first attempt failed.
+    pub since: SystemTime,
+    /// Attempts that failed, one after another.
+    pub attempts: u64,
+    /// Lines logged for them.
+    pub logged: u64,
+    first: std::time::Instant,
+    last_logged: std::time::Instant,
+    /// The time from the last line to the next.
+    wait: Duration,
+}
+
+impl StartFailure {
+    /// The first line is logged at the first failure, the next no sooner
+    /// than this after it; each wait is twice the one before, up to
+    /// [`Self::LONGEST_WAIT`].
+    pub const FIRST_WAIT: Duration = Duration::from_secs(1);
+    pub const LONGEST_WAIT: Duration = Duration::from_secs(60);
+
+    /// Counts a failed attempt. Whether it is to be logged.
+    pub fn note(failure: &mut Option<StartFailure>, error: String, now: std::time::Instant, wall: SystemTime) -> bool {
+        match failure {
+            None => {
+                *failure = Some(StartFailure {
+                    error,
+                    since: wall,
+                    attempts: 1,
+                    logged: 1,
+                    first: now,
+                    last_logged: now,
+                    wait: Self::FIRST_WAIT,
+                });
+                true
+            }
+            Some(f) => {
+                f.error = error;
+                f.attempts += 1;
+                if now.saturating_duration_since(f.last_logged) < f.wait {
+                    return false;
+                }
+                f.logged += 1;
+                f.last_logged = now;
+                f.wait = (f.wait * 2).min(Self::LONGEST_WAIT);
+                true
+            }
+        }
+    }
+
+    /// How long the failures have lasted.
+    pub fn lasted(&self, now: std::time::Instant) -> Duration {
+        now.saturating_duration_since(self.first)
+    }
+}
+
 pub struct ProductionState {
+    /// Set while the leader cannot start a block.
+    pub start_failure: Option<StartFailure>,
     /// C++ `_block_timer`: when the block being built is finished. `None`:
     /// not waiting (C++ `_leader_cancel` tells a cancelled wait from a live
     /// one; here a cancelled wait is simply gone).
@@ -155,6 +218,7 @@ pub struct ProductionState {
 impl Default for ProductionState {
     fn default() -> ProductionState {
         ProductionState {
+            start_failure: None,
             block_timer: None,
             block_interval: BLOCK_INTERVAL,
             trx_loop_running: false,
@@ -508,9 +572,29 @@ impl Node {
             // (C++: the exception leaves the handler that called
             // start_leader. Here the block timer stays armed and
             // `on_block_timer` tries again; see NOTES.md, "Production".)
+            //
+            // Whatever the error: no block, the node stays up, and the
+            // next block time tries again (state-deltas.md, section 1,
+            // rule 6). Logged at the first failure and then at
+            // lengthening intervals, and in the status.
             self.chain.abort_block();
-            log::error!(target: "consensus", "Failed to start a block: {e}");
+            let now = crate::clock::now();
+            if StartFailure::note(&mut self.production.start_failure, e.to_string(), now, crate::clock::system_now()) {
+                let failure = self.production.start_failure.as_ref().expect("noted");
+                if failure.attempts == 1 {
+                    log::error!(target: "consensus", "Failed to start a block: {e}. No block is made; the node tries again at each block time");
+                } else {
+                    log::error!(target: "consensus",
+                        "Failed to start a block: {e} ({} attempts failed in {} s; the node tries again at each block time)",
+                        failure.attempts, failure.lasted(now).as_secs());
+                }
+            }
             return Ok(());
+        }
+        if let Some(failure) = self.production.start_failure.take() {
+            log::info!(target: "consensus",
+                "A block starts again (block {}), after {} attempts failed in {} s. The last error was: {}",
+                self.chain.get_head().blockNum + 1, failure.attempts, failure.lasted(crate::clock::now()).as_secs(), failure.error);
         }
         // A new block: what was deferred in the last one is offered again.
         self.retry_deferred_transactions();

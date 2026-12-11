@@ -195,8 +195,8 @@ out. CFT is unchanged.
 calls `set_view` only under the count above (`is_reachable(producer)` of
 the routing for each producer of `active_producers[0]` and, if BFT,
 `active_producers[1]`, leaving out `msg.producer`, counting `self`); the
-stop path sends the leave under the same count with L = `self`. The status
-member and the two log lines are optional there. No message and no rule of
+stop path sends the leave under the same count with L = `self`. The C++
+node has the status member and both log lines too. No message and no rule of
 a block changes, and nodes with and without the rule work together: a node
 without it moves as before.
 
@@ -213,7 +213,10 @@ without it moves as before.
   (seven, stopped one by one, started again: one term, all sign),
   `bft_a_leader_that_leaves_a_quorum_behind_is_replaced_at_once` (six of
   seven up), and
-  `bft_a_producer_ahead_of_the_network_says_so_and_rejoins_at_the_next_view_change`.
+  `bft_a_producer_ahead_of_the_network_says_so_and_rejoins_at_the_next_view_change`;
+  on real nodes, the phase `stopall` of
+  `rust/node/psinode/live/delta_attest_live.py` (ctest
+  `rust-node-live-delta-attest`).
 - Rust: `rust/node/psinode/tests/leaving.rs` (the receiver),
   `rust/node/psinode-net/tests/golden.rs`
   (`the_leave_message_is_as_the_vectors_say`), and against a running node
