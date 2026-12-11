@@ -259,6 +259,7 @@ function(add suffix)
             native/src/PKCS11Prover.cpp
             native/src/prefix.cpp
             native/src/Prover.cpp
+            native/src/proveKey.cpp
             native/src/RunQueue.cpp
             native/src/Secrets.cpp
             native/src/Socket.cpp
