@@ -582,29 +582,47 @@ namespace
    }
 
    // The file with the header of block `num` changed, in its row of the
-   // block log (every other byte of the file as it is)
+   // block log. The block has another id then: the file's row of the
+   // block's data (database 65), if it has one, is under the key of the
+   // new id and names it, unless `dataStays`. Every other byte of the file
+   // as it is.
    std::vector<char> withHeader(const std::vector<char>&                 file,
                                 BlockNum                                 num,
-                                const std::function<void(BlockHeader&)>& change)
+                                const std::function<void(BlockHeader&)>& change,
+                                bool                                     dataStays = false)
    {
-      std::vector<char> result{file.begin(), file.begin() + 8};
-      int               changed = 0;
+      std::vector<char>          result{file.begin(), file.begin() + 8};
+      int                        changed = 0;
+      std::optional<Checksum256> was, is;
       for (const auto& row : rowsOf(file))
       {
+         auto key   = row.key;
          auto value = row.value;
          if (row.db == static_cast<std::uint32_t>(DbId::blockLog))
          {
             auto block = psio::from_pssz<Block>(row.value);
             if (block.header.blockNum == num)
             {
+               was = BlockInfo{block.header}.blockId;
                change(block.header);
+               is    = BlockInfo{block.header}.blockId;
                value = psio::to_pssz(block);
                ++changed;
             }
          }
+         else if (row.db == static_cast<std::uint32_t>(DbId::nativeSubjective) && was &&
+                  *was != *is && !dataStays &&
+                  std::ranges::equal(row.key, psio::to_key(blockDataKey(*was))))
+         {
+            auto data    = psio::from_pssz<BlockDataRow>(row.value);
+            data.blockId = *is;
+            const auto k = psio::to_key(blockDataKey(*is));
+            key.assign(k.begin(), k.end());
+            value = psio::to_pssz(data);
+         }
          putLe32(result, row.db);
-         putLe32(result, row.key.size());
-         result.insert(result.end(), row.key.begin(), row.key.end());
+         putLe32(result, key.size());
+         result.insert(result.end(), key.begin(), key.end());
          putLe32(result, value.size());
          result.insert(result.end(), value.begin(), value.end());
       }
@@ -1503,36 +1521,44 @@ TEST_CASE("a snapshot file brings no row of the node's own database but the data
    one("other-id", trueKey, psio::to_pssz(BlockDataRow{.blockId = made.id}));
    one("no-value", trueKey, {});
    {
-      // a byte after the row
+      // a byte after the row. (After a row WITH data a byte more is a
+      // byte more of the data: the row of other data, taken below.)
       auto longer = trueValue;
       longer.push_back(0);
       one("left-over", trueKey, longer);
-      longer = withData;
-      longer.push_back(0);
-      one("left-over-with-data", trueKey, longer);
    }
    {
+      // The packing of the row with data: the size of the fixed part
+      // (36), the id, the place of the data (36), the data (01 and its
+      // bytes).
+      REQUIRE(withData.size() == 44);
+      REQUIRE(le32(withData, 0) == 36);
+      REQUIRE(le32(withData, 36) == 36);
       // Bytes that read as the row of this block with this data and are
-      // not what packing it gives: the packing with one byte more in it
-      // and one byte of it raised (a place moved up by one). The first
-      // such bytes are taken; the test does not say where they differ.
-      std::optional<std::vector<char>> other;
-      for (std::size_t raised = 0; raised < withData.size() && !other; ++raised)
-         for (std::size_t added = 0; added < withData.size() && !other; ++added)
-         {
-            auto candidate = withData;
-            ++candidate[raised];
-            candidate.insert(candidate.begin() + added, 0);
-            if (!psio::validate_pssz<BlockDataRow>(candidate).ok())
-               continue;
-            auto row = psio::from_pssz<BlockDataRow>(candidate);
-            if (row.blockId == id && row.auxConsensusData == chars("abc") &&
-                !isExactPssz<BlockDataRow>(candidate))
-               other = std::move(candidate);
-         }
-      REQUIRE(other.has_value());
-      REQUIRE(*other != withData);
-      one("not-the-packing", trueKey, *other);
+      // not its packing: a fixed part with a member more than the row
+      // has, which a reader that does not know it skips.
+      std::vector<char> more;
+      putLe32(more, 40);
+      more.insert(more.end(), withData.begin() + 4, withData.begin() + 36);
+      putLe32(more, 40);
+      putLe32(more, 44);
+      more.insert(more.end(), withData.begin() + 40, withData.end());
+      more.push_back(0);
+      REQUIRE(psio::validate_pssz<BlockDataRow>(more).ok());
+      {
+         const auto row = psio::from_pssz<BlockDataRow>(more);
+         REQUIRE(row.blockId == id);
+         REQUIRE(row.auxConsensusData == chars("abc"));
+      }
+      REQUIRE(!isExactPssz<BlockDataRow>(more));
+      one("member-more", trueKey, more);
+      // ... and the data one byte further on than packing puts it
+      std::vector<char> gap{withData.begin(), withData.begin() + 36};
+      putLe32(gap, 37);
+      gap.push_back(0);
+      gap.insert(gap.end(), withData.begin() + 40, withData.end());
+      REQUIRE(!isExactPssz<BlockDataRow>(gap));
+      one("gap", trueKey, gap);
    }
 
    // --- a key that is not exactly a block's ---
@@ -1566,6 +1592,19 @@ TEST_CASE("a snapshot file brings no row of the node's own database but the data
       INFO(said);
       REQUIRE(status == 0);
       CHECK(ownRow(dir.path / "own-true-data", trueKey) == withData);
+   }
+   // a byte after the row with data is the row of that block with a byte
+   // more of data
+   {
+      auto longer = withData;
+      longer.push_back(0);
+      REQUIRE(isExactPssz<BlockDataRow>(longer));
+      REQUIRE(psio::from_pssz<BlockDataRow>(longer).auxConsensusData ==
+              std::vector<char>{'a', 'b', 'c', 0});
+      auto [status, said] = loaded(dir.path, "own-true-data-longer", with({{trueKey, longer}}));
+      INFO(said);
+      REQUIRE(status == 0);
+      CHECK(ownRow(dir.path / "own-true-data-longer", trueKey) == longer);
    }
    // one for each block the file has
    {
@@ -2251,4 +2290,26 @@ TEST_CASE("the loader of a snapshot file holds the headers of a change of consen
            withHeader(bytes, pending.blockNum,
                       [&](BlockHeader& header) { header.newConsensus = first; }),
            consensusChange::changePending);
+   // (The block these two change is one whose data the file has, when the
+   // change ends with the block after the one that announces it. The
+   // header changed and the data left under the id the block had: the
+   // file has a row of the node's own database that is of none of its
+   // blocks, and is refused for that before a header is looked at.)
+   {
+      const auto was = psio::to_key(blockDataKey(BlockInfo{pending}.blockId));
+      const bool has = std::ranges::any_of(
+          rowsOf(bytes), [&](const FileRow& row)
+          {
+             return row.db == static_cast<std::uint32_t>(DbId::nativeSubjective) &&
+                    std::ranges::equal(row.key, was);
+          });
+      CHECK(has == (pending.blockNum == end.blockNum));
+      if (has)
+         refused(dir.path, "pending-data-left",
+                 withHeader(bytes, pending.blockNum,
+                            [&](BlockHeader& header) { header.newConsensus = second; }, true),
+                 "the snapshot holds a row of the node's own database that is not the data of "
+                 "one of its blocks: key " +
+                     psio::to_hex(was.begin(), was.end()) + "\n");
+   }
 }
