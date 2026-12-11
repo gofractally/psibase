@@ -4,6 +4,7 @@
 #include <psibase/ConfigFile.hpp>
 #include <psibase/EventIndexer.hpp>
 #include <psibase/HealthSampler.hpp>
+#include <psibase/IndexThreads.hpp>
 #include <psibase/LogSocket.hpp>
 #include <psibase/Mount.hpp>
 #include <psibase/OpenSSLProver.hpp>
@@ -1881,7 +1882,8 @@ void run(const std::string&              db_path,
    psibase::http::deltaJoin(database, delta_sync);
    // Compiled modules are kept under a root of the node's database that is
    // no part of the chain (PsizamPolicy.hpp).
-   WasmCache wasmCache{128, psibase::nodeNativeAotCache(database.cacheRoot())};
+   auto      moduleArtifacts = psibase::nodeNativeAotCache(database.cacheRoot());
+   WasmCache wasmCache{128, moduleArtifacts};
    // What this run compiled and what it found compiled. Declared before the
    // node's state, so it is reported after everything that executes has gone.
    auto reportModules = psibase::finally{
@@ -1897,6 +1899,30 @@ void run(const std::string&              db_path,
    auto sharedState = std::make_shared<psibase::SharedState>(std::move(database), wasmCache);
    sharedState->setTrace(transaction_traces);
    auto system      = sharedState->getSystemContext();
+   // The index requests of a block are run at the block's join
+   // (BlockContext::writeRevision), on the chain's thread: what the Rust
+   // node does with PSINODE_INDEX_THREADS=inline, which it holds to the
+   // same blocks as index threads of their own (its INDEX-THREADS.md).
+   // The services that run under gas have a module cache of their own, a
+   // metered one, made when a block first has a request for them; the
+   // services that cannot fail run the modules every other execution
+   // runs. PSINODE_INDEX_THREADS=off, as there: index requests are
+   // numbered and none is run, which is a node for a chain that makes
+   // none.
+   if (const char* how = std::getenv("PSINODE_INDEX_THREADS");
+       how && std::string_view{how} == "off")
+   {
+      PSIBASE_LOG(psibase::loggers::generic::get(), info) << "Index requests: off";
+   }
+   else
+   {
+      system->indexPartition = std::make_shared<psibase::IndexPartition>(
+          [sharedState, wasmCache, moduleArtifacts](bool metered)
+          {
+             return sharedState->makeIndexContext(
+                 metered ? WasmCache::metered(128, moduleArtifacts) : wasmCache);
+          });
+   }
    // History events are stored and indexed by a thread of their own, one
    // transaction behind the chain's (gofractally/psibase#2311).
    system->eventIndexer = std::make_shared<psibase::EventIndexer>(
