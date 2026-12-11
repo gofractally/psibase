@@ -1,3 +1,10 @@
+//! signhash+1: the signing app's query service.
+//!
+//! `GET /snapshot?provider=<account>` is what a provider's daemon polls: the
+//! service's configuration, that provider's keys still to be published and
+//! requests still to be signed (at most 256 of each), and the block the
+//! answer is of. It reads `signhash`'s tables as its numbered sub-account
+//! (the sub-accounts of one primary share read access), so it needs no flag.
 #[psibase::service(name = "signhash+1")]
 #[allow(non_snake_case)]
 pub mod service {
@@ -53,7 +60,12 @@ pub mod service {
                 }],
             });
         }
+        // Then the two helpers a command line uses to pack an action, and
+        // last the app's folder: its listing, manifest and schemas are served
+        // from there (an account with a query service gets no site behind
+        // its back: packages/user/Ipfs/APP.md).
         serve_action_templates::<signing::Wrapper>(&request)
             .or_else(|| serve_pack_action::<signing::Wrapper>(&request))
+            .or_else(|| serve_site(&request, "site"))
     }
 }

@@ -28,3 +28,10 @@ account = "todo"
 tier = "example"
 state = "live"
 owner = "unassigned"
+
+[signing]
+path = "apps/signing"
+account = "signhash"
+tier = "optional"
+state = "live"
+owner = "unassigned"
