@@ -2405,6 +2405,20 @@ namespace psibase
          keepProof(state);
       }
 
+      // The block the node holds is held, and sent on, without the
+      // consensus data it came with: the block's and the signature's
+      // bytes as they came, in a record of those two
+      // (packedSignedBlockWithoutData). The Rust node: drop_block_data.
+      // (gofractally/psibase#2504)
+      void dropBlockData(const Checksum256& id)
+      {
+         auto pos = blocks.find(id);
+         if (pos == blocks.end() || !pos->second->auxConsensusData())
+            return;
+         pos->second = psio::shared_pssz<SignedBlock>(
+             packedSignedBlockWithoutData(psio::bytes(pos->second)));
+      }
+
       // ── The consensus data the node stores for its blocks ────────────────
       // (gofractally/psibase#2503; the Rust node: fork_db.rs,
       // set_block_data_verify to check_block_data_at_start, and
@@ -2414,9 +2428,10 @@ namespace psibase
       // held to (bft.hpp, verifyBlockDataOf): exactly a BlockConfirm; of a
       // block from the row's block's commitNum to the row's block; signed
       // by the producers, and the next producers, of the row's block's own
-      // state, over the id the node's chain has at the number the confirm
-      // names. Under CFT no data passes. It throws if the data does not
-      // pass, and returns the number of the block the data confirms.
+      // state, over the id of the block of that number in the row's
+      // block's own ancestry. Under CFT no data passes. It throws if the
+      // data does not pass, and returns the number of the block the data
+      // confirms.
       using BlockDataVerifyFn =
           std::function<BlockNum(const BlockHeaderState*, std::span<const char>)>;
       void onBlockDataVerify(BlockDataVerifyFn fn) { blockDataVerifyFn = std::move(fn); }
@@ -2459,7 +2474,7 @@ namespace psibase
       // is nothing to report; one that does not pass the check is.
       void setVerifiedBlockData(const Checksum256& id, std::vector<char>&& data)
       {
-         if (!verifiedBlockData.contains(id) && in_best_chain(id))
+         if (!verifiedBlockData.contains(id))
          {
             auto old   = getBlockData(id);
             auto state = get_state(id);
