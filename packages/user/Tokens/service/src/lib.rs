@@ -680,6 +680,19 @@ pub mod service {
         reading().offer(account.value, token_id, kind)
     }
 
+    /// WHAT A TRANSFER OF THE TOKEN FROM `from` TO `to` WOULD DO ON
+    /// ARRIVING, as sent by the trustee of `from`: 0 fail, 1 land, 2
+    /// wait. It says nothing of whether the funds may leave `from`. It
+    /// changes nothing and never fails; anyone may ask. The built-in
+    /// rule's answer: a token that proxies transfers is not asked.
+    #[action]
+    fn canReceive(token_id: u32, from: Address, to: Address) -> u8 {
+        match (from.addr(), to.addr()) {
+            (Some(from), Some(to)) => tokens_core::actions::can_receive(&mut reading(), token_id, &from, &to),
+            _ => 0,
+        }
+    }
+
     // The stored history, until the node's own history index is fed from
     // the events it is given.
 

@@ -172,22 +172,46 @@ pub fn take_escrow(token: TID, payer: &Payer) -> u64 {
         bal.row = true;
         (credit, had_row)
     });
-    // A new row, and a reserve's escrow row that the transfer frees, are
-    // the system's own. (Inside `setBillableAcc`, and at settlement,
-    // `Transact` counts everything as the system's already, and the two
-    // calls change nothing.)
-    let system = !had_row || payer.1.is_some();
+    // A REFILL PAYS THE COMMISSION DUE to the account's inviter, all of
+    // it, and the figure goes to zero in the same write as the fuel.
+    // (The account's row is the one the transaction has read already; a
+    // reserve has its account's inviter.)
+    let due = account::get(payer.0);
+    let due = (due.commission > 0 && due.inviter.value != 0).then_some((due.inviter, due.inviter2, due.commission));
+    // A new row, a reserve's escrow row that the transfer frees, and the
+    // rows a payment to the inviter and to its own inviter may make (two
+    // escrows each, the first time) are the system's own. (Inside `setBillableAcc`, and at
+    // settlement, `Transact` counts everything as the system's already,
+    // and the two calls change nothing.)
+    let system = !had_row || payer.1.is_some() || due.is_some();
     if system {
         Transact::call().systemWrite(true);
+    }
+    if due.is_some() {
+        account::update(payer.0, |row| row.commission = 0);
     }
     match &payer.1 {
         None => {
             account::update(payer.0, |row| row.fuel = credit);
             account::write(payer.0, false);
         }
-        Some(sub) => Credit { account: payer.0, reserve: res_sub_tag(sub), credit }.put(),
+        Some(sub) => {
+            Credit { account: payer.0, reserve: res_sub_tag(sub), credit }.put();
+            if due.is_some() {
+                account::write(payer.0, false);
+            }
+        }
     }
     fuel::transfer(token, address, fuel::own(), amount);
+    if let Some((inviter, inviter2, commission)) = due {
+        // DIVIDED ONCE, ON THE WHOLE SUM: the commission rate of it,
+        // rounded down, is for the inviter's own inviter, where it has
+        // one, and the rest for the inviter. It goes no further.
+        let rate = BillingConfig::get().map_or(0, |config| config.commission_ppm);
+        let second = if inviter2.value != 0 { (commission as u128 * rate as u128 / 1_000_000) as u64 } else { 0 };
+        fuel::pay_commission(token, inviter, commission - second);
+        fuel::pay_commission(token, inviter2, second);
+    }
     if system {
         Transact::call().systemWrite(false);
     }
@@ -396,6 +420,8 @@ pub struct Settled {
     pub history_fees: u64,
     /// Taken off bandwidth and CPU charges: not the fee receiver's.
     pub discounts: u64,
+    /// Added to what payers owe their inviters: not the fee receiver's.
+    pub commissions: u64,
 }
 
 /// Closes the transaction's accounts: every payer's row is written once,
@@ -415,16 +441,19 @@ pub fn settle(config: Option<&BillingConfig>) -> Settled {
 
     // 1. What depends on the account's choice of billing events: the
     //    price of a record in the history, and the discount for none.
+    //    (Kept for each payer: its events, the price of its record,
+    //    what it was let off.)
     let mut events_of = Vec::with_capacity(payers.len());
     for payer in &payers {
         let events = account::get(payer.0).events;
-        events_of.push(events);
+        let (mut record, mut off) = (0u64, 0u64);
         if events & BILLING_HISTORY != 0 && config.history_price > 0 {
             with(|m| m.get_mut(payer).unwrap().delta -= config.history_price as i128);
             settled.history_fees += config.history_price;
+            record = config.history_price;
         }
         if events & BILLING_QUIET != 0 && config.quiet_discount_ppm > 0 {
-            let off = with(|m| {
+            off = with(|m| {
                 let bal = m.get_mut(payer).unwrap();
                 let rate = bal.net_cost as u128 + bal.cpu_cost as u128;
                 let off = (rate * config.quiet_discount_ppm as u128 / 1_000_000) as u64;
@@ -433,6 +462,7 @@ pub fn settle(config: Option<&BillingConfig>) -> Settled {
             });
             settled.discounts += off;
         }
+        events_of.push((events, record, off));
     }
 
     // 2. A payer its credit does not cover: what was bought for it since
@@ -452,9 +482,32 @@ pub fn settle(config: Option<&BillingConfig>) -> Settled {
     //    fuel. All of this is after `Transact` read what the transaction
     //    stored: nobody is charged for these rows.)
     let mut balances = drain_cache(&BALANCES);
-    for (payer, events) in payers.into_iter().zip(events_of) {
+    for (payer, (events, record, off)) in payers.into_iter().zip(events_of) {
         let bal = balances.remove(&payer).unwrap();
         let credit = bal.spendable() as u64;
+        // (Told once for the account, with the first of its payers.)
+        let moved = account::take_moved(payer.0);
+        // THE COMMISSION, for a payer whose account has an inviter: the
+        // commission rate of the FEES this payer's transaction adds to
+        // what the fee receiver is owed (bandwidth and CPU less what it
+        // was let off, the price of its record, the surge fee on the
+        // disk it took), rounded down. Never of the curve's price for
+        // disk, which is collateral and comes back on a give-back. It is
+        // a figure in the account's own row, the row this transaction
+        // read at its start and writes below: no row more, no token.
+        if config.commission_ppm > 0 && account::get(payer.0).inviter.value != 0 {
+            let fees = bal.net_cost as u128 + bal.cpu_cost as u128 - off as u128 + record as u128 + moved.surge as u128;
+            let commission = (fees * config.commission_ppm as u128 / 1_000_000) as u64;
+            if commission > 0 {
+                account::update(payer.0, |row| {
+                    row.commission = row
+                        .commission
+                        .checked_add(commission)
+                        .unwrap_or_else(|| abort_message("commission overflow"))
+                });
+                settled.commissions += commission;
+            }
+        }
         match &payer.1 {
             // An account's fuel is in its account row, written below
             // with whatever else of it changed.
@@ -486,8 +539,7 @@ pub fn settle(config: Option<&BillingConfig>) -> Settled {
             cost: i64::try_from(-bal.delta).unwrap_or_else(|_| abort_message("billed cost overflow")),
             credit,
             events,
-            // (Told once for the account, with the first of its payers.)
-            moved: account::take_moved(payer.0),
+            moved,
             reserved: disk.reserved,
             paid: disk.paid,
             cost_basis: disk.cost_basis,

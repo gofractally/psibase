@@ -32,6 +32,9 @@ Declarations: `rust/psibase/src/services/virtual_server.rs` (Rust),
 | `get_storage_cost() -> StorageCost` | Anyone | `row_overhead`, `min_object` |
 | `get_resources(user) -> Fuel` | `user` | Two figures: the account's `fuel`, and what waits in its fuel `escrow` in `tokens` to be taken into it at the next refill. (It answered their sum as a `Quantity`) |
 | `set_billing_params(history_price: Quantity, quiet_discount_ppm: u32)` | The service itself | What a kept record of billing costs, and the discount for an account that is sent none. (It had a first argument `floor`: gone, see Fuel) |
+| `set_inviter(account, inviter)` | `invite` alone | Records the inviter of a new account. Only for an account whose row names no inviter: set once. The inviter must be an account that exists, and not `vserver`. Makes the account's row, as the system's own, if it has none |
+| `get_inviter(account) -> Option<AccountNumber>` | Anyone | The account's inviter, if any |
+| `set_commission(rate_ppm: u32)` | The service itself | The commission rate, in parts per million: 100,000 from `init_billing` until set; 0: no commission. What is already due is not changed |
 | `set_billing_events(events: u8)` | Any account, for itself | 0: a UI event for each transaction, nothing kept (the default). 1 (`BILLING_HISTORY`): the record is kept in the history as well. 2 (`BILLING_QUIET`): no event |
 
 Removed: `set_storage_refund_fee`, `StorageCost.refund_fee_ppm`, the refund of
@@ -51,7 +54,25 @@ Charging a transaction changes the number and moves no token.
 | Charges | CPU, disk from the market and `buy_disk` are added up; settlement asks for the sum once, refills if short, and refuses the transaction if still short |
 | The size charge is asked for early | A payer that cannot pay for its transaction's bytes, refilled, is refused before any action runs. A DELIBERATE DIFFERENCE FROM THE DESIGN PAGE, which names no refill there: it is as head had it, so that a transaction that cannot pay for its own bytes is not executed. The read is not on the ordinary path: a payer whose fuel covers its transaction's bytes is not read |
 | A reserve | A number of its own, in a row of its own (`vserver.<account>.<reserve>.<tag>` is its escrow). Removed when empty. `del_res_sub` adds it to the main fuel |
-| What backs it | `vserver`'s balance of the billing token = the sum of every account's fuel + every reserve's + the disk collateral + fees not yet paid over. Held after every step of the long random test |
+| What backs it | `vserver`'s balance of the billing token = the sum of every account's fuel + every reserve's + the disk collateral + fees not yet paid over + commission due to inviters. Held after every step of the long random test |
+
+## A commission to the inviter
+
+The design book's `services/virtual-server.md`, "A commission to the inviter"
+(VS-R37 to VS-R42).
+
+| Rule | As built |
+|---|---|
+| The inviter | `inviter` in the account's row; the account numbered 0: none. `invite` sets it in `createAccount` (`set_inviter`) |
+| Counting | At settlement, for each payer whose account has an inviter: `fees x rate / 1,000,000`, rounded down, is added to `commission` in the account's own row and taken off what the fee receiver is owed. No token moves, the token service is not entered, no row more is read. EACH TRANSACTION IS ROUNDED BY ITSELF: one that pays under `1,000,000 / rate` units in fees (under 10 at a tenth) adds nothing |
+| The fees that count | The payer's bandwidth and CPU charges less what `BILLING_QUIET` let it off, the price of its record in the history, and the surge fee on the disk it took (`disk_surge` of its billing record) |
+| What does not count | The curve's price for disk, and the fee on giving disk back (which comes out of the curve's collateral, not out of the payer's fuel) |
+| A reserve | Has its account's inviter. The commission of a transaction billed to a reserve is counted in the account's row, which that settlement then writes |
+| Paying | At a refill that takes something (`take_escrow`: the start of a transaction, the charge for its size, settlement, `refresh_res`), of the account's fuel or of a reserve's: all that is due, and the figure is zero in the same write as the fuel. `commission - commission / 2` in one transfer from `vserver`'s balance to the inviter's fuel escrow; `commission / 2` in one transfer to the inviter's balance where `tokens.canReceive` says it lands, and otherwise to `vserver.<inviter>.<KIND_COMMISSION>` (`commission_address`) |
+| The inviter's inviter | `inviter2` in the account's row, copied from the inviter's row by `set_inviter` (one row read) and never changed. At a refill the sum due is divided once: `due x rate / 1,000,000`, rounded down, to `inviter2`, the rest to `inviter`; each share is paid as above, and a share of zero is not paid. One level only. A refill is then at most four transfers and two reads of `tokens` more |
+| The commission escrow | Kind `KIND_FIRST_FREE + 18`, offered at `init_billing`: the beneficiary withdraws, in part; kept at zero. The inviter takes from it with a `tokens` transfer of its own |
+| Rows a payment makes | The inviter's fuel escrow and its commission escrow, the first time each is paid into: the system's own (bracketed with `Transact::systemWrite` inside an action; at settlement, told with `sysStored`) |
+| Not paid | When nothing waits in the payer's escrow (no refill), and by `del_res_sub`. An account that is never refilled again leaves what is due in `vserver`'s balance (VS-O40) |
 
 
 ## Settlement
@@ -316,7 +337,7 @@ basisDelta spotPrice`); `getBillingConfig { floor }`; `diskRefund`,
 
 | Row | Fields | Written |
 |---|---|---|
-| Account, one per account that has had fuel or a disk movement | `fuel`, `events` (its choice of billing events), `reserved`, `paid`, `cost_basis`, `cost_in_use`, `reading` (the pool's figure when `accrued` was brought up to date, 128 bits), `accrued`, `taken`, `last_block`: 77 bytes of figures, 85 with the account; 256 billed bytes as a row | Read once at the start of every transaction the account pays for. Written once at its settlement (its fuel fell); also at a refill and inside `buy_disk` / `sell_disk` |
+| Account, one per account that has had fuel or a disk movement | `fuel`, `events` (its choice of billing events), `reserved`, `paid`, `cost_basis`, `cost_in_use`, `reading` (the pool's figure when `accrued` was brought up to date, 128 bits), `accrued`, `taken`, `last_block`, `inviter`, `commission` (due to the inviter), `inviter2` (the inviter's own inviter): 101 bytes of figures, 109 with the account; 257 billed bytes as a row (it was 256, the least row: `inviter2` takes it one byte over) | Read once at the start of every transaction the account pays for. Written once at its settlement (its fuel fell); also at a refill and inside `buy_disk` / `sell_disk` |
 | Fuel of a named reserve, per reserve in use | `credit` | A transaction billed to the reserve |
 | Disk, ONE row: the curve, the pool and the surge figures | The curve: `remaining_capacity`, `max_reserve`, `max_capacity`, `curve_d`, `collateral`, `reserved` (all accounts, and the pool), `unpaid`, `give_back_fee_ppm`. The pool: `bytes`, `sum_paid`, `figure` (128 bits). The surge: the block, this block's net bytes from the market, the average, the multiplier, the running sum of the index, and the parameters of `DiskParams` | Read at the start of a transaction whose payer has bytes paid for (for the pool), and at settlement. Written at every settlement (the system's own bytes move the bytes left), so a movement of disk writes no row more; and once a block |
 | Index points, one row | 16 points of the running sum across the window | Every `index_window_blocks / 16` blocks |

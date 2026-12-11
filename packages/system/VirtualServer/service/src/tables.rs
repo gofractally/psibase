@@ -72,6 +72,11 @@ pub mod tables {
         /// that asked to be sent no billing event at all (`BILLING_QUIET`),
         /// in parts per million. 0: nothing.
         pub quiet_discount_ppm: u32,
+
+        /// THE COMMISSION RATE: the part of the fees a payer pays that is
+        /// for the payer's inviter, in parts per million
+        /// (`set_commission`). 100,000, a tenth, unless set.
+        pub commission_ppm: u32,
     }
     impl BillingConfig {
         #[primary_key]
@@ -344,7 +349,7 @@ pub mod tables {
     /// (gofractally/psibase#2408, gofractally/psibase#2445). One row per
     /// account that has ever been given fuel or has used, freed, reserved
     /// or given back disk. A transaction reads it once, at its start, and
-    /// writes it once, at its settlement. 77 bytes of figures beside the
+    /// writes it once, at its settlement. 101 bytes of figures beside the
     /// account.
     ///
     /// FUEL is a number here, not a balance of tokens: a transaction
@@ -382,6 +387,22 @@ pub mod tables {
         /// of `last_block`
         pub taken: u64,
         pub last_block: u32,
+        /// THE ACCOUNT'S INVITER: the account that made the invite this
+        /// one was created through (`set_inviter`, by `invite`, once).
+        /// The account numbered 0: it has none.
+        pub inviter: AccountNumber,
+        /// COMMISSION DUE TO THE INVITER, in the billing token's smallest
+        /// unit: the commission rate of the fees this account has paid
+        /// since its fuel was last refilled. Settlement adds to it and
+        /// moves no token; a refill of the account's fuel pays all of it
+        /// and sets it to zero. The tokens are in this service's balance
+        /// until then.
+        pub commission: u64,
+        /// THE INVITER'S OWN INVITER, copied from the inviter's row when
+        /// `inviter` is set and never changed after: the commission rate
+        /// of what is paid at a refill is for it, and the rest for the
+        /// inviter. The account numbered 0: the inviter has none.
+        pub inviter2: AccountNumber,
     }
 
     /// THE POOL OF FREED BYTES (gofractally/psibase#2445): bytes removed

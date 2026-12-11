@@ -556,6 +556,64 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
 /// reader now refuses a query that would visit more than 5,000 rows, so a
 /// condition here that is not served from the indexes fails this test
 /// instead of passing slowly.)
+// `canReceive` (the guide to paying, PAY-12): a payer asks, before it
+// pays, what the payment would do on arriving, and the transfer then
+// does what was said. Anyone may ask; nothing is changed; it never fails.
+#[psibase::test_case(packages("Tokens"))]
+fn can_receive_says_beforehand_what_a_transfer_does_on_arriving(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let [alice, bob, carol, dave] = [account!("alice"), account!("bob"), account!("carol"), account!("dave")];
+    for account in [alice, bob, carol] {
+        chain.new_account(account)?;
+    }
+    let a = Wrapper::push_from(&chain, alice);
+    let token = a.create(Precision::new(2).unwrap(), 1000.into()).get()?;
+    a.mint(token, 100.into(), "".into()).get()?;
+    // Asked by somebody who is no party of either address.
+    let ask = |to: &Address| Wrapper::push_from(&chain, carol).canReceive(token, Address::own(alice), to.clone()).get().unwrap();
+    let send = |to: &Address| a.transfer(token, Address::own(alice), to.clone(), 1.into(), "".into(), vec![], 0, 0);
+    let (FAILS, LANDS, WAITS) = (0u8, 1u8, 2u8);
+    let bobs = Address::own(bob);
+
+    // Bob has not accepted the token: it waits.
+    let rows = pending_rows(&chain).len();
+    assert_eq!(ask(&bobs), WAITS);
+    assert_eq!(pending_rows(&chain).len(), rows, "asking made no row");
+    send(&bobs).get()?;
+    assert_eq!(pending_rows(&chain).len(), rows + 1);
+    // Accepted: strangers' deposits wait still, then land, then fail.
+    Wrapper::push_from(&chain, bob).accept(token).get()?;
+    assert_eq!(ask(&bobs), WAITS);
+    Wrapper::push_from(&chain, bob).setState(token, 1).get()?;
+    assert_eq!(ask(&bobs), LANDS);
+    let rows = pending_rows(&chain).len();
+    send(&bobs).get()?;
+    assert_eq!(pending_rows(&chain).len(), rows, "it landed");
+    Wrapper::push_from(&chain, bob).setState(token, 2).get()?;
+    assert_eq!(ask(&bobs), FAILS);
+    assert!(send(&bobs).trace.error_text().is_some());
+
+    // An escrow of the sender's own, for an account that rejects the
+    // token: a trustee's deposit lands. (What a service pays into when a
+    // balance would not take the payment.)
+    let held = Address { trustee: alice, beneficiary: bob, kind: 40, tag: String::new() };
+    assert_eq!(ask(&held), LANDS);
+    send(&held).get()?;
+    // An account that does not exist, a token that does not, an address
+    // that is not one: it fails, and the question itself does not.
+    assert_eq!(ask(&Address::own(dave)), FAILS);
+    assert_eq!(Wrapper::push_from(&chain, carol).canReceive(token + 9, Address::own(alice), bobs.clone()).get()?, FAILS);
+    let bad = Address { trustee: alice, beneficiary: bob, kind: 40, tag: "xyz".into() };
+    assert_eq!(ask(&bad), FAILS);
+    assert_eq!(ask(&Address::own(alice)), FAILS, "an address to itself");
+    // NOTHING OF WHETHER THE FUNDS MAY LEAVE: carol holds none. (It would
+    // wait: alice has not said that deposits land.)
+    assert_eq!(
+        Wrapper::push_from(&chain, bob).canReceive(token, Address::own(carol), Address::own(alice)).get()?,
+        WAITS
+    );
+    Ok(())
+}
+
 #[psibase::test_case(packages("Tokens"))]
 fn a_new_accounts_history_is_read_from_a_long_table(chain: psibase::Chain) -> Result<(), psibase::Error> {
     // More rows of others' traffic than the reader lets one query visit.

@@ -18,7 +18,9 @@ use psibase::services::token_types::Quantity;
 use psibase::services::tokens::{
     self, Address, Wrapper as Tokens, ANYONE_DEPOSITS, BENEFICIARY_WITHDRAWS, KEEP_ZERO, TRUSTEE_WITHDRAWS,
 };
-use psibase::services::virtual_server::{fees_address, fuel_address, KIND_FEES, KIND_FUEL, KIND_RESERVE};
+use psibase::services::virtual_server::{
+    commission_address, fees_address, fuel_address, KIND_COMMISSION, KIND_FEES, KIND_FUEL, KIND_RESERVE,
+};
 use psibase::{AccountNumber, ServiceWrapper};
 
 /// Fuel: only this service takes it out (the trustee withdraws, the
@@ -37,9 +39,48 @@ pub const RESERVE_TERMS: u8 = TRUSTEE_WITHDRAWS | ANYONE_DEPOSITS;
 /// into it allocates nothing.
 pub const FEES_TERMS: u8 = TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS | KEEP_ZERO;
 
+/// An inviter's commission, the half paid in tokens it can spend, where
+/// its balance would not take the payment at once: this service pays in;
+/// the inviter withdraws, in part if it likes; kept when empty.
+pub const COMMISSION_TERMS: u8 = BENEFICIARY_WITHDRAWS | KEEP_ZERO;
+
 /// Every kind of escrow this service offers, with its terms.
 pub fn offers() -> Vec<(u8, u8)> {
-    vec![(KIND_FUEL, FUEL_TERMS), (KIND_RESERVE, RESERVE_TERMS), (KIND_FEES, FEES_TERMS)]
+    vec![
+        (KIND_FUEL, FUEL_TERMS),
+        (KIND_RESERVE, RESERVE_TERMS),
+        (KIND_FEES, FEES_TERMS),
+        (KIND_COMMISSION, COMMISSION_TERMS),
+    ]
+}
+
+/// PAYS A COMMISSION TO `inviter`, from this service's own balance (the
+/// design book's "A commission to the inviter"; the guide to paying,
+/// PAY-5 and PAY-12). It never fails and never waits:
+///
+/// * the fuel half, `amount - amount / 2`, into the inviter's fuel
+///   escrow, where this service's deposit always lands: fuel paid for the
+///   inviter like any other, taken in at the inviter's next refill;
+/// * the other half into the inviter's balance where the token service
+///   says a transfer from this service lands there (`canReceive`: ONE
+///   READ), and otherwise into the escrow this service holds for the
+///   inviter's commission, which the inviter withdraws from when it likes.
+///
+/// [DB WRITE] The inviter's two escrows are made the first time each is
+/// paid into: the caller brackets this as the system's own.
+pub fn pay_commission(token: u32, inviter: AccountNumber, amount: u64) {
+    // (A share of nothing is not paid.)
+    if amount == 0 {
+        return;
+    }
+    let liquid = amount / 2;
+    transfer(token, own(), fuel_address(inviter, None), amount - liquid);
+    if liquid == 0 {
+        return;
+    }
+    let balance = Address::own(inviter);
+    let lands = Tokens::call().canReceive(token, own(), balance.clone()) == tokens::RECEIVE_LANDS;
+    transfer(token, own(), if lands { balance } else { commission_address(inviter) }, liquid);
 }
 
 /// What this service holds for the fee receiver.

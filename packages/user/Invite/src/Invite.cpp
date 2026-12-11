@@ -275,6 +275,10 @@ void Invite::createAccount(AccountNumber newAccount, Spki newAccountKey)
    to<AuthSig::AuthSig>().newAccount(newAccount, AuthSig::KeySpec::of(newAccountKey),
                                      AuthSig::KeySpec::of(newAccountKey));
 
+   // The new account's inviter is the account that made the invite: a part of
+   // the fees the new account pays from now on is that account's commission.
+   to<VirtualServer>().set_inviter(newAccount, invite->inviter);
+
    if (to<VirtualServer>().is_billing_enabled())
    {
       auto token   = billingToken();
