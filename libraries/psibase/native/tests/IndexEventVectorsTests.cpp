@@ -54,6 +54,14 @@ namespace
       return true;
    }();
 
+   // A key as the bytes of a row's key
+   template <typename T>
+   std::vector<char> keyOf(const T& value)
+   {
+      const auto key = psio::to_key(value);
+      return std::vector<char>(key.begin(), key.end());
+   }
+
    std::vector<char> unhex(const std::string& text)
    {
       if (text == "-")
@@ -217,7 +225,7 @@ namespace
          std::vector<FailedIndexEventRow> result;
          Database                         db{database, revision};
          auto                             session = db.startRead();
-         const auto                       prefix  = psio::to_key(failedIndexEventPrefix());
+         const auto                       prefix  = keyOf(failedIndexEventPrefix());
          std::vector<char>                from    = prefix;
          while (auto found = db.kvGreaterEqualRaw(eventsDb(thread), from, prefix.size()))
          {
@@ -254,12 +262,9 @@ namespace
 
    IndexBlock blockOn(const ConstRevisionPtr& base, bool producing = true)
    {
-      IndexBlock result;
-      result.blockNum  = blockNum;
-      result.time      = blockTime;
-      result.producing = producing;
-      result.base      = base;
-      return result;
+      // (a block's record is not copied: made where it is returned to)
+      return IndexBlock{
+          .blockNum = blockNum, .time = blockTime, .producing = producing, .base = base};
    }
 
    // The module of a case of the file, by its name
@@ -420,8 +425,8 @@ TEST_CASE("The node that produces a block marks the events that fail and keeps t
    CHECK(bench.failedRows(result.revision, 1).empty());
    CHECK(bench.failedRows(result.revision, 2).empty());
    // The write log: the rows' keys, in the order written
-   Database::WriteLog expected{{DbId::events3, psio::to_key(failedIndexEventKey(blockNum, 3))},
-                               {DbId::events3, psio::to_key(failedIndexEventKey(blockNum, 70))}};
+   Database::WriteLog expected{{DbId::events3, keyOf(failedIndexEventKey(blockNum, 3))},
+                               {DbId::events3, keyOf(failedIndexEventKey(blockNum, 70))}};
    CHECK(result.log == expected);
    // The state the block was built on is as it was
    CHECK(bench.failedRows(state, 3).empty());
@@ -435,7 +440,7 @@ TEST_CASE("An event that ends keeps what it wrote, and one that fails keeps noth
    Bench      bench;
    // The standard database of the service: its own account as a key, then
    // the key the service gave
-   auto rowKey = psio::to_key(service);
+   auto rowKey = keyOf(service);
    rowKey.push_back('k');
    rowKey.push_back('1');
    {
@@ -469,7 +474,7 @@ TEST_CASE("An event that ends keeps what it wrote, and one that fails keeps noth
       CHECK(!bench.row(result.revision, 2, rowKey));
       CHECK(bench.failedRows(result.revision, 2).size() == 1);
       CHECK(result.log ==
-            Database::WriteLog{{DbId::events2, psio::to_key(failedIndexEventKey(blockNum, 0))}});
+            Database::WriteLog{{DbId::events2, keyOf(failedIndexEventKey(blockNum, 0))}});
       // All its gas is gone
       CHECK(result.samples.at(0).gasUsed == 5'600);
    }
@@ -696,9 +701,9 @@ TEST_CASE("Erased rows of the table of failed events are removed by blocks",
       // The removals are writes of the block: in its log
       REQUIRE(result.log.size() == 64);
       CHECK(result.log.front() ==
-            std::pair{DbId::events3, psio::to_key(failedIndexEventKey(blockNum, 0))});
+            std::pair{DbId::events3, keyOf(failedIndexEventKey(blockNum, 0))});
       CHECK(result.log.back() ==
-            std::pair{DbId::events3, psio::to_key(failedIndexEventKey(blockNum, 63))});
+            std::pair{DbId::events3, keyOf(failedIndexEventKey(blockNum, 63))});
       state = result.revision;
    }
    // A block that fails an event of its own adds a row and removes two
