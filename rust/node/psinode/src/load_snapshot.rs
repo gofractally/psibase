@@ -493,6 +493,31 @@ fn read_footer_row(footer: &mut SnapshotFooter, key: &[u8], value: &[u8]) -> Res
     Ok(())
 }
 
+/// What the loader says of a row of the node's own database
+/// (`nativeSubjective`, 65) that it does not take: the text is followed
+/// by the row's key in hex.
+pub const NOT_BLOCK_DATA: &str = "the snapshot holds a row of the node's own database that is not the data of one of its blocks: key ";
+
+/// The one kind of row of the node's own database a snapshot file may
+/// hold: the data of a block of the file's own block log. `key` is the
+/// key of the `BlockDataRow` of a block whose id is in `log_ids`, and
+/// `value` is exactly a `BlockDataRow` of that id (no byte more or less,
+/// in its one encoding).
+///
+/// Nothing signed covers that database (the state checksum is of
+/// `service`, `native` and the events databases), and it holds what a
+/// node runs by its own word: the code of its local services, its run
+/// queue, its configuration. So no other row is taken from a file,
+/// whoever signed the file's state.
+pub fn is_block_data_of(log_ids: &std::collections::BTreeSet<Checksum256>, key: &[u8], value: &[u8]) -> bool {
+    let Ok(row) = psibase::exact_pssz::<psibase::BlockDataRow>(value) else {
+        return false;
+    };
+    log_ids.contains(&row.blockId)
+        && key == psio::to_key(&psibase::block_data_key(&row.blockId)).as_slice()
+        && psio::to_pssz(&row).as_slice() == value
+}
+
 /// C++ `read`: every row of the file, into the database.
 fn read_rows(
     database: &Database,
@@ -514,6 +539,10 @@ fn read_rows(
     let mut events_rows = [0u64; 3];
     let mut current_db = 0u32;
     let mut merkle = KvMerkle::new();
+    // The ids of the blocks of the file's block log, as the log has them
+    // once the file's row is handled (the rows of the block log come
+    // before those of the node's own database: the order is checked).
+    let mut log_ids: std::collections::BTreeSet<Checksum256> = std::collections::BTreeSet::new();
     while let Some(db) = stream.try_u32() {
         match db {
             SERVICE | NATIVE | BLOCK_LOG | BLOCK_PROOF | NATIVE_SUBJECTIVE | SNAPSHOT_FOOTER_ID => {}
@@ -542,13 +571,21 @@ fn read_rows(
                 check(key.len() == 4, "wrong key size in blockLog")?;
                 blocks.push(BlockNum::from_be_bytes(key.try_into().expect("four bytes")));
                 // Only insert entries in the block log if they are missing.
-                if native(database.kv_get_raw(DbId::BlockLog, key))?.is_none() {
-                    // (The file has the PSSZ of the block; the log has
-                    // its stored form.)
-                    let block: Block = psibase::exact_pssz(value).map_err(|e| Refused(format!("blockLog: {e}")))?;
-                    check(psio::to_key(&block.header.blockNum) == key, "wrong key in blockLog")?;
-                    native(database.put_block(&block))?;
-                    *rows.entry(db).or_default() += 1;
+                match native(database.kv_get_raw(DbId::BlockLog, key))? {
+                    None => {
+                        // (The file has the PSSZ of the block; the log has
+                        // its stored form.)
+                        let block: Block = psibase::exact_pssz(value).map_err(|e| Refused(format!("blockLog: {e}")))?;
+                        check(psio::to_key(&block.header.blockNum) == key, "wrong key in blockLog")?;
+                        native(database.put_block(&block))?;
+                        log_ids.insert(BlockInfo::new(block.header).blockId);
+                        *rows.entry(db).or_default() += 1;
+                    }
+                    // (the block the log keeps is the one it had)
+                    Some(stored) => {
+                        let block: Block = psibase::from_stored(&stored).map_err(|e| Refused(format!("blockLog: {e}")))?;
+                        log_ids.insert(BlockInfo::new(block.header).blockId);
+                    }
                 }
             }
             BLOCK_PROOF => {
@@ -558,7 +595,12 @@ fn read_rows(
                 }
             }
             NATIVE_SUBJECTIVE => {
-                // TODO (C++): validation
+                // The data of one of the file's blocks and nothing
+                // else ([`is_block_data_of`]); whether or not the node
+                // has the row.
+                if !is_block_data_of(&log_ids, key, value) {
+                    return refuse(format!("{NOT_BLOCK_DATA}{}", to_hex_upper(key)));
+                }
                 if subjective.get(key)?.is_none() {
                     subjective.put(key.to_vec(), value.to_vec());
                     *rows.entry(db).or_default() += 1;

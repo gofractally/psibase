@@ -493,6 +493,111 @@ fn corrupted_snapshot_files_are_refused_and_leave_the_database_as_it_was() {
     }
 }
 
+const OWN: u32 = DbId::NativeSubjective as u32;
+
+/// What the loader says of a row of the node's own database that is not
+/// the data of one of the file's blocks.
+fn not_block_data(key: &[u8]) -> String {
+    format!("the snapshot holds a row of the node's own database that is not the data of one of its blocks: key {}", hex(key))
+}
+
+/// A snapshot file carries rows of the node's own database (65) for one
+/// purpose: the data of blocks of its own block log (`BlockDataRow`,
+/// keyed by the block's id). Nothing signed covers that database, so the
+/// loader takes no other row of it: a file with any other is refused
+/// whole and leaves nothing (gofractally/psibase#2284).
+#[test]
+fn a_file_takes_into_the_nodes_own_database_only_the_data_of_its_blocks() {
+    use psibase as nt;
+    let Some(corpus) = corpus() else { return };
+    record_log();
+    let original = SnapshotFile::read(&corpus.join("cluster/c.light.snapshot")).unwrap();
+    let own = rows_of(&original, OWN);
+    assert_eq!(own.len(), 1, "the capture's file has one row of the node's own database");
+    let (true_key, true_value) = own[0].clone();
+    let true_row: nt::BlockDataRow = psibase::exact_pssz(&true_value).unwrap();
+    assert_eq!(true_key, psio::to_key(&nt::block_data_key(&true_row.blockId)));
+    let log_ids: Vec<Checksum256> = rows_of(&original, BLOCK_LOG)
+        .iter()
+        .map(|(_, value)| BlockInfo::new(psibase::exact_pssz::<psibase::Block>(value).unwrap().header).blockId)
+        .collect();
+    assert!(log_ids.contains(&true_row.blockId), "the row is of a block of the file's log");
+
+    // The true file is taken, with its row.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
+        load_bytes(&system_context, &original.to_bytes()).unwrap();
+        let chain = ForkDb::new(system_context).unwrap();
+        let stored = subjective_rows(&chain, &psio::to_key(&nt::block_data_prefix()));
+        assert_eq!(stored, vec![(true_key.clone(), true_value.clone())]);
+    }
+
+    let code = b"\0asm\x01\0\0\0".to_vec();
+    let code_hash: Checksum256 = psibase::sha256(&code);
+    let service = psibase::AccountNumber::new(0x1234_5678);
+    let absent: Checksum256 = {
+        let mut id = true_row.blockId;
+        id[31] ^= 1;
+        id
+    };
+    let another = *log_ids.iter().find(|id| **id != true_row.blockId).expect("another block of the log");
+    let rows: Vec<(&str, Vec<u8>, Vec<u8>)> = vec![
+        (
+            "a CodeRow",
+            psio::to_key(&nt::code_key(service)),
+            psio::to_pssz(&nt::CodeRow { codeNum: service, flags: nt::CodeRow::IS_PRIVILEGED, codeHash: code_hash, vmType: 0, vmVersion: 0 }),
+        ),
+        (
+            "a CodeByHashRow",
+            psio::to_key(&nt::code_by_hash_key(&code_hash, 0, 0)),
+            psio::to_pssz(&nt::CodeByHashRow { codeHash: code_hash, vmType: 0, vmVersion: 0, code: code.clone() }),
+        ),
+        ("a RunRow", psio::to_key(&nt::run_key(1)), vec![1, 2, 3, 4]),
+        (
+            "the BlockDataRow of a block that is not in the file's log",
+            psio::to_key(&nt::block_data_key(&absent)),
+            psio::to_pssz(&nt::BlockDataRow { blockId: absent, auxConsensusData: None }),
+        ),
+        (
+            "a BlockDataRow under the key of a block of the log whose value is of another id",
+            psio::to_key(&nt::block_data_key(&another)),
+            psio::to_pssz(&nt::BlockDataRow { blockId: true_row.blockId, auxConsensusData: None }),
+        ),
+        (
+            "bytes after a BlockDataRow of a block of the log",
+            psio::to_key(&nt::block_data_key(&another)),
+            [psio::to_pssz(&nt::BlockDataRow { blockId: another, auxConsensusData: None }), vec![0]].concat(),
+        ),
+        ("a key that the key of a block's data begins", [true_key.clone(), vec![0]].concat(), true_value.clone()),
+    ];
+    let mut accepted = Vec::new();
+    for (name, key, value) in &rows {
+        // (after the file's own row, before the footer; and as the only
+        // row of that database)
+        for alone in [false, true] {
+            let mut file = original.clone();
+            if alone {
+                file.rows.retain(|row| row.db != OWN);
+            }
+            let at = file.rows.iter().position(|row| row.db == FOOTER).expect("the footer");
+            file.rows.insert(at, Row { db: OWN, key: key.clone(), value: value.clone() });
+            let dir = tempfile::tempdir().unwrap();
+            let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
+            let refused = match load_bytes(&system_context, &file.to_bytes()) {
+                Ok(_) => {
+                    accepted.push(format!("{name}{}", if alone { " (alone)" } else { "" }));
+                    continue;
+                }
+                Err(refused) => refused,
+            };
+            assert_eq!(refused.0, not_block_data(key), "{name}");
+            assert_empty(dir.path(), system_context, &shared, name);
+        }
+    }
+    assert!(accepted.is_empty(), "files that were accepted: {accepted:#?}");
+}
+
 /// With the stored fixtures alone: a reduced snapshot file has lost rows,
 /// so its rows do not hash to its signed checksum.
 #[test]

@@ -42,6 +42,49 @@ Included: all of `service` and `native`. Excluded: `writeOnly`, the event
 databases, every node-local row but the block data rows above (so: no
 keys, no node configuration, no usage counters, no consensus record).
 
+**Rows of 65: the rule of the format** (gofractally/psibase#2284; decided
+for both nodes). A file holds a row of `nativeSubjective` only if
+
+- its key is the key of the `BlockDataRow` of a block that the file's own
+  block log holds (`blockDataKey(id)`: the table, the index, the 32 bytes
+  of the block's id), and
+- its value is exactly a `BlockDataRow` of that id: it decodes as one with
+  nothing left over, its `blockId` is that id, and encoding it again gives
+  the same bytes.
+
+No signature covers database 65 (the signed checksum is of `service`,
+`native` and the events databases), and it holds what a node runs by its
+own word: the code of local services (`CodeRow`, `CodeByHashRow`), the run
+queue (`RunRow`), the host configuration, the environment. So the loader
+takes nothing else from a file, whoever signed its state: a file with any
+other row of 65 is refused whole with
+
+`the snapshot holds a row of the node's own database that is not the data of one of its blocks: key <the key, upper-case hex>`
+
+and nothing of it is kept (as for every refusal). The row is checked
+whether or not the node already has a row at that key. "A block the
+file's block log holds" is the block the log has at that number once the
+file's row is handled: the file's, or the one the node already had (the
+loader keeps the node's).
+
+What is done with a row that is taken: it is stored as it is, if the node
+has none at that key. During the load it is read only in step 5 below:
+the `auxConsensusData` of a header that ends a consensus change is taken
+from it and verified as a `BlockConfirm` there (signatures of both
+producer sets), and a failure refuses the file. A row of a block the
+validator does not ask for is only stored; after the load the node treats
+it as it treats a row it wrote itself.
+
+`psinode-rs-create-snapshot` writes only such rows (it always did: one
+per change, of a header it copied), and now fails rather than write a
+row of its node that is not exactly the data of that block.
+
+Vectors: `doc/consensus/vectors/snapshot-own-rows.json` (each case: the
+ids of the log, a key, a value, and whether the row is taken);
+`tests/snapshot_own_rows_vector.rs`. Whole files:
+`tests/snapshot.rs`,
+`a_file_takes_into_the_nodes_own_database_only_the_data_of_its_blocks`.
+
 ### Hashes and signatures
 
 * `serviceRoot`, `nativeRoot`: the `KvMerkle` root of the rows of each
@@ -81,7 +124,8 @@ that has a `SnapshotRow`. None: `No verified snapshot available`, status 1.
 
 Nothing is kept unless every step passes.
 
-1. Header; database numbers known and in order.
+1. Header; database numbers known and in order; every row of 65 is the
+   data of a block of the file's block log (the rule above).
 2. The roots of the `service` and `native` rows read equal the footer's
    (`Snapshot checksum failed`). A file without a footer checksum is loaded
    with a warning, and then fails at 6 (`Snapshot is not signed`).

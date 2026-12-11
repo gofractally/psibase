@@ -308,6 +308,17 @@ fn write_block_data(shared: &SharedDatabase, commit_required: &[Checksum256], ou
     for id in commit_required {
         let prefix = psio::to_key(&nt::block_data_key(id));
         if let Some((key, value)) = subjective_rows(shared, &prefix)?.into_iter().next() {
+            // The one kind of row of the node's own database a file may
+            // hold, and the loader takes no other
+            // (`load_snapshot::is_block_data_of`): the data of a block
+            // whose header the file has, exactly. (`id` is the last
+            // header copied.)
+            if !crate::load_snapshot::is_block_data_of(&std::collections::BTreeSet::from([*id]), &key, &value) {
+                return fail(format!(
+                    "The node's row at the key of the data of block {} is not the data of that block",
+                    id.iter().map(|b| format!("{b:02X}")).collect::<String>()
+                ));
+            }
             out.row(DbId::NativeSubjective as u32, &key, &value)?;
         }
     }
