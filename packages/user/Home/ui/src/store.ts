@@ -83,16 +83,15 @@ export const pictureOf = (icon: string): string => (icon && ICON.test(icon) ? `/
 /**
  * THE DOCK'S LIST, from the store's answer for the account (`my_apps`, in its order). A card with a listing is shown
  * by the listing's own name, line and picture. An app with none (a pre-added app whose site is not kept in Files
- * yet, so it cannot be listed) is shown by the name the network's own list gives it (`candidates`: apps.txt), and
- * only if the network has its page (`installed`); one that is in neither is not shown: the dock has nothing true to
- * call it and no page to show.
+ * yet, so it cannot be listed) is shown by the name the network's own list gives it (`candidates`: apps.txt); one
+ * that has neither is not shown: the dock has nothing true to call it.
  */
-export const dockOf = (cards: readonly StoreCard[], candidates: readonly Named[], installed: ReadonlySet<string>): DockApp[] => {
+export const dockOf = (cards: readonly StoreCard[], candidates: readonly Named[]): DockApp[] => {
     const apps: DockApp[] = [];
     for (const card of cards) {
         const known = candidates.find((c) => c.app === card.account);
         if (card.name) apps.push({ app: card.account, name: card.name, about: card.line, ...(card.icon ? { icon: pictureOf(card.icon) } : {}) });
-        else if (known && installed.has(card.account)) apps.push({ ...known });
+        else if (known) apps.push({ ...known });
     }
     return apps;
 };

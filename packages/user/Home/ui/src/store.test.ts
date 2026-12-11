@@ -19,13 +19,14 @@ describe("the store's answers, as the dock takes them", () => {
         expect(pictureOf("https://evil.example/")).toBe("");
     });
 
-    it("the dock is the account's apps in the store's order: a listing's own words, or the network's name for an app with no listing that the network has", () => {
+    it("the dock is the account's apps in the store's order: a listing's own words, or the network's name for an app with no listing; one with neither is left out", () => {
         const cards = cardsOf([card("tokens", { name: "Wallet", line: "Send and receive.", icon: "/listing/tokens/icon?v=b1", pre_added: true }), card("contacts", { pre_added: true }), card("bridge", { pre_added: true }), card("nobody", { pre_added: true }), card("tokens", { name: "Twice" })]);
         expect(cards.map((c) => c.account)).toEqual(["tokens", "contacts", "bridge", "nobody"]);
-        const dock = dockOf(cards, CANDIDATES, new Set(["tokens", "contacts"]));
+        const dock = dockOf(cards, CANDIDATES);
         expect(dock).toEqual([
             { app: "tokens", name: "Wallet", about: "Send and receive.", icon: "/proxy/appstore/listing/tokens/icon?v=b1" },
             { app: "contacts", name: "Contacts", about: "Accounts you named." },
+            CANDIDATES.find((c) => c.app === "bridge"),
         ]);
         expect(namedOf(cards[1])).toBeUndefined();
         expect(namedOf(cards[0])?.name).toBe("Wallet");
