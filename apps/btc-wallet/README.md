@@ -17,7 +17,7 @@ apps/btc-wallet/
   terms-of-service.md   draft terms
   appstore/
     listing.md          what the store shows
-    img/                icon (a placeholder mark until the store's icon arrives) and screenshots
+    img/                icon.svg (the store's, see appstore/CREDITS.md) and screenshot-<n>.png, from the browser walk
   site/                 the page (React, TypeScript; BDK in WebAssembly follows the coins)
     src/lib/bitcoin/      addresses, coins, fees, transactions, the Esplora client; unit tests beside each
     src/lib/keys-vault.ts the only way to a key: the vault
