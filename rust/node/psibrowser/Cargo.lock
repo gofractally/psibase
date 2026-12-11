@@ -4157,6 +4157,7 @@ dependencies = [
  "psio",
  "psizam",
  "rand 0.9.4",
+ "serde_json",
  "tokio",
 ]
 
@@ -4216,6 +4217,7 @@ dependencies = [
  "psio",
  "psizam",
  "sha2 0.10.9",
+ "sha2 0.11.3",
 ]
 
 [[package]]
