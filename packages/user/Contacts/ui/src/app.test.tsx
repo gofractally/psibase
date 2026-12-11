@@ -252,6 +252,22 @@ describe("add, change, remove", () => {
         expect(row("bob")!.textContent).toContain("Bobby");
     });
 
+    it("opens the contact an address names (another app's \"In contacts\" link), and nothing for an account that is not one", async () => {
+        window.history.replaceState(null, "", "/?contact=bob");
+        const plugin = alice();
+        await show(plugin);
+        expect(plugin.made("contact")).toEqual([{ account: "bob" }]);
+        expect(text()).toContain("Change a contact");
+        expect(field("nickname")!.value).toBe("Buddy");
+        expect(window.location.search).toBe("");
+        await act(async () => root.unmount());
+        document.body.innerHTML = "";
+        window.history.replaceState(null, "", "/?contact=erin");
+        await show(alice());
+        expect(find("change-form")).toBeNull();
+        expect(window.location.search).toBe("");
+    });
+
     it("removes a contact after asking", async () => {
         const plugin = alice();
         await show(plugin);

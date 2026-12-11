@@ -31,7 +31,7 @@ export default defineConfig((config) => ({
             transformIndexHtml: {
                 order: "post" as const,
                 handler: (html: string, ctx: { path: string }) =>
-                    ctx.path.endsWith("/welcome.html")
+                    ctx.path.endsWith("/welcome.html") || ctx.path.endsWith("/approve.html")
                         ? html.replace(/\s*<link rel="stylesheet"[^>]*>/g, "")
                         : html,
             },
@@ -46,6 +46,10 @@ export default defineConfig((config) => ({
                 // The welcome page: one step of a new account's welcome,
                 // shown by the dock (packages/user/Home/README.md, decision 21).
                 welcome: path.resolve(appDirectory, "welcome.html"),
+                // The approval page: another app's request the user decides,
+                // put on top of the asking app by the dock
+                // (packages/user/Supervisor/DOCK-APPS.md, 6).
+                approve: path.resolve(appDirectory, "approve.html"),
             },
         },
     },

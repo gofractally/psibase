@@ -91,6 +91,18 @@ export const App = ({ plugin, dock }: { plugin: ContactsPlugin; dock?: Dock }) =
         }
     };
 
+    // AN ADDRESS THAT NAMES A CONTACT, `/?contact=<account>` (another app's "In contacts" link, opened by the dock):
+    // that contact's sheet is opened, once the list is the account's, and the address is the list's again. An
+    // account that is not a contact opens nothing: the address tells nobody whether it is one.
+    const named = useRef(new URLSearchParams(window.location.search).get("contact"));
+    useEffect(() => {
+        const account = named.current;
+        if (!account || !user) return;
+        named.current = null;
+        window.history.replaceState(null, "", window.location.pathname);
+        if (/^[a-z][a-z0-9-]{0,17}$/.test(account)) void plugin.call("contact", { account }).then((contact) => contact && setOpen({ kind: "change", contact }), () => undefined);
+    }, [user, plugin]);
+
     const showProfiles = async (on: boolean) => {
         try {
             await plugin.call("show_profiles", { on });

@@ -21,8 +21,10 @@
 //!   decide and to ask the user (once; a no is kept there): once it said
 //!   no, it is left alone until the user says "Show them" again.
 //!
-//! WHAT OTHER APPS GET. One contact the user picks (`pick`), or the
-//! account a name stands for (`resolve`, once the user allowed that app).
+//! WHAT OTHER APPS GET. One contact the user picks (`pick`), the account
+//! a name stands for (`resolve`, once the user allowed that app), or the
+//! word that an account they suggested is a contact now (`suggest`: the
+//! user adds it here, in this app's own view, or does not).
 //! See the head of the interface (`api`).
 
 pub use contacts_client_api as api;
@@ -123,6 +125,19 @@ pub struct Chosen {
     pub chosen_at: u64,
 }
 table!(Chosen, persistent, String, |row| row.app.clone());
+
+/// What the user answered to an app's `suggest`, until that app takes it:
+/// one for an app, kept as `Chosen` is and for as long.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Suggested {
+    pub app: String,
+    pub account: String,
+    /// It is one of the user's contacts (added then, or there already).
+    pub added: bool,
+    /// When (ms).
+    pub answered_at: u64,
+}
+table!(Suggested, persistent, String, |row| row.app.clone());
 
 /// For how long a choice waits for the app that asked. After that it is
 /// nothing: an app does not get, tomorrow, what the user chose today.
@@ -259,6 +274,10 @@ async fn load() -> Result<()> {
     let chosen = Table::<Chosen>::new().range(Page::first(pcp::page::MAX_PAGE)).await?;
     for row in chosen.nodes().filter(|row| now.saturating_sub(row.chosen_at) > CHOICE_GOOD_MS) {
         Table::<Chosen>::new().erase_if(&row.app, row).await?;
+    }
+    let suggested = Table::<Suggested>::new().range(Page::first(pcp::page::MAX_PAGE)).await?;
+    for row in suggested.nodes().filter(|row| now.saturating_sub(row.answered_at) > CHOICE_GOOD_MS) {
+        Table::<Suggested>::new().erase_if(&row.app, row).await?;
     }
     Ok(())
 }
@@ -536,7 +555,13 @@ fn asking(row: Asked) -> Asking {
 /// answered with at once: the user has to decide first. Nothing waits here.
 async fn ask_user(app: &str, what: &str, text: &str, sentence: &str) -> Result<Error> {
     let waiting = Table::<Asked>::new().range(Page::first(pcp::page::MAX_PAGE)).await?;
-    let id = match waiting.nodes().find(|row| row.app == app && row.what == what) {
+    let before = waiting.nodes().find(|row| row.app == app && row.what == what);
+    // (A suggestion is of ONE account: an app that suggests another while
+    // the first waits has the first taken back. One waits for an app.)
+    if let Some(row) = before.filter(|row| what == what::ADD && row.text != text) {
+        Table::<Asked>::new().erase(&row.id).await?;
+    }
+    let id = match before.filter(|row| what != what::ADD || row.text == text) {
         Some(row) => row.id.clone(),
         None => {
             let id = format!("{app}-{what}-{}", pcp::now_ms());
@@ -627,6 +652,28 @@ impl ApiHandler for Contacts {
             return Err(ask_user(&app, what::RESOLVE, text.trim(), &format!("whether {app} may look up names in your contacts is yours to decide")).await?);
         }
         resolve_text(&text).await
+    }
+
+    async fn suggest(&self, account: String, nickname: String, back: String) -> Result<bool> {
+        let app = other_app()?;
+        let Some(name) = account_name(&account) else {
+            return Err(Error::new("that is not a name an account can have"));
+        };
+        // What the user answered for this app, if they did: taken once,
+        // and only as the answer about the account it was about.
+        let answered = Table::<Suggested>::new();
+        if let Some(answer) = answered.get(&app).await? {
+            if answered.erase_if(&app, &answer).await? && answer.account == name && pcp::now_ms().saturating_sub(answer.answered_at) <= CHOICE_GOOD_MS {
+                if answer.added {
+                    return Ok(true);
+                }
+                return Err(Error::of(kind::DECLINED, format!("you did not add {name} to your contacts")));
+            }
+        }
+        // The nickname is an offer: one line, cut to what a nickname may be.
+        let nickname: String = nickname.trim().chars().filter(|c| !c.is_control()).take(api::MAX_NICKNAME).collect();
+        let back = if suggestion_back(&back) { back } else { String::new() };
+        Err(ask_user(&app, what::ADD, &format!("{name}\n{nickname}\n{back}"), &format!("adding {name} to your contacts is yours to decide")).await?)
     }
 
     async fn contacts(&self, page: Page) -> Result<Connection<Contact>> {
@@ -922,11 +969,63 @@ impl ApiHandler for Contacts {
         emit().requests_changed();
         host::dismiss(id).await
     }
+
+    async fn answer_suggestion(&self, id: String, add: bool, nickname: String) -> Result<Outcome> {
+        // As every decision: the user's, made in this app's own view.
+        mine()?;
+        loaded().await?;
+        let Some(row) = Table::<Asked>::new().get(&id).await?.filter(|row| row.what == what::ADD) else {
+            return Err(Error::new("that request is not waiting any more"));
+        };
+        let (account, _, back) = suggestion(&row.text);
+        let mut added = false;
+        if add {
+            // A contact already: it stays as the user has it, and the app
+            // is told what the user just saw and confirmed.
+            if Table::<Kept>::new().get(&account).await?.is_none() {
+                let kept = match clean(&account, &nickname, "") {
+                    Ok(kept) => kept,
+                    Err(outcome) => return Ok(outcome),
+                };
+                let mut names = BTreeSet::new();
+                to_ask(&kept, true, &mut names);
+                let exist = known(&names).await?;
+                let outcome = place(kept, true, &exist).await?;
+                // (A nickname that is taken, say: the request waits, and the user chooses another.)
+                if !outcome.done() {
+                    return Ok(outcome);
+                }
+                emit().contacts_changed();
+            }
+            added = true;
+        }
+        Batch::new().erase::<Asked>(&id).put(&Suggested { app: row.app.clone(), account, added, answered_at: pcp::now_ms() }).commit().await?;
+        emit().requests_changed();
+        host::dismiss(id.clone()).await?;
+        // (On a page of its own the host sends the person back to the app that asked; in the dock nobody navigates.)
+        if !back.is_empty() {
+            let asker = if row.origin.is_empty() { row.app } else { row.origin };
+            let _ = host::dismiss_to(id, asker, back).await;
+        }
+        Ok(Outcome::default())
+    }
+}
+
+/// A path of the asking app's site, and nothing that could name another.
+fn suggestion_back(back: &str) -> bool {
+    back.len() <= 512 && back.starts_with('/') && !back.starts_with("//") && !back.contains('\\') && !back.chars().any(char::is_control)
+}
+
+/// The account, the nickname offered and the way back of a `what::ADD` request's text.
+fn suggestion(text: &str) -> (String, String, String) {
+    let mut lines = text.splitn(3, '\n');
+    let mut next = || lines.next().unwrap_or_default().to_string();
+    (next(), next(), next())
 }
 
 psibase_client_plugin::export! {
     interfaces: [api::api::Tag, api::events::api::Tag],
-    tables: [Kept, Listed, Nick, Seen, Setting, Permission, Asked, Chosen],
+    tables: [Kept, Listed, Nick, Seen, Setting, Permission, Asked, Chosen, Suggested],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Contacts, &m.method, &m.body).await
     },

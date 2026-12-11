@@ -157,6 +157,11 @@ impl Host {
                         self.told.push(("dismiss".to_string(), String::new(), a.request));
                         Vec::new()
                     }
+                    "dismiss_to" => {
+                        let a: args::dismiss_to = psio::from_pssz(&envelope.body).unwrap();
+                        self.told.push(("dismiss_to".to_string(), format!("{}{}", a.asker, a.back), a.request));
+                        Vec::new()
+                    }
                     other => panic!("the plugin asked the host for {other}"),
                 };
                 broker::reply(plugin, envelope.request, OK, body);
@@ -622,6 +627,83 @@ fn another_app_gets_the_one_contact_the_user_picks_and_nothing_else() {
     host.view("choose", psio::to_pssz(&(id, "carol".to_string())));
     broker::advance(11 * 60_000);
     assert!(host.app("market", "pick", psio::to_pssz(&())).unwrap_err().starts_with("needs-user: "), "asked again, not answered with the old choice");
+}
+
+#[test]
+fn another_app_suggests_a_contact_and_the_user_adds_it_or_not_in_contacts_own_view() {
+    let mut host = Host::start();
+    assert!(host.add("bob", "Buddy", "").done());
+    host.events.clear();
+    let suggest = |account: &str, nickname: &str, back: &str| psio::to_pssz(&(account.to_string(), nickname.to_string(), back.to_string()));
+    let answer = |id: &str, add: bool, nickname: &str| psio::to_pssz(&(id.to_string(), add, nickname.to_string()));
+    assert!(host.call_on("invite", "invite/view", "suggest", suggest("carol", "Mom", "/")).is_err(), "a view asks its own app's plugin");
+    assert!(host.app("invite", "suggest", suggest("Not A Name!", "", "")).unwrap_err().contains("not a name an account can have"));
+
+    // The invite app suggests carol as "Mom": written down, Contacts' view is asked to the front, nothing is added.
+    let needs = host.app("invite", "suggest", suggest("carol", " Mom ", "/")).unwrap_err();
+    let asked = host.requests().pop().unwrap();
+    assert_eq!((asked.app.as_str(), asked.what.as_str(), asked.text.as_str()), ("invite", what::ADD, "carol\nMom\n/"));
+    assert_eq!(needs, format!("needs-user: contacts {}: adding carol to your contacts is yours to decide, in contacts", asked.id));
+    assert_eq!(host.told, [("present".to_string(), "add".to_string(), asked.id.clone())]);
+    assert!(host.contact("carol").is_none());
+    // The same again is the same request; another account takes its place (one waits for an app).
+    assert!(host.app("invite", "suggest", suggest("carol", "Mom", "/")).is_err());
+    assert_eq!(host.requests().len(), 1);
+    assert!(host.app("invite", "suggest", suggest("erin", "", "//evil.example")).is_err());
+    let other = host.requests();
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0].text, "erin\n\n", "a way back that is not a path of the asker's site is not kept");
+    assert!(host.app("invite", "suggest", suggest("carol", "Mom", "/")).is_err());
+    let asked = host.requests().pop().unwrap();
+
+    // Only Contacts' own view answers. A nickname that is another contact's leaves the request waiting.
+    host.told.clear();
+    assert!(host.app("invite", "answer_suggestion", answer(&asked.id, true, "Mom")).is_err());
+    assert!(host.told.is_empty() && host.contact("carol").is_none());
+    let taken: Outcome = psio::from_pssz(&host.view("answer_suggestion", answer(&asked.id, true, "buddy"))).unwrap();
+    assert_eq!(taken.problem, problem::NICKNAME_TAKEN);
+    assert_eq!(host.requests().len(), 1);
+    assert!(host.told.is_empty());
+    // The user changes the nickname and adds: a contact like any other, and the person is sent back.
+    let done: Outcome = psio::from_pssz(&host.view("answer_suggestion", answer(&asked.id, true, "Mum"))).unwrap();
+    assert!(done.done());
+    assert_eq!(host.contact("carol").map(|c| c.nickname), Some("Mum".to_string()));
+    assert_eq!(host.told, [("dismiss".to_string(), String::new(), asked.id.clone()), ("dismiss_to".to_string(), "invite/".to_string(), asked.id.clone())]);
+    assert!(host.requests().is_empty());
+    assert!(host.events("contacts_changed") >= 1);
+
+    // Another app does not get the answer; the invite app does, once, and only about that account.
+    assert!(host.app("market", "suggest", suggest("carol", "", "")).unwrap_err().starts_with("needs-user: "));
+    let added: bool = psio::from_pssz(&host.app("invite", "suggest", suggest("carol", "Mom", "/")).unwrap()).unwrap();
+    assert!(added);
+    // AN APP IS NEVER TOLD WITHOUT THE VIEW, not even that an account is a contact already: asked again.
+    assert!(host.app("invite", "suggest", suggest("carol", "Mom", "/")).unwrap_err().starts_with("needs-user: "));
+    assert!(host.app("invite", "suggest", suggest("bob", "", "")).unwrap_err().starts_with("needs-user: "));
+    // A contact already, confirmed in the view: it stays as the user has it, and the app is told it is one.
+    let id = host.requests().into_iter().find(|r| r.app == "invite").unwrap().id;
+    assert!(psio::from_pssz::<Outcome>(&host.view("answer_suggestion", answer(&id, true, "Somebody"))).unwrap().done());
+    assert_eq!(host.contact("bob").map(|c| c.nickname), Some("Buddy".to_string()));
+    assert!(psio::from_pssz::<bool>(&host.app("invite", "suggest", suggest("bob", "", "")).unwrap()).unwrap());
+
+    // "Not now": nothing is added, and the app is told the user said no.
+    assert!(host.app("invite", "suggest", suggest("erin", "E", "")).is_err());
+    let id = host.requests().into_iter().find(|r| r.app == "invite").unwrap().id;
+    assert!(psio::from_pssz::<Outcome>(&host.view("answer_suggestion", answer(&id, false, "E"))).unwrap().done());
+    assert!(host.contact("erin").is_none());
+    assert_eq!(host.app("invite", "suggest", suggest("erin", "E", "")).unwrap_err(), "declined: you did not add erin to your contacts");
+    // An answer about one account is not the answer about another, and an old one is nothing.
+    assert!(host.app("invite", "suggest", suggest("erin", "E", "")).is_err());
+    let id = host.requests().into_iter().find(|r| r.app == "invite").unwrap().id;
+    host.view("answer_suggestion", answer(&id, true, "E"));
+    assert!(host.app("invite", "suggest", suggest("carol", "", "")).unwrap_err().starts_with("needs-user: "), "erin's answer is not carol's");
+    let id = host.requests().into_iter().find(|r| r.app == "invite").unwrap().id;
+    host.view("answer_suggestion", answer(&id, true, ""));
+    broker::advance(11 * 60_000);
+    assert!(host.app("invite", "suggest", suggest("carol", "", "")).unwrap_err().starts_with("needs-user: "), "asked again, not answered with the old answer");
+    // A person who does not exist on the network cannot be added this way either.
+    assert!(host.app("market", "suggest", suggest("nobody", "", "")).is_err());
+    let id = host.requests().into_iter().find(|r| r.text.starts_with("nobody")).unwrap().id;
+    assert_eq!(psio::from_pssz::<Outcome>(&host.view("answer_suggestion", answer(&id, true, ""))).unwrap().problem, problem::NO_SUCH_ACCOUNT);
 }
 
 #[test]
