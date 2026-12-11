@@ -130,6 +130,16 @@ namespace psibase::tester::raw
    TESTER_NATIVE(commitStateWithDelta)
    void commitStateWithDelta(std::uint32_t chain, const char* ref, std::uint32_t refLen);
 
+   /// Asks that this program, if it does not end with success, leave
+   /// nothing of its own at `path`, the place of a database. When the
+   /// program has ended and its chains are closed, the directory is
+   /// removed if it was not there at this call; if it was, every entry
+   /// that was not in it at this call is removed. Call it before a chain
+   /// is opened there. A program that ends with success (its main returns
+   /// 0) leaves the place as it made it.
+   TESTER_NATIVE(removeOnFailure)
+   void removeOnFailure(const char* path, std::uint32_t pathLen);
+
 #undef TESTER_NATIVE
 
 }  // namespace psibase::tester::raw

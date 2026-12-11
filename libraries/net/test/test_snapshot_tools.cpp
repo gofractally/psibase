@@ -170,16 +170,14 @@ namespace
       std::string said;
    };
 
-   // `psibase NAME ARGS...`: the tool's wasm in a psitest process. Its
-   // exit status and what it wrote (both streams).
-   Ran tool(const std::filesystem::path&    scratch,
-            std::string_view                name,
-            const std::vector<std::string>& args)
+   // A program (wasm, or wasm as text) in a psitest process. Its exit
+   // status and what it wrote (both streams).
+   Ran program(const std::filesystem::path&    scratch,
+               const std::filesystem::path&    wasm,
+               const std::vector<std::string>& args)
    {
       static int runs = 0;
       const auto err  = scratch / ("run-" + std::to_string(++runs) + ".said");
-      const auto wasm = std::filesystem::path{PSIBASE_SNAPSHOT_TOOLS_DIR} /
-                        ("psibase-" + std::string{name} + ".wasm");
       REQUIRE(std::filesystem::exists(wasm));
       std::string command = "env -u PSITEST_TIMEOUT -u PSITEST_DEBUG_MODULE '" +
                             psitestExecutable() + "' '" + wasm.string() + "'";
@@ -191,6 +189,50 @@ namespace
       std::stringstream said;
       said << in.rdbuf();
       return {WIFEXITED(result) ? WEXITSTATUS(result) : -1, said.str()};
+   }
+
+   // `psibase NAME ARGS...`: the tool's wasm
+   Ran tool(const std::filesystem::path&    scratch,
+            std::string_view                name,
+            const std::vector<std::string>& args)
+   {
+      return program(scratch,
+                     std::filesystem::path{PSIBASE_SNAPSHOT_TOOLS_DIR} /
+                         ("psibase-" + std::string{name} + ".wasm"),
+                     args);
+   }
+
+   // A program for the tester, as text. It asks that `place` be left as it
+   // is found if the program fails (or does not ask), opens a chain there,
+   // which makes the database, and ends as `end` says.
+   std::string placeModule(const std::filesystem::path& place, bool asks, std::string_view end)
+   {
+      static const char digits[] = "0123456789abcdef";
+      const std::string path     = place.string();
+      std::string       data;
+      for (unsigned char c : path)
+      {
+         data += '\\';
+         data += digits[c >> 4];
+         data += digits[c & 15];
+      }
+      const auto  len = std::to_string(path.size());
+      std::string wat = R"((module
+  (import "psibase" "removeOnFailure" (func $undo (param i32 i32)))
+  (import "psibase" "openChain" (func $open (param i32 i32 i32 i64 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+  (memory (export "memory") 1)
+  ;; TesterDatabaseConfig: four sizes of 2^27
+  (data (i32.const 512) "\00\00\00\08\00\00\00\00\00\00\00\08\00\00\00\00\00\00\00\08\00\00\00\00\00\00\00\08\00\00\00\00")
+)";
+      wat += "  (data (i32.const 1024) \"" + data + "\")\n  (func (export \"_start\")\n";
+      if (asks)
+         wat += "    (call $undo (i32.const 1024) (i32.const " + len + "))\n";
+      // (oflags: creat; rights: read and write)
+      wat += "    (drop (call $open (i32.const 1024) (i32.const " + len +
+             ") (i32.const 1) (i64.const 66) (i32.const 512)))\n";
+      wat += "    " + std::string{end} + "))\n";
+      return wat;
    }
 
    std::vector<char> bytesOf(const std::filesystem::path& file)
@@ -363,6 +405,26 @@ namespace
    {
       return psio::to_hex(id.begin(), id.end());
    }
+
+   // The names of what is in a directory, in order
+   std::vector<std::string> entriesOf(const std::filesystem::path& dir)
+   {
+      std::vector<std::string> result;
+      for (const auto& entry : std::filesystem::directory_iterator{dir})
+         result.push_back(entry.path().filename().string());
+      std::sort(result.begin(), result.end());
+      return result;
+   }
+
+   // Whether the directory's database has the code row of a local service
+   bool hasLocalService(const std::filesystem::path& dir, std::string_view account)
+   {
+      SharedDatabase database{dir, sizes, storage::open_mode::read_only};
+      auto           writer = database.createWriter();
+      CodeRow        row{.codeNum = AccountNumber{account}};
+      return database.kvGetSubjective(*writer, DbId::nativeSubjective, psio::to_key(row.key()))
+          .has_value();
+   }
 }  // namespace
 
 TEST_CASE("the snapshot tools carry the reference of the head's delta", "[snapshot-tools]")
@@ -465,11 +527,18 @@ TEST_CASE("the snapshot tools carry the reference of the head's delta", "[snapsh
       const auto target = dir.path / name;
       const auto other  = (dir.path / (name + ".snapshot")).string();
       write(other, withFooter(bytes, checksum, signatures));
-      auto [status, said] = load(dir.path, target, other);
+      // (the directory is there before the load, with the local services:
+      // what the failed load adds to it is removed, and what was in it
+      // stays)
+      withLocalServices(target);
+      const auto before   = entriesOf(target);
+      auto [status, said] = tool(dir.path, "load-snapshot", {target.string(), other});
       INFO(said);
       CHECK(status == 1);
       CHECK_THAT(said, ContainsSubstring(text));
       CHECK(said.find("Snapshot successfully loaded") == std::string::npos);
+      CHECK(entriesOf(target) == before);
+      CHECK(hasLocalService(target, "x-http"));
       SharedDatabase database{target, sizes, storage::open_mode::read_only};
       CHECK(database.headBlockNum() == 0);
    };
@@ -529,6 +598,181 @@ TEST_CASE("the snapshot tools carry the reference of the head's delta", "[snapsh
       auto other = made.checksum;
       other.serviceRoot[0] ^= 1;
       refuse("another root", other, sign(other), "Snapshot checksum failed");
+   }
+}
+
+// A load that fails leaves nothing of its own in the place it was given:
+// a directory it made is removed, and from a directory that was there,
+// what it added. The twin of
+// a_failed_load_leaves_the_place_of_the_database_as_it_was_found in
+// rust/node/psinode/tests/snapshot.rs.
+//
+// A directory without a database is given its local services by the
+// tester, from the packages of the installation, before the tool reads its
+// file. Where the build has no packages the load of such a directory fails
+// there, and where it has them at the file: the place is left the same
+// way, and the test holds it to that either way. The case of a directory
+// that has the services is the same on every machine: it fails at the
+// file.
+TEST_CASE("a load that fails leaves the place of the database as it found it", "[snapshot-tools]")
+{
+   using Catch::Matchers::ContainsSubstring;
+   TEST_START(logger);
+   TempDir dir{"snapshot-tools"};
+   std::filesystem::create_directories(dir.path);
+   const auto key  = std::make_shared<OpenSSLProver>(verifierFor(KeyType::secp256k1));
+   const auto made = makeChain(dir.path / "a", key, true);
+   const auto file = dir.path / "a.snapshot";
+   {
+      auto [status, said] =
+          tool(dir.path, "create-snapshot", {(dir.path / "a").string(), file.string()});
+      INFO(said);
+      REQUIRE(status == 0);
+   }
+   // A file the loader refuses when it has read all of it: a root the
+   // rows do not have, under the producer's signature of that checksum
+   const auto refused = (dir.path / "refused.snapshot").string();
+   {
+      auto other = made.checksum;
+      other.serviceRoot[0] ^= 1;
+      snapshot::StateSignatureInfo info{other};
+      write(refused, withFooter(bytesOf(file), other,
+                                {{AccountNumber{"a"}, key->get(), key->prove(info, key->get())}}));
+   }
+   const std::string loaded = "Snapshot successfully loaded";
+   // No directory before: none after
+   {
+      const auto absent   = dir.path / "absent";
+      auto [status, said] = tool(dir.path, "load-snapshot", {absent.string(), refused});
+      INFO(said);
+      CHECK(status != 0);
+      CHECK(said.find(loaded) == std::string::npos);
+      CHECK(!std::filesystem::exists(absent));
+   }
+   // An empty directory before: there after, and empty
+   {
+      const auto empty = dir.path / "empty";
+      std::filesystem::create_directory(empty);
+      auto [status, said] = tool(dir.path, "load-snapshot", {empty.string(), refused});
+      INFO(said);
+      CHECK(status != 0);
+      CHECK(said.find(loaded) == std::string::npos);
+      CHECK(std::filesystem::is_directory(empty));
+      CHECK(entriesOf(empty).empty());
+   }
+   // A file that is not there, and no directory before: none after
+   {
+      const auto absent   = dir.path / "absent-too";
+      auto [status, said] = tool(dir.path, "load-snapshot",
+                                 {absent.string(), (dir.path / "no-such.snapshot").string()});
+      INFO(said);
+      CHECK(status != 0);
+      CHECK(!std::filesystem::exists(absent));
+   }
+   // A directory with a database before (the local services, no head) and
+   // a file of this test's beside it: both are there after, the database
+   // as it was, and nothing else
+   {
+      const auto there = dir.path / "there";
+      withLocalServices(there);
+      write(there / "kept.txt", {'k', 'e', 'p', 't'});
+      const auto before   = entriesOf(there);
+      auto [status, said] = tool(dir.path, "load-snapshot", {there.string(), refused});
+      INFO(said);
+      CHECK(status == 1);
+      CHECK_THAT(said, ContainsSubstring("Snapshot checksum failed"));
+      CHECK(entriesOf(there) == before);
+      CHECK(bytesOf(there / "kept.txt") == std::vector<char>{'k', 'e', 'p', 't'});
+      CHECK(hasLocalService(there, "x-http"));
+      {
+         SharedDatabase database{there, sizes, storage::open_mode::read_only};
+         CHECK(database.headBlockNum() == 0);
+      }
+      // A good file is then loaded into the same directory, and what the
+      // load adds stays
+      auto [again, saidAgain] = tool(dir.path, "load-snapshot", {there.string(), file.string()});
+      INFO(saidAgain);
+      CHECK(again == 0);
+      CHECK_THAT(saidAgain, ContainsSubstring(loaded));
+      CHECK(std::filesystem::exists(there / "kept.txt"));
+      SharedDatabase database{there, sizes, storage::open_mode::read_only};
+      CHECK(database.headBlockNum() == made.num);
+   }
+}
+
+// The tester's part of it (psibase.removeOnFailure), with programs that do
+// nothing but ask, open a chain at the place and end: what a program made
+// stays when it ends with success, and goes when it does not; a tester that
+// was not asked removes nothing.
+TEST_CASE("a program that asked leaves nothing of its own at a place when it fails",
+          "[snapshot-tools][tester]")
+{
+   TEST_START(logger);
+   TempDir dir{"snapshot-tools"};
+   std::filesystem::create_directories(dir.path);
+   int  n   = 0;
+   auto run = [&](const std::filesystem::path& place, bool asks, std::string_view end)
+   {
+      const auto module = dir.path / ("place-" + std::to_string(++n) + ".wat");
+      const auto text   = placeModule(place, asks, end);
+      write(module, {text.begin(), text.end()});
+      return program(dir.path, module, {});
+   };
+   const std::string_view fails = "(call $exit (i32.const 3))";
+   // It returns: the directory it made stays, with the database
+   {
+      const auto place    = dir.path / "returns";
+      auto [status, said] = run(place, true, "");
+      INFO(said);
+      CHECK(status == 0);
+      REQUIRE(std::filesystem::is_directory(place));
+      CHECK(!entriesOf(place).empty());
+   }
+   // It ends itself with 0: the same
+   {
+      const auto place    = dir.path / "exits-0";
+      auto [status, said] = run(place, true, "(call $exit (i32.const 0))");
+      INFO(said);
+      CHECK(status == 0);
+      REQUIRE(std::filesystem::is_directory(place));
+      CHECK(!entriesOf(place).empty());
+   }
+   // It ends itself with 3: its status is that, and the directory is gone
+   {
+      const auto place    = dir.path / "exits-3";
+      auto [status, said] = run(place, true, fails);
+      INFO(said);
+      CHECK(status == 3);
+      CHECK(!std::filesystem::exists(place));
+   }
+   // It traps
+   {
+      const auto place    = dir.path / "traps";
+      auto [status, said] = run(place, true, "unreachable");
+      INFO(said);
+      CHECK(status != 0);
+      CHECK(!std::filesystem::exists(place));
+   }
+   // A directory that was there, with a file: there after, with the file
+   // and nothing else
+   {
+      const auto place = dir.path / "was-there";
+      std::filesystem::create_directory(place);
+      write(place / "kept.txt", {'k', 'e', 'p', 't'});
+      auto [status, said] = run(place, true, fails);
+      INFO(said);
+      CHECK(status == 3);
+      CHECK(entriesOf(place) == std::vector<std::string>{"kept.txt"});
+      CHECK(bytesOf(place / "kept.txt") == std::vector<char>{'k', 'e', 'p', 't'});
+   }
+   // Not asked: nothing is removed
+   {
+      const auto place    = dir.path / "not-asked";
+      auto [status, said] = run(place, false, fails);
+      INFO(said);
+      CHECK(status == 3);
+      REQUIRE(std::filesystem::is_directory(place));
+      CHECK(!entriesOf(place).empty());
    }
 }
 
