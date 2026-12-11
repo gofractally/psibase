@@ -13,11 +13,11 @@ model apps of gofractally/psibase#2486.
 ```
 apps/btc-wallet/
   psibase.json          the manifest: account, site settings, what it depends on
-  profile.json          name, one line, category, links
+  profile.json          name, summary, category, links (member names are interim: the store owns the format)
   terms-of-service.md   draft terms
   appstore/
     listing.md          what the store shows
-    img/                icon and screenshots
+    img/                icon (a placeholder mark until the store's icon arrives) and screenshots
   site/                 the page (React, TypeScript; BDK in WebAssembly follows the coins)
     src/lib/bitcoin/      addresses, coins, fees, transactions, the Esplora client; unit tests beside each
     src/lib/keys-vault.ts the only way to a key: the vault
@@ -42,7 +42,7 @@ Node.js 22 first on PATH.
 ```
 
 `btc-wallet.app/` is deployed like any app folder
-(`examples/todo/README.md`, step 4): `psibase files upload`, then
+(`packages/user/Ipfs/APP.md`; `examples/todo/README.md`, step 4): `psibase files upload`, then
 `psibase files deploy`, as the account `btcwallet`. The chain needs the
 vault (`Vault`, in the default sets).
 
