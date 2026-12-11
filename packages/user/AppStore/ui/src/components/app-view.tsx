@@ -85,8 +85,11 @@ export const AppView = ({ page, address, user, busy, onAdd, onRemove, onSignIn, 
                                 In your dock <Check aria-hidden className="size-4" />
                             </span>
                             <span className="flex gap-2">
+                                {/* A PLAIN LINK, in the same place: in the dock the library hands it to the dock, which shows
+                                    the app in its frame (DOCK-APPS.md, 4). Never `target="_blank"`: that asks for a window
+                                    of its own, which an installed dock can only give by handing the person to the browser. */}
                                 <Button asChild className="h-11 rounded-full px-6">
-                                    <a href={address} target="_blank" rel="noopener" data-testid="open-app">
+                                    <a href={address} data-testid="open-app">
                                         Open
                                     </a>
                                 </Button>

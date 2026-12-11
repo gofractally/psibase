@@ -125,6 +125,7 @@ await step(a, `Add app: one transaction; the page then says "In your dock", with
     await a.page.waitForSelector('[data-testid="in-dock"]', { timeout: T });
     await until("the count", async () => (await words(a.page.locator('[data-testid="page-added"]'))).includes("Added by 1"));
     check((await a.page.getAttribute('[data-testid="open-app"]', "href")) === `${originOf(APP)}/`, "Open does not lead to the app");
+    check((await a.page.getAttribute('[data-testid="open-app"]', "target")) === null, "Open asks for a window of its own");
     await shot(a, "04-app-page-added");
 });
 
