@@ -58,6 +58,8 @@ import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { pwa } from "./pwa";
+// (The app store: what the dock makes of its answers. Who asks is below, "the store".)
+import { type DockApp, type StoreCard, DOCK_KEY, STORE_APP, cardsOf, categoriesOf, categoryLabel, dockOf, keepDock, keptDock, namedOf, pageOf, searchOf, storePage } from "./store";
 
 /**
  * The apps the dock may show and what each is called: the one list every client reads (the landing page, the
@@ -65,7 +67,7 @@ import { pwa } from "./pwa";
  * HAS is asked of the network (`readApps`).
  */
 const CANDIDATES: readonly Named[] = appsOf(names);
-type App = (typeof CANDIDATES)[number];
+type App = DockApp;
 
 const here = { protocol: location.protocol, host: location.host };
 /** The network's name, where it has one (asked of the supervisor once somebody is signed in). */
@@ -101,14 +103,28 @@ let device: string | undefined;
  */
 let apart: string | undefined;
 let desk: Desk = { open: [], routes: {} };
-/** The apps installed on this network, of the candidates. */
+/**
+ * THE DOCK'S APPS: the account's own, as the app store has them on chain (the apps the network pre-adds for
+ * everybody, less those the account removed, then those it added: README, decision 36). On a network without the
+ * store: the candidates the network has installed, as before.
+ */
 let apps: App[] = [];
 /** Whether the network has answered which apps it has (an empty list is then "none", not "not known yet"). */
 let appsRead = false;
+/** The candidates this network has a page for (the landing page's service says: `readApps`). */
+let installed: App[] = [];
+/** Whether this network has the app store: undefined until the network has said. */
+let storeOn: boolean | undefined;
+/** Whether the store has answered the account's apps since the dock started as it (until then `apps` is the device's copy, or the installed candidates). */
+let dockRead = false;
+/** Every app the store has named to the dock since it started as the account (cards of its list, featured, the account's own): they may be opened, in the dock or not. */
+const storeKnown = new Map<string, App>();
 /** The app in front; undefined: the desktop. */
 let active: string | undefined;
 /** Whether `app` is one of this network's apps the dock lists. The dock frames no other account's site, whatever its address names. */
-const isListed = (app: string) => apps.some((a) => a.app === app);
+const isListed = (app: string) => apps.some((a) => a.app === app) || installed.some((a) => a.app === app) || storeKnown.has(app) || (storeOn === true && app === STORE_APP);
+/** Whether `app` is in the account's dock (its own list: what the network's panel and the favourites are of). */
+const inDock = (app: string) => apps.some((a) => a.app === app);
 /** What the dock's frame may show: the network's apps, and "Account & keys" (desk.ts `KEYS_APP`), which is not one of them. */
 const mayShow = (app: string) => isListed(app) || app === KEYS_APP;
 /** An address that names an account that is not one of the dock's apps: said in a line, with no frame. */
@@ -165,7 +181,7 @@ const ownTab = (href: string) => {
 };
 
 const appOf = (name: string): Named | undefined =>
-    apps.find((a) => a.app === name) ?? CANDIDATES.find((a) => a.app === name) ?? (name === KEYS_APP ? { app: KEYS_APP, name: KEYS_NAME, about: "" } : undefined);
+    apps.find((a) => a.app === name) ?? storeKnown.get(name) ?? CANDIDATES.find((a) => a.app === name) ?? (name === STORE_APP ? { app: STORE_APP, name: "App Store", about: "" } : undefined) ?? (name === KEYS_APP ? { app: KEYS_APP, name: KEYS_NAME, about: "" } : undefined);
 
 // ---------------------------------------------------------------------
 // The apps of this network: asked of the landing page's own service
@@ -173,14 +189,15 @@ const appOf = (name: string): Named | undefined =>
 // OWN HOST (`/proxy/www/...`): a page does not ask another app's host
 // (gofractally/psibase#2328), and the node refuses one that does.
 
-const readApps = async (): Promise<App[]> => {
-    const fields = CANDIDATES.map((c, i) => ` a${i}: installed(account: "${c.app}")`).join("");
+const readApps = async (): Promise<{ installed: App[]; store: boolean }> => {
+    // (And whether this network has the app store, in the same question: one Home serves a network with it and one without.)
+    const fields = CANDIDATES.map((c, i) => ` a${i}: installed(account: "${c.app}")`).join("") + ` store: installed(account: "${STORE_APP}")`;
     const reply = await fetch("/proxy/www/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `query {${fields} }` });
     const answer = (await reply.json()) as { data?: Record<string, unknown> };
     // ONE QUESTION, and nothing is asked for that may not be there: `installed` says whether the account's site has
     // a front page, in `sites` or kept in Files (packages/user/Www/service). The dock does not probe an app's host
     // for its page: an app without one would answer 404, which a browser writes to its console as an error.
-    return CANDIDATES.filter((_, i) => answer.data?.[`a${i}`] === true);
+    return { installed: CANDIDATES.filter((_, i) => answer.data?.[`a${i}`] === true), store: answer.data?.store === true };
 };
 
 // ---------------------------------------------------------------------
@@ -339,17 +356,23 @@ const icons = readIcons(localStorage.getItem(ICONS_KEY));
 
 /** An app's own icon where its page told one; otherwise the first letter of its name on a colour made from its account. */
 const mark = (name: string, label: string, cls = "mark") => {
-    const icon = cls.startsWith("mark") ? icons[name] : undefined;
+    // (The listing's own picture, where the app has one in the store; else what its page told the dock.)
+    const icon = cls.startsWith("mark") ? (appOf(name) as App | undefined)?.icon ?? icons[name] : undefined;
+    const letter = () => {
+        let hue = 0;
+        for (const c of name) hue = (hue * 31 + c.charCodeAt(0)) % 360;
+        const made = el("span", { class: cls, "aria-hidden": "true" }, label.charAt(0).toUpperCase());
+        made.style.setProperty("--h", String(hue));
+        return made;
+    };
     if (icon) {
         const image = el("img", { class: `${cls} icon`, alt: "", "aria-hidden": "true" });
+        // (A picture that does not come is not left as a broken box: the letter stands in.)
+        image.addEventListener("error", () => image.replaceWith(letter()), { once: true });
         image.src = icon;
         return image;
     }
-    let hue = 0;
-    for (const c of name) hue = (hue * 31 + c.charCodeAt(0)) % 360;
-    const made = el("span", { class: cls, "aria-hidden": "true" }, label.charAt(0).toUpperCase());
-    made.style.setProperty("--h", String(hue));
-    return made;
+    return letter();
 };
 
 /** An account's name as the dock says it, everywhere it says one: the mark in front, whole. ONE FUNCTION. */
@@ -420,6 +443,165 @@ const draw = () => {
 let sought = "";
 const matches = (app: App, text: string) => !text || [app.name, app.about, app.app].some((part) => part.toLowerCase().includes(text));
 
+// ---------------------------------------------------------------------
+// THE STORE (README, decision 36). On a network that has the app store the
+// landing page is two things: THE ACCOUNT'S OWN APPS (its dock, as the
+// store has it on chain), each with Open; and under them THE STORE'S
+// LIST to find more in: the featured apps, the store's categories, and the
+// apps whose name starts with what is typed, each with its picture, its
+// name, its one line and Add (or Open, for one the account has). An app's
+// name there opens ITS PAGE IN THE STORE (the store's own page, in a frame
+// like any app's), where its description, pictures and Remove are.
+//
+// EVERYTHING IS ASKED OF THE STORE'S OWN CLIENT PLUGIN, on a channel the
+// dock opens as that app's view (`carry.ask`, decision 17): the dock holds
+// no token, asks no app's host as the account, and shows only what the
+// store itself answers. Add is the store's own action, sent by its plugin
+// as the account; the dock draws no question of its own about it.
+
+/** The store's categories (asked once), the one chosen ("": all), the featured apps, and the list as last answered. */
+let categories: string[] = [];
+let category = "";
+let featured: StoreCard[] = [];
+let listed: StoreCard[] | undefined;
+let listedMore = false;
+/** Why the store's list could not be read, in the dock's words; "" when it was. */
+let storeSaid = "";
+/** The app being added now (its button says so and takes no second press). */
+let adding: string | undefined;
+/** Only the newest question's answer is shown. */
+let listAsk = 0;
+let listSoon: ReturnType<typeof setTimeout> | undefined;
+
+const noteCards = (cards: readonly StoreCard[]) => {
+    for (const card of cards) {
+        const named = namedOf(card);
+        if (named) storeKnown.set(named.app, named);
+    }
+};
+
+/** The account's own apps, asked of the store. False: the store did not answer. */
+const readDock = async (): Promise<boolean> => {
+    const as = who;
+    if (!as || !carry || storeOn !== true) return false;
+    try {
+        const cards = cardsOf(await carry.ask(STORE_APP, "my_apps"));
+        if (who !== as) return false;
+        noteCards(cards);
+        apps = dockOf(cards, CANDIDATES, new Set(installed.map((a) => a.app)));
+        dockRead = true;
+        try {
+            localStorage.setItem(DOCK_KEY, keepDock(localStorage.getItem(DOCK_KEY), as, apps));
+        } catch {
+            // Not kept.
+        }
+        drawDesktop();
+        draw();
+        return true;
+    } catch (e) {
+        console.warn("home: the app store did not say which apps are yours:", e instanceof Error ? e.message : e);
+        return false;
+    }
+};
+/** The same, again a little later where the store did not answer (it is loaded with the first question): a few times, no more. */
+let dockTries = 0;
+const readDockSoon = () => {
+    const as = who;
+    void readDock().then((read) => {
+        if (read || who !== as || dockTries >= 4) return void (dockTries = 0);
+        setTimeout(() => who === as && readDockSoon(), 1500 * 2 ** dockTries++);
+    });
+};
+
+/** The store's list for what is chosen and typed, and (once) its categories and featured apps. */
+const readStore = () => {
+    const as = who;
+    if (!as || !carry || storeOn !== true) return;
+    const mine = ++listAsk;
+    const search = searchOf(sought);
+    void carry.ask(STORE_APP, "apps", { category, search, page: { first: 24, after: null, last: null, before: null } }).then(
+        (answer) => {
+            if (who !== as || mine !== listAsk) return;
+            const page = pageOf(answer);
+            noteCards(page.cards);
+            listed = page.cards;
+            listedMore = page.next !== undefined;
+            storeSaid = "";
+            drawStore();
+        },
+        (e: unknown) => {
+            if (who !== as || mine !== listAsk) return;
+            storeSaid = "The App Store could not be read just now.";
+            console.warn("home: the app store's list could not be read:", e instanceof Error ? e.message : e);
+            drawStore();
+        },
+    );
+    if (!categories.length) void carry.ask(STORE_APP, "categories").then((answer) => who === as && ((categories = categoriesOf(answer)), drawStore()), () => undefined);
+    void carry.ask(STORE_APP, "featured").then((answer) => who === as && ((featured = cardsOf(answer)), noteCards(featured), drawStore()), () => undefined);
+};
+
+/** Add: the store's own action, as the account. Where the store's plugin cannot send it from here, the app's page in the store is shown, which can. */
+const addApp = (app: string) => {
+    const as = who;
+    if (!as || !carry || adding || !isApp(app)) return;
+    adding = app;
+    drawStore();
+    void carry
+        .ask(STORE_APP, "add", { account: app })
+        .then(
+            () => readDock(),
+            (e: unknown) => {
+                console.warn("home: the app store did not add the app from here:", e instanceof Error ? e.message : e);
+                if (who === as) show(STORE_APP, storePage(app), true);
+            },
+        )
+        .finally(() => {
+            adding = undefined;
+            drawStore();
+        });
+};
+
+const storeRow = (card: StoreCard) => {
+    const mine = inDock(card.account);
+    const name = card.name || card.account;
+    return el(
+        "div",
+        { class: "app-row store-row", "data-store-app": card.account },
+        // (The row's words are the way to the app's page in the store.)
+        el(
+            "a",
+            { class: "store-about", href: address(STORE_APP, storePage(card.account)), "data-open": STORE_APP, "data-path": storePage(card.account), title: `${name} in the App Store` },
+            mark(card.account, name),
+            el("span", { class: "app-words" }, el("b", {}, name), ...(card.line ? [el("small", {}, card.line)] : [])),
+        ),
+        mine
+            ? el("a", { class: "app-open", href: address(card.account, desk.routes[card.account] ?? "/"), "data-open": card.account, "aria-label": `Open ${name}` }, "Open")
+            : el("button", { class: "app-open app-add", type: "button", "data-add": card.account, "aria-label": `Add ${name} to your apps`, ...(adding ? { disabled: "" } : {}) }, adding === card.account ? "Adding…" : "Add"),
+    );
+};
+
+const drawStore = () => {
+    const section = $("store");
+    const on = !!who && storeOn === true && !stray;
+    section.hidden = !on;
+    if (!on) return;
+    const searching = !!searchOf(sought) || !!category;
+    $("store-cats").replaceChildren(
+        ...(categories.length
+            ? [el("button", { class: `chip${category ? "" : " on"}`, type: "button", "data-cat": "", "aria-pressed": String(!category) }, "All"), ...categories.map((c) => el("button", { class: `chip${category === c ? " on" : ""}`, type: "button", "data-cat": c, "aria-pressed": String(category === c) }, categoryLabel(c)))]
+            : []),
+    );
+    // (Featured: the network's own choice, shown first while nothing is being looked for. Then the list, without them.)
+    const first = searching ? [] : featured;
+    const rest = (listed ?? []).filter((card) => !first.some((f) => f.account === card.account));
+    $("store-featured").replaceChildren(...first.map(storeRow));
+    $("store-featured-head").hidden = !first.length;
+    $("store-list").replaceChildren(...rest.map(storeRow));
+    const said = $("store-said");
+    said.textContent = storeSaid || (listed === undefined ? "…" : !rest.length && !first.length ? (searching ? "No app in the store matches." : "The store has no apps yet.") : listedMore ? "More apps are in the App Store." : "");
+    said.hidden = !said.textContent;
+};
+
 const drawApps = () => {
     const text = sought.trim().toLowerCase();
     const found = apps.filter((app) => matches(app, text));
@@ -434,15 +616,19 @@ const drawApps = () => {
             ),
         ),
     );
+    $("mine-head").hidden = storeOn !== true || !found.length || !!stray;
     const none = $("none");
-    none.hidden = !!found.length || !apps.length;
-    none.textContent = found.length || !apps.length ? "" : `No app matches "${sought.trim().slice(0, 40)}".`;
+    // (With the store below, "nothing of yours matches" is not the end of the search: the store's own list answers.)
+    const say = !found.length && !!apps.length && storeOn !== true;
+    none.hidden = !say;
+    none.textContent = say ? `No app matches "${sought.trim().slice(0, 40)}".` : "";
+    drawStore();
 };
 
 const drawDesktop = () => {
     $("hello").textContent = who ? `Welcome to ${networkLabel()}` : "";
-    $("lead").textContent = !who ? "" : apps.length ? "Pick somewhere to start." : appsRead ? "This network has no apps yet." : "";
-    $("find-row").hidden = !who || !apps.length || !!stray;
+    $("lead").textContent = !who ? "" : apps.length ? "Pick somewhere to start." : appsRead && (storeOn !== true || dockRead) ? (storeOn === true ? "You have no apps yet. Add one from the App Store below." : "This network has no apps yet.") : "";
+    $("find-row").hidden = !who || (!apps.length && storeOn !== true) || !!stray;
     // AN ADDRESS THAT NAMES AN ACCOUNT THAT IS NOT ONE OF THE APPS HERE: said, with a link to a tab of its own. Its
     // site is not shown in this page and is told nothing.
     if (who && stray)
@@ -455,6 +641,10 @@ const drawDesktop = () => {
 $<HTMLInputElement>("find").addEventListener("input", (event) => {
     sought = (event.target as HTMLInputElement).value;
     drawApps();
+    // (The store is asked once the typing rests.)
+    if (storeOn !== true) return;
+    clearTimeout(listSoon);
+    listSoon = setTimeout(readStore, 250);
 });
 
 // ---------------------------------------------------------------------
@@ -745,7 +935,9 @@ const netPanel = (): (Node | string)[] => {
                     el("button", { class: "star", type: "button", "data-star": app.app, "aria-pressed": String(starred), "aria-label": starred ? `${app.name}: take out of your favourites` : `${app.name}: add to your favourites`, title: starred ? "A favourite" : "Add to favourites" }, starred ? "★" : "☆"),
                 );
             }),
-            ...(apps.length ? [] : [el("p", { class: "said" }, appsRead ? "This network has no apps yet." : "…")]),
+            ...(apps.length ? [] : [el("p", { class: "said" }, appsRead ? (storeOn === true ? "You have no apps yet." : "This network has no apps yet.") : "…")]),
+            // (These are the account's own apps. More are in the store: its own page, like any app's.)
+            ...(storeOn === true ? [el("div", { class: "rule" }), el("button", { class: `item${active === STORE_APP ? " on" : ""}`, type: "button", id: "net-store", "data-open": STORE_APP, "data-path": "/", title: "Find apps and add them" }, el("span", { class: "mark plain", "aria-hidden": "true" }, "＋"), el("span", { class: "name" }, "Get more apps"))] : []),
         ];
     if (view === "about")
         return [
@@ -1020,7 +1212,7 @@ document.addEventListener("keydown", (event) => {
 
 document.addEventListener("click", (event) => {
     const target = event.target as Element;
-    const t = target.closest<HTMLElement>("[data-open],[data-do],[data-switch],[data-continue],[data-star]");
+    const t = target.closest<HTMLElement>("[data-open],[data-do],[data-switch],[data-continue],[data-star],[data-add],[data-cat]");
     // (A press anywhere else than in what the bar opened closes it.)
     if (!t) return void (panel && !target.closest(".panel") && closePanel());
     // THE ONE PRESS that enters this device's supervisor as the account (the dock's note, `apart`): a round at the
@@ -1041,6 +1233,13 @@ document.addEventListener("click", (event) => {
         endWelcome();
         if (active) dropWelcomePage(active);
         return show(t.dataset.open, t.dataset.path, true);
+    }
+    // THE STORE, on the landing page: Add (the store's own action, as the account), and one of its categories.
+    if (t.dataset.add) return addApp(t.dataset.add);
+    if (t.dataset.cat !== undefined) {
+        category = categories.includes(t.dataset.cat) ? t.dataset.cat : "";
+        drawStore();
+        return readStore();
     }
     // THE STAR beside an app, in the list of every app: the account's favourites, kept on this device.
     if (t.dataset.star) {
@@ -1498,6 +1697,16 @@ const start = (account_: string | null) => {
     active = undefined;
     stray = undefined;
     pending = undefined;
+    // (The dock's list is the account's own: nothing of the last account's stays.)
+    dockRead = false;
+    storeKnown.clear();
+    featured = [];
+    listed = undefined;
+    listedMore = false;
+    storeSaid = "";
+    category = "";
+    adding = undefined;
+    listAsk++;
     who = account_;
     // (What the supervisor's frame said was said of the dock as it was: it is asked again, below.)
     device = undefined;
@@ -1528,6 +1737,8 @@ const start = (account_: string | null) => {
         // (The account paid for a transaction, or its balance moved: the bar's figures are asked for again.)
         carry.on(FUEL_APP, "billed", readSoon);
         carry.on(WALLET_APP, "balance_changed", readSoon);
+        // (The account added or removed an app, here or in the store's own page: its dock is asked for again.)
+        carry.on(STORE_APP, "changed", () => void readDock().then(() => drawStore()));
     }
     // WHO THIS DEVICE'S SUPERVISOR SAYS THE DOCK IS: asked now, before any app's page is told anything.
     carry.askDevice();
@@ -1543,9 +1754,20 @@ const start = (account_: string | null) => {
     const at = parse(location.pathname, location.search, location.hash);
     if (at) show(at.app, at.path, false);
     const as = who;
-    const known = (found: App[]) => {
+    const known = (found: { installed: App[]; store: boolean } | undefined) => {
         if (who !== as) return;
-        apps = found;
+        if (found) {
+            installed = found.installed;
+            storeOn = found.store;
+        }
+        // THE DOCK'S LIST. With the store: the account's own apps as the store has them, asked now; UNTIL IT ANSWERS,
+        // the device's copy of its last answer for this account, or (a first visit) the apps the network has
+        // installed, so that the page is never held up by the store. Without the store: the installed apps.
+        if (storeOn === true && !dockRead) {
+            apps = (who ? keptDock(localStorage.getItem(DOCK_KEY), who) : undefined)?.filter((app) => installed.some((a) => a.app === app.app) || app.icon !== undefined || app.app === STORE_APP) ?? installed;
+            readDockSoon();
+            readStore();
+        } else if (storeOn !== true) apps = installed;
         appsRead = true;
         // WHAT WAS KEPT FROM BEFORE is held to the list too: an app that is not one of the network's is not kept open.
         desk.open = desk.open.filter(mayShow);
@@ -1581,10 +1803,11 @@ const start = (account_: string | null) => {
         if (desk.welcome && !wanted && location.pathname === "/") stepWelcome();
         void readFigures();
     };
-    if (appsRead) return known(apps);
+    // (Which apps the network has is the network's, not the account's: asked once. Whose dock it is, each time.)
+    if (appsRead) return known(undefined);
     void readApps().then(known, (e: unknown) => {
         console.warn("home: the network's apps could not be read:", e instanceof Error ? e.message : e);
-        known([]);
+        known({ installed: [], store: false });
     });
 };
 

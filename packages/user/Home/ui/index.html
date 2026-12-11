@@ -65,8 +65,21 @@
                     <span aria-hidden="true">⌕</span>
                     <input id="find" type="search" placeholder="Search apps" aria-label="Search apps" autocomplete="off" spellcheck="false" />
                 </label>
+                <h2 id="mine-head" class="list-head" hidden>Your apps</h2>
                 <div id="tiles"></div>
                 <p id="none" hidden></p>
+                <!-- THE APP STORE's own list, to find more in (main.ts, "the store"): only on a network that has the store. -->
+                <section id="store" hidden aria-labelledby="store-head">
+                    <div class="list-head-row">
+                        <h2 id="store-head" class="list-head">App Store</h2>
+                        <a id="store-all" class="link" href="/@appstore/" data-open="appstore" data-path="/">See all</a>
+                    </div>
+                    <div id="store-cats" role="group" aria-label="Categories"></div>
+                    <h3 id="store-featured-head" class="list-sub" hidden>Featured</h3>
+                    <div id="store-featured" class="rows-card"></div>
+                    <div id="store-list" class="rows-card"></div>
+                    <p id="store-said" hidden></p>
+                </section>
             </section>
             <div id="note" hidden></div>
             <!-- Another app's own page, put on top of the app that asked (main.ts, "asking"). The dock draws the frame around it and nothing inside it. -->

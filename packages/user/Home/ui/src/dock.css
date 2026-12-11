@@ -203,6 +203,32 @@ h1 { font-size: 26px; margin: 0 0 18px; }
 .app-open { flex: none; padding: 5px 14px; border-radius: 999px; background: var(--hi); color: var(--acc); font-weight: 600; }
 .app-row:hover .app-open { background: var(--track); }
 #none { color: var(--dim); margin: 14px 2px; }
+/* The account's own apps, and under them the store's list (main.ts, "the store"). */
+.list-head { margin: 0 2px 8px; font-size: 13px; font-weight: 600; color: var(--dim); letter-spacing: 0.02em; text-transform: uppercase; }
+.list-sub { margin: 0 2px 8px; font-size: 13px; font-weight: 600; color: var(--dim); }
+#store { margin-top: 28px; }
+.list-head-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+#store-all { color: var(--acc); text-decoration: none; font-weight: 600; padding: 4px 2px; }
+#store-cats { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+#store-cats:empty { display: none; }
+.chip { min-height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--text); font: inherit; font-size: 13.5px; cursor: pointer; }
+.chip:hover { background: var(--hi); }
+.chip.on { background: var(--acc); border-color: var(--acc); color: #fff; }
+.chip:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+.rows-card { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow: hidden; margin-bottom: 14px; }
+.rows-card:empty { display: none; }
+.store-row { padding: 0 12px 0 0; }
+.store-about { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 8px 0 8px 12px; color: inherit; text-decoration: none; }
+.store-about:focus-visible, .store-row .app-open:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+.store-row .app-open { border: 0; font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
+.app-add { background: var(--acc); color: #fff; }
+.store-row:hover .app-add { background: var(--acc); }
+.app-add[disabled] { opacity: 0.6; cursor: default; }
+#store-said { color: var(--dim); margin: 4px 2px 14px; }
+body[data-width="narrow"] .list-head, body[data-width="narrow"] .list-sub { font-size: 13px; }
+body[data-width="narrow"] .chip { min-height: 44px; padding: 0 16px; font-size: 15px; }
+body[data-width="narrow"] .store-about { min-height: 64px; }
+body[data-width="narrow"] #store-all { min-height: 44px; display: inline-grid; place-items: center; }
 body[data-width="narrow"] #find-row { min-height: 44px; }
 body[data-width="narrow"] #find { height: 44px; font-size: 17px; }
 body[data-width="narrow"] .app-row { min-height: 64px; }
