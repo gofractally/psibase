@@ -1,4 +1,4 @@
-//! The interface of Favor's client plugin (`favor`'s `/client-plugin.wasm`).
+//! The interface of Favor's client plugin (`favor`'s `/client/client-plugin.wasm`).
 //!
 //! A FAVOR is a non-binding accounting of good will or favors done; favors
 //! should balance out. Nothing here is a claim on anybody: it is a record

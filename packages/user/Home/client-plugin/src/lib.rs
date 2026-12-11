@@ -1,4 +1,4 @@
-//! The dock's client plugin: `home`'s `/client-plugin.wasm`.
+//! The dock's client plugin: `home`'s `/client/client-plugin.wasm`.
 //!
 //! One file: the dock's settings for the signed-in account, in the
 //! account's own files at `@<user>/apps/home/preferences`. The plugin

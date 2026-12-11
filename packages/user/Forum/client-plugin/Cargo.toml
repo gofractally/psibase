@@ -1,6 +1,6 @@
 [package]
 name = "forum-client-plugin"
-description = "Forum's client plugin (/client-plugin.wasm): reads, commands, compressed post bodies, read marks and drafts on the device"
+description = "Forum's client plugin (/client/client-plugin.wasm): reads, commands, compressed post bodies, read marks and drafts on the device"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

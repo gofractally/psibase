@@ -1,4 +1,4 @@
-//! The invite service's client plugin: `invite`'s `/client-plugin.wasm`.
+//! The invite service's client plugin: `invite`'s `/client/client-plugin.wasm`.
 //!
 //! What it reads it asks of the node when it is wanted (the invite
 //! service's queries). What it adds to a transaction are actions of the

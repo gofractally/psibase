@@ -1,4 +1,4 @@
-//! The interface of Forum's client plugin (`forum`'s `/client-plugin.wasm`).
+//! The interface of Forum's client plugin (`forum`'s `/client/client-plugin.wasm`).
 //!
 //! The plugin's API is the UI: a view draws what these calls return and
 //! sends what the user does, and holds no logic of its own. Every list

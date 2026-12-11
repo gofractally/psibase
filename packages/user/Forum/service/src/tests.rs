@@ -279,7 +279,7 @@ fn the_query_service_answers_pql_and_nothing_else(chain: psibase::Chain) -> Resu
     // The site is kept in Files (the folder `site` of the forum's files),
     // not in `sites`: the query service serves the page, the client
     // plugin and the terminal view from there.
-    for file in ["/index.html", "/client-plugin.wasm", "/cli.view.wasm"] {
+    for file in ["/index.html", "/client/client-plugin.wasm", "/cli/cli.wasm"] {
         // Files keeps them compressed, so they are asked for as a browser asks.
         let reply = chain.http(&HttpRequest {
             host: "forum.psibase.io".into(),

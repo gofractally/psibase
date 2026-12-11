@@ -8,8 +8,8 @@ publish.workspace = true
 
 [package.metadata.psibase]
 server = "r-forum"
-# The site (the page, ../ui; the client plugin, `/client-plugin.wasm`, and
-# the terminal view, `/cli.view.wasm`, which the build puts in
+# The site (the page, ../ui; the client plugin, `/client/client-plugin.wasm`, and
+# the terminal view, `/cli/cli.wasm`, which the build puts in
 # ../client-plugin/dist) is kept in Files: the folder `site` of this
 # account's files in `ipfs`, which the query service serves (`serve_site`).
 site-store = "files"

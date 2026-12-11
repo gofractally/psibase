@@ -1,6 +1,6 @@
 [package]
 name = "favor-cli-view"
-description = "Favor on a terminal (cli.view.wasm): the people you have a tie with, what was recorded, extending good will and recording favors"
+description = "Favor on a terminal (cli/cli.wasm): the people you have a tie with, what was recorded, extending good will and recording favors"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

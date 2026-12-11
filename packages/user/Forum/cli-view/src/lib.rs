@@ -1,4 +1,4 @@
-//! Forum on a terminal: `forum`'s `/cli.view.wasm`.
+//! Forum on a terminal: `forum`'s `/cli/cli.wasm`.
 //!
 //! A view holds no logic: it shows pages of what the client plugin
 //! answers, asks for the next page with the cursor it was given, asks

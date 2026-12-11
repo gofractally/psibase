@@ -1,4 +1,4 @@
-//! The app store's client plugin (`/client-plugin.wasm`): the store's
+//! The app store's client plugin (`/client/client-plugin.wasm`): the store's
 //! logic on the person's own device. The page is a view of it.
 //!
 //! It reads the store's own query service (the host attaches the

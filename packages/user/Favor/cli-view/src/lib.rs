@@ -1,4 +1,4 @@
-//! Favor on a terminal: `favor`'s `/cli.view.wasm`, which `clpsi` runs.
+//! Favor on a terminal: `favor`'s `/cli/cli.wasm`, which `clpsi` runs.
 //!
 //! A favor is a non-binding accounting of good will or favors done; favors
 //! should balance out. The screens: the people the signed-in account has a

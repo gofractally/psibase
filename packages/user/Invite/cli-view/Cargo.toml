@@ -1,6 +1,6 @@
 [package]
 name = "invite-cli-view"
-description = "The invite app's terminal view (cli.view.wasm): the gift invites you made, making one and its link, cancelling and taking back"
+description = "The invite app's terminal view (cli/cli.wasm): the gift invites you made, making one and its link, cancelling and taking back"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

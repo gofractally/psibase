@@ -1,6 +1,6 @@
 [package]
 name = "home-client-plugin"
-description = "The dock's client plugin (/client-plugin.wasm): the dock's settings file in the user's own files, through the Files app's plugin"
+description = "The dock's client plugin (/client/client-plugin.wasm): the dock's settings file in the user's own files, through the Files app's plugin"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

@@ -1,4 +1,4 @@
-//! Forum's client plugin: `forum`'s `/client-plugin.wasm`.
+//! Forum's client plugin: `forum`'s `/client/client-plugin.wasm`.
 //!
 //! The app's whole client side, the same bytes under any client. A view
 //! draws what these calls return and sends what the user does.

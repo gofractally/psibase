@@ -12,8 +12,8 @@ terminal view and its page are all on chain.
 | --- | --- | --- |
 | `favor` | `service/` | The record and its actions. |
 | `favor+1` | `query-service/` | The queries (pql only) and the site. |
-| `/client-plugin.wasm` | `client-plugin/` (interface in `client-plugin/api/`) | The app's API for its own views. |
-| `/cli.view.wasm` | `cli-view/` | The terminal view (`clpsi`, and the web terminal). |
+| `/client/client-plugin.wasm` | `client-plugin/` (interface in `client-plugin/api/`) | The app's API for its own views. |
+| `/cli/cli.wasm` | `cli-view/` | The terminal view (`clpsi`, and the web terminal). |
 | the page | `ui/` | The web view, over the client plugin (see "The page"). |
 
 ## The model
@@ -259,7 +259,7 @@ account's changed by a command made here, so read again what is shown.
 
 ## The terminal view
 
-`clpsi` opens the app's `/cli.view.wasm`; the web terminal runs the same
+`clpsi` opens the app's `/cli/cli.wasm`; the web terminal runs the same
 file. It is a view of the client plugin and nothing else.
 
 | Screen | Keys |
@@ -374,9 +374,9 @@ does the same and copies both into `client-plugin/dist/`):
 ```sh
 cargo build -r --target wasm32-wasip1 -p favor-client-plugin
 cargo build -r --target wasm32-unknown-unknown -p favor-cli-view
-mkdir -p Favor/client-plugin/dist
-cp $CARGO_TARGET_DIR/wasm32-wasip1/release/favor_client_plugin.wasm Favor/client-plugin/dist/client-plugin.wasm
-cp $CARGO_TARGET_DIR/wasm32-unknown-unknown/release/favor_cli_view.wasm Favor/client-plugin/dist/cli.view.wasm
+mkdir -p Favor/client-plugin/dist/client Favor/client-plugin/dist/cli
+cp $CARGO_TARGET_DIR/wasm32-wasip1/release/favor_client_plugin.wasm Favor/client-plugin/dist/client/client-plugin.wasm
+cp $CARGO_TARGET_DIR/wasm32-unknown-unknown/release/favor_cli_view.wasm Favor/client-plugin/dist/cli/cli.wasm
 ```
 
 The package (builds `favor.wasm` and `r-favor.wasm`, and takes the page from

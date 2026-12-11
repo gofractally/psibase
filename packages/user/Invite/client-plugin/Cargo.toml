@@ -1,6 +1,6 @@
 [package]
 name = "invite-client-plugin"
-description = "The invite service's client plugin (/client-plugin.wasm)"
+description = "The invite service's client plugin (/client/client-plugin.wasm)"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

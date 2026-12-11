@@ -1,4 +1,4 @@
-// Favor's page: a view of Favor's client plugin (/client-plugin.wasm).
+// Favor's page: a view of Favor's client plugin (/client/client-plugin.wasm).
 //
 // PEOPLE-CENTRED. It opens on the people you have a tie with, in every
 // denomination at once: a denomination is a label on a figure, never a

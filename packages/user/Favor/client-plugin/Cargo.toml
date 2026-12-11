@@ -1,6 +1,6 @@
 [package]
 name = "favor-client-plugin"
-description = "Favor's client plugin (/client-plugin.wasm): the people you have a tie with, what was recorded, and recording a favor"
+description = "Favor's client plugin (/client/client-plugin.wasm): the people you have a tie with, what was recorded, and recording a favor"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

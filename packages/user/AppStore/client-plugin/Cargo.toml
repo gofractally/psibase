@@ -1,6 +1,6 @@
 [package]
 name = "appstore-client-plugin"
-description = "The app store's client plugin (/client-plugin.wasm): the listed apps, an app's page, adding and removing an app"
+description = "The app store's client plugin (/client/client-plugin.wasm): the listed apps, an app's page, adding and removing an app"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

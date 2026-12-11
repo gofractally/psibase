@@ -12,7 +12,7 @@ const appDirectory = path.resolve(__dirname);
 verifyViteCache(appDirectory);
 
 // The Forum page: a view of the forum app's client plugin
-// (/client-plugin.wasm), drawn with the shared UI.
+// (/client/client-plugin.wasm), drawn with the shared UI.
 export default defineConfig((config) => ({
     plugins: [
         createSharedViteConfig({

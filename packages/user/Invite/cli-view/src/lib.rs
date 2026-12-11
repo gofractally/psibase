@@ -1,4 +1,4 @@
-//! The invite app on a terminal: `invite`'s `/cli.view.wasm`.
+//! The invite app on a terminal: `invite`'s `/cli/cli.wasm`.
 //!
 //! A GIFT INVITE is a link that makes one new account, which starts with
 //! fuel and a welcome gift its inviter paid for; the inviter's good will

@@ -1,4 +1,4 @@
-//! Favor's client plugin: `favor`'s `/client-plugin.wasm`.
+//! Favor's client plugin: `favor`'s `/client/client-plugin.wasm`.
 //!
 //! A favor is a non-binding accounting of good will or favors done; favors
 //! should balance out. This plugin is how Favor's own views (the page and

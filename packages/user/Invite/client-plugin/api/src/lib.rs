@@ -1,5 +1,5 @@
 //! The interface of the invite service's client plugin (`invite`'s
-//! `/client-plugin.wasm`).
+//! `/client/client-plugin.wasm`).
 //!
 //! A GIFT INVITE is a link that makes one new account, which starts with
 //! fuel and a welcome gift its inviter paid for. The inviter's good will

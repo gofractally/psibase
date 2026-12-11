@@ -1,6 +1,6 @@
 [package]
 name = "forum-cli-view"
-description = "Forum on a terminal (cli.view.wasm): what clpsi shows of the forum client plugin"
+description = "Forum on a terminal (cli/cli.wasm): what clpsi shows of the forum client plugin"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

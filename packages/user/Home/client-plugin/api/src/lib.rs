@@ -1,5 +1,5 @@
 //! The interface of the dock's client plugin (`home`'s
-//! `/client-plugin.wasm`).
+//! `/client/client-plugin.wasm`).
 //!
 //! The dock keeps ONE thing for an account: its settings (how things
 //! look, the favourites), as every app keeps its settings: a file in the

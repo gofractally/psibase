@@ -1997,7 +1997,7 @@ Known shortcuts and gaps in the prototype:
 
 - **Forum's terminal view (a candidate on `claude/forum`, 10 December 2026; not on head, not
   yet run under `clpsi` against a node).** `packages/user/Forum/cli-view`, built as
-  `/cli.view.wasm` beside Forum's client plugin (`CLI_VIEW_APPS`). It calls only
+  `/cli/cli.wasm` beside Forum's client plugin (`CLI_VIEW_APPS`). It calls only
   `forum-client-api`: the directory, the user's communities and invitations, a community's
   front page (for a members-only community seen from outside: its name, description, member
   count and how to join, and no topic is asked for), topics, a topic's posts, likes, members,

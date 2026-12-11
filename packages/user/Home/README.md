@@ -784,7 +784,7 @@ opened in the dock; every request counted at the wire, medians of three).
   `assets/`, or `?v=<its id>`) with `max-age=31536000, immutable`, as
   `sites` always did (`Ipfs/query-service/src/site.rs`, the same rule in
   the same words). The page that names them, and a plugin's
-  `client-plugin.wasm`, are still asked about each time (ETag, 304).
+  `client/client-plugin.wasm`, are still asked about each time (ETag, 304).
 - **Home itself gains little on the wire** (its scripts were already kept
   forever by `sites`): the worker takes away the page's and the opener's
   own requests and adds the check for a new build. What it gives is the
