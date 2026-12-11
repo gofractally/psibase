@@ -650,6 +650,15 @@ pub fn validate_block_signature(
         return Err(Error::msg("Invalid producer for block"));
     };
     prover.prove(&BlockSignatureInfo::new(&info.blockId).data, &claim)?;
+    log::debug!(
+        target: "block",
+        "{}: the producer's signature verifies: {} bytes, held to the claim of {} (service {:?}, {} bytes)",
+        block_text(&info.header, &info.blockId),
+        signature.len(),
+        info.header.producer,
+        claim.service.to_string(),
+        claim.rawData.len()
+    );
     Ok(claim)
 }
 
@@ -2445,6 +2454,7 @@ impl ForkDb {
             let quiet = link_suffices(prev, &state.info);
             if !self.signature_settled.contains(&id) {
                 if next_stands_for_this && quiet {
+                    log::debug!(target: "block", "{}: the producer's signature is not verified: the settled block that builds on it stands for it", block_text(&state.info.header, &id));
                     stood_for.push(id);
                 } else {
                     let signature = &self.blocks[&id].block.signature;
@@ -2497,6 +2507,7 @@ impl ForkDb {
             let quiet = link_suffices(prev, &state.info);
             if !self.signature_settled.contains(id) {
                 if quiet && stood_for_by_a_child.contains(id) {
+                    log::debug!(target: "block", "{}: the producer's signature is not verified: the settled block that builds on it stands for it", block_text(&state.info.header, id));
                     self.signatures_by_link += 1;
                 } else {
                     let signature = &self.blocks[id].block.signature;
