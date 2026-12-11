@@ -8,10 +8,10 @@ pub mod service {
     use crate::AccountNumber;
 
     /// The sender lists itself as an app, or brings its listing up to
-    /// date: `folder` is the deployed folder (a path of its files),
-    /// `site` that folder's sub-folder that is the sender's site now.
+    /// date: `folder` is where its listing is in its files (`/site` for a
+    /// deployed app folder). The sender must have a site.
     #[action]
-    fn list(folder: String, site: String, name: String, line: String, category: String) {
+    fn list(folder: String, name: String, line: String, category: String) {
         unimplemented!()
     }
 

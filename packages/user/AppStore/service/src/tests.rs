@@ -16,8 +16,8 @@ const ABOUT: &str = "# To do\n\nA list of things to do.\n\n- private\n- small\n"
 const ICON: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 120 120\"><rect width=\"120\" height=\"120\" fill=\"#06c\"/></svg>";
 const BAD_ICON: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n not really";
-const MANIFEST: &str = r#"{"name":"To do","site":{"folder":"site"},"dependencies":{"tokens":{"reason":"it moves tokens"},"other":{}}}"#;
-const PROFILE: &str = r#"{"name":"To do","line":"A list","category":"productivity","links":{"source":"https://example.org/todo"}}"#;
+const MANIFEST: &str = r#"{"account":"todo","site":{},"dependencies":{"tokens":{"reason":"it moves tokens"},"other":{}}}"#;
+const PROFILE: &str = r#"{"name":"To do","summary":"A list","category":"productivity","links":{"source":"https://example.org/todo"}}"#;
 const TERMS: &str = "# Terms\n\nBe kind. <script>alert(1)</script>\n";
 
 /// Why a pushed action failed, in the service's words; "" if it did not.
@@ -57,7 +57,7 @@ fn deploy(chain: &Chain, app: AccountNumber, path: &str, page: &str, listing: bo
     let mut files: Vec<(&str, &[u8])> = vec![("site/index.html", page.as_bytes())];
     if listing {
         files.extend([
-            ("app.json", MANIFEST.as_bytes()),
+            ("psibase.json", MANIFEST.as_bytes()),
             ("profile.json", PROFILE.as_bytes()),
             ("appstore/listing.md", ABOUT.as_bytes()),
             ("terms-of-service.md", TERMS.as_bytes()),
@@ -67,15 +67,15 @@ fn deploy(chain: &Chain, app: AccountNumber, path: &str, page: &str, listing: bo
             ("appstore/img/screenshot-4.png", PNG),
         ]);
     } else {
-        files.push(("app.json", br#"{"name":"Bare"}"#));
+        files.push(("psibase.json", br#"{"account":"bare"}"#));
     }
     let id = upload(chain, app, path, &files);
-    ipfs::Wrapper::push_from(chain, app).deploy(path.into(), Vec::new(), Some("site".into())).get().unwrap();
+    ipfs::Wrapper::push_from(chain, app).deploy(path.into(), Vec::new(), true).get().unwrap();
     id
 }
 
 fn list(chain: &Chain, app: AccountNumber, folder: &str, name: &str, category: &str) -> String {
-    error!(Wrapper::push_from(chain, app).list(folder.into(), "site".into(), name.into(), "A list of things to do".into(), category.into()))
+    error!(Wrapper::push_from(chain, app).list(folder.into(), name.into(), "A list of things to do".into(), category.into()))
 }
 
 fn row(chain: &Chain, app: AccountNumber) -> Option<Listing> {
@@ -114,20 +114,17 @@ fn an_app_lists_itself_only_with_the_folder_it_deployed(chain: psibase::Chain) -
     let (todo, nosite) = (who[0], who[1]);
 
     // No site deployed: not listed.
-    upload(&chain, nosite, "/thing-1", &[("app.json", b"{}"), ("site/index.html", b"<p>hi</p>")]);
-    assert!(list(&chain, nosite, "/thing-1", "Thing", "tools").contains("is not your site"));
-    assert!(list(&chain, nosite, "/nothing", "Thing", "tools").contains("no such folder"));
+    upload(&chain, nosite, "/thing-1", &[("psibase.json", b"{}"), ("site/index.html", b"<p>hi</p>")]);
+    assert!(list(&chain, nosite, "/thing-1", "Thing", "tools").contains("you have no site"));
 
     let first = deploy(&chain, todo, "/todo-1", "<p>one</p>", true);
-    // A folder that is not the one deployed is not its listing.
-    upload(&chain, todo, "/todo-x", &[("app.json", b"{}"), ("site/index.html", b"<p>other</p>")]);
-    assert!(list(&chain, todo, "/todo-x", "To do", "productivity").contains("is not your site"));
-    assert!(list(&chain, todo, "/todo-1", "To do", "cooking").contains("not a category"));
-    assert!(list(&chain, todo, "/todo-1", "", "productivity").contains("name"));
-    assert!(list(&chain, todo, "/todo-1", &"x".repeat(41), "productivity").contains("name"));
-    assert!(list(&chain, todo, "/todo-1", "To\ndo", "productivity").contains("name"));
+    assert!(list(&chain, todo, "/nothing", "To do", "productivity").contains("no such folder"));
+    assert!(list(&chain, todo, "/site", "To do", "cooking").contains("not a category"));
+    assert!(list(&chain, todo, "/site", "", "productivity").contains("name"));
+    assert!(list(&chain, todo, "/site", &"x".repeat(41), "productivity").contains("name"));
+    assert!(list(&chain, todo, "/site", "To\ndo", "productivity").contains("name"));
 
-    assert_eq!(list(&chain, todo, "/todo-1", "To do", "productivity"), "");
+    assert_eq!(list(&chain, todo, "/site", "To do", "productivity"), "");
     let listed = row(&chain, todo).unwrap();
     assert_eq!((listed.name.as_str(), listed.name_key.as_str(), listed.category, listed.folder_id.as_str()), ("To do", "to do", 1, first.as_str()));
     assert_eq!(listed.published, listed.updated);
@@ -136,7 +133,7 @@ fn an_app_lists_itself_only_with_the_folder_it_deployed(chain: psibase::Chain) -
     chain.start_block_after(Seconds::from_ticks(100).into());
     let second = deploy(&chain, todo, "/todo-2", "<p>two</p>", true);
     assert_ne!(first, second);
-    assert_eq!(list(&chain, todo, "/todo-2", "To do", "productivity"), "");
+    assert_eq!(list(&chain, todo, "/site", "To do", "productivity"), "");
     let again = row(&chain, todo).unwrap();
     assert_eq!(again.published, listed.published);
     assert!(again.updated >= listed.updated + 100, "{} {}", again.updated, listed.updated);
@@ -144,17 +141,17 @@ fn an_app_lists_itself_only_with_the_folder_it_deployed(chain: psibase::Chain) -
 
     // Listing the same thing again changes nothing.
     chain.start_block_after(Seconds::from_ticks(100).into());
-    assert_eq!(list(&chain, todo, "/todo-2", "To do", "productivity"), "");
+    assert_eq!(list(&chain, todo, "/site", "To do", "productivity"), "");
     assert_eq!(row(&chain, todo).unwrap(), again);
 
-    // A folder that holds the listing only (no site in it), for an app
-    // whose site was not deployed from a folder: listed with the site the
-    // account has; refused for an account with none.
+    // A folder that holds the listing only, for an app whose site was not
+    // deployed from a folder: listed with the site the account has;
+    // refused for an account with none.
     upload(&chain, todo, "/listing", &[("profile.json", b"{}")]);
-    assert_eq!(error!(Wrapper::push_from(&chain, todo).list("/listing".into(), "".into(), "To do".into(), "".into(), "tools".into())), "");
+    assert_eq!(error!(Wrapper::push_from(&chain, todo).list("/listing".into(), "To do".into(), "".into(), "tools".into())), "");
     assert_eq!((row(&chain, todo).unwrap().site_id, row(&chain, todo).unwrap().category), (again.site_id.clone(), 4));
     upload(&chain, nosite, "/listing", &[("profile.json", b"{}")]);
-    assert!(error!(Wrapper::push_from(&chain, nosite).list("/listing".into(), "".into(), "Thing".into(), "".into(), "tools".into())).contains("you have no site"));
+    assert!(error!(Wrapper::push_from(&chain, nosite).list("/listing".into(), "Thing".into(), "".into(), "tools".into())).contains("you have no site"));
 
     // Only the app takes itself out; anyone's `refresh` leaves a true row.
     assert!(error!(Wrapper::push_from(&chain, nosite).unlist()).contains("not listed"));
@@ -170,7 +167,7 @@ fn a_listing_whose_site_is_gone_or_replaced_is_not_shown_and_anyone_may_remove_i
     let who = apps(&chain, &["todo", "notes", "alice"]);
     let (todo, notes, alice) = (who[0], who[1], who[2]);
     deploy(&chain, todo, "/todo-1", "<p>one</p>", true);
-    assert_eq!(list(&chain, todo, "/todo-1", "To do", "productivity"), "");
+    assert_eq!(list(&chain, todo, "/site", "To do", "productivity"), "");
     deploy(&chain, notes, "/notes-1", "<p>notes</p>", false);
     assert_eq!(list(&chain, notes, "/notes-1", "Notes", "tools"), "");
     chain.finish_block();
@@ -184,7 +181,7 @@ fn a_listing_whose_site_is_gone_or_replaced_is_not_shown_and_anyone_may_remove_i
     assert_eq!(ask(&chain, None, r#"query { app(account: "todo") { about } }"#)["data"]["app"], serde_json::Value::Null);
     assert_eq!(chain.get_auth(STORE, "/listing/todo/icon", "")?.status, 404);
     // Listed again with what is deployed: shown again.
-    assert_eq!(list(&chain, todo, "/todo-2", "To do", "productivity"), "");
+    assert_eq!(list(&chain, todo, "/site", "To do", "productivity"), "");
     chain.finish_block();
     assert_eq!(names(&chain, ""), ["notes", "todo"]);
 
@@ -205,7 +202,7 @@ fn an_account_adds_and_removes_apps_for_itself_and_each_app_is_counted(chain: ps
     let (todo, alice, bob) = (who[0], who[1], who[2]);
     assert!(error!(Wrapper::push_from(&chain, alice).add(todo)).contains("not in the store"));
     deploy(&chain, todo, "/todo-1", "<p>one</p>", true);
-    assert_eq!(list(&chain, todo, "/todo-1", "To do", "productivity"), "");
+    assert_eq!(list(&chain, todo, "/site", "To do", "productivity"), "");
 
     Wrapper::push_from(&chain, alice).add(todo).get()?;
     assert_eq!(count(&chain, todo), 1);
@@ -267,7 +264,7 @@ fn the_queries_give_cards_a_page_and_pictures_and_say_how_each_account_is_contro
     let (todo, tally, bare, robot, locked, owned, alice) = (who[0], who[1], who[2], who[3], who[4], who[5], who[6]);
     for (app, name, category, listing) in [(todo, "To do", "productivity", true), (tally, "Tally", "money", true), (bare, "Bare", "tools", false), (robot, "Robot", "tools", false), (locked, "Locked", "tools", false), (owned, "Owned", "games", false)] {
         deploy(&chain, app, "/rel-1", &format!("<p>{name}</p>"), listing);
-        assert_eq!(list(&chain, app, "/rel-1", name, category), "");
+        assert_eq!(list(&chain, app, "/site", name, category), "");
     }
     profiles::Wrapper::push_from(&chain, todo).setProfile("To Do Makers".into(), "".into()).get()?;
     // One key; two keys; no key; owned by another account.
@@ -335,8 +332,8 @@ fn the_queries_give_cards_a_page_and_pictures_and_say_how_each_account_is_contro
     assert_eq!((shot.status, shot.contentType.as_str(), &shot.body[..]), (200, "image/jpeg", PNG));
     // An icon that is not drawing only is not shown at all: the card has its letter.
     upload(&chain, tally, "/rel-2", &[("site/index.html", b"<p>Tally</p>"), ("appstore/img/icon.svg", BAD_ICON), ("appstore/img/banner.svg", ICON)]);
-    ipfs::Wrapper::push_from(&chain, tally).deploy("/rel-2".into(), Vec::new(), Some("site".into())).get()?;
-    assert_eq!(list(&chain, tally, "/rel-2", "Tally", "money"), "");
+    ipfs::Wrapper::push_from(&chain, tally).deploy("/rel-2".into(), Vec::new(), true).get()?;
+    assert_eq!(list(&chain, tally, "/site", "Tally", "money"), "");
     chain.finish_block();
     let cards = ask(&chain, None, r#"query { apps(search: "tally") { edges { node { icon banner } } } }"#);
     assert_eq!(cards["data"]["apps"]["edges"][0]["node"], serde_json::json!({ "icon": false, "banner": true }));
@@ -351,7 +348,7 @@ fn the_queries_give_cards_a_page_and_pictures_and_say_how_each_account_is_contro
     let featured = ask(&chain, None, "query { featured { account } }");
     assert_eq!(featured["data"]["featured"], serde_json::json!([{ "account": "tally" }, { "account": "todo" }]));
 
-    for target in ["/listing/todo/shot/3", "/listing/todo/shot/4", "/listing/todo/shot/0", "/listing/todo/shot/01", "/listing/todo/shot/7", "/listing/todo/app.json", "/listing/todo/profile.json", "/listing/todo/terms-of-service.md", "/listing/todo/appstore/img/icon.svg", "/listing/todo/site/index.html", "/listing/todo/shot/1/x", "/listing/nobody/icon", "/listing/todo/../x"] {
+    for target in ["/listing/todo/shot/3", "/listing/todo/shot/4", "/listing/todo/shot/0", "/listing/todo/shot/01", "/listing/todo/shot/7", "/listing/todo/psibase.json", "/listing/todo/profile.json", "/listing/todo/terms-of-service.md", "/listing/todo/appstore/img/icon.svg", "/listing/todo/site/index.html", "/listing/todo/shot/1/x", "/listing/nobody/icon", "/listing/todo/../x"] {
         assert_eq!(chain.get_auth(STORE, target, "")?.status, 404, "{target}");
     }
     Ok(())

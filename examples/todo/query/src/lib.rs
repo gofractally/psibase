@@ -21,7 +21,7 @@
 #![allow(non_snake_case)]
 
 /// `name` is the account this query service runs as: the app's account
-/// with `+1`. `./build.sh` writes it from `app.json`: change it there.
+/// with `+1`. `./build.sh` writes it from `psibase.json`: change it there.
 #[psibase::service(name = "todo+1")] // ACCOUNT (+1)
 mod service {
     use async_graphql::{connection::Connection, *};

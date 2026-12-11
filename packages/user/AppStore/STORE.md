@@ -12,29 +12,32 @@ updates the card and the page.
 
 ```
 todo-1/
-  psibase.json                  the deploy manifest (APP.md; `app.json` until the deploy command moves): code, site, dependencies
-  profile.json                  the app's profile: name, one line, category, link to the source
+  psibase.json                  the deploy manifest (APP.md): account, code, site, dependencies
+  profile.json                  the app's profile: name, summary, category, link to the source
   terms-of-service.md           the app's terms of service, in markdown
   appstore/
     listing.md                  the description, in markdown
+    CREDITS.md                  where outside artwork comes from, if any is used
     img/
-      icon.svg  (or icon.png)   the icon
-      screenshot-1.png …        screenshots, numbered from 1 without a gap
-  service.wasm  query.wasm  site/…    (as APP.md says)
+      icon.svg                  the icon (ICONS.md)
+      banner.svg                a wide picture, shown if the network features the app
+      screenshot-1.webp …       screenshots, numbered from 1 without a gap
+  server/ client/ cli/ site/    (as APP.md says)
 ```
 
 | File | What it is | Bound |
 |---|---|---|
-| `profile.json` | `{ "name", "line", "category", "links": { "source" } }` (below). Required to be listed | 16 KiB |
+| `profile.json` | `{ "name", "summary", "category", "links": { "source" } }` (below). Required to be listed | 16 KiB |
 | `terms-of-service.md` | The app's terms of service, in markdown: the app's own words. The app's page then has "Terms of service", which opens them in the store, drawn by the same rules as the description. Absent: no such entry | 32 KiB |
 | `appstore/listing.md` | The product description, in markdown (below) | 32 KiB |
-| `appstore/img/icon.svg`, else `appstore/img/icon.png` | The icon, square. Drawn at 56 and 96 points with rounded corners | 256 KiB |
-| `appstore/img/screenshot-<n>.png` or `.jpg` | Screenshots `1` to `6`. The first number that is missing ends them | 1 MiB each |
+| `appstore/img/icon.svg` | The icon: a full square of hand-written SVG, which the store cuts to its one shape (`ICONS.md`) | 3,072 bytes |
+| `appstore/img/banner.svg` | A wide SVG, shown at the top of the front page when the network features the app | 6,144 bytes |
+| `appstore/img/screenshot-<n>.webp`, `.png` or `.jpg` | Screenshots `1` to `6`: real captures. The first number that is missing ends them | 262,144 bytes each |
 
 Everything but `profile.json` may be left out: the card then shows the
 app's first letter for an icon, and the page has no section for what is
-not there. A file over its bound, or of more than one chunk (1,048,576
-bytes), is treated as absent. Other files and other members are passed
+not there. A file over its bound is treated as absent, and so is an icon
+or a banner that is not drawing only (`ICONS.md`). Other files and other members are passed
 over, so the folder may say more than the store reads.
 
 ### `profile.json`
@@ -42,7 +45,7 @@ over, so the folder may say more than the store reads.
 ```json
 {
     "name": "To do",
-    "line": "A list of things to do, private to each account.",
+    "summary": "A list of things to do, private to each account.",
     "category": "productivity",
     "links": {
         "source": "https://github.com/gofractally/psibase/tree/main/examples/todo"
@@ -53,7 +56,7 @@ over, so the folder may say more than the store reads.
 | Member | Meaning |
 |---|---|
 | `name` | The app's name, as people are shown it. 1 to 40 bytes, one line |
-| `line` | One line about it. At most 100 bytes |
+| `summary` | One line about it. At most 100 bytes |
 | `category` | One of: `games`, `productivity`, `money`, `social`, `tools`, `media`, `developer`, `network` |
 | `links.source` | Where the source code is. `https` to an ordinary host name, at most 200 characters; anything else is not shown |
 
@@ -84,7 +87,7 @@ the page draws that tree as elements whose content is text.
 ## Getting listed, and staying listed
 
 ```
-appstore.list(folder: String, site: String, name: String, line: String, category: String)
+appstore.list(folder: String, name: String, line: String, category: String)
 ```
 
 sent **by the app's own account**, after the deploy:
@@ -95,11 +98,11 @@ psibase files deploy ./todo-1 -S todo -a <node>
 psibase files list   ./todo-1 -S todo -a <node>     # reads profile.json, sends appstore.list
 ```
 
-- `folder` is the deployed folder in the account's files (`/todo-1`) and
-  `site` its sub-folder that was deployed as the site. **Refused unless
-  that sub-folder is the account's site now**: an account with no site is
-  not listed, and a folder that is not the one deployed is not its listing.
-- The row keeps the name, the line, the category, the folder's path and
+- **Refused unless the account has a site.** A deploy makes the whole app
+  folder the account's `/site` (APP.md), so `folder` is `/site`: the
+  listing is exactly what is deployed, and its id is the id of the whole
+  folder, the one the site's change event carries.
+- The row keeps the name, the summary, the category, the folder's path and
   id, the site's id, when the app was first listed (`published`: kept for
   as long as the row is) and when the listed folder last changed
   (`updated`).
@@ -109,10 +112,11 @@ psibase files list   ./todo-1 -S todo -a <node>     # reads profile.json, sends 
   a deploy that was not listed, is not in the store from that block on.
   `appstore.refresh(app)`, which anyone may send, deletes such a row;
   `appstore.unlist()` is the app taking itself out.
-- The name, line and category are the developer's words, as the rest of
+- The name, summary and category are the developer's words, as the rest of
   the listing is. The chain reads no JSON and no file of the listing: the
-  description, the pictures and the links are read from the folder by the
-  store's query service, by the folder's id, when a page asks.
+  description, the pictures, the link and the terms are read from the
+  folder by the store's query service, by the folder's id, when a page
+  asks.
 
 What it costs: one small action per deploy, paid by the app's account.
 Using an app costs nothing here: the store is not called.
@@ -121,8 +125,13 @@ Using an app costs nothing here: the store is not called.
 deploy and its listing are two transactions, and between them the app is
 not shown (its old row is no longer true). Putting the action into the
 deploy transaction is one line in `psibase::app_folder::deploy_actions`;
-it is left to the deploy flow (#2482). Apps installed as packages have no
-folder in the file store and cannot be listed yet.
+it is left to the deploy flow (#2482).
+
+**An app installed as a package** has no app folder: its listing is a
+folder that holds `profile.json` and `appstore/` only, uploaded to the
+account's files and listed from there (`listings/README.md`). The row is
+tied to the site the account has, like any other. This is a stopgap until
+packages carry a listing, or the network's apps are deployed as folders.
 
 ## Adding an app
 
@@ -151,6 +160,12 @@ approves (a staged transaction the producers accept).
 - The package's list: `tokens`, `ipfs`, `appstore`, `profiles`, `vserver`,
   `contacts`.
 
+### Featured apps
+
+`appstore.setFeatured(apps)`, by the store's own account: at most 4 apps
+shown wide at the top of the front page (the first two that are listed),
+each with its banner.
+
 ## How an app is controlled
 
 Shown small and never as a warning, and computed by the store's query
@@ -171,12 +186,12 @@ The (i) beside the mark on the app's page says it in a sentence.
 At `appstore.<network>`, to a session of that host or to a visitor where
 the network lets visitors in:
 
-- GraphQL: `categories`, `apps(category, search, first, after)` (by name;
+- GraphQL: `categories`, `featured`, `apps(category, search, first, after)` (by name;
   `search` is the start of a name; at most 48 at a time), `app(account)`
   (the card, the developer's Profile name, control, the description, the
   screenshots there are, works-with, the source link, the terms' text, and whether the asker has the
   app), `myApps` (the asker's own apps: only to the asker), `preAdded`.
-- `GET /listing/<app>/icon` and `/listing/<app>/shot/<n>`: the pictures of
+- `GET /listing/<app>/icon`, `/listing/<app>/banner` and `/listing/<app>/shot/<n>`: the pictures of
   a listing that is true, from the listed folder, by the fixed names above
   only. Sent as the picture the name says, with `nosniff` and a sandbox
   policy, so that one opened in a tab of its own runs nothing.

@@ -1,49 +1,75 @@
 // Puts the folder to deploy together: node tools/app-folder.mjs <package> <account> <folder>
 //
-//   app.json                 what the folder is
-//   service.wasm             the service: the code of the account
-//   query.wasm               the query service: the code of the account +1
-//   site/                    what is served at the app's host
-//     index.html  style.css  todo.js
-//     client-plugin.wasm     the client plugin, fetched as /client-plugin.wasm
-//     cli.view.wasm          the terminal view, fetched as /cli.view.wasm
-//     _csp                   the site's content policy, on one line
-//   profile.json             the app's profile, as the app store lists it
-//   terms-of-service.md      its terms of service, shown by the store
-//   appstore/                its listing: listing.md, img/icon.svg, img/screenshot-<n>.png
+// The folder is laid out by where each wasm runs:
 //
-// The two services are taken OUT OF THE PACKAGE, so that the folder holds
-// byte for byte the code `cargo psibase` built and the tests ran.
+//   psibase.json               what the folder is (the manifest)
+//   profile.json               the app's name, one line about it, its links
+//   terms-of-service.md
+//   appstore/listing.md        the store's description
+//   server/                    RUNS ON THE CHAIN
+//     service.wasm             the service: the code of the account
+//     service.schema.json      its schema: actions, events, tables
+//     query.wasm               the query service: the code of the account +1
+//     query.schema.json
+//   client/
+//     client-plugin.wasm.br    the client plugin, fetched as /client/client-plugin.wasm
+//   cli/
+//     cli.wasm.br              the terminal view, fetched as /cli/cli.wasm
+//   site/                      the pages
+//     index.html  style.css  todo.js
+//     _csp                     the site's content policy, on one line
+//
+// The two services and their schemas are taken OUT OF THE PACKAGE, so that
+// the folder holds byte for byte the code `cargo psibase` built and the
+// tests ran. Code under server/ is the module as compiled (compressed code
+// is not deployed yet); the plugin and the terminal view are compressed
+// with Brotli, which every client that fetches them decodes.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { brotliCompressSync, constants } from "node:zlib";
 
 const [packageFile, account, folder] = process.argv.slice(2);
-const app = JSON.parse(readFileSync("app.json", "utf8"));
+const app = JSON.parse(readFileSync("psibase.json", "utf8"));
+for (const part of ["server", "client", "cli", "site", "appstore"]) mkdirSync(join(folder, part), { recursive: true });
 
 // A package is a zip file. The services are in it by account name; the
-// code of `<account>+1` is at `service/<account>/1.wasm`.
+// code of `<account>+1` is at `service/<account>/1.wasm`. Beside each wasm
+// is a .json that holds, among other things, the service's schema, which
+// `cargo psibase` made when it built that service. The schema goes beside
+// the wasm in the folder, as text with a fixed layout (two-space indent,
+// the members in the order the build wrote them).
 const unpacked = mkdtempSync(join(tmpdir(), "todo-package-"));
 execFileSync("unzip", ["-q", packageFile, "-d", unpacked]);
-copyFileSync(join(unpacked, "service", `${account}.wasm`), join(folder, "service.wasm"));
-copyFileSync(join(unpacked, "service", account, "1.wasm"), join(folder, "query.wasm"));
+const service = (inPackage, name) => {
+    copyFileSync(join(unpacked, "service", `${inPackage}.wasm`), join(folder, "server", `${name}.wasm`));
+    const info = JSON.parse(readFileSync(join(unpacked, "service", `${inPackage}.json`), "utf8"));
+    if (!info.schema) throw new Error(`the package has no schema for ${inPackage}`);
+    writeFileSync(join(folder, "server", `${name}.schema.json`), JSON.stringify(info.schema, null, 2) + "\n");
+};
+service(account, "service");
+service(join(account, "1"), "query");
 rmSync(unpacked, { recursive: true });
 
-// The site: the page, and the two wasm files a client fetches from it.
+// The client plugin and the terminal view, compressed. A file stored as
+// `<name>.br` is asked for as `<name>` and sent with `Content-Encoding: br`.
+const compressed = (from, to) =>
+    writeFileSync(to, brotliCompressSync(readFileSync(from), { params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_LGWIN]: 22 } }));
+compressed("target/wasm32-wasip1/release/todo_client_plugin.wasm", join(folder, "client", "client-plugin.wasm.br"));
+compressed("target/wasm32-unknown-unknown/release/todo_cli.wasm", join(folder, "cli", "cli.wasm.br"));
+
+// The pages.
 cpSync("site/dist", join(folder, "site"), { recursive: true });
 
-// The site's settings are FILES of the site. app.json repeats the content
-// policy so that the folder says what it is; the file `_csp` is what the
-// node reads. Written from app.json here, so the two cannot disagree (a
-// deploy is refused when they do). Single-page mode would be a file `_spa`.
+// The site's settings are FILES of the pages folder. psibase.json repeats
+// the content policy so that the folder says what it is; the file `_csp`
+// is what the node reads. Written from psibase.json here, so the two
+// cannot disagree (a deploy is refused when they do). Single-page mode
+// would be a file `_spa`.
 writeFileSync(join(folder, "site", "_csp"), app.site["content-policy"]);
 
-copyFileSync("app.json", join(folder, "app.json"));
-
-// The app's listing in the app store: its profile, and the folder
-// `appstore` (the description, the icon, the screenshots). Deploy does
-// nothing with them; `psibase files list` reads profile.json.
+copyFileSync("psibase.json", join(folder, "psibase.json"));
 copyFileSync("profile.json", join(folder, "profile.json"));
 copyFileSync("terms-of-service.md", join(folder, "terms-of-service.md"));
 cpSync("appstore", join(folder, "appstore"), { recursive: true });

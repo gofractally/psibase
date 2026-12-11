@@ -25,11 +25,11 @@ need node "Install Node.js 22."
 need cargo "Install Rust: https://rustup.rs"
 need cargo-psibase "Set PSIBASE_BUILD to a psibase build tree (README.md, 'Before you start')."
 
-# 1. THE ACCOUNT. app.json says which account the app runs as; this brings
+# 1. THE ACCOUNT. psibase.json says which account the app runs as; this brings
 #    the two lines that are compiled with it in step, and says where the
 #    psibase crates are (.cargo/config.toml).
 node tools/configure.mjs
-account=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("app.json","utf8")).account)')
+account=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("psibase.json","utf8")).account)')
 
 if [ "${1:-}" = test ]; then
     need psitest "Set PSIBASE_BUILD to a psibase build tree."
@@ -46,14 +46,12 @@ fi
 [ -d site/node_modules ] || (cd site && npm install --no-audit --no-fund)
 (cd site && npm run --silent build)
 
-# 3. THE CLIENT PLUGIN AND THE TERMINAL VIEW. Two wasm files; they are
-#    served from the site like its other files, so they go into site/dist.
-#    (The plugin links the psibase crate, which needs the WASI target; the
-#    view links nothing of the chain.)
+# 3. THE CLIENT PLUGIN AND THE TERMINAL VIEW. Two wasm files; step 5 puts
+#    them in the folder's client/ and cli/. (The plugin links the psibase
+#    crate, which needs the WASI target; the view links nothing of the
+#    chain.)
 cargo build --release --target wasm32-wasip1 -p todo-client-plugin
 cargo build --release --target wasm32-unknown-unknown -p todo-cli
-cp target/wasm32-wasip1/release/todo_client_plugin.wasm site/dist/client-plugin.wasm
-cp target/wasm32-unknown-unknown/release/todo_cli.wasm site/dist/cli.view.wasm
 
 # 4. THE SERVICE AND THE QUERY SERVICE. `cargo psibase package` compiles
 #    both and puts them in one file, the package the tests install.
@@ -61,10 +59,10 @@ cargo psibase package
 package=target/wasm32-wasip1/release/packages/Todo.psi
 [ -f "$package" ] || { echo "build.sh: $package was not made" >&2; exit 1; }
 
-# 5. THE FOLDER TO DEPLOY: everything the account will hold, under the
-#    names app.json gives them.
+# 5. THE FOLDER TO DEPLOY: everything the account will hold, laid out by
+#    where each part runs (server/, client/, cli/, site/).
 rm -rf todo.app.new
-mkdir -p todo.app.new/site
+mkdir -p todo.app.new
 node tools/app-folder.mjs "$package" "$account" todo.app.new
 rm -rf todo.app
 mv todo.app.new todo.app
