@@ -925,10 +925,13 @@ struct test_chain
          nativeFunctionsActionContext = std::make_unique<psibase::ActionContext>(
              psibase::ActionContext{*nativeFunctionsTransactionContext, dummyAction,
                                     nativeFunctionsTrace->actionTraces[0]});
+         // (the mode is held by reference: the transaction context's own,
+         // which lives as long as this does. A temporary here is gone
+         // before the first host function reads it.)
          nativeFunctions = std::make_unique<psibase::NativeFunctions>(
              psibase::NativeFunctions{blockContext->db,
                                       *nativeFunctionsTransactionContext,
-                                      psibase::DbMode::rpc(),
+                                      nativeFunctionsTransactionContext->dbMode,
                                       {},
                                       &*nativeFunctionsActionContext});
       }
