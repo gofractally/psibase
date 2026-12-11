@@ -1355,8 +1355,8 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Bitcoin wallet: your keys stay in the vault"
     SERVICE btcwallet
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/BtcWallet/ui/dist/*  /
-        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/BtcWallet/postinstall.json
+        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/apps/btc-wallet/site/dist/*  /
+        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/apps/btc-wallet/postinstall.json
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
     DEPENDS ${BtcWallet_js_DEP}
 )

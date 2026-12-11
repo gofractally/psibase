@@ -233,7 +233,7 @@ const PAGES = [
         app: "btcwallet",
         path: () => "/",
         // The wallet shows skeletons until the vault has said what state the
-        // account's keys are in (BtcWallet components/gate.tsx), then either a
+        // account's keys are in (apps/btc-wallet/site/src/components/gate.tsx), then either a
         // card ("Set up your wallet" / "Unlock your vault") or the wallet
         // itself, whose overview is headed "Balance" (components/overview.tsx).
         // A new browser context holds the vault's storage but not its unlocked

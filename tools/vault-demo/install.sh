@@ -37,9 +37,9 @@ site() { # <account> <directory>: the account exists and holds the directory's f
 if [ -z "${SKIP_BUILD:-}" ]; then
     (cd "$SRC/packages" && cargo component build -r --target wasm32-wasip1 --manifest-path Cargo.toml \
         --target-dir "$TARGET" -p host-vault -p host-accounts 2>&1 | grep -E "^error|Finished" || true)
-    for ui in Supervisor Vault BtcWallet; do
-        [ -f "$SRC/packages/user/$ui/ui/index.html" ] || continue
-        (cd "$SRC/packages/user/$ui/ui" && yarn build 2>&1 | grep -E "error|built in" | sed "s|^|$ui: |")
+    for ui in packages/user/Supervisor/ui packages/user/Vault/ui apps/btc-wallet/site; do
+        [ -f "$SRC/$ui/index.html" ] || continue
+        (cd "$SRC/$ui" && yarn build 2>&1 | grep -E "error|built in" | sed "s|^|$ui: |")
     done
 fi
 
@@ -61,13 +61,13 @@ for demo in vaultdemo vaultdemo2; do
     sed "s/\"vaultdemo\"/\"$demo\"/" "$SRC/packages/user/Vault/demo-postinstall.json" | P push - > /dev/null
 done
 
-if [ -d "$SRC/packages/user/BtcWallet/ui/dist" ]; then
-    site btcwallet "$SRC/packages/user/BtcWallet/ui/dist"
-    P push "$SRC/packages/user/BtcWallet/postinstall.json" > /dev/null
+if [ -d "$SRC/apps/btc-wallet/site/dist" ]; then
+    site btcwallet "$SRC/apps/btc-wallet/site/dist"
+    P push "$SRC/apps/btc-wallet/postinstall.json" > /dev/null
 fi
 
 # The node's port, from what it is listening on.
 PORT=$(lsof -nP -a -p "$(cat "$CHAIN/psinode.pid" 2>/dev/null)" -iTCP -sTCP:LISTEN 2>/dev/null | awk 'NR>1 {sub(/.*:/, "", $9); print $9; exit}' || true)
 echo "demo:   https://vaultdemo.$HOST:${PORT:-<port>}/"
-[ -d "$SRC/packages/user/BtcWallet/ui/dist" ] && echo "wallet: https://btcwallet.$HOST:${PORT:-<port>}/"
+[ -d "$SRC/apps/btc-wallet/site/dist" ] && echo "wallet: https://btcwallet.$HOST:${PORT:-<port>}/"
 exit 0

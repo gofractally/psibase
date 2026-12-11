@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Bitcoin wallet">
+  <rect width="128" height="128" rx="28" fill="#f7931a"/>
+  <rect x="22" y="40" width="84" height="56" rx="10" fill="#fff"/>
+  <path d="M22 52h84" stroke="#f7931a" stroke-width="6"/>
+  <circle cx="86" cy="72" r="7" fill="#f7931a"/>
+  <path d="M34 40l44-16a6 6 0 0 1 8 5.6V40" fill="none" stroke="#fff" stroke-width="6" stroke-linejoin="round"/>
+</svg>
