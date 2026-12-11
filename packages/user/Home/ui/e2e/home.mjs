@@ -313,7 +313,11 @@ await step(p, `a second app (${SHOP}, the test's asking app) is put on the chain
     // was loaded anew at the asking app's address just now, and an app's page is loaded when it is first shown.)
     await page.click('#dock [data-open="tokens"]');
     await page.waitForFunction(() => window.__home.active === "tokens" && window.__home.frames.includes("tokens"), null, { timeout: T });
-    check(frameOf(page, "tokens"), "the wallet's frame is not there");
+    // (The frame is made once the core has said the wallet is entered as this account; its address follows a moment later.)
+    for (const until = Date.now() + T; !frameOf(page, "tokens"); ) {
+        if (Date.now() > until) throw new Error("the wallet's frame is not there");
+        await page.waitForTimeout(100);
+    }
     await page.click(`#dock [data-open="${SHOP}"]`);
     check((await f.evaluate(() => window.ready)) === true, "the asking app's page was loaded again by switching");
     // EXACTLY WHAT IS THERE of the supervisor's host. The dock IS a page of that host and runs the supervisor's

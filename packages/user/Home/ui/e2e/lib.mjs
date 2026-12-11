@@ -112,7 +112,7 @@ export const carryOn = async (p, name, until, ms = 90000) => {
     const visible = (sel) => page.locator(sel).isVisible().catch(() => false);
     const end = Date.now() + ms;
     const did = [];
-    let started = false, approved = false, created = false, how = false, named = false, kept = false, continued = 0, switched = 0;
+    let started = false, approved = false, created = false, how = false, named = false, kept = false, continued = 0, switched = 0, loggedOut = false;
     while (!(await until().catch(() => false))) {
         if (Date.now() > end) throw new Error(`the round did not end (did: ${did.join(", ") || "nothing"})`);
         const signup = hostOf(page).startsWith("x-signup.");
@@ -128,6 +128,12 @@ export const carryOn = async (p, name, until, ms = 90000) => {
             await page.locator("button", { hasText: `Switch to ${name}` }).last().click().catch(() => {});
             switched++;
             did.push(`pressed "Switch to ${name}"`);
+            await page.waitForTimeout(600);
+        } else if (sup && name === "" && !loggedOut && (await page.locator("button", { hasText: /^Log out$/ }).last().isVisible().catch(() => false))) {
+            // Signing out (carried with no name): the sign-in page's own question, "Log out of <host>?".
+            await page.locator("button", { hasText: /^Log out$/ }).last().click().catch(() => {});
+            loggedOut = true;
+            did.push('pressed "Log out"');
             await page.waitForTimeout(600);
         } else if (!started && !signup && (await visible("#view-welcome:not([hidden]) #start-providers button"))) {
             await page.click("#start-providers button >> nth=0");
