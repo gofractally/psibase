@@ -5,7 +5,7 @@
 #[crate::service(name = "appstore", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 pub mod service {
-    use crate::AccountNumber;
+    use crate::{AccountNumber, Audience};
 
     /// The sender lists itself as an app, or brings its listing up to
     /// date: `folder` is where its listing is in its files (`/site` for a
@@ -53,6 +53,30 @@ pub mod service {
     fn setPreAdded(apps: Vec<AccountNumber>) {
         unimplemented!()
     }
+
+    /// `app` is listed, or its listing changed: the row's new values.
+    #[event(history)]
+    pub fn listed(audience: Audience, app: AccountNumber, name: String, line: String, category: u8, folder_id: String, published: u32, updated: u32) {}
+
+    /// `app` is no longer listed.
+    #[event(history)]
+    pub fn unlisted(audience: Audience, app: AccountNumber) {}
+
+    /// `account` added (`on`) or removed `app`; `count`: how many have it now.
+    #[event(history)]
+    pub fn added(audience: Audience, account: AccountNumber, app: AccountNumber, on: bool, count: u64) {}
+
+    /// `account` removed the pre-added `app` from its own dock, or took it back.
+    #[event(history)]
+    pub fn shown(audience: Audience, account: AccountNumber, app: AccountNumber, on: bool) {}
+
+    /// The pre-added apps are now these.
+    #[event(history)]
+    pub fn preAddedSet(audience: Audience, apps: Vec<AccountNumber>) {}
+
+    /// The featured apps are now these.
+    #[event(history)]
+    pub fn featuredSet(audience: Audience, apps: Vec<AccountNumber>) {}
 }
 
 #[test]
