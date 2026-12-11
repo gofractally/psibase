@@ -75,10 +75,7 @@ namespace
          return true;
       if (RTransact{}.open<UnverifiedTransactionTable>().get(id))
          return true;
-      return Transact::Tables{Transact::service}
-          .open<IncludedTrxTable>()
-          .get(std::tuple(expiration, id))
-          .has_value();
+      return isIncluded(Transact::Tables{Transact::service}.open<IncludedTrxTable>(), expiration, id);
    }
 
    bool isResMonitoring()
