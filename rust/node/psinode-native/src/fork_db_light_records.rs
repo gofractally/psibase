@@ -44,6 +44,12 @@ pub type LightVerifyFn = fn(&ForkDb, &LightHeaderState, &BlockInfo, &SignedBlock
 /// change is pending at that block, the producers that take over).
 pub type ConfirmVerifyFn = fn(&ForkDb, &BlockHeaderState, &[u8]) -> Result<()>;
 
+/// `psinode::snapshot::verify_block_data_of`: the check a row of consensus
+/// data stored under the id of the block of a state is held to
+/// ([`ForkDb::set_block_data_verify`]). Returns the number of the block
+/// the data confirms.
+pub type BlockDataVerifyFn = fn(&ForkDb, &BlockHeaderState, &[u8]) -> Result<BlockNum>;
+
 /// How far after the end of a producer change the block of the `finality`
 /// part of its record may be: the part holds every header in between. A
 /// node whose first confirm is further on leaves the part out.
@@ -325,6 +331,9 @@ impl ForkDb {
         }
         let mut own_confirm = None;
         if state.producers.algorithm == ConsensusAlgorithm::Bft {
+            // (The row has been settled, `ForkDb::settle_block_data`: it
+            // is data this node verified, or it passed the check a stored
+            // row is held to; one that did not is gone.)
             if let Some(confirm) = self.get_block_data(&id)? {
                 // (The row of a block that ends a producer change can hold
                 // the confirm that block carried, of an earlier block.)

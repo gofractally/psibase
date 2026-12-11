@@ -1402,7 +1402,7 @@ impl Node {
             next_commits.sort_by_key(|c| c.producer);
         }
         self.chain
-            .set_block_data(state.block_id(), psio::to_pssz(&result))?;
+            .set_verified_block_data(state.block_id(), psio::to_pssz(&result))?;
         Ok(())
     }
 
@@ -1505,7 +1505,7 @@ impl Node {
         self.verify_irreversible_signature(&data, &committed)?;
         self.add_block_confirm(&data, &committed)?;
         if committed.producers.algorithm == ConsensusAlgorithm::Bft {
-            self.chain.set_block_data(committed.block_id(), aux.to_vec())?;
+            self.chain.set_verified_block_data(committed.block_id(), aux.to_vec())?;
         }
         // Ensure that the committed block is a candidate for the best block
         self.set_view(committed.info.header.term)?;

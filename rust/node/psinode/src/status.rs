@@ -59,6 +59,9 @@ pub struct Status {
     /// T26: where the block log starts, and the snapshot counters.
     pub log_start: u32,
     pub snapshot: crate::snapshot::SnapshotStats,
+    /// Rows of consensus data stored for a block that did not pass their
+    /// check: replaced by data the node verified, removed.
+    pub block_data: [u64; 2],
 }
 
 fn json_string(text: &str) -> String {
@@ -135,6 +138,7 @@ impl Status {
             last_peer_error: node.stats.last_peer_error.clone(),
             log_start: node.chain.get_log_start(),
             snapshot: node.snapshot.stats.clone(),
+            block_data: [node.chain.block_data_replaced, node.chain.block_data_removed],
         }
     }
 
@@ -186,7 +190,7 @@ impl Status {
                 "\"producerMessages\":{{\"received\":{},\"sent\":{},\"unrouted\":{},\"notReturned\":{}}},",
                 "\"peersDisconnectedForError\":{},",
                 "\"lastRejected\":{},\"lastPeerError\":{},",
-                "\"logStart\":{},\"snapshot\":{}}}"
+                "\"logStart\":{},\"snapshot\":{},\"blockData\":{{\"replaced\":{},\"removed\":{}}}}}"
             ),
             self.head_num,
             hex(&self.head_id),
@@ -240,6 +244,8 @@ impl Status {
             },
             self.log_start,
             self.snapshot.json(),
+            self.block_data[0],
+            self.block_data[1],
         )
     }
 }

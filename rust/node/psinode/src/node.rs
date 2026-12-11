@@ -207,6 +207,12 @@ impl Node {
         // before the fork database writes it (`LIGHT-RECORDS.md`).
         chain.set_light_verify(crate::snapshot::light_verify);
         chain.set_confirm_verify(crate::snapshot::verify_block_confirm);
+        chain.set_block_data_verify(crate::snapshot::verify_block_data_of);
+        // (the blocks after the irreversible one were read with their
+        // rows before the check was installed)
+        if let Err(e) = chain.check_block_data_at_start() {
+            log::error!(target: "chain", "the stored consensus data of the blocks read at start was not checked: {e}");
+        }
         Node {
             chain,
             actions: VecDeque::new(),

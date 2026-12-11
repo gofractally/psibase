@@ -28,7 +28,7 @@ use crate::blocknet::ConnectionState;
 use crate::node::{hex, other, Node};
 use psibase::{Block, BlockInfo, BlockNum, BlockSignatureInfo, Checksum256, SignedBlock};
 use psinode_native::fork_db::{
-    get_block_num, BlockHeaderState, ConsensusAlgorithm, ForkDb, ForkResult, LightHeaderState, SnapshotLoader,
+    get_block_num, BlockHeaderState, ConsensusAlgorithm, ForkDb, ForkResult, LightHeaderState, ProducerSet, SnapshotLoader,
     SnapshotSender, Xid,
 };
 use psinode_native::Error;
@@ -148,6 +148,54 @@ pub fn verify_block_confirm(chain: &ForkDb, state: &BlockHeaderState, aux: &[u8]
         (None, Some(_)) => Err(Error::msg("Unexpected nextCommits outside joint consensus")),
         (None, None) => Ok(()),
     }
+}
+
+/// THE check of consensus data that is stored under a block's id or that
+/// a block carries: exactly a `BlockConfirm`; of a block from `commit_num`
+/// to `block_num` (the carrying block's `commitNum` and its own number);
+/// signed by `producers`, and by `next` if a change is pending, over the
+/// id the node's chain has at the number the confirm names. Returns that
+/// number. Under CFT no data passes.
+pub fn verify_block_data(
+    chain: &ForkDb,
+    commit_num: BlockNum,
+    block_num: BlockNum,
+    producers: &ProducerSet,
+    next: Option<&ProducerSet>,
+    aux: &[u8],
+) -> Result<BlockNum, Error> {
+    let commits: BlockConfirm = psibase::exact_pssz(aux).map_err(|e| Error::msg(format!("BlockConfirm: {e}")))?;
+    if !(commits.blockNum >= commit_num && commits.blockNum <= block_num) {
+        return Err(Error::msg("blockNum out of range"));
+    }
+    if producers.algorithm != ConsensusAlgorithm::Bft {
+        return Err(Error::msg("a BlockConfirm of a block that is not under BFT"));
+    }
+    let revision = |set: &ProducerSet| {
+        set.auth_state.borrow().as_ref().map(|auth| auth.revision.clone()).ok_or_else(|| Error::msg("Auth services not loaded"))
+    };
+    let id = chain.get_block_id(commits.blockNum)?;
+    crate::bft::verify_msig(chain, false, revision(producers)?, &id, &commits.commits, producers)?;
+    match (next, &commits.nextCommits) {
+        (Some(next), Some(next_commits)) => crate::bft::verify_msig(chain, false, revision(next)?, &id, next_commits, next),
+        (Some(_), None) => Err(Error::msg("nextCommits required during joint consensus")),
+        (None, Some(_)) => Err(Error::msg("Unexpected nextCommits outside joint consensus")),
+        (None, None) => Ok(()),
+    }?;
+    Ok(commits.blockNum)
+}
+
+/// [`verify_block_data`] for the row of the block of `state`: the sets
+/// are those of that block's own state.
+pub fn verify_block_data_of(chain: &ForkDb, state: &BlockHeaderState, aux: &[u8]) -> Result<BlockNum, Error> {
+    verify_block_data(
+        chain,
+        state.info.header.commitNum,
+        state.block_num(),
+        &state.producers,
+        state.next_producers.as_deref(),
+        aux,
+    )
 }
 
 impl SnapshotStates {

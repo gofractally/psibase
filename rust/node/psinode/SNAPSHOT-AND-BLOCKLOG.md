@@ -230,6 +230,39 @@ that bound for as long as the peer keeps sending within the 30 s; and
 the node parses every header message a peer sends, whatever it then
 holds of it.
 
+**The consensus data stored under a block of the node's own chain**
+(the same issue). One check (`snapshot.rs`, `verify_block_data`; the
+sets are an argument): exactly a `BlockConfirm`; of a block from the
+`commitNum` of the row's block to the row's block; signed by the
+producers, and the next producers where a change is pending, over the
+id the node's chain has at the number the confirm names. For a row the
+sets are those of the ROW'S block's own state (a block that ends a
+change holds the set before as current and the set after as next, so
+the confirm of an earlier block that it came with passes). Under CFT no
+data passes.
+
+| when | what happens to the row under the block's id | text, counted in the status (`blockData`) |
+|---|---|---|
+| the node verified data for the block (its own count of the block's commits, `save_commit_data`; data a later block carried that passed the live check, `validate_aux_consensus_data`) | written, replacing any row (`ForkDb::set_verified_block_data`). A row that differed is nothing to report (two true confirms of one block are rarely the same bytes); a row that does not pass the check is | `the stored consensus data of block <N> was not what this node verified; replaced` (`replaced`) |
+| a block that ends a change arrives with data that passed the live check (`keep_block_proof`) | written where no row is; a row that is there stays if it passes the check and is replaced if not | the same |
+| a block becomes irreversible (`ForkDb::commit`, `settle_block_data`) and the node did not, in this run, write its row from data it verified (every block below the one a confirm names; one-producer BFT; CFT; any block after a restart) | the row is held to the check: kept if it passes, removed if not | `the stored consensus data of block <N> does not verify; removed` (`removed`) |
+| the same, a block that ends a change and has no row | the data the block came with is stored only if it passes the check (until now: whatever it came with) | |
+| start (`ForkDb::check_block_data_at_start`): the blocks after the irreversible one are read with their row as their data and are sent from that copy | a row that does not pass is removed and the block is held without it | `... does not verify; removed` |
+
+The light record of a block's confirm (`record_irreversible`) is
+written after the row is settled, so only from a row that passed. Which
+rows the node wrote from verified data is kept in memory only (no mark
+on a row): after a restart every row is checked again when its block
+becomes irreversible. Rows of blocks at or below the block a snapshot or
+a join by deltas starts the node at never become irreversible here and
+are not looked at again (they were checked at that door). Tests:
+`tests/light_records.rs`,
+`a_row_that_does_not_verify_is_removed_when_its_block_becomes_irreversible`,
+`the_row_of_a_block_that_ends_a_change_is_kept`,
+`verified_data_replaces_the_row_and_reports_only_a_row_that_does_not_verify`.
+Not changed here: what the live check does with data it cannot verify
+as a block arrives ([issue 2504](https://github.com/gofractally/psibase/issues/2504)).
+
 **State deltas from a peer** (`psinode-native/src/state_delta.rs`,
 `state_deltas.rs`): a delta names a database by one of six numbers,
 `native`, `service` and `events0` to `events3`; a reader refuses any

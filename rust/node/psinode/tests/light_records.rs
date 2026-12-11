@@ -1097,12 +1097,14 @@ fn a_confirm_without_a_quorum_is_not_the_finality_of_a_change() {
     });
     assert_eq!(s.chain().commit_index(), 9);
     let chain = &s.harness.node.chain;
-    assert_eq!(chain.light_record_errors, 1);
-    assert!(
-        chain.last_light_record_error.as_deref().unwrap().contains("Not enough confirmations"),
-        "{:?}",
-        chain.last_light_record_error
-    );
+    // The row did not pass the check a stored row is held to when its
+    // block becomes irreversible, and was removed before any record was
+    // made from it (until that check there was, the record was tried
+    // with it and failed: "Not enough confirmations").
+    assert_eq!(chain.block_data_removed, 1);
+    assert_eq!(chain.get_block_data(&id8).unwrap(), None);
+    assert_eq!(chain.light_record(DbId::BlockConfirm, 8).unwrap(), None);
+    assert_eq!(chain.light_record_errors, 0, "{:?}", chain.last_light_record_error);
     // The record got the next confirm that passed: of block 9.
     let record = s.change(5);
     let finality = record.finality.clone().unwrap();
@@ -2184,4 +2186,136 @@ fn a_file_made_inside_a_change_gives_the_confirms_that_hold_and_no_other_data() 
         let (_dir, chain) = load(&[(num, aux)]);
         assert_eq!(chain.get_block_data(&id(num)).unwrap(), None, "{what}: kept");
     }
+}
+
+// ---- the consensus data stored under a block's id (gofractally/psibase#2503) ----
+
+/// Four BFT producers; block 3 is irreversible and block 4 is the head.
+fn bft_chain_with_block_4_at_the_head() -> Script {
+    let mut s = Script::new();
+    s.block(Next { new_consensus: Some(consensus(true, &["a", "b", "c", "d"])), ..commit(2) });
+    s.block(commit(2));
+    s.block(Next { aux: Some(confirm(3, &["a", "b", "c"], None)), ..commit(3) });
+    assert_eq!(s.chain().commit_index(), 3);
+    assert_eq!(s.chain().get_head_state().block_num(), 4);
+    s.no_errors();
+    s
+}
+
+/// Block `num` as the node gives it from its block log: the block, and as
+/// its data the row under its id (`ForkDb::get_block_by_num`).
+fn from_the_log(s: &mut Script, num: u32) -> SignedBlock {
+    let mut block = s.blocks[num as usize - 2].clone();
+    let id = psibase::block_id(&block.block.header);
+    block.auxConsensusData = s.chain().get_block_data(&id).unwrap();
+    block
+}
+
+fn give(node: &mut Script, block: &SignedBlock) -> Result<(), String> {
+    node.harness
+        .recv(PEER, Message::Block(BlockMessage { block: psio::pssz::Nested::unchecked(psio::to_pssz(block)) }))
+        .unwrap();
+    if !node.harness.disconnected.is_empty() {
+        return Err(format!("{:?}", node.harness.node.stats.last_peer_error));
+    }
+    Ok(())
+}
+
+/// A row under the id of a block the node holds, which the node did not
+/// write from data it verified, is held to the check when the block
+/// becomes irreversible: here a `BlockConfirm` of block 4 by one producer
+/// of four. Block 4 becomes irreversible through block 5's confirm. The
+/// row is removed, no light record is made of it, and a new node that is
+/// given the blocks as this node's log has them takes them all.
+#[test]
+fn a_row_that_does_not_verify_is_removed_when_its_block_becomes_irreversible() {
+    let old = ["a", "b", "c"];
+    let mut s = bft_chain_with_block_4_at_the_head();
+    let id4 = psibase::block_id(s.header(4));
+    let planted = confirm(4, &["b"], None);
+    s.chain().set_block_data(&id4, planted.clone()).unwrap();
+    s.block(commit(3));
+    s.block(Next { aux: Some(confirm(5, &old, None)), ..commit(5) });
+    assert_eq!(s.chain().commit_index(), 5);
+    assert_eq!(s.chain().get_block_data(&id4).unwrap(), None, "the row that was put under block 4");
+    assert_eq!((s.chain().block_data_removed, s.chain().block_data_replaced), (1, 0));
+    assert_eq!(s.chain().light_record(DbId::BlockConfirm, 4).unwrap(), None);
+    assert_eq!(s.chain().light_record(DbId::BlockConfirm, 5).unwrap(), Some(confirm(5, &old, None)));
+    s.no_errors();
+    let line = "the stored consensus data of block 4 does not verify; removed";
+    assert_eq!(common::logged().iter().filter(|(_, _, text)| text.contains(line)).count(), 1);
+
+    // What a node is given from this node's log, and what it would have
+    // been given had the row stayed.
+    let served: Vec<SignedBlock> = (2..=6).map(|num| from_the_log(&mut s, num)).collect();
+    assert_eq!(served[2].auxConsensusData, None);
+    let mut fresh = Script::new();
+    for block in &served {
+        give(&mut fresh, block).unwrap_or_else(|e| panic!("block {}: {e}", block.block.header.blockNum));
+    }
+    assert_eq!(fresh.chain().get_head_state().block_num(), 6);
+    // (block 4 is irreversible there too: the confirm of block 5 came
+    // with block 5 itself, and takes effect one block behind)
+    assert!(fresh.chain().commit_index() >= 4);
+    let mut other = Script::new();
+    for block in &served[..2] {
+        give(&mut other, block).unwrap();
+    }
+    let mut with_the_row = served[2].clone();
+    with_the_row.auxConsensusData = Some(planted);
+    let refused = give(&mut other, &with_the_row).expect_err("block 4 with the row as its data");
+    assert!(refused.contains("Not enough confirmations"), "{refused}");
+}
+
+/// The row of a block that ends a change of the producers is the data
+/// the block came with: a confirm of an EARLIER block (from its
+/// `commitNum` on), by the producers before and after. Held to the check
+/// again when the end becomes irreversible (as after a restart, when the
+/// node no longer knows it verified the row), it passes and is kept, and
+/// the record of the change is made with it.
+#[test]
+fn the_row_of_a_block_that_ends_a_change_is_kept() {
+    let old = ["a", "b", "c"];
+    let new = ["a", "b", "e"];
+    let mut s = bft_chain_with_a_change_pending();
+    let of_6 = confirm(6, &old, Some(&new));
+    s.block(Next { aux: Some(of_6.clone()), ..commit(6) });
+    let id7 = psibase::block_id(s.header(7));
+    assert_eq!(s.chain().commit_index(), 6);
+    assert_eq!(s.chain().get_block_data(&id7).unwrap(), Some(of_6.clone()), "the data the end came with");
+    assert!(s.chain().verified_block_data.contains(&id7));
+    s.chain().verified_block_data.clear();
+    s.block(commit(6));
+    s.block(Next { aux: Some(confirm(8, &new, None)), ..commit(8) });
+    assert_eq!(s.chain().commit_index(), 8);
+    assert_eq!(s.chain().get_block_data(&id7).unwrap(), Some(of_6));
+    assert_eq!((s.chain().block_data_removed, s.chain().block_data_replaced), (0, 0));
+    assert_eq!(s.change(5).end, 7);
+    s.no_errors();
+}
+
+/// Data the node verified for a block replaces the row under its id. Two
+/// confirms of one block that both verify are rarely the same bytes (each
+/// holds the commits its maker counted): one replaces the other and
+/// nothing is reported. A row that does not pass the check is reported
+/// when it is replaced.
+#[test]
+fn verified_data_replaces_the_row_and_reports_only_a_row_that_does_not_verify() {
+    let mut s = bft_chain_with_block_4_at_the_head();
+    let id4 = psibase::block_id(s.header(4));
+    let (one, other) = (confirm(4, &["a", "b", "c"], None), confirm(4, &["a", "b", "d"], None));
+    s.chain().set_verified_block_data(&id4, one.clone()).unwrap();
+    // (as after a restart: the node no longer knows it verified the row)
+    s.chain().verified_block_data.clear();
+    s.chain().set_verified_block_data(&id4, other.clone()).unwrap();
+    assert_eq!(s.chain().get_block_data(&id4).unwrap(), Some(other));
+    assert_eq!((s.chain().block_data_removed, s.chain().block_data_replaced), (0, 0));
+
+    s.chain().verified_block_data.clear();
+    s.chain().set_block_data(&id4, confirm(4, &["b"], None)).unwrap();
+    s.chain().set_verified_block_data(&id4, one.clone()).unwrap();
+    assert_eq!(s.chain().get_block_data(&id4).unwrap(), Some(one));
+    assert_eq!((s.chain().block_data_removed, s.chain().block_data_replaced), (0, 1));
+    let line = "the stored consensus data of block 4 was not what this node verified; replaced";
+    assert_eq!(common::logged().iter().filter(|(_, _, text)| text.contains(line)).count(), 1);
 }
