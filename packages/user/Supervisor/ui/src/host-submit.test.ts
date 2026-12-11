@@ -51,6 +51,9 @@ vi.mock("./host/vouches", () => ({
 }));
 // The sealed record of who another app is entered as (the app that keeps a permission).
 const sealed = vi.hoisted(() => ({ users: {} as Record<string, string | undefined> }));
+// The host's tables on this device: what the resource app's plugin keeps of the user's auto-fill setting (one row).
+const kept = vi.hoisted(() => ({ row: null as string | null }));
+vi.mock("./host/tables", () => ({ indexedDbBackend: () => () => ({ get: async () => kept.row }) }));
 vi.mock("./host/session-reader", () => ({
     readSession: async (app: string) => ({ ok: true, session: { user: sealed.users[app] ?? null, accounts: [] }, names: undefined }),
 }));
@@ -431,13 +434,17 @@ describe("Supervisor.hostSubmit", () => {
     });
 
     it("FUEL: a prefix of the pinned shape is signed with the page's own actions, and what is pushed has it first", async () => {
-        // The node's answer: the resource service's setting, the capacity in whole units.
-        let capacity = "1000";
-        const fetched = vi.fn(async () => ({
+        // The node's answers: the billing token (the resource service), and the account's first fuel in whole
+        // units (the token service's history). The device keeps nothing: on, up to the first fuel.
+        let first = "1000";
+        kept.row = null;
+        const fetched = vi.fn(async (_url: unknown, init?: { body?: unknown }) => ({
             ok: true,
             json: async () => ({ data: { depsFor: null } }),
             text: async () =>
-                JSON.stringify({ data: { getBillingConfig: { enabled: true, token: 1 }, userResources: { bufferCapacityUnits: capacity, autoFillThresholdPercent: 20 } } }),
+                String(init?.body).includes("history(")
+                    ? JSON.stringify({ data: { history: { edges: [{ node: { tokenId: 1, c: "vserver", d: "alice", toKind: 31, toTag: "", amount: first } }] } } })
+                    : JSON.stringify({ data: { getBillingConfig: { enabled: true, token: 1 } } }),
         }));
         vi.stubGlobal("fetch", fetched);
         const { supervisor, pushed, calls } = supervisorWith("alice");
@@ -448,12 +455,20 @@ describe("Supervisor.hostSubmit", () => {
         expect(calls.some((c) => c.plugin === "vserver:plugin")).toBe(false);
         // The same actions not marked as fuel are another service's, unasked.
         await expect(supervisor.hostSubmit(origin, "alice", tx([...refill, action("symbol", "create")]))).rejects.toThrow(/another service/);
-        // More than the user's own setting allows (a capacity of 1000 units: 801 passes; of 800, it does not).
-        capacity = "800";
+        // More than the top-up level allows (a first fuel of 1000 units: 801 passes; of 800, it does not).
+        first = "800";
         await expect(supervisor.hostSubmit(origin, "alice", tx([...refill, action("symbol", "create")], { fuel: 2 }))).rejects.toThrow(
             /more than the user's auto-fill setting allows/,
         );
-        expect(pushed).toHaveLength(1);
+        // The user's own level on this device (405000 units, below 35%) stands over the first fuel: 801 passes again.
+        kept.row = "13000123082e0600000000007bf2ec40a2010000";
+        await supervisor.hostSubmit(origin, "alice", tx([...refill, action("symbol", "create")], { fuel: 2 }));
+        expect(pushed).toHaveLength(2);
+        // Turned off on this device (the same row, `on` false): no refill is signed.
+        kept.row = "13000023082e0600000000007bf2ec40a2010000";
+        await expect(supervisor.hostSubmit(origin, "alice", tx([...refill, action("symbol", "create")], { fuel: 2 }))).rejects.toThrow(/has not turned auto-fill on/);
+        kept.row = null;
+        expect(pushed).toHaveLength(2);
     });
 
     describe("EVIDENCE (a plugin's `submit_with`)", () => {

@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { type AutoFill, type AutoFillRead, type Claims, type ConsentStores, FUEL_MEMO, checkHostTransaction, checkSubmit, denied, readAutoFill, sameActions, wholeUnits } from "./consent";
 import { fromHex } from "./host";
 import fixture from "./transaction.fixture.json";
-import { NO_ARGUMENTS, type Transfer, accountNumber, actionsOf, packSetAppPath, packTransaction, packTransfer, setAppPathOf } from "./transaction";
+import { AUTO_FILL_KEY, AUTO_FILL_TABLE, NO_ARGUMENTS, type Transfer, accountNumber, autoFillRowOf, actionsOf, packSetAppPath, packTransaction, packTransfer, setAppPathOf } from "./transaction";
 import { memoryVouches } from "./vouches";
 
 const n = (name: string) => accountNumber(name)!;
@@ -458,80 +458,113 @@ describe("the check as each place that hands a transaction on makes it (`checkSu
     });
 });
 
-describe("the auto-fill setting is read as an INTEGER of the smallest unit (`readAutoFill`)", () => {
-    const UNITS = /bufferCapacityUnits autoFillThresholdPercent/;
-    /** A node: `units` is its answer to the one query. Anything else asked of it is recorded, and answered nothing. */
-    const node = (answers: { units?: unknown; before?: unknown }) => {
+describe("the auto-fill setting is the DEVICE'S, and its level an INTEGER of the smallest unit (`readAutoFill`)", () => {
+    // The plugin's own row (its test `the_devices_row_is_these_bytes_under_this_key`): on, below 35%, up to 405000 units.
+    const ROW = "13000123082e0600000000007bf2ec40a2010000";
+    const OFF = "13000023082e0600000000007bf2ec40a2010000";
+    /** The same row with no level of the user's own (top_up 0): on, below 35%, up to the first fuel. */
+    const NO_LEVEL = "1300012300000000000000007bf2ec40a2010000";
+    const first = (fields: Record<string, unknown> = {}) => ({ data: { history: { edges: [{ node: { tokenId: 1, c: "vserver", d: "alice", toKind: 31, toTag: "", amount: "1000000", ...fields } }] } } });
+    const NONE = { data: { history: { edges: [] } } };
+    /** A node: its answer to the billing query and to the first-fuel query. What is asked is recorded. */
+    const node = (answers: { billing?: unknown; first?: unknown } = {}) => {
         const asked: string[] = [];
         const ask = async (service: string, query: string) => {
             asked.push(`${service} ${query}`);
-            const answer = service === "vserver" && UNITS.test(query) ? answers.units : undefined;
+            const answer =
+                service === "vserver" && query === "query { getBillingConfig { enabled token } }"
+                    ? "billing" in answers
+                        ? answers.billing
+                        : { data: { getBillingConfig: { enabled: true, token: 1 } } }
+                    : service === "tokens" && /^query \{ history\(/.test(query)
+                      ? "first" in answers
+                          ? answers.first
+                          : first()
+                      : undefined;
             if (answer === "throws") throw new Error("no answer");
             return answer === undefined || answer === "none" ? undefined : JSON.stringify(answer);
         };
         return { ask, asked };
     };
-    const row = (fields: Record<string, unknown>, config: unknown = { enabled: true, token: 1 }) => ({
-        data: { getBillingConfig: config, userResources: { autoFillThresholdPercent: 20, ...fields } },
-    });
-    /** What a node whose resource service has no such field answers the one query. */
-    const NO_FIELD = { data: null, errors: [{ message: 'Unknown field "bufferCapacityUnits" on type "UserResources".' }] };
+    const kept = (row: string | null) => async () => row;
 
-    it("ONE query: the capacity is the service's own whole number of units, a string of digits", async () => {
-        const { ask, asked } = node({ units: row({ bufferCapacityUnits: "1220000" }) });
-        expect(await readAutoFill("alice", ask)).toEqual({ ok: true, setting: { token: 1, capacity: 1220000n, thresholdPercent: 20 } });
-        expect(asked).toEqual(['vserver query { getBillingConfig { enabled token } userResources(account: "alice") { bufferCapacityUnits autoFillThresholdPercent } }']);
+    it("NOTHING KEPT on the device: on, below 20%, up to the account's FIRST FUEL, which the token service's history says in whole units", async () => {
+        const { ask, asked } = node();
+        expect(await readAutoFill("alice", ask, kept(null))).toEqual({ ok: true, setting: { token: 1, capacity: 1000000n, thresholdPercent: 20 } });
+        expect(asked).toEqual([
+            "vserver query { getBillingConfig { enabled token } }",
+            'tokens query { history(trustee: "vserver", beneficiary: "alice", kind: 31, tag: "", user: "alice", first: 1, tokenId: 1) { edges { node { tokenId c d toKind toTag amount } } } }',
+        ]);
         expect(wholeUnits("0")).toBe(0n);
         expect(wholeUnits("18446744073709551615")).toBe(2n ** 64n - 1n);
     });
-    it("refuses a capacity that is not all digits: never a decimal's text, a number, or more than an amount holds", async () => {
+    it("THE USER'S OWN LEVEL on this device stands, and then the history is not asked", async () => {
+        const { ask, asked } = node({ first: "throws" });
+        expect(await readAutoFill("alice", ask, kept(ROW))).toEqual({ ok: true, setting: { token: 1, capacity: 405000n, thresholdPercent: 35 } });
+        expect(asked).toEqual(["vserver query { getBillingConfig { enabled token } }"]);
+        // The user's percent with no level of their own: the first fuel.
+        expect(await readAutoFill("alice", node().ask, kept(NO_LEVEL))).toEqual({ ok: true, setting: { token: 1, capacity: 1000000n, thresholdPercent: 35 } });
+    });
+    it("TURNED OFF on this device: no refill, and nothing is asked of the network", async () => {
+        const { ask, asked } = node();
+        expect(await readAutoFill("alice", ask, kept(OFF))).toEqual({ ok: false, why: "the user has not turned auto-fill on" });
+        expect(asked).toEqual([]);
+    });
+    it("a row that is not the plugin's row, or cannot be read, is refused: never the defaults in its place", async () => {
+        for (const row of ["", "00", ROW.slice(2), ROW + "00", ROW.replace("0123", "0100"), ROW.replace("0123", "0165"), ROW.replace("130001", "130101"), "zz", ROW.toUpperCase()]) {
+            const read = await readAutoFill("alice", node().ask, kept(row));
+            expect(!read.ok && read.why, row).toMatch(/is not one: it is not guessed/);
+        }
+        const read = await readAutoFill("alice", node().ask, async () => {
+            throw new Error("the store is closed");
+        });
+        expect(read).toEqual({ ok: false, why: "the auto-fill setting this device keeps could not be read" });
+    });
+    it("refuses a first fuel that is not all digits: never a decimal's text, a number, or more than an amount holds", async () => {
         for (const written of ["122.0000", "1e6", "-1", "+1", " 1", "1 ", "01", "", "0x10", "1_000", 1220000, null, undefined, { value: "1" }, "18446744073709551616", "9".repeat(21)]) {
             expect(wholeUnits(written), String(written)).toBeUndefined();
-            const read = await readAutoFill("alice", node({ units: row({ bufferCapacityUnits: written }) }).ask);
+            const read = await readAutoFill("alice", node({ first: first({ amount: written }) }).ask, kept(null));
             expect(!read.ok && read.why, String(written)).toMatch(/not a whole number of the billing token's smallest unit/);
         }
     });
-    it("a node WITHOUT the field refuses the refill, in words: no decimal text is read instead, and nothing else is asked", async () => {
-        const { ask, asked } = node({ units: NO_FIELD, before: row({ bufferCapacity: "122.0000" }) });
-        const read = await readAutoFill("alice", ask);
-        expect(read).toEqual({ ok: false, why: "this node does not say the fuel buffer in whole units: it is older than the host" });
-        expect(asked).toHaveLength(1);
-        // And a node that answers the decimal field too: only the whole units are read.
-        const both = await readAutoFill("alice", node({ units: row({ bufferCapacityUnits: "1000", bufferCapacity: "999.0000" }) }).ask);
-        expect(both.ok && both.setting.capacity).toBe(1000n);
-        const onlyDecimal = await readAutoFill("alice", node({ units: row({ bufferCapacity: "122.0000" }) }).ask);
-        expect(!onlyDecimal.ok && onlyDecimal.why).toMatch(/not a whole number of the billing token's smallest unit/);
-    });
-    it("any other refusal is a network that could not be asked", async () => {
-        for (const units of [{ data: null, errors: [{ message: "unauthorized" }] }, { errors: [] }, "none", "throws"]) {
-            const { ask, asked } = node({ units });
-            const read = await readAutoFill("alice", ask);
-            expect(!read.ok && read.why).toMatch(/the network could not be asked/);
-            expect(asked).toHaveLength(1);
+    it("a history with no movement into THIS account's fuel is no first fuel: there is nothing to fill to", async () => {
+        for (const answer of [NONE, first({ d: "bob" }), first({ c: "exchange" }), first({ toKind: 0 }), first({ tokenId: 2 }), first({ toTag: "736176696e6773000000000000000000" })]) {
+            const read = await readAutoFill("alice", node({ first: answer }).ask, kept(null));
+            expect(!read.ok && read.why, JSON.stringify(answer)).toMatch(/keeps no first fuel for this account/);
         }
     });
     it("says the network could not be asked when it could not: never that auto-fill is off", async () => {
-        const cases: [string, unknown][] = [
-            ["no answer", "none"],
-            ["throws", "throws"],
-            ["errors", { errors: [{ message: "unauthorized" }], data: null }],
-            ["no row", { data: { getBillingConfig: { enabled: true, token: 1 }, userResources: null } }],
-            ["no threshold", row({ bufferCapacityUnits: "1", autoFillThresholdPercent: null })],
-            ["a threshold that is none", row({ bufferCapacityUnits: "1", autoFillThresholdPercent: 101 })],
-            ["no token", row({ bufferCapacityUnits: "1" }, { enabled: true, token: null })],
+        const cases: [string, { billing?: unknown; first?: unknown }][] = [
+            ["no answer", { billing: "none" }],
+            ["throws", { billing: "throws" }],
+            ["errors", { billing: { errors: [{ message: "unauthorized" }], data: null } }],
+            ["no token", { billing: { data: { getBillingConfig: { enabled: true, token: null } } } }],
+            ["no history answer", { first: "none" }],
+            ["the history throws", { first: "throws" }],
+            ["the history refuses", { first: { errors: [{ message: "the index is being built" }], data: null } }],
+            ["no edges", { first: { data: { history: null } } }],
         ];
-        for (const [name, units] of cases) {
-            const read = await readAutoFill("alice", node({ units }).ask);
+        for (const [name, answers] of cases) {
+            const read = await readAutoFill("alice", node(answers).ask, kept(null));
             expect(!read.ok && read.why, name).toMatch(/the network could not be asked/);
         }
-        const read = await readAutoFill("Not An Account", node({ units: row({ bufferCapacityUnits: "1" }) }).ask);
+        const read = await readAutoFill("Not An Account", node().ask, kept(null));
         expect(!read.ok && read.why).toMatch(/the network could not be asked/);
     });
     it("says a network that does not bill does not bill", async () => {
         for (const config of [{ enabled: false, token: 1 }, null]) {
-            const read = await readAutoFill("alice", node({ units: row({ bufferCapacityUnits: "1" }, config) }).ask);
+            const read = await readAutoFill("alice", node({ billing: { data: { getBillingConfig: config } } }).ask, kept(ROW));
             expect(!read.ok && read.why).toMatch(/does not bill/);
         }
+    });
+    it("the row's bytes and key are the plugin's own, pinned in its test", () => {
+        const source = readFileSync(new URL("../../../../../system/VirtualServer/client-plugin/src/lib.rs", import.meta.url), "utf8");
+        expect(source).toContain(`const AUTO_FILL_ROW: &str = "${ROW}";`);
+        expect(source).toContain(`const AUTO_FILL_KEY: &str = "${AUTO_FILL_KEY}";`);
+        expect(source).toContain("table!(AutoFill, persistent, u8, |row| row.id);");
+        expect(AUTO_FILL_TABLE).toBe("AutoFill");
+        expect(autoFillRowOf(ROW)).toEqual({ on: true, thresholdPercent: 35, topUp: 405000n });
+        expect(autoFillRowOf(OFF)).toEqual({ on: false, thresholdPercent: 35, topUp: 405000n });
     });
 });
 

@@ -10,7 +10,7 @@
 import * as psio from "../../../../../../external/psio/js/src/index";
 
 const { record, field, list, optional, nested } = psio;
-const { bytes, utf8, u8, u16, u32, u64, i64 } = psio;
+const { bytes, utf8, u8, u16, u32, u64, i64, bool } = psio;
 
 /** An AccountNumber and a MethodNumber are their u64. */
 const account = u64;
@@ -212,6 +212,34 @@ export const transferOf = (data: Uint8Array): Transfer | undefined => {
             tag: x.tag,
         });
         return { token: a.token_id, from: address(a.from), to: address(a.to), amount: a.amount.value, memo: a.memo, data: a.data, flags: a.flags, terms: a.terms };
+    } catch {
+        return undefined;
+    }
+};
+
+// ---- the user's auto-fill setting, as the resource app's client plugin keeps it on the device ----
+
+/**
+ * The plugin's `AutoFill` row (packages/system/VirtualServer/client-plugin/src/lib.rs): the ONE row of its
+ * persistent table `AutoFill`, under the key of the number 0. The plugin's own test pins these bytes
+ * (`the_devices_row_is_these_bytes_under_this_key`), and transaction.test.ts reads them from there.
+ */
+const AutoFillRow = record("AutoFill", { id: u8, on: bool, threshold_percent: u8, top_up: u64, at: u64 });
+export const AUTO_FILL_TABLE = "AutoFill";
+export const AUTO_FILL_KEY = "00";
+/** What the device keeps: whether auto-fill is on, below what percent, and the top-up level in the smallest unit (0: the account's first fuel). */
+export type AutoFillKept = { on: boolean; thresholdPercent: number; topUp: bigint };
+/** The row from its bytes as lowercase hex (as the host's tables hold a row); undefined: not exactly that row. */
+export const autoFillRowOf = (hex: string): AutoFillKept | undefined => {
+    try {
+        if (hex.length % 2 !== 0 || !/^[0-9a-f]*$/.test(hex)) return undefined;
+        const data = Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
+        if (!AutoFillRow.validate(data).ok) return undefined;
+        const row = AutoFillRow.decode(data);
+        const again = AutoFillRow.encodeChecked(row);
+        if (again.length !== data.length || again.some((b: number, i: number) => b !== data[i])) return undefined;
+        if (row.id !== 0 || row.threshold_percent < 1 || row.threshold_percent > 100) return undefined;
+        return { on: row.on, thresholdPercent: row.threshold_percent, topUp: row.top_up };
     } catch {
         return undefined;
     }
