@@ -177,10 +177,12 @@ if(NOT EXISTS ${DEP_PREFIX}/lib/libgmp.a)
         WORKING_DIRECTORY ${DEP_PREFIX}
         COMMAND bash -c "\
                rm -rf ${GMP_EXTRACTED}                                                      \
-            && tar xf ${GMP_ARCHIVE} -I zstd                                                \
+            && tar --zstd -xf ${GMP_ARCHIVE}                                                \
             && cd ${GMP_EXTRACTED}                                                          \
             && ./configure                                                                  \
                 CC=\"${CMAKE_C_COMPILER_LAUNCHER} ${CMAKE_C_COMPILER}\"                     \
+                AR=${CMAKE_AR}                                                              \
+                RANLIB=${CMAKE_RANLIB}                                                      \
                 CFLAGS=\"--sysroot=${CMAKE_SYSROOT} -D_WASI_EMULATED_SIGNAL --target=wasm32-wasip1\"               \
                 LDFLAGS=-lwasi-emulated-signal                                              \
                 --prefix=${DEP_PREFIX}                                                      \
