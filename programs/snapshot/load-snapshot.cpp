@@ -5,6 +5,7 @@
 #include <iostream>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <vector>
@@ -122,13 +123,31 @@ std::optional<psibase::Block> getBlock(auto& chain, BlockNum num)
    return psibase::fromStored(*row);
 }
 
-int verifyHeaders(psibase::TestChain&          chain,
-                  psibase::LightValidator&     validator,
-                  const std::vector<BlockNum>& blocks,
-                  const psibase::StatusRow&    status)
+// `fileData`: the keys of the rows of the data of blocks (database 65)
+// that this load took from the file (not those the directory had).
+int verifyHeaders(psibase::TestChain&                chain,
+                  psibase::LightValidator&           validator,
+                  const std::vector<BlockNum>&       blocks,
+                  const psibase::StatusRow&          status,
+                  const std::set<std::vector<char>>& fileData)
 {
    psibase::check(!!status.head, "Missing head");
    auto maxNum = status.head->header.blockNum;
+   // The rows of block data the file gave that are kept: those whose
+   // data passed the check of the end of a change (the row of an end,
+   // which `push` verifies; the row of a block of a change that is
+   // pending when it is pushed, or at the snapshot's block). The others
+   // are dropped below: nothing of a file is stored unverified. A node
+   // that joins inside a change needs the second kind (the block it
+   // makes next carries the data of the snapshot's block). The twin of
+   // verify_headers in rust/node/psinode/src/load_snapshot.rs
+   // (gofractally/psibase#2503).
+   std::set<std::vector<char>> kept;
+   auto                        keyOf = [](const psibase::Checksum256& id)
+   {
+      const auto key = psio::to_key(psibase::blockDataKey(id));
+      return std::vector<char>{key.begin(), key.end()};
+   };
    for (BlockNum num : blocks)
    {
       // Skip blocks that are already known
@@ -148,10 +167,14 @@ int verifyHeaders(psibase::TestChain&          chain,
       if (!sig)
          sig.emplace();
       std::optional<std::vector<char>> auxConsensusData;
+      const auto                       ownKey = keyOf(info.blockId);
+      bool                             own    = false;
+      const bool bft = std::holds_alternative<psibase::BftConsensus>(validator.state.current.data);
       if (auto aux = chain.kvGet<psibase::BlockDataRow>(psibase::BlockDataRow::db,
                                                         psibase::blockDataKey(info.blockId)))
       {
          auxConsensusData = std::move(aux->auxConsensusData);
+         own              = true;
       }
       else
       {
@@ -164,12 +187,53 @@ int verifyHeaders(psibase::TestChain&          chain,
             auxConsensusData = psio::from_pssz<psibase::BlockDataRow>(aux).auxConsensusData;
          }
       }
-      if (auto consensusChange = validator.push(psibase::SignedBlock{
-              std::move(*block), std::move(*sig), std::move(auxConsensusData)}))
+      const psibase::SignedBlock signedBlock{std::move(*block), std::move(*sig),
+                                             std::move(auxConsensusData)};
+      if (auto consensusChange = validator.push(signedBlock))
       {
          psibase::ChainHandle{chain.nativeHandle()}.kvPut(psibase::ConsensusChangeRow::db,
                                                           consensusChange->key(), *consensusChange);
+         // (the end of a change: its own row, if that is what was
+         // verified)
+         if (own && bft)
+            kept.insert(ownKey);
       }
+      else if (own && validator.dataHolds(signedBlock))
+      {
+         kept.insert(ownKey);
+      }
+   }
+   // The snapshot's block, inside a change that is pending: its header is
+   // the state's, and its data is held to the same check.
+   if (validator.state.next && maxNum > validator.current.blockNum)
+   {
+      const auto& head   = *status.head;
+      const auto  ownKey = keyOf(head.blockId);
+      if (fileData.contains(ownKey))
+      {
+         auto row    = chain.kvGet<psibase::BlockDataRow>(psibase::BlockDataRow::db,
+                                                          psibase::blockDataKey(head.blockId));
+         bool pushed = false;
+         if (std::ranges::none_of(validator.pendingBlocks, [&](const auto& pending)
+                                  { return pending.blockId == head.blockId; }))
+         {
+            validator.pendingBlocks.push_back({head.header.blockNum, head.blockId});
+            pushed = true;
+         }
+         std::optional<std::vector<char>> aux;
+         if (row)
+            aux = std::move(row->auxConsensusData);
+         if (validator.dataHolds(
+                 psibase::SignedBlock{psibase::Block{head.header}, {}, std::move(aux)}))
+            kept.insert(ownKey);
+         if (pushed)
+            validator.pendingBlocks.pop_back();
+      }
+   }
+   for (const auto& key : fileData)
+   {
+      if (!kept.contains(key))
+         raw::kvRemove(chain.nativeHandle(), DbId::nativeSubjective, key.data(), key.size());
    }
    return 0;
 }
@@ -361,11 +425,14 @@ psibase::Checksum256 loggedBlockId(std::uint32_t chain, std::span<const char> ke
    return psibase::BlockInfo{psibase::storedHeader(row)}.blockId;
 }
 
-int read(std::uint32_t          chain,
-         auto&                  stream,
-         SnapshotFooter&        footer,
-         StateChecksum&         hash,
-         std::vector<BlockNum>& blocks)
+// `fileData`: the keys of the rows of the data of blocks that are taken
+// from the file (those the directory has none under).
+int read(std::uint32_t                chain,
+         auto&                        stream,
+         SnapshotFooter&              footer,
+         StateChecksum&               hash,
+         std::vector<BlockNum>&       blocks,
+         std::set<std::vector<char>>& fileData)
 {
    std::uint32_t  db;
    KvMerkle::Item item;
@@ -497,6 +564,7 @@ int read(std::uint32_t          chain,
          {
             raw::kvPut(chain, static_cast<DbId>(db), key.data(), key.size(), value.data(),
                        value.size());
+            fileData.insert(std::vector<char>{key.begin(), key.end()});
          }
       }
       else if (db >= firstEvents && db < firstEvents + 3)
@@ -700,8 +768,10 @@ int main(int argc, const char* const* argv)
    SnapshotFooter        footer;
    StateChecksum         hash;
    std::vector<BlockNum> blocks;
+   // (the rows of the data of blocks this load takes from the file)
+   std::set<std::vector<char>> fileData;
    raw::checkoutSubjective(handle);
-   if (int res = read(handle, in, footer, hash, blocks))
+   if (int res = read(handle, in, footer, hash, blocks, fileData))
       return res;
    if (footer.hash)
    {
@@ -746,7 +816,7 @@ int main(int argc, const char* const* argv)
       return res;
    if (int res = verifyState(handle, *newStatus))
       return res;
-   if (int res = verifyHeaders(chain, validator, blocks, *newStatus))
+   if (int res = verifyHeaders(chain, validator, blocks, *newStatus, fileData))
       return res;
    if (validator.state.current != newStatus->consensus.current)
    {
