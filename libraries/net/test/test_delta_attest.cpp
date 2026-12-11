@@ -511,6 +511,28 @@ namespace
             // (a refusal says why)
             CHECK(!result.refused.empty());
          }
+         // The rows of the node's own database that the proof's headers
+         // gave (the change of consensus each end of a change gives) are
+         // written when the proof holds, and not when it is refused
+         // (gofractally/psibase#2503).
+         {
+            auto&       shared = system->sharedDatabase;
+            Database    database{shared, shared.getHead()};
+            auto        session = database.startRead();
+            const auto  prefix  = psio::to_key(consensusChangePrefix());
+            std::vector<char> from{prefix.begin(), prefix.end()};
+            std::size_t changes = 0;
+            while (auto row = database.kvGreaterEqualRaw(DbId::nativeSubjective, from, prefix.size()))
+            {
+               from.assign(row->key.begin(), row->key.end());
+               from.push_back(0);
+               ++changes;
+            }
+            if (result.found)
+               CHECK(changes >= 1);
+            else
+               CHECK(changes == 0);
+         }
       }
       WasmMemoryCache::instance().cleanup(*system);
       db.sharedState->addSystemContext(std::move(system));
