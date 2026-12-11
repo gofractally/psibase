@@ -364,7 +364,8 @@ Tests: `consensus_sim`, `attest::the_block_whose_header_ends_a_change_is_within_
 header ends the change is not attested, one at the block after is),
 `attest::a_commit_is_signed_again_when_the_key_of_its_producer_changes`,
 `attest::a_held_commit_gives_way_only_when_its_key_is_gone_and_the_new_one_verifies`;
-live, `delta_attest_live.py --phases rotate`.
+live, the phase `rotate` of `delta_attest_live.py` (ctest
+`rust-node-live-delta-attest`).
 
 **One producer.** Its commit and the reveal are in one block: step 3
 writes the row, step 4 counts it. With more producers a leader whose

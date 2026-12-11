@@ -40,13 +40,13 @@ Phases (each boots a chain of its own):
          around the change is attested on every node, but those whose
          own block is within the change (C9), which the leaders' logs
          name. A producer whose commit was not in the chain when its key
-         changed signs it again. Not one of the default phases
+         changed signs it again
 
   stopall seven BFT producers are stopped cleanly, the leader second to
          last, and started again (gofractally/psibase#2479,
          doc/consensus/leaving.md section 3): the leader's leave moves no
          producer by itself, all seven come back in one term and none is
-         ahead of the network. Not one of the default phases
+         ahead of the network
 
   delta_attest_live.py --build <cmake build dir> --psinode-rs <binary> --work <empty dir> [--phases one,seven,keys,prune,prune7,rotate,stopall]
 
@@ -1076,7 +1076,7 @@ def main():
     parser.add_argument('--psinode-rs', required=True)
     parser.add_argument('--work', required=True)
     parser.add_argument('--keep', action='store_true', help='keep the node directories after a run that passed')
-    parser.add_argument('--phases', default='one,seven,keys')
+    parser.add_argument('--phases', default='one,seven,keys,rotate,stopall')
     parser.add_argument('--pythonpath', default=os.path.join(ROOT, 'external', 'psio', 'python', 'src'),
                         help="where PSIO's Python package is")
     parser.add_argument('--stopall-rounds', type=int, default=2)

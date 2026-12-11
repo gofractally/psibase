@@ -644,7 +644,11 @@ set_tests_properties(rust-node-live-delta-join PROPERTIES
 # One producer and a follower, then three and seven BFT producers under
 # transfers: every checkpoint is attested on every node with the id of the
 # node's own set; six of seven still attest. With the attested join: an
-# eighth node that trusts the chain's first block alone.
+# eighth node that trusts the chain's first block alone. Then `rotate`
+# (three CFT producers change every key at once: the checkpoints around the
+# change are attested, gofractally/psibase#2496) and `stopall` (seven BFT
+# producers stopped one by one and started: one term, all sign,
+# gofractally/psibase#2479); the two take about 3.5 minutes together.
 add_test(
     NAME rust-node-live-delta-attest
     COMMAND ${rust_node_ci} delta-attest --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
