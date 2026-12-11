@@ -59,7 +59,7 @@ import { type Outside, outsideAddress } from "./outside";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { pwa } from "./pwa";
 // (The app store: what the dock makes of its answers. Who asks is below, "the store".)
-import { type DockApp, type StoreCard, DOCK_KEY, STORE_APP, cardsOf, categoriesOf, categoryLabel, dockOf, keepDock, keptDock, namedOf, pageOf, searchOf, storePage } from "./store";
+import { type DockApp, type StoreCard, DOCK_KEY, STORE_APP, cardOf, cardsOf, categoriesOf, categoryLabel, dockOf, keepDock, keptDock, namedOf, pageOf, searchOf, storePage } from "./store";
 
 /**
  * The apps the dock may show and what each is called: the one list every client reads (the landing page, the
@@ -125,6 +125,8 @@ let storeOn: boolean | undefined;
 let dockRead = false;
 /** Every app the store has named to the dock since it started as the account (cards of its list, featured, the account's own): they may be opened, in the dock or not. */
 const storeKnown = new Map<string, App>();
+/** The accounts the store was asked about by name, for an address that names an app outside the dock (`show`). */
+const storeAskedOf = new Set<string>();
 /** The app in front; undefined: the desktop. */
 let active: string | undefined;
 /** Whether `app` is one of this network's apps the dock lists. The dock frames no other account's site, whatever its address names. */
@@ -284,6 +286,21 @@ const show = (app: string, path: string | undefined, push: boolean) => {
     // ONLY AN APP IN THE DOCK'S LIST IS SHOWN. Any other account's site named by an address gets a line saying so
     // and a link to a tab of its own: no frame, nothing told, nothing kept.
     if (!mayShow(app)) {
+        // WITH THE STORE, an app that is LISTED there is one of the network's apps whether or not it is in this
+        // account's dock: its address opens it (it is in no list until it is added). The store is asked about that
+        // one account, once; what it does not list is told nothing, as before.
+        if (storeOn === true && carry && !storeAskedOf.has(app)) {
+            storeAskedOf.add(app);
+            const as = who;
+            return void carry.ask(STORE_APP, "app", { account: app }).then(
+                (answer) => {
+                    const card = cardOf((answer as { card?: unknown } | null)?.card);
+                    if (card) noteCards([card]);
+                    if (who === as && !active) show(app, path, push);
+                },
+                () => void (who === as && !active && show(app, path, push)),
+            );
+        }
         stray = { app, path: route };
         active = undefined;
         drawDesktop();
@@ -598,6 +615,7 @@ const drawStore = () => {
     const section = $("store");
     const on = !!who && storeOn === true && !stray;
     section.hidden = !on;
+    const nothing = drawNone();
     if (!on) return;
     const searching = !!searchOf(sought) || !!category;
     $("store-cats").replaceChildren(
@@ -612,7 +630,7 @@ const drawStore = () => {
     $("store-featured-head").hidden = !first.length;
     $("store-list").replaceChildren(...rest.map(storeRow));
     const said = $("store-said");
-    said.textContent = storeSaid || (listed === undefined ? "…" : !rest.length && !first.length ? (searching ? "No app in the store matches." : "The store has no apps yet.") : listedMore ? "More apps are in the App Store." : "");
+    said.textContent = storeSaid || (listed === undefined ? "…" : !rest.length && !first.length ? (nothing ? "" : searching ? "No app in the store matches." : "The store has no apps yet.") : listedMore ? "More apps are in the App Store." : "");
     said.hidden = !said.textContent;
 };
 
@@ -631,12 +649,21 @@ const drawApps = () => {
         ),
     );
     $("mine-head").hidden = storeOn !== true || !found.length || !!stray;
+    drawStore();
+};
+
+/** ONE SENTENCE WHEN NOTHING MATCHES what is looked for: none of the account's apps and, with the store below,
+ *  nothing in the store's list as it is now (the list as last read until the store answers the search, then its
+ *  answer). Whether it was said: the store's part then says nothing of its own. */
+const drawNone = (): boolean => {
+    const text = sought.trim().toLowerCase();
+    const mine = apps.some((app) => matches(app, text));
+    const stores = storeOn === true && (listed ?? []).some((card) => [card.name, card.account].some((part) => part.toLowerCase().includes(text)));
+    const say = !mine && !stores && (storeOn === true ? !!text : !!apps.length);
     const none = $("none");
-    // (With the store below, "nothing of yours matches" is not the end of the search: the store's own list answers.)
-    const say = !found.length && !!apps.length && storeOn !== true;
     none.hidden = !say;
     none.textContent = say ? `No app matches "${sought.trim().slice(0, 40)}".` : "";
-    drawStore();
+    return say;
 };
 
 const drawDesktop = () => {
@@ -1724,6 +1751,7 @@ const start = (account_: string | null) => {
     }
     dockRead = false;
     storeKnown.clear();
+    storeAskedOf.clear();
     featured = [];
     listed = undefined;
     listedMore = false;
