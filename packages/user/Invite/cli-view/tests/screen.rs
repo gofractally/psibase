@@ -196,6 +196,7 @@ fn invite(id: u32, state: &str) -> api::Invite {
 fn world() -> World {
     let mut used = invite(2000, "used");
     (used.account, used.favor, used.favor_symbol) = ("bob".into(), "12.5".into(), "FAVOR".into());
+    (used.whom, used.in_contacts) = ("Mom".into(), true);
     let mut ran_out = invite(3000, "expired");
     ran_out.reclaimable = true;
     let mut open = invite(123456789, "open");
@@ -239,6 +240,7 @@ fn the_list_is_in_the_plugins_order_with_each_invites_state() {
     let open = w.line("21i3v9");
     assert!(open.starts_with("> 21i3v9") && open.contains("open") && open.contains("10 PSI") && open.contains("2.5 PSI") && open.contains("2026-12-17"), "{open}");
     assert!(w.line("1jk").contains("used") && w.line("1jk").contains("@bob"), "{screen}");
+    assert!(w.line("1jk").contains("for Mom") && !w.line("2bc").contains(" for "), "{screen}");
     assert!(w.line("2bc").contains("expired") && w.line("2bc").contains("can be taken back"), "{screen}");
     assert!(w.line("334").contains("cancelled") && !w.line("334").contains("can be taken back"), "{screen}");
     // No link and no secret on the list.
@@ -267,6 +269,8 @@ fn one_invite_is_shown_in_full_with_its_link() {
     let screen = w.flat();
     assert!(screen.contains("Invite 1jk") && screen.contains("State used") && screen.contains("Made @bob"), "{screen}");
     assert!(screen.contains("Made @bob. A favor of 12.5 FAVOR is on record."), "{screen}");
+    // (Who it was for, where this device has the inviter's note, and what Contacts said.)
+    assert!(screen.contains("For Mom (your note, kept on this device)") && screen.contains("Contacts @bob is one of your contacts"), "{screen}");
     assert!(!screen.contains("/i/"), "{screen}");
 
     // The one that ran out.
