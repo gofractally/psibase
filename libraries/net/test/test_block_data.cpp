@@ -1083,6 +1083,58 @@ TEST_CASE("the row of a block on a fork that dies goes with the block", "[block-
    }
 }
 
+// The same for a block of a fork that died which is BELOW the irreversible
+// block when the node lets go of it: it is not the chain's block at its
+// number, and the row under its id goes with it. Here the node's own
+// block 6 has a row, and the other chain's block 7 becomes irreversible
+// in one step from block 5. (No twin: the Rust test is of a fork at and
+// above the irreversible block.)
+TEST_CASE("the row of a block of a dead fork below the irreversible block goes with it",
+          "[block-data]")
+{
+   TEST_START(logger);
+   Block4AtTheHead f;
+   auto&           node  = f.node;
+   auto&           chain = node.nodes[0].chain();
+   auto            block5 =
+       makeBlock(*f.block4, "b", 5, BlockConfirm{4, by({"b", "c", "d"}), std::nullopt});
+   node.send(block5);
+   REQUIRE(chain.commit_index() == 4);
+   auto block6 = makeBlock(block5, "b", 5);
+   node.send(block6);
+   REQUIRE(chain.get_head_state()->blockId() == block6.id());
+   const auto id6 = block6.id();
+   const auto row = confirm(6, {"b", "c", "d"});
+   chain.setBlockData(id6, std::vector<char>{row});
+   // The other chain: another block 6, block 7 on it, and block 8, which
+   // comes with the confirm of that block 7.
+   auto six = makeSibling(block6);
+   REQUIRE(six.id() != id6);
+   auto seven = makeBlock(six, "b", 5);
+   auto eight =
+       makeBlock(seven, "b", 5, BlockConfirm{7, by({"b", "c", "d"}), std::nullopt});
+   node.send(six);
+   node.send(seven);
+   REQUIRE(chain.commit_index() == 4);
+   REQUIRE(chain.getBlockData(id6) == row);
+   node.send(eight);
+   REQUIRE(chain.get_head_state()->blockId() == eight.id());
+   REQUIRE(chain.commit_index() == 7);
+   REQUIRE(chain.get_block_id(6) == six.id());
+   REQUIRE(chain.get_state(id6) == nullptr);
+   {
+      const auto left = chain.getBlockData(id6);
+      INFO("the row under the node's own block 6 is there: " << left.has_value());
+      CHECK(!left.has_value());
+   }
+   // (the rows of the chain's own blocks stay)
+   CHECK(chain.getBlockData(block5.id()).has_value() ==
+         chain.lightRecord(DbId::blockConfirm, 5).has_value());
+   CHECK(chain.getBlockData(f.block4->id()) == confirm(4, {"b", "c", "d"}));
+   CHECK(chain.getBlockData(seven.id()) == confirm(7, {"b", "c", "d"}));
+   CHECK(chain.lightRecordErrors() == 0);
+}
+
 // ---- the consensus data a block arrives with (gofractally/psibase#2504) ----
 
 // A signed block without its data is the record of the block's and the
