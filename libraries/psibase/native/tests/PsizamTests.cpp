@@ -1629,9 +1629,11 @@ TEST_CASE("The host functions a service may import are a fixed table")
          "env.call(iiI)i env.setRetval(ii) env.kvOpen(iiii)i env.kvOpenAt(iiii)i env.kvClose(i) "
          "env.exportHandles(ii) env.importHandles()i env.kvPut(iiiii) env.kvRemove(iii) "
          "env.kvGet(iii)i env.kvGreaterEqual(iiii)i env.kvLessThan(iiii)i env.kvMax(iii)i "
-         "env.kvGetStorageUsage()i env.checkoutSubjective() env.commitSubjective()i env.abortSubjective() "
+         "env.kvGetStorageUsage()i env.checkoutSubjective() env.commitSubjective()i "
+         "env.abortSubjective() "
          "env.socketOpen(ii)i env.socketSend(iiii)i env.socketSetFlags(iii)i env.readFile(ii)i "
-         "env.emitEvent(iii) env.sha256(iii) ");
+         "env.emitEvent(iii) env.sha256(iii) env.indexEvent(IiIiiiii)i env.indexSetRoot(ii) "
+         "env.indexGasStated()I ");
 
    // A module that imports every one of them, as the table has it, is
    // admitted; so is one that imports the same function twice.
@@ -1639,7 +1641,7 @@ TEST_CASE("The host functions a service may import are a fixed table")
    for (const auto& function : psibase::nativeHostFunctions())
       all.push_back({std::string(function.module), std::string(function.name), function.params,
                      function.results});
-   CHECK(all.size() == 31);
+   CHECK(all.size() == 34);
    CHECK_NOTHROW(psibase::admitNativeWasm(importing(all), {}, 0));
    all.push_back(all.front());
    all.push_back(all.back());
