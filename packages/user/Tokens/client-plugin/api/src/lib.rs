@@ -2109,7 +2109,7 @@ interface! {
         /// refill the user cannot afford in full never fails the
         /// transaction it travels with. Answers how much was added, in
         /// the smallest unit, as digits; "0": nothing was added. Nobody is
-        /// asked: the user's auto-fill setting on the chain is their word,
+        /// asked: the user's auto-fill setting on the device is their word,
         /// and the resource app's plugin acts on it.
         fn refuel(tx: u64, token: u32, at_most_units: String, memo: String) -> String;
         /// For the network's resource app (`vserver`) only: THE FIRST FUEL

@@ -270,7 +270,7 @@ into the user's fuel (`tokens.refuel`: a plugin adds only its own service's acti
 a handle the broker holds; they go first in the transaction. *Which app is asked* is a host
 setting (the resource service's name, `vserver`; `clpsi`: `$CLPSI_FUEL_APP`), not something a
 plugin or a view can say. *The user is not asked about what is added:* their auto-fill setting
-on the chain is their word for it, and whether a transaction needs their approval is decided
+on the device is their word for it, and whether a transaction needs their approval is decided
 by what was asked for before anything was added. The plugin has a few seconds; if it fails, is
 late or does not exist, the transaction goes on as it was: keeping fuel up never fails the
 transaction it travels with. A transaction the chain refuses for want of fuel fails with the
@@ -547,20 +547,24 @@ arguments, whoever made them:
 | 2 | `vserver` | `refresh_res` | none: the one byte `00` that packing no arguments gives | exactly that byte |
 
 Exactly these two, in this order, each sent by `u`; and no other action of `vserver` later
-in the transaction. The setting is read from the resource service, in one query
-(`getBillingConfig { enabled token }`, `userResources(account) { bufferCapacityUnits
-autoFillThresholdPercent }`), only when there is a prefix. *The bound is an integer of the
-token's smallest unit*, read from a field that is one (`bufferCapacityUnits`: a string that
-must be all digits; gofractally/psibase#2365), never from a decimal's text: one query,
-one integer, nothing scaled. A node whose resource service does not know that field is
-older than the host: a transaction that carries a refill is refused there in those words
-(one without a refill is not affected). When
+in the transaction. The setting is the DEVICE'S: one row the resource app's client plugin
+keeps in the host's own table for the user (`AutoFill`: on, percent, top-up level; changed
+with no transaction), which the host reads from its table itself, never from what the plugin
+says in passing. With no row: on, below 20%, up to the account's initial amount, which is
+the oldest movement into its fuel in the token service's history (one query of `tokens`).
+Whether the network bills and in which token is one query of the resource service
+(`getBillingConfig { enabled token }`). All are read only when there is a prefix. *The bound
+is an integer of the token's smallest unit*, from the row or from the history's raw amount,
+never from a decimal's text. A row that is not exactly the plugin's row is refused, not
+replaced by the defaults. When
 the network cannot be asked, the refusal says that, not that auto-fill is off. The memo is
 one constant of the resource app's client plugin (`REFILL_MEMO`), which a test holds equal
 to the pinned text. *Why this is safe:* both actions
 move the user's own tokens into the user's own fuel and raise the user's own limits, by an
-amount the user's own setting bounds; nobody else gains, and a user who has not turned
-auto-fill on is never refilled.
+amount the user's own setting bounds; nobody else gains, and a user who has turned
+auto-fill off on the device is never refilled. (The setting is a row the resource app's own
+plugin writes: that app is trusted with it, as it was trusted to ask for the action that
+changed the setting on the chain.)
 
 *The denylist* (policy, by service, in the check): STANDING is refused for, and CONFIRMED
 will never approve, actions of the account-control services: every service whose name
