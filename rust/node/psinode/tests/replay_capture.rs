@@ -293,6 +293,10 @@ fn follow_cluster(links: &[&str], nodes: [&str; 2]) {
             Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) => {
                 m.block.decode().ok().map(|b| b.block.header.blockNum)
             }
+            // (the same block, sent in parts)
+            Ok(psinode_net::Frame::Native(psinode_net::Message::BlockParts(m))) => {
+                psibase::stored_header(&m.block).ok().map(|header| header.blockNum)
+            }
             _ => None,
         })
         .max()
