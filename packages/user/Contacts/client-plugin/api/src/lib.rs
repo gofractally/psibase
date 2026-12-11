@@ -22,7 +22,15 @@
 //!     once whether the app may, in Contacts' own view, and can take it
 //!     back there.
 //!
-//!   Both follow `psibase_client_plugin::host::present`: the plugin writes
+//!   - `suggest(account, nickname)`: "the user might want this account in
+//!     their contacts" (the invite app, of the account an invite of theirs
+//!     made). THE USER ADDS IT, in the Contacts app's own view, where the
+//!     nickname the app offered can be changed first; the app learns that
+//!     it is a contact now, or that the user said no, of that ONE account
+//!     and nothing else. An app is told nothing without that view: not
+//!     even whether the account was a contact already.
+//!
+//!   All follow `psibase_client_plugin::host::present`: the plugin writes
 //!   the request down, asks the client to bring Contacts' view to the
 //!   front, and answers the caller at once with a failure of kind
 //!   `needs-user`; when the user decided, the call is delivered once more
@@ -51,6 +59,10 @@ pub mod what {
     pub const PICK: &str = "pick";
     /// The app may ask which account a name stands for, from now on.
     pub const RESOLVE: &str = "resolve";
+    /// The app suggests an account for the list; the user adds it, or not.
+    /// The request's `text` is the account, a line break, and the nickname
+    /// the app offered (which may be empty).
+    pub const ADD: &str = "add";
 }
 
 /// Why something the user asked for was not done ([`Outcome::problem`]).
@@ -196,6 +208,16 @@ interface! {
         /// network; none if there is no such thing. From another app's
         /// plugin: with the user's permission, asked for the first time.
         fn resolve(text: String) -> Option<String>;
+        /// "The user might want `account` in their contacts, perhaps
+        /// called `nickname`." From another app's plugin only. The user
+        /// decides in the Contacts app's own view, where they can change
+        /// the nickname before saving. True: it is one of their contacts
+        /// now (added then, or there already, which the view says). Fails
+        /// with the kind `needs-user` until the user decided, and
+        /// `declined` if they did not add it. `back`: a path of the
+        /// asking app's site, where a person on a page of their own
+        /// returns to afterwards (empty: none).
+        fn suggest(account: String, nickname: String, back: String) -> bool;
 
         // ---- for this app's own view ----
         /// The list, ordered by the name shown (the nickname, or the
@@ -238,6 +260,12 @@ interface! {
         /// The user's answer to a `what::PICK` request: the account of
         /// the contact they chose; empty: none.
         fn choose(id: String, account: String);
+        /// The user's answer to a `what::ADD` request. `add`: the account
+        /// becomes a contact with `nickname` (as `add` does it, and with
+        /// the same outcomes: a problem leaves the request waiting, for
+        /// another nickname); for an account that is a contact already
+        /// nothing changes. Not `add`: nothing is added.
+        fn answer_suggestion(id: String, add: bool, nickname: String) -> Outcome;
     }
 }
 

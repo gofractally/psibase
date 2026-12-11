@@ -140,6 +140,12 @@ impl Played {
                 said("answer_request", format!("{}|{}", a.id, a.allow));
                 (OK, Vec::new())
             }
+            "answer_suggestion" => {
+                let a: args::answer_suggestion = psio::from_pssz(&envelope.body).unwrap();
+                self.waiting.retain(|w| w.id != a.id);
+                said("answer_suggestion", format!("{}|{}|{}", a.id, a.add, a.nickname));
+                (OK, psio::to_pssz(&api::Outcome::default()))
+            }
             "revoke" => {
                 let a: args::revoke = psio::from_pssz(&envelope.body).unwrap();
                 self.granted.retain(|g| g.app != a.app);
@@ -359,6 +365,29 @@ fn an_app_asking_to_look_up_names_is_explained_and_allowed_or_declined_and_taken
     let screen = played.key("x").to_string();
     assert_eq!(played.asked(), [said("revoke", "shop")]);
     assert!(screen.contains("shop may no longer look up names") && screen.contains("None. An app that wants to is asked about, once."), "{screen}");
+}
+
+#[test]
+fn an_app_suggesting_a_contact_is_shown_by_this_view_and_the_user_adds_it_or_not() {
+    let asking = api::Asking { id: "invite-add-1".to_string(), app: "invite".to_string(), origin: "invite".to_string(), what: what::ADD.to_string(), text: "carol\nMom\n/".to_string(), asked_at: 0 };
+    let mut played = Played { contacts: people(), waiting: vec![asking.clone()], ..Default::default() }.open();
+    assert!(played.screen.contains("invite suggests carol as a contact   (r: decide)"), "{}", played.screen);
+    client::request(view, HOST, 0, "present", psio::to_pssz(&("add".to_string(), "invite-add-1".to_string())));
+    played.serve();
+    let screen = played.screen.clone();
+    assert!(screen.contains("Add carol to your contacts?"), "{screen}");
+    assert!(screen.contains("The app invite suggests it, called “Mom”."), "{screen}");
+    assert!(screen.contains("invite is told only whether carol is one of them now."), "{screen}");
+    let screen = played.key("a").to_string();
+    assert_eq!(played.asked(), [said("answer_suggestion", "invite-add-1|true|Mom")]);
+    assert!(screen.contains("carol is one of your contacts."), "{screen}");
+
+    let mut played = Played { contacts: people(), waiting: vec![asking], ..Default::default() }.open();
+    client::request(view, HOST, 0, "present", psio::to_pssz(&("add".to_string(), "invite-add-1".to_string())));
+    played.serve();
+    let screen = played.key("d").to_string();
+    assert_eq!(played.asked(), [said("answer_suggestion", "invite-add-1|false|Mom")]);
+    assert!(screen.contains("carol was not added."), "{screen}");
 }
 
 #[test]

@@ -60,6 +60,9 @@ export type Status = {
     waiting: number;
 };
 
+/** A request of another app that waits for the user. `what`: "pick", "resolve" or "add" (then `text` is the account, a line break, the nickname offered, a line break, the way back). */
+export type Asking = { id: string; app: string; origin: string; what: string; text: string; asked_at: number | string };
+
 /** An app the user let ask which account a name stands for. */
 export type Granted = { app: string; what: string; since: number | string };
 
@@ -82,6 +85,10 @@ export type Methods = {
     show_profiles: { args: { on: boolean }; result: boolean };
     permissions: { args: { page: Page }; result: Connection<Granted> };
     revoke: { args: { app: string }; result: null };
+    /** One request of another app that waits for the user, by its id; null: none waits under it. */
+    pending_request: { args: { id: string }; result: Asking | null };
+    /** The user's answer to an app's suggestion of a contact (`what: "add"`). */
+    answer_suggestion: { args: { id: string; add: boolean; nickname: string }; result: Outcome };
 };
 
 export type Events = {
