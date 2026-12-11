@@ -23,7 +23,9 @@
 //! 4. block proof rows: with `--blocks` all, without it those of the blocks
 //!    that end a change;
 //! 5. block data rows (`nativeSubjective`): the `BlockDataRow` of the last
-//!    header written when each change's end was reached (the BFT proof);
+//!    header written when each change's end was reached (the BFT proof),
+//!    with `--blocks` too: the same blocks, found by the same walk
+//!    (gofractally/psibase#2505);
 //! 6. the footer: the `StateChecksum`, then the signatures of the
 //!    `SnapshotRow` in the order the node stored them.
 //!
@@ -259,11 +261,17 @@ fn block_for_file(key: &[u8], row: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// C++ `write_consensus_change_blocks` with `start = 0`.
+///
+/// With `copy` false nothing is written: the walk is made for
+/// `commit_required` alone, the blocks whose data a loader needs, where
+/// the whole block log is in the file anyway (`--blocks`;
+/// gofractally/psibase#2505).
 fn write_consensus_change_blocks(
     shared: &SharedDatabase,
     database: &Database,
     status: &StatusRow,
     end: BlockNum,
+    copy: bool,
     out: &mut Out,
     signatures_required: &mut Vec<BlockNum>,
     commit_required: &mut Vec<Checksum256>,
@@ -280,11 +288,15 @@ fn write_consensus_change_blocks(
                 };
                 let (block, id) = header_only(num, &bytes)?;
                 last_id = id;
-                out.row(DbId::BlockLog as u32, &block_key, &psio::to_pssz(&block))?;
+                if copy {
+                    out.row(DbId::BlockLog as u32, &block_key, &psio::to_pssz(&block))?;
+                }
             }
             ChangeStep::Proof(num) => {
                 commit_required.push(last_id);
-                signatures_required.push(num);
+                if copy {
+                    signatures_required.push(num);
+                }
             }
         }
     }
@@ -436,12 +448,16 @@ pub fn create_snapshot(shared: &SharedDatabase, options: Options, out: &mut dyn 
     let mut need_commit = Vec::new();
     if options.blocks {
         write_db(&database, DbId::BlockLog, &mut out, None)?;
-    } else {
+    }
+    // (With `--blocks` the walk writes nothing: it finds the blocks
+    // whose data the file must have, which are the same either way.)
+    {
         write_consensus_change_blocks(
             shared,
             &database,
             &status,
             head.header.blockNum + 1,
+            !options.blocks,
             &mut out,
             &mut need_signatures,
             &mut need_commit,

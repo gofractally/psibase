@@ -417,6 +417,43 @@ fn the_rust_made_file_loads_in_both_nodes() {
     }
 }
 
+/// With `--blocks` the file has the data of the blocks whose data proves
+/// that a change of producers was irreversible, as the file without
+/// `--blocks` has: a BFT chain after a change is loaded from either
+/// (gofractally/psibase#2505).
+#[test]
+fn a_file_with_blocks_of_a_bft_chain_after_a_change_has_the_data_of_its_blocks() {
+    let Some(corpus) = corpus() else { return };
+    let path = corpus.join("cluster/c.light.snapshot");
+    let bytes = read_input("c.light.snapshot", std::fs::File::open(&path).unwrap()).unwrap();
+    let light = SnapshotFile::parse(&bytes).unwrap();
+    let own = |file: &SnapshotFile| -> Vec<(Vec<u8>, Vec<u8>)> {
+        file.rows.iter().filter(|row| row.db == DbId::NativeSubjective as u32).map(|row| (row.key.clone(), row.value.clone())).collect()
+    };
+    assert_eq!(own(&light).len(), 1, "the capture's file has the data of one block");
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
+        load_snapshot(&system_context, &bytes, &mut Vec::new()).unwrap();
+    }
+    let whole = rs_create(dir.path(), Options { blocks: true, gzip: false });
+    let file = SnapshotFile::parse(&whole).unwrap();
+    // And the file loads.
+    let again = tempfile::tempdir().unwrap();
+    {
+        let (system_context, _shared) = open(again.path(), OpenMode::CreateNew);
+        load_snapshot(&system_context, &whole, &mut Vec::new()).unwrap_or_else(|e| panic!("the file with blocks: {e}"));
+    }
+    // The same rows of the node's own database, and they are the last
+    // rows before the footer, as in the file without `--blocks`.
+    assert_eq!(own(&file), own(&light));
+    let at = file.rows.iter().position(|row| row.db == DbId::NativeSubjective as u32).unwrap();
+    assert!(file.rows[at + 1..].iter().all(|row| row.db == psibase::snapshot::SNAPSHOT_FOOTER_ID), "rows after the data of a block");
+    // The file without `--blocks` is the capture's, byte for byte.
+    assert_same_file("without --blocks", &rs_create(dir.path(), Options { blocks: false, gzip: false }), &bytes);
+    assert_same_file("with --blocks, from what the file with blocks left", &rs_create(again.path(), Options { blocks: true, gzip: false }), &whole);
+}
+
 /// `programs/psinode/tests/test_snapshot.py`: "loading from a snapshot
 /// leaves a state that is able to create snapshots". Here it must be the
 /// same file, for the capture of a chain that went CFT, BFT, CFT too.
