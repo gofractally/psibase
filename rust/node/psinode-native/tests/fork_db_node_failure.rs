@@ -262,3 +262,39 @@ fn a_block_that_fails_as_a_block_is_invalid() {
     assert!(c.db.untaken().is_none() && c.db.store_failed().is_none());
     assert_eq!(c.executed(5), 1);
 }
+
+/// A block left untaken is reported while the node waits for it: when the
+/// head has passed its height on another branch, it is not reported any
+/// more and no retry is asked for, though the fork database still holds
+/// the block.
+#[test]
+fn a_block_left_untaken_is_not_reported_when_the_head_passed_it_on_another_branch() {
+    let _clock = psinode_native::clock::mock::install(Duration::from_secs(1_700_000_000), 1);
+    let chain = blocks(6);
+    let mut c = open("node-failure-other-branch");
+    c.insert_all(&chain);
+    c.script.borrow_mut().fails.insert(id_of(&chain[3]), Error::Engine("no free instance slot".into()));
+    let _ = c.switch();
+    assert_eq!(c.head_num(), 4);
+    assert_eq!(c.db.untaken().map(|untaken| untaken.block_num), Some(5));
+    // Another branch from block 4, in a later term: blocks 5 to 8.
+    let mut other = Vec::new();
+    let mut previous = id_of(&chain[2]);
+    for num in 5..=8 {
+        let header = BlockHeader { previous, blockNum: num, producer: AccountNumber::new(1), term: 2, ..Default::default() };
+        previous = psibase::block_id(&header);
+        other.push(SignedBlock { block: Block { header, ..Default::default() }, signature: Vec::new(), auxConsensusData: None });
+    }
+    c.db.set_term(2);
+    c.insert_all(&other);
+    // (the first block of the other branch alone: the head is at the
+    // untaken block's height, on the other branch)
+    c.switch().unwrap();
+    assert_eq!(c.db.get_head_state().block_id(), &id_of(&other[3]));
+    assert_eq!(c.executed(5), 2, "block 5 of the first branch once, that of the other once");
+    let state = c.db.get_state(&id_of(&chain[3])).expect("the block is still held");
+    assert!(!state.invalid && state.revision.is_none());
+    assert!(c.db.untaken().is_none(), "{:?}", c.db.untaken());
+    assert!(c.db.untaken_retry_at().is_none());
+    assert!(c.db.last_rejected.is_none());
+}

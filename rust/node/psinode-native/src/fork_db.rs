@@ -2313,6 +2313,7 @@ impl ForkDb {
                     // executed: `execute_fork`.)
                     self.head = self.slice_end.take().unwrap_or(new_head);
                     debug_assert!(self.head_state().revision.is_some());
+                    self.forget_untaken_the_head_passed();
                     self.commit_what_the_run_asked_for()?;
                     Ok(true)
                 } else {
@@ -2997,11 +2998,30 @@ impl ForkDb {
     }
 
     /// The block this node could not execute for a cause of its own, while
-    /// the fork database still holds it as a block that is not invalid.
+    /// the fork database still holds it as a block that is not invalid
+    /// and the head is below its height. (A head at its height or above
+    /// is on another branch, the block not being executed: the node is
+    /// not waiting for it any more, and nothing of it is reported. That
+    /// covers a block the irreversible chain leaves out: the last
+    /// irreversible block is never above the head.)
     pub fn untaken(&self) -> Option<&Untaken> {
-        self.untaken
-            .as_ref()
-            .filter(|untaken| self.states.get(&untaken.id).is_some_and(|state| !state.invalid && state.revision.is_none()))
+        self.untaken.as_ref().filter(|untaken| {
+            self.head_state().block_num() < untaken.block_num
+                && self.states.get(&untaken.id).is_some_and(|state| !state.invalid && state.revision.is_none())
+        })
+    }
+
+    /// The head has moved: a block this node could not execute that the
+    /// head has passed on another branch is forgotten, with one line. If
+    /// its branch becomes the best again it is executed as any block is,
+    /// and a failure then is a new one.
+    fn forget_untaken_the_head_passed(&mut self) {
+        let head = self.head_state().block_num();
+        if let Some(untaken) = self.untaken.take_if(|untaken| head >= untaken.block_num) {
+            log::info!(target: "block",
+                "block {} {}: not executed by this node ({} attempts failed; the last error was: {}); the head is block {head} on another branch, and the block is not waited for any more",
+                untaken.block_num, id_text(&untaken.id), untaken.attempts, untaken.error);
+        }
     }
 
     /// When `async_switch_fork` is to be called for [`ForkDb::untaken`]
@@ -4297,6 +4317,7 @@ impl ForkDb {
             self.by_blocknum_index.insert(state.block_num(), id);
             self.states.insert(id, state.clone());
             self.head = id;
+            self.forget_untaken_the_head_passed();
             self.release_block_hold(&id);
             let proof = {
                 let db = Database::new(self.system_context.shared_database.clone(), revision);

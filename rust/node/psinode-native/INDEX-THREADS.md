@@ -1359,7 +1359,13 @@ What is promised of the log and the status for kinds 3 to 6:
 - the node's status (`/native/admin/rs/status`) has
   `"blockNotExecuted": {"blockNum": N, "id": "<ID>", "error": "<the last error>", "since": <seconds since 1970 of the first failure>, "attempts": <K>}`
   while it lasts and `"blockNotExecuted": null` otherwise; `lastRejected`
-  does not name the block.
+  does not name the block. It lasts while the node waits for the block:
+  when the head is at the block's height or above (it is then on another
+  branch, and that covers a block the irreversible chain leaves out,
+  which is never above the head) the member is `null` at once, no retry
+  is asked for, and the log has one line that says so; the block need
+  not have been pruned. If its branch becomes the best again it is
+  executed as any block is, and a failure then is a new one.
 
 A block whose signature cannot be checked for one of these causes when it
 is inserted in catch-up (`settle_signatures`) is dropped without a mark,
@@ -1385,8 +1391,9 @@ error, the engine, a thread that cannot begin: on threads and on the chain
 thread), and `psinode/tests/consensus_sim`,
 `cft::a_follower_that_cannot_run_a_block_leaves_it_and_takes_it_later`
 and `cft::a_follower_whose_store_fails_under_a_block_names_it_for_the_stop`.
-`consensus_sim` also has the leader whose store fails at the start of a
-block
+`fork_db_node_failure.rs` also has the block that leaves the status when
+the head passes it on another branch, and `consensus_sim` the leader
+whose store fails at the start of a block
 (`cft::a_leader_whose_store_fails_at_the_start_of_a_block_names_it_for_the_stop`).
 
 The stop itself, on real nodes: `psinode/live/delta_join_live.py`, phase
