@@ -244,6 +244,10 @@ namespace psibase::net
       if (!block->auxConsensusData())
          throw std::runtime_error("Consensus data missing for producer change");
       auto commits = exactPssz<BlockConfirm>(std::span<const char>{*block->auxConsensusData()});
+      // (the range a block's data is held to as it arrives:
+      // validate_aux_consensus_data)
+      check(commits.blockNum >= info.header.commitNum && commits.blockNum <= info.header.blockNum,
+            "blockNum out of range");
 
       const ExtendedBlockId* committed = nullptr;
       for (auto& xid : state.pendingBlocks)

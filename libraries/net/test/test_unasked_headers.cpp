@@ -23,6 +23,8 @@
 
 #include <psio/to_hex.hpp>
 
+#include <chrono>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <optional>
@@ -120,6 +122,13 @@ namespace
           SignedBlock{Block{(*blockptr)->block().header().unpack()},
                       (*blockptr)->signature().unpack(),
                       (*blockptr)->auxConsensusData().unpack()});
+   }
+
+   // The bytes of the header in a header message, as they came
+   std::size_t headerBytes(const psio::shared_pssz<SignedBlock>& message)
+   {
+      const std::span<const char> whole = psio::bytes(message);
+      return packedBlockHeaderBytes(packedSignedBlockBlockBytes(whole)).size();
    }
 
    // One part of a snapshot, and everything the sender sends of a state
@@ -825,7 +834,11 @@ TEST_CASE("the consensus data of a header of a snapshot is kept only if it is ve
          const Held afterFirst = validator->records.ownRows;
          // (the first block: the row of its change, and no data)
          REQUIRE(afterFirst.size() == 1);
+         // (and the count of what is held starts again at a verified end)
+         REQUIRE(validator->bytesSinceVerified == 0);
          REQUIRE(push(*validator, message(h3, true3)) == taken);
+         // counted: the header and the data that is kept
+         CHECK(validator->bytesSinceVerified == headerBytes(message(h3, true3)) + true3.size());
          afterThree = afterFirst;
          afterThree.push_back(dataRow(h3, true3));
          // block 3's data is kept: a confirm of block 3, a block of the
@@ -850,21 +863,27 @@ TEST_CASE("the consensus data of a header of a snapshot is kept only if it is ve
       for (const auto& [what, data] : dropped)
       {
          INFO(what);
-         auto validator = withThree();
+         auto       validator = withThree();
+         const auto counted   = validator->bytesSinceVerified;
          CHECK(push(*validator, message(h4, data)) == taken);
          CHECK(validator->records.ownRows == afterThree);
          CHECK(validator->prevBlockNum == 4);
+         // data that is dropped counts nothing
+         CHECK(validator->bytesSinceVerified == counted + headerBytes(message(h4, data)));
       }
       // ... and data that passes is kept: of the block itself, or of an
       // earlier block of the change
       for (BlockNum of : {BlockNum{4}, BlockNum{3}})
       {
          INFO("a confirm of block " << of << " with block 4");
-         auto validator = withThree();
+         auto       validator = withThree();
+         const auto counted   = validator->bytesSinceVerified;
          CHECK(push(*validator, message(h4, confirmOf(of))) == taken);
          auto expected = afterThree;
          expected.push_back(dataRow(h4, confirmOf(of)));
          CHECK(validator->records.ownRows == expected);
+         CHECK(validator->bytesSinceVerified ==
+               counted + headerBytes(message(h4, confirmOf(of))) + confirmOf(of).size());
       }
 
       // --- the header that ends the change ---
@@ -884,12 +903,43 @@ TEST_CASE("the consensus data of a header of a snapshot is kept only if it is ve
          expected.emplace_back(keyOf(change), psio::to_pssz(change));
          expected.push_back(dataRow(h6, end6));
          CHECK(validator->records.ownRows == expected);
+         // (a verified end: the count of what is held starts again)
+         CHECK(validator->bytesSinceVerified == 0);
          // --- a header that is of no change: dropped, whatever it is ---
          CHECK(push(*validator,
                     message(h7, psio::to_pssz(BlockConfirm{7, names({"b", "c", "e"}),
                                                            std::nullopt}))) == taken);
          CHECK(validator->records.ownRows == expected);
          CHECK(validator->prevBlockNum == 7);
+         CHECK(validator->bytesSinceVerified == headerBytes(message(h7, {})));
+      }
+      // --- the block the data names is from the header's commitNum to
+      // the header, as for a block that arrives ---
+      {
+         auto withFive = [&]
+         {
+            auto validator = withThree();
+            REQUIRE(push(*validator, message(h4, confirmOf(4))) == taken);
+            REQUIRE(push(*validator, message(h5, confirmOf(5))) == taken);
+            return validator;
+         };
+         // The header that ends the change, as it is: of a block after it
+         CHECK(push(*withFive(), message(h6, confirmOf(7))).starts_with("blockNum out of range"));
+         // A header that ends the change by committing block 4, with what
+         // proves block 3: a true confirm of a block of the change, and
+         // of a block before the one the header commits
+         auto h6x      = h6;
+         h6x.commitNum = 4;
+         CHECK(push(*withFive(), message(h6x, confirmOf(3))).starts_with("blockNum out of range"));
+         // ... and with what proves block 4 it is taken
+         {
+            auto validator = withFive();
+            CHECK(push(*validator, message(h6x, confirmOf(4))) == taken);
+            ConsensusChangeRow change{3, 4, 6};
+            REQUIRE(validator->records.ownRows.size() >= 2);
+            CHECK(validator->records.ownRows[validator->records.ownRows.size() - 2] ==
+                  std::pair{keyOf(change), psio::to_pssz(change)});
+         }
       }
       CHECK(everyOwnRow(system.get()).empty());
 
@@ -924,6 +974,216 @@ TEST_CASE("the consensus data of a header of a snapshot is kept only if it is ve
    }
    WasmMemoryCache::instance().cleanup(*system);
    db.sharedState->addSystemContext(std::move(system));
+}
+
+// What a light validator holds for the headers pushed since the last end of
+// a change it verified is bounded (gofractally/psibase#2503): for each
+// header its packed header, its signature, and its consensus data if that
+// is kept, 32 MiB in all. (What is counted with data that is kept and
+// dropped, and that a verified end starts the count again, is with the
+// headers of a change of consensus, in the case above.)
+TEST_CASE("the headers of a snapshot since the last verified change are bounded",
+          "[unasked-headers][budget]")
+{
+   TEST_START(logger);
+   SingleNode<node_type> node({"a"});
+   auto&                 chain = node.nodes[0].chain();
+   runFor(node.ctx, 4s);
+   REQUIRE(chain.get_head_state()->blockNum() >= 4);
+   const auto first = headerAsSent(chain, 2);
+   // Headers of the peer's making after block 2, each built on the one
+   // before, each with a signature of the peer's choosing
+   auto header = (*chain.get_block_by_num(3))->block().header().unpack();
+   auto next   = [&](std::size_t signature, std::optional<std::vector<char>> data = {})
+   {
+      auto result = psio::shared_pssz<SignedBlock>(
+          SignedBlock{Block{header}, std::vector<char>(signature, 's'), std::move(data)});
+      header.previous = BlockInfo{header}.blockId;
+      header.blockNum += 1;
+      return result;
+   };
+   const std::size_t mebibyte = std::size_t{1} << 20;
+   REQUIRE(maxUnverifiedHeaderBytes == 32 * mebibyte);
+
+   TempDatabase db;
+   auto         system = db.getSystemContext();
+   WasmMemoryCache::instance().init(*system);
+   {
+      ForkDb                joiner{system.get()};
+      LightVerifier<ForkDb> verifier{joiner};
+      auto push = [&](LightHeaderState& state, const psio::shared_pssz<SignedBlock>& block)
+      { return refusal([&] { joiner.push_light_header(state, block, verifier); }); };
+      LightHeaderState validator{joiner.light_validate()};
+      REQUIRE(push(validator, first) == taken);
+      REQUIRE(validator.bytesSinceVerified == 0);
+      const std::size_t one = headerBytes(next(0));
+      header                = (*chain.get_block_by_num(3))->block().header().unpack();
+      // a megabyte of data that is not kept counts nothing
+      {
+         const auto message = next(0, std::vector<char>(mebibyte, 'd'));
+         REQUIRE(headerBytes(message) == one);
+         CHECK(push(validator, message) == taken);
+         CHECK(validator.bytesSinceVerified == one);
+         CHECK(validator.records.ownRows.size() == 1);
+      }
+      // 31 headers that count a mebibyte each with their signature, and
+      // one that fills what is left to the byte: taken
+      for (int i = 0; i < 31; ++i)
+      {
+         INFO("header " << i);
+         REQUIRE(push(validator, next(mebibyte - one)) == taken);
+      }
+      CHECK(validator.bytesSinceVerified == one + 31 * mebibyte);
+      CHECK(push(validator, next(mebibyte - 2 * one)) == taken);
+      CHECK(validator.bytesSinceVerified == maxUnverifiedHeaderBytes);
+      // the next one, with nothing but its header, is over
+      const auto held = validator.prevBlockNum;
+      CHECK(push(validator, next(0)).starts_with(std::string(snapshotHeadersOverBudget)));
+      CHECK(validator.prevBlockNum == held);
+      CHECK(validator.records.ownRows.size() == 1);
+      CHECK(everyOwnRow(system.get()).empty());
+   }
+   WasmMemoryCache::instance().cleanup(*system);
+   db.sharedState->addSystemContext(std::move(system));
+}
+
+// A peer this node is receiving a snapshot from may send no header and no
+// part for snapshotReceiveIdle (30 s): then the node gives the peer up
+// (gofractally/psibase#2503). The time runs from when the handler of the
+// peer's last header or part returned. Nothing else the peer sends starts
+// it again, and the time the node spends in handlers is not the peer's.
+TEST_CASE("a peer whose snapshot transfer stops is dropped", "[unasked-headers][idle]")
+{
+   TEST_START(logger);
+   using Clock = psibase::test::mock_clock;
+   SingleNode<node_type> node({"a"});
+   auto&                 a         = node.nodes[0];
+   auto&                 chain     = a.chain();
+   auto&                 consensus = a.consensus();
+   runFor(node.ctx, 5s);
+   REQUIRE(chain.commit_index() >= 4);
+   REQUIRE(peerIs<ConnectionStateReady>(a));
+   // A peer in step: no time runs, however long nothing comes
+   CHECK(!consensus.receive_idle_deadline().has_value());
+   runFor(node.ctx, 40s);
+   REQUIRE(consensus._peers.size() == 1);
+   CHECK(a.network().dropped.empty());
+
+   const auto  light = chain.light_validate();
+   BlockHeader header;
+   header.previous       = Checksum256{};
+   header.blockNum       = chain.commit_index() + 1000;
+   header.producer       = AccountNumber{"nobody"};
+   header.consensusState = light.stateHash;
+   auto next = [&]
+   {
+      header.previous = BlockInfo{header}.blockId;
+      header.blockNum += 1;
+      return headerMessage(header, {});
+   };
+   auto deadline = [&] { return consensus.receive_idle_deadline(); };
+
+   // --- a header: the time runs from when its handler returned ---
+   node.send(headerMessage(header, {}));
+   REQUIRE(peerIs<ConnectionStateReceiveFastForward>(a));
+   const auto t0 = Clock::now();
+   CHECK(deadline() == std::optional{t0 + snapshotReceiveIdle});
+   runFor(node.ctx, 29s);
+   REQUIRE(consensus._peers.size() == 1);
+   // --- another header: it starts again ---
+   node.send(next());
+   const auto t1 = Clock::now();
+   CHECK(t1 >= t0 + 29s);
+   CHECK(deadline() == std::optional{t1 + snapshotReceiveIdle});
+   runFor(node.ctx, 29s);
+   REQUIRE(consensus._peers.size() == 1);
+   CHECK(a.network().dropped.empty());
+   // --- a message of the peer that is no header and no part (a block
+   // the node has): it does not ---
+   node.send(BlockMessage{*chain.get_block_by_num(2)});
+   CHECK(deadline() == std::optional{t1 + snapshotReceiveIdle});
+   // --- the time the node spent in a handler is not the peer's ---
+   consensus.receiving_not_idle_for(std::chrono::seconds(10));
+   CHECK(deadline() == std::optional{t1 + snapshotReceiveIdle + 10s});
+   runFor(node.ctx, 10s);
+   REQUIRE(consensus._peers.size() == 1);
+   CHECK(a.network().dropped.empty());
+   CHECK(consensus.snapshotTransfersStopped == 0);
+   // --- nothing more comes: the peer is dropped, and the node goes on ---
+   runFor(node.ctx, 2s);
+   CHECK(consensus._peers.empty());
+   REQUIRE(a.network().dropped.size() == 1);
+   CHECK(a.network().dropped[0].second == snapshotTransferStopped);
+   CHECK(consensus.snapshotTransfersStopped == 1);
+   CHECK(!deadline().has_value());
+   const auto before = chain.commit_index();
+   runFor(node.ctx, 5s);
+   CHECK(chain.commit_index() >= before + 4);
+   CHECK(a.network().dropped.size() == 1);
+}
+
+// The parts and the verify message of a snapshot, and the time
+TEST_CASE("the idle time of a snapshot transfer and its parts", "[unasked-headers][idle]")
+{
+   TEST_START(logger);
+   using Clock = psibase::test::mock_clock;
+   SingleNode<node_type> node({"a"});
+   auto&                 a         = node.nodes[0];
+   auto&                 chain     = a.chain();
+   auto&                 consensus = a.consensus();
+   auto*                 context   = node.nodes.nodes[0]->system.get();
+   runFor(node.ctx, 5s);
+   REQUIRE(chain.commit_index() >= 4);
+   REQUIRE(peerIs<ConnectionStateReady>(a));
+   const auto  parts = partsOf(context, chain.get_head_state()->revision);
+   REQUIRE(!parts.empty());
+   const auto  light = chain.light_validate();
+   BlockHeader header;
+   header.previous       = Checksum256{};
+   header.blockNum       = chain.commit_index() + 1000;
+   header.producer       = AccountNumber{"nobody"};
+   header.consensusState = light.stateHash;
+   const auto id         = BlockInfo{header}.blockId;
+   auto       deadline   = [&] { return consensus.receive_idle_deadline(); };
+
+   node.send(headerMessage(header, {}));
+   REQUIRE(peerIs<ConnectionStateReceiveFastForward>(a));
+   CHECK(deadline() == std::optional{Clock::now() + snapshotReceiveIdle});
+   runFor(node.ctx, 10s);
+   // --- a verify message nothing is done with (no part came): its
+   // handler returns, and the time starts again ---
+   node.send(SnapshotVerifyMessage{id, {}, {}});
+   REQUIRE(peerIs<ConnectionStateReceiveFastForward>(a));
+   CHECK(deadline() == std::optional{Clock::now() + snapshotReceiveIdle});
+   runFor(node.ctx, 10s);
+   // --- a part: it starts again ---
+   node.send(SnapshotPartMessage{id, parts[0].db, parts[0].low, parts[0].high, parts[0].rows});
+   REQUIRE(peerIs<ConnectionStateReceiveSnapshot>(a));
+   CHECK(deadline() == std::optional{Clock::now() + snapshotReceiveIdle});
+   runFor(node.ctx, 29s);
+   REQUIRE(consensus._peers.size() == 1);
+   CHECK(a.network().dropped.empty());
+   // --- a part that is refused (of the node's own database): the
+   // handler returns all the same ---
+   CHECK(refusal([&] {
+            node.send(SnapshotPartMessage{id, DbId::nativeSubjective, {}, {}, {}});
+         }).starts_with(std::string(snapshotNotBlockData)));
+   CHECK(deadline() == std::optional{Clock::now() + snapshotReceiveIdle});
+   runFor(node.ctx, 10s);
+   // --- the verify message of a snapshot that is not whole: refused.
+   // The time was stopped when its handler began and does not start
+   // again (the peer is dropped for what it sent) ---
+   CHECK(refusal([&] { node.send(SnapshotVerifyMessage{id, {}, {}}); }) != taken);
+   CHECK(!deadline().has_value());
+   CHECK(consensus.snapshotTransfersStopped == 0);
+   // --- the peer goes ---
+   NodeSet<node_type>::adjust_connection(node.nodes[0], node.nodes[1], false, {});
+   REQUIRE(consensus._peers.empty());
+   CHECK(!deadline().has_value());
+   const auto before = chain.commit_index();
+   runFor(node.ctx, 40s);
+   CHECK(chain.commit_index() >= before + 30);
+   CHECK(a.network().dropped.empty());
 }
 
 // The block of a header a peer sends before the parts of a snapshot is its

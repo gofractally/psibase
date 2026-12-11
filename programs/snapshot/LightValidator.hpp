@@ -233,6 +233,10 @@ namespace psibase
          if (!psibase::isExactPssz<BlockConfirm>(aux))
             return false;
          const auto         confirms = psibase::exactPssz<BlockConfirm>(aux);
+         // (the range a block's data is held to as it arrives)
+         if (!(confirms.blockNum >= block.block.header.commitNum &&
+               confirms.blockNum <= block.block.header.blockNum))
+            return false;
          const Checksum256* blockId  = nullptr;
          for (const auto& pending : pendingBlocks)
          {
@@ -377,6 +381,11 @@ namespace psibase
          // doc/consensus/header-v2.md)
          auto confirms =
              psibase::exactPssz<BlockConfirm>(std::span<const char>{*block.auxConsensusData});
+         // (the range a block's data is held to as it arrives: the node's
+         // validate_aux_consensus_data)
+         check(confirms.blockNum >= block.block.header.commitNum &&
+                   confirms.blockNum <= block.block.header.blockNum,
+               "blockNum out of range");
          auto blockId  = getBlockId(confirms.blockNum);
 
          check(confirms.commits.size() >= strongThreshold(consensus), "Not enough confirmations");

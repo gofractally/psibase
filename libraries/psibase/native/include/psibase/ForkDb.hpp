@@ -22,6 +22,7 @@
 #include <psibase/stateDelta.hpp>
 #include <psibase/stateDeltaMerger.hpp>
 #include <fstream>
+#include <limits>
 #include <psio/to_hex.hpp>
 
 #include <ranges>
@@ -728,6 +729,19 @@ namespace psibase
    // hash of the proofs (32).
    inline constexpr std::size_t headerOnlyBlockBytes = 48;
 
+   // What one light validator may hold for the headers pushed since the
+   // last end of a change it verified
+   // (LightHeaderState::bytesSinceVerified): for each header, its packed
+   // header, its signature, and its consensus data if that is kept (data
+   // that is dropped counts nothing). The twins of
+   // MAX_UNVERIFIED_HEADER_BYTES and HEADERS_OVER_BUDGET in
+   // rust/node/psinode-native/src/fork_db_snapshot.rs
+   // (gofractally/psibase#2503).
+   inline constexpr std::uint64_t    maxUnverifiedHeaderBytes = std::uint64_t{32} << 20;
+   inline constexpr std::string_view snapshotHeadersOverBudget =
+       "the headers of this snapshot transfer since the last verified change are more than a "
+       "transfer may hold";
+
    struct LightHeaderState
    {
       PendingLightRecords records;
@@ -764,6 +778,12 @@ namespace psibase
       // next number must build on it (snapshotHeaderDoesNotLink). None:
       // nothing is known (a validator made for one record).
       std::optional<std::pair<BlockNum, Checksum256>> lastHeader;
+
+      // What is held for the headers pushed since the last end of a
+      // change that was verified (from the start, before the first): each
+      // one's packed header, signature and kept consensus data. Never
+      // above maxUnverifiedHeaderBytes.
+      std::uint64_t bytesSinceVerified = 0;
 
       // Holds the header of block `num` whose `previous` is `previous`
       // to the last block known, if it is the next number.
@@ -897,6 +917,25 @@ namespace psibase
             // lead to is verified)
             ConsensusChangeRow changeRow{start, commit, info.header.blockNum};
             records.holdRow(psio::to_key(changeRow.key()), psio::to_pssz(changeRow));
+         }
+         // What is held for this header, in memory and on the validator's
+         // own revision: the header, the signature and the data if it is
+         // kept. A verified end starts the count again.
+         if (consensusChangeReady)
+         {
+            bytesSinceVerified = 0;
+         }
+         else
+         {
+            std::uint64_t held = receivedHeader.size();
+            held += std::span<const char>{block->signature()}.size();
+            if (dataHolds && block->auxConsensusData())
+               held += std::span<const char>{*block->auxConsensusData()}.size();
+            bytesSinceVerified =
+                held > std::numeric_limits<std::uint64_t>::max() - bytesSinceVerified
+                    ? std::numeric_limits<std::uint64_t>::max()
+                    : bytesSinceVerified + held;
+            check(bytesSinceVerified <= maxUnverifiedHeaderBytes, snapshotHeadersOverBudget);
          }
          prevBlockNum         = info.header.blockNum;
          lastHeader           = std::pair{info.header.blockNum, info.blockId};

@@ -10,6 +10,10 @@
 #include <deque>
 #include <functional>
 #include <iostream>
+#include <map>
+#include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace psibase::net
@@ -194,6 +198,17 @@ namespace psibase::net
          }
          assert(!"Unknown peer");
       }
+      // The consensus gives up a peer outside a handler of one of its
+      // messages (routing_base::drop_peer): the two are no longer peers.
+      // What was dropped and why is kept for a test to read.
+      void drop_peer(peer_id id, std::string_view reason)
+      {
+         PSIBASE_LOG(logger, warning) << "[peer " << id << "] " << reason;
+         dropped.emplace_back(id, std::string(reason));
+         if (auto pos = _peers.find(id); pos != _peers.end())
+            remove_peer(pos->second.ptr);
+      }
+      std::vector<std::pair<peer_id, std::string>> dropped;
       bool has_peer(mock_routing* other)
       {
          for (const auto& [id, data] : _peers)

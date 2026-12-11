@@ -11,6 +11,7 @@
 #include <psio/pssz_view.hpp>
 #include <random>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <variant>
 #include <vector>
@@ -137,9 +138,28 @@ namespace psibase::net
          }
          return true;
       }
+      // What the consensus holds while a message is handled, if it holds
+      // anything (blocknet::handler_time: the time a handler takes is not
+      // idle time of a peer a snapshot is being received from)
+      template <typename C>
+      static auto handler_time_of(C& c)
+      {
+         if constexpr (requires { c.handler_time(); })
+            return c.handler_time();
+         else
+            return 0;
+      }
+      // The consensus gives up a peer outside a handler of one of its
+      // messages (a timer): as where a handler throws.
+      void drop_peer(peer_id peer, std::string_view reason)
+      {
+         PSIBASE_LOG(peers().logger(peer), warning) << reason;
+         peers().disconnect(peer);
+      }
       template <typename T>
       void try_recv_impl(peer_id peer, std::span<const char> s)
       {
+         [[maybe_unused]] auto busy = handler_time_of(consensus());
          try
          {
             // (exactly the packing of the message, or it is not one)
