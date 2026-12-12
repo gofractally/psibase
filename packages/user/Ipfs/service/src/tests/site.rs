@@ -571,3 +571,55 @@ fn every_spelling_of_a_path_gets_its_files_policy_and_a_site_answers_for_every_p
     }
     Ok(())
 }
+
+/// THE ENTERING PAGE, WITH THE VAULT'S PAGES IN FILES (the http service,
+/// `vaultTakesEntries`; the review's finding 1). A signed-out visitor
+/// loading an app's page is sent to the entering page on that app's own
+/// host if the vault has one (`/enter.html`), and to the supervisor's
+/// sign-in page if it has none. The http service used to look for it in
+/// `sites` alone: with the vault's site kept in its `site` folder, every
+/// such visitor was sent the old way. This test is here, with the site
+/// rule's, because the http service has no tests of its own and the fact
+/// under test is where a site's page is looked for; it FAILS on an http
+/// service from before that fix.
+#[psibase::test_case(packages("Ipfs"))]
+fn a_signed_out_page_load_is_sent_to_the_entering_page_when_the_vaults_pages_are_in_files(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, _) = people(&chain);
+    let vault = account!("vault");
+    // (The package Vault is not in this chain: the account is made here, with no row in `sites`.)
+    let _ = chain.new_account(vault);
+    publish(&chain, alice, "/site", &[("index.html", b"<p>hi</p>")]);
+    let reply = chain.http(&HttpRequest {
+        host: format!("x-http.{HOST}"),
+        method: "PUT".into(),
+        target: "/identity_gate".into(),
+        contentType: "application/json".into(),
+        body: br#"{"required":true}"#.to_vec().into(),
+        headers: Vec::new(),
+    })?;
+    assert_eq!(reply.status, 200, "{}", body(&reply));
+    // A browser's top-level page load, with no session.
+    let load = |target: &str, dest: &str| {
+        let reply = ask(&chain, "alice", "GET", target, &[("Accept", "text/html,application/xhtml+xml,*/*;q=0.8"), ("Sec-Fetch-Dest", dest), ("Sec-Fetch-Mode", "navigate")]);
+        assert_eq!(reply.status, 302, "{target}: {}", body(&reply));
+        header(&reply, "Location")
+    };
+
+    // The vault has no entering page: the sign-in page, as before there was one.
+    let location = load("/", "document");
+    assert!(location.contains("sign-in") && location.contains("app=alice"), "{location}");
+
+    // The vault's pages are published where they are kept now: its `site` folder in Files. Nothing in `sites`.
+    publish(&chain, vault, "/site", &[("index.html", b"<p>vault</p>"), ("enter.html", b"<!doctype html><p>entering</p>")]);
+    assert_eq!(load("/", "document"), "/common/enter?path=/", "the entering page, on the app's own host");
+    assert_eq!(load("/some/page?x=1", "document"), format!("/common/enter?path={}", "/some/page%3Fx%3D1"), "with the way back");
+    // A page loaded in a frame goes where it went before: the entering page refuses to be framed.
+    let location = load("/", "iframe");
+    assert!(location.contains("sign-in"), "{location}");
+
+    // Without the page, no entering again (the answer is the folder's, asked each time).
+    Wrapper::push_from(&chain, vault).unpin("/site/enter.html".into()).get()?;
+    chain.finish_block();
+    assert!(load("/", "document").contains("sign-in"));
+    Ok(())
+}

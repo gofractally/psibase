@@ -267,7 +267,12 @@ An app's own server calling `serve_site` pays only the first table.
 - `?v=<id>` keeps a file for a year, EXCEPT A DOCUMENT (`text/html`):
   the id is public, and a page framed as `frame.html?v=<id>` would stay
   in its visitors' browsers after it was replaced. (`sites` has the same
-  `?v=` rule without the exception.)
+  `?v=` rule without the exception.) A SCRIPT is still kept by `?v=`,
+  a service worker's included: `/sw.js?v=<id>` would not be asked about
+  again. That is accepted because nothing uses that address: a worker is
+  registered by its plain path, the plain `/sw.js` is `no-cache`, and a
+  browser's update check asks the registered address. A site must not
+  register its worker with a query.
 - A type its name does not say is `application/octet-stream`.
 - The site's own 404 is plain text; there is no `404.html` yet.
 
