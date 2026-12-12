@@ -967,7 +967,7 @@ TEST_CASE("the snapshot tools carry the reference of the head's delta", "[snapsh
       auto [status, said] = tool(dir.path, "create-snapshot", {loaded.string(), again});
       INFO(said);
       REQUIRE(status == 0);
-      CHECK(bytesOf(again) == bytes);
+      CHECK_THAT(bytesOf(again), sameBytesAs(bytes));
    }
 
    // A producer started from the loaded directory produces the next
@@ -1037,7 +1037,7 @@ TEST_CASE("the snapshot tools carry the reference of the head's delta", "[snapsh
       const auto target = dir.path / "control";
       const auto other  = (dir.path / "control.snapshot").string();
       const auto same   = withFooter(bytes, footer.checksum, footer.signatures);
-      CHECK(same == bytes);
+      CHECK_THAT(same, sameBytesAs(bytes));
       write(other, same);
       auto [status, said] = load(dir.path, target, other);
       INFO(said);
@@ -1203,7 +1203,7 @@ TEST_CASE("the snapshot tools carry the events databases of index threads 1 to 3
       auto [status, said] = tool(dir.path, "create-snapshot", {loadedDir.string(), again});
       INFO(said);
       REQUIRE(status == 0);
-      CHECK(bytesOf(again) == bytes);
+      CHECK_THAT(bytesOf(again), sameBytesAs(bytes));
    }
 
    // The loader empties the three databases before it takes the file's
@@ -1276,7 +1276,7 @@ TEST_CASE("the snapshot tools carry the events databases of index threads 1 to 3
       return static_cast<std::size_t>(pos - rows.begin());
    };
    // (the control: the same rows written by this test are the file)
-   REQUIRE(fileOf(bytes, rows) == bytes);
+   REQUIRE_THAT(fileOf(bytes, rows), sameBytesAs(bytes));
    // One bit of a value of a row of 17
    {
       auto other = rows;
@@ -1804,7 +1804,7 @@ TEST_CASE("a snapshot file brings no row of the node's own database but the data
       auto [status, said] = tool(dir.path, "create-snapshot", {(dir.path / "a").string(), again});
       INFO(said);
       REQUIRE(status == 0);
-      CHECK(bytesOf(again) == bytes);
+      CHECK_THAT(bytesOf(again), sameBytesAs(bytes));
    }
    // The true row: written, under its key, as it is
    {
@@ -1817,7 +1817,7 @@ TEST_CASE("a snapshot file brings no row of the node's own database but the data
       auto [status, said] = tool(dir.path, "create-snapshot", {(dir.path / "a").string(), again});
       INFO(said);
       REQUIRE(status == 0);
-      CHECK(bytesOf(again) == with({{trueKey, withData}}));
+      CHECK_THAT(bytesOf(again), sameBytesAs(with({{trueKey, withData}})));
    }
    // A row under the key of a block's data that is not that block's data:
    // no file is made of the directory
@@ -2318,7 +2318,7 @@ TEST_CASE("the snapshot tools count the producers that signed a state", "[snapsh
       auto [status, said] = tool(dir.path, "create-snapshot", {source, other.string()});
       INFO(said);
       REQUIRE(status == 0);
-      CHECK(bytesOf(other) == withFooter(bytes, footer.checksum, signatures));
+      CHECK_THAT(bytesOf(other), sameBytesAs(withFooter(bytes, footer.checksum, signatures)));
    }
 }
 
@@ -2380,8 +2380,8 @@ TEST_CASE("the loader of a snapshot file holds the headers of a change of consen
    REQUIRE(!first.services.empty());
 
    // (a header written again by this test is the bytes it was)
-   CHECK(withHeader(bytes, start.blockNum, [](BlockHeader&) {}) == bytes);
-   CHECK(withHeader(bytes, pending.blockNum, [](BlockHeader&) {}) == bytes);
+   CHECK_THAT(withHeader(bytes, start.blockNum, [](BlockHeader&) {}), sameBytesAs(bytes));
+   CHECK_THAT(withHeader(bytes, pending.blockNum, [](BlockHeader&) {}), sameBytesAs(bytes));
    // The file is loaded
    {
       auto [status, said] = load(dir.path, dir.path / "b", file);

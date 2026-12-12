@@ -83,7 +83,7 @@ TEST_CASE("state deltas: every header names the delta of the block before", "[de
       {
          auto other = fileOf(nodes[i].chain(), id);
          REQUIRE(other);
-         CHECK(*other == *file);
+         CHECK_THAT(*other, sameBytesAs(*file));
       }
       state_delta::Reader reader{*file};
       CHECK(reader.first() == num);
@@ -595,10 +595,10 @@ TEST_CASE("state deltas: the merge thread makes each checkpoint's set and the pr
              checkpoint, [&](std::uint32_t number)
              { return readBytes(sd::blockDeltaFile(deltas, chain.get_block_id(number))); });
          INFO(set.line());
-         CHECK(readBytes(setFile(checkpoint)) == set.directory);
+         CHECK_THAT(readBytes(setFile(checkpoint)), sameBytesAs(set.directory));
          for (const auto& entry : set.entries)
-            CHECK(readBytes(sd::fileOf(sd::mergedDirectory(deltas), entry.file.ref.id)) ==
-                  readBytes(sd::fileOf(reference, entry.file.ref.id)));
+            CHECK_THAT(readBytes(sd::fileOf(sd::mergedDirectory(deltas), entry.file.ref.id)),
+                       sameBytesAs(readBytes(sd::fileOf(reference, entry.file.ref.id))));
          if (checkpoint == expected)
          {
             const auto finished = thread.slot->get();

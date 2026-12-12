@@ -581,7 +581,7 @@ TEST_CASE("delta join: a node joins by applying the deltas and then runs blocks"
          // what names the delta of the head is in its entry, and the
          // delta is kept
          CHECK(shared.getDeltaRef(*writer, chain.id(n)) == next.previousDelta);
-         CHECK(readBytes(sd::blockDeltaFile(store, chain.id(n))) == bytes);
+         CHECK_THAT(readBytes(sd::blockDeltaFile(store, chain.id(n))), sameBytesAs(bytes));
          // applied once: the same delta again is refused
          CHECK_THROWS_AS(sd::applyBlockDelta(shared, writer, bytes, next, &store), sd::Fault);
          head = joined.head;
