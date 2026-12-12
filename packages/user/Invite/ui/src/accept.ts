@@ -14,13 +14,18 @@
 //     packages/user/Vault/ui/src/passkey/page.ts `signUp`, invite.ts),
 //     in a window this page opens on the person's press. The vault tells
 //     this page the name and two PUBLIC keys; this page signs the creating
-//     transaction with the invite's key and sends it.
+//     transaction with the invite's key and sends it. That transaction is
+//     made only THEN, after the passkey's prompt, from the chain's head at
+//     that moment (create.ts): nothing signed waits on a person.
 //   - The new account's first transaction (it takes the gift that waits
 //     for it) is signed by the vault with the account's own key and sent
 //     from here. Then the vault's window goes on to Home as the account.
 //
 // Every request is to this page's own host. Nothing here is markup made
 // of the record: every word of it is set as text.
+// (This one module of the shared library, from its source: it imports nothing.)
+import { fetchHead } from "../../../CommonApi/common/packages/common-lib/src/tapos";
+import { NOT_IN_TIME, type Node, sendFresh } from "./create";
 import { identiconElement } from "./identicon";
 import { fromB64url, open, sign, toHex } from "./link";
 
@@ -88,6 +93,15 @@ const send = async (transaction: Uint8Array<ArrayBuffer>): Promise<{ ok: true } 
     const said = (await reply.json().catch(() => ({}))) as { outcome?: string; error?: string | null };
     return said.outcome === "ok" ? { ok: true } : { ok: false, why: said.error || "refused" };
 };
+
+/** The node at this host and the invite's key, as the creating transaction needs them (create.ts). */
+const node = (key: CryptoKey): Node => ({
+    head: () => fetchHead(),
+    pack: (transaction) => packed("/common/pack/Transaction", transaction),
+    sign: (bytes) => sign(key, bytes),
+    packSigned: (signed) => packed("/common/pack/SignedTransaction", signed),
+    send,
+});
 
 // ------------------------------------------------------------ the page
 
@@ -257,6 +271,8 @@ const start = async () => {
 
 /** What the chain said, as one of the codes the vault's sign-up page has words for. */
 const codeOf = (why: string): string => {
+    // (The chain twice refused the transaction's own time, not the invite: nothing was made; the person presses again.)
+    if (why === NOT_IN_TIME) return "not-confirmed";
     if (/already exists|name.*taken|account.*exists/i.test(why)) return "name-taken";
     if (/cannot be used to create more accounts|does not exist|credential|expired/i.test(why)) return "ticket-unknown";
     if (why === "closed") return "closed";
@@ -292,14 +308,14 @@ const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; pu
             `{ creation(account: "${plain(name)}", owner: "${owner.key}", ownerSeq: "${owner.seq}", active: "${active.key}", activeSeq: "${active.seq}") { sender service method data } }`,
         );
         if (!creation) return { created: false, code: "name-invalid" };
-        const tapos = (await (await fetch("/common/tapos/head", { cache: "no-store" })).json()) as { refBlockIndex: number; refBlockSuffix: number };
-        const transaction = {
-            tapos: { ...tapos, flags: 0, expiration: new Date(Date.now() + 60_000).toISOString().replace(/\.\d+Z$/, "Z") },
-            actions: [{ sender: creation.sender, service: creation.service, method: creation.method, rawData: creation.data }],
-            claims: [{ service: INVITE_KEY_VERIFIER, rawData: toHex(key.publicKey) }],
-        };
-        const proof = await sign(key.sign, await packed("/common/pack/Transaction", transaction));
-        const sent = await send(await packed("/common/pack/SignedTransaction", { transaction, proofs: [proof] }));
+        // THE CREATING TRANSACTION, made only now: the vault's window has made the passkey (however long the person
+        // took over it) and told the keys. Its header is counted from the head read at this moment, and it is signed
+        // and sent at once; if the chain refuses the header's time, once more from a new head (create.ts).
+        const sent = await sendFresh(
+            node(key.sign),
+            { sender: creation.sender, service: creation.service, method: creation.method, rawData: creation.data },
+            { service: INVITE_KEY_VERIFIER, rawData: toHex(key.publicKey) },
+        );
         if (sent.ok) {
             created = true;
             return { created: true };
